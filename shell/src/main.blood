@@ -401,7 +401,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         app.answered(action, id, "", match action {
                             "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
                             "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
-                            "auth.connect-code" => if id == TO_CONNECT { "one device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
+                            "auth.connect-code" => if id == TO_CONNECT { "one-v2 device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()
                     }
@@ -423,6 +423,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
                 }
                 .Scroll { hop } => hops.push(hop)
+                .Roll { dy } => if roll(mut r, win, dy, now) { changed = true }
                 .ShowRow { y, h } => row = .Some((y, h))
                 .SelectAll { id } => marks.push(id)
                 .SavePrefs => if !args.demo && !save_prefs(app.prefs) { app.notice = "Your settings could not be saved on this computer" }
@@ -492,6 +493,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     match far_jobs.try_send(.Upload { key: key.clone(), body }) { .Ok(_) => (), .Err(_) => app.uploaded(key, "The server is busy.", "") }
                 }
                 .CopyText { text } => copy(mut r, win, text)
+                .StartDevice { args: words } => if args.demo { app.not_started("The demo doesn't start anything.") } else if !start_device(words) { app.not_started("$DEVICE_PROGRAM isn't on this computer. It has to be next to the app or on your PATH.") }
                 .OpenApp => if !open_app(args.demo) { std.sys.Stdio.eprintln("one-shell: the app could not be opened") }
             }
         }
@@ -707,7 +709,7 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
         for side in [12u64, 16u64] {
-            if side == 12 && !(" caret-down caret-right x check plus arrow-up arrow-down ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check")) { continue }
+            if side == 12 && !drawn_small(name, rgb) { continue }
             let key = "$name:$rgb:$side"
             if a.icons.contains(key) { continue }
             let dots = (side.to_f32() * a.scale).round().to_u64()
@@ -839,7 +841,8 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
                         to_end = false
                         // Letters typed fast ask for more than one of these at once, and each starts where the last one ended.
                         let top = w.session.scene.scroll_of(turns)
-                        // The bar of a search floats over the top.
+                        // The bar of a search floats over the top, where a text has room for it.
+                        let y = y + a.find_pad(shown.0)
                         let over = if a.holds_find(a.areas[a.at].focused) { FIND_H + 16.0 } else { 8.0 }
                         let by = if y < top + over { y - top - over } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
                         if by != 0.0 && w.session.scene.eph.scroll_by(turns, by, most, now) { moved = true }
@@ -885,6 +888,13 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
 fn open_app(demo: bool) -> bool needs { std.sys.Process } {
     let own = std.sys.Process.self_path() ?? return false
     start_away(own, if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] })
+}
+/// Runs `one-v2` with these words: the one next to this program, or else the first one on the PATH.
+fn start_device(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let places: Vec<str> = [std.path.parent(std.sys.Process.self_path() ?? "") ?? "."]
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") { if !dir.is_empty() { places.push(dir.clone()) } }
+    for dir in places { if is_there("$dir/$DEVICE_PROGRAM") { return start_away("$dir/$DEVICE_PROGRAM", args) } }
+    false
 }
 /// Starts a program that goes on without the Shell.
 fn start_away(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
@@ -942,6 +952,23 @@ fn pointer(mut r: ui.app.Runner<Win, Msg>, win: Win) -> (f32, f32) {
     let at = (w.session.scene.eph.pointer_x, w.session.scene.eph.pointer_y)
     r.restore_slot(slot, move w)
     at
+}
+
+/// Moves what scrolls under the pointer, or what is around it when that is at its end.
+fn roll(mut r: ui.app.Runner<Win, Msg>, win: Win, dy: f32, now: u64) -> bool {
+    let .Some(slot) = r.find_slot(win) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let moved = roll_scene(mut w.session.scene, dy, now)
+    r.restore_slot(slot, move w)
+    moved
+}
+pub fn roll_scene(mut s: ui.Scene<Msg>, dy: f32, now: u64) -> bool {
+    let below = s.pointer_routes_len()
+    while s.scroll_range_below(s.eph.pointer_x, s.eph.pointer_y, below) is .Some((g, row)) {
+        if g.most > 0.0 && s.eph.scroll_by(ui.Id { bits: g.key }, dy, g.most, now) { return true }
+        below = row
+    }
+    false
 }
 
 fn clipboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> str needs { ui.WindowHost } {

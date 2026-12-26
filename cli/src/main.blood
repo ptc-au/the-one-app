@@ -30,6 +30,8 @@ Every day
   one plugins reload [ID]           Load them again, or one of them
   one thread list                   List threads
   one thread new --device NAME      Start one, with --driver, --workspace, --title, --cwd, --model, --effort, --mode
+      --mode MODE                   approval-required, auto-accept-edits, auto or full-access: what its agent may do
+                                    without asking. Without it, the device decides
   one thread send ID PROMPT         Sign a prompt with this device's key and send it
   one thread read ID [--follow]     Show what was said
   one thread stop ID                Stop its agent, and drop the messages that wait

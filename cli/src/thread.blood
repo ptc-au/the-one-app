@@ -32,15 +32,18 @@ struct ThreadLog {
     attached: Vec<str> = []
     /// What people always allow here.
     allowed: Option<Allowed> = .None
+    /// The last rewind of the thread that this device heard of.
+    rewind: i64 = 0
 }
 
 /// The tools that need no more answers in a thread, for as long as it keeps this agent and mode.
 @derive(std.Json)
 struct Allowed { driver: str, mode: Option<str>, tools: Vec<str> }
 
-/// What a person said in the turn that began at `seq`, or the agent of `driver`, which is `""` for a person.
+/// What a person said in the turn that began at `seq`, or the agent of `driver`, which is `""` for a person. All of it is
+/// in the transcript before the frame `end`.
 @derive(std.Json)
-struct Remark { seq: u64, driver: str, text: str }
+struct Remark { seq: u64, driver: str, text: str, end: u64 = 0 }
 
 /// How many remarks a thread remembers, and how much of each.
 priv const MAX_REMARKS: u64 = 20
@@ -49,6 +52,8 @@ const MAX_ATTACHED: u64 = 256
 
 /// Remembers what was said. All that an agent says in one turn is one remark, of which the end counts most.
 fn ThreadLog.remember(mut s: ThreadLog, seq: u64, driver: str, text: str) {
+    // A prompt is remembered right before it's added, and a reply right after.
+    let end = if driver.is_empty() { seq + 1 } else { s.chain.next_seq }
     let said = text.trim()
     if said.is_empty() { return }
     if !driver.is_empty() && !s.recent.is_empty() {
@@ -56,7 +61,7 @@ fn ThreadLog.remember(mut s: ThreadLog, seq: u64, driver: str, text: str) {
         if last.seq == seq && last.driver == driver { said = "${last.text}\n${said}"; s.recent.truncate(s.recent.len() - 1) }
     }
     if said.len() > MAX_REMARK { said = if driver.is_empty() { "${said[0..said.floor_char_boundary(MAX_REMARK)]}…" } else { "…${said[said.floor_char_boundary(said.len() - MAX_REMARK)..said.len()]}" } }
-    s.recent.push(Remark { seq, driver: driver.clone(), text: said })
+    s.recent.push(Remark { seq, driver: driver.clone(), text: said, end })
     if s.recent.len() > MAX_REMARKS { s.recent = s.recent[s.recent.len() - MAX_REMARKS..s.recent.len()].to_vec() }
 }
 
@@ -78,6 +83,31 @@ fn ThreadLog.forget_session(mut s: ThreadLog, driver: str) {
     s.native_id = ""
     let _ = s.driver_sessions.remove(driver)
     let _ = s.driver_seen.remove(driver)
+}
+
+/// Forgets what a rewind took out of the transcript, if there was one since this device last looked. Agents can't take
+/// anything out of their own sessions, so each starts a new one. Gives whether there was one.
+fn ThreadLog.follow_rewinds(mut s: ThreadLog, head: TranscriptHead) -> bool {
+    let news = [r.clone() for r in head.rewinds if r.id > s.rewind]
+    if news.is_empty() { return false }
+    let cut = s.chain.next_seq
+    for r in news {
+        cut = std.num.min(cut, r.next_seq)
+        s.rewind = std.num.max(s.rewind, r.id)
+    }
+    s.recent.retain { said => said.seq < cut && said.end <= cut }
+    s.native_id = ""
+    s.driver_sessions = Map.new()
+    s.driver_seen = Map.new()
+    s.began_at = std.num.min(s.began_at, cut)
+    // With nothing left there is nothing to say about sessions either.
+    if cut == 0 { s.native_driver = "" }
+    // Frames that still have to go are signed again when they're sent.
+    if s.unsent.is_empty() {
+        s.chain.next_seq = head.next_seq
+        s.chain.head_hash = head.head_hash.clone()
+    }
+    true
 }
 
 /// What was said here that the session of `driver` doesn't have, to put before `prompt`, or `""`. A prompt that comes
@@ -135,14 +165,19 @@ fn threads_dir(dir: str) -> str { std.path.join(dir, "threads") }
 
 /// Where the server's copy of a transcript ends: the number and `prev_hash` its next frame needs.
 @derive(std.Eq, std.Show)
-struct TranscriptHead { next_seq: u64, head_hash: str }
+struct TranscriptHead { next_seq: u64, head_hash: str, rewinds: Vec<Rewind> = [] }
+
+/// A time that people dropped the end of a thread: the frames from `next_seq` on.
+@derive(std.Eq, std.Show)
+struct Rewind { id: i64, next_seq: u64 }
 
 /// `.None` when the server doesn't say.
-priv fn server_head(id: str) -> Option<TranscriptHead> needs { Api } {
+fn server_head(id: str) -> Option<TranscriptHead> needs { Api } {
     let answer = get("/relay/transcript/head/${id}") ?? return .None
     let next = int_at(answer, "next_seq")
     if next < 0 { return .None }
-    .Some(TranscriptHead { next_seq: next.to_u64(), head_hash: text_at(answer, "head_hash") })
+    let rewinds = [Rewind { id: int_at(r, "id"), next_seq: std.num.max(int_at(r, "next_seq"), 0).to_u64() } for r in items_at(answer, "rewinds")]
+    .Some(TranscriptHead { next_seq: next.to_u64(), head_hash: text_at(answer, "head_hash"), rewinds })
 }
 
 /// Whether the server's copy of a transcript says that an agent is at work.
@@ -165,7 +200,7 @@ fn ThreadLog.open(d: Device, id: str) -> ThreadLog needs { Api, std.sys.Fs, one.
         .Some(kept) => kept.clone(),
         .None => {
             let new = ThreadLog { chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false }
-            if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone(); new.began_at = h.next_seq }
+            if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone(); new.began_at = h.next_seq; for r in h.rewinds { new.rewind = std.num.max(new.rewind, r.id) } }
             new
         },
     }

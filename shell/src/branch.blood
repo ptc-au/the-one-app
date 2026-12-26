@@ -1,0 +1,93 @@
+/// The Branch part of the Code tab: everything on the branch that its base doesn't have, and the page that asks for it to be
+/// merged. It shows just as an open commit does.
+namespace one.shell
+
+/// What stands for the whole branch where a commit has its name.
+const WHOLE_BRANCH: str = "branch"
+
+/// Shows the whole branch. The next look at the checkout asks for it.
+fn App.show_branch(mut a: App, repo: str) {
+    a.show_log(repo)
+    let .Some(n) = a.repo_ix(repo) else { return }
+    a.repos[n].branch_on = true
+    a.repos[n].past = .Some(Commit { sha: "", full_sha: WHOLE_BRANCH.clone(), subject: "", author: "", when: "" })
+    a.repos.push(Repo { dir: past_of(repo), branch: WHOLE_BRANCH.clone() })
+}
+
+/// The whole branch is here. It is asked for again while it shows, so the open file stays open.
+fn App.branch_said(mut a: App, n: u64, problem: str, against: str, files: Vec<FileDiff>) {
+    if !a.repos[n].branch_on { return }
+    let .Some(m) = a.repo_ix(past_of(a.repos[n].dir)) else { return }
+    a.repos[n].against = against.clone()
+    a.repos[m].ready = true
+    a.repos[m].refused = if !problem.is_empty() { problem.clone() } else if files.is_empty() { "Nothing here that $against doesn't have" } else { "" }
+    let was: Option<FileDiff> = if a.repos[m].at < a.repos[m].files.len() { .Some(a.repos[m].files[a.repos[m].at].clone()) } else { .None }
+    a.repos[m].files = files.clone()
+    let at: Option<u64> = match was { .Some(f) => files.find_index({ x => x.path == f.path }), .None => .None }
+    let same = was is .Some(f) && at is .Some(i) && files[i].rows.len() == f.rows.len()
+    a.repos[m].at = at ?? 0
+    if !same { a.repos[m].lines = .None }
+}
+
+/// The branch that others come from: what the other side says, or else the usual names. Empty when there is none.
+fn default_branch(root: str) -> str needs { std.sys.Process } {
+    let said = git(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).trim()
+    if said.starts_with("origin/") { return said["origin/".len()..said.len()].clone() }
+    for name in ["main", "master"] { if has_ref(root, "refs/remotes/origin/$name") || has_ref(root, "refs/heads/$name") { return name.clone() } }
+    ""
+}
+fn has_ref(root: str, name: str) -> bool needs { std.sys.Process } { run_git(root, ["show-ref", "--verify", "--quiet", name.clone()]).0 }
+
+/// What the branch changed since it left its base, which is what a pull request has.
+fn branch_diff(root: str, none: RepoSaid) -> RepoSaid needs { std.sys.Process } {
+    let base = default_branch(root)
+    if base.is_empty() { return RepoSaid { problem: "There is no main branch to compare with", ..none.clone() } }
+    let from = if has_ref(root, "refs/remotes/origin/$base") { "origin/$base" } else { base.clone() }
+    let (ok, diff, why) = run_git(root, ["-c", "core.quotePath=off", "diff", "--no-color", "--no-ext-diff", "$from...HEAD", "--"])
+    RepoSaid { problem: if ok { "" } else { why.trim() }, base, files: parse_diff(diff), ..none.clone() }
+}
+
+/// The page that asks for `branch` to be merged into `base`. Empty for a place that isn't known to have one.
+pub fn pull_request_page(remote: str, base: str, branch: str) -> str {
+    let .Some((host, path)) = remote_place(remote) else { return "" }
+    let at = "https://$host/$path"
+    if host.contains("github") { return "$at/compare/${ref_part(base)}...${ref_part(branch)}?expand=1" }
+    if host.contains("gitlab") { return "$at/-/merge_requests/new?merge_request%5Bsource_branch%5D=${path_part(branch)}&merge_request%5Btarget_branch%5D=${path_part(base)}" }
+    if host.contains("bitbucket") { return "$at/pull-requests/new?source=${path_part(branch)}&dest=${path_part(base)}" }
+    ""
+}
+/// The name of a branch in an address, where the folders in it stay as they are.
+fn ref_part(name: str) -> str { std.text.join([path_part(x) for x in name.split("/")], "/") }
+/// The host and the path of a remote: `git@host:me/app.git`, `ssh://git@host:22/me/app.git` or `https://host/me/app`. A
+/// password in it stays out.
+fn remote_place(remote: str) -> Option<(str, str)> {
+    let rest = remote.trim()
+    let is_url = rest.contains("://")
+    if is_url { let i = rest.find("://") ?? 0; rest = rest[i + 3..rest.len()].clone() }
+    let cut = rest.find(if is_url { "/" } else { ":" }) ?? return .None
+    let host: str = rest[0..cut].clone()
+    let path: str = rest[cut + 1..rest.len()].clone()
+    if last_of(host, "@") is .Some(i) { host = host[i + 1..host.len()].clone() }
+    host = host.split(":")[0].clone()
+    if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    if host.is_empty() || path.is_empty() || host.contains("/") { .None } else { .Some((host, path)) }
+}
+
+/// Where to ask for this branch to be merged. Empty on the main branch, and for a place without such a page.
+pub fn Repo.pull_page(d: Repo) -> str {
+    if d.branch.is_empty() || d.default_branch.is_empty() || d.branch == d.default_branch { "" } else { pull_request_page(d.remote_url, d.default_branch, d.branch) }
+}
+
+/// Over the whole branch: what it is compared with, and the way to a pull request.
+fn branch_head(mut v: ui.View<Msg>, d: Repo, room: f32) {
+    v.row("whole", ui.Box { w: .Fill, h: px(COMMIT_H), gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        let page = d.pull_page()
+        let end = if page.is_empty() { 0.0 } else { button_w(mut v, "Open PR") + 8.0 }
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            line(mut v, "name", if d.against.is_empty() { d.branch.clone() } else { "${d.branch} against ${d.against}" }, std.num.max(room - 22.0 - end, 40.0))
+            if !page.is_empty() && !d.has_upstream { line(mut v, "why", "Push it first to open a PR", std.num.max(room - 22.0 - end, 40.0), T2, 12.0) }
+        }
+        if !page.is_empty() { if d.has_upstream { button(mut v, "pr", "Open PR", .Plain, .OpenLink { url: page }) } else { dim_button(mut v, "pr", "Open PR") } }
+    }
+}

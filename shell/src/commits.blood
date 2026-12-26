@@ -32,6 +32,7 @@ fn App.show_log(mut a: App, repo: str) {
     let .Some(n) = a.repo_ix(repo) else { return }
     a.show_files(repo, false)
     a.repos[n].log_on = true
+    a.repos[n].branch_on = false
     a.repos[n].past = .None
     a.repos[n].log_at = 0
     a.repos[n].asked_at = 0
@@ -150,10 +151,10 @@ const COMMIT_H: f32 = 48.0
 /// The commits, or the one that is open.
 fn commits_pane(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
     if d.past is .Some(c) {
-        v.row("past", ui.Box { w: .Fill, h: px(COMMIT_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        if d.branch_on { branch_head(mut v, d, r.w) } else { v.row("past", ui.Box { w: .Fill, h: px(COMMIT_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             icon_button(mut v, a, "back", "arrow-left", "All commits", false, .CodeLog { repo: d.dir.clone() })
             commit_words(mut v, c, r.w - 50.0)
-        }
+        } }
         rule(mut v, "past-under")
         if a.repo_ix(past_of(d.dir)) is .Some(m) { changed_files(a, mut v, a.repos[m], group, Rect { h: std.num.max(r.h - COMMIT_H, 0.0), ..r }) }
         return

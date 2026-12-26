@@ -82,7 +82,8 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
         }
         if version < 3 { script(mut s, FROM_2_TO_3)? }
         if version < 4 { script(mut s, FROM_3_TO_4)? }
-        script(mut s, FROM_4_TO_5)?
+        if version < 5 { script(mut s, FROM_4_TO_5)? }
+        script(mut s, FROM_5_TO_6)?
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?

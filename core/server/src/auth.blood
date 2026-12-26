@@ -102,6 +102,11 @@ pub fn Core.new_challenge(mut c: Core, kind: ChallengeKind) -> str needs { Base 
     name
 }
 
+/// Drops what this person has started and not finished.
+pub fn Core.forget_challenges_of(mut c: Core, user_id: str) {
+    c.memory.challenges.retain({ (_k: str, v: Challenge) -> bool => v.kind.holder() != "user/${user_id}" })
+}
+
 pub fn Core.take_challenge(mut c: Core, name: str) -> ChallengeKind needs { std.sys.Clock } fails { Fault } {
     let .Some(found) = c.memory.challenges.remove(name) else { fail bad_request("this sign-in took too long, start again") }
     if found.expires_at <= now_ms() { fail bad_request("this sign-in took too long, start again") }
@@ -139,8 +144,11 @@ pub fn Core.use_open(mut c: Core, r: ReturnedChallenge) needs { std.sys.Clock } 
     c.memory.used_challenges.insert(r.id.clone(), r.expires_at)
 }
 
-/// A token that works for `lasts_ms`. The ones that ran out go, so they don't pile up.
+/// A token that works for `lasts_ms`. The ones that ran out go, so they don't pile up. Every way to sign in ends here, so
+/// this is where someone who was removed is stopped.
 pub fn Core.new_token(mut c: Core, user_id: str, device_id: Option<str>, method: str, lasts_ms: i64) -> str needs { Base } fails { Fault } {
+    let user = try { c.store.get_user(user_id)? } catch { e => fail store_fault(e) }
+    if user.removed_at.is_some() { fail forbidden("this account was removed from the network: ask its owner") }
     try {
         let _ = c.store.delete_expired_auth_sessions()?
         c.store.create_auth_session(user_id, device_id, method, now_ms() + lasts_ms)?
@@ -187,6 +195,13 @@ pub fn Core.logout(mut c: Core, req: http.Request) -> http.Response needs { Base
     // They ended with it, because `page_caller` looks for the sign-in. This only frees them.
     c.memory.pages.retain({ (_k: str, t: PageTicket) -> bool => t.who.token != who.token })
     done()
+}
+
+/// Who the agent of a thread is for `who`, a person who may send in there. An agent stays itself.
+pub fn Core.agent_in_thread(mut c: Core, who: Who, thread_id: str) -> one.core.world.Caller needs { std.sys.Fs } fails { Fault } {
+    if who.caller is .Agent { .. } { return who.caller.clone() }
+    if !c.need(who.caller, thread_id, .Editor)?.is_workspace { fail bad_request("an agent works in a workspace") }
+    .Agent { thread_id: thread_id.clone(), user_id: who.user_id.clone() }
 }
 
 /// `POST /api/auth/agent`: a token for an agent working in one thread. It can do no more than the person,

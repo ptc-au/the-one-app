@@ -405,11 +405,15 @@ fn App.clear_today(mut a: App) {
     let ids = a.clearable()
     let loose = a.clearable_loose()
     if ids.is_empty() && loose.is_empty() { return }
+    // A new thread that nothing was said in has nothing to keep or bring back. It only closes.
+    ids.retain({ id => !a.is_untouched(id) })
     let here = a.areas[a.at].owner.clone()
-    if (ids.contains(here) && a.areas[a.at].panes().len() == 1) || loose.contains(here) {
+    if a.is_untouched(here) || (ids.contains(here) && a.areas[a.at].panes().len() == 1) || loose.contains(here) {
         a.trail.retain({ x => !ids.contains(x) && !loose.contains(x) })
         a.step_back()
     }
+    a.drop_untouched()
+    if ids.is_empty() && loose.is_empty() { return }
     let back = a.areas[a.at].owner.clone()
     let areas = [x.clone() for x in a.areas if loose.contains(x.owner) && x.owner != back]
     a.areas.retain({ x => !loose.contains(x.owner) || x.owner == back })
@@ -427,6 +431,7 @@ pub const TODAY: str = "today"
 pub fn App.cleared(mut a: App, ids: Vec<str>) {
     let .Some(u) = a.undo else { return }
     if u.kind != TODAY { return }
+    let ids = [id.clone() for id in ids if !a.discarded.contains(id)]
     a.undo = if ids.is_empty() && u.areas.is_empty() { .None } else { .Some(Undo { title: counted(ids.len() + u.areas.len(), "item", "items"), ids: ids.clone(), ..u.clone() }) }
 }
 

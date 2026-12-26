@@ -29,7 +29,9 @@ test "every mark that is drawn is loaded, and the window has slots to spare" {
         for name in ["x", "GitHub", "Browser", "x.md", "x.tsx", "x.jsx", "x.py", "x.blood", "x.yml"] { let m = thing_mark(kind, name); assert has.contains((m.name.clone(), m.rgb)) }
     }
     // Twice for the icons that are also drawn small, and room for thumbnails and pages.
-    assert icon_pairs().len() * 2 + has.len() + MARK_PICTURES.len() + FAVICONS <= 160
+    let small: u64 = 0
+    for (name, rgb) in icon_pairs() { if drawn_small(name, rgb) { small += 1 } }
+    assert icon_pairs().len() + small + has.len() + MARK_PICTURES.len() + FAVICONS <= 160
 }
 
 test "threads act on Core by their own names" {

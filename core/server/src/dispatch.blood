@@ -372,8 +372,7 @@ priv const MAX_TRIES: i64 = 3
 /// work on a message already, and only not have said so yet.
 priv const LISTENING_MS: i64 = 15_000
 
-/// Shows a frame in a thread without a device's signature. It never goes in the transcript, which only the
-/// device adds to. `waiting` ones still have to be sent.
+/// Shows a frame in a thread without a device's signature, beside the transcript. `waiting` ones still have to be sent.
 pub fn Core.keep_message(mut c: Core, thread_id: str, role: str, content_json: str, user_id: str, signed: str, waiting: bool) -> i64 needs { Base } fails { Fault } {
     let _ = c.write("INSERT INTO thread_messages(thread_id, after_seq, role, content_json, user_id, signed_json, about, waiting, created_at) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?)", [
         text(thread_id), bsqlite.OwnedVal.Int(c.last_seq(thread_id)?), text(role), text(content_json), text(user_id), text(signed),

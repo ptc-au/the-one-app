@@ -39,6 +39,10 @@
 ///   secret.decline {secret}
 ///   member.signin_link                        id is the member; the answer's `signin_link` signs them in once. Only for the owner
 ///   widget.action {tap}                       id is the widget
+/// `POST /api/threads/{id}/rewind` with `{"keep_count"}` takes away every message after the first so many. `POST /api/people/remove`
+/// with `{"user_id"}`, `POST /api/groups` with `{"name"}`, `DELETE /api/groups/{id}`, `POST /api/groups/{id}/members` with `{"user_id"}`
+/// and `DELETE /api/groups/{id}/members/{user}` are for the owner of the network. `POST /api/workspaces/{id}/share` takes
+/// `{"group_id", "role"}`.
 /// `GET /api/shell/favicon?thing=<id>` is the icon of the website a Thing links to, or 404.
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
 ///   file_read {}                              the answer's `result` has `text`, `version` and `revision`
@@ -214,6 +218,7 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
                 .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
                 .Commits => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commits")
                 .Show { sha } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commit&sha=${path_part(sha)}")
+                .Branch => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branch_diff")
                 .Branches => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branches")
                 .Switch { branch } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(branch)}}")
                 .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")
@@ -229,6 +234,13 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         // The things that the Shell's own actions have no word for.
         .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
         .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
+        .Action { action, id, body } if action == "thread.rewind" => http.ClientRequest.post("$server/api/threads/${path_part(id)}/rewind").with_json_body(body)
+        .Action { action, body, .. } if action == "people.remove" => http.ClientRequest.post("$server/api/people/remove").with_json_body(body)
+        .Action { action, body, .. } if action == "group.new" => http.ClientRequest.post("$server/api/groups").with_json_body(body)
+        .Action { action, id, .. } if action == "group.delete" => http.ClientRequest.delete("$server/api/groups/${path_part(id)}")
+        .Action { action, id, body } if action == "group.add" => http.ClientRequest.post("$server/api/groups/${path_part(id)}/members").with_json_body(body)
+        .Action { action, id, body } if action == "group.take" => http.ClientRequest.delete("$server/api/groups/${path_part(id)}/members/${path_part(user_in(body))}")
+        .Action { action, id, body } if action == "share.group" => http.ClientRequest.post("$server/api/workspaces/${path_part(id)}/share").with_json_body(body)
         .Action { action, .. } if action == "auth.connect-code" => http.ClientRequest.post("$server/api/auth/connect-code").with_json_body("{}")
         .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
@@ -281,5 +293,7 @@ pub fn refusal(status: u64, text: str) -> str {
     match status { 0 => "The server didn't answer.", 403 => "You can't do that here.", 404 => "The server can't do that yet.", _ => "The server refused it ($status)." }
 }
 
+/// The person in an action.
+fn user_in(body: str) -> str { try { text_at(std.json.Value.parse(body)?, "user_id") } catch { _ => "" } }
 /// The name in an action.
 fn new_name(body: str) -> str { try { text_at(std.json.Value.parse(body)?, "name") } catch { _ => "" } }

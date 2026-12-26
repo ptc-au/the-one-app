@@ -209,8 +209,26 @@ fn Work.turn_of(w: Work, id: str) -> Option<u64> { w.turns.find_index({ t => t.t
 /// What an agent's processes are known by. The device's key keeps two devices on one computer apart.
 fn thread_mark(d: Device, id: str) -> str { "${d.keys.sign_public[0..16]}.${id}" }
 
+/// Before the next prompt, forgets what people took out of the thread since the last one. An agent that only stayed for its
+/// background work still knows it, so that one ends.
+priv fn Work.heed_rewind(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
+    let at = w.turn_of(id)
+    if at is .Some(i) && !w.turns[i].run.is_resting() { return }
+    let s = ThreadLog.open(d, id)?
+    if s.waiting.is_empty() { return }
+    // Without an answer the frames can't go either. The server refuses them if they don't follow what it has.
+    let head = server_head(id) ?? return
+    if !s.follow_rewinds(head) { return }
+    s.is_running = false
+    s.keep(d)?
+    let Turn { run, .. } = w.turns.remove(at ?? return) ?? return
+    one.core.device_link.stop_marked([thread_mark(d, id)])
+    one.core.device_link.DriverRun.stop(move run)
+}
+
 /// Starts the thread's next prompt, unless its agent is still at work on the last one.
 fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
+    w.heed_rewind(d, id)?
     if w.turn_of(id) is .Some(at) { if !w.pass_on(d, id, at)? { return } }
     let s = ThreadLog.open(d, id)?
     if s.waiting.is_empty() { return }

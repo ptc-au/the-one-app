@@ -50,24 +50,33 @@ priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, thread_id: str
         if !with_skills { continue }
         // Skills can also be in a "Skills" workspace, and count for the workspace around it.
         let folders: Vec<str> = [place.clone()]
-        for w in workspaces { if text_at(w, "parent") == place && text_at(w, "name") == SKILLS_WORKSPACE && text_at(w, "type") == "workspace" { folders.push(text_at(w, "id")) } }
+        let closed: Vec<str> = []
+        for w in workspaces {
+            if text_at(w, "parent") != place || text_at(w, "name") != SKILLS_WORKSPACE || text_at(w, "type") != "workspace" { continue }
+            folders.push(text_at(w, "id"))
+            if bool_at(w, "private") { closed.push(text_at(w, "id")) }
+        }
+        // Everyone in a shared thread can read what its agent knows, so a private folder only counts when the agent may see it.
+        let reached: Vec<str> = if closed.is_empty() { [] } else { [text_at(t, "id") for t in things_reached(thread_id, "agent-skill")?] }
         for folder in folders {
             for t in things_in(folder, "agent-skill")? {
+                if closed.contains(folder) && !reached.contains(text_at(t, "id")) { continue }
                 let skill = read_skill(d, t) catch { Failure { message } => { c.problems.push(message); continue } }
                 c.skills.retain { s => s.name != skill.name }
                 c.skills.push(skill)
             }
         }
     }
-    if with_skills && places.len() > 1 { c.files = files_line(d, workspaces, places[places.len() - 2])? }
+    if with_skills && places.len() > 1 { c.files = files_line(d, workspaces, places[places.len() - 2], thread_id)? }
 }
 
 priv const MAX_LISTED_FILES: u64 = 20
 priv const MAX_LISTED_NAME: u64 = 80
 
 /// The files in a workspace and in the folders right inside it. Names are what anyone there typed, and nobody signed them,
-/// so an agent only gets them from a server this device trusts. From any other it gets the ids.
-priv fn files_line(d: Device, workspaces: Vec<std.json.Value>, place: str) -> str needs { Api } fails { Failure } {
+/// so an agent only gets them from a server this device trusts. From any other it gets the ids. Files that the thread's
+/// agent may not see are left out, also when this device's person can see them.
+priv fn files_line(d: Device, workspaces: Vec<std.json.Value>, place: str, thread_id: str) -> str needs { Api } fails { Failure } {
     let is_trusted = !d.shell_user.is_empty()
     let (title, folders): (str, Vec<str>) = ("", [place.clone()])
     for w in workspaces {
@@ -75,11 +84,11 @@ priv fn files_line(d: Device, workspaces: Vec<std.json.Value>, place: str) -> st
         if text_at(w, "parent") == place && text_at(w, "type") == "folder" { folders.push(text_at(w, "id")) }
     }
     let files: Vec<str> = []
+    let reached = things_reached(thread_id, "file")?
     for folder in folders {
-        if files.len() > MAX_LISTED_FILES { break }
-        for t in things_in(folder, "file")? {
+        for t in reached {
             let id = text_at(t, "id")
-            if !is_skill_name(id) { continue }
+            if text_at(t, "workspace") != folder || !is_skill_name(id) { continue }
             files.push(if is_trusted { "${one_line(text_at(t, "name"))} (${id})" } else { id })
         }
     }
@@ -97,6 +106,9 @@ priv fn one_line(name: str) -> str {
 }
 
 priv fn things_in(workspace: str, thing_type: str) -> Vec<std.json.Value> needs { Api } fails { Failure } { items_of(get("/api/things?workspace=${workspace}&type=${thing_type}")?) }
+
+/// The Things of a type that the agent of a thread may see.
+priv fn things_reached(thread_id: str, thing_type: str) -> Vec<std.json.Value> needs { Api } fails { Failure } { items_of(get("/api/things?thread=${thread_id}&type=${thing_type}")?) }
 
 /// What `tool` gives for a Thing, once this device may believe it. With a signature, only the signed payload counts.
 priv fn signed_text(d: Device, thing: std.json.Value, tool: str) -> std.json.Value needs { Api, one.core.crypto.Sodium } fails { Failure } {

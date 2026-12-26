@@ -359,7 +359,7 @@ test "only a thread's readers look in its repo, and only the device's owner chan
                     assert act(owner, "repo.commit", chat, "\"message\":\"m\",\"files\":[\"fine\",${quoted(path)}]").status == 400
                 }
                 let sha = "0123456789abcdef0123456789abcdef01234567"
-                assert get(look(chat, "commits"), lee).status == 404 && get(look(chat, "commit&sha=${sha}"), lee).status == 404
+                assert get(look(chat, "commits"), lee).status == 404 && get(look(chat, "branch_diff"), lee).status == 404 && get(look(chat, "commit&sha=${sha}"), lee).status == 404
                 for bad in ["", "HEAD", "abc", "--output=x", "0123456;id", "0123456..89abcde", "0123456%20-p", "0123456%0A", "${sha}${sha}", "0123456^"] { assert get(look(chat, "commit&sha=${bad}"), owner).status == 400 }
                 assert get(look(chat, "nope"), owner).status == 400 && get(look(link, "files"), owner).status >= 400
                 for (action, more) in [("repo.commit", "\"message\":\"m\",\"push\":true"), ("repo.write", "\"path\":\"a\",\"text\":\"x\""), ("repo.discard", "\"path\":\"a\""), ("repo.checkout", "\"branch\":\"main\""), ("repo.pull", "\"x\":1"), ("worktree.remove", "\"x\":1")] {
@@ -429,6 +429,7 @@ priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat
     out.push("${text_or(there, "cwd", "")} ${text_or(there, "branch", "")}")
     let sha = "0123456789abcdef0123456789abcdef01234567"
     out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=commits", "", "\"ok\":true,\"result\":{\"ok\":true,\"commits\":[]}")))
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=branch_diff", "", "\"ok\":true,\"result\":{\"ok\":true,\"base\":\"main\",\"branch\":\"fix\",\"files\":[],\"diff\":\"\"}")))
     out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=commit&sha=${sha}", "", "\"ok\":true,\"result\":{\"ok\":true,\"files\":[]}")))
     out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=branches", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.checkout", id_of(made.json), "\"branch\":\"fix/a\",\"create\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"fix/a\"}")))
@@ -498,6 +499,7 @@ test "a thread's repo, a new worktree and an allowed folder go through its devic
             "200 repo.worktree /w true true",
             "/trees/x one/x",
             "200 {\"ok\":true,\"commits\":[]} < repo.commits {\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"base\":\"main\",\"branch\":\"fix\",\"files\":[],\"diff\":\"\"} < repo.branch_diff {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"files\":[]} < repo.show {\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]} < repo.branches {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"fix/a\"} < repo.checkout {\"branch\":\"fix/a\",\"create\":true,\"cwd\":\"/trees/x\"}",

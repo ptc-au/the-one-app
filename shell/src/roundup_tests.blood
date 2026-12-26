@@ -213,9 +213,9 @@ test "a device that waits says so and shows its fingerprint, and the command to 
     send(mut a, .Connect { on: true })
     a.fetch_command()
     a.fetch_command()
-    assert sent(a) == "{\"action\":\"auth.connect-code\",\"id\":\"command\"}\n" && a.connect_command() == (if a.world.connect_hint.is_empty() { "one device run" } else { a.world.connect_hint.clone() })
+    assert sent(a) == "{\"action\":\"auth.connect-code\",\"id\":\"command\"}\n" && a.connect_command() == (if a.world.connect_hint.is_empty() { "one-v2 device run" } else { a.world.connect_hint.clone() })
     a.answered("auth.connect-code", TO_CONNECT, "", "one device --server https://x --code abc")
-    assert a.connect_command() == "one device --server https://x --code abc"
+    assert a.connect_command() == "one-v2 device --server https://x --code abc"
     a.todo = []
     a.fetch_command()
     assert a.todo.is_empty()

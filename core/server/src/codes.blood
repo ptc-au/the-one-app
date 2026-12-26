@@ -54,7 +54,8 @@ pub fn Core.exchange_code(mut c: Core, req: http.Request) -> http.Response needs
 pub fn Core.member_signin_link(mut c: Core, who: Who, user_id: str, asked_at: str) -> http.Response needs { Base } fails { Fault } {
     need_person(who)?
     if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can make a sign-in link for someone") }
-    let _ = try { c.store.get_user(user_id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is nobody with this id"), e => fail store_fault(e) }
+    let user = try { c.store.get_user(user_id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is nobody with this id"), e => fail store_fault(e) }
+    if user.removed_at.is_some() { fail conflict("${user.name} was removed from the network") }
     let code = c.new_code(user_id, DAY_MS)?
     c.audit(who.caller, "auth.signin_link", user_id)?
     json_ok("{\"ok\":true,\"code\":${quoted(code)},\"signin_link\":${quoted(signin_link(c.address(asked_at), code))}}").with_header("Cache-Control", "no-store")

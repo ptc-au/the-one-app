@@ -32,7 +32,7 @@ test "the branch can be picked in a narrow pane, whatever waits there" {
         assert near(all[0].w, 317.0) && all[1].w >= 24.0
         assert all[1].x + all[1].w <= all[0].x + all[0].w
         let found = false
-        for p in a.areas[a.at].panes() { if p.tab(p.active) is .Some(t) && t.view is .Diff { .. } { found = menu_rows(a, Menu { kind: .Tab, group: p.id, tab: t.id }, p).any({ x => x.label == "Branch" }) } }
+        for p in a.areas[a.at].panes() { if p.tab(p.active) is .Some(t) && t.view is .Diff { .. } { found = menu_rows(a, Menu { kind: .Tab, group: p.id, tab: t.id }, p).any({ x => x.label == "Branch" }) && menu_rows(a, Menu { kind: .Tab, group: p.id, tab: t.id }, p).any({ x => x.label == "All changes on the branch" }) } }
         assert found
     }
 }

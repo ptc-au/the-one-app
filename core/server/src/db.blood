@@ -3,16 +3,20 @@ namespace one.core.server
 // What the server keeps that `one.core.store` has no place for, in `<data_dir>/server.sqlite`.
 priv const SERVER_DB_FILE: str = "server.sqlite"
 
-priv const SERVER_SCHEMA: [str; 13] = [
+priv const SERVER_SCHEMA: [str; 14] = [
     "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
         sign_count INTEGER NOT NULL, rp_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
     // What an agent asked a person to type in. The Thing is a `server-encrypted` one with nothing in it yet.
     "CREATE TABLE IF NOT EXISTS secret_requests (thing_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, label TEXT NOT NULL,
         allow_json TEXT NOT NULL, created_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS secret_requests_by_thread ON secret_requests(thread_id, created_at)",
-    // Copies of what devices signed. The device decides the order.
+    // Copies of what devices signed. The device decides the order. Core only adds the end of a turn that no device will end
+    // any more: such a row has no `device_id`, and the `hash` of the one before it, so the devices' chain goes on from there.
     "CREATE TABLE IF NOT EXISTS transcript (thread_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
         content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (thread_id, seq))",
+    // Where a transcript was cut off, for the devices that still remember what came after. `next_seq` is what
+    // `Core.transcript_head` gave right after.
+    "CREATE TABLE IF NOT EXISTS thread_rewinds (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, next_seq INTEGER NOT NULL)",
     // What a thread shows that no device has signed. `after_seq` is the transcript frame it comes after. A line
     // from Core that is `about` a message goes when that message does.
     "CREATE TABLE IF NOT EXISTS thread_messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, after_seq INTEGER NOT NULL,

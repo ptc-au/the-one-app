@@ -232,13 +232,13 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         v.button_box("press", label, .Fill, .Fill, st, move m)
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
-        if menu is .Some(_) || tip is .Some(_) || here is .Some(_) { v.on_input { move ev => press_reply(ev, menu, tip, here) } }
+        if menu is .Some(_) || tip is .Some(_) || here is .Some(_) { hear(mut v) { move ev => press_reply(ev, menu, tip, here) } }
         if !row.is_empty() { v.on_drag { ev => .Some(Msg.DragRow { id: row.clone(), ev }) } }
         if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
     } else {
         v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill })
         // What can't be pressed says why.
-        if tip is .Some(_) { v.on_input { move ev => press_reply(ev, .None, tip) } }
+        if tip is .Some(_) { hear(mut v) { move ev => press_reply(ev, .None, tip) } }
     }
     let top = v.open_row("face", ui.Box { w: if face.w is .Hug { .Hug } else { .Fill }, h: if face.h is .Hug { .Hug } else { .Fill }, ..face })
     if live { v.decorative() }
@@ -246,6 +246,27 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
     v.end(move top)
     v.end(move all)
 }
+
+/// Listens to what happens on a part of the window. Every part that listens has to go through here, except one that scrolls
+/// by itself: the innermost one is the only one that hears the wheel, and Blood's own step for it is far too small.
+pub fn hear(mut v: ui.View<Msg>, reply: |move ui.InputEvent| -> ui.Reply<Msg>) {
+    v.on_input { move ev =>
+        let answer = reply(move ev.clone())
+        if answer is .Pass && ev.kind is .Wheel { dy, precise, .. } && notches(dy, precise) != 0.0 { ui.Reply.Send(Msg.Roll { dy }) } else { move answer }
+    }
+}
+
+/// How far one notch of a wheel is on Linux and Windows, as Blood tells it.
+const NOTCH: f32 = 24.0
+/// How many lines one notch goes.
+pub const NOTCH_LINES: f32 = 3.0
+/// How many whole notches a wheel turned. 0 for a trackpad, which sends every other distance and is right as it is.
+pub fn notches(dy: f32, precise: bool) -> f32 {
+    let n = dy / NOTCH
+    if precise || n != n.trunc() { 0.0 } else { n }
+}
+/// How far the wheel moves what is under it. A Mac has its own pace, which gets faster by itself.
+pub fn App.paced(a: App, dy: f32, precise: bool = false) -> f32 { if !a.is_mac && notches(dy, precise) != 0.0 { dy * NOTCH_LINES } else { dy } }
 
 /// A right click opens the button's menu, and a button that is there for a menu opens `here` right under itself. Resting on
 /// it shows its name.
@@ -420,12 +441,15 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
     for name in ["browser", "git-branch", "laptop", "desktop-tower", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
-    out.push(("archive", EDGE))
+    for name in ["archive", "lock-simple"] { out.push((name.clone(), EDGE)) }
     out.push(("archive", T2))
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))
     out
 }
+
+/// Whether an icon is also drawn at 12 points, and not only at 16.
+pub fn drawn_small(name: str, rgb: u32) -> bool { " caret-down caret-right x check plus arrow-up arrow-down ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check") }
 
 /// One tinted icon as RGBA, cut from the coverage atlas.
 pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32, side: u64) -> Vec<u8> {

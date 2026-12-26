@@ -464,11 +464,11 @@ test "a snapshot stops at the last row that fits" {
 
 test "a picture is told apart from the last one" {
     let raw = b"{\"id\":3,\"result\":{\"data\":\"QUJD\"}}"
-    let (frame, picture) = picture_in(raw, "image/png")?
+    let (frame, picture) = picture_in(raw, "image/png") ?? ("", "")
     assert text_at(parsed(picture), "data") == "QUJD" && text_at(parsed(picture), "frame") == frame && text_at(parsed(picture), "mime") == "image/png"
-    let (other, _) = picture_in(b"{\"id\":3,\"result\":{\"data\":\"QUJE\"}}", "image/png")?
-    assert other != frame && picture_in(raw, "image/png")?.0 == frame
-    assert (try picture_in(b"{\"id\":3,\"result\":{}}", "image/png")) is .Err(_)
+    let (other, _) = picture_in(b"{\"id\":3,\"result\":{\"data\":\"QUJE\"}}", "image/png") ?? ("", "")
+    assert other != frame && picture_in(raw, "image/png") is .Some((again, _)) && again == frame
+    assert picture_in(b"{\"id\":3,\"result\":{}}", "image/png") is .None && picture_in(b"{\"id\":3,\"result\":{\"data\":\"\"}}", "image/png") is .None
 }
 
 /// A tab in front whose picture "5" was taken at 1000, for a caller that named no format.
@@ -554,6 +554,69 @@ test "input, scrolling, a new page and a new size make the next picture a new on
         h.engines[0].on_event(navigated("T", "T", ""))
         assert !h.engines[0].tabs[0].sight.is_current(1100)
     }
+}
+
+/// Takes the picture up to Chrome's drawing, without waiting between two tries.
+fn draw_up(mut h: Host, mut s: Shot) needs { Work } fails { Failure } {
+    s.from_ms = 0
+    for _ in 0..4 {
+        if s.step == .Draw && s.ask != 0 { return }
+        let was = s.ask
+        let _ = h.step_shot("T", mut s)?
+        if s.ask != 0 && s.ask != was && s.step != .Draw { answer(mut h.engines[0], s.ask, "\"result\":{}") }
+    }
+}
+
+test "whatever Chrome says about a page it can't draw just now passes" {
+    provide { std.sys.Host, std.os.Libc, StopNever } {
+        let h = Host.new()
+        defer Host.close(move h)
+        h.engines.push_linear(deaf_engine()?)
+        let failures: Vec<str> = ["\"result\":{}", "\"result\":{\"data\":\"\"}"]
+        for words in ["Unable to capture screenshot", "Cannot take screenshot with 0 width.", "Target closed", "Inspected target navigated or closed", "Frame was detached", "Internal error", "Not attached to an active page"] {
+            failures.push("\"error\":{\"code\":-32000,\"message\":\"$words\"}")
+        }
+        for says in failures {
+            // Who polls keeps the picture. The old one no longer passes for the page, so the next poll draws it anew.
+            h.engines[0].tabs = [seen_tab()?]
+            let poll = Shot { params: parsed("{\"since\":\"5\"}") }
+            draw_up(mut h, mut poll)?
+            assert h.engines[0].tabs[0].sight.strokes == 0
+            answer(mut h.engines[0], poll.ask, says)
+            assert (h.step_shot("T", mut poll)? ?? "") == "{\"frame\":\"5\",\"unchanged\":true}"
+            assert !h.engines[0].tabs[0].sight.is_current(now_ms()) && !h.engines[0].tabs[0].sight.is_current(now_ms() + AWAKE_MS)
+            let next = Shot { params: parsed("{\"since\":\"5\"}") }
+            draw_up(mut h, mut next)?
+            answer(mut h.engines[0], next.ask, "\"result\":{\"data\":\"QUJD\"}")
+            assert (h.step_shot("T", mut next)? ?? "").contains("\"data\":\"QUJD\"")
+
+            // Anyone else waits for it, up to a point, and never hears Chrome's own words.
+            h.engines[0].tabs = [seen_tab()?]
+            let shot = Shot { params: parsed("{}") }
+            for n in 1..SHOT_TRIES {
+                draw_up(mut h, mut shot)?
+                answer(mut h.engines[0], shot.ask, says)
+                assert h.step_shot("T", mut shot)? is .None && shot.tries == n && shot.from_ms > now_ms()
+            }
+            let last = shot.clone()
+            draw_up(mut h, mut shot)?
+            answer(mut h.engines[0], shot.ask, "\"result\":{\"data\":\"QUJD\"}")
+            assert (h.step_shot("T", mut shot)? ?? "").contains("\"data\":\"QUJD\"")
+            draw_up(mut h, mut last)?
+            answer(mut h.engines[0], last.ask, says)
+            assert (try h.step_shot("T", mut last)) is .Err(Failure { message }) && message == SLOW
+        }
+        // A size that no page can have is the caller's mistake, and stays one.
+        h.engines[0].tabs = [seen_tab()?]
+        let wrong = Shot { params: parsed("{\"since\":\"5\",\"width\":7,\"height\":7}") }
+        let _ = h.step_shot("T", mut wrong)?
+        answer(mut h.engines[0], wrong.ask, "\"error\":{\"code\":-32602,\"message\":\"Width must be less\"}")
+        assert (try h.step_shot("T", mut wrong)) is .Err(Failure { message }) && message == "Width must be less"
+    }
+}
+
+test "a picture is tried again a little later each time" {
+    assert [retry_ms(n) for n in 1..SHOT_TRIES] == [60, 85, 110, 135, 150]
 }
 
 test "a picture is dropped when nobody asks for one, or its tab closes" {

@@ -261,7 +261,11 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     // Batch-load reference tables once instead of N+1 per workspace/device/member.
     let all_users = try { c.store.list_users()? } catch { e => fail store_fault(e) }
     let users_by_id: Map<str, one.core.store.User> = Map.new()
-    for u in all_users { users_by_id.insert(u.id.clone(), u.clone()) }
+    let owners: Vec<NetworkOwner> = []
+    for u in all_users {
+        users_by_id.insert(u.id.clone(), u.clone())
+        if u.is_owner && u.removed_at is .None { owners.push(NetworkOwner { id: u.id.clone(), name: u.name.clone(), parties: try { c.store.parties_of_user(u.id)? } catch { e => fail store_fault(e) } }) }
+    }
     let all_groups = try { c.store.list_groups()? } catch { e => fail store_fault(e) }
     let group_names: Map<str, str> = Map.new()
     for g in all_groups { group_names.insert(g.id.clone(), g.name.clone()) }
@@ -352,7 +356,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                     invites.push("{\"id\":${quoted(inv.code)},\"workspace\":${quoted(n.id)},\"code\":${quoted(inv.code)},\"role\":${quoted(inv.role)},\"created_at\":${inv.created_at},\"expires_at\":${inv.expires_at},\"by\":${quoted(by_name)},\"link\":${quoted(invite_link(server, inv.code))}}")
                 }
             }
-            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, mut members)
+            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, owners, mut members)
             continue
         }
         if n.is_workspace {
@@ -369,7 +373,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                     invites.push("{\"id\":${quoted(inv.code)},\"workspace\":${quoted(n.id)},\"code\":${quoted(inv.code)},\"role\":${quoted(inv.role)},\"created_at\":${inv.created_at},\"expires_at\":${inv.expires_at},\"by\":${quoted(by_name)},\"link\":${quoted(invite_link(server, inv.code))}}")
                 }
             }
-            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, mut members)
+            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, owners, mut members)
             continue
         }
         let config = n.config()
@@ -435,7 +439,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             }
         }
         if !is_net_owner && d.user_id != who.user_id { continue }
-        if d.status == "revoked" { continue }
+        // An agent hears of a device only where it sees the device's Thing.
+        if d.status == "revoked" || (who.caller is .Agent { .. } && !roles.contains(d.id)) { continue }
         let dplace = node_parent.lookup(d.id) ?? ""
         let owner_name = match users_by_id.get_view(d.user_id) { .Some(u) => u.name.clone(), .None => "" }
         let fp = match fingerprints.lookup(d.id) {
@@ -451,19 +456,36 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
     let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
     let is_here = is_loopback(server) && is_dev_owner && (std.sys.Fs.exists(std.path.join(c.cfg.data_dir, OWNER_TOKEN_FILE)) ?? false)
+    // Everyone the network ever had is only for its owner. The groups are for whoever shares something with one.
+    let people = if is_net_owner { ["{\"id\":${quoted(u.id)},\"email\":${quoted(u.email)},\"name\":${quoted(u.name)},\"role\":${quoted(if u.is_owner { "owner" } else { "member" })},\"removed\":${u.removed_at.is_some()}}" for u in all_users] } else { [] }
+    let groups: Vec<str> = []
+    if !(who.caller is .Agent { .. }) {
+        for g in all_groups {
+            let member_ids: Vec<str> = []
+            for p in try { c.store.list_group_members(g.id)? } catch { e => fail store_fault(e) } { if p is .User { id: member } { member_ids.push(quoted(member)) } }
+            groups.push("{\"id\":${quoted(g.id)},\"name\":${quoted(g.name)},\"member_ids\":${json_list(member_ids)}}")
+        }
+    }
     let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
-    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(arch_threads)},\"archived_things\":${json_list(arch_things)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${json_list(catalog_items)}}"
+    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(arch_threads)},\"archived_things\":${json_list(arch_things)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${json_list(catalog_items)},\"people\":${json_list(people)},\"groups\":${json_list(groups)}}"
 }
 
+/// Someone who gets into every workspace that no private one is around, without a role there. `parties` is them and their groups.
+priv struct NetworkOwner { id: str, name: str, parties: Vec<one.core.store.Party> }
+
+/// Who can get into the workspace `id`: whoever has a role there or above, and the network's owners.
 priv fn push_members_fast(
     id: str,
     ws_by_id: Map<str, one.core.store.Workspace>,
     ws_roles: Map<str, Vec<one.core.store.RoleRow>>,
     users_by_id: Map<str, one.core.store.User>,
     group_names: Map<str, str>,
+    owners: Vec<NetworkOwner>,
     mut out: Vec<str>,
 ) {
     let seen: Vec<one.core.store.Party> = []
+    let shut_out: Vec<one.core.store.Party> = []
+    let is_open = false
     let at: Option<str> = .Some(id.clone())
     while at is .Some(here) {
         let .Some(w) = ws_by_id.get_view(here) else { break }
@@ -471,6 +493,7 @@ priv fn push_members_fast(
             for r in rows.view_of() {
                 if seen.contains(r.party) { continue }
                 seen.push(r.party.clone())
+                if r.role == "none" { shut_out.push(r.party.clone()) }
                 let (name, kind, party_id) = match r.party {
                     .User { id: uid } => (match users_by_id.get_view(uid) { .Some(u) => u.name.clone(), .None => "" }, "user", uid.clone()),
                     .Group { id: gid } => (group_names.lookup(gid) ?? "", "group", gid.clone()),
@@ -478,7 +501,14 @@ priv fn push_members_fast(
                 out.push("{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
             }
         }
+        is_open = !w.is_private && w.parent_id is .None
         at = if w.is_private { .None } else { w.parent_id.clone() }
+    }
+    // Nothing private is on the way up, so the network's owners get in as well.
+    if !is_open { return }
+    for o in owners {
+        if seen.contains(one.core.store.Party.user(o.id)) || o.parties.any({ p => shut_out.contains(p) }) { continue }
+        out.push("{\"id\":${quoted(o.id)},\"workspace\":${quoted(id)},\"name\":${quoted(o.name)},\"kind\":\"user\",\"role\":\"owner\",\"inherited\":true}")
     }
 }
 
@@ -622,25 +652,6 @@ pub fn Core.is_thread(c: Core, n: Node) -> bool {
     n.type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf && text_at(n.config(), "driver").is_some()
 }
 
-/// Who has a role in a workspace, given there or from above. Roles from above stop at a private one.
-pub fn Core.members_json(mut c: Core, id: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
-    let out: Vec<str> = []
-    let seen: Vec<one.core.store.Party> = []
-    let at: Option<str> = .Some(id.clone())
-    while at is .Some(here) {
-        let w = try { c.store.get_workspace(here)? } catch { e => fail store_fault(e) }
-        for r in try { c.store.list_roles_on(.Workspace, here)? } catch { e => fail store_fault(e) } {
-            if seen.contains(r.party) { continue }
-            seen.push(r.party.clone())
-            let (name, kind) = c.party_name(r.party)?
-            let party_id = match r.party { .User { id } | .Group { id } => id.clone() }
-            out.push("{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
-        }
-        at = if w.is_private { .None } else { w.parent_id.clone() }
-    }
-    out
-}
-
 /// The invites to a workspace that still let someone in, for its admins. A used one is gone from here, and so is one whose
 /// sender can't invite people any more. `server` is where the links lead. An invite's id is its code.
 pub fn Core.invites_json(mut c: Core, who: Who, id: str, server: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
@@ -664,20 +675,6 @@ pub fn Core.party_name(mut c: Core, p: one.core.store.Party) -> (str, str) needs
             .Group { id } => (c.store.get_group(id)?.name.clone(), "group"),
         }
     } catch { e => fail store_fault(e) }
-}
-
-/// The caller's devices and the grants that go with them. The network's owner sees everyone's. `workspace` is `""` when
-/// the device's Thing isn't in `seen`, which is all that the caller sees.
-pub fn Core.devices_json(mut c: Core, who: Who, seen: Vec<Node>) -> (Vec<str>, Vec<str>) needs { Base } fails { Fault } {
-    let devices: Vec<str> = []
-    let grants: Vec<str> = []
-    for (d, user) in c.devices_seen(who)? {
-        if d.status == "revoked" { continue }
-        let place = match seen.find_index({ n => n.id == d.id }) { .Some(i) => seen[i].parent_id.clone() ?? "", .None => "" }
-        devices.push("{\"id\":${quoted(d.id)},\"workspace\":${quoted(place)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
-        grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(user)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
-    }
-    (devices, grants)
 }
 
 // --- Actions ---
@@ -793,11 +790,17 @@ pub fn Core.thread_to_make(mut c: Core, who: Who, workspace: str, body: std.json
 }
 
 /// Makes a Folder called `name` in `parent`, or a top-level Space when that's `""`. With `private`, the people in `parent`
-/// don't get in.
+/// don't get in. Without it, `private_unless_said` decides.
 pub fn Core.new_workspace(mut c: Core, who: Who, parent: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
     let above: Option<str> = if parent.is_empty() { .None } else { .Some(c.need_folder(who.caller, parent, .Editor)?.id.clone()) }
-    let is_private = if body.get_first_view("private").is_some() { need_bool(body, "private")? } else { false }
+    let is_private = c.private_unless_said(who.caller, parent, body)?
     c.create(who.caller, plain_workspace(above, need_text(body, "name")?, is_private))?.id.clone()
+}
+
+/// Whether a new workspace is private: what `body` says, or else only a Space that someone makes for themselves at the top.
+/// The network's owner gets into any other, and nobody expects that of their own Space.
+pub fn Core.private_unless_said(mut c: Core, caller: one.core.world.Caller, parent: str, body: std.json.Value) -> bool needs { std.sys.Fs } fails { Fault } {
+    maybe_bool_at(body, "private")? ?? (parent.is_empty() && !c.is_network_owner(caller)?)
 }
 
 /// Makes a Thing of `type` called `name` in `workspace`, with `config` as its settings if there are any.
@@ -888,8 +891,8 @@ pub fn Core.address_from(mut c: Core, who: Who, widget: str, to: str) -> str nee
 pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     match action {
         "thing.save" => c.save_toml(who.caller, id, need_text(body, "toml")?, revision_in(body)?)?,
-        "share.set" => c.share(who, id, need_text(body, "name")?, need_role(need_text(body, "role")?)?)?,
-        "share.add" => c.share(who, id, need_text(body, "name")?, need_role(maybe_text_at(body, "role")? ?? "member")?)?,
+        "share.set" => c.share(who, id, c.find_party(need_text(body, "name")?)?, need_role(need_text(body, "role")?)?)?,
+        "share.add" => c.share(who, id, c.find_party(need_text(body, "name")?)?, need_role(maybe_text_at(body, "role")? ?? "member")?)?,
         "share.remove" => c.unshare(who, id, need_text(body, "name")?)?,
         "thread.approve" => c.approve_from_shell(who, id, body)?,
         "thread.answer" => c.answer_from_shell(who, id, body)?,
@@ -993,11 +996,10 @@ priv fn Core.is_by(mut c: Core, user_id: str, n: Node) -> bool needs { std.sys.F
 }
 
 /// Gives a person or group a role in a workspace, or shuts them out with `none`.
-pub fn Core.share(mut c: Core, who: Who, id: str, name: str, role: one.core.world.Role) needs { Base } fails { Fault } {
+pub fn Core.share(mut c: Core, who: Who, id: str, party: one.core.store.Party, role: one.core.world.Role) needs { Base } fails { Fault } {
     need_person(who)?
     let w = c.need(who.caller, id, .Admin)?
     if !w.is_workspace { fail bad_request("a role is given on a workspace") }
-    let party = c.find_party(name)?
     try { c.store.set_role(.Workspace, id, party, role.name())? } catch { e => fail store_fault(e) }
     // Nobody could undo it if the last admin left.
     if c.role(who.caller, id)? < .Admin {
@@ -1032,6 +1034,7 @@ pub fn Core.find_party(mut c: Core, name: str) -> one.core.store.Party needs { s
     let is_email = name.contains("@")
     try {
         for u in c.store.list_users()? {
+            if u.removed_at.is_some() { continue }
             if u.email == name || (!is_email && (u.id == name || u.username == name || u.name == name)) { found.push(one.core.store.Party.user(u.id)) }
         }
         for g in c.store.list_groups()? {
@@ -1083,9 +1086,9 @@ pub fn Core.submit_secret(mut c: Core, who: Who, id: str, body: std.json.Value) 
     let thing_id = text_or(body, "secret", id)
     let n = c.need(who.caller, thing_id, .Editor)?
     if n.type_id != one.core.store.SERVER_ENCRYPTED { fail bad_request("'${n.title}' doesn't hold a secret") }
-    let asked = c.rows("SELECT allow_json FROM secret_requests WHERE thing_id = ? AND thread_id = ?", [text(thing_id), text(id)])?
-    let allow = if !asked.is_empty() {
-        try { std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 0))? } catch { std.json.Bad { .. } => fail Fault { status: 500, message: "the request is damaged" } }
+    let asked = c.rows("SELECT thread_id, label, allow_json FROM secret_requests WHERE thing_id = ?", [text(thing_id)])?
+    let allow = if !asked.is_empty() && cell(asked[0], 0) == id {
+        try { std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? } catch { std.json.Bad { .. } => fail Fault { status: 500, message: "the request is damaged" } }
     } else if thing_id == id {
         allow_rules_in(n.config(), "allow")?
     } else {
@@ -1096,6 +1099,19 @@ pub fn Core.submit_secret(mut c: Core, who: Who, id: str, body: std.json.Value) 
     let _ = c.write("DELETE FROM secret_requests WHERE thing_id = ?", [text(thing_id)])?
     c.audit(who.caller, "secret.submit", thing_id)?
     c.announce_secret(who.caller, thing_id)?
+    if !asked.is_empty() { c.go_on_with_secret(who, cell(asked[0], 0), cell(asked[0], 1), places_said(allow))? }
+}
+
+/// Tells the agent that asked for a secret that it's there, so it goes on by itself. A device only takes messages from its own
+/// person, so when somebody else typed the secret in, the thread just says it.
+priv fn Core.go_on_with_secret(mut c: Core, who: Who, thread_id: str, label: str, places: str) needs { Base } fails { Fault } {
+    let .Some(n) = c.node(thread_id)? else { return }
+    let said = "The requested secret '${label}' has been saved and is now available for ${places}."
+    let device = text_or(n.config(), "device", "")
+    if device.is_empty() || c.role(who.caller, n.id)? < .Editor || c.owner_of(who.user_id, device)? == .SomeoneElse { return c.tell(n.id, said)? }
+    let id = c.keep_message(n.id, "user", "{\"text\":${quoted("${said} Continue.")}}", who.user_id, "", true)?
+    // The secret is saved whatever happens to the message, which waits here for its next try.
+    if (try c.send_message(id)) is .Err(f) { c.tell_about(n.id, id, "The agent doesn't know yet: ${f.message}")? }
 }
 
 pub fn Core.decline_secret(mut c: Core, who: Who, thread_id: str, thing_id: str) needs { Base } fails { Fault } {

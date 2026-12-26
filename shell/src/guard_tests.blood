@@ -33,14 +33,12 @@ test "a secret can only be typed in its own field" {
     let ask = place_of(a, in_chat(a, ["foot", "ask"]))
     let box = place_of(a, in_chat(a, ["foot", "composer"]))
     assert ask is .Some(over) && box is .Some(under) && over.y + over.h <= under.y
-    // The message box still works once it is picked, and says that what is sent waits.
-    assert composer_hint(a.world.threads[thread_at(a, "s1")], a.chats[c]) == "Add to the queue"
+    // The message box can still be written in once it is picked, but nothing leaves it before the secret is dealt with.
     a.keys_moved(in_chat(a, ["foot", "composer", "say"]))
     assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"])) && !a.in_secret(a.areas[a.at].focused)
     a.insert(.Draft { thread: "s1" }, "And run the tests")
     send(mut a, .Send { thread: "s1" })
-    assert sent(a).contains("And run the tests")
-    a.answered("thread.send", "s1", "", "")
+    assert !sent(a).contains("And run the tests")
     a.keys_moved(ui.Id.none())
     no_secret(mut a)
     assert place_of(a, in_chat(a, ["foot", "composer"])) is .Some(_) && a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"]))

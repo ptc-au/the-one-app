@@ -252,9 +252,12 @@ fn Sheet.settled(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading) {
                 if !rows.is_empty() && rows[rows.len() - 1].2 == text { rows[rows.len() - 1].3 += 1 } else { rows.push((s.turns[i].id.clone(), ok, text, 1)) }
             }
             let said = said_line(t)
+            // The transcript can be without the answer. What was answered here has it.
+            for x in r.told { if !said.is_empty() && x.thread == s.id && t.asked(x.asked) { said = x.text.clone() } }
             if !said.is_empty() { rows.push((s.turns[i].id.clone(), true, said, 1)) }
         }
-        for x in r.told { if x.thread == s.id && x.after == s.turns[i].id && !s.tells(x.asked) { rows.push((s.turns[i].id.clone(), !x.text.starts_with("Skipped"), x.text.clone(), 1)) } }
+        // More than one part of a message can have its name, so what came after it goes under the last one.
+        for x in r.told { if x.thread == s.id && x.after == s.turns[i].id && !s.turns[i + 1..].any({ y => y.id == x.after }) && !s.tells(x.asked) { rows.push((s.turns[i].id.clone(), !x.text.starts_with("Skipped"), x.text.clone(), 1)) } }
     }
     for n in 0..rows.len() {
         let (id, ok, text, times) = rows[n].clone()
@@ -265,7 +268,9 @@ fn Sheet.settled(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading) {
 /// The tool Claude asks its questions with.
 const ASK_TOOL: str = "AskUserQuestion"
 /// Whether the transcript itself has the answer to a question.
-fn Thread.tells(s: Thread, asked: str) -> bool { s.turns.any({ x => x.tool is .Some(t) && t.input.contains(quoted(asked)) && !said_line(t).is_empty() }) }
+fn Thread.tells(s: Thread, asked: str) -> bool { s.turns.any({ x => x.tool is .Some(t) && t.asked(asked) && !said_line(t).is_empty() }) }
+/// Whether this is the tool that asked a question. Core can leave out what a tool was given, and then its title has the question.
+fn Tool.asked(t: Tool, question: str) -> bool { t.name == ASK_TOOL && (t.input.contains(quoted(question)) || (!t.title.trim().is_empty() && first_line(t.title) == first_line(question))) }
 /// "Answered: Which one? This one", from what Claude was told. Empty for every other tool, and while nobody answered.
 pub fn said_line(t: Tool) -> str {
     if t.name != ASK_TOOL || (t.status != "ok" && !t.status.is_empty()) { return "" }

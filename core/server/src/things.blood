@@ -115,24 +115,37 @@ pub fn Core.need(mut c: Core, caller: one.core.world.Caller, id: str, needed: on
 
 /// The Thing or workspace, for a caller who may change it. What tells agents what to do takes the admin role, because
 /// a signature alone doesn't stop anyone from moving it, deleting it or putting an old one back. The Thing of a device
-/// takes a say over the device.
+/// takes a say over the device. An agent may also change what it made itself.
 pub fn Core.need_to_change(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+    if c.node(id)? is .Some(own) && c.is_agents_own(caller, own)? { return own }
     let n = c.need(caller, id, .Editor)?
     if n.type_id == one.core.store.DEVICE { c.need_device_say(caller, n)? }
     if c.shape_of(n.type_id).is_signed { c.need(caller, id, .Admin)? } else { n }
 }
 
+/// Whether an agent of this very thread made `n`, still sees it, and works for someone who could change it. Never for what
+/// holds a secret, tells agents what to do or stands for a device.
+priv fn Core.is_agents_own(mut c: Core, caller: one.core.world.Caller, n: Node) -> bool needs { std.sys.Fs } fails { Fault } {
+    let .Agent { thread_id, user_id } = caller else { return false }
+    let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
+    if n.is_workspace || is_secret || n.type_id == one.core.store.DEVICE || c.shape_of(n.type_id).is_signed { return false }
+    if try { c.store.get_thing(n.id)?.created_by_thread } catch { e => fail store_fault(e) } != .Some(thread_id.clone()) { return false }
+    c.role_on_node(caller, n.id)? != .None && c.role_on_node(.User { user_id: user_id.clone() }, n.id)? >= .Editor
+}
+
 /// The permissions an agent has on a Thing beyond its own role, because the Thing's type gives them to agents too. Only in
-/// the workspace that its thread is in or below that, only what its person could do as an editor, and never on what holds
+/// the workspace that its thread is in or below that, or on what it made itself. Only what its person could do as an editor, and never on what holds
 /// a secret or tells agents what to do.
 pub fn Core.agent_permissions(mut c: Core, caller: one.core.world.Caller, n: Node) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let .Agent { user_id, .. } = caller else { return [] }
     let shape = c.shape_of(n.type_id)
     if n.is_workspace || !is_for_agents(shape) { return [] }
-    let home = c.home_of_agent(caller)?
-    if home.is_empty() { return [] }
-    let at = try { c.store.get_workspace(n.parent_id ?? "")? } catch { _ => return [] }
-    if !at.path_ids().contains(home) || c.role_on_node(caller, n.id)? == .None { return [] }
+    if !c.is_agents_own(caller, n)? {
+        let home = c.home_of_agent(caller)?
+        if home.is_empty() { return [] }
+        let at = try { c.store.get_workspace(n.parent_id ?? "")? } catch { _ => return [] }
+        if !at.path_ids().contains(home) || c.role_on_node(caller, n.id)? == .None { return [] }
+    }
     agents_get(shape, c.role_on_node(.User { user_id: user_id.clone() }, n.id)?)
 }
 
@@ -366,6 +379,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
             c.store.create_thing(one.core.store.NewThing {
                 workspace_id: new.parent_id.clone() ?? "", thing_type: new.type_id.clone(), name: title.clone(),
                 config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(), pinned, favorite,
+                created_by_thread: match caller { .Agent { thread_id, .. } => .Some(thread_id.clone()), _ => .None },
             }, by)?.id.clone()
         }
         c.audit(caller, "thing.create", made)?
@@ -379,11 +393,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
 
 /// The network's top workspace, which holds the shared Spaces: the first one made at the top. `""` before there is any.
 pub fn Core.top_workspace(mut c: Core) -> str needs { std.sys.Fs } fails { Fault } {
-    let first: Option<one.core.store.Workspace> = .None
-    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
-        if w.parent_id is .None && (first is .None || (first is .Some(f) && w.created_at < f.created_at)) { first = .Some(w.clone()) }
-    }
-    match first { .Some(w) => w.id.clone(), .None => "" }
+    one.core.world.top_workspace(try { c.store.list_workspaces()? } catch { e => fail store_fault(e) }) ?? ""
 }
 
 /// A Space or a Folder. Which of the two it is follows from where it is.
@@ -469,12 +479,12 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
 }
 
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
-/// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in. A Thing that has to
-/// be signed takes the admin role on all three. A Space stays at the top, and a Folder stays inside one. Whoever has a say over a device takes it wherever they may add Things.
+/// where it goes. When people who see it now could lose it, because it goes to another Space or into a private workspace, it
+/// takes the admin role where it is. A workspace that changes Space, or goes in or out of a private one, takes the admin role on itself,
+/// because that changes who gets in. A Thing that has to be signed takes the admin role on all three. A Space stays at the top, and a Folder stays inside one. Whoever has a say over a device takes it wherever they may add Things.
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.type_id == one.core.store.DEVICE { let _ = c.need_folder(caller, to, c.role_to_add(n.type_id, to)?)?; return }
-    if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
     let is_plain = n.is_workspace && n.type_id == PLAIN_WORKSPACE
     let top = c.top_workspace()?
     if is_plain && (n.parent_id is .None || n.parent_id == .Some(top.clone())) { fail bad_request("'${n.title}' is a Space, and a Space can't go inside another one") }
@@ -484,6 +494,10 @@ pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: 
     let into = c.need(caller, to, around)?
     if !into.is_workspace { fail bad_request("'${into.title}' is not a workspace") }
     if is_plain && to == top { fail bad_request("'${n.title}' is a Folder, so it goes in a Space or another Folder") }
+    if n.is_workspace && (c.leaves_people_out(from, to, top)? || c.leaves_people_out(to, from, top)?) { let _ = c.need(caller, id, .Admin)? }
+    if c.leaves_people_out(from, to, top)? && c.role(caller, from)? < .Admin {
+        fail forbidden("people here could lose '${n.title}' that way, so this needs the admin role on '${c.need(caller, from, .Viewer)?.title}'")
+    }
     try {
         if n.is_workspace {
             let w = c.store.get_workspace(to)?
@@ -495,6 +509,18 @@ pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: 
         Fault { status, message } => fail Fault { status, message },
         e => fail store_fault(e),
     }
+}
+
+/// Whether what moves from one workspace to another can get out of reach for people who have it now: it changes Space, or goes
+/// into a private workspace that it wasn't in.
+priv fn Core.leaves_people_out(mut c: Core, from: str, to: str, top: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    try {
+        let (old, new) = (c.store.get_workspace(from)?, c.store.get_workspace(to)?)
+        if one.core.world.space_of(old, .Some(top.clone())) != one.core.world.space_of(new, .Some(top.clone())) { return true }
+        let around = old.path_ids()
+        for id in new.path_ids() { if !around.contains(id) && c.store.get_workspace(id)?.is_private { return true } }
+        false
+    } catch { e => fail store_fault(e) }
 }
 
 /// Moves a Thing or workspace into the workspace `to`. It keeps its id, its data and its connections.

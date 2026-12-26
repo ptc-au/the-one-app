@@ -158,7 +158,8 @@ test "a right click on a message copies it" {
     let key = ""
     for b in a.pages[p].blocks { if key.is_empty() && b.of_turn(first.id) { key = b.key.clone() } }
     let rows = a.message_rows("s1", key)
-    assert rows.len() == 1 && rows[0].label == "Copy" && rows[0].msg is .Some(m) && m is .CopyText { text, .. } && text == first.text
+    assert [x.label.clone() for x in rows] == ["Copy", "Rewind to here"]
+    assert rows[0].msg is .Some(m) && m is .CopyText { text, .. } && text == first.text
     assert a.message_rows("s1", "nothing").is_empty()
     // A pane of a split says how to close it.
     send(mut a, .SplitHere)

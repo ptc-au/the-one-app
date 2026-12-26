@@ -6,7 +6,7 @@ usage: smoke.py [SIDECAR_BINARY] [PNG_OUT] [--only PART,PART]
 Every part has its own sidecar and data folder. `ALONE` run first, one at a time. The
 others then run at the same time.
 """
-import argparse, base64, concurrent.futures, contextlib, http.server, json, os, signal, socket, struct, subprocess, sys, tempfile, threading, time, traceback
+import argparse, base64, concurrent.futures, contextlib, http.server, json, os, signal, socket, struct, subprocess, sys, tempfile, threading, time, traceback, zlib
 
 PAGE = b"""<!doctype html><title>Claims</title><style>body{font:16px sans-serif;height:3000px}</style>
 <h1>New claim</h1><label>Amount <input id=a></label>
@@ -171,6 +171,7 @@ STILL = b"""<title>Still</title><style>body{margin:0;background:#fff}iframe{widt
 <iframe src="http://localhost:PORT/blinks"></iframe>"""
 BLINKS = b"""<title>Blinks</title><button onclick="setTimeout(()=>p.style.background='blue',700)">Inside</button><div id=p style="width:9px;height:9px"></div>"""
 PAGES = {
+    "/red": b"<title>Red</title><style>html{background:#c81e1e}</style><h1>Red</h1>",
     "/still": STILL, "/blinks": BLINKS,
     "/tall": b"<title>Tall</title><textarea aria-label=Tall style='height:3000px'></textarea>", "/covers": COVERS, "/covers-near": COVERED_FRAME.replace(b"HOST", b"127.0.0.1"), "/covers-far": COVERED_FRAME.replace(b"HOST", b"localhost"),
     "/covers-port": COVERED_FRAME.replace(b"HOST:PORT", b"127.0.0.1:SECOND"), "/covers-deep": COVERED_FRAME.replace(b"HOST:PORT/covers", b"127.0.0.1:SECOND/covers-far"),
@@ -224,8 +225,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"zip")
             return
-        self.send_response(200 if body else 404)
-        self.send_header("content-type", "text/html")
+        if path == "/nothing1":
+            body = b'{"error":"not found"}'
+        self.send_response(200 if path in PAGES else 404)
+        self.send_header("content-type", "application/json" if path == "/nothing1" else "text/html")
         self.send_header("set-cookie", "seen=yes; Max-Age=3600")
         if self.path == "/login":
             self.send_header("set-cookie", "visit=now")  # no age, so it's a session cookie
@@ -1216,6 +1219,103 @@ def family(site, data):
         for _ in range(3):
             assert call.find(root, "Ask") and call.find(two, "Ask")
         assert call("navigate", tab=two, url=site + "two")["title"] == "Two"
+
+
+# Stands between the sidecar and Chrome, and gives the first pictures after each navigation the answers that Chrome gives
+# when a page isn't drawn yet. Those can't be had from Chrome on demand.
+FAULTY_CHROME = r"""#!/usr/bin/env python3
+import itertools, json, os, subprocess, sys, threading
+down, up = os.pipe(), os.pipe()
+def wire():
+    a, b = os.dup2(down[0], 50), os.dup2(up[1], 51)
+    os.dup2(a, 3); os.dup2(b, 4)
+sidecar_in, sidecar_out = os.dup(3), os.dup(4)
+chrome = subprocess.Popen(["CHROME", *sys.argv[1:]], preexec_fn=wire, pass_fds=(3, 4))
+os.close(down[0]); os.close(up[1]); os.close(3); os.close(4)
+words = itertools.cycle(["Unable to capture screenshot", "Cannot take screenshot with 0 width.", "Target closed", "Inspected target navigated or closed", "Frame was detached", ""])
+shots, bad = set(), 0
+def messages(fd):
+    rest = b""
+    while piece := os.read(fd, 1 << 20):
+        *whole, rest = (rest + piece).split(b"\0")
+        yield from whole
+def write(fd, line):
+    line += b"\0"
+    while line: line = line[os.write(fd, line):]
+def forward():
+    global bad
+    for line in messages(sidecar_in):
+        if b'"method":"Page.navigate"' in line: bad = 3
+        if b'"method":"Page.captureScreenshot"' in line: shots.add(json.loads(line)["id"])
+        write(down[1], line)
+    os.close(down[1])
+threading.Thread(target=forward, daemon=True).start()
+for line in messages(up[0]):
+    if line.startswith(b'{"id":') and (id := int(line[6:line.index(b",")])) in shots:
+        shots.discard(id)
+        if bad:
+            bad -= 1
+            why = next(words)
+            session = json.loads(line).get("sessionId")
+            line = json.dumps({"id": id, **({"error": {"code": -32000, "message": why}} if why else {"result": {"data": ""}}), "sessionId": session}, separators=(",", ":")).encode()
+            with open(sys.argv[0] + ".log", "a") as log: log.write(why + "\n")
+    write(sidecar_out, line)
+os._exit(chrome.wait())
+"""
+
+
+def corner(reply):
+    """The size of a PNG and the colour of its first pixel, which no filter changes."""
+    png, at, packed = base64.b64decode(reply["data"]), 8, b""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[-8:-4] == b"IEND"
+    while at < len(png):
+        size = struct.unpack(">I", png[at:at + 4])[0]
+        packed += png[at + 8:at + 8 + size] if png[at + 4:at + 8] == b"IDAT" else b""
+        at += size + 12
+    return struct.unpack(">II", png[16:24]), zlib.decompress(packed)[1:4]
+
+
+def json_trips(site, data, **env):
+    """Between a JSON page, which Chrome shows in a viewer of its own, and a page of another site, back and forth, while
+    pictures are polled as the shell does. No load may end in an error or keep the picture of the page before it."""
+    red, size = b"\xc8\x1e\x1e", {"width": 400, "height": 300, "scale": 2}
+    with sidecar(data, "andre", **env) as call:
+        far = site.replace("127.0.0.1", "localhost") + "red"
+        t = call("tabs.open", profile="andre", url=far)["tab"]
+        seen, slowest = call("screenshot", tab=t, **size)["frame"], 0
+        for n in range(14):
+            is_json = n % 2 == 0
+            call("navigate", tab=t, url=site + "nothing1" if is_json else far, wait=False)
+            begin, shown_after, last = time.monotonic(), 0, None
+            if n % 4 > 1:
+                call("screenshot", tab=t, **size)  # An agent looks too, right in the middle.
+            while time.monotonic() - begin < 1:
+                reply = call("screenshot", tab=t, since=seen, **size)
+                if "data" in reply:
+                    seen, last = reply["frame"], reply
+                    if (corner(reply)[1] != red) == is_json:
+                        shown_after = shown_after or time.monotonic() - begin
+                time.sleep(0.03)
+            assert shown_after, f"load {n} never showed"
+            slowest = max(slowest, shown_after)
+            for reply in (last, call("screenshot", tab=t, **size)):
+                pixels, colour = corner(reply)
+                assert pixels == (800, 600) and (colour != red) == is_json, (n, pixels, colour)
+            assert not call.state(t).get("error"), call.state(t)
+        print(f"ok: 14 loads, the slowest showed after {slowest * 1000:.0f} ms")
+
+
+def faulty_shots(site, data):
+    """The same when Chrome says it can't draw the page yet, in each of its ways."""
+    os.makedirs(data, exist_ok=True)
+    chrome = os.environ.get("ONE_CHROME_BIN") or next(p for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") if os.path.exists(p))
+    faulty = f"{data}/faulty-chrome"
+    with open(faulty, "w") as f:
+        f.write(FAULTY_CHROME.replace("CHROME", chrome, 1))
+    os.chmod(faulty, 0o755)
+    json_trips(site, data, ONE_CHROME_BIN=faulty)
+    said = open(faulty + ".log").read().split("\n")[:-1]
+    assert len(said) == (1 + 14) * 3 and len(set(said)) == 6, said
 
 
 def starting(site, data):
@@ -2299,7 +2399,7 @@ def still(site, data):
         print(f"ok: still, an unchanged picture takes {spent[20] * 1000:.2f} ms")
 
 
-PARTS = [still, covers, bulky, tricks, editable, rich, blocks, keeps, switches, old_refs, replaced, secrets, full_disk, detours, racing, cut_ids, ghosts, dark, oversized, beside, stalled, stubborn, reads, logs, leaving, frame_logs, uploads, zooms, pasting, family, blanks, buttons, closing, basics, sign_in, swaps, recovery, navigation, errors, typing, popups, panes, memory, hung, frozen, frames, strict, messages, stranded]
+PARTS = [still, json_trips, faulty_shots, covers, bulky, tricks, editable, rich, blocks, keeps, switches, old_refs, replaced, secrets, full_disk, detours, racing, cut_ids, ghosts, dark, oversized, beside, stalled, stubborn, reads, logs, leaving, frame_logs, uploads, zooms, pasting, family, blanks, buttons, closing, basics, sign_in, swaps, recovery, navigation, errors, typing, popups, panes, memory, hung, frozen, frames, strict, messages, stranded]
 
 # These measure short times.
 ALONE = (swaps, beside, stalled, oversized, ghosts)

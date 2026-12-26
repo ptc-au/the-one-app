@@ -3,6 +3,8 @@ namespace one.shell
 
 const ROW_H: f32 = 30.0
 const FOLD_W: f32 = 22.0
+/// The lock on a Space or folder that only the people it is shared with can open.
+const LOCK_W: f32 = 12.0
 /// How far in a row starts. The names of workspaces and the marks of Things and threads share this one edge.
 const ROW_PAD: f32 = 8.0
 /// Between two workspaces.
@@ -123,11 +125,12 @@ fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64, s: Sift) {
         let making = a.menu is .Some(m) && m.kind == .Thread && m.workspace == w.id
         let over = making || (a.menu is .Some(m) && m.kind == .Workspace && m.workspace == w.id) || v.hover_within(row_id("ws-${w.id}"))
         let look = if takes { ui.Style { radius: 7.0, bg: .Some(tone(BLUE, 0.16)), border_w: 1.0, border: .Some(tone(BLUE)) } } else { row_look(on, a.is_beside(w.id)) }
-        press(mut v, "open", "${w.name}${if inside > 0 { ", ${counted(inside, "item", "items")}" } else { "" }}${if waiting { ", needs you" } else { "" }}", look, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
+        press(mut v, "open", "${w.name}${if inside > 0 { ", ${counted(inside, "item", "items")}" } else { "" }}${if waiting { ", needs you" } else { "" }}${if w.private { ", private" } else { "" }}", look, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
             // The end always keeps its room, so nothing moves under the pointer.
-            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, FOLD_W + MARK_GAP * 2.0 + (if count.is_empty() { 0.0 } else { text_w(mut v, count, 12.0) }) + (if waiting { 15.0 } else { 0.0 }))
+            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, FOLD_W + MARK_GAP * 2.0 + (if count.is_empty() { 0.0 } else { text_w(mut v, count, 12.0) }) + (if waiting { 15.0 } else { 0.0 })) - (if w.private { LOCK_W + MARK_GAP } else { 0.0 })
             draw_mark(mut v, a, "mark", thing_mark("folder", ""))
             line(mut v, "name", w.name, room, T1, 13.0, SANS_MEDIUM)
+            if w.private { icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
             v.space()
             if !over { if waiting { dot(mut v, "dot") }; if !count.is_empty() { say(mut v, "count", count, EDGE, 12.0) }; v.spacer("end", px(FOLD_W - MARK_GAP), px(1.0)) }
         }, .None, if can { .Some(menu.clone()) } else { .None }, .None, w.id)
@@ -376,7 +379,7 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, is_today: bool, inset: f32
 fn ends_rename(mut v: ui.View<Msg>, a: App) {
     let on_it = a.renaming is .Some((thread, _)) && v.hover_within(row_id("thread-$thread"))
     let ends = a.renaming is .Some(_) && !on_it
-    v.on_input { move ev => if ends && ev.kind is .Down { .. } { ui.Reply.Send(Msg.RenameDone) } else { ui.Reply.Pass } }
+    hear(mut v) { move ev => if ends && ev.kind is .Down { .. } { ui.Reply.Send(Msg.RenameDone) } else { ui.Reply.Pass } }
 }
 
 /// The name of the Space, and what can be done with it.
@@ -394,7 +397,8 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
         if i is .Some(n) {
             let w = a.world.workspaces[n]
             press(mut v, "name", w.name, ui.Style { radius: 7.0, border_w: if takes { 1.0 } else { 0.0 }, border: if takes { .Some(tone(BLUE)) } else { .None }, bg: if takes { .Some(tone(BLUE, 0.16)) } else if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
-                line(mut v, "n", w.name, room - 16.0, T1, 13.0, SANS_SEMIBOLD)
+                line(mut v, "n", w.name, room - 16.0 - (if w.private { LOCK_W + 6.0 } else { 0.0 }), T1, 13.0, SANS_SEMIBOLD)
+                if w.private { v.spacer("lock-gap", px(6.0), px(1.0)); icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
             }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
         } else { v.space() }
         if opened { icon_button(mut v, a, "fold-all", "arrows-in-line-vertical", "Collapse all", false, .FoldAll, 26.0) }

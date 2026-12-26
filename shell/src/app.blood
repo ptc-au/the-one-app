@@ -108,6 +108,8 @@ pub enum Msg {
     Code { repo: str, ev: ui.InputEvent }
     SaveCode { repo: str }
     CodeTheirs { repo: str, mine: bool }
+    /// Shows everything that the branch changed.
+    CodeBranch { repo: str }
     CommitText { repo: str, text: str }
     Commit { repo: str, push: bool }
     /// Gets what the other side has.
@@ -126,6 +128,12 @@ pub enum Msg {
     Role { name: str, role: str }
     Private { on: bool }
     ShareName { text: str }
+    PersonRemove { id: str }
+    GroupDelete { id: str }
+    GroupAdd { group: str, user: str }
+    GroupTake { group: str, user: str }
+    /// Takes away every message after this one.
+    Rewind { thread: str, message: str }
     ShareRole { role: str }
     ShareAdd
     /// Copies a link that signs in as this member, or as whoever asks when it is empty.
@@ -171,6 +179,8 @@ pub enum Msg {
     Run { i: u64 }
     /// The wheel over what was found.
     Wheel { dy: f32 }
+    /// Whole notches of a wheel over something that scrolls.
+    Roll { dy: f32 }
     /// The pointer rests on a button. Empty when it left.
     Hover { text: str, rect: ui.Rect }
     ShowTip { text: str }
@@ -217,6 +227,8 @@ pub enum Msg {
     ServerText { text: str }
     /// Shows how to connect a computer.
     Connect { on: bool }
+    /// Makes the computer this window is on a device.
+    UseThisComputer
     Prefer { prefs: Prefs }
     Note { thing: str, ev: ui.InputEvent }
     Raw { thing: str, on: bool }
@@ -428,6 +440,10 @@ pub enum Do {
     Paste { into: Field }
     CopyText { text: str }
     OpenApp
+    /// Runs `one-v2` on this computer without a window.
+    StartDevice { args: Vec<str> }
+    /// Moves what scrolls under the pointer.
+    Roll { dy: f32 }
 }
 
 /// A place in a page.
@@ -484,6 +500,8 @@ pub struct WebTab {
 
 /// A shell in a pane. `w` and `h` are the size it was last told to have.
 pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool = false, w: f32 = 0.0, h: f32 = 0.0
+    /// The part of a line that a trackpad moved over so far.
+    rest: f32 = 0.0
     /// Whether its shell only waits for a command. One that runs something, or that nobody can tell of, is not.
     idle: bool = false
 }
@@ -516,6 +534,8 @@ pub struct Chat {
     thread: str
     draft: Edit = Edit { many: true }
     secret: Edit = Edit {}
+    /// The field of a secret that was just asked for gets the keyboard, also when the message box has it.
+    to_secret: bool = false
     /// The text on its way to Core. The box keeps it until Core has it.
     sending: str = ""
     /// Why the last thing didn't work.
@@ -592,6 +612,10 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     remotes: Vec<str> = []
     /// The commits show instead of the changes: the last ones, and the one that is open.
     log_on: bool = false, log: Vec<Commit> = [], log_at: u64 = 0, log_ready: bool = false, log_problem: str = "", past: Option<Commit> = .None
+    /// The whole branch shows in place of a commit, and what it is compared with.
+    branch_on: bool = false, against: str = ""
+    /// Where the checkout came from, the branch that others start at, and whether this one is on the other side.
+    remote_url: str = "", default_branch: str = "", has_upstream: bool = false
     /// The picked lines of the open file.
     lines: Option<Pick> = .None
 }
@@ -608,7 +632,7 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
 /// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, GroupPeople }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
@@ -746,6 +770,8 @@ pub struct App {
     untouched: Vec<str> = []
     /// How many new threads Core is still making that nobody wants any more. It answers in the order it was asked.
     unwanted: u64 = 0
+    /// Threads that nobody touched, on their way out. Clear can take one first, and then it is gone all the same.
+    discarded: Vec<str> = []
     /// Core refused to make it, so the next message asks again.
     fresh_failed: bool = false
     /// What Core was asked for. Anything set since goes to it once the thread is there.
@@ -776,6 +802,10 @@ pub struct App {
     command: str = ""
     command_at: u64 = 0
     command_for: u64 = 0
+    /// Since when this computer is being connected, whether it still waits for its code, and why it didn't work.
+    starting_at: u64 = 0
+    start_waits: bool = false
+    start_problem: str = ""
     /// The block of a chat under the pointer. What it can do shows.
     hot: str = ""
     /// The name of the button under the pointer, where that is, and whether it shows yet.
@@ -959,6 +989,8 @@ pub fn App.is_machine(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .
 /// Shows the computer that was just connected, in place of how to connect one.
 fn App.follow_computers(mut a: App) {
     if !a.connecting { return }
+    // One that was here before is only back online.
+    if a.starting_at > 0 && !a.start_waits && a.world.devices.any({ d => d.online && a.is_here(d) }) { a.starting_at = 0; a.connecting = false; a.say_done("This computer is connected") }
     for t in a.world.things { if t.machine is .Some(m) && m.is_owner && !a.computers.contains(t.id) { let id = t.id.clone(); a.connecting = false; a.enter(id); return } }
 }
 
@@ -1091,6 +1123,8 @@ pub fn App.tend(mut a: App) {
         let asking = if a.world.thread_ix(c.thread) is .Some(i) && a.world.threads[i].ask is .Some(ask) { ask.id.clone() } else { "" }
         // A question and a secret are there to be typed in, so the keyboard goes there.
         if (card != c.card && card.contains("#")) || (asking != c.asking && !asking.is_empty()) { a.wants_keys = true }
+        if asking != c.asking { c.to_secret = !asking.is_empty() && c.draft.text.trim().is_empty() && c.files.is_empty() }
+        if asking.is_empty() && c.problem == SECRET_FIRST { c.problem = "" }
         c.asking = asking
         if card != c.card { c.card = card; c.card_at = a.now }
     }
@@ -1336,10 +1370,21 @@ pub fn App.drop_at(a: App, d: TabDrag) -> Option<Drop> {
     .None
 }
 
-/// Turns what a person typed into an address: a bare word is a search.
+/// Why an address isn't opened, and empty for every other one. What is behind these is on this computer or runs in the page
+/// that is open, so they are no words to search for either: that would send them to a stranger.
+pub fn refused_address(typed: str) -> str {
+    let t = lower(typed.trim())
+    for kind in ["file:", "javascript:", "data:"] {
+        // "data: what is it" is a question.
+        if t.starts_with(kind) && t.len() > kind.len() && t.byte(kind.len()) != ' ' { return if kind == "file:" { "Local file addresses aren't opened in the browser" } else { "Addresses that start with $kind aren't opened in the browser" } }
+    }
+    ""
+}
+
+/// Turns what a person typed into an address: a bare word is a search. Empty when it is nothing to open.
 pub fn address_of(typed: str, server: str) -> str {
     let t = typed.trim()
-    if t.is_empty() { return "" }
+    if t.is_empty() || !refused_address(t).is_empty() { return "" }
     if t.starts_with("http://") || t.starts_with("https://") || t == "about:blank" { return t }
     if t.starts_with("/") { return "$server$t" }
     if !t.contains(" ") && (t.contains(".") || t.starts_with("localhost")) {
@@ -1434,6 +1479,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was = a.box_id()
     // Something in a pane that is on screen was pressed.
     let pressed = msg is .In { .. } || msg is .FocusPane { .. }
+    let types = msg is .In { msg: inner, .. } && is_field_text(inner)
     let asked = ui.Cmds.new<Msg>()
     // The button under the pointer can go away or move with what it does, and then its name goes too.
     let (owner, panes) = (a.areas[a.at].owner.clone(), a.areas[a.at].panes().len())
@@ -1442,12 +1488,22 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     a.tend()
     if moves || a.areas[a.at].owner != owner || a.areas[a.at].panes().len() != panes { a.tip = ""; a.tip_on = false }
     let now = a.box_id()
+    if types { ui.Cmds.drain(mut asked) { move x => cmds.push(move x) }; return }
     if now is .Some(_) && now != was && !a.wants_find { a.wants_keys = true }
     // The keyboard leaves the pane before at once, caret and all, so that nothing typed next ends up in its terminal. The
     // box of a pane on screen has it right away, and one that isn't drawn yet gets it with the next tick. What the message
     // itself gives the keyboard to comes after, and so it counts.
     if now != was || (pressed && a.keys_elsewhere()) { cmds.focus(if pressed { now ?? ui.Id.none() } else { ui.Id.none() }) }
     ui.Cmds.drain(mut asked) { move x => cmds.push(move x) }
+}
+
+/// Whether a message is a letter typed in a field inside a pane. The field has the keyboard then, also when the pane was
+/// not the focused one before, and it keeps it.
+fn is_field_text(msg: Msg) -> bool {
+    match msg {
+        .CommitText { .. } | .Address { .. } | .FindText { .. } | .ChatFind { .. } | .LookFor { .. } | .DialogText { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        _ => false
+    }
 }
 
 /// Whether the box of a pane that isn't the focused one has the keyboard.
@@ -1506,7 +1562,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if m.make is .Some(_) { a.moving_to = .Some(MoveTo { make: .Some(move text), problem: "", ..m }) } else { let at = a.first_place(m.id, text); a.moving_to = .Some(MoveTo { list: Palette { query: move text, at }, ..m }) }
         }
         .MoveStep { step } => a.move_step(step)
-        .MoveWheel { dy } => if a.moving_to.clone() is .Some(m) { let n = a.places_for(m.id, m.list.query).len(); a.moving_to = .Some(MoveTo { list: m.list.turned(dy, n, MOVE_ROWS), ..m }) }
+        .MoveWheel { dy } => if a.moving_to.clone() is .Some(m) { let n = a.places_for(m.id, m.list.query).len(); a.moving_to = .Some(MoveTo { list: m.list.turned(a.paced(dy), n, MOVE_ROWS), ..m }) }
         .MoveNew { on } => if a.moving_to.clone() is .Some(m) {
             // What was looked for and isn't there is what the new one is called.
             let name = if a.places_for(m.id, m.list.query).is_empty() { m.list.query.trim() } else { "" }
@@ -1666,6 +1722,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Address { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].address = move text }
         .Go { key } => {
             let .Some(i) = a.web_ix(key) else { return }
+            let why = refused_address(a.web[i].address)
+            if !why.is_empty() { a.notice = why; return }
             let url = with_ticket(address_of(a.web[i].address, a.server), a.web[i].url)
             if !url.is_empty() { a.go_to(i, url) }
         }
@@ -1778,6 +1836,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .SaveCode { repo } => { a.save_code(repo); a.wants_keys = true }
         .CodeTheirs { repo, mine } => a.settle_code(repo, mine)
+        .CodeBranch { repo } => a.show_branch(repo)
         .CommitText { repo, text } => if a.repo_ix(repo) is .Some(n) { a.repos[n].message = move text; a.repos[n].note = "" }
         .Commit { repo, push } => a.commit(repo, push)
         .Pull { repo } => if a.repo_ix(repo) is .Some(n) && !a.repos[n].pulling && !a.repos[n].pushing && !a.repos[n].committing {
@@ -1798,7 +1857,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if ev.kind is .Move && !a.grip.is_empty() { a.repos[n].aside = std.num.clamp(a.grip[0] + ev.dx * step, 0.0, most) }
             if ev.kind is .End || ev.kind is .Cancel { a.grip = [] }
         }
-        .TermIn { id, ev } => if a.term_ix(id) is .Some(i) && pane_input(ev, a.terms[i].pane.metrics, ui.terminal.HostPlatform.current()) is .Some(input) { a.todo.push(.Term { id, input: move input }) }
+        .TermIn { id, ev } => if a.term_ix(id) is .Some(i) {
+            let lines: i64 = if ev.kind is .Wheel { dy, precise, .. } { a.terms[i].wheel_lines(dy, precise, a.is_mac) } else { 0 }
+            if pane_input(ev, a.terms[i].pane.metrics, ui.terminal.HostPlatform.current(), lines) is .Some(input) { a.todo.push(.Term { id, input: move input }) }
+        }
         .Share { target } => { a.menu = .None; a.share_target = move target; a.share_name = ""; a.share_role = SHARE_AS.clone(); a.share_problem = ""; a.invite = ""; a.inviting = false }
         .Role { name, role } => {
             a.menu = .None
@@ -2001,6 +2063,11 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Move { id, to } => a.move_item(id, to)
         .Act { widget, action } => a.core("widget.action", widget, ",\"tap\":${quoted(action)}")
         .Hush => a.notice = ""
+        .PersonRemove { id } => a.remove_person(id)
+        .GroupDelete { id } => a.delete_group(id)
+        .GroupAdd { group, user } => { a.menu = .None; a.core("group.add", group, ",\"user_id\":${quoted(user)}") }
+        .GroupTake { group, user } => a.core("group.take", group, ",\"user_id\":${quoted(user)}")
+        .Rewind { thread, message } => a.rewind(thread, message)
         .ShareName { text } => { a.share_name = move text; a.share_problem = "" }
         .ShareRole { role } => { a.menu = .None; if a.share_role != role { a.invite = "" }; a.share_role = move role }
         .ShareAdd => {
@@ -2014,6 +2081,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             let id = a.share_target.clone()
             a.share_problem = ""
+            if a.typed_group() is .Some(g) && a.world.workspace_ix(id) is .Some(_) { a.core("share.group", id, ",\"group_id\":${quoted(g.id)},\"role\":${quoted(a.share_role)}"); return }
             a.core("share.add", id, ",\"name\":${quoted(name)},\"role\":${quoted(a.share_role)}")
         }
         .Invite => {
@@ -2037,7 +2105,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Name { kind, workspace } => {
             a.menu = .None
-            let parent = if kind == SPACE { "" } else if workspace.is_empty() { a.workspace.clone() } else { workspace }
+            let parent = if kind == SPACE || kind == GROUP { "" } else if workspace.is_empty() { a.workspace.clone() } else { workspace }
             a.naming = .Some(Naming { kind: move kind, parent })
             cmds.focus(a.naming_field())
         }
@@ -2080,7 +2148,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let n = a.found(p.query).len()
             if n > 0 { let next = Palette { query: p.query.clone(), at: ((p.at + n).to_i64() + step).to_u64() % n, top: p.top }; next.top = next.first(n); a.palette = .Some(move next) }
         }
-        .Wheel { dy } => if a.palette is .Some(p) { a.palette = .Some(p.turned(dy, a.found(p.query).len())) }
+        .Roll { dy } => a.todo.push(.Roll { dy: a.paced(dy) })
+        .Wheel { dy } => if a.palette is .Some(p) { a.palette = .Some(p.turned(a.paced(dy), a.found(p.query).len())) }
         .Run { i } => {
             let was = std.mem.take(mut a.palette)
             let .Some(p) = move was else { return }
@@ -2142,7 +2211,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !pasted || !a.take_link(text) { a.server_text = .Some(move text) }
         }
         .CopySignIn { member } => { a.menu = .None; if member.is_empty() { a.core("auth.connect-code", "link", "") } else { a.core("member.signin_link", member, "") } }
-        .Connect { on } => { a.menu = .None; a.connecting = on; a.computers = [t.id.clone() for t in a.world.things if t.kind == DEVICE]; if !on { a.wants_keys = true } }
+        .UseThisComputer => a.use_this_computer()
+        .Connect { on } => { a.menu = .None; a.starting_at = 0; a.start_problem = ""; a.connecting = on; a.computers = [t.id.clone() for t in a.world.things if t.kind == DEVICE]; if !on { a.wants_keys = true } }
         .Prefer { prefs } => { a.menu = .None
             // What is picked in Settings counts for the next thread everywhere.
             for x in mut a.setups { if prefs.driver != a.prefs.driver { x.driver = ""; x.model = ""; x.effort = "" }; if prefs.mode != a.prefs.mode { x.mode = "" } }
@@ -2163,6 +2233,7 @@ pub fn App.expire(mut a: App) -> bool {
     let any = false
     if a.undo is .Some(u) && a.now >= u.until { let ends = !u.areas.is_empty(); a.undo = .None; any = true; if ends { a.tend() } }
     if !a.toast.is_empty() && a.now >= a.toast_until { a.toast = ""; any = true }
+    if a.starting_at > 0 && a.now >= a.starting_at + START_MS { a.starting_at = 0; a.start_waits = false; a.start_problem = "This computer didn't connect. Run the command below in a terminal here to see why."; any = true }
     if a.copied.starts_with("signin-") && a.now >= a.copied_at + 4000 { a.copied = ""; any = true }
     any
 }
@@ -2314,6 +2385,10 @@ pub fn App.keys_moved(mut a: App, id: ui.Id) {
     // A name that lost the keyboard counts as typed.
     if a.renaming is .Some((thread, _)) && was == rename_field(thread) && id != was { a.commit_rename() }
     for (group, view) in a.areas[a.at].visible() {
+        if view is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.areas[a.at].view_id(group) is .Some(shown) {
+            let foot = shown.child("chat").child("foot")
+            if id == foot.child("ask").child("field") || id == foot.child("composer").child("say") { a.chats[c].to_secret = false }
+        }
         if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && a.address_id(group) is .Some(field) && field == was && !a.web[i].url.is_empty() {
             a.web[i].typing = false
             a.web[i].address = display_url(a.web[i].url)
@@ -2337,6 +2412,7 @@ fn App.name_done(mut a: App) {
     }
     if n.kind == RENAME_THING { a.core("thing.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
+    if n.kind == GROUP { a.core("group.new", "", ",\"name\":${quoted(name)}"); return }
     if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}"); return }
     let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
@@ -2670,9 +2746,10 @@ fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
         }
         .Up { button, .. } => a.mouse(web, "up", x, y, ",\"button\":\"${mouse_button(button)}\"", ev.mods)
         .Move => a.mouse(web, "move", x, y, "", ev.mods)
-        .Wheel { dx, dy, .. } => {
+        .Wheel { dx, dy, precise } => {
             if a.web_ix(web) is .Some(i) { a.web[i].moves = MOVING }
-            a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
+            let far = a.paced(dy, precise)
+            a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$far")
         }
         .Text { text } => a.web_call(web, "fill", ",\"text\":${quoted(text)}")
         .Key { key, .. } => {
@@ -2727,8 +2804,18 @@ pub fn is_typing(key: ui.KeyIn, mods: ui.Mods) -> bool {
     !mods.cmd && !mods.ctrl && !mods.opt && key is .Char { .. }
 }
 
-/// Maps a window event on the terminal to one the terminal understands.
-pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics, os: ui.terminal.HostPlatform) -> Option<ui.terminal.PaneInput> {
+/// How many lines the wheel moves a terminal down. What a trackpad moved short of a line counts with its next move. A
+/// program that listens to the mouse itself hears each notch once, because it takes several lines for one already.
+pub fn Term.wheel_lines(mut t: Term, dy: f32, precise: bool, is_mac: bool) -> i64 {
+    let n = if is_mac { 0.0 } else { notches(dy, precise) }
+    if n != 0.0 { t.rest = 0.0; return (if t.pane.term.modes().mouse_tracking is .None { n * NOTCH_LINES } else { n }).to_i64() }
+    let far = t.rest + dy / t.pane.metrics.cell_h
+    t.rest = far - far.trunc()
+    far.to_i64()
+}
+
+/// Maps a window event on the terminal to one the terminal understands. `lines` is how far the wheel moves it.
+pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics, os: ui.terminal.HostPlatform, lines: i64 = 0) -> Option<ui.terminal.PaneInput> {
     // Blood calls the key that shortcuts use `cmd`. That is Ctrl everywhere but on a Mac, and `ctrl` is the Windows key.
     let is_mac = os is .MacOs
     let mods = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: if is_mac { ev.mods.ctrl } else { ev.mods.cmd }, super_key: if is_mac { ev.mods.cmd } else { ev.mods.ctrl } }
@@ -2741,7 +2828,7 @@ pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics, os: ui.terminal
         .Composing { text, caret } => .Some(.Preedit { text: text.clone(), cursor: caret })
         .Focus => .Some(.Focus(true))
         .Blur => .Some(.Focus(false))
-        .Wheel { dy, .. } => .Some(.Scroll { delta_lines: (0.0 - dy / m.cell_h).to_i64(), mods, col, row, x_pt, y_pt })
+        .Wheel { .. } => if lines == 0 { .None } else { .Some(.Scroll { delta_lines: 0 - lines, mods, col, row, x_pt, y_pt }) }
         .Down { button, clicks, .. } => .Some(.PointerDown { button: term_button(button), col, row, x_pt, y_pt, mods, clicks: if clicks == 1 { .Single } else if clicks == 2 { .Double } else { .Triple } })
         .Move => .Some(.PointerMove { col, row, x_pt, y_pt, mods })
         .Up { button, .. } => .Some(.PointerUp { button: term_button(button), col, row, x_pt, y_pt, mods })

@@ -193,6 +193,8 @@ pub struct Thing {
     pinned: bool,
     /// Always pinned too.
     favorite: bool,
+    /// The thread whose agent made it, or `.None` when a person or Core did.
+    created_by_thread: Option<str>,
 }
 
 pub struct NewThing {
@@ -207,12 +209,13 @@ pub struct NewThing {
     data_json: str = "{}",
     pinned: bool = true,
     favorite: bool = false,
+    created_by_thread: Option<str> = .None,
 }
 
 @derive(std.Eq, std.Show, std.Json)
 pub struct ThingRevision { thing_id: str, revision: i64, config_toml: str, data_json: str, changed_by: str, created_at: i64 }
 
-priv const THING_COLS: str = "id, workspace_id, thing_type, name, subtype, source_url, source_ref, source_signer, config_toml, data_json, revision, archived_at, created_at, updated_at, pinned, favorite"
+priv const THING_COLS: str = "id, workspace_id, thing_type, name, subtype, source_url, source_ref, source_signer, config_toml, data_json, revision, archived_at, created_at, updated_at, pinned, favorite, created_by_thread"
 
 priv fn thing_of(r: bsqlite.OutRow) -> Thing {
     Thing {
@@ -220,7 +223,7 @@ priv fn thing_of(r: bsqlite.OutRow) -> Thing {
         source_url: opt_text_at(r, 5), source_ref: opt_text_at(r, 6), source_signer: opt_text_at(r, 7),
         config_toml: text_at(r, 8), data_json: text_at(r, 9), revision: int_at(r, 10),
         archived_at: opt_int_at(r, 11), created_at: int_at(r, 12), updated_at: int_at(r, 13),
-        pinned: bool_at(r, 14), favorite: bool_at(r, 15),
+        pinned: bool_at(r, 14), favorite: bool_at(r, 15), created_by_thread: opt_text_at(r, 16),
     }
 }
 
@@ -243,10 +246,10 @@ pub fn Store.create_thing(mut s: Store, new: NewThing, changed_by: str) -> Thing
     let now = now_ms()
     begin(mut s)?
     errdefer rollback(mut s)
-    let _ = write(mut s, "INSERT INTO things($THING_COLS) VALUES(?,?,?,?,?,?,?,?,?,?,1,NULL,?,?,?,?)", [
+    let _ = write(mut s, "INSERT INTO things($THING_COLS) VALUES(?,?,?,?,?,?,?,?,?,?,1,NULL,?,?,?,?,?)", [
         txt(id), txt(new.workspace_id), txt(new.thing_type), txt(new.name), opt_txt(new.subtype), opt_txt(new.source_url),
         opt_txt(new.source_ref), opt_txt(new.source_signer), txt(new.config_toml), txt(new.data_json), int(now), int(now),
-        flag(new.pinned || new.favorite), flag(new.favorite),
+        flag(new.pinned || new.favorite), flag(new.favorite), opt_txt(new.created_by_thread),
     ])?
     record_revision(mut s, id, changed_by, now)?
     let made = s.get_thing(id)?

@@ -1,8 +1,8 @@
 namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
-/// Takes away what version 4 added.
-priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at;"
+/// Takes away what the versions after 3 added.
+priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at;"
 
 priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
@@ -505,7 +505,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 5
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 6
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
@@ -534,7 +534,7 @@ test "a database from version 2 has its sessions as threads" {
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 5
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 6
             assert s.get_workspace(ids[0])?.kind == "thread" && !s.get_workspace(ids[0])?.pinned
             assert s.get_thing(ids[2])?.pinned && s.list_workspaces()?.any({ w => w.name == "w" && w.pinned && !w.favorite })
             let t = s.get_thing(ids[1])?
@@ -592,5 +592,53 @@ test "only what is unpinned and long archived is expired, and it goes with every
         // A favorite is pinned.
         s.pin_thing(here, false, true)?
         assert s.get_thing(here)?.pinned && s.get_thing(here)?.favorite
+    }
+}
+
+test "a database from version 5 keeps its Things and people" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let ids: Vec<str> = []
+        let old = Store.open(dir)?
+        let made = try {
+            let w = root(mut old, "w")?
+            ids.push(thing(mut old, w, "note")?.id.clone())
+            ids.push(person(mut old, "kim")?.id.clone())
+            script(mut old, "ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; UPDATE schema_version SET version = 5;")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        let s = Store.open(dir)?
+        defer Store.close(move s)
+        assert s.get_thing(ids[0])?.created_by_thread is .None && s.get_user(ids[1])?.removed_at is .None
+    }
+}
+
+test "removing a person ends their sign-ins, roles, groups and invites, and keeps their name" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let (kim, lee) = (person(mut s, "kim")?, person(mut s, "lee")?)
+        let team = s.create_group("team", .None)?
+        let tokens: Vec<str> = []
+        for u in [kim.clone(), lee.clone()] {
+            s.set_role(.Workspace, w.id, Party.user(u.id), "admin")?
+            s.add_group_member(team.id, Party.user(u.id))?
+            tokens.push(s.create_auth_session(u.id, .None, "passkey", LATER)?)
+            let _ = s.create_invite(w.id, "viewer", u.id, LATER)?
+        }
+        s.remove_user(kim.id)?
+        assert (try s.get_auth_session(tokens[0])) is .Err(.NotFound) && s.get_auth_session(tokens[1])?.user_id == lee.id
+        assert [r.party.clone() for r in s.list_roles_on(.Workspace, w.id)?] == [Party.user(lee.id)]
+        assert s.list_group_members(team.id)? == [Party.user(lee.id)]
+        assert [i.created_by.clone() for i in s.list_invites(w.id)?] == [lee.id.clone()]
+        assert s.get_user(kim.id)?.name == "kim" && s.get_user(kim.id)?.removed_at.is_some()
+        // Nothing can be given to them any more.
+        assert (try s.set_role(.Workspace, w.id, Party.user(kim.id), "viewer")) is .Err(.NotFound)
+        assert (try s.add_group_member(team.id, Party.user(kim.id))) is .Err(.NotFound)
+        assert (try s.remove_user("nope")) is .Err(.NotFound)
     }
 }

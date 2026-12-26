@@ -1,0 +1,436 @@
+/// What a person's hands do: where typing goes, how far the wheel turns, and what one press does.
+namespace one.shell
+
+/// A window that stays open, and what is drawn in it.
+fn open_scene(a: App, mut win: ui.Window) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene
+}
+/// Types letter by letter, with a tick after each, as the window does.
+fn type_slowly(mut a: App, mut scene: ui.Scene<Msg>, mut win: ui.Window, text: str) {
+    for i in 0..text.len() {
+        let ch = text[i..i + 1]
+        scene.input_with(mut a, .Commit { text: ch.clone() }, draw_main, scene_on)
+        after_tick(mut a, mut scene, mut win)
+        scene.input_with(mut a, .Tick { now_ns: 0 }, draw_main, scene_on_and_tick)
+    }
+}
+
+test "a field in the pane beside the chat keeps every letter after one click" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s1" })
+    let chat = a.areas[a.at].focused
+    send(mut a, .SplitHere)
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [FileDiff { path: "a.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "x" }] }] })
+    let code = a.areas[a.at].focused
+    assert code != chat
+    send(mut a, .FocusPane { group: chat })
+    let win = ui.Window.headless(.Dark)
+    let scene = open_scene(a, mut win)
+    // The message box has the keyboard, and then the commit message is clicked.
+    scene.input_with(mut a, .Focus { id: a.box_of(chat) ?? ui.Id.none() }, draw_main, scene_on)
+    after_tick(mut a, mut scene, mut win)
+    let field = (a.areas[a.at].view_id(code) ?? ui.Id.none()).child("commit").child("message").child("field")
+    let at = scene.rect_of(field) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert at.w > 0.0
+    provide { ui.WindowHost } { desk_press(mut a, mut scene, mut win, at.x + 20.0, at.y + at.h / 2.0) }
+    type_slowly(mut a, mut scene, mut win, "Edit note")
+    assert a.repos[a.repo_ix("/r") ?? 0].message == "Edit note"
+    assert a.chats[a.chat_ix("s1") ?? 0].draft.text.is_empty()
+}
+
+test "a notch of the wheel goes three lines, and a trackpad as far as the fingers" {
+    let a = live_app()
+    a.is_mac = false
+    assert a.paced(24.0) == 72.0 && a.paced(-48.0) == -144.0
+    assert a.paced(7.5) == 7.5 && a.paced(24.0, true) == 24.0
+    a.is_mac = true
+    assert a.paced(24.0) == 24.0
+}
+
+test "a notch over a chat, the sidebar or a list moves it, whatever is under the pointer" {
+    let a = live_app()
+    a.is_mac = false
+    a.h = 420.0
+    send(mut a, .PickThread { id: "s1" })
+    a.todo = []
+    let win = ui.Window.headless(.Dark)
+    let scene = open_scene(a, mut win)
+    for x in [RAIL_W / 2.0, a.w / 2.0] {
+        scene.input_with(mut a, .Move { x, y: 200.0 }, draw_main, scene_on)
+        scene.input_with(mut a, .Wheel { x, y: 200.0, dy: 24.0 }, draw_main, scene_on)
+        let far: f32 = 0.0
+        for job in a.todo { if job is .Roll { dy } { far += dy } }
+        a.todo = []
+        assert far == 72.0
+        let g = scene.scroll_range(x, 200.0) ?? ui.engine.ScrollRange { key: 0, most: 0.0, height: 0.0 }
+        let was = scene.scroll_of(ui.Id { bits: g.key })
+        if g.most - was >= far { assert roll_scene(mut scene, far, 0) && (scene.scroll_of(ui.Id { bits: g.key }) - was - 72.0).abs() < 0.1 }
+        // A trackpad moves it directly.
+        scene.input_with(mut a, .Wheel { x, y: 200.0, dy: 5.5 }, draw_main, scene_on)
+        for job in a.todo { assert !(job is .Roll { .. }) }
+    }
+}
+
+test "a notch is three lines in a terminal, and a trackpad adds up" {
+    let a = live_app()
+    send(mut a, .NewTerminal)
+    let t = a.terms.len() - 1
+    let line = a.terms[t].pane.metrics.cell_h
+    assert a.terms[t].wheel_lines(24.0, false, false) == 3 && a.terms[t].wheel_lines(-48.0, false, false) == -6
+    // Short of a line, it waits for the rest.
+    assert a.terms[t].wheel_lines(line * 0.6, true, false) == 0
+    assert a.terms[t].wheel_lines(line * 0.6, true, false) == 1
+    assert a.terms[t].wheel_lines(line * -0.4, true, false) == 0
+}
+
+/// A secret that an agent asks for in the open thread, while the message box has the keyboard.
+fn late_secret_app(draft: str) -> App {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s1" })
+    if !draft.is_empty() { a.insert(.Draft { thread: "s1" }, draft) }
+    a.keys_moved(in_chat(a, ["foot", "composer", "say"]))
+    a.todo = []
+    for s in mut a.world.threads { if s.id == "s1" { s.ask = .Some(Ask { id: "k9", label: "A token", allow: "" }) } }
+    a.settle()
+    a
+}
+
+test "a secret that is asked for takes the keyboard from an empty message box, and leaves a half written message alone" {
+    let a = late_secret_app("")
+    assert a.wants_keys && a.box_id() == .Some(field_of(a))
+    a.keys_moved(field_of(a))
+    // The person can still go back to the message box.
+    a.keys_moved(in_chat(a, ["foot", "composer", "say"]))
+    assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"]))
+    let b = late_secret_app("Half a")
+    assert b.box_id() == .Some(in_chat(b, ["foot", "composer", "say"]))
+}
+
+test "a key pasted in the message box doesn't go out while a secret is asked for" {
+    for how in 0..3 {
+        let a = late_secret_app("sk-live-123")
+        let c = a.chat_ix("s1") ?? 0
+        if how == 0 { send(mut a, .Send { thread: "s1" }) } else if how == 1 { send(mut a, .SendNow { thread: "s1" }) } else { keys_on(mut a, in_chat(a, ["foot", "composer", "say"]), .Enter) }
+        assert !sent(a).contains("sk-live-123") && !sent(a).contains("thread.send")
+        assert a.chats[c].sending.is_empty() && a.chats[c].draft.text == "sk-live-123" && a.chats[c].problem == SECRET_FIRST
+        assert a.box_id() == .Some(field_of(a))
+        // The note goes with the card, and the message can go then.
+        no_secret(mut a)
+        assert a.chats[c].problem.is_empty()
+        send(mut a, .Send { thread: "s1" })
+        assert a.chats[c].sending == "sk-live-123"
+    }
+}
+
+/// What Core is asked to do, in order.
+fn core_jobs(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for job in a.todo { if job is .Core { action, id, .. } { out.push((action.clone(), id.clone())) } }; out }
+
+test "Clear with an empty new thread open closes it, clears the rest and can be undone" {
+    for made in [false, true] {
+        let a = flat_app()
+        let ids = a.clearable()
+        assert !ids.is_empty()
+        send(mut a, .NewThread { workspace: a.space.clone(), driver: "" })
+        let draft = a.areas[a.at].owner.clone()
+        assert a.untouched.contains(draft)
+        if made {
+            // Core made it before Clear was pressed.
+            let t = a.world.threads[a.world.thread_ix(draft) ?? 0].clone()
+            a.answered("thread.new", "", "", "t-new")
+            t.id = "t-new"
+            a.world.threads.push(move t)
+            a.settle()
+            draft = a.areas[a.at].owner.clone()
+            assert draft == "t-new"
+        }
+        a.todo = []
+        send(mut a, .ClearToday)
+        assert a.world.thread_ix(draft) is .None && a.areas[a.at].owner != draft
+        let u = a.undo.clone() ?? Undo { id: "", title: "", until: 0, kind: "" }
+        assert u.kind == TODAY && u.ids == ids && u.title == counted(ids.len(), "item", "items")
+        let jobs = core_jobs(a)
+        assert jobs[jobs.len() - 1].0 == "workspace.clear_today"
+        // Core took it with the rest, so archiving it finds nothing. Nobody needs to hear of that.
+        if !made { a.answered("thread.new", "", "", "t-new") }
+        let said = ids.clone(); if !made { said.push("t-new") }
+        a.cleared(said)
+        a.answered("thread.archive", "t-new", "there is no Thing 't-new'", "")
+        assert a.notice.is_empty() && a.undo is .Some(still) && still.ids == ids
+    }
+}
+
+test "one press connects this computer, with the code that shows or the next one" {
+    for waits in [false, true] {
+        let a = live_app()
+        a.host = "desk"
+        a.here = ""
+        a.now = NOW
+        for d in mut a.world.devices { d.online = false }
+        send(mut a, .Connect { on: true })
+        a.fetch_command()
+        let said = "one device --server https://x --code abc --allow-shell-prompts"
+        if !waits { a.answered("auth.connect-code", TO_CONNECT, "", said) }
+        a.todo = []
+        send(mut a, .UseThisComputer)
+        send(mut a, .UseThisComputer)
+        if waits { assert a.start_waits; a.answered("auth.connect-code", TO_CONNECT, "", said) }
+        let starts: Vec<Vec<str>> = []
+        for job in a.todo { if job is .StartDevice { args } { starts.push(args.clone()) } }
+        assert starts == [["device", "--server", "https://x", "--code", "abc", "--allow-shell-prompts", "--name", "desk"]] && a.starting_at == NOW
+        assert a.connect_command().starts_with("one-v2 device ")
+        // It says so when nothing came of it.
+        a.now += START_MS
+        assert a.expire() && a.starting_at == 0 && !a.start_problem.is_empty()
+    }
+}
+
+test "the address bar never sends a file or a script to a search engine" {
+    let a = live_app()
+    a.open_web("", "Example", "https://example.com/")
+    let key = a.web[a.web.len() - 1].key
+    for typed in ["file:///etc/passwd", " FILE:///home/me/key.pem", "javascript:alert(1)", "data:text/html,<b>x</b>"] {
+        a.notice = ""
+        a.todo = []
+        send(mut a, .Address { key, text: typed.clone() })
+        send(mut a, .Go { key })
+        assert !a.notice.is_empty() && a.web[a.web_ix(key) ?? 0].url == "https://example.com/"
+        for job in a.todo { assert !(job is .WebCall { .. } || job is .WebOpen { .. }) }
+        assert address_of(typed, a.server).is_empty()
+    }
+    assert refused_address("file:///x") == "Local file addresses aren't opened in the browser"
+    // These are only words.
+    assert refused_address("data: what is it").is_empty() && refused_address("file formats").is_empty()
+}
+
+test "a path in backticks opens the file, and other code is only code" {
+    for path in ["src/server.ts:30", "shell/src/app.blood", "./a/b.test.ts", ".github/workflows/ci.yml", "/home/me/a.py"] { assert names_file(path) }
+    for text in ["math.max", "a/b", "example.com/a.html", "https://x.com/a.ts", "1.5/2.0", "rm -rf a/b.ts", "src/*.ts", "~/a.txt", "x"] { assert !names_file(text) }
+    let page = lay_thread(turns_of([said("1", "Look at `src/server.ts:30` and `math.max`")]), 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() })
+    let links: Vec<str> = []
+    for b in page.blocks { for l in b.lines { for p in l.runs { if !p.link.is_empty() { links.push(p.link.clone()) } } } }
+    assert links == ["src/server.ts:30"]
+}
+
+test "an answer shows once, also when the transcript lost what was asked" {
+    let mine = Told { thread: "x", after: "1", asked: "Which database?", text: "Answered: Which database? Postgres" }
+    let asked = decided("1", "AskUserQuestion", "other", "")
+    if asked.tool.clone() is .Some(t) { asked.tool = .Some(Tool { title: "Which database?", ..t }) }
+    assert settled_in(turns_of([Turn { id: "u", role: "user", text: "Go" }, asked, said("2", "Good")]), [mine.clone()]) == ["+ Answered: Which database? Postgres"]
+    // Two parts of one message.
+    assert settled_in(turns_of([Turn { id: "u", role: "user", text: "Go" }, said("1", "Let me"), said("1", "ask"), said("2", "Good")]), [mine]) == ["+ Answered: Which database? Postgres"]
+}
+
+test "a deleted file is not in the list, and says that it was deleted" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = std.path.resolve(tmp.path()) ?? tmp.path().clone()
+        git_in(top, ["init", "--quiet", "--initial-branch=main"])
+        for name in ["a.txt", "b.txt"] { std.sys.Fs.write("$top/$name", std.bytes.of_str("a\n"))? }
+        git_in(top, ["add", "-A"])
+        git_in(top, ["commit", "--quiet", "--message=one"])
+        std.sys.Fs.remove("$top/a.txt")?
+        assert do_repo(RepoAsk { repo: top.clone(), what: .Files }).paths == ["b.txt"]
+        assert do_repo(RepoAsk { repo: top.clone(), what: .Read { path: "a.txt" } }).problem == "This file was deleted"
+        std.sys.Fs.write("$top/big.txt", std.bytes.of_str("a".repeat(FILE_BYTES + 1)))?
+        assert do_repo(RepoAsk { repo: top.clone(), what: .Read { path: "big.txt" } }).problem == "This file is too large to open here"
+    }
+}
+
+test "the search bar never lies over the first line" {
+    let a = code_app()
+    has_file(mut a, "README.md", "needle\nb\nc")
+    for files in [false, true] {
+        send(mut a, .CodeFiles { repo: "/r", on: files })
+        if files { send(mut a, .OpenFile { repo: "/r", path: "src/z.ts" }); has_file(mut a, "src/z.ts", "x needle\nb\nc") }
+        let group = a.areas[a.at].focused
+        let lines = a.scroll_id(group) ?? ui.Id.none()
+        let was = (place_of(a, lines.child("in")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y
+        send(mut a, .FindHere)
+        assert a.find_pad(group) > FIND_H
+        let first = (place_of(a, lines.child("in")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y
+        assert was > 0.0 && first == was + a.find_pad(group)
+        send(mut a, .LookOff { view: .Diff { repo: "/r" } })
+        assert a.find_pad(group) == 0.0
+    }
+}
+
+test "move finds Move and not Archive" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s1" })
+    let first = a.found("move")[0].clone()
+    assert first.title == "Move thread to…" && first.msg is .MoveOpen { id } && id == "s1"
+    let thing = a.world.things.find_index({ t => t.kind != DEVICE && a.may_change(t.id) && is_note(t.kind) }) ?? 0
+    send(mut a, .OpenThing { id: a.world.things[thing].id.clone() })
+    assert a.found("move")[0].msg is .MoveOpen { .. }
+}
+
+test "the home folder has a name of its own" {
+    assert folder_label("~") == "Home" && folder_label("~/one") == "one" && folder_label("/srv/app") == "app"
+}
+
+test "a private folder and a private Space have a lock" {
+    let a = live_app()
+    send(mut a, .PickSpace { id: "ptc" })
+    let top = ui.key("root").child("frame").child("rail").child("top").child("name").child("face").child("private")
+    let folder = row_id("ws-one").child("open").child("face").child("private")
+    for private in [false, true] {
+        for w in mut a.world.workspaces { if w.id == "one" || w.id == "ptc" { w.private = private } }
+        assert (place_of(a, top) is .Some(_)) == private && (place_of(a, folder) is .Some(_)) == private
+    }
+}
+
+test "the page for a pull request, from every way to write a remote" {
+    assert pull_request_page("git@github.com:me/app.git", "main", "fix/a b") == "https://github.com/me/app/compare/main...fix/a%20b?expand=1"
+    assert pull_request_page("https://me:secret@github.com/me/app", "main", "x") == "https://github.com/me/app/compare/main...x?expand=1"
+    assert pull_request_page("ssh://git@gitlab.example.com:2222/team/sub/app.git", "main", "x").starts_with("https://gitlab.example.com/team/sub/app/-/merge_requests/new?")
+    assert pull_request_page("https://bitbucket.org/me/app.git", "main", "x") == "https://bitbucket.org/me/app/pull-requests/new?source=x&dest=main"
+    for other in ["", "/srv/git/app", "https://git.example.com/me/app", "nonsense"] { assert pull_request_page(other, "main", "x").is_empty() }
+}
+
+test "the Branch part shows the whole branch, and Open PR once it was pushed" {
+    let a = code_app()
+    send(mut a, .CodeBranch { repo: "/r" })
+    a.follow_repos(1_000_000_000_000)
+    assert asks(a).contains(RepoWhat.Branch)
+    let file = FileDiff { path: "src/a.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "x" }] }
+    a.repo_said(RepoSaid { repo: "/r", what: .Branch, base: "main", files: [file.clone()] })
+    let shown = a.shown_ix("/r") ?? 99
+    assert a.repos[shown].files.len() == 1 && a.repos[a.repo_ix("/r") ?? 0].files[0].path == "src/z.ts"
+    let pr = view_of(a).child("whole").child("pr").child("press")
+    let changes = RepoSaid { repo: "/r", what: .Changes, branch: "fix", remote_url: "git@github.com:me/app.git", default_branch: "main" }
+    a.repo_said(changes.clone())
+    assert a.repos[a.repo_ix("/r") ?? 0].branch_on && place_of(a, pr) is .None
+    a.repo_said(RepoSaid { has_upstream: true, ..changes.clone() })
+    assert place_of(a, pr) is .Some(_)
+    // A Core that doesn't say where the checkout came from.
+    a.repo_said(RepoSaid { remote_url: "", default_branch: "", has_upstream: true, ..changes })
+    assert place_of(a, pr) is .None
+    a.repo_said(RepoSaid { repo: "/r", what: .Branch, base: "main" })
+    assert a.repos[a.shown_ix("/r") ?? 0].refused == "Nothing here that main doesn't have"
+    send(mut a, .CodeLog { repo: "/r" })
+    assert !a.repos[a.repo_ix("/r") ?? 0].branch_on && a.shown_ix("/r") is .None
+    // Read as Core sends it.
+    let ask = RepoAsk { repo: far_repo("s3"), what: .Branch }
+    let said = read_said(ask, 200, "{\"base\":\"main\",\"branch\":\"x\",\"files\":[{\"path\":\"a.ts\",\"status\":\"modified\",\"additions\":1,\"deletions\":0}],\"diff\":\"diff --git a/a.ts b/a.ts\\n@@ -1,1 +1,1 @@\\n+new\\n\"}")
+    assert said.base == "main" && said.files.len() == 1 && said.files[0].add == 1
+    let large = read_said(ask, 200, "{\"base\":\"main\",\"branch\":\"x\",\"files\":[{\"path\":\"a.ts\",\"status\":\"added\",\"additions\":90000,\"deletions\":2}],\"diff\":\"\",\"is_cut\":true}")
+    assert large.files.len() == 1 && large.files[0].add == 90000 && large.files[0].del == 2
+}
+
+test "git says what a branch changed since it left main" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = std.path.resolve(tmp.path()) ?? tmp.path().clone()
+        git_in(top, ["init", "--quiet", "--initial-branch=main"])
+        std.sys.Fs.write("$top/a.txt", std.bytes.of_str("a\n"))?
+        git_in(top, ["add", "-A"])
+        git_in(top, ["commit", "--quiet", "--message=one"])
+        git_in(top, ["switch", "--quiet", "--create", "fix"])
+        std.sys.Fs.write("$top/b.txt", std.bytes.of_str("b\n"))?
+        git_in(top, ["add", "-A"])
+        git_in(top, ["commit", "--quiet", "--message=two"])
+        let said = do_repo(RepoAsk { repo: top.clone(), what: .Branch })
+        assert said.problem.is_empty() && said.base == "main" && [f.path.clone() for f in said.files] == ["b.txt"]
+    }
+}
+
+/// The app of the network's owner, with someone else in it and one group.
+fn owner_app() -> App {
+    let a = live_app()
+    a.user_id = "u1"
+    a.world.is_owner = true
+    let v = answer("{\"people\":[{\"id\":\"u1\",\"email\":\"a@example.com\",\"name\":\"Andre\",\"role\":\"owner\",\"removed\":false},{\"id\":\"u2\",\"email\":\"s@example.com\",\"name\":\"Sam\",\"role\":\"member\",\"removed\":false},{\"id\":\"u3\",\"email\":\"x@example.com\",\"name\":\"Gone\",\"role\":\"member\",\"removed\":true}],\"groups\":[{\"id\":\"g1\",\"name\":\"Team\",\"member_ids\":[\"u1\"]}]}")
+    let r = v.get_first_view("result") ?? std.json.Value.Null
+    a.world.people = read_people(r)
+    a.world.groups = read_groups(r)
+    a.world.has_groups = true
+    a
+}
+
+test "the owner sees people and groups in Settings, and nobody else does" {
+    let a = owner_app()
+    send(mut a, .Show { view: .Settings })
+    let page = page_in(a, "settings")
+    assert place_of(a, page.child("person-u2").child("remove")) is .Some(_) && place_of(a, page.child("person-u3")) is .None
+    // Nobody takes themselves out by accident.
+    assert place_of(a, page.child("person-u1")) is .Some(_) && place_of(a, page.child("person-u1").child("remove")) is .None
+    assert place_of(a, page.child("in-g1-u1")) is .Some(_)
+    a.world.is_owner = false
+    assert place_of(a, page.child("person-u2")) is .None
+    // An older Core has no groups.
+    a.world.is_owner = true
+    a.world.has_groups = false
+    assert place_of(a, page.child("person-u2")) is .None
+}
+
+test "removing someone asks first, and a group gets and loses people" {
+    let a = owner_app()
+    a.todo = []
+    send(mut a, .PersonRemove { id: "u2" })
+    assert a.question is .Some(q) && q.title == "Remove Sam?" && sent(a).is_empty()
+    send(mut a, .Confirm)
+    assert core_jobs(a) == [("people.remove", "u2")] && sent(a).contains("\"user_id\":\"u2\"")
+    a.todo = []
+    assert [p.id.clone() for p in a.outside_group("g1")] == ["u2"]
+    send(mut a, .GroupAdd { group: "g1", user: "u2" })
+    send(mut a, .GroupTake { group: "g1", user: "u1" })
+    assert core_jobs(a) == [("group.add", "g1"), ("group.take", "g1")]
+    a.todo = []
+    send(mut a, .Name { kind: GROUP })
+    send(mut a, .NameText { text: "Editors" })
+    send(mut a, .NameDone)
+    assert sent(a).contains("\"action\":\"group.new\"") && sent(a).contains("Editors")
+    a.answered("group.new", "", "there already is a group called 'Editors'", "")
+    assert a.naming is .Some(n) && !n.problem.is_empty()
+    a.answered("group.new", "", "", "g2")
+    assert a.naming is .None
+}
+
+test "something can be shared with a group that is picked" {
+    let a = owner_app()
+    send(mut a, .Share { target: "one" })
+    assert [g.name.clone() for g in a.offered_groups()] == ["Team"]
+    a.todo = []
+    send(mut a, .ShareName { text: "Team" })
+    send(mut a, .ShareRole { role: "editor" })
+    send(mut a, .ShareAdd)
+    assert core_jobs(a) == [("share.group", "one")] && sent(a).contains("\"group_id\":\"g1\",\"role\":\"editor\"")
+    a.answered("share.group", "one", "", "")
+    assert a.share_name.is_empty()
+    a.world.members.push(Member { workspace: "one", name: "Team", kind: "group", role: "editor", inherited: false })
+    assert a.offered_groups().is_empty()
+}
+
+test "a thread goes back to a message once the person is sure" {
+    let a = live_app()
+    no_secret(mut a)
+    let i = thread_at(a, "s1")
+    a.world.threads[i].status = "idle"
+    a.world.threads[i].turns = [Turn { id: "m1", role: "user", text: "One" }, Turn { id: "m2", role: "assistant", text: "Two" }, Turn { id: "m3", role: "user", text: "Three" }, Turn { id: "m4", role: "assistant", text: "Four" }]
+    a.rev += 1
+    send(mut a, .PickThread { id: "s1" })
+    let n = a.pages.find_index({ p => p.thread == "s1" }) ?? 0
+    let key = a.pages[n].blocks[a.pages[n].blocks.find_index({ b => b.of_turn("m3") }) ?? 0].key.clone()
+    let row = a.message_rows("s1", key).find({ c => c.label == "Rewind to here" })
+    assert row is .Some(c) && c.msg is .Some(.Rewind { message, .. }) && message == "m3"
+    let said = a.pages[n].blocks[a.pages[n].blocks.find_index({ b => b.of_turn("m2") }) ?? 0].key.clone()
+    assert !a.message_rows("s1", said).any({ c => c.label == "Rewind to here" })
+    a.todo = []
+    send(mut a, .Rewind { thread: "s1", message: "m3" })
+    assert a.question is .Some(q) && q.title == "Rewind thread here?" && q.body == "Later messages will be removed." && sent(a).is_empty()
+    send(mut a, .Confirm)
+    assert core_jobs(a) == [("thread.rewind", "s1")] && sent(a).contains("\"keep_count\":3")
+    a.answered("thread.rewind", "s1", "The device is offline", "")
+    assert a.chats[a.chat_ix("s1") ?? 0].problem == "The device is offline"
+    // Without the first messages nobody can count them.
+    a.world.threads[i].has_earlier = true
+    assert a.message_rows("s1", key).any({ c => c.label == "Rewind to here" && c.msg is .None && !c.note.is_empty() })
+}

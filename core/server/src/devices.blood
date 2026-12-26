@@ -192,6 +192,8 @@ pub fn Core.list_devices(mut c: Core, req: http.Request) -> http.Response needs 
         for d in c.devices_for(who.user_id, w.id)? { found.push((d.clone(), c.party_name(one.core.store.Party.user(d.user_id))?.0)) }
     } else { found = c.devices_seen(who)? }
     for (d, user) in found {
+        // An agent hears of a device only where it sees the device's Thing.
+        if who.caller is .Agent { .. } && c.role(who.caller, d.id)? == .None { continue }
         out.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"user\":${quoted(user)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${c.is_online(d.id)},\"pub_sign_key\":${quoted(d.pub_sign_key)},\"pub_box_key\":${quoted(d.pub_box_key)},\"fingerprint\":${quoted(fingerprint(d))},\"last_seen\":${std.json.encode<Option<i64>>(d.last_seen)}}")
     }
     json_ok("{\"devices\":${json_list(out)}}")
@@ -233,7 +235,34 @@ pub fn Core.revoke(mut c: Core, caller: one.core.world.Caller, token: str, d: on
     let _ = c.memory.connections.remove(d.id)
     c.audit(caller, "grant.revoke", d.id)?
     if d.status != "revoked" { c.announce(caller, "thing.deleted", d.id, one.core.store.DEVICE, []) }
+    c.fail_turns_on(d.id)?
     let _ = try c.send_waiting()
+}
+
+/// Ends the turns that a revoked device was at work on or had a message for, because it can't sign their end any more.
+priv fn Core.fail_turns_on(mut c: Core, device_id: str) needs { Base } fails { Fault } {
+    for n in c.visible(.Server)? {
+        if !n.is_workspace || !c.runs_agents(n.type_id) { continue }
+        let has_message = text_or(n.config(), "device", "") == device_id && c.has_sent_message(n.id)?
+        if !has_message && c.open_turn_on(n.id)? != .Some(device_id.clone()) { continue }
+        // Someone can send what it didn't start again, to another device.
+        for r in c.rows("SELECT id FROM thread_messages WHERE thread_id = ? AND waiting = 2", [text(n.id)])? {
+            c.mark_message(int_cell(r, 0), SHOWN)?
+            let _ = c.write("DELETE FROM thread_messages WHERE about = ?", [bsqlite.OwnedVal.Int(int_cell(r, 0))])?
+        }
+        c.end_turn(n.id, "{\"type\":\"error\",\"error\":\"This computer was disconnected from the network.\",\"at\":${now_ms()}}")?
+    }
+}
+
+/// Adds the end of a turn to a transcript for a device that can't. See `transcript` in `SERVER_SCHEMA`.
+pub fn Core.end_turn(mut c: Core, thread_id: str, content_json: str) needs { std.sys.Fs } fails { Fault } {
+    let (last, head_hash) = c.transcript_head(thread_id)?
+    let _ = c.write("INSERT INTO transcript(thread_id, seq, role, content_json, device_id, hash) VALUES(?, ?, 'system', ?, '', ?)", [
+        text(thread_id), bsqlite.OwnedVal.Int(last.to_i64() + 1), text(content_json), text(head_hash),
+    ])?
+    if c.memory.live.remove(thread_id).is_some() { c.changed() }
+    let _ = c.memory.handed.remove(thread_id)
+    c.forget_stop(thread_id)?
 }
 
 /// Moves a person's threads that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in
@@ -407,13 +436,15 @@ pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response ne
 }
 
 /// `GET /relay/transcript/head/<thread-id>`: where a thread's transcript ends, so that the device it moves to can
-/// carry it on. `is_open` says whether an agent is at work there, as far as the transcript goes.
+/// carry it on. `is_open` says whether an agent is at work there, as far as the transcript goes. `rewinds` has every time that
+/// it was cut off, oldest first: an agent's own session still has what came after `next_seq`.
 pub fn Core.relay_transcript_head(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let thread = c.need(who.caller, req.param(0) ?? "", .Editor)?
     let (next_seq, head_hash) = c.transcript_head(thread.id)?
-    json_ok("{\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"is_open\":${c.has_open_turn(thread.id)?}}")
+    let rewinds = ["{\"id\":${int_cell(r, 0)},\"next_seq\":${int_cell(r, 1)}}" for r in c.rows("SELECT id, next_seq FROM thread_rewinds WHERE thread_id = ? ORDER BY id", [text(thread.id)])?]
+    json_ok("{\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"is_open\":${c.has_open_turn(thread.id)?},\"rewinds\":${json_list(rewinds)}}")
 }
 
 /// The `next_seq` and `head_hash` of a thread's `TranscriptChain`.

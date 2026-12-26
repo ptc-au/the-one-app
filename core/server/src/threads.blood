@@ -655,8 +655,9 @@ priv fn ToolCallView.json(t: ToolCallView, mut cut: Cutter) -> str {
 }
 
 /// The places a secret may go, as people read them.
-priv fn allowed_places(allow_json: str) -> str {
-    let rules = try { std.json.decode<Vec<one.core.crypto.AllowRule>>(allow_json)? } catch { std.json.Bad { .. } => [] }
+priv fn allowed_places(allow_json: str) -> str { places_said(try { std.json.decode<Vec<one.core.crypto.AllowRule>>(allow_json)? } catch { std.json.Bad { .. } => [] }) }
+
+priv fn places_said(rules: Vec<one.core.crypto.AllowRule>) -> str {
     std.text.join(["${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in rules], ", ")
 }
 

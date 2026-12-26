@@ -401,6 +401,21 @@ fn heading_size(level: u64) -> f32 { match level { 1 => 20.0, 2 => 18.0, 3 => 16
 /// Whether a link is a web page. A click on one opens it, and so does a click on a file (see `file_link`).
 pub fn is_web(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
+/// Whether code in a sentence is the path of a file, such as `src/a.ts:3`. Without a folder it could be anything, such as
+/// `math.max`, so it has to have one, and an ending.
+fn names_file(text: str) -> bool {
+    if text.contains(" ") || text.contains("*") || text.contains("(") || text.contains("$") || text.contains("<") || text.contains("{") || text.starts_with("-") || text.starts_with("~") || text.starts_with("@") { return false }
+    let .Some((path, _)) = file_link(text) else { return false }
+    let .Some(cut) = last_of(path, "/") else { return false }
+    let name: str = path[cut + 1..path.len()].clone()
+    let .Some(dot) = last_of(name, ".") else { return false }
+    let end: str = name[dot + 1..name.len()].clone()
+    // `example.com/a.html` is a page. A folder with a dot in it can only be the first one when it starts with that dot.
+    let first: str = path.split("/")[0].clone()
+    let is_host = !first.starts_with(".") && last_of(first, ".") is .Some(_)
+    dot > 0 && !is_host && !end.is_empty() && end.len() <= 10 && !end.starts_with("0") && end.byte(0) > '9'
+}
+
 /// The file and the line that a link to a file names, as agents write them: `src/a.ts`, `src/a.ts:3`, `./a.ts#L3-L9` or
 /// `file:///home/me/a.ts`. The line is 0 when it names none. Nothing for every other link, such as `mailto:`.
 pub fn file_link(url: str) -> Option<(str, u64)> {
@@ -448,7 +463,11 @@ fn Ink.take(mut k: Ink, ev: md.Inline) {
     match ev {
         .Text { text } => k.push(std.text.from_utf8_lossy(text))
         .Html { text } => { let raw = std.text.from_utf8_lossy(text); k.push(if raw.starts_with("<br") { "\n" } else { raw }) }
-        .Code { text } => k.out.push(Piece { text: std.text.from_utf8_lossy(text), size: 13.0, face: MONO, rgb: if k.link.is_empty() { T1 } else { BLUE }, link: k.link.clone(), look: .Code })
+        .Code { text } => {
+            let shown = std.text.from_utf8_lossy(text)
+            let link = if k.link.is_empty() && names_file(shown) { shown.clone() } else { k.link.clone() }
+            k.out.push(Piece { text: move shown, size: 13.0, face: MONO, rgb: if link.is_empty() { T1 } else { BLUE }, link, look: .Code })
+        }
         .Autolink { text, .. } => {
             let shown = std.text.from_utf8_lossy(text)
             let url = if shown.starts_with("www.") { "https://$shown" } else { shown.clone() }

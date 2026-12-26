@@ -133,6 +133,7 @@ pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32, h: ui.Sizing = .Hug) {
 pub fn draw_widgets(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
     v.scroll("widgets", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        hear(mut v) { move _ => ui.Reply.Pass }
         if a.widgets_state() is .Some(word) { state_card(mut v, word) }
         let waiting: u64 = 0
         for i in 0..a.world.widgets.len() {

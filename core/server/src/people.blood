@@ -1,0 +1,101 @@
+namespace one.core.server
+
+// The network's people and their groups. Only its owner manages these. Anyone who may share a workspace can share it with a
+// group, and then everyone in the group gets in.
+
+priv fn Core.need_owner(mut c: Core, req: http.Request) -> Who needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can do this") }
+    who
+}
+
+/// `POST /api/people/remove` with `{ user_id }`: takes someone out of the network for good. Their sign-ins, devices and roles
+/// go right away. What they made stays, and so does their account, so nobody can sign up again with its email.
+pub fn Core.remove_person(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.need_owner(req)?
+    let id = need_text(body_object(req)?, "user_id")?
+    if id == who.user_id { fail bad_request("you can't remove yourself") }
+    let user = c.known_person(id)?
+    if user.email == std.text.lower(c.cfg.dev_user_email) { fail conflict("this server's settings name ${user.name} as its owner: change that first") }
+    // Their access ends first, so if anything after this fails, they are out already.
+    let devices = try { c.store.remove_user(id)?; c.store.list_devices(id)? } catch { e => fail store_fault(e) }
+    c.forget_challenges_of(id)
+    c.memory.pages.retain({ (_k: str, t: PageTicket) -> bool => t.who.user_id != id })
+    for table in ["passkeys", "sign_in_codes"] { let _ = c.write("DELETE FROM ${table} WHERE user_id = ?", [text(id)])? }
+    for d in devices { if d.status != "revoked" { c.revoke(who.caller, "", d)? } }
+    c.audit(who.caller, "person.remove", id)?
+    done()
+}
+
+/// Someone who is in the network.
+priv fn Core.known_person(mut c: Core, id: str) -> one.core.store.User needs { std.sys.Fs } fails { Fault } {
+    let user = try { c.store.get_user(id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is nobody with this id"), e => fail store_fault(e) }
+    if user.removed_at.is_some() { fail not_found("${user.name} was removed from the network") }
+    user
+}
+
+priv fn Core.known_group(mut c: Core, id: str) -> one.core.store.Group needs { std.sys.Fs } fails { Fault } {
+    try { c.store.get_group(id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is no group with this id"), e => fail store_fault(e) }
+}
+
+/// `POST /api/groups` with `{ name }`.
+pub fn Core.make_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.need_owner(req)?
+    let name = clean_name(need_text(body_object(req)?, "name")?)?
+    let made = try {
+        // People share with a group by its name.
+        if c.store.list_groups()?.any({ g => g.name == name }) { fail conflict("there already is a group called '${name}'") }
+        c.store.create_group(name, .None)?
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
+    c.audit(who.caller, "group.create", made.id)?
+    json_ok("{\"ok\":true,\"id\":${quoted(made.id)},\"name\":${quoted(made.name)}}")
+}
+
+/// `DELETE /api/groups/<id>`: whoever had access only through the group loses it.
+pub fn Core.delete_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.need_owner(req)?
+    let group = c.known_group(req.param(0) ?? "")?
+    try { c.store.delete_group(group.id)? } catch { e => fail store_fault(e) }
+    c.audit(who.caller, "group.delete", group.id)?
+    done()
+}
+
+/// `POST /api/groups/<id>/members` with `{ user_id }`.
+pub fn Core.add_to_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.need_owner(req)?
+    let group = c.known_group(req.param(0) ?? "")?
+    let user = c.known_person(need_text(body_object(req)?, "user_id")?)?
+    try { c.store.add_group_member(group.id, one.core.store.Party.user(user.id))? } catch { e => fail store_fault(e) }
+    c.audit(who.caller, "group.add", group.id)?
+    done()
+}
+
+/// `DELETE /api/groups/<id>/members/<user-id>`.
+pub fn Core.take_from_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.need_owner(req)?
+    let group = c.known_group(req.param(0) ?? "")?
+    try { c.store.remove_group_member(group.id, one.core.store.Party.user(req.param(1) ?? ""))? } catch {
+        one.core.store.StoreError.NotFound => fail not_found("they aren't in '${group.name}'"),
+        e => fail store_fault(e),
+    }
+    c.audit(who.caller, "group.remove", group.id)?
+    done()
+}
+
+/// `POST /api/workspaces/<id>/share` with `{ group_id, role }` or `{ user_id, role }`, for an admin of the workspace.
+pub fn Core.share_workspace(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let body = body_object(req)?
+    let role = need_role(need_text(body, "role")?)?
+    let party = match (maybe_text_at(body, "group_id")?, maybe_text_at(body, "user_id")?) {
+        (.Some(group), .None) => one.core.store.Party.group(c.known_group(group)?.id),
+        (.None, .Some(user)) => one.core.store.Party.user(c.known_person(user)?.id),
+        _ => fail bad_request("pass either 'group_id' or 'user_id'"),
+    }
+    c.share(who, req.param(0) ?? "", party, role)?
+    done()
+}

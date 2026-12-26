@@ -81,11 +81,11 @@ test "Things, threads and Folders move to another Space or Folder, and Spaces st
                 assert place_of(owner, "things", link) == folder && place_of(owner, "threads", chat) == folder
                 assert move_in_shell(owner, inner, family) == 200 && kind_and_parent(owner, inner) == ("folder", family.clone())
 
-                // It takes the editor role where it goes, and the admin role on a Folder.
+                // It takes the editor role where it goes, also for a Folder.
                 let sam = join(owner, trips, "editor", "sam@example.com")
                 assert act(owner, "share.set", family, "\"name\":\"sam@example.com\",\"role\":\"viewer\"").status == 200
-                assert move_in_shell(sam, link, family) == 403 && move_in_shell(sam, link, ptc) == 404 && move_in_shell(sam, folder, trips) == 403
-                assert move_in_shell(sam, link, trips) == 200 && place_of(owner, "things", link) == trips
+                assert move_in_shell(sam, link, family) == 403 && move_in_shell(sam, link, ptc) == 404 && move_in_shell(sam, folder, family) == 403
+                assert move_in_shell(sam, folder, trips) == 200 && move_in_shell(sam, link, trips) == 200 && place_of(owner, "things", link) == trips
             }
         }
     }

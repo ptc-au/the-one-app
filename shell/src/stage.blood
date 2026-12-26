@@ -163,7 +163,7 @@ fn draw_panes(a: App, mut v: ui.View<Msg>) {
                 let hot = v.style(ui.Style { hover_bg: .Some(tone(FILL3)) })
                 v.rect("hit", ui.Box { style: hot, w: .Fill, h: .Fill })
                 v.on_drag { ev => .Some(Msg.DragLine { split: d.split, at: d.at, axis: d.axis, total: d.total, ev }) }
-                v.on_input { move ev => match ev.kind { .Move => if a.over is .None { ui.Reply.Send(Msg.OverLine { axis: .Some(d.axis) }) } else { ui.Reply.Pass }, .Leave => ui.Reply.Send(Msg.OverLine { axis: .None }), _ => ui.Reply.Pass } }
+                hear(mut v) { move ev => match ev.kind { .Move => if a.over is .None { ui.Reply.Send(Msg.OverLine { axis: .Some(d.axis) }) } else { ui.Reply.Pass }, .Leave => ui.Reply.Send(Msg.OverLine { axis: .None }), _ => ui.Reply.Pass } }
             }
         }
     }
@@ -187,7 +187,7 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         let away = a.areas[a.at].focused != p.id
         // A press beside a name that is being typed is the end of that too.
         let renames = a.renaming is .Some(_)
-        v.on_input { move ev => if (away || renames) && ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group: p.id }) } else { ui.Reply.Pass } }
+        hear(mut v) { move ev => if (away || renames) && ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group: p.id }) } else { ui.Reply.Pass } }
     }
 }
 
@@ -601,13 +601,13 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
         }
         v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v => {
         // A file of its own starts at its top.
-        v.scroll(d.lines_key(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => {
+        v.scroll(d.lines_key(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 6.0 + a.find_pad(group), right: 0.0, bottom: 6.0 } }) { mut v => {
             v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * DIFF_LINE) }) { mut v =>
                 v.spacer("above", px(1.0), px(from.to_f32() * DIFF_LINE))
                 // The part under the pointer has a way to copy it, at its first line that shows.
                 let over: Option<(u64, u64)> = .None
                 for i in from..to { if rows[i].mark != '~' && v.hover_within(v.scope_id().index(i)) { over = .Some(hunk_at(rows, i)) } }
-                let first = (std.num.max(top - 6.0, 0.0) / DIFF_LINE).ceil().to_u64()
+                let first = (std.num.max(top - 6.0 - a.find_pad(group), 0.0) / DIFF_LINE).ceil().to_u64()
                 for i in from..to {
                     let x = rows[i]
                     let copies = over is .Some((h0, h1)) && i == std.num.min(std.num.max(h0, first), h1 - 1)
@@ -632,7 +632,7 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
             }
             // A press only asks what it lands on, so it has to focus the pane from here.
             let live = picked is .Some(k) && k.live
-            v.on_input { move ev => if a.covered() { ui.Reply.Pass } else if (ev.kind is .Down { button, .. } && button == .Left) || (live && (ev.kind is .Move || ev.kind is .Up { .. } || ev.kind is .Cancel)) || (ev.kind is .Key { key, .. } && ((key is .Escape && picked is .Some(_)) || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)))) { ui.Reply.Send(Msg.DiffIn { repo: repo.clone(), group, ev: move ev }) } else if ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group }) } else if ev.kind is .Wheel { dx, dy, .. } && most > 0.0 && (dx != 0.0 || ev.mods.shift) { ui.Reply.Send(Msg.Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + (if dx != 0.0 { dx } else { dy }), 0.0, most) }) } else { ui.Reply.Pass } }
+            hear(mut v) { move ev => if a.covered() { ui.Reply.Pass } else if (ev.kind is .Down { button, .. } && button == .Left) || (live && (ev.kind is .Move || ev.kind is .Up { .. } || ev.kind is .Cancel)) || (ev.kind is .Key { key, .. } && ((key is .Escape && picked is .Some(_)) || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)))) { ui.Reply.Send(Msg.DiffIn { repo: repo.clone(), group, ev: move ev }) } else if ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group }) } else if ev.kind is .Wheel { dx, dy, .. } && most > 0.0 && (dx != 0.0 || ev.mods.shift) { ui.Reply.Send(Msg.Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + (if dx != 0.0 { dx } else { dy }), 0.0, most) }) } else { ui.Reply.Pass } }
         } }
         bar_of(mut v, a, d.lines_key())
         } }
@@ -1045,7 +1045,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let lines = e.text.split("\n")
     let (from, to) = a.near(group, lines.len(), EDIT_LINE, r.h)
     v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.scroll("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: a.find_pad(group), right: 0.0, bottom: 0.0 } }) { mut v =>
             v.col("in", ui.Box { w: .Fill, h: px(std.num.max(lines.len().to_f32() * EDIT_LINE + EDIT_PAD * 2.0, under)), pad: ui.Insets.all(EDIT_PAD) }) { mut v =>
                 v.describe(0u8, "Unit file")
                 v.spacer("above", px(1.0), px(from.to_f32() * EDIT_LINE))
@@ -1069,7 +1069,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
                     }
                 }
             }
-            v.on_input { move ev => edit_reply(move ev, .Toml { thing: thing.clone() }) }
+            hear(mut v) { move ev => edit_reply(move ev, .Toml { thing: thing.clone() }) }
         }
         bar_of(mut v, a, "lines")
         if !has_bar { save_corner(mut v, u, locked) }
@@ -1082,7 +1082,7 @@ fn page_view(a: App, mut v: ui.View<Msg>, key: str, page: Page, found: Vec<(u64,
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if page.blocks.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Nothing written yet", T2) }; return }
         let pick: Option<Pick> = match at { .Some((from, to)) => .Some(Pick { from, to, live: false }), .None => .None }
-        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, note_w(w) - NOTE_PAD * 2.0, NOTE_PAD) }) { mut v => draw_page(mut v, a, Thread { id: "", workspace: "", title: "", driver: "", device: "" }, page, page.w, top - 700.0, top + h + 700.0, pick, "", [Hit { from: x.0, to: x.1 } for x in found]) }
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: NOTE_PAD + a.find_pad(group), ..middle(w, note_w(w) - NOTE_PAD * 2.0, NOTE_PAD) } }) { mut v => draw_page(mut v, a, Thread { id: "", workspace: "", title: "", driver: "", device: "" }, page, page.w, top - 700.0, top + h + 700.0, pick, "", [Hit { from: x.0, to: x.1 } for x in found]) }
         bar_of(mut v, a, "lines")
     }
 }
@@ -1093,13 +1093,13 @@ fn note_view(a: App, mut v: ui.View<Msg>, key: str, name: str, e: Edit, found: V
     let rows = wrap(a.widths, e.text, wide - NOTE_PAD * 2.0, PROSE, SANS)
     let (from, to) = a.near(group, rows.len(), PROSE_LINE, h)
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide, 0.0) }) { mut v =>
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: a.find_pad(group), ..middle(w, wide, 0.0) } }) { mut v =>
             v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, under)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
                 v.describe(0u8, name)
                 v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
                 draw_wrapped(mut v, a, e, wide - NOTE_PAD * 2.0, from, to - from, focused, T1, found)
             }
-            v.on_input { move ev => edit_reply(move ev, into.clone()) }
+            hear(mut v) { move ev => edit_reply(move ev, into.clone()) }
         }
         bar_of(mut v, a, "lines")
     }
@@ -1127,8 +1127,8 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
 
 /// Two ways to look at the same thing, side by side. `first` is whether the first one shows.
 fn two_ways(mut v: ui.View<Msg>, key: str, one: (str, Msg), two: (str, Msg), first: bool) { ways(mut v, key, [(one.0.clone(), one.1.clone(), first), (two.0.clone(), two.1.clone(), !first)]) }
-/// What three of them take besides their words.
-const WAYS_GAPS: f32 = 68.0
+/// What `n` of them take besides their words.
+fn ways_gaps(n: u64) -> f32 { n.to_f32() * 22.0 + 2.0 }
 fn ways(mut v: ui.View<Msg>, key: str, all: Vec<(str, Msg, bool)>) {
     let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(2.0) })
     v.row(key, ui.Box { style: back, w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
@@ -1262,9 +1262,16 @@ fn device_folders(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, w: f32) {
 fn draw_connect(a: App, mut v: ui.View<Msg>) {
     dialog(mut v, a, "connect", 480.0, .Connect { on: false }, .Connect { on: false }) { mut v, w =>
         prose(mut v, "t", "Connect a computer", w, 15.0, SANS_SEMIBOLD)
-        prose(mut v, "what", if a.world.is_owner { "Run this on it and leave it running. Then approve it here." } else { "Run this on it and leave it running. Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
+        v.col("here", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            if a.world.devices.any({ d => d.online && a.is_here(d) }) {
+                dim_button(mut v, "go", "Use this computer")
+                prose(mut v, "t", "This computer is connected already.", w, 12.5, SANS, T2)
+            } else if a.starting_at > 0 { dim_button(mut v, "go", "Starting on this computer…") } else { button(mut v, "go", "Use this computer", .Main, .UseThisComputer) }
+            if !a.start_problem.is_empty() { prose(mut v, "problem", a.start_problem, w, 12.5, SANS, BAD) }
+        }
+        prose(mut v, "what", if a.world.is_owner { "For another computer, run this on it and leave it running. Then approve it here." } else { "For another computer, run this on it and leave it running. Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
         command_row(mut v, a, "run", a.connect_command(), w)
-        dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Main, .Connect { on: false }) }
+        dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
     }
 }
 
@@ -1285,7 +1292,35 @@ pub fn App.fetch_command(mut a: App) {
 }
 
 /// What to run on a computer to add it.
-fn App.connect_command(a: App) -> str { if !a.command.is_empty() { a.command.clone() } else if a.world.connect_hint.is_empty() { "one device run" } else { a.world.connect_hint.clone() } }
+fn App.connect_command(a: App) -> str {
+    let said = if !a.command.is_empty() { a.command.clone() } else { a.world.connect_hint.clone() }
+    if said.is_empty() { return "$DEVICE_PROGRAM device run" }
+    // Core calls the program `one`, and that is the name of another one.
+    if said.starts_with("one device") { "$DEVICE_PROGRAM${said["one".len()..]}" } else { said }
+}
+/// The program that makes a computer a device.
+pub const DEVICE_PROGRAM: str = "one-v2"
+/// A computer that connects does so well within this.
+const START_MS: u64 = 30_000
+
+/// Connects the computer this window is on, with the code that shows or else with the one that is on its way.
+fn App.use_this_computer(mut a: App) {
+    if a.starting_at > 0 { return }
+    a.start_problem = ""
+    a.starting_at = a.now
+    a.start_waits = a.command.is_empty()
+    if a.start_waits { a.command_at = 0; a.fetch_command() } else { a.start_device() }
+}
+/// Runs what the command in the window says, here.
+fn App.start_device(mut a: App) {
+    a.start_waits = false
+    // Without the name of the program, which is the first word.
+    let words: Vec<str> = [x.clone() for x in a.command.split(" ") if !x.is_empty()]
+    let args = words[std.num.min(words.len(), 1)..].to_vec()
+    if !a.host.is_empty() { args.push("--name"); args.push(a.host.clone()) }
+    a.todo.push(.StartDevice { args })
+}
+pub fn App.not_started(mut a: App, why: str) { a.starting_at = 0; a.start_waits = false; a.start_problem = why.clone() }
 
 /// A command, with a button that copies it.
 fn command_row(mut v: ui.View<Msg>, a: App, key: str, command: str, w: f32) {
@@ -1363,6 +1398,7 @@ fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
             }
             if a.has_token || !a.world.user.is_empty() { setting(mut v, "who", if a.world.user.is_empty() { "Signed in" } else { "Signed in as ${a.world.user}" }, a.has_token) { mut v => if a.has_token { sign_out(mut v) } } }
             if !a.world.user.is_empty() { setting(mut v, "another", if a.copied == ANOTHER { "Open the link on your other device within 10 minutes" } else { "Another device" }, true) { mut v => quiet(mut v, "copy", if a.copied == ANOTHER { "Link copied" } else { "Sign in another device" }, .CopySignIn { member: "" }) } }
+            people_settings(a, mut v, w)
             v.spacer("g4", px(1.0), px(GROUP_GAP))
             let open = a.opened.contains("shortcuts")
             press(mut v, "shortcuts", "Keyboard shortcuts", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Unfold { key: "shortcuts" })) { mut v => { say(mut v, "t", "Keyboard shortcuts", T1, 15.0, SANS_SEMIBOLD); icon(mut v, a, "i", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE) } }
@@ -1426,6 +1462,7 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
                     choose(mut v, a, "role", "Role", capital(a.share_role), T2, Menu { kind: .NewRole, group: a.areas[a.at].focused }, 80.0)
                     button(mut v, "go", "Add", .Main, .ShareAdd)
                 }
+                group_picks(a, mut v, 520.0)
                 if !a.share_problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "t", a.share_problem, 520.0, 13.0, SANS, BAD) } }
                 // People are invited to a workspace, and never to one thread.
                 if a.world.workspace_ix(a.share_target) is .Some(_) { v.spacer("g3", px(1.0), px(12.0)); invite_row(a, mut v); pending_rows(a, mut v) }
@@ -1536,6 +1573,7 @@ const NOTICE_ENDS: f32 = 86.0
 pub fn draw_main(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(BG)) })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        hear(mut v) { move _ => ui.Reply.Pass }
         if a.link == .Connecting || a.picking_server {
             if a.areas[a.at].owner == "settings" && !a.needs_token() { alone_settings(a, mut v) } else { connecting(a, mut v) }
             if a.menu is .Some(m) { draw_menu(a, mut v, m) }

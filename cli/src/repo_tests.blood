@@ -205,7 +205,7 @@ test "the last commits are listed, with those that aren't pushed yet" {
         let many = commits_of(mut w, d, app)?
         assert many.len() == 30 && many[0] == "40 true"
         sh("${tmp.path()}/code", "git init -q -b dev empty")?
-        assert w.run_request(d, ask_repo("repo.commits", "${tmp.path()}/code/empty", "")?)? == "{\"ok\":true,\"commits\":[]}"
+        assert w.run_request(d, ask_repo("repo.commits", "${tmp.path()}/code/empty", "")?)? == "{\"ok\":true,\"commits\":[],\"remote_url\":\"\",\"default_branch\":\"\"}"
     }
 }
 
@@ -626,5 +626,61 @@ test "a commit takes only the picked files, and one file's changes can be thrown
         sh("${tmp.path()}/code", "git init -q -b dev empty && echo hi > empty/x")?
         assert w.run_request(d, ask_repo("repo.discard", "${tmp.path()}/code/empty", "\"path\":\"x\"")?)? == "{\"ok\":true,\"branch\":\"dev\"}"
         assert !std.sys.Fs.exists("${tmp.path()}/code/empty/x")?
+    }
+}
+
+/// The address of the repo's remote and its default branch, as `op` gives them.
+priv fn compared_with(mut w: Work, d: Device, op: str, cwd: str) -> str needs { Hands } fails { Failure } {
+    let said = parse_json(w.run_request(d, ask_repo(op, cwd, "")?)?, "answer")?
+    "${text_at(said, "remote_url")} ${text_at(said, "default_branch")}"
+}
+
+test "the changes and commits say where the repo comes from and what its default branch is" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        for op in ["repo.changes", "repo.commits"] { assert compared_with(mut w, d, op, app)? == "../../hub.git main" }
+        // What the remote has counts before what's here, and no sign-in shows.
+        sh(app, "git update-ref refs/remotes/origin/master HEAD && git remote set-url origin https://kim:secret@example.com/kim/app.git")?
+        for op in ["repo.changes", "repo.commits"] { assert compared_with(mut w, d, op, app)? == "https://example.com/kim/app.git master" }
+        for (url, shown) in [
+            ("https://token@example.com/a", "https://example.com/a"), ("https://example.com/a@b", "https://example.com/a@b"), ("ssh://git@example.com:22/a", "ssh://git@example.com:22/a"),
+            ("ssh://git:secret@example.com/a", "ssh://example.com/a"), ("git@example.com:kim/app.git", "git@example.com:kim/app.git"), ("https://a:b@c@example.com/a", "https://example.com/a"),
+        ] { assert without_sign_in(url) == shown }
+        sh(app, "git update-ref -d refs/remotes/origin/master && git remote remove origin && git branch -m main work")?
+        for op in ["repo.changes", "repo.commits"] { assert compared_with(mut w, d, op, app)? == " " }
+        assert refusal(try w.run_request(d, ask_repo("repo.branch_diff", app, "")?)).contains("no main or master branch")
+    }
+}
+
+test "a branch shows all that it did since it left the default one" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        // Main goes on after the branch left it, which is nothing that the branch did.
+        sh(app, "git config core.hooksPath /dev/null && git stash -qu && printf '1\n2\n3\n4\n' > old && echo x > gone && git add -A && git commit -qm second && git push -q origin main
+            git switch -qc fix && git mv old 'new ü' && git rm -q gone && printf 'two\n' >> src/a.txt && echo hi > added && git add -A && git commit -qm three && echo more >> added && git commit -qam four
+            git switch -q main && echo later > later && git add later && git commit -qm later && git push -q origin main && git switch -q fix && echo loose >> added")?
+        let said = parse_json(w.run_request(d, ask_repo("repo.branch_diff", "${app}/src", "")?)?, "answer")?
+        assert text_at(said, "base") == "main" && text_at(said, "branch") == "fix" && !bool_at(said, "is_cut")
+        assert ["${text_at(f, "status")} ${text_at(f, "path")} +${int_at(f, "additions")} -${int_at(f, "deletions")}" for f in items_at(said, "files")] == ["added added +2 -0", "deleted gone +0 -1", "renamed new ü +0 -0", "modified src/a.txt +1 -0"]
+        let diff = text_at(said, "diff")
+        assert diff.contains("+more") && diff.contains("rename to new ü") && diff.contains("+two") && !diff.contains("later") && !diff.contains("loose")
+
+        // Main itself has nothing on top, and a branch that began on its own can't be compared.
+        sh(app, "git stash -q && git switch -q main")?
+        assert w.run_request(d, ask_repo("repo.branch_diff", app, "")?)? == "{\"ok\":true,\"base\":\"main\",\"branch\":\"main\",\"files\":[],\"diff\":\"\",\"is_cut\":false}"
+        sh(app, "git switch -q --orphan alone && git commit -q --allow-empty -m alone")?
+        assert refusal(try w.run_request(d, ask_repo("repo.branch_diff", app, "")?)).contains("no commit in common")
     }
 }

@@ -118,7 +118,11 @@ fn thing_config(id: str) -> std.json.Value needs { Api } fails { Failure } {
     parse_json(toml.encode_json(settings, false), "the settings of ${id}")?
 }
 
+/// How much an agent may do without asking, from the least to the most.
+const MODES: [str; 4] = ["approval-required", "auto-accept-edits", "auto", "full-access"]
+
 fn new_thread(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
+    if a.get("mode") is .Some(mode) && !MODES.any({ m => m == mode }) { fail Failure { message: "there is no mode '${mode}'. Use one of: ${std.text.join([m.clone() for m in MODES], ", ")}" } }
     let now = get("/api/shell/snapshot")?
     let workspace = if a.get("workspace") is .Some(w) { find_workspace(now, w)? } else { own_workspace(now)? }
     let device = a.get("device") ?? fail Failure { message: "say which device it runs on, with --device" }

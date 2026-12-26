@@ -26,6 +26,8 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     /// The last commits, and what one of them changed.
     Commits
     Show { sha: str }
+    /// Everything on the branch that its base doesn't have.
+    Branch
     /// Deletes the folder of a worktree and keeps its branch. The answer has the folder of the repo itself as its `text`.
     RemoveWorktree
 }
@@ -41,6 +43,8 @@ pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str 
     /// The branches of the other side that aren't here yet, such as `origin/fix`.
     remotes: Vec<str> = []
     commits: Vec<Commit> = []
+    /// Where the checkout came from, the branch that others start at, and what `Branch` compared with.
+    remote_url: str = "", default_branch: str = "", base: str = ""
 }
 
 const FAR: str = "thread:"
@@ -92,12 +96,12 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
                 files.push(new_file(path, try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }))
             }
             let (ahead, behind, has_upstream) = ahead_of(root)
-            RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), ahead, behind, has_upstream, is_alone: git(root, ["remote"]).trim().is_empty(), ..none }
+            RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), ahead, behind, has_upstream, is_alone: git(root, ["remote"]).trim().is_empty(), remote_url: git(root, ["remote", "get-url", "origin"]).trim(), default_branch: default_branch(root), ..none }
         }
-        .Files => RepoSaid { paths: [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty()], branch: branch_of(root), ..none }
+        .Files => RepoSaid { paths: files_of(root), branch: branch_of(root), ..none }
         .Read { path } => {
             let text = try { std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.to_str()? } catch {
-                std.sys.IoError { .. } => return RepoSaid { problem: "This file is gone, or too big to open here", ..none }
+                std.sys.IoError { .. } => return RepoSaid { problem: if is_there("$root/$path") { "This file is too large to open here" } else { "This file was deleted" }, ..none }
                 std.Malformed { .. } => "\0"
             }
             if text.contains("\0") { RepoSaid { problem: "This file isn't text", ..none } } else { RepoSaid { text, ..none } }
@@ -139,6 +143,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
         }
         // The changes have them already.
         .Branches => RepoSaid { branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), is_worktree: in_worktree(root), ..none }
+        .Branch => branch_diff(root, none)
         .Commits => RepoSaid { branch: branch_of(root), commits: commits_of(root), ..none }
         .Show { sha } => { let (files, problem) = show_commit(root, sha); RepoSaid { files, problem, ..none } }
         .RemoveWorktree => {
@@ -232,6 +237,11 @@ fn remotes_of(root: str) -> Vec<str> needs { std.sys.Process } { only_there([x.c
 pub fn only_there(remotes: Vec<str>, branches: Vec<str>) -> Vec<str> {
     [x.clone() for x in remotes if !x.ends_with("/HEAD") && x.contains("/") && !branches.contains(std.text.join(x.split("/")[1..].to_vec(), "/"))]
 }
+/// Every file in a checkout but the ignored ones. Git still names one that was deleted and not committed yet.
+fn files_of(root: str) -> Vec<str> needs { std.sys.Process } {
+    let gone = [x.clone() for x in git(root, ["ls-files", "--deleted", "-z"]).split("\0")]
+    [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty() && !gone.contains(x)]
+}
 fn branch_of(root: str) -> str needs { std.sys.Process } { git(root, ["branch", "--show-current"]).trim() }
 
 /// What Core said about a checkout on another computer.
@@ -245,8 +255,10 @@ pub fn read_said(ask: RepoAsk, status: u64, text: str) -> RepoSaid {
         return RepoSaid { is_worktree: trees.any({ t => t.0 == branch && !t.1 }), branch, remotes: only_there(words_at(v, "remote_branches"), words_at(v, "branches")), branches: words_at(v, "branches"), ..none }
     }
     if ask.what is .Commits { return RepoSaid { commits: each(v, "commits", |c| Commit { sha: text_at(c, "sha"), full_sha: text_at(c, "full_sha"), subject: text_at(c, "subject"), author: text_at(c, "author"), when: text_at(c, "when"), ahead: flag_at(c, "ahead") }), ..none } }
+    // One that is too much to show has its files, and no lines.
+    if ask.what is .Branch { let diff = text_at(v, "diff"); return RepoSaid { branch: text_at(v, "branch"), base: text_at(v, "base"), files: if diff.is_empty() { each(v, "files", |f| FileDiff { path: text_at(f, "path"), add: count_at(f, "additions"), del: count_at(f, "deletions"), rows: [] }) } else { parse_diff(diff) }, ..none } }
     if ask.what is .Show { .. } { return RepoSaid { files: files_said(v), ..none } }
-    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, if ask.what is .Read { .. } { "text" } else { "cwd" }), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
+    RepoSaid { remote_url: text_at(v, "remote_url"), default_branch: text_at(v, "default_branch"), branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, if ask.what is .Read { .. } { "text" } else { "cwd" }), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
 }
 
 /// A file git doesn't track yet, shown as all added. A binary one has no lines to show.

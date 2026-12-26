@@ -24,6 +24,7 @@ if PART != "folders":  # here "the One App" is a Space of its own, and no comput
     world["things"] = [t for t in world["things"] if t["id"] != "mac-studio"]
     world["devices"] = [d for d in world["devices"] if d["id"] != "mac-studio"]
 actions, hits, deny = [], [], threading.Event()
+missing = []  # what was asked of a thread that is gone
 searches = []  # what was looked for inside messages and documents
 pages = []  # the pages that were asked for
 icons = []  # the Things whose icon was asked for
@@ -254,6 +255,9 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
         if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
         if what == "share.remove": world["members"][:] = [m for m in world["members"] if (m["workspace"], m["name"]) != (body["id"], body["name"])]
+        if not thread and what.startswith("thread."):
+            missing.append(body)
+            return self.reply(404, json.dumps({"ok": False, "error": f"there is no Thing '{body['id']}'"}).encode())
         if thread:
             if what.startswith("secret."): thread["secret"] = None
             if what == "share.private": thread["private"] = body["private"]
@@ -2279,7 +2283,7 @@ try:
         key("ctrl+f")
         type_text("update")
         shot("preview-find")
-        check("and marks the word in the preview", bool(until(lambda: find((98, 137, 176), START, 90, 790, 50, 12), 4)))
+        check("and marks the word in the preview, under the search bar", bool(until(lambda: find((98, 137, 176), START, 130, 790, 60, 12), 4)))
         key("ctrl+s")
         time.sleep(1)
         check("Ctrl+F in a preview types nothing in the document", not sent("thing.save"), sent("thing.save"))
@@ -2491,11 +2495,14 @@ try:
         check("a file of the checkout is edited and saved", until(lambda: (FOLDER / "README.md").read_text() == "# Demo\nHello", 4), (FOLDER / "README.md").read_text())
         click(HALF + 45, STRIP + 20)
         time.sleep(1.5)
+        # The keyboard was in the chat, and one click brings it to the message of the commit for good.
+        click(700 - 210, BOX)
         click(HALF + 150, 874)
-        type_text("Say hello")
+        type_text("Edit note")
         shot("code-message")
         click(1370, 874)
-        check("Commit & push does both", until(lambda: git("log", "-1", "--format=%s") == "Say hello" and git("ls-remote", "origin", "polish").startswith(git("rev-parse", "HEAD")), 8), git("log", "--oneline"))
+        check("the message of a commit keeps every letter after a click in the chat", until(lambda: git("log", "-1", "--format=%s") == "Edit note", 8) and not any("dit note" in json.dumps(c) for c in remembered().get("chats", [])), git("log", "-1", "--format=%s"))
+        check("Commit & push does both", until(lambda: git("ls-remote", "origin", "polish").startswith(git("rev-parse", "HEAD")), 8), git("log", "--oneline"))
         check("with every change in it", not git("status", "--porcelain"), git("status", "--porcelain"))
         time.sleep(2)
         away()
@@ -2772,6 +2779,24 @@ try:
         shot("cleared-undone")
         check("and Undo brings back a thread and a Thing", {"s7", "claims-app"} <= set(spots()) and not world["archived_threads"], spots())
 
+        # A new thread that nobody wrote in goes away with the rest, without a word about it.
+        go("s6")
+        key("ctrl+n")
+        until(lambda: "new1" in spots(), 5)
+        time.sleep(1)
+        asked = len(sent("workspace.clear_today"))
+        click(*spots()["clear"])
+        time.sleep(2)
+        away()
+        shot("cleared-with-new-thread")
+        check("Clear works with an empty new thread open", len(sent("workspace.clear_today")) == asked + 1 and not {"s7", "claims-app", "new1"} & set(spots()), spots())
+        check("and shows no error", not missing and not find(BAD, 1000, 740, 430, 150), missing)
+        click(1393, 768)  # over the message box
+        time.sleep(2)
+        check("and its Undo brings back the rest", {"s7", "claims-app"} <= set(spots()) and "new1" not in spots(), spots())
+        go("skill")
+        away()
+
         # Another Space waits: a row says so at the top, and its place in the switcher has a dot.
         check("the switcher has a dot for it", bool(find(BLUE, 85, 860, 14, 14, 20)) and bool(find(BLUE, 12, row("needs-family") - 8, 200, 16, 20)))
         go("needs-family")
@@ -2782,12 +2807,18 @@ try:
         away()
         check("and Ctrl+5 goes back to what was open", remembered()["space"] == "one" and is_lit("skill"))
 
-        # A secret can wait while the agent gets another message.
+        # What is typed while a secret is asked for could be the secret, so it isn't sent before the card is answered.
         go("s1")
         time.sleep(1)
         click(700, BOX)
         type_text("use staging", enter=True)
-        check("the message box works under a secret", [a["text"] for a in sent("thread.send")] == ["use staging"] and not sent("secret.submit"), actions[-2:])
+        shot("held-for-secret")
+        check("Enter sends no message while a secret is asked for", not sent("thread.send") and not sent("secret.submit"), actions[-2:])
+        thread_of("s1")["secret"] = None
+        time.sleep(3)
+        click(700, BOX)
+        type_text("", enter=True)
+        check("and the message is still there to send after that", until(lambda: [a["text"] for a in sent("thread.send")] == ["use staging"], 5), actions[-2:])
 
         # The + of the switcher makes a Space, which only has a name.
         click(172, 878)

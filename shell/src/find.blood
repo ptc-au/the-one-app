@@ -64,6 +64,19 @@ pub fn App.holds_find(a: App, group: u64) -> bool {
     first == .Some(group)
 }
 
+/// The room above the first line of a text for the search bar that floats there, so that it never covers a hit.
+pub fn App.find_pad(a: App, group: u64) -> f32 {
+    let open = a.holds_find(group) && match a.view_in(group) {
+        .Some(view) => match view {
+            .Unit { thing } => a.unit_ix(thing) is .Some(u) && a.units[u].find is .Some(_)
+            .Diff { repo } => a.shown_ix(repo) is .Some(n) && a.repos[n].find is .Some(_)
+            _ => false
+        }
+        .None => false
+    }
+    if open { FIND_H + 12.0 } else { 0.0 }
+}
+
 /// Puts the search bar of what the focused pane shows in that pane.
 fn App.hold_find(mut a: App) {
     let group = a.areas[a.at].focused

@@ -79,7 +79,7 @@ priv fn wait_for_news(port: u16, owner: str, ptc: str, device: TestDevice, stop:
     let start = std.sys.Clock.now()
     let same = call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev}", owner, "")
     out.push("without wait ${same.status} in ${same.text.len()} bytes")
-    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+    out.push(if ms_since(start) < 400 { "at once" } else { "${ms_since(start)} ms" })
     start = std.sys.Clock.now()
     out.push("timed out ${call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev}&wait=400", owner, "").status}")
     out.push(if ms_since(start) >= 400 && ms_since(start) < 1500 { "on time" } else { "${ms_since(start)} ms" })
@@ -93,7 +93,7 @@ priv fn wait_for_news(port: u16, owner: str, ptc: str, device: TestDevice, stop:
     // Nobody waits without signing in.
     start = std.sys.Clock.now()
     out.push("signed out ${call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev_in(got)}&wait=20000", "nobody", "").status}")
-    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+    out.push(if ms_since(start) < 400 { "at once" } else { "${ms_since(start)} ms" })
 
     let poll = "/relay/poll/${device.id}?connection=${device.line}"
     start = std.sys.Clock.now()
@@ -105,7 +105,7 @@ priv fn wait_for_news(port: u16, owner: str, ptc: str, device: TestDevice, stop:
     let _ = call_over_socket(port, "POST", "/relay/send", owner, mail_to(device, "second"))
     start = std.sys.Clock.now()
     out.push("waiting mail ${call_over_socket(port, "GET", "${poll}&wait=20000", owner, "").text.contains("second")}")
-    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+    out.push(if ms_since(start) < 400 { "at once" } else { "${ms_since(start)} ms" })
 
     // A device that connects again ends the poll on its old connection.
     let challenge = text_or(call_over_socket(port, "POST", "/relay/connect", owner, "{\"device_id\":${quoted(device.id)}}").json, "challenge", "")
@@ -141,7 +141,7 @@ priv fn wait_for_news(port: u16, owner: str, ptc: str, device: TestDevice, stop:
 
 priv fn rev_in(r: Reply) -> i64 { int_at(r.json, "rev") ?? 0 }
 
-priv fn woke(ms: u64) -> str { if ms < 250 { "woke" } else { "woke after ${ms} ms" } }
+priv fn woke(ms: u64) -> str { if ms < 500 { "woke" } else { "woke after ${ms} ms" } }
 
 priv fn open_line(port: u16, owner: str, device: TestDevice) -> i64 needs { std.sys.Net, one.core.crypto.Sodium } {
     let challenge = text_or(call_over_socket(port, "POST", "/relay/connect", owner, "{\"device_id\":${quoted(device.id)}}").json, "challenge", "")

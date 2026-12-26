@@ -365,7 +365,7 @@ pub fn secret_box(mut v: ui.View<Msg>, key: str, name: str, hint: str, secret: E
             }
         }
     }
-    v.on_input { move ev => edit_reply(move ev, into.clone()) }
+    hear(mut v) { move ev => edit_reply(move ev, into.clone()) }
 }
 
 /// What scrolls in the approval that a pane shows.
@@ -791,7 +791,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             }
         }
         let naming = !a.mentions(s.id).is_empty() || !a.slashes(s.id).is_empty()
-        v.on_input { move ev =>
+        hear(mut v) { move ev =>
             if a.covered() { return ui.Reply.Pass }
             // Tab takes the file that is picked. Otherwise it goes on to the next button.
             if naming && ev.kind is .Key { key, .. } && key is .Tab && !ev.mods.shift { return ui.Reply.Send(Msg.Draft { thread: s.id.clone(), ev: move ev }) }
@@ -801,11 +801,11 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let running = a.can_stop(s)
             let is_fresh = a.fresh is .Some(f) && f.id == s.id
             let (mode_name, _) = mode_mark(s.mode)
-            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Effort" } else { effort_label(s.effort) }
+            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Default" } else { effort_label(s.effort) }
             // Its mark says which agent it is.
             let parts = a.agent_label(s).split(" · ")
             let model = parts[parts.len() - 1].clone()
-            let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${file_name(s.cwd)}, new worktree" } else { file_name(s.cwd) }
+            let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${folder_label(s.cwd)}, new worktree" } else { folder_label(s.cwd) }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
             let device = if online > 1 && !is_fresh && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
@@ -860,7 +860,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
     }
     // A press in the card that no button took is meant for the text in it.
     let covered = a.covered()
-    v.on_input { move ev => if !covered && ev.kind is .Down { button, .. } && button == .Left { ui.Reply.Send(Msg.FocusBox { group }) } else { ui.Reply.Pass } }
+    hear(mut v) { move ev => if !covered && ev.kind is .Down { button, .. } && button == .Left { ui.Reply.Send(Msg.FocusBox { group }) } else { ui.Reply.Pass } }
 }
 
 /// How much the buttons under the message box take with every name whole.
@@ -964,7 +964,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
             v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: middle(r.w, w, CHAT_PAD) }) { mut v => {
                 draw_page(mut v, a, s, page, w, from, to, chat.pick, chat.spot, if chat.find is .Some(_) { a.found_in(s.id) } else { [] })
                 let picking = chat.pick is .Some(k) && k.live
-                v.on_input { move ev => match ev.kind {
+                hear(mut v) { move ev => match ev.kind {
                     .Move if !picking => { let on = block_under(page, ev.y); if on == a.hot { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: on }) } }
                     .Leave => if a.hot.is_empty() { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: "" }) }
                     .Down { button, .. } => if button == .Left { ui.Reply.Send(Msg.Read { thread: s.id.clone(), ev: move ev }) } else if button == .Right && !a.message_rows(s.id, block_under(page, ev.y)).is_empty() {

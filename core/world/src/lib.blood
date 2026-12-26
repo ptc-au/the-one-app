@@ -11,8 +11,11 @@ namespace one.core.world
 //   workspace or Thing, `none` beats every other role.
 // - **Agents:** never do more than their user. They get at most `Editor` inside their own thread
 //   and `Member` everywhere else, and at most `Member` on an encrypted Thing.
+// - **Agents in a shared thread:** everyone who can read the thread reads what its agent says. So the
+//   agent only gets what is in the thread's own Space, and nothing private that the thread isn't in
+//   itself. Only a thread in a private workspace that nobody else has a role in reaches as far as its user.
 //
-// Anything unknown, such as a missing user, workspace or Thing, gives `None`.
+// Anything unknown, such as a missing or removed user, workspace or Thing, gives `None`.
 
 @derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
 pub enum Role { None, Viewer, Member, Editor, Admin }
@@ -134,6 +137,21 @@ pub fn visible_things(mut store: one.core.store.Store, caller: Caller, workspace
     out
 }
 
+/// The network's top workspace, which holds the shared Spaces: the first one made at the top. `.None` before there is any.
+pub fn top_workspace(all: Vec<one.core.store.Workspace>) -> Option<str> {
+    let first: Option<one.core.store.Workspace> = .None
+    for w in all {
+        if w.parent_id is .None && (first is .None || (first is .Some(f) && w.created_at < f.created_at)) { first = .Some(w.clone()) }
+    }
+    match first { .Some(w) => .Some(w.id.clone()), .None => .None }
+}
+
+/// The Space that a workspace belongs to. Spaces are right below the network's top workspace, or at the top themselves.
+pub fn space_of(w: one.core.store.Workspace, top: Option<str>) -> str {
+    let path = w.path_ids()
+    if path.len() > 1 && top == .Some(path[0].clone()) { path[1].clone() } else { path[0].clone() }
+}
+
 /// Everything a caller can see plus their effective role on each, loaded in one pass.
 pub struct VisibleWorld {
     pub workspaces: Vec<one.core.store.Workspace>,
@@ -220,6 +238,55 @@ priv struct Who {
     user: one.core.store.Party,
     /// Every role row of the user and their groups, by target.
     rows: Map<str, Vec<one.core.store.RoleRow>>,
+    reach: Reach,
+}
+
+/// How far a caller gets, whatever their roles say.
+priv enum Reach {
+    Everywhere,
+    /// Only inside the workspace `space`, and never in one of `closed`.
+    Within { space: str, closed: Map<str, bool> },
+}
+
+priv fn Reach.covers(r: Reach, w: one.core.store.Workspace) -> bool {
+    match r {
+        .Everywhere => true,
+        .Within { space, closed } => {
+            let path = w.path_ids()
+            path.contains(space) && !path.any({ id => closed.contains(id) })
+        },
+    }
+}
+
+/// How far an agent gets that works for `user_id` in the thread `thread_id`.
+priv fn agent_reach(mut store: one.core.store.Store, thread_id: str, user_id: str) -> Reach needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let nowhere = Reach.Within { space: "", closed: Map.new() }
+    let .Some(thread) = find_workspace(mut store, thread_id)? else { return nowhere }
+    let all = store.list_workspaces()?
+    let path = thread.path_ids()
+    let closed: Map<str, bool> = Map.new()
+    // The private workspace closest to the thread, which stops every role from above it.
+    let around: Option<u64> = .None
+    for w in all {
+        if !w.is_private { continue }
+        match path.find_index({ id => id == w.id }) {
+            .Some(i) => around = .Some(std.num.max(i, around ?? 0)),
+            .None => closed.insert(w.id.clone(), true),
+        }
+    }
+    if around is .Some(from) {
+        let is_shared = false
+        for i in from..path.len() {
+            for row in store.list_roles_on(.Workspace, path[i])? {
+                if row.party != one.core.store.Party.user(user_id) && Role.from_name(row.role) != .Some(Role.None) { is_shared = true }
+            }
+        }
+        if !is_shared { return .Everywhere }
+    }
+    // A thread right in the top workspace is for everyone who is in there, and so are all the Spaces below it.
+    let top = top_workspace(all)
+    let space = if path.len() == 2 && top == .Some(path[0].clone()) { path[0].clone() } else { space_of(thread, top) }
+    .Within { space, closed }
 }
 
 priv struct Access {
@@ -238,9 +305,11 @@ priv fn load_access(mut store: one.core.store.Store, caller: Caller) -> Who need
         .User { user_id } => user_id.clone(),
         .Agent { user_id, .. } => user_id.clone(),
     }
-    let who = Who { caller: caller.clone(), is_owner: false, user: one.core.store.Party.user(user_id), rows: Map.new() }
+    let who = Who { caller: caller.clone(), is_owner: false, user: one.core.store.Party.user(user_id), rows: Map.new(), reach: .Everywhere }
     if caller is .Server { return who }
-    who.is_owner = try { store.get_user(user_id)?.is_owner } catch { one.core.store.StoreError.NotFound => return who, _ => ? }
+    let user = try { store.get_user(user_id)? } catch { one.core.store.StoreError.NotFound => return who, _ => ? }
+    if user.removed_at.is_some() { return who }
+    who.is_owner = user.is_owner
     for party in store.parties_of_user(user_id)? {
         for row in store.list_roles_of(party)? {
             let key = row_key(row.target_type, row.target_id)
@@ -249,6 +318,7 @@ priv fn load_access(mut store: one.core.store.Store, caller: Caller) -> Who need
             who.rows.insert(key, move list)
         }
     }
+    if caller is .Agent { thread_id, .. } { who.reach = agent_reach(mut store, thread_id, user_id)? }
     who
 }
 
@@ -292,6 +362,7 @@ priv fn Who.cap(who: Who, role: Role, w: one.core.store.Workspace, encrypted: bo
         .Server => Role.Admin,
         .User { .. } => role,
         .Agent { thread_id, .. } => {
+            if !who.reach.covers(w) { return Role.None }
             let inside = !thread_id.is_empty() && w.path_ids().contains(thread_id)
             // An editor could change a secret's allow rules and send it anywhere.
             std.num.min(role, if inside && !encrypted { Role.Editor } else { Role.Member })

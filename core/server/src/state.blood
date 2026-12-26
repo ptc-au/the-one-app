@@ -285,7 +285,7 @@ priv fn open_owner(mut store: one.core.store.Store, cfg: ServerConfig) -> str ne
     let email = cfg.dev_user_email.clone()
     if email.is_empty() {
         // Another owner than the one this network has would take `owner.token` from them.
-        let owners = [u.clone() for u in store.list_users()? if u.is_owner]
+        let owners = [u.clone() for u in store.list_users()? if u.is_owner && u.removed_at is .None]
         owners.sort_by { (a: one.core.store.User, b: one.core.store.User) -> Ordering => a.created_at.cmp(b.created_at) }
         email = if owners.is_empty() { LOCAL_OWNER.clone() } else { owners[0].email.clone() }
         for u in owners { if u.id == signed_in { email = u.email.clone() } }
@@ -295,6 +295,7 @@ priv fn open_owner(mut store: one.core.store.Store, cfg: ServerConfig) -> str ne
         one.core.store.StoreError.NotFound => make_user(mut store, email, "", .None, true)?,
         _ => ?
     }
+    if owner.removed_at.is_some() { fail bad_request("${email} was removed from this network, so it can't be the owner") }
     if owner.id == signed_in { return email }
     let token = store.create_auth_session(owner.id, .None, OWNER_METHOD, now_ms() + 3650 * DAY_MS)?
     write_private(path, token)?

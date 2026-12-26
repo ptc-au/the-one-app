@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 5
+priv const SCHEMA_VERSION: i64 = 6
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -40,7 +40,8 @@ CREATE TABLE things(
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 1,
-    favorite INTEGER NOT NULL DEFAULT 0
+    favorite INTEGER NOT NULL DEFAULT 0,
+    created_by_thread TEXT
 );
 CREATE INDEX things_workspace ON things(workspace_id);
 CREATE INDEX things_type ON things(thing_type);
@@ -77,7 +78,8 @@ CREATE TABLE users(
     name TEXT NOT NULL,
     is_owner INTEGER NOT NULL DEFAULT 0,
     oidc_sub TEXT UNIQUE,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    removed_at INTEGER
 );
 
 CREATE TABLE groups(
@@ -213,3 +215,6 @@ UPDATE workspaces SET pinned = 0 WHERE kind = 'thread';
 
 /// Invites say when they were made. Nobody knows that of the older ones, so they have 0.
 priv const FROM_4_TO_5: str = "ALTER TABLE invites ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;"
+
+/// From version 5 to 6: a Thing says which thread's agent made it, and a person can be removed.
+priv const FROM_5_TO_6: str = "ALTER TABLE things ADD COLUMN created_by_thread TEXT; ALTER TABLE users ADD COLUMN removed_at INTEGER;"

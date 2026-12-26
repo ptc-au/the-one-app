@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 65] = [
+priv const ROUTES: [str; 72] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -34,6 +34,13 @@ priv const ROUTES: [str; 65] = [
     "GET /api/shell/blood-ui",
     "GET /api/workspaces",
     "POST /api/workspaces",
+    "POST /api/workspaces/{id}/share",
+    "POST /api/people/remove",
+    "POST /api/groups",
+    "DELETE /api/groups/{id}",
+    "POST /api/groups/{id}/members",
+    "DELETE /api/groups/{id}/members/{user}",
+    "POST /api/threads/{id}/rewind",
     "GET /api/things",
     "POST /api/things",
     "GET /api/things/{id}",
@@ -223,14 +230,24 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /relay/catalog" => c.relay_catalog(req)?,
         "POST /relay/places" => c.relay_places(req)?,
         "GET /api/shell/thread/{id}/message/{seq}" => c.thread_message(req)?,
+        "POST /api/threads/{id}/rewind" => c.rewind_thread(req)?,
         "GET /api/shell/blood-ui" => c.blood_ui_source(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,
+        "POST /api/people/remove" => c.remove_person(req)?,
+        "POST /api/groups" => c.make_group(req)?,
+        "DELETE /api/groups/{id}" => c.delete_group(req)?,
+        "POST /api/groups/{id}/members" => c.add_to_group(req)?,
+        "DELETE /api/groups/{id}/members/{user}" => c.take_from_group(req)?,
+        "POST /api/workspaces/{id}/share" => c.share_workspace(req)?,
         "GET /api/things" => {
+            let who = c.signed_in(req)?
+            // A device puts this list in its agent's prompt, so it gets what that agent may see and not all its person does.
+            let caller = match query_value(req, "thread") { .Some(id) => c.agent_in_thread(who, id)?, .None => who.caller.clone() }
             let input = std.json.object()
             for pair in query_pairs(req) { input.push(pair.0, std.json.Value.Str { value: pair.1.clone() }) }
-            c.by_tool(req, "thing_list", input.finish())?
+            json_ok(c.answer_core_tool(caller, "thing_list", "", input.finish())?)
         },
         "GET /api/things/{id}" => c.by_tool(req, "thing_get", empty_object())?,
         "PATCH /api/things/{id}" => c.by_tool(req, "thing_update", body_object(req)?)?,

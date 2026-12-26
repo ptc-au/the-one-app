@@ -5,9 +5,14 @@ namespace one.browser_sidecar
 const SHOT_TIMEOUT_MS: u64 = 2_000
 /// How long a picture has to arrive once its page was replaced. After that Chrome never sends it.
 const SWAP_MS: u64 = 120
-/// How long to leave a page alone that was replaced just as its picture was taken.
-const RETRY_MS: u64 = 50
-const SHOT_TRIES: u64 = 5
+/// How long to leave a page alone that couldn't be drawn just now, such as one that was replaced at that moment. Each time
+/// a little longer.
+const RETRY_MS: u64 = 60
+const RETRY_MORE_MS: u64 = 25
+const RETRY_MAX_MS: u64 = 150
+const SHOT_TRIES: u64 = 6
+/// JSON-RPC's code for a call that makes no sense, such as an impossible size.
+const BAD_PARAMS: i64 = -32602
 
 @derive(Copy, Eq) enum ShotStep { Size, Front, Draw }
 
@@ -47,7 +52,7 @@ fn Host.step_shot(mut h: Host, id: str, mut s: Shot) -> Option<str> needs { Work
         if s.step == .Draw && s.swapped_ms == 0 && h.engines[i].tabs[t].commits != s.commits { s.swapped_ms = now }
         if s.swapped_ms != 0 && now >= s.swapped_ms + SWAP_MS {
             h.engines[i].drop_ask(s.ask)
-            return s.try_again(polls)?
+            return h.try_again(mut s, i, t, false)?
         }
         if now < s.asked_ms + SHOT_TIMEOUT_MS { return .None }
         if polls { return .Some(same_picture(s.params)) }
@@ -55,11 +60,15 @@ fn Host.step_shot(mut h: Host, id: str, mut s: Shot) -> Option<str> needs { Work
     }
     let call = std.mem.replace(mut s.ask, 0)
     let problem = error_in(raw.view_of())
-    if problem == REPLACED { return s.try_again(polls)? }
-    if !problem.is_empty() { fail Failure { message: problem } }
+    if !problem.is_empty() {
+        if is_refusal(raw.view_of()) { fail Failure { message: problem } }
+        return h.try_again(mut s, i, t, problem != REPLACED)?
+    }
     if s.step == .Draw {
         let look = look_of(s.params)?
-        let (frame, picture) = picture_in(raw.view_of(), if text_at(s.params, "format") == "jpeg" { "image/jpeg" } else { "image/png" })?
+        let .Some((frame, picture)) = picture_in(raw.view_of(), if text_at(s.params, "format") == "jpeg" { "image/jpeg" } else { "image/png" }) else {
+            return h.try_again(mut s, i, t, true)?
+        }
         h.engines[i].tabs[t].sight.keep(call, look, frame, picture)
         h.engines[i].acknowledge(t)?
         return .Some(if text_at(s.params, "since") == frame { same_picture(s.params) } else { picture })
@@ -69,17 +78,31 @@ fn Host.step_shot(mut h: Host, id: str, mut s: Shot) -> Option<str> needs { Work
     .None
 }
 
-/// The new page replaced the old one just as the drawing began.
-fn Shot.try_again(mut s: Shot, polls: bool) -> Option<str> needs { std.sys.Clock } fails { Failure } {
-    if polls { return .Some(same_picture(s.params)) }
+/// Whether Chrome turned the call down for what it asks. Whatever else goes wrong with a picture passes: Chrome has many
+/// words for a page that is just being replaced or isn't drawn yet, such as "Unable to capture screenshot".
+fn is_refusal(raw: [u8]) -> bool {
+    let msg = std.json.Value.parse_bytes(raw) ?? .Null
+    let .Some(err) = msg.get_first_view("error") else { return false }
+    number_at(err, "code", 0.0) == BAD_PARAMS.to_f64()
+}
+
+/// The page couldn't be drawn just now. A caller that polls keeps its picture and asks again itself. `raise` puts the tab
+/// in front anew, in case Chrome lost track of that.
+fn Host.try_again(mut h: Host, mut s: Shot, i: u64, t: u64, raise: bool) -> Option<str> needs { std.sys.Clock } fails { Failure } {
+    // The last picture may be of the page before this one, so it doesn't count until there is a new one.
+    h.engines[i].tabs[t].wake(now_ms())
+    if raise { h.engines[i].tabs[t].front = false }
+    if s.params.get_first_view("since") is .Some(_) { return .Some(same_picture(s.params)) }
     s.tries += 1
     if s.tries == SHOT_TRIES { fail engine_failure(SLOW) }
     s.step = .Size
     s.ask = 0
     s.swapped_ms = 0
-    s.from_ms = now_ms() + RETRY_MS
+    s.from_ms = now_ms() + retry_ms(s.tries)
     .None
 }
+
+fn retry_ms(tries: u64) -> u64 { std.num.min(RETRY_MS + RETRY_MORE_MS * (tries - 1), RETRY_MAX_MS) }
 
 /// Chrome doesn't draw a tab that another one of its window covers, so tabs of one window take turns.
 fn Host.may_draw(h: Host, i: u64, t: u64) -> bool {
@@ -121,11 +144,11 @@ fn Host.start_step(mut h: Host, mut s: Shot, i: u64, t: u64) needs { std.sys.Clo
     s.asked_ms = now_ms()
 }
 
-/// The mark of a picture and the answer to a request for it, from Chrome's own. It's long, so it's passed on without
-/// unpacking it.
-fn picture_in(raw: [u8], mime: str) -> (str, str) fails { Failure } {
-    let png = try { std.json.Cursor.new(raw).field("result")?.field("data")?.as_str_raw()? } catch { std.json.Bad { .. } => fail engine_failure("The page gave no picture") }
-    if png.is_empty() { fail engine_failure("The page gave no picture") }
+/// The mark of a picture and the answer to a request for it, from Chrome's own, unless it's empty. It's long, so it's
+/// passed on without unpacking it.
+fn picture_in(raw: [u8], mime: str) -> Option<(str, str)> {
+    let png = try { std.json.Cursor.new(raw).field("result")?.field("data")?.as_str_raw()? } catch { std.json.Bad { .. } => return .None }
+    if png.is_empty() { return .None }
     // FNV-1a: only tells the caller whether the picture changed.
     let hash: u64 = 14695981039346656037
     for i in 0..png.len() { hash = mix(hash, png[i]) }
@@ -134,7 +157,7 @@ fn picture_in(raw: [u8], mime: str) -> (str, str) fails { Failure } {
     out.push_str("{\"frame\":\"$mark\",\"mime\":\"$mime\",\"data\":\"")
     out.push_bytes(png)
     out.push_str("\"}")
-    (mark, std.text.from_utf8_lossy(out.view_of()))
+    .Some((mark, std.text.from_utf8_lossy(out.view_of())))
 }
 
 @overflow(wrap)

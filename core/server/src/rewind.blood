@@ -1,0 +1,63 @@
+namespace one.core.server
+
+// Going back in a thread: what was said after some message is dropped, and the agent goes on from there in a new session.
+
+/// `POST /api/threads/<id>/rewind` with `{ keep_count }`, how many messages stay, or `{ message_id }`, the first one that goes.
+/// Only for whoever decides what runs on the thread's device. Answers with how many messages are left.
+pub fn Core.rewind_thread(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let n = c.need_thread(who.caller, req.param(0) ?? "")?
+    if !c.decides_for(who.caller, n.id, text_or(n.config(), "device", ""))? { fail forbidden("only the person whose device runs '${n.title}' can rewind it") }
+    if c.has_open_turn(n.id)? || c.has_sent_message(n.id)? { fail conflict("the agent is still at work: stop it first") }
+    if c.has_waiting_message(n.id)? { fail conflict("a message is still waiting to be sent: take it back first") }
+    let body = body_object(req)?
+    let ids = c.message_ids(n.id)?
+    let kept = match (int_at(body, "keep_count"), maybe_text_at(body, "message_id")?) {
+        (.Some(count), .None) => {
+            if count < 0 { fail bad_request("'keep_count' can't be below 0") }
+            std.num.min(count.to_u64(), ids.len())
+        },
+        (.None, .Some(id)) => ids.find_index({ known => known == id }) ?? fail not_found("there is no message '${id}' in this thread"),
+        _ => fail bad_request("pass either 'keep_count' or 'message_id', as a number or text"),
+    }
+    if kept < ids.len() {
+        c.cut_transcript(n.id, ids[kept])?
+        // The agent's own session still has what was dropped. Each device forgets its own when it hears of the rewind.
+        if n.config().get_first_view("native_id").is_some() {
+            let next = c.changed_config(n, object_of("{\"native_id\":null}"))?
+            c.store_config(who.caller, n, next.config_toml, next.data_json, .None, ["native_id"])?
+        }
+        c.audit(who.caller, "thread.rewind", n.id)?
+    }
+    json_ok("{\"ok\":true,\"count\":${kept}}")
+}
+
+/// The ids of all messages that people see in a thread, oldest first.
+priv fn Core.message_ids(mut c: Core, thread_id: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let reader = MessageReader {}
+    for r in c.rows("SELECT role, content_json, at, id FROM (
+            SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE thread_id = ?1
+            UNION ALL SELECT after_seq, id, role, content_json FROM thread_messages WHERE thread_id = ?1
+        ) ORDER BY at, id", [text(thread_id)])? {
+        reader.feed(if int_cell(r, 3) > 0 { "m${int_cell(r, 3)}" } else { cell(r, 2) }, cell(r, 0), cell(r, 1), 0)
+    }
+    [m.id.clone() for m in reader.messages]
+}
+
+/// Drops the message `first` and all that came after it.
+priv fn Core.cut_transcript(mut c: Core, thread_id: str, first: str) needs { Base } fails { Fault } {
+    let own = after(first, "m")
+    // A message that no device signed has an id of its own, and comes after the frame `after_seq`.
+    let (seq, message) = if own == first { (std.text.parse_i64(first) ?? 0, 0i64) } else {
+        let id = std.text.parse_i64(own) ?? 0
+        (int_cell(c.rows("SELECT after_seq FROM thread_messages WHERE id = ?", [bsqlite.OwnedVal.Int(id)])?[0], 0) + 1, id)
+    }
+    let at = bsqlite.OwnedVal.Int(seq)
+    let _ = c.write("DELETE FROM transcript WHERE thread_id = ? AND seq >= ?", [text(thread_id), at.clone()])?
+    let _ = c.write("DELETE FROM thread_messages WHERE thread_id = ?1 AND (after_seq >= ?2 OR (?3 > 0 AND after_seq = ?2 - 1 AND id >= ?3))", [text(thread_id), at, bsqlite.OwnedVal.Int(message)])?
+    // Before the end that may be added below, so that nobody takes that for something the devices know.
+    let (next_seq, _) = c.transcript_head(thread_id)?
+    let _ = c.write("INSERT INTO thread_rewinds(thread_id, next_seq) VALUES(?, ?)", [text(thread_id), bsqlite.OwnedVal.Int(next_seq.to_i64())])?
+    if c.has_open_turn(thread_id)? { c.end_turn(thread_id, "{\"type\":\"done\",\"status\":\"rewound\",\"at\":${now_ms()}}")? }
+}

@@ -711,3 +711,43 @@ test "a thread's agent gets the server's tools, and its commands get no token" {
         }
     }
 }
+
+test "a shared thread's agent is told of no file or skill that is private" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = one.core.server.AppServer.open(one.core.server.ServerConfig {
+            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "things", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
+        })?
+        defer one.core.server.AppServer.close(move app)
+        app.start()?
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let d = Device.open("${tmp.path()}/device", "")?
+                    assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
+                    decide_device(d.trust.device_id, true)?
+                    d.shell_user = "me"
+                    let team = text_at(post("/api/workspaces", "{\"name\":\"Launch Team\",\"private\":false}")?, "id")
+                    let folder = text_at(post("/api/things", "{\"workspace\":${quoted(team)},\"type\":\"folder\",\"name\":\"Leads only\",\"toml\":\"\"}")?, "id")
+                    let papers = text_at(post("/api/things", "{\"workspace\":${quoted(team)},\"type\":\"folder\",\"name\":\"Papers\",\"toml\":\"\"}")?, "id")
+                    let _ = call_tool("folder_upload", folder, "{\"name\":\"salaries.md\",\"text\":\"x\"}")?
+                    let _ = call_tool("folder_upload", papers, "{\"name\":\"plan.md\",\"text\":\"x\"}")?
+                    let skills = text_at(post("/api/workspaces", "{\"parent\":${quoted(team)},\"name\":${quoted(SKILLS_WORKSPACE)}}")?, "id")
+                    let made = text_at(post("/api/things", "{\"workspace\":${quoted(skills)},\"type\":\"agent-skill\",\"name\":\"pay\",\"toml\":\"\"}")?, "id")
+                    let _ = post("/api/import/v1", "{\"things\":[${import_thing(skills, "agent-skill", "pay", signed_context(d.keys, skill_payload(made, "pay", "Pays people", [SkillFile { path: "SKILL.md", text: "Pay." }])?, now_ms()))}]}")?
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(team)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${d.trust.device_id}\"\n")}}")?, "id")
+
+                    let before = read_context(d, thread, true)
+                    assert before.files.contains("salaries.md") && before.files.contains("plan.md") && before.skills.len() == 1 && before.problems.is_empty()
+                    for id in [folder.clone(), skills.clone()] { let _ = post("/api/shell/action", "{\"action\":\"share.private\",\"id\":${quoted(id)},\"private\":true}")? }
+                    let after = read_context(d, thread, true)
+                    assert after.files.contains("plan.md") && !after.files.contains("salaries") && after.skills.is_empty() && after.problems.is_empty()
+                    // Their person still sees both.
+                    assert get("/api/things?type=file")?.encode().contains("salaries.md")
+                }
+            }
+        }
+    }
+}

@@ -59,7 +59,7 @@ fn Work.start_request(mut w: Work, d: Device, r: Request, to: Asker) -> Option<s
         },
         "device.files.list" => .Some(list_files(d, text_at(r.args, "path"))?),
         "policy.allow_folder" => .Some("{\"ok\":true,\"folder\":${quoted(d.allow_folder(text_at(r.args, "path"))?)}}"),
-        "repo.changes" | "repo.files" | "repo.read" | "repo.write" | "repo.commit" | "repo.pull" | "repo.push" | "repo.discard" | "repo.worktree" | "repo.branches" | "repo.commits" | "repo.show" | "repo.checkout" | "repo.worktree_remove" => w.start_repo(d, r, to)?,
+        "repo.changes" | "repo.files" | "repo.read" | "repo.write" | "repo.commit" | "repo.pull" | "repo.push" | "repo.discard" | "repo.worktree" | "repo.branches" | "repo.commits" | "repo.branch_diff" | "repo.show" | "repo.checkout" | "repo.worktree_remove" => w.start_repo(d, r, to)?,
         "device.process.run" => {
             let asked = text_at(r.args, "cwd")
             let cwd = if asked.is_empty() { d.policy.worktree_dir.clone() } else { asked }

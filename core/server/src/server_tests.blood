@@ -364,7 +364,7 @@ test "a Thing moves to another workspace with its id, history and connections" {
                 assert app.with_core(|mut c: Core| -> str { match c.connection(welcome, "key")? { .Some(l) => l.to_thing.clone(), .None => "" } })? == key
                 assert text_at(find(get("/api/shell/snapshot", owner).json, "things", "id", welcome), "workspace") == .Some(group.clone())
 
-                // It takes the editor role on both sides, and a move that's refused changes nothing.
+                // It takes a role on both sides, and a move that's refused changes nothing.
                 let sam = join(owner, group, "editor", "sam@example.com")
                 assert send(.Patch, "/api/things/${welcome}", sam, "{\"parent\":${quoted(family)}}").status == 404
                 assert post("/api/shell/action", owner, share_action(family, "sam", "member")).status == 200
@@ -373,7 +373,10 @@ test "a Thing moves to another workspace with its id, history and connections" {
                 assert text_at(get("/api/things/${welcome}", owner).json, "toml") == text_at(before, "toml")
                 let note = id_of(post("/api/things", owner, "{\"workspace\":${quoted(family)},\"type\":\"note\",\"name\":\"Plan\"}").json)
                 assert send(.Patch, "/api/things/${note}", sam, "{\"parent\":${quoted(group)}}").status == 403
+                // Out of its Space, only an admin takes it.
                 assert post("/api/shell/action", owner, share_action(family, "sam", "editor")).status == 200
+                assert send(.Patch, "/api/things/${note}", sam, "{\"parent_id\":${quoted(group)}}").status == 403
+                assert post("/api/shell/action", owner, share_action(family, "sam", "admin")).status == 200
                 assert send(.Patch, "/api/things/${note}", sam, "{\"parent_id\":${quoted(group)}}").status == 200
                 assert send(.Patch, "/api/things/${note}", owner, "{\"parent\":${quoted(welcome)}}").status == 400
 
@@ -2730,9 +2733,11 @@ test "making a workspace takes the editor role in every way there is, and only p
                 let own = id_of(act(sam, "thing.new", home, "\"type\":\"chat\",\"name\":\"Mine\",\"config\":{\"driver\":\"d\"}").json)
                 assert seen_in(sam, "threads", own) && !seen_in(lee, "workspaces", home)
                 let before = app.with_core(|mut c: Core| -> u64 { c.store.list_workspaces()?.len() })?
-                for token in [agent.clone(), agent_in(sam, own)] { assert act(token, "workspace.new", "", "\"name\":\"Home\"").status == 403 }
-                // Only `workspace.new` makes one there, and nothing but a workspace goes there.
-                assert post("/api/workspaces", sam, "{\"parent\":\"\",\"name\":\"x\"}").status == 404
+                for token in [agent.clone(), agent_in(sam, own)] {
+                    assert act(token, "workspace.new", "", "\"name\":\"Home\"").status == 403
+                    assert post("/api/workspaces", token, "{\"name\":\"Home\"}").status == 403
+                }
+                // Nothing but a workspace goes there.
                 assert act(sam, "thing.new", "", "\"type\":\"note\",\"name\":\"x\"").status == 404
                 assert app.with_core(|mut c: Core| -> u64 { c.store.list_workspaces()?.len() })? == before
             }

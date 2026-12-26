@@ -3,21 +3,26 @@ namespace one.core.server
 // The git repo a thread works in, on its device. Core has no files of its own there: it checks who asks, and the device
 // checks the path and does the work.
 
-/// `GET /api/shell/repo?thread=<id>&mode=changes|files|branches|commits|read&path=<path in the repo>`, for whoever can read
+/// `GET /api/shell/repo?thread=<id>&mode=changes|files|branches|commits|branch_diff|read&path=<path in the repo>`, for whoever can read
 /// the thread. `branches` also gives the repo's `worktrees` as `{ branch, path, is_main }`, with `""` for one that has no
 /// branch, and in `remote_branches` those that only the remotes have, such as `origin/fix`.
 /// `commits` gives the last ones as `{ sha, full_sha, subject, author, when, ahead }`, where `ahead` says that it isn't pushed yet.
 /// `commit&sha=<full_sha>` gives one of them with its `files` as `{ path, added, removed, diff, is_cut }`. A file that is
 /// too much to show has `is_cut` and no `diff`, and the answer has `is_cut` when some files are left out.
+/// `branch_diff` gives all that the branch did since it left the default one: `{ base, branch, files, diff, is_cut }`, with
+/// `files` as `{ path, status, additions, deletions }` and a status of `added`, `modified`, `deleted` or `renamed`. `base` is
+/// that default branch, and `diff` is `""` with `is_cut` when it's too much to show.
+/// `changes` and `commits` also give the `remote_url` of `origin` and the `default_branch`, `main` or `master`, each `""`
+/// when there is none.
 /// `changes` also says how many commits the branch is `ahead` of its upstream and `behind` it, and whether it `has_upstream`.
 priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let id = query_value(req, "thread") ?? fail bad_request("'thread' must be a thread's id")
     let mode = query_value(req, "mode") ?? ""
     let more = match mode {
-        "changes" | "files" | "branches" | "commits" => empty_object(),
+        "changes" | "files" | "branches" | "commits" | "branch_diff" => empty_object(),
         "commit" => object_of("{\"sha\":${quoted(commit_id(query_value(req, "sha") ?? "")?)}}"),
         "read" => object_of("{\"path\":${quoted(repo_path(query_value(req, "path") ?? "")?)}}"),
-        _ => fail bad_request("'mode' must be changes, files, branches, commits, commit or read"),
+        _ => fail bad_request("'mode' must be changes, files, branches, commits, commit, branch_diff or read"),
     }
     // On a device `repo.commit` makes a commit, so the one that shows it has another name.
     json_ok(ask_repo(app, who, id, .Viewer, if mode == "commit" { "repo.show" } else { "repo.${mode}" }, more)?)

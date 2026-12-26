@@ -155,7 +155,7 @@ test "a computer is connected with a command, and its page opens once it asks" {
     a.fetch_command()
     a.answered("auth.connect-code", TO_CONNECT, "", "one device --server https://x --code abc --allow-shell-prompts")
     let run = ui.key("root").child("connect").child("mid").child("card")
-    assert a.connect_command() == "one device --server https://x --code abc --allow-shell-prompts" && place_of(a, run) is .Some(_)
+    assert a.connect_command() == "one-v2 device --server https://x --code abc --allow-shell-prompts" && place_of(a, run) is .Some(_)
     a.settle()
     assert a.connecting
     a.world.things.push(Thing { machine: .Some(Machine { status: "pending", ..machine() }), ..computer("new-box", "New Box") })

@@ -760,3 +760,16 @@ test "an agent that nobody is signed in to says what to run on which device" {
         assert plain_problem(d, "codex", "not logged in").contains("on this device.")
     }
 }
+
+/// A server that nothing may be asked of.
+layer Untouched: Api { fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { fail Failure { message: "asked for ${path}" } } }
+
+test "one thread new knows the modes, and says them before it asks the server anything" {
+    provide { std.sys.Stdio.Capture, Untouched } {
+        for (mode, why) in [("yolo", "there is no mode 'yolo'. Use one of: approval-required, auto-accept-edits, auto, full-access"), ("Auto", "there is no mode 'Auto'"), ("", "there is no mode ''"), ("auto", "asked for "), ("full-access", "asked for ")] {
+            let said = try new_thread(parse_command("thread", ["new", "--device=Mac", "--mode=${mode}"])?)
+            assert said is .Err(Failure { message }) && message.starts_with(why)
+        }
+    }
+    for mode in MODES { assert USAGE.contains(mode) }
+}

@@ -1,0 +1,125 @@
+/// The people of the network and their groups: what Settings shows of them to the owner, and what the Share sheet offers.
+namespace one.shell
+
+/// `role` is `owner` or `member`. Someone who was `removed` is only here so that what they made keeps their name.
+pub struct Person { id: str, email: str = "", name: str, role: str = "member", removed: bool = false }
+pub struct Group { id: str, name: str, members: Vec<str> = [] }
+
+/// The kind of a `Naming` for a new group.
+pub const GROUP: str = "group"
+
+pub fn read_people(v: std.json.Value) -> Vec<Person> { each(v, "people", |r| Person { id: text_at(r, "id"), email: text_at(r, "email"), name: text_at(r, "name"), role: text_at(r, "role"), removed: flag_at(r, "removed") }) }
+/// Nothing from a Core that has no groups, which `World.has_groups` tells from having none yet.
+pub fn read_groups(v: std.json.Value) -> Vec<Group> { each(v, "groups", |r| Group { id: text_at(r, "id"), name: text_at(r, "name"), members: words_at(r, "member_ids") }) }
+
+fn App.person_name(a: App, id: str) -> str {
+    match a.world.people.find({ p => p.id == id }) { .Some(p) => if p.name.is_empty() { p.email.clone() } else { p.name.clone() }, .None => id.clone() }
+}
+/// The people who can go in a group.
+fn App.outside_group(a: App, group: str) -> Vec<Person> {
+    let .Some(g) = a.world.groups.find({ g => g.id == group }) else { return [] }
+    [p.clone() for p in a.world.people if !p.removed && !g.members.contains(p.id)]
+}
+
+fn App.remove_person(mut a: App, id: str) {
+    let name = a.person_name(id)
+    if !a.sure {
+        a.question = .Some(Question { title: "Remove $name?", body: "They are signed out everywhere and can't open anything here any more. What they made stays.", yes: "Remove", msg: .PersonRemove { id: id.clone() } })
+        return
+    }
+    a.core("people.remove", id, ",\"user_id\":${quoted(id)}")
+}
+fn App.delete_group(mut a: App, id: str) {
+    let .Some(g) = a.world.groups.find({ g => g.id == id }) else { return }
+    if !a.sure {
+        a.question = .Some(Question { title: "Delete ${g.name}?", body: "Whoever could open something only through this group can't any more.", yes: "Delete", msg: .GroupDelete { id: id.clone() } })
+        return
+    }
+    a.core("group.delete", id, "")
+}
+
+/// The people and the groups in Settings, for the owner of the network.
+fn people_settings(a: App, mut v: ui.View<Msg>, w: f32) {
+    if !a.world.is_owner || !a.world.has_groups { return }
+    heading(mut v, "h-people", "People")
+    for p in a.world.people {
+        if p.removed { continue }
+        let name = a.person_name(p.id)
+        let is_me = p.id == a.user_id
+        v.row("person-${p.id}", ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let end = if is_me { 0.0 } else { button_w(mut v, "Remove") }
+            let role = if p.role == "owner" { "Owner" } else { "" }
+            let room = std.num.max(w - 32.0 - end - text_w(mut v, role, 12.0), 80.0)
+            let wide = std.num.min(text_w(mut v, name), room * 0.5)
+            line(mut v, "n", name, wide)
+            if p.email != name { line(mut v, "e", p.email, std.num.min(text_w(mut v, p.email, 12.0), room - wide), T2, 12.0) }
+            v.space()
+            if !role.is_empty() { say(mut v, "r", role, T2, 12.0); v.spacer("end", px(4.0), px(1.0)) }
+            if !is_me { quiet(mut v, "remove", "Remove", .PersonRemove { id: p.id.clone() }) }
+        }
+    }
+    heading(mut v, "h-groups", "Groups")
+    for g in a.world.groups {
+        v.row("group-${g.id}", ui.Box { w: .Fill, h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            line(mut v, "n", g.name, std.num.max(w - 24.0 - button_w(mut v, "Add person") - button_w(mut v, "Delete"), 80.0))
+            v.space()
+            quiet(mut v, "add", "Add person", .OpenHere { menu: Menu { kind: .GroupPeople, group: a.areas[a.at].focused, about: g.id.clone() } })
+            quiet(mut v, "delete", "Delete", .GroupDelete { id: g.id.clone() })
+        }
+        for id in g.members {
+            v.row("in-${g.id}-$id", ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                line(mut v, "n", a.person_name(id), std.num.max(w - 40.0 - button_w(mut v, "Remove"), 80.0), T2)
+                v.space()
+                quiet(mut v, "take", "Remove", .GroupTake { group: g.id.clone(), user: id.clone() })
+            }
+        }
+    }
+    v.row("new-group", ui.Box { w: .Fill, h: px(40.0), align: .Center }) { mut v => quiet(mut v, "b", "+ New group", .Name { kind: GROUP }) }
+}
+
+/// The groups that what is being shared isn't shared with yet, as far as they fit what is typed.
+pub fn App.offered_groups(a: App) -> Vec<Group> {
+    let typed = lower(a.share_name.trim())
+    [g.clone() for g in a.world.groups if lower(g.name).contains(typed) && !a.world.members.any({ m => m.workspace == a.share_target && !m.inherited && m.kind == "group" && m.name == g.name })]
+}
+/// The group that is typed in the Share sheet, when it is one.
+fn App.typed_group(a: App) -> Option<Group> {
+    let typed = lower(a.share_name.trim())
+    a.world.groups.find({ g => lower(g.name) == typed })
+}
+/// The groups to pick from in the Share sheet. The one that is typed or picked already is lit.
+fn group_picks(a: App, mut v: ui.View<Msg>, room: f32) {
+    let offered = a.offered_groups()
+    if offered.is_empty() { return }
+    v.spacer("g-groups", px(1.0), px(8.0))
+    v.row("groups", ui.Box { w: .Fill, h: px(28.0), gap: 6.0, align: .Center }) { mut v =>
+        let left = room
+        for g in offered {
+            let word = "${g.name} · ${counted(g.members.len(), "person", "people")}"
+            let w = std.num.min(text_w(mut v, word, 12.0) + 20.0, 220.0)
+            if w > left { break }
+            left -= w + 6.0
+            let on = a.typed_group() is .Some(x) && x.id == g.id
+            press(mut v, g.id, "Share with $word", ui.Style { radius: 7.0, bg: .Some(tone(if on { FILL3 } else { FILL })), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(w), h: px(26.0), align: .Center, justify: .Center }, on, .Some(.ShareName { text: g.name.clone() })) { mut v => line(mut v, "t", word, w - 18.0, T1, 12.0) }
+        }
+    }
+}
+
+// --- Rewind ---
+
+/// Takes a thread back to one of its messages. Core counts the messages that stay from the first one.
+fn App.rewind(mut a: App, thread: str, message: str) {
+    a.menu = .None
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let .Some(n) = a.world.threads[i].turns.find_index({ t => t.id == message }) else { return }
+    if !a.sure {
+        a.question = .Some(Question { title: "Rewind thread here?", body: "Later messages will be removed.", yes: "Rewind", msg: .Rewind { thread: thread.clone(), message: message.clone() } })
+        return
+    }
+    a.core("thread.rewind", thread, ",\"keep_count\":${n + 1}")
+}
+/// The row of a message's menu that takes the thread back to it. When it can't, it says why.
+fn App.rewind_choice(a: App, s: Thread, message: str) -> Choice {
+    let why = if s.has_earlier { "This thread is too long" } else if a.can_stop(s) { "Stop the turn first" } else { "" }
+    Choice { label: "Rewind to here", note: why.clone(), msg: if why.is_empty() { .Some(.Rewind { thread: s.id.clone(), message: message.clone() }) } else { .None } }
+}

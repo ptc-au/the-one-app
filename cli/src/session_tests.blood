@@ -131,3 +131,47 @@ test "only a file that was attached in this thread is read without asking" {
         }
     }
 }
+
+test "after a rewind each agent starts again from what is left" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), RESUMING_CLAUDE, "")?
+                    sh(tmp.path(), "cat > codex <<'END'\n${RESUMING_CODEX}END\nchmod 755 codex")?
+                    b.d.policy.programs[1].path = "${tmp.path()}/codex"
+                    let w = Work.new()
+                    defer Work.stop(move w)
+                    for (driver, prompt) in [("claude-code", "Say PINEAPPLE"), ("codex", "Say PLUM"), ("claude-code", "Say FIG")] { let _ = b.turn_with(mut w, driver, prompt)? }
+                    assert flush_now(b.d, b.thread)?
+
+                    // The first prompt and its answer stay.
+                    assert int_at(post("/api/threads/${b.thread}/rewind", "{\"keep_count\":2}")?, "count") == 2
+                    assert shown(b.thread)? == "user: Say PINEAPPLE|assistant: MANGO"
+                    let next = b.turn_with(mut w, "claude-code", "Say DATE")?
+                    assert !next.contains("--resume") && next.contains("User: Say PINEAPPLE") && next.contains("Claude: MANGO") && !next.contains("PLUM") && !next.contains("FIG")
+                    // The server takes the frames that follow, and it all goes on as usual.
+                    assert flush_now(b.d, b.thread)?
+                    assert shown(b.thread)?.starts_with("user: Say PINEAPPLE|assistant: MANGO|system: This is a new Claude session") && shown(b.thread)?.ends_with("|user: Say DATE|assistant: MANGO")
+                    let on = b.turn_with(mut w, "claude-code", "Say LIME")?
+                    assert on.contains("--resume=claude-1") && !on.contains("Said in this conversation")
+                    // Codex had a session too, with what was taken out.
+                    let other = b.turn_with(mut w, "codex", "Say KIWI")?
+                    assert !std.sys.Fs.read_text("${b.root}/project/codex.log")?.contains("thread/resume") && other.contains("PINEAPPLE") && !other.contains("PLUM")
+
+                    // With nothing left, the thread is as good as new.
+                    assert flush_now(b.d, b.thread)?
+                    let _ = post("/api/threads/${b.thread}/rewind", "{\"keep_count\":0}")?
+                    let fresh = b.turn_with(mut w, "claude-code", "Say NUT")?
+                    assert !fresh.contains("--resume") && !fresh.contains("Said in this conversation")
+                    assert flush_now(b.d, b.thread)? && shown(b.thread)? == "user: Say NUT|assistant: MANGO"
+                }
+            }
+        }
+    }
+}

@@ -128,7 +128,7 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
     match p.shown() {
         .Some(view) => match view {
             // A secret that is asked for is what the keyboard is for, until the person picks the message box.
-            .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) && a.keys != foot.child("composer").child("say") { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
+            .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); let first = a.chat_ix(thread) is .Some(c) && a.chats[c].to_secret; .Some(if a.wants_secret(thread) && (first || a.keys != foot.child("composer").child("say")) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
             .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
             .BloodUi { .. } => .Some(id.child("page"))
@@ -313,10 +313,8 @@ fn App.drop_untouched(mut a: App) {
     let here = a.areas[a.at].owner.clone()
     let (keep, drop): (Vec<str>, Vec<str>) = ([], [])
     for id in a.untouched {
-        if id != here && a.world.thread_ix(id) is .Some(i) {
-            // Something said in it, or anything opened beside its chat, makes it the person's.
-            let alone = match a.area_ix(id) { .Some(n) => a.areas[n].views().len() == 1, .None => true }
-            if alone && a.is_unused(a.world.threads[i]) { drop.push(id.clone()) }
+        if id != here && a.world.thread_ix(id) is .Some(_) {
+            if a.is_untouched(id) { drop.push(id.clone()) }
         } else if id == here { keep.push(id.clone()) }
     }
     a.untouched = move keep
@@ -327,9 +325,9 @@ fn App.drop_untouched(mut a: App) {
             let was = a.todo.len()
             a.todo.retain({ job => !(job is .Core { action, .. } && action == "thread.new") })
             // Core has it already, is still making it, was never asked or said no.
-            if !a.want.is_empty() { let made = std.mem.take(mut a.want); a.core("thread.archive", made, "") } else if a.todo.len() == was && !a.fresh_failed { a.unwanted += 1 }
+            if !a.want.is_empty() { let made = std.mem.take(mut a.want); a.discard_thread(made) } else if a.todo.len() == was && !a.fresh_failed { a.unwanted += 1 }
             a.fresh_failed = false
-        } else { a.core("thread.archive", id, "") }
+        } else { a.discard_thread(id) }
         a.world.threads.retain({ s => s.id != id })
         let at = a.areas[a.at].owner.clone()
         a.areas.retain({ x => x.owner != id })
@@ -337,6 +335,16 @@ fn App.drop_untouched(mut a: App) {
         a.chats.retain({ c => c.thread != id })
         a.rev += 1
     }
+}
+
+/// Something said in a new thread, or anything opened beside its chat, makes it the person's.
+fn App.is_untouched(a: App, id: str) -> bool {
+    let alone = match a.area_ix(id) { .Some(n) => a.areas[n].views().len() == 1, .None => true }
+    alone && a.untouched.contains(id) && a.world.thread_ix(id) is .Some(i) && a.is_unused(a.world.threads[i])
+}
+fn App.discard_thread(mut a: App, id: str) {
+    a.discarded.push(id.clone())
+    a.core("thread.archive", id, "")
 }
 
 fn App.ask_fresh(mut a: App) {
@@ -393,7 +401,20 @@ pub fn App.can_send(a: App, s: Thread) -> bool { !s.no_send && a.may_change(s.id
 
 fn App.send(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
     if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return }
+    if a.holds_for_secret(thread) { return }
     if a.is_asked(thread) { a.answer_next(thread, mut cmds) } else { a.post(thread) }
+}
+
+/// Why nothing is sent while a secret is asked for. A key pasted in the message box would go to the agent and its history.
+const SECRET_FIRST: str = "Save or decline the secret card above before sending a chat message"
+/// Whether a message has to wait for the secret that is asked for. It says so, and the secret's field gets the keyboard.
+fn App.holds_for_secret(mut a: App, thread: str) -> bool {
+    let .Some(c) = a.chat_ix(thread) else { return false }
+    if !a.wants_secret(thread) || (a.chats[c].draft.text.trim().is_empty() && a.chats[c].files.is_empty()) { return false }
+    a.chats[c].problem = SECRET_FIRST.clone()
+    a.chats[c].to_secret = true
+    a.wants_keys = true
+    true
 }
 
 fn App.post(mut a: App, thread: str) {
@@ -509,6 +530,7 @@ fn App.stop(mut a: App, thread: str) {
 
 /// Core can't slip a message into a turn, so this ends the turn first and the message is what comes next.
 fn App.send_now(mut a: App, thread: str) {
+    if a.holds_for_secret(thread) { return }
     let .Some(c) = a.chat_ix(thread) else { return }
     let .Some(i) = a.world.thread_ix(thread) else { return }
     if !a.can_stop(a.world.threads[i]) { a.post(thread); return }
@@ -725,7 +747,7 @@ pub const NO_SERVER: str = "There is no connection to the server."
 pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     let ok = problem.is_empty()
     if action == "thread.new" {
-        if a.unwanted > 0 { a.unwanted -= 1; if ok { a.core("thread.archive", made, "") }; return }
+        if a.unwanted > 0 { a.unwanted -= 1; if ok { a.discard_thread(made) }; return }
         if ok { a.want = made.clone(); return }
         a.fresh_failed = true
         if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This thread couldn't start. $problem"; a.chats[c].sending = ""; a.end_turn(c) } else { a.notice = problem.clone() }
@@ -744,10 +766,11 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }) } else { a.notice = problem.clone() }
         return
     }
-    if action == "workspace.rename" || action == "thing.rename" {
+    if action == "workspace.rename" || action == "thing.rename" || action == "group.new" {
         if ok { a.naming = .None; a.wants_keys = true; return }
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }); return }
     }
+    if action == "thread.archive" && a.discarded.contains(id) { a.discarded.retain({ x => x != id }); return }
     if !ok && (action == "thread.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
     if !ok && (action == "thread.unarchive" || action == "thing.restore") { a.goal = ""; a.undo = .None }
     if !ok && action == "thing.delete" && a.unit_ix(id) is .Some(u) { a.units[u].let_go = false }
@@ -775,6 +798,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         // Without a code the page shows what works after signing in there.
         a.command = made.clone()
         a.command_at = if ok { a.now + CODE_MS } else { a.now + CODE_RETRY_MS }
+        if a.start_waits { if ok { a.start_device() } else { a.not_started(problem) } }
         return
     }
     if action == "auth.connect-code" || action == "member.signin_link" {
@@ -789,7 +813,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         if id == a.share_target { a.inviting = false; a.invite = made.clone(); a.share_problem = problem.clone() }
         return
     }
-    if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && action == "share.add" { a.share_name = "" }; return }
+    if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && (action == "share.add" || action == "share.group") { a.share_name = "" }; return }
     let .Some(c) = a.chat_ix(id) else { a.notice = problem.clone(); return }
     if action == "thread.stop" { if ok { a.chats[c].stopped = !a.chats[c].back.is_empty() || a.chats[c].steer } else {
         a.chats[c].back = []

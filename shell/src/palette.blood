@@ -138,15 +138,19 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     if a.world.thread_ix(a.areas[a.at].owner) is .Some(i) {
         let s = a.world.threads[i]
         if a.may_change(s.id) { all.push(Found { title: "Rename thread", note: s.title.clone(), msg: .Rename { thread: s.id.clone() } }) }
+        if a.may_change(s.id) { all.push(Found { title: "Move thread to…", note: s.title.clone(), msg: .MoveOpen { id: s.id.clone() } }) }
         all.push(Found { title: "Archive thread", note: s.title.clone(), also: "delete remove", msg: .Archive { thread: s.id.clone() } })
     }
     if a.world.workspace_ix(a.workspace) is .Some(i) && a.may_change(a.workspace) {
         let w = a.world.workspaces[i]
         all.push(Found { title: "Rename ${a.place_word(w.id)}", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
+        // In a thread, that one is what is meant.
+        if !a.world.is_top(w.id) { all.push(Found { title: "Move ${a.place_word(w.id)} to…", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .MoveOpen { id: w.id.clone() } }) }
         if !a.world.is_top(w.id) { all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
     }
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { .. } | .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
+    if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Move ${a.world.things[i].name} to…", note: kind_label(a.world.things[i].kind), msg: .MoveOpen { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) && a.world.things[i].kind != DEVICE && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
     if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${if label == "MCP server" { label.clone() } else { lower(label) }}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
     // What can be used comes before the workspace around it, which often has the same name. Pages come first.
@@ -366,7 +370,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
         .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { WORKSPACE_MARK }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "plus" } }
-        .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
+        .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .MoveOpen { .. } => Mark { name: "arrow-right" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }
     }
     draw_mark(mut v, a, "mark", mark)
@@ -494,7 +498,7 @@ pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "link" || n.k
 
 /// Names a new Space, folder or Thing.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
-    let what = if n.kind == SPACE { "Space" } else if n.kind == FOLDER || n.kind == BRANCH || n.kind == WORKTREE { n.kind.clone() } else {
+    let what = if n.kind == SPACE { "Space" } else if n.kind == FOLDER || n.kind == BRANCH || n.kind == WORKTREE || n.kind == GROUP { n.kind.clone() } else {
         let found = "Thing"
         for (kind, label) in NEW_THINGS { if kind == n.kind { found = if label == "MCP server" { label.clone() } else { lower(label) } } }
         found

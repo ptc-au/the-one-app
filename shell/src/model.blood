@@ -181,6 +181,10 @@ pub struct World {
     threads: Vec<Thread> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Offer> = []
+    /// Everyone in the network, which only its owner hears, and the groups. `has_groups` is whether Core knows of them at all.
+    people: Vec<Person> = []
+    groups: Vec<Group> = []
+    has_groups: bool = false
     /// What to run on a device to add it.
     connect_hint: str = ""
     /// The archived threads the person can bring back, with only their names. `updated_at` is when each was archived.
@@ -337,6 +341,9 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         connect_hint: text_at(v, "connect_hint")
         user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
         is_owner: World.is_owned(v)
+        people: read_people(v)
+        groups: read_groups(v)
+        has_groups: v.get_first_view("groups") is .Some(_)
         workspaces: each(v, "workspaces", |r| Workspace {
             id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role")
         })
@@ -462,6 +469,13 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             if m.workspace == id && m.name == text_at(action, "name") { m.role = text_at(action, "role"); m.inherited = false }
         }
         "share.add" => w.members.push(Member { workspace: id, name: text_at(action, "name"), kind: "user", role: text_at(action, "role"), inherited: false })
+        "people.remove" => for p in mut w.people { if p.id == id { p.removed = true } }
+        "group.new" => w.groups.push(Group { id: "group-${w.groups.len()}", name: text_at(action, "name") })
+        "group.delete" => w.groups.retain({ g => g.id != id })
+        "group.add" => for g in mut w.groups { if g.id == id { g.members.push(text_at(action, "user_id")) } }
+        "group.take" => { let user = text_at(action, "user_id"); for g in mut w.groups { if g.id == id { g.members.retain({ x => x != user }) } } }
+        "share.group" => { let group = text_at(action, "group_id"); if w.groups.find({ g => g.id == group }) is .Some(g) { w.members.push(Member { workspace: id, name: g.name.clone(), kind: "group", role: text_at(action, "role"), inherited: false }) } }
+        "thread.rewind" => for s in mut w.threads { if s.id == id { s.turns.truncate(count_at(action, "keep_count")) } }
         "invite.revoke" => w.invites.retain({ x => x.id != id })
         "share.remove" => { let name = text_at(action, "name"); w.members.retain({ m => m.workspace != id || m.name != name }) }
         "share.private" => {

@@ -3,11 +3,15 @@ namespace one.core.store
 // Users
 
 @derive(std.Eq, std.Show, std.Json)
-pub struct User { id: str, email: str, username: str, name: str, is_owner: bool, oidc_sub: Option<str>, created_at: i64 }
+pub struct User {
+    id: str, email: str, username: str, name: str, is_owner: bool, oidc_sub: Option<str>, created_at: i64
+    /// When the network's owner removed them, or `.None` while they're in it. Their account stays, so what they made still has a name.
+    removed_at: Option<i64>
+}
 
 pub struct NewUser { email: str, username: str, name: str, is_owner: bool = false, oidc_sub: Option<str> = .None }
 
-priv const USER_COLS: str = "id, email, username, name, is_owner, oidc_sub, created_at"
+priv const USER_COLS: str = "id, email, username, name, is_owner, oidc_sub, created_at, removed_at"
 
 priv fn users_of(rows: Vec<bsqlite.OutRow>) -> Vec<User> {
     let out: Vec<User> = []
@@ -15,6 +19,7 @@ priv fn users_of(rows: Vec<bsqlite.OutRow>) -> Vec<User> {
         out.push(User {
             id: text_at(r, 0), email: text_at(r, 1), username: text_at(r, 2), name: text_at(r, 3),
             is_owner: bool_at(r, 4), oidc_sub: opt_text_at(r, 5), created_at: int_at(r, 6),
+            removed_at: opt_int_at(r, 7),
         })
     }
     out
@@ -30,7 +35,7 @@ priv fn one_user(mut s: Store, column: str, value: str) -> User needs { std.sys.
 pub fn Store.create_user(mut s: Store, new: NewUser) -> User needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     if new.email.is_empty() || new.username.is_empty() { fail .Invalid }
     let id = new_id()
-    let _ = write(mut s, "INSERT INTO users($USER_COLS) VALUES(?,?,?,?,?,?,?)", [
+    let _ = write(mut s, "INSERT INTO users($USER_COLS) VALUES(?,?,?,?,?,?,?,NULL)", [
         txt(id), txt(std.text.lower(new.email)), txt(std.text.lower(new.username)), txt(new.name),
         flag(new.is_owner), opt_txt(new.oidc_sub), int(now_ms()),
     ])?
@@ -46,11 +51,23 @@ pub fn Store.list_users(mut s: Store) -> Vec<User> needs { std.sys.Fs } fails { 
     users_of(select(mut s, "SELECT $USER_COLS FROM users ORDER BY username", [])?)
 }
 
-/// Saves every field of `u` except `id` and `created_at`.
+/// Saves every field of `u` except `id`, `created_at` and `removed_at`.
 pub fn Store.update_user(mut s: Store, u: User) needs { std.sys.Fs } fails { StoreError } {
     if u.email.is_empty() || u.username.is_empty() { fail .Invalid }
     write_one(mut s, "UPDATE users SET email = ?, username = ?, name = ?, is_owner = ?, oidc_sub = ? WHERE id = ?",
         [txt(std.text.lower(u.email)), txt(std.text.lower(u.username)), txt(u.name), flag(u.is_owner), opt_txt(u.oidc_sub), txt(u.id)])?
+}
+
+/// Takes a person out of the network: their sign-ins, roles, places in groups and open invites go. Revoke their devices first.
+pub fn Store.remove_user(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    write_one(mut s, "UPDATE users SET removed_at = ? WHERE id = ?", [int(now_ms()), txt(id)])?
+    let _ = write(mut s, "DELETE FROM auth_sessions WHERE user_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM roles WHERE party_type = 'user' AND party_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM group_members WHERE member_type = 'user' AND member_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM invites WHERE created_by = ? AND used_by IS NULL", [txt(id)])?
+    commit(mut s)?
 }
 
 // Groups
@@ -113,7 +130,7 @@ pub fn Store.delete_group(mut s: Store, id: str) needs { std.sys.Fs } fails { St
 
 priv fn check_party(mut s: Store, p: Party) needs { std.sys.Fs } fails { StoreError } {
     match p {
-        .User { id } => { let _ = s.get_user(id)? }
+        .User { id } => { if s.get_user(id)?.removed_at.is_some() { fail .NotFound } }
         .Group { id } => { let _ = s.get_group(id)? }
     }
 }

@@ -25,8 +25,8 @@ priv struct CoreTool { name: str, description: str, properties: str, needed: str
 priv const CORE_TOOLS: [CoreTool; 10] = [
     CoreTool { name: "workspace_list", description: "List the workspaces you can see.", properties: "", needed: "" },
     CoreTool {
-        name: "workspace_create", description: "Make a workspace inside another one.",
-        properties: "\"parent\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"private\":{\"type\":\"boolean\"}", needed: "\"parent\",\"name\"",
+        name: "workspace_create", description: "Make a workspace inside `parent`. A person can leave that out to make a Space at the top, which is theirs alone unless `private` is false.",
+        properties: "\"parent\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"private\":{\"type\":\"boolean\"}", needed: "\"name\"",
     },
     CoreTool {
         name: "thing_list", description: "List the Things you can see.",
@@ -236,7 +236,9 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
     match name {
         "workspace_list" => c.workspaces_json(caller)?,
         "workspace_create" => {
-            let made = c.create(caller, plain_workspace(.Some(need_text(input, "parent")?), need_text(input, "name")?, bool_at(input, "private") ?? false))?
+            let parent = maybe_text_at(input, "parent")? ?? ""
+            let above: Option<str> = if parent.is_empty() { .None } else { .Some(parent.clone()) }
+            let made = c.create(caller, plain_workspace(above, need_text(input, "name")?, c.private_unless_said(caller, parent, input)?))?
             c.workspace_json(made)?
         },
         "thing_list" => {

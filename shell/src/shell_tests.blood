@@ -73,7 +73,7 @@ test "typed addresses" {
     assert address_of("two words&x", core) == "https://duckduckgo.com/?q=two%20words%26x"
     assert address_of("  ", core) == ""
     // Not web addresses, so they become searches instead of opening.
-    assert address_of("javascript:alert(1)", core).starts_with("https://duckduckgo.com/")
+    assert address_of("javascript:alert(1)", core) == ""
 }
 
 test "secrets only travel over https or inside this computer" {

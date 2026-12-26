@@ -165,6 +165,11 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
             if d.can_pick() { out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true })) }
         }
+        .GroupPeople => {
+            let all = a.outside_group(m.about)
+            if all.is_empty() { out.push(Choice { label: "Everyone is in it" }) }
+            for x in all { let name = a.person_name(x.id); out.push(Choice { note: if x.email == name { "" } else { x.email.clone() }, label: name, msg: .Some(.GroupAdd { group: m.about.clone(), user: x.id.clone() }) }) }
+        }
         .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
         .Picks => if a.world.thread_ix(m.thread) is .Some(i) {
             let s = a.world.threads[i]
@@ -172,7 +177,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("Attach a file", .Attach { thread: s.id.clone() }))
             if m.tab <= 1 { out.push(Choice { label: "Model", note: a.agent_label(s), msg: .Some(.OpenMenu { menu: Menu { kind: .Model, ..m.clone() } }) }) }
             if m.tab <= 2 && !a.efforts(s).is_empty() { out.push(Choice { label: "Effort", note: if s.effort.is_empty() { "Default" } else { effort_label(s.effort) }, msg: .Some(.OpenMenu { menu: Menu { kind: .Effort, ..m.clone() } }) }) }
-            for (kind, label, now) in [(MenuKind.Folder, "Project folder", if s.cwd.is_empty() { "None yet" } else { file_name(s.cwd) }), (.Device, "Device", a.world.device_name(s.device))] {
+            for (kind, label, now) in [(MenuKind.Folder, "Project folder", if s.cwd.is_empty() { "None yet" } else { folder_label(s.cwd) }), (.Device, "Device", a.world.device_name(s.device))] {
                 if kind == .Device && (s.device.is_empty() || a.world.computers().len() < 2) { continue }
                 // Neither can change in the middle of a turn.
                 out.push(Choice { label: label.clone(), note: now.clone(), msg: if running { .None } else { .Some(.OpenMenu { menu: Menu { kind, ..m.clone() } }) } })
@@ -200,6 +205,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 out.push(act("Terminal", .TermHere))
             }
             if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].branch.is_empty() { out.push(Choice { label: "Branch", note: a.repos[n].branch.clone(), msg: .Some(.OpenMenu { menu: Menu { kind: .Branch, about: repo.clone(), ..m.clone() } }) }) }
+            if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].branch.is_empty() { out.push(act("All changes on the branch", .CodeBranch { repo: repo.clone() })) }
             if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
                 if a.web[i].can_forward { out.push(act("Forward", .Nav { key, what: "forward" })) }
@@ -234,6 +240,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
 }
 
 /// Opens the window that asks where something goes.
+/// What a folder is called. `~` is the home folder of whoever a computer belongs to.
+pub fn folder_label(path: str) -> str { if path == "~" || path == "~/" { "Home" } else { file_name(path) } }
 fn move_choice(id: str) -> Choice { act("Move to…", .MoveOpen { id: id.clone() }) }
 /// The way to add another computer.
 fn App.connect_choice(a: App) -> Choice { with_mark(Mark { name: device_icon(""), rgb: ONLINE }, act("Connect a computer", .Connect { on: true })) }
@@ -262,7 +270,7 @@ pub fn App.message_rows(a: App, thread: str, key: str) -> Vec<Choice> {
     }
     let .Some(b) = a.pages[n].blocks.find_index({ x => x.key == key }) else { return out }
     if a.pages[n].blocks[b].kind is .Code { code: src, .. } { out.push(act("Copy code", .CopyText { key: "code", text: src.clone() })) }
-    for t in a.world.threads[i].turns { if !t.text.trim().is_empty() && t.tool is .None && a.pages[n].blocks[b].of_turn(t.id) { out.push(act("Copy", .CopyText { key: t.id.clone(), text: take_apart(t.text).0 })); break } }
+    for t in a.world.threads[i].turns { if !t.text.trim().is_empty() && t.tool is .None && a.pages[n].blocks[b].of_turn(t.id) { out.push(act("Copy", .CopyText { key: t.id.clone(), text: take_apart(t.text).0 })); if is_said(t) && a.can_send(a.world.threads[i]) { out.push(a.rewind_choice(a.world.threads[i], t.id)) }; break } }
     out
 }
 
@@ -303,7 +311,7 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
         .Folder => {
             let known = false
             for t in a.world.things { if t.kind == "repo" && t.path == s.cwd && a.world.inside(s.workspace, t.workspace) { known = true } }
-            if !known && !s.cwd.is_empty() { out.push(Choice { label: file_name(s.cwd), note: s.cwd.clone(), on: true }) }
+            if !known && !s.cwd.is_empty() { out.push(Choice { label: folder_label(s.cwd), note: s.cwd.clone(), on: true }) }
             for t in a.world.things {
                 if t.kind != "repo" || t.path.is_empty() || !a.world.inside(s.workspace, t.workspace) { continue }
                 out.push(Choice { label: t.name.clone(), note: t.path.clone(), on: t.path == s.cwd, msg: .Some(.Config { thread: s.id.clone(), cwd: t.path.clone() }) })
@@ -311,11 +319,11 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
             // The ones used last, so that nobody has to type the way to one again.
             let recent = [x.clone() for x in a.recent_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
             if !recent.is_empty() { out.push(Choice { label: "Recent folders", head: true }) }
-            for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: file_name(recent[n]), note: recent[n].clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: recent[n].clone() }) }) }
+            for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: folder_label(recent[n]), note: recent[n].clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: recent[n].clone() }) }) }
             // Then the ones that agents may work in on that computer.
             let allowed = [x.clone() for x in a.allowed_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
             if !allowed.is_empty() { out.push(Choice { label: "Allowed folders", head: true }) }
-            for x in allowed { out.push(Choice { label: file_name(x), note: x.clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: x.clone() }) }) }
+            for x in allowed { out.push(Choice { label: folder_label(x), note: x.clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: x.clone() }) }) }
             // Only before anything was said, because a thread can't move into one later.
             if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { thread: s.id.clone(), on: !s.worktree }) }) }
         }
@@ -388,6 +396,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                 if finds { menu_typed(a, mut v, m, extra) }
                 v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        hear(mut v) { move _ => ui.Reply.Pass }
                         for i in 0..rows.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => draw_choice(a, mut v, rows[i], w - 10.0, a.menu_at == .Some(i)) } }
                     }
                     // There is more than shows.

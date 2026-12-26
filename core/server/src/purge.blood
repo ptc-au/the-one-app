@@ -29,7 +29,7 @@ priv fn report_purge(id: str, done: Result<(), Fault>) needs { std.sys.Stdio } {
 /// Deletes a thread with all that was said and made in it.
 pub fn Core.purge_thread(mut c: Core, id: str) needs { Base } fails { Fault } {
     for t in try { c.store.list_all_things(id)? } catch { e => fail store_fault(e) } { c.purge_thing(t.id)? }
-    for table in ["transcript", "thread_messages", "secret_requests"] { let _ = c.write("DELETE FROM ${table} WHERE thread_id = ?", [text(id)])? }
+    for table in ["transcript", "thread_messages", "thread_rewinds", "secret_requests"] { let _ = c.write("DELETE FROM ${table} WHERE thread_id = ?", [text(id)])? }
     try { c.store.purge_workspace(id)? } catch { e => fail store_fault(e) }
     c.audit(.Server, "thing.purge", id)?
 }

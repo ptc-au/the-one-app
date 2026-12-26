@@ -124,7 +124,7 @@ fn App.blood_input(mut a: App, key: u64, move ev: ui.InputEvent) {
             a.blood_send(key, "mouse_move", "{$at,\"mods\":$mods}")
         }
         .Leave => a.blood_send(key, "mouse_move", "{\"x\":-1,\"y\":-1,\"mods\":0}")
-        .Wheel { dx, dy, .. } => a.blood_send(key, "scroll", "{$at,\"dx\":$dx,\"dy\":$dy,\"mods\":$mods}")
+        .Wheel { dx, dy, precise } => a.blood_send(key, "scroll", "{$at,\"dx\":$dx,\"dy\":${a.paced(dy, precise)},\"mods\":$mods}")
         .Text { text } => a.blood_send(key, "text", "{\"text\":${quoted(text)}}")
         .Key { key: k, .. } => {
             // The program has no clipboard of its own. What it copies comes back as `copied`.
