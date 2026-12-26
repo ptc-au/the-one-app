@@ -17,10 +17,10 @@ test "the search in the model picker looks through every agent" {
     let a = at_s1()
     send(mut a, .OpenPicker { thread: "s1", kind: .Model })
     for (text, want) in [("luna", "GPT-6 Luna"), ("gemni", "Gemini 4 Neon"), ("sonnet", "Sonnet 5.6"), ("antigravity neon", "Gemini 4 Neon")] {
-        a.model_query = text.clone()
+        a.menu_query = text.clone()
         assert models_menu(a)[0].label == want && models_menu(a)[0].mark is .Some(_)
     }
-    a.model_query = "zzzz"
+    a.menu_query = "zzzz"
     assert [x.label.clone() for x in models_menu(a)] == ["No model found"] && models_menu(a)[0].msg is .None
 }
 

@@ -182,7 +182,7 @@ pub enum Msg {
     CodeHere
     /// Opens a page in the person's own browser.
     OpenOutside { url: str }
-    ModelText { text: str }
+    MenuText { text: str }
     /// Keeps a model at the top of the picker, or lets go of it. `key` is its agent and its id.
     Star { key: str }
     /// Opens the picker of a thread's model or effort above its message box.
@@ -451,6 +451,10 @@ pub struct WebTab {
     h: f32 = 0.0
     seen: str = ""
     shot_at: u64 = 0
+    /// How many screenshots in a row were new, and whether the one on screen, and the one that was asked for, is a quick one.
+    moves: u64 = 0
+    is_quick: bool = false
+    asks_quick: bool = false
     asked: bool = false
     /// What the browser last said about the page, where the last press in the page was, and where it was when it said so.
     said: str = "", pressed: Spot = Spot {}, said_at: Spot = Spot {}
@@ -564,6 +568,8 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     asking: bool = false, refused: str = ""
     /// The files show instead of the changes: all of their paths, and which folders are open.
     files_on: bool = false, paths: Vec<str> = [], paths_at: u64 = 0, open: Vec<str> = []
+    /// The list of files came back at least once, and what went wrong with it.
+    listed: bool = false, list_problem: str = ""
     /// The file in the editor. `base` is its text as it was last read, and `theirs` what it is by now when both changed.
     file: str = "", code: Edit = Edit { many: true }, base: str = "", loaded: bool = false, saving: bool = false, saved: bool = false, file_problem: str = "", theirs: Option<str> = .None
     /// What goes with a commit, whether one is on its way, and how the last one went.
@@ -750,8 +756,9 @@ pub struct App {
     widths: Widths = Widths.guess()
     /// Goes up whenever a chat would look different.
     rev: u64 = 0
-    /// The chats on screen, laid out.
+    /// The chats on screen, laid out, and the messages in them that don't change any more.
     pages: Vec<Page> = []
+    prose: Prose = Prose {}
     scrolls: Vec<Scrolled> = []
     /// The rows of chats that are open, and the whole tools Core sent for them.
     opened: Vec<str> = []
@@ -793,7 +800,7 @@ pub struct App {
     /// The last icon of each website that was open.
     site_icons: Vec<(str, str)> = []
     /// What is typed in the field over the models.
-    model_query: str = ""
+    menu_query: str = ""
     /// The older revisions of a file, while they show.
     history: Option<History> = .None
     /// The questions of agents that were answered in this window.
@@ -857,8 +864,8 @@ pub struct App {
     cell_w: f32 = 7.0
     cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
     todo: Vec<Do> = []
-    /// Raised by anything that needs the next frame soon, such as a page still loading.
-    busy: bool = false
+    /// Something was just done here, so what depends on where things are drawn is looked at again.
+    stirred: bool = false
     /// The person did something since what is open and half written was last kept.
     touched: bool = false
 }
@@ -1599,11 +1606,11 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu_at = .None
             if menu.kind == .Branch && a.repo_ix(menu.about) is .Some(n) && !a.repos[n].can_pick() { a.ask_repo(n, .Branches) }
             if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(menu_field()) }
-            if menu.kind == .Model { a.model_query = ""; cmds.focus(menu_field()) }
+            if menu.kind.finds() { a.menu_query = ""; cmds.focus(menu_field()) }
             a.menu = .Some(move menu)
         }
         // Enter picks the first one that is left.
-        .ModelText { text } => { a.model_query = move text; a.menu_at = .None; if !a.model_query.trim().is_empty() { a.menu_at = a.menu_next(1) } }
+        .MenuText { text } => { a.menu_query = move text; a.menu_at = .None; if !a.menu_query.trim().is_empty() { a.menu_at = a.menu_next(1) } }
         .Star { key } => {
             let was = a.prefs.favorites.clone()
             if was.contains(key) { was.retain({ x => x != key }) } else { was.push(move key) }
@@ -2663,7 +2670,10 @@ fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
         }
         .Up { button, .. } => a.mouse(web, "up", x, y, ",\"button\":\"${mouse_button(button)}\"", ev.mods)
         .Move => a.mouse(web, "move", x, y, "", ev.mods)
-        .Wheel { dx, dy, .. } => a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
+        .Wheel { dx, dy, .. } => {
+            if a.web_ix(web) is .Some(i) { a.web[i].moves = MOVING }
+            a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
+        }
         .Text { text } => a.web_call(web, "fill", ",\"text\":${quoted(text)}")
         .Key { key, .. } => {
             // The page has no clipboard of its own, so the window's goes in and out.

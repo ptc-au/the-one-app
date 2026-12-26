@@ -175,7 +175,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
     }
 }
 
-priv fn run_online(a: Args, url: str) needs { System, http.Client, Api } fails { Failure } {
+priv fn run_online(a: Args, url: str) needs { System, http.Client, Api, Mail } fails { Failure } {
     match a.command {
         "device" | "device run" => {
             let dir = a.device_dir("data-dir")?

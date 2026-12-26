@@ -451,7 +451,7 @@ test "a picture that can't be read comes back without pixels" {
         match shots.try_send(Shot { key, tab: "t", frame: "f", data: data.clone() }) { _ => () }
     }
     shots.close()
-    picture_loop(shots, pictures)
+    provide { std.os.Libc } { picture_loop(shots, pictures, Bell {}) }
     let got: Vec<Picture> = []
     let _ = pictures.drain(mut got)
     assert got.len() == 3 && got[0].pixels.is_empty() && got[1].pixels.is_empty()

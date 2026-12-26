@@ -2,17 +2,22 @@ namespace one.cli
 
 // `one device run`: gets this device online, then takes commands, runs them and sends back what happened.
 
-/// How often to ask for commands and read open terminals. The server answers a poll at once, so this is how long a
-/// prompt can wait.
-priv const POLL_MS: u64 = 100
-/// How often to look through every thread's file when nothing happened.
+/// How long the server may hold a poll that has no commands to give. It counts a device as gone after 35 seconds.
+const POLL_WAIT_MS: u64 = 20_000
+/// How long to wait after a poll that came back empty before its time, as from a server that is stopping.
+priv const EARLY_MS: u64 = 100
+/// How often to look at agents, and at terminals and programs that are ending. A command never waits for this.
+priv const TURN_STEP_MS: i64 = 20
+priv const SLOW_STEP_MS: i64 = 100
+/// How often to look for changed branches, a changed policy.json and transcripts to send again.
 priv const TEND_MS: i64 = 1000
 /// How long to wait before each new try to send a transcript, the last one for all after it. Core sends a prompt again
 /// when it hears nothing for 30 seconds.
 priv const RETRY_MS: [i64; 3] = [2_000, 5_000, 10_000]
-priv const RECONNECT_MS: u64 = 2000
+/// The least time between two tries to connect.
+priv const RECONNECT_MS: i64 = 2000
 
-priv bundle Daemon = { Api, Hands, FileModes, std.sys.Env, std.sys.Signals, std.sys.Stdio }
+priv bundle Daemon = { Api, Hands, FileModes, std.sys.Env, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, Mail }
 
 struct DaemonConfig { dir: str, helpers_dir: str, server: str, name: str, once: bool, allow_shell_prompts: bool }
 
@@ -31,7 +36,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
             recover_threads(d)?
             w.places = known_places(d)?
             if !cfg.once { w.ask_opencode(d) }
-            run_loop(cfg, mut d, mut w, signals)?
+            run_with_mail(cfg, mut d, mut w, signals)?
         }?
     } catch {
         Failure { message } => fail Failure { message },
@@ -90,73 +95,146 @@ priv fn recover_thread(d: Device, id: str) needs { Api, std.sys.Fs, std.sys.Cloc
     s.keep(d)?
 }
 
-priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher) needs { Daemon } fails { Failure } {
+/// A poll to make. Each one gets exactly one answer in `Mailbox.answers`.
+priv struct Ask { device_id: str, connection: i64, wait_ms: u64 }
+
+/// Between the loop and the task that waits at the server for commands.
+priv linear struct Mailbox { asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Result<std.json.Value, Failure>> }
+
+priv fn Mailbox.ask(m: Mailbox, d: Device, connection: i64, wait_ms: u64) {
+    let _ = m.asks.try_send(Ask { device_id: d.trust.device_id.clone(), connection, wait_ms })
+}
+
+/// Makes the polls that the loop asks for, until its scope is cancelled.
+priv fn make_polls(asks: std.sync.Receiver<Ask>, answers: std.sync.Sink<Result<std.json.Value, Failure>>, bell: std.sync.InboxSignal) needs { Mail, std.tasks.Tasks } {
+    loop {
+        let ask = asks.recv() ?? return
+        let began = std.perf.now_ns()
+        let answer = try { Mail.next(ask.device_id, ask.connection, ask.wait_ms)?.json()? }
+        let is_early = answer is .Ok(v) && items_at(v, "envelopes").is_empty() && std.perf.now_ns() - began < ask.wait_ms * 500_000
+        if is_early { std.tasks.sleep(std.time.millis(EARLY_MS.to_i64())) ?? return }
+        if answers.try_send(move answer) is .Err(_) { return }
+        let _ = bell.signal()
+    }
+}
+
+/// Runs the loop beside the task that waits for commands, so neither holds up the other.
+priv fn run_with_mail(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher) needs { Daemon } fails { Failure } {
+    let m = Mailbox { asks: std.sync.Channel.unbounded<Ask>(), answers: std.sync.Channel.unbounded<Result<std.json.Value, Failure>>() }
+    defer {
+        let Mailbox { asks, answers } = move m
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move answers)
+    }
+    let slot = std.sync.IoSlot.new()
+    defer { std.sync.IoSlot.close(move slot) ?? () }
+    let inbox = slot.inbox()
+    let wakers: Vec<std.sync.WaitSource> = [inbox]
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        wakers.push(slot.io(fd, std.sys.Interest.of(.Readable)) ?? fail Failure { message: "can't wait for signals" })
+    }
+    let bell = slot.inbox_signal(inbox) ?? fail Failure { message: "can't wait for commands" }
+    let asks = std.sync.Channel.with_receiver<Ask, std.sync.Receiver<Ask>>(m.asks, |r: std.sync.Receiver<Ask>| -> std.sync.Receiver<Ask> { r.share() })
+    let answers = m.answers.sink()
+    defer {
+        std.sync.InboxSignal.release(move bell)
+        std.sync.Receiver.release(move asks)
+        std.sync.Sink.release(move answers)
+    }
+    let ended = scope {
+        let waiting = fork { make_polls(asks, answers, bell) }
+        let ended = try run_loop(cfg, mut d, mut w, signals, m, mut slot, wakers)
+        // A poll can still have most of its time to go.
+        std.tasks.Task.cancel(move waiting)
+        ended
+    }
+    ended?
+}
+
+priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher, m: Mailbox, mut slot: std.sync.IoSlot, wakers: [std.sync.WaitSource]) needs { Daemon } fails { Failure } {
     let connection: Option<i64> = .None
     let last_said: str = ""
     let has_polled = false
-    let tend_at: i64 = 0
+    let wait_ms: u64 = if cfg.once { 0 } else { POLL_WAIT_MS }
+    let (tend_at, connect_at) = (0i64, 0i64)
+    // A command can change any thread. After that only agents do, and those say which.
+    let tend_all = true
     loop {
         if d.refresh_policy() { w.is_catalog_sent = false }
         w.take_opencode_models(d)
-        if !has_polled || !cfg.once {
-            if connection is .None {
-                let said = match d.connect(cfg.server, cfg.name)? {
-                    .Online { connection: made, open_threads } => {
-                        w.close_left_open(d, open_threads)
-                        let allowed = try d.allow_shell(cfg)
-                        match allowed {
-                            .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; w.told_places = Map.new(); "${cfg.name} is online as ${d.trust.device_id}" },
-                            .Err(Failure { message }) => message,
-                        }
-                    },
-                    .Pending { message } | .Unreachable { message } => { if cfg.once { fail Failure { message } }; message },
-                }
-                // Say each thing once, not every two seconds.
-                if said != last_said { log(said); last_said = said }
+        while m.answers.try_recv() is .Ok(answer) {
+            let c = connection ?? break
+            match answer {
+                .Ok(v) => {
+                    has_polled = true
+                    if take_mail(mut d, mut w, c, v) { tend_all = true }
+                    if !cfg.once { m.ask(d, c, wait_ms) }
+                },
+                .Err(Failure { message }) => {
+                    if cfg.once { fail Failure { message } }
+                    log(message)
+                    last_said = ""
+                    connection = .None
+                },
             }
-            if connection is .Some(c) {
-                match poll(mut d, mut w, c) {
-                    .Ok(has_news) => { has_polled = true; if has_news { tend_at = 0 } },
-                    .Err(Failure { message }) => {
-                        if cfg.once { fail Failure { message } }
-                        log(message)
-                        last_said = ""
-                        connection = .None
-                    },
-                }
+        }
+        if connection is .None && now_ms() >= connect_at {
+            let said = match d.connect(cfg.server, cfg.name)? {
+                .Online { connection: made, open_threads } => {
+                    w.close_left_open(d, open_threads)
+                    let allowed = try d.allow_shell(cfg)
+                    match allowed {
+                        .Ok(_) => {
+                            connection = .Some(made)
+                            w.is_catalog_sent = false
+                            w.told_places = Map.new()
+                            tend_all = true
+                            tend_at = 0
+                            m.ask(d, made, wait_ms)
+                            "${cfg.name} is online as ${d.trust.device_id}"
+                        },
+                        .Err(Failure { message }) => message,
+                    }
+                },
+                .Pending { message } | .Unreachable { message } => { if cfg.once { fail Failure { message } }; message },
             }
+            connect_at = now_ms() + RECONNECT_MS
+            // Say each thing once, not every two seconds.
+            if said != last_said { log(said); last_said = said }
         }
         let is_due = now_ms() >= tend_at
-        if is_due { tend_at = now_ms() + TEND_MS; if connection.is_some() { w.send_places(d) } }
-        for id in if is_due { thread_ids(d)? } else { [] } {
-            w.tend_in_time(d, id, connection.is_some())
+        let ids = std.mem.take(mut w.to_tend)
+        if tend_all { ids = thread_ids(d)? } else if is_due {
+            for id in w.retries.keys() { if !ids.contains(id) { ids.push(id.clone()) } }
+            for t in w.turns { if !ids.contains(t.thread_id) { ids.push(t.thread_id.clone()) } }
         }
+        tend_all = false
+        for id in ids { w.tend_in_time(d, id, connection.is_some()) }
+        if is_due { tend_at = now_ms() + TEND_MS; if connection.is_some() { w.send_places(d) } }
         if connection.is_some() {
             w.send_live()
             if !w.is_catalog_sent { w.send_catalog(d) }
         }
         if cfg.once && has_polled && !w.is_busy() && w.calls.is_empty() { return }
 
-        let ms = if connection is .None && w.open_terminals.is_empty() { RECONNECT_MS } else { POLL_MS }
-        let is_told_to_stop: Option<Option<std.sys.Signal>> = .None
-        if !w.calls.is_empty() {
-            if !w.turns.is_empty() { tend_at = 0 }
-            w.pump(d, 0)?
-            for done in w.finished_calls(d, ms) { send_answer(d, connection ?? 0, done.to, done.result) }
-            is_told_to_stop = try std.sys.Signals.try_recv(signals)
-        } else if w.turns.is_empty() {
-            w.pump(d, 0)?
-            is_told_to_stop = try std.sys.Signals.wait(signals, .Some(ms * 1_000_000))
-        } else {
-            w.pump(d, w.patience(ms))?
-            tend_at = 0
-            is_told_to_stop = try std.sys.Signals.try_recv(signals)
-        }
-        if is_told_to_stop is .Some(.Some(_)) {
+        w.pump(d, 0)?
+        for done in w.finished_calls(d, 0) { send_answer(d, connection ?? 0, done.to, done.result) }
+        let until = if !w.to_tend.is_empty() { 0 } else { w.next_look(if connection is .None { std.num.min(tend_at, connect_at) } else { tend_at }) }
+        try {
+            let _ = std.sync.wait_any(mut slot, wakers, .Some(std.sync.wait_clock_ns() + std.num.max(until - now_ms(), 0).to_u64() * 1_000_000))?
+        } catch { _ => fail Failure { message: "can't wait for commands" } }
+        let is_told_to_stop = try std.sys.Signals.try_recv(signals)
+        if is_told_to_stop is .Ok(.Some(_)) {
             log("Stopping")
             return
         }
     }
+}
+
+/// When to look at what runs here again, at the latest `by`. None of it can wake the loop itself.
+priv fn Work.next_look(w: Work, by: i64) -> i64 needs { std.sys.Clock } {
+    let ms = if !w.calls.is_empty() { CALL_POLL_MS } else if !w.turns.is_empty() { TURN_STEP_MS } else if !w.open_terminals.is_empty() || !w.leaving.is_empty() || !w.listing.is_empty() { SLOW_STEP_MS } else { return by }
+    std.num.min(by, now_ms() + ms)
 }
 
 /// Tends a thread, unless it failed a moment ago.
@@ -190,18 +268,14 @@ fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Clo
 /// Whether an agent is at work that doesn't wait for a person.
 fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => t.approvals.is_empty() && t.questions.is_empty() }).is_some() }
 
-/// Takes what waits for this device and runs it, and says whether there was anything. The server refuses it once another
-/// connection took over.
-fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<bool, Failure> needs { Api, Hands, std.sys.Stdio } {
-    try {
-        let answer = get("/relay/poll/${d.trust.device_id}?connection=${connection}")?
-        let envelopes = items_at(answer, "envelopes")
-        for v in envelopes {
-            let told = try handle(mut d, mut w, connection, v)
-            if told is .Err(Failure { message }) { log("Refused a command: ${message}") }
-        }
-        .Ok(!envelopes.is_empty())
-    } catch { Failure { message } => .Err(Failure { message }) }
+/// Runs the commands in the answer to a poll, and says whether there were any.
+fn take_mail(mut d: Device, mut w: Work, connection: i64, answer: std.json.Value) -> bool needs { Api, Hands, std.sys.Stdio } {
+    let envelopes = items_at(answer, "envelopes")
+    for v in envelopes {
+        let told = try handle(mut d, mut w, connection, v)
+        if told is .Err(Failure { message }) { log("Refused a command: ${message}") }
+    }
+    !envelopes.is_empty()
 }
 
 /// Checks and runs one envelope. Fails when it's refused, before anything ran.

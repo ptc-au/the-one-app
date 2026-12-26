@@ -287,6 +287,13 @@ pub fn BloodHost.new(data: str) -> BloodHost needs { std.sys.Env, std.sys.Fs, st
 
 pub fn BloodHost.can_build(h: BloodHost) -> bool { !h.compiler.is_empty() && !h.root.is_empty() }
 
+/// Whether a program on screen still has to send its picture.
+pub fn BloodHost.is_asked(h: BloodHost, a: App) -> bool {
+    for page in a.blood_pages() { if h.pane_ix(page.0) is .Some(n) && h.panes[n].waits { return true } }
+    false
+}
+pub fn BloodHost.is_building(h: BloodHost) -> bool { !h.queue.is_empty() || !h.build.is_empty_linear() }
+
 fn BloodHost.pane_ix(h: BloodHost, key: u64) -> Option<u64> { for i in 0..h.panes.len_linear() { if h.panes[i].key == key { return .Some(i) } }; .None }
 
 /// The code as the files around it expect it. It stays on its own lines, so what the compiler says about it fits.

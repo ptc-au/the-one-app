@@ -19,6 +19,8 @@ linear struct Work {
     retries: Map<str, Retry>
     /// The folder of each thread that had an agent here, and what the server was last told about it.
     places: Map<str, str>, told_places: Map<str, str>
+    /// The threads that an agent changed since the loop last tended them.
+    to_tend: Vec<str>
 }
 struct Retry { at_ms: i64, tries: u64 }
 linear struct Leaving { run: one.core.device_link.DriverRun, by_ms: i64 }
@@ -26,7 +28,7 @@ linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, listing: Vec.new_linear(), retries: Map.new(), places: Map.new(), told_places: Map.new() } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, listing: Vec.new_linear(), retries: Map.new(), places: Map.new(), told_places: Map.new(), to_tend: [] } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
@@ -605,12 +607,7 @@ priv const MAX_LIVE: u64 = 65_536
 priv fn last_part(said: str) -> str { if said.len() <= MAX_LIVE { said.clone() } else { said[said.floor_char_boundary(said.len() - MAX_LIVE)..said.len()].clone() } }
 
 /// Whether the server hasn't seen the newest text.
-priv fn Turn.has_news(t: Turn) -> bool { (!t.said.text.is_empty() || !t.said.thinking.is_empty()) && t.live != t.live_text() }
-
-/// How long `pump` may wait, so that text that came too soon after the last still goes out in time.
-fn Work.patience(w: Work, ms: u64) -> u64 {
-    if w.turns.find_index({ t => t.has_news() }).is_some() { std.num.min(ms, LIVE_MS.to_u64()) } else { ms }
-}
+fn Turn.has_news(t: Turn) -> bool { (!t.said.text.is_empty() || !t.said.thinking.is_empty()) && t.live != t.live_text() }
 
 /// Shows people the text agents are writing. Nobody signs it, and the frame that takes its place does count, so one that
 /// gets lost doesn't matter.
@@ -652,6 +649,7 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
         let is_clean = !was_stopped
         if was_stopped && !is_over && now_ms() >= w.turns[i].stop_by_ms { got.push(.Done { resume_id: "" }) }
         if got.is_empty() && !is_over { continue }
+        if !w.to_tend.contains(w.turns[i].thread_id) { w.to_tend.push(w.turns[i].thread_id.clone()) }
         let s = ThreadLog.open(d, w.turns[i].thread_id)?
         for e in got {
             if e is .Catalog { models_json } { w.offer_models(d, w.turns[i].driver.clone(), models_json)? }

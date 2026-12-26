@@ -81,7 +81,7 @@ pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() {
             let at = ROUTES[i].split(" ")
-            let plan: http.BodyPlan = if is_quick(ROUTES[i]) { .Buffer {} } else { .Worker {} }
+            let plan: http.BodyPlan = if is_quick(ROUTES[i]) && ROUTES[i] != POLL_ROUTE { .Buffer {} } else { .Worker {} }
             b.add_with_plan(method_named(at[0]), at[1], i.to_u32(), plan)?
         }
     }
@@ -125,11 +125,13 @@ priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hoste
     }
     let route = ROUTES[req.route_id().to_u64()].clone()
     try { answer_route(app, req, route)? } catch {
-        Fault { status, message } => {
-            let res = fault_response(Fault { status, message })
-            if status == 401 { (move res).with_header("WWW-Authenticate", "Bearer") } else { res }
-        },
+        Fault { status, message } => refusal(Fault { status, message }),
     }
+}
+
+priv fn refusal(f: Fault) -> http.Response {
+    let res = fault_response(f)
+    if f.status == 401 { (move res).with_header("WWW-Authenticate", "Bearer") } else { res }
 }
 
 priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Response needs { Hosted, IconSite } fails { Fault } {
@@ -214,7 +216,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /api/import/v1" => c.import_v1(req)?,
         "POST /relay/connect" => c.relay_connect(req)?,
         "POST /relay/send" => c.relay_send(req)?,
-        "GET /relay/poll/{device}" => c.relay_poll(req)?,
+        "GET /relay/poll/{device}" => mail_json(c.take_mail(req)?),
         "POST /relay/transcript" => c.relay_transcript(req)?,
         "GET /relay/transcript/head/{thread}" => c.relay_transcript_head(req)?,
         "POST /relay/live" => c.relay_live(req)?,

@@ -36,7 +36,7 @@ if PART == "review":  # two folders, one in the other, with the thread that need
     next(s for s in world["threads"] if s["id"] == "s2")["workspace"] = "acme"
     next(s for s in world["threads"] if s["id"] == "s1")["secret"] = None
     next(s for s in world["threads"] if s["id"] == "s1")["status"] = "idle"
-snapshots = []  # when each was asked for, whether 304 was enough, and which thread it was for
+snapshots = []  # when each was asked for, the mark it had, the thread it was for, the time zone, and how long Core could wait
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
 OTHER = "tok-other-1234"  # and the one of someone else
 files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania", "grant-ts": "// Checks a grant.\nexport const check = (g: Grant) => g.owner !== \"\" && g.n >= 1;\n"}  # the text of files, by Thing
@@ -115,8 +115,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if etag: self.send_header("ETag", etag)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError): self.close_connection = True  # the window hung up, as it does with a question that is out of date
 
     def locked(self):
         """Core doesn't know who asks."""
@@ -131,11 +133,16 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/auth/invite?code=in-42": return self.reply(200, b'{"workspace":"Family","role":"member"}')
         if self.path == "/api/auth/me": return self.reply(200, b'{"id":"u2","name":"Sam"}' if self.headers.get("Authorization") == f"Bearer {OTHER}" else b'{"id":"u1","name":"Andre"}')
         if self.path.split("?")[0] == "/api/shell/snapshot":
-            body = json.dumps(world).encode()
-            etag = '"%s"' % hashlib.sha1(body).hexdigest()
-            same = self.headers.get("If-None-Match") == etag
-            snapshots.append((time.time(), same, self.path.partition("active=")[2], self.headers.get("X-UTC-Offset-Minutes")))
-            return self.reply(304, b"", etag=etag) if same else self.reply(200, body, etag=etag)
+            asked = urllib.parse.parse_qs(self.path.partition("?")[2], keep_blank_values=True)
+            since, wait = asked.get("since", [""])[0], int(asked.get("wait", ["0"])[0]) / 1000
+            snapshots.append((time.time(), since, asked.get("active", [""])[0], self.headers.get("X-UTC-Offset-Minutes"), wait))
+            end = time.time() + wait
+            while True:  # as Core does: the answer comes once something is new, or when the time is up
+                body = json.dumps(world).encode()
+                mark = str(int(hashlib.sha1(body).hexdigest()[:12], 16))
+                if mark != since: return self.reply(200, b'{"rev":%s,' % mark.encode() + body[1:], etag=f'"{mark}"')
+                if time.time() >= end: return self.reply(304, b"", etag=f'"{mark}"')
+                time.sleep(.02)
         if self.path.startswith("/api/shell/thread/"):
             _, _, _, _, sid, _, mid = self.path.split("/")
             return self.reply(200, json.dumps({"ok": True, "message": whole[(sid, mid)]}).encode())
@@ -482,7 +489,7 @@ try:
     SEL, LINE = (31, 31, 31), (28, 28, 28)
     BAD, BLUE, WHITE = (242, 133, 123), (130, 180, 230), (255, 255, 255)
     BOX, TOOLS, CARD = 826, 866, 763  # the message box, the row under it, and the buttons of a card above it
-    ROW, TILE = 30, 44
+    ROW, TILE, UNDER_NEW = 30, 52, 26  # the last is the row with Today and Clear
     PAGE_Y, SITE_Y = STRIP, HEAD + 40  # where the page of a Thing starts in a split, and any other page by itself, under its address bar
 
     STOP = 1156  # always left of Send
@@ -563,10 +570,11 @@ try:
         for w in below: folder(w)
         if stars or pinned or below: at += 15
         add("new")
-        for x_ in here:
-            if not is_pinned(x_): add(x_["id"])
-        for a in now.get("areas", []):
-            if a["owner"].startswith(("web-", "term-", "code:")) and inside(a["workspace"], space): add(a["owner"])
+        today = [x_["id"] for x_ in here if not is_pinned(x_)] + [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("web-", "term-", "code:")) and inside(a["workspace"], space)]
+        if today:
+            out["clear"] = (235, at + UNDER_NEW // 2)
+            at += UNDER_NEW
+        for id in today: add(id)
         old = sorted([(s["updated_at"], s["id"]) for s in world["archived_threads"] if inside(s["workspace"], space) and s["title"] != "New thread"] + [(t["archived_at"], t["id"]) for t in world["archived_things"] if inside(t["workspace_id"], space)], reverse=True)
         if old:
             at += 8
@@ -1189,20 +1197,24 @@ try:
         shot("new-thread")
         check("and it is named after its first message", [a["title"] for a in sent("thread.rename")] == ["fix the build now"], sent("thread.rename"))
 
-        # While an agent works, the window asks five times a second. With none at work it asks less, and mostly gets a 304.
+        # One question waits at Core until something is new, so an idle window asks nothing else.
         for s in world["threads"]: s["status"] = "idle"
         time.sleep(2)
         time.sleep(1)
+        check("the question that waits is about the open thread, with the last mark and the time zone", snapshots[-1][1] != "" and snapshots[-1][2] == "new1" and snapshots[-1][3] is not None and snapshots[-1][4] >= 10, snapshots[-1])
         snapshots.clear()
         time.sleep(6)
-        check("an idle chat is asked about now and then, for free", 1 <= len(snapshots) <= 4 and all(s[1] for s in snapshots), snapshots)
-        check("only the open thread comes in full, with the time zone", all(s[2] == "new1" and s[3] is not None for s in snapshots), snapshots)
+        check("an idle chat is left alone", len(snapshots) <= 1, snapshots)
         world["threads"][-1].update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
         time.sleep(3)
         snapshots.clear()
-        time.sleep(4)
+        end, n = time.time() + 4, 0
+        while time.time() < end:
+            n += 1
+            world["threads"][-1]["live"] = {"text": "Looking at the build " + "and on " * n, "thinking": ""}
+            time.sleep(.05)
         shot("streaming")
-        check("a running one several times a second", 11 <= len(snapshots) <= 22, len(snapshots))
+        check("a running one is followed several times a second, and never more often than it shows", 12 <= len(snapshots) <= 36, len(snapshots))
         world["threads"][-1].update(status="failed", live=None, error="The build machine is offline.")
         time.sleep(2)
         shot("failed")
@@ -1299,7 +1311,7 @@ try:
 
         # A website's own icon, in front of its Thing. One that has none isn't asked for again.
         at = place("gh")
-        check("a link has the icon of its website", until(lambda: like(pixel(38 if at[0] == 95 else at[0], at[1]), PINK), 6), (at, icons))
+        check("a link has the icon of its website", until(lambda: like(pixel(38, at[1]) if at[0] == 95 else pixel(at[0], at[1] - 9), PINK), 6), (at, icons))
         check("and each site is asked for once", sorted(icons) == sorted(set(icons)) and {"gh", "claims-app"} <= set(icons), icons)
 
         # Archived, at the end of a workspace in the sidebar.
@@ -2743,10 +2755,10 @@ try:
         time.sleep(1)
 
         # Clear archives what is idle, and Undo brings all of it back.
-        x("mousemove", 235, row("new"))
+        x("mousemove", *spots()["clear"])
         time.sleep(.4)
         shot("clear-hover")
-        click(235, row("new"))
+        click(*spots()["clear"])
         got = sent("workspace.clear_today")
         check("Clear asks Core once", [a["id"] for a in got] == ["one"], got)
         time.sleep(1.5)

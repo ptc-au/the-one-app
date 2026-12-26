@@ -254,8 +254,14 @@ pub fn Core.join_as_new(mut c: Core, invite: one.core.store.Invite, body: std.js
         one.core.store.StoreError.Conflict => fail conflict("there is an account with this email: sign in, then open the invite again"),
         e => fail store_fault(e),
     }
+    c.make_home(user.id)?
     c.accept_invite(invite, user.id)?
     user.id.clone()
+}
+
+/// Makes the private workspace that everyone who joins gets for themselves.
+pub fn Core.make_home(mut c: Core, user_id: str) needs { Base } fails { Fault } {
+    let _ = c.create(.User { user_id: user_id.clone() }, plain_workspace(.None, "Home", true))?
 }
 
 pub fn Core.accept_invite(mut c: Core, invite: one.core.store.Invite, user_id: str) needs { Base } fails { Fault } {

@@ -134,12 +134,31 @@ pub fn visible_things(mut store: one.core.store.Store, caller: Caller, workspace
     out
 }
 
-/// The caller's role on every workspace and Thing they can see, by id, worked out in one go.
-pub fn visible_roles(mut store: one.core.store.Store, caller: Caller) -> Map<str, Role> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+/// Everything a caller can see plus their effective role on each, loaded in one pass.
+pub struct VisibleWorld {
+    pub workspaces: Vec<one.core.store.Workspace>,
+    pub things: Vec<one.core.store.Thing>,
+    pub all_workspaces: Vec<one.core.store.Workspace>,
+    pub all_things: Vec<one.core.store.Thing>,
+    pub roles: Map<str, Role>,
+}
+
+/// Loads all visible workspaces, visible things, and effective roles in a single pass over the store.
+pub fn visible_world(mut store: one.core.store.Store, caller: Caller) -> VisibleWorld needs { std.sys.Fs } fails { one.core.store.StoreError } {
     let who = load_access(mut store, caller)?
+    let all_workspaces = store.list_workspaces()?
+    let all_things = store.list_live_things()?
+    let by_ws: Map<str, Vec<one.core.store.Thing>> = Map.new()
+    for t in all_things {
+        let list = by_ws.lookup(t.workspace_id) ?? []
+        list.push(t.clone())
+        by_ws.insert(t.workspace_id.clone(), move list)
+    }
     let open: Map<str, Access> = Map.new()
-    let out: Map<str, Role> = Map.new()
-    for w in store.list_workspaces()? {
+    let workspaces: Vec<one.core.store.Workspace> = []
+    let things: Vec<one.core.store.Thing> = []
+    let roles: Map<str, Role> = Map.new()
+    for w in all_workspaces {
         if w.archived_at.is_some() { continue }
         let above = match w.parent_id {
             .None => who.start(),
@@ -148,14 +167,27 @@ pub fn visible_roles(mut store: one.core.store.Store, caller: Caller) -> Map<str
         }
         let here = who.enter(above, w)
         let role = who.cap(here.role, w, false)
-        if role > Role.None { out.insert(w.id.clone(), role) }
-        for t in store.list_things(w.id)? {
-            let on = who.role_on(t, w, here)
-            if on > Role.None { out.insert(t.id.clone(), on) }
+        if role > Role.None {
+            workspaces.push(w.clone())
+            roles.insert(w.id.clone(), role)
+        }
+        if by_ws.get_view(w.id) is .Some(ws_things) {
+            for t in ws_things.view_of() {
+                let on = who.role_on(t, w, here)
+                if on > Role.None {
+                    things.push(t.clone())
+                    roles.insert(t.id.clone(), on)
+                }
+            }
         }
         open.insert(w.id.clone(), here)
     }
-    out
+    VisibleWorld { workspaces, things, all_workspaces, all_things, roles }
+}
+
+/// The caller's role on every workspace and Thing they can see, by id, worked out in one go.
+pub fn visible_roles(mut store: one.core.store.Store, caller: Caller) -> Map<str, Role> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    visible_world(mut store, caller)?.roles
 }
 
 /// The closed workspaces on the way to one the caller can open, root first. If they can only see a

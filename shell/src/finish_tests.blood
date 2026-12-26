@@ -213,7 +213,7 @@ test "the activity row moves on with the card" {
 }
 
 test "the button that keeps allowing says what it allows" {
-    for (tool, want) in [("Bash", "Allow all Bash"), ("Edit", "Allow all Edit"), ("shell", "Allow all Shell"), ("mcp__one__gmail_send", "Allow all gmail_send"), ("", "Always allow"), ("Install the new build", "Always allow")] {
+    for (tool, want) in [("Bash", "Allow all Bash"), ("Edit", "Allow all Edit"), ("shell", "Allow all Shell"), ("CommandExecution", "Allow all Shell"), ("mcp__one__gmail_send", "Allow all gmail_send"), ("", "Always allow"), ("Install the new build", "Always allow")] {
         assert always_label(Approval { tool: tool.clone(), ..ask_of("a") }) == want
     }
     let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"s\",\"approvals\":[{\"id\":\"4:r\",\"tool\":\"Bash\",\"tool_id\":\"toolu_1\",\"title\":\"Run a command\"}]}]}")? } catch { Failure { .. } => World {} }
@@ -246,7 +246,7 @@ test "without a token the window asks for one, and connects with it" {
     let a = locked_app()
     assert !a.needs_token() && place_of(a, token_field()) is .None
     let etag = ""
-    let refused = Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 401, text: "{\"ok\":false,\"error\":\"sign in first\"}", etag: "" }
+    let refused = Answer { job: .Snapshot { since: "", active: .None, offset: 0, wait: 0, turn: 1 }, status: 401, text: "{\"ok\":false,\"error\":\"sign in first\"}", etag: "" }
     assert take_snapshot(mut a, refused, mut etag) && a.needs_token() && a.wants_keys && place_of(a, token_field()) is .Some(_)
     // Ready to be typed in at once, and Enter signs in.
     let cmds = ui.Cmds.new<Msg>()
@@ -476,7 +476,7 @@ test "the widgets' window says when it is offline or signed out" {
     let ids: Vec<ui.Id> = [state, state.child("open")]
     assert a.widgets_state() is .None
     let etag = ""
-    let answer = Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 401, text: "{}", etag: "" }
+    let answer = Answer { job: .Snapshot { since: "", active: .None, offset: 0, wait: 0, turn: 1 }, status: 401, text: "{}", etag: "" }
     assert take_snapshot(mut a, answer, mut etag) && a.widgets_state() == .Some("Sign in to the One App")
     for r in places(a, ids, draw_widgets) { assert r.w > 0.0 }
     let b = locked_app()

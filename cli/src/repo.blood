@@ -215,6 +215,29 @@ priv fn git_dir(root: str) -> str needs { std.sys.Fs } {
     if std.path.is_abs(dir) { dir } else { std.path.join(root, dir) }
 }
 
+/// A git worktree, and the folder of the repo it was made from.
+struct WorktreeAt { top: str, repo: str }
+
+/// The worktree that `dir` is in, or `.None` for any other folder. The repo has to know the worktree too, because anyone
+/// could write a `.git` file that names somebody else's repo.
+fn worktree_at(dir: str) -> Option<WorktreeAt> needs { std.sys.Fs } {
+    let top = repo_root(std.path.resolve(dir) ?? return .None) ?? return .None
+    let mark = std.path.join(top, ".git")
+    if !((std.sys.Fs.lstat(mark) ?? return .None).kind is .File) { return .None }
+    let own = std.path.resolve(git_dir(top)) ?? return .None
+    if named_in(own, "gitdir") != .Some(mark) { return .None }
+    let common = named_in(own, "commondir") ?? return .None
+    if (std.path.parent(own) ?? "") != std.path.join(common, "worktrees") { return .None }
+    let repo = if (std.path.file_name(common) ?? "") == ".git" { std.path.parent(common) ?? return .None } else { common }
+    .Some(WorktreeAt { top, repo })
+}
+
+/// The real path that a file of git's own has in it, which can be relative to the folder it's in.
+priv fn named_in(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let path = (std.sys.Fs.read_text(std.path.join(dir, name)) ?? return .None).trim()
+    try std.path.resolve(if std.path.is_abs(path) { path } else { std.path.join(dir, path) })
+}
+
 /// The branch that's checked out in the repo at `root`, or `""`.
 priv fn branch_of(root: str) -> str needs { std.sys.Fs } {
     let head = (std.sys.Fs.read_text(std.path.join(git_dir(root), "HEAD")) ?? return "").trim()

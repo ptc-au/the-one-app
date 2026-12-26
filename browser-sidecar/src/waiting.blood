@@ -132,6 +132,15 @@ fn Waiting.verdict(w: Waiting, page_silent: u64, browser_silent: u64) -> Verdict
 fn Host.enqueue(mut h: Host, move w: Waiting) -> Option<str> needs { Work } fails { Failure } {
     let (i, t) = if w.method == "tabs.open" { (h.running(w.profile) ?? 0, 0u64) } else { h.find_tab(w.params)? }
     h.engines[i].drain()?
+    if w.method == "screenshot" {
+        let look = look_of(w.params)?
+        let now = now_ms()
+        h.engines[i].wake_tab(t, now)?
+        h.engines[i].tabs[t].sight.wanted_ms = now
+        if !h.is_behind(w.tab, h.pending.len()) && h.engines[i].tabs[t].glance(w.params, look, now) is .Some(reply) { return .Some(reply) }
+    } else if w.method != "tabs.open" && w.method != "console" && w.method != "network" && w.method != "tabs.close" {
+        h.engines[i].wake_tab(t, now_ms())?
+    }
     let sure = match w.method { "console" | "network" => true, _ => w.is_plain_input() && !flag_at(w.params, "wait", true) }
     match w.method {
         "console" | "network" => ()

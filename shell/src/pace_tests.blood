@@ -1,0 +1,144 @@
+/// How little the window does while nothing changes: one question to Core that waits, and nothing laid out twice.
+namespace one.shell
+
+const T0: u64 = 1_000_000_000_000
+/// A watch whose last snapshot had the mark 7.
+fn watching() -> Watch {
+    let w = Watch {}
+    let _ = w.ask(T0, .Some("s1"), 600, true)
+    assert w.took(1)
+    w.since = "7"
+    w.plan(T0, "7", "", true, 0)
+    w
+}
+fn question(j: Job) -> (str, Option<str>, u64) { if j is .Snapshot { since, active, wait, .. } { (since.clone(), active.clone(), wait) } else { ("?", .None, 0) } }
+
+test "what is new is asked for with the last mark, and Core may wait with the answer" {
+    let first = Watch {}
+    assert question(first.ask(T0, .Some("s1"), 600, true)) == ("", .Some("s1"), 0)
+    let w = watching()
+    assert w.is_due(T0) && question(w.ask(T0, .Some("s1"), 600, true)) == ("7", .Some("s1"), WATCH_MS)
+    // While that is out, nothing else is asked.
+    assert !w.is_due(T0 + 19_000_000_000)
+    // A server that is gone is asked without a wait, so that the window knows at once when it is back.
+    let gone = watching()
+    assert question(gone.ask(T0, .Some("s1"), 600, false)).2 == 0
+}
+
+test "another thread, person or time zone needs a whole snapshot" {
+    let other = watching()
+    assert question(other.ask(T0, .Some("s2"), 600, true)) == ("", .Some("s2"), 0)
+    let zone = watching()
+    assert question(zone.ask(T0, .Some("s1"), 0, true)) == ("", .Some("s1"), 0)
+    let person = watching()
+    let _ = person.ask(T0, .Some("s1"), 600, true)
+    person.restart()
+    assert person.is_due(T0) && question(person.ask(T0, .Some("s1"), 600, true)) == ("", .Some("s1"), 0)
+    // After an action the mark still holds, and only the waiting ends.
+    let acted = watching()
+    let _ = acted.ask(T0, .Some("s1"), 600, true)
+    acted.hurry()
+    assert acted.is_due(T0) && question(acted.ask(T0, .Some("s1"), 600, true)).0 == "7"
+}
+
+test "the answer to an older question doesn't count" {
+    let w = watching()
+    let _ = w.ask(T0, .Some("s1"), 600, true)
+    let _ = w.ask(T0, .Some("s2"), 600, true)
+    assert !w.took(2) && w.took(3)
+    let _ = w.ask(T0, .Some("s2"), 600, true)
+    w.hurry()
+    assert !w.took(4)
+}
+
+test "a server that doesn't wait isn't asked without end" {
+    let w = watching()
+    let _ = w.ask(T0, .Some("s1"), 600, true)
+    w.plan(T0 + 1_000_000, "7", "7", true, 0)
+    assert !w.took(1) && w.next >= T0 + 1_000_000 + RETRY_NS
+    // One that waited as asked goes on right away.
+    let good = watching()
+    let _ = good.ask(T0, .Some("s1"), 600, true)
+    good.plan(T0 + 20_000_000_000, "7", "7", true, 0)
+    assert good.took(2) && good.is_due(T0 + 20_000_000_000)
+}
+
+test "only the number at the start of a snapshot is left out" {
+    assert without_rev("{\"rev\":41,\"threads\":[]}") == "\"threads\":[]}" && without_rev("{\"rev\":42,\"threads\":[]}") == without_rev("{\"rev\":41,\"threads\":[]}")
+    assert without_rev("{\"threads\":[]}") == "{\"threads\":[]}"
+}
+
+const ANSWER: str = "## Plan\n\nTwo **steps**, with a [link](https://example.com).\n\n- one\n- two\n\n```\ncode()\n```\n\nDone."
+/// A thread of `n` answers, all of them different.
+fn talk(n: u64) -> Thread { let a = live_app(); let s = a.world.threads[thread_at(a, "s3")].clone(); Thread { status: "idle", turns: [Turn { id: "t$i", text: "$ANSWER $i", ..s.turns[s.turns.len() - 1].clone() } for i in 0..n], ..s.clone() } }
+fn reading() -> Reading { Reading { open: [], full: [], widths: Widths.guess() } }
+
+test "a finished message is laid out once, and looks the same from then on" {
+    let s = talk(6)
+    let plain = lay_thread(s, 600.0, 1, reading())
+    let kept = Prose {}
+    let first = lay_again(mut kept, s, 600.0, 1, reading())
+    let before = kept.hits
+    let again = lay_again(mut kept, s, 600.0, 2, reading())
+    assert kept.hits - before == 6 && kept.laid.len() >= 6
+    for page in [first, again] {
+        assert page.h == plain.h && page.plain == plain.plain && page.blocks.len() == plain.blocks.len()
+        for i in 0..plain.blocks.len() {
+            let x = page.blocks[i]
+            let y = plain.blocks[i]
+            assert x.y == y.y && x.h == y.h && x.lines.len() == y.lines.len()
+            for l in 0..x.lines.len() { for r in 0..x.lines[l].runs.len() { assert x.lines[l].runs[r].at == y.lines[l].runs[r].at } }
+        }
+    }
+    // Another width, or another text, is another one.
+    let _ = lay_again(mut kept, s, 500.0, 3, reading())
+    assert kept.hits == before + 6
+}
+
+test "what is kept of old messages stays small" {
+    let kept = Prose {}
+    for n in 0..40 {
+        let s = talk(1)
+        s.turns[0].text = "$n ${std.text.join(["word $n" for _ in 0..4000], " ")}"
+        let _ = lay_again(mut kept, s, 600.0, n, reading())
+        let bytes: u64 = 0
+        for l in kept.laid { bytes += l.bytes }
+        assert bytes <= PROSE_BYTES + s.turns[0].text.len()
+    }
+    assert kept.laid.len() < 40
+}
+
+test "a streaming message reuses its earlier blocks and matches a fresh layout" {
+    let a = live_app()
+    let base = a.world.threads[thread_at(a, "s3")].clone()
+    let body = "## Plan\n\nFirst paragraph with **bold** and `code`.\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\nSecond paragraph."
+    let s1 = Thread { status: "running", turns: [], live_text: "$body\n\nGrowing", ..base.clone() }
+    let s2 = Thread { status: "running", turns: [], live_text: "$body\n\nGrowing more words here.", ..base.clone() }
+    let kept = Prose {}
+    let _ = lay_again(mut kept, s1, 600.0, 1, reading())
+    let before = kept.live_hits
+    let cached = lay_again(mut kept, s2, 600.0, 2, reading())
+    let plain = lay_thread(s2, 600.0, 2, reading())
+    // Heading + first para + code block + second para = 4 cached block hits.
+    assert kept.live_hits - before >= 4
+    assert cached.h == plain.h && cached.plain == plain.plain && cached.blocks.len() == plain.blocks.len()
+    for i in 0..plain.blocks.len() {
+        let x = cached.blocks[i]
+        let y = plain.blocks[i]
+        assert x.x == y.x && x.y == y.y && x.h == y.h && x.bars == y.bars && x.lines.len() == y.lines.len()
+        for l in 0..x.lines.len() { for r in 0..x.lines[l].runs.len() { assert x.lines[l].runs[r].at == y.lines[l].runs[r].at && x.lines[l].runs[r].text == y.lines[l].runs[r].text } }
+    }
+}
+
+test "a page that moves comes as a quick picture, and as a sharp one once it stands still" {
+    let a = live_app()
+    let key = a.make_web("https://example.com", "Example", "")
+    let i = a.web_ix(key) ?? 0
+    assert a.web[i].look().contains("png")
+    for _ in 0..MOVING { a.web[i].took_shot(true) }
+    assert a.web[i].look().contains("jpeg") && a.web[i].look().contains("82")
+    a.web[i].is_quick = true
+    a.web[i].shot_at = T0
+    a.web[i].took_shot(false)
+    assert a.web[i].look().contains("png") && a.web[i].shot_at == 0
+}

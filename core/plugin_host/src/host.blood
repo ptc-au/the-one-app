@@ -22,17 +22,11 @@ pub struct Plugin {
     pub dir: str
     pub enabled: bool
     pub state: PluginState
-    /// `.None` until it starts, and while a call is inside it.
-    priv vm: Option<PluginVm>
-    /// The VM's image, while a call is inside it.
-    priv image: Vec<u8>
-    priv image_logs: u64
-    /// A new number each time it starts, and 0 while it's stopped. A call that let go of the host can come back to
-    /// a plugin that was restarted, and must not put its old VM in there.
-    priv run_id: u64
+    /// What its calls start from, or `.None` until it starts.
+    priv image: Option<VmImage>
 }
 
-/// Every loaded plugin, its VM, and what it registered. Core's server owns one.
+/// Every loaded plugin and what it registered. Core's server owns one.
 pub struct PsHost {
     pub registry: Registry
     pub plugins: Vec<Plugin>
@@ -132,10 +126,7 @@ priv fn PsHost.add(mut host: PsHost, f: Found) {
         dir: f.dir.clone(),
         enabled: true,
         state: .Waiting { on: "" },
-        vm: .None,
-        image: [],
-        image_logs: 0,
-        run_id: 0,
+        image: .None,
     })
 }
 
@@ -231,10 +222,9 @@ priv fn PsHost.start(mut host: PsHost, i: u64) needs { std.sys.Fs, SecretLookup,
     let regs = try { std.json.decode<Registrations>(json)? } catch {
         std.json.Bad { .. } => fail HostError.invalid("'${m.id}' registered something malformed"),
     }
-    vm_keep_image(mut vm)?
+    let image = vm_image(vm)?
     register_plugin(mut host.registry, m, regs)?
-    host.plugins[i].vm = .Some(vm)
-    host.plugins[i].run_id = std.sync.next_unique_id()
+    host.plugins[i].image = .Some(image)
     host.keep_effects(move fx)
 }
 
@@ -248,9 +238,7 @@ priv fn PsHost.stop_tree(mut host: PsHost, id: str) needs { SecretLookup, Plugin
     let _ = try host.run(i, "dispose", "", "", Scope { plugin_id: id.clone(), thing_id: "", actor: "" })
     i = host.find(id) ?? return
     unregister_plugin(mut host.registry, id)
-    host.plugins[i].vm = .None
-    host.plugins[i].image = []
-    host.plugins[i].run_id = 0
+    host.plugins[i].image = .None
     host.plugins[i].state = .Waiting { on: "" }
 }
 
@@ -267,7 +255,7 @@ priv fn value_of(ended: Ended) -> str {
     }
 }
 
-/// Runs `method` in plugin `i`'s VM. `args` is JSON values separated by commas, after the handler's entry.
+/// Runs `method` in a VM of plugin `i`. `args` is JSON values separated by commas, after the handler's entry.
 priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let list: str = "["
     if entry != "" { list.push("${std.json.encode<str>(entry)},") }
@@ -277,43 +265,19 @@ priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str,
     if host.depth >= MAX_DEPTH { fail HostError.failed("plugins called each other over ${MAX_DEPTH} times deep") }
     let fx = Effects.new()
     let logs: Vec<str> = []
-    let run_id = host.plugins[i].run_id
-    let (vm, is_spare) = host.take_vm(i)?
+    let vm = match host.plugins[i].image {
+        .Some(image) => vm_from_image(image, CALL_TIMEOUT_MS)?,
+        .None => fail HostError.failed("plugin '${host.plugins[i].manifest.id}' isn't running"),
+    }
     host.depth += 1
     let ended = try vm_call(mut vm, method, list, grant, scope, false, mut fx, mut logs, mut host)
     host.depth -= 1
-    if !is_spare { host.put_vm_back(run_id, move vm) }
     // What it did before it failed still happened.
     host.keep_effects(move fx)
     match move ended {
         .Ok(e) => ToolResult { value_json: value_of(e), logs },
         .Err(e) => fail e,
     }
-}
-
-/// Takes the plugin's VM out for a call, so the call can reach the rest of the host. When a call is
-/// already inside it, as when a hook calls back or it waits for a device, this makes a spare one from its image.
-priv fn PsHost.take_vm(mut host: PsHost, i: u64) -> (PluginVm, bool) needs { std.sys.Clock } fails { HostError } {
-    let out: Option<PluginVm> = std.mem.replace(mut host.plugins[i].vm, .None)
-    let .Some(vm) = move out else {
-        if host.plugins[i].image.len() == 0 { fail HostError.failed("plugin '${host.plugins[i].manifest.id}' isn't running") }
-        return (vm_from_image(host.plugins[i].image, host.plugins[i].image_logs, CALL_TIMEOUT_MS)?, true)
-    }
-    let ready = try vm_refresh(mut vm)
-    host.plugins[i].image_logs = vm.image_logs
-    host.plugins[i].image = std.mem.replace(mut vm.image, [])
-    if ready is .Err(e) {
-        host.put_vm_back(host.plugins[i].run_id, move vm)
-        fail e.clone()
-    }
-    (move vm, false)
-}
-
-/// Drops the VM when its plugin stopped or restarted in the meantime.
-priv fn PsHost.put_vm_back(mut host: PsHost, run_id: u64, move vm: PluginVm) {
-    let i = host.plugins.find_index({ p => p.run_id == run_id }) ?? return
-    vm.image = std.mem.replace(mut host.plugins[i].image, [])
-    host.plugins[i].vm = .Some(move vm)
 }
 
 /// Runs a tool: Core's permissions first, then `tool.before` hooks, then the plugin.

@@ -464,10 +464,114 @@ test "a snapshot stops at the last row that fits" {
 
 test "a picture is told apart from the last one" {
     let raw = b"{\"id\":3,\"result\":{\"data\":\"QUJD\"}}"
-    let first = parsed(picture_in(raw, "")?)
-    assert text_at(first, "data") == "QUJD"
-    assert picture_in(raw, text_at(first, "frame"))?.contains("unchanged")
-    assert (try picture_in(b"{\"id\":3,\"result\":{}}", "")) is .Err(_)
+    let (frame, picture) = picture_in(raw, "image/png")?
+    assert text_at(parsed(picture), "data") == "QUJD" && text_at(parsed(picture), "frame") == frame && text_at(parsed(picture), "mime") == "image/png"
+    let (other, _) = picture_in(b"{\"id\":3,\"result\":{\"data\":\"QUJE\"}}", "image/png")?
+    assert other != frame && picture_in(raw, "image/png")?.0 == frame
+    assert (try picture_in(b"{\"id\":3,\"result\":{}}", "image/png")) is .Err(_)
+}
+
+/// A tab in front whose picture "5" was taken at 1000, for a caller that named no format.
+fn seen_tab() -> Tab fails { Failure } {
+    let t = a_tab("T")
+    t.front = true
+    t.width = 400
+    t.height = 300
+    t.scale = 1.0
+    t.sight = Sight { on: true, ask: 9, taken_ms: 1000, wanted_ms: 1000 }
+    t.sight.on_stroke(parsed("{\"sessionId\":1}"))
+    t.sight.keep(9, look_of(parsed("{}"))?, "5", "PICTURE")
+    t
+}
+
+fn glance_at(t: Tab, params: str, now: u64) -> str fails { Failure } { let p = parsed(params); t.glance(p, look_of(p)?, now) ?? "" }
+
+test "a page that stands still isn't drawn again" {
+    let t = seen_tab()?
+    assert glance_at(t, "{\"since\":\"5\"}", 1100)? == "{\"frame\":\"5\",\"unchanged\":true}"
+    // Whoever doesn't have it gets the one we have.
+    assert glance_at(t, "{}", 1100)? == "PICTURE" && glance_at(t, "{\"since\":\"4\"}", 1100)? == "PICTURE"
+    assert glance_at(t, "{\"width\":400,\"height\":300}", 1100)? == "PICTURE"
+    // Another size or format is another picture, and none is trusted for ever.
+    for other in ["{\"width\":401,\"height\":300}", "{\"width\":400,\"height\":300,\"scale\":2}", "{\"since\":\"5\",\"format\":\"jpeg\"}"] { assert glance_at(t, other, 1100)?.is_empty() }
+    assert glance_at(t, "{\"since\":\"5\"}", 1000 + RECHECK_MS)?.is_empty()
+}
+
+test "a picture is out of date once its page changes" {
+    // Chrome drew the page again. The first time was for the picture itself.
+    let t = seen_tab()?
+    t.sight.on_stroke(parsed("{\"sessionId\":1}"))
+    assert t.sight.owed == 2 && glance_at(t, "{\"since\":\"5\"}", 1100)?.is_empty()
+    // A change that Chrome told about without the frame for the picture itself counts too.
+    t = seen_tab()?
+    t.sight.strokes = 0
+    t.sight.keep(9, t.sight.look.clone(), "5", "PICTURE")
+    t.sight.on_stroke(parsed("{}"))
+    assert glance_at(t, "{\"since\":\"5\"}", 1100)?.is_empty()
+    // A message, a silent page, or one behind another tab.
+    t = seen_tab()?
+    t.dialog = "{}"
+    assert glance_at(t, "{}", 1100)?.is_empty()
+    t = seen_tab()?
+    t.pulse = Pulse { id: 7, sent_ms: 1000 }
+    assert !glance_at(t, "{}", 1000 + HELD_MS - 1)?.is_empty() && glance_at(t, "{}", 1000 + HELD_MS)?.is_empty()
+    t = seen_tab()?
+    t.front = false
+    assert glance_at(t, "{}", 1100)?.is_empty()
+}
+
+test "a picture that a later one overtook isn't kept" {
+    let t = seen_tab()?
+    t.sight.ask = 10
+    t.sight.keep(9, t.sight.look.clone(), "6", "OLD")
+    assert t.sight.frame == "5"
+}
+
+test "a caller chooses the format of a picture" {
+    assert look_of(parsed("{}"))? == look_of(parsed("{\"format\":\"png\",\"quality\":3}"))? && look_of(parsed("{}"))?.contains("\"png\"")
+    for (quality, given) in [("", "80"), (",\"quality\":55", "55"), (",\"quality\":0", "1"), (",\"quality\":900", "100")] {
+        assert look_of(parsed("{\"format\":\"jpeg\"$quality}"))?.contains("\"quality\":$given,")
+    }
+    assert (try look_of(parsed("{\"format\":\"gif\"}"))) is .Err(_)
+}
+
+test "input, scrolling, a new page and a new size make the next picture a new one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let h = Host.new()
+        defer Host.close(move h)
+        h.engines.push_linear(deaf_engine()?)
+        for request in ["click {\"x\":1,\"y\":1", "mouse {\"type\":\"move\",\"x\":1,\"y\":1", "scroll {\"dy\":9", "press {\"key\":\"a\"", "fill {\"text\":\"a\"", "zoom {\"zoom\":2", "navigate {\"url\":\"https://a.example\"", "reload {\"hard\":false"] {
+            h.engines[0].tabs = [seen_tab()?]
+            let at = std.text.find(request, " ") ?? 0
+            let w = Waiting { id: "1", method: request[0..at].clone(), params: parsed("${request[at + 1..request.len()]},\"wait\":false}"), tab: "T" }
+            provide { StopNever } { let _ = h.act(w, 0, 0)? }
+            assert !h.engines[0].tabs[0].sight.is_current(1100) && !h.engines[0].tabs[0].sight.is_current(now_ms())
+        }
+        h.engines[0].tabs = [seen_tab()?]
+        let _ = h.engines[0].resize(0, 500, 300, 1.0, 1.0)?
+        assert !h.engines[0].tabs[0].sight.is_current(1100)
+        h.engines[0].tabs = [seen_tab()?]
+        h.engines[0].on_event(navigated("T", "T", ""))
+        assert !h.engines[0].tabs[0].sight.is_current(1100)
+    }
+}
+
+test "a picture is dropped when nobody asks for one, or its tab closes" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [seen_tab()?]
+        e.now_ms = 1000 + UNSEEN_MS - 1
+        e.look_away()?
+        assert e.tabs[0].sight.picture == "PICTURE"
+        e.now_ms += 1
+        e.look_away()?
+        assert e.tabs[0].sight.picture.is_empty() && !e.tabs[0].sight.on
+        assert std.text.from_utf8_lossy(e.outbox.bytes.view_of()).contains("Page.stopScreencast") || e.outbox.len() == 0
+        e.tabs = [seen_tab()?]
+        e.forget("T")
+        assert e.tabs.is_empty()
+    }
 }
 
 test "only our own sign-in window on that folder is closed" {
@@ -1103,5 +1207,89 @@ test "a request to close the sign-in window lets the next tab wait for it" {
         assert !h.is_signing_in("ptc") && h.is_opening("ptc", h.pending.len())
         h.pending.push(Pending { id: "3", tab: "", doing: .SignIn { signing: SigningIn { profile: "ptc", dir: "/none/ptc", url: "https://a.example/" } } })
         assert h.is_signing_in("ptc")
+    }
+}
+
+test "an unviewed tab sleeps sooner when another tab is active, and never while busy" {
+    let t = a_tab("A")
+    t.active_ms = 1000
+    // Alone (latest == active_ms): waits for UNSEEN_MS.
+    assert !t.should_sleep(1000 + BG_SLEEP_MS, 1000)
+    assert !t.should_sleep(1000 + UNSEEN_MS - 1, 1000)
+    assert t.should_sleep(1000 + UNSEEN_MS, 1000)
+    // Behind a newer tab (latest > active_ms): sleeps at BG_SLEEP_MS.
+    assert !t.should_sleep(1000 + BG_SLEEP_MS - 1, 2000)
+    assert t.should_sleep(1000 + BG_SLEEP_MS, 2000)
+    // Loading, dialog, pending navigation, or hidden tabs never sleep.
+    t.loading = true
+    assert !t.should_sleep(1000 + UNSEEN_MS, 2000)
+    t.loading = false
+    t.dialog = "{}"
+    assert !t.should_sleep(1000 + UNSEEN_MS, 2000)
+    t.dialog = ""
+    t.pending = "https://a.example/"
+    assert !t.should_sleep(1000 + UNSEEN_MS, 2000)
+    t.pending = ""
+    t.hidden = 1
+    assert !t.should_sleep(1000 + UNSEEN_MS, 2000)
+}
+
+test "idle background tabs sleep and minimize their window, and wake cleanly" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        let bg = seen_tab()?
+        bg.id = "BG"
+        bg.session = "SBG"
+        bg.window_id = 101
+        bg.active_ms = 1000
+        let fg = a_tab("FG")
+        fg.window_id = 202
+        fg.active_ms = 5000
+        e.tabs = [bg, fg]
+        // Busy tab is spared even past BG_SLEEP_MS.
+        e.now_ms = 1000 + BG_SLEEP_MS
+        let busy: Vec<str> = ["BG"]
+        e.sleep_idle(busy)?
+        assert !e.tabs[0].asleep && !e.tabs[0].minimized
+        // Once idle, BG sleeps, stops screencast and minimizes its own window; FG stays awake.
+        let none: Vec<str> = []
+        e.sleep_idle(none)?
+        assert e.tabs[0].asleep && e.tabs[0].minimized && !e.tabs[0].sight.on
+        assert !e.tabs[1].asleep && !e.tabs[1].minimized
+        // Waking BG restores its window, clears front so the next shot brings it to front, and re-enables focus.
+        e.wake_tab(0, 7000)?
+        assert !e.tabs[0].asleep && !e.tabs[0].minimized && !e.tabs[0].front && e.tabs[0].active_ms == 7000
+    }
+}
+
+test "a shared window only minimizes once every tab in it is asleep" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        let a = a_tab("A")
+        a.window_id = 303
+        a.active_ms = 1000
+        let b = a_tab("B")
+        b.window_id = 303
+        b.active_ms = 6000
+        e.tabs = [a, b]
+        let none: Vec<str> = []
+        // At 6000, A sleeps (focus off) but window 303 stays un-minimized because B is awake.
+        e.now_ms = 6000
+        e.sleep_idle(none)?
+        assert e.tabs[0].asleep && !e.tabs[0].minimized && !e.tabs[1].asleep && !e.tabs[1].minimized
+        // At 6000 + UNSEEN_MS, B also sleeps, and now window 303 minimizes for both.
+        e.now_ms = 6000 + UNSEEN_MS
+        e.sleep_idle(none)?
+        assert e.tabs[0].asleep && e.tabs[0].minimized && e.tabs[1].asleep && e.tabs[1].minimized
+        // Waking B un-minimizes window 303 for both, while A stays focus-asleep until touched.
+        e.wake_tab(1, 20000)?
+        assert !e.tabs[1].asleep && !e.tabs[1].minimized && e.tabs[0].asleep && !e.tabs[0].minimized
+        // `window_ask` answer fills in `window_id`.
+        e.tabs[0].window_id = 0
+        e.tabs[0].window_ask = 42
+        e.on_answer(parsed("{\"id\":42,\"result\":{\"windowId\":909}}"))
+        assert e.tabs[0].window_ask == 0 && e.tabs[0].window_id == 909
     }
 }

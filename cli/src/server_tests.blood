@@ -9,6 +9,11 @@ layer LocalApi(token: str): Api needs { http.App } {
     }
 }
 
+/// Runs what waits for this device now.
+fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<bool, Failure> needs { Api, Hands, std.sys.Stdio } {
+    try { .Ok(take_mail(mut d, mut w, connection, get(poll_path(d.trust.device_id, connection, 0))?)) } catch { Failure { message } => .Err(Failure { message }) }
+}
+
 priv const KIT_TOML: str = "id = \"kit\"
 name = \"Kit\"
 version = \"1.0.0\"
@@ -332,9 +337,9 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     assert asked_ids(thread)?.is_empty() && status_of(thread)? == "running"
 
                     // What it writes shows before any of it is signed, and goes when the signed text comes.
-                    assert w.patience(1000) == 200
+                    assert w.turns[0].has_news()
                     w.send_live()
-                    assert text_at(thread_row(thread)?.get("live") ?? std.json.object().finish(), "text") == " yes yes no yes" && w.patience(1000) == 1000
+                    assert text_at(thread_row(thread)?.get("live") ?? std.json.object().finish(), "text") == " yes yes no yes" && !w.turns[0].has_news()
                     for _ in 0u64..100u64 { if w.turns.is_empty() { break }; w.pump(d, 100)? }
                     assert flush_now(d, thread)? && status_of(thread)? == "idle"
                     assert text_at(thread_row(thread)?.get("live") ?? std.json.object().finish(), "text").is_empty()

@@ -149,7 +149,14 @@ pub struct Tab {
     commits: u64 = 0
     /// Tabs with the same window hide each other. Empty when Chrome didn't say which window it is.
     window: str = ""
+    /// Chrome's numeric window id from `Browser.getWindowForTarget`, and the call asking for it.
+    window_id: u64 = 0
+    window_ask: u64 = 0
     front: bool = false
+    /// When the tab was last viewed or acted on, and whether it was put to sleep while idle.
+    active_ms: u64 = 0
+    asleep: bool = false
+    minimized: bool = false
     last_click: Click = Click {}
     /// The mouse buttons that are down, as `button_bit` numbers them.
     held: u32 = 0
@@ -177,6 +184,7 @@ pub struct Tab {
     pub height: u64 = 0
     pub scale: f64 = 0.0
     pub zoom: f64 = 1.0
+    sight: Sight = Sight {}
     pub console: Vec<LogRow> = []
     pub network: Vec<LogRow> = []
 }
@@ -269,13 +277,15 @@ pub fn Engine.launch(profile: str, dir: str) -> Engine needs { std.sys.Env, std.
     // Chromium reads CDP on fd 3 and writes it on fd 4; the shell maps our two pipes onto those.
     // `password-store` is Linux only: a locked or missing desktop keyring would hold up the first page
     // for 25 seconds, and nobody can answer its prompt here. The profile folder is private to the user.
+    // The component extensions are Chrome's own, such as for Hangouts and reading aloud: three processes that nothing
+    // here uses. Extensions that a person installed still run.
     let cmd = std.sys.Command {
         program: "/bin/sh"
         args: [
             "-c", "exec \"$0\" \"$@\" 3<&0 4>&1 </dev/null >/dev/null", binary.clone(),
             "--headless=new", "--remote-debugging-pipe", "--user-data-dir=$dir",
             "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-            "--disable-component-update", "--password-store=basic", "--hide-scrollbars", "--mute-audio", "--window-size=1280,800",
+            "--disable-component-update", "--disable-component-extensions-with-background-pages", "--password-store=basic", "--hide-scrollbars", "--mute-audio", "--window-size=1280,800",
             KEEP_SESSION,
             "about:blank",
         ]
@@ -524,7 +534,7 @@ fn Engine.ask(mut e: Engine, session: str, method: str, params: str) -> u64 fail
 fn Engine.expects(e: Engine, id: u64) -> bool {
     if e.pulse.id == id { return true }
     e.tabs.any({ t =>
-        t.pulse.id == id || t.history.id == id || t.input_id == id || t.nav_id == id || t.icon_id == id || t.early_id == id || t.healing.id == id
+        t.pulse.id == id || t.history.id == id || t.input_id == id || t.nav_id == id || t.icon_id == id || t.early_id == id || t.healing.id == id || t.window_ask == id
     })
 }
 
@@ -710,6 +720,7 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
     let from_any_frame = method.starts_with("Runtime.") || method.starts_with("Network.") || method.starts_with("Log.") || method == "Page.downloadWillBegin" || method == "Page.fileChooserOpened"
     if !is_main && !from_any_frame { return }
     match method {
+        "Page.screencastFrame" => e.tabs[at].sight.on_stroke(p)
         "Page.javascriptDialogOpening" => {
             let kind = text_at(p, "type")
             if e.tabs[at].holds_dialogs {
@@ -801,6 +812,10 @@ fn Engine.on_answer(mut e: Engine, msg: std.json.Value) {
         if t.input_id == id { t.input_id = 0 }
         t.on_navigate_answer(msg)
         if t.icon_id == id { t.on_icon(msg) }
+        if t.window_ask == id {
+            t.window_ask = 0
+            if msg.get_first_view("result") is .Some(got) { t.window_id = count_at(got, "windowId") }
+        }
     }
 }
 
@@ -846,6 +861,7 @@ fn Tab.on_moved(mut t: Tab, url: str) {
 /// A new page is in, so the tab isn't stuck, whatever the last one was up to.
 fn Engine.on_document(mut e: Engine, t: u64, f: std.json.Value, how: str) {
     e.tabs[t].on_document(f, how)
+    e.tabs[t].wake(e.now_ms)
     e.tabs[t].pulse = Pulse { seen: e.next_id - 1 }
     try {
         // A page that hangs right from the start is noticed without anyone touching it.
@@ -965,7 +981,7 @@ fn Engine.on_attached(mut e: Engine, parent: str, session: str, info: std.json.V
         return
     }
     let opener = e.by_target(text_at(info, "openerId"))
-    let tab = Tab { id: target.clone(), target: target.clone(), session: session.clone(), family: target.clone(), window: target.clone(), front: true, loading: true, hidden: if is_ours { e.creating } else { 0 } }
+    let tab = Tab { id: target.clone(), target: target.clone(), session: session.clone(), family: target.clone(), window: target.clone(), front: true, active_ms: e.now_ms, loading: true, hidden: if is_ours { e.creating } else { 0 } }
     if opener is .Some(o) {
         let from = e.tabs[o]
         tab.join_family(from)
@@ -1001,8 +1017,10 @@ fn Engine.on_attached(mut e: Engine, parent: str, session: str, info: std.json.V
     let _ = e.send(session, "Emulation.setEmulatedMedia", DARK)?
     if w > 0 { let _ = e.send(session, "Emulation.setDeviceMetricsOverride", metrics(w, h, scale, 1.0))? }
     let _ = e.send(session, "Runtime.runIfWaitingForDebugger", "{}")?
+    let idx = e.tabs.len() - 1
+    e.tabs[idx].window_ask = e.send("", "Browser.getWindowForTarget", "{\"targetId\":\"$target\"}")?
     // Chrome doesn't hold back the page of a Control+click, which may have loaded before anyone listened.
-    if !is_ours { e.tabs[e.tabs.len() - 1].early_id = e.send(session, "Runtime.evaluate", EARLY)? }
+    if !is_ours { e.tabs[idx].early_id = e.send(session, "Runtime.evaluate", EARLY)? }
 }
 
 /// `from` opened this tab.

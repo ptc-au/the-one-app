@@ -122,6 +122,8 @@ fn run(args: Args) -> u8
     let far_jobs = std.sync.Channel.new<Job>(64)
     // And neither does anything wait for a website that is slow to give its icon.
     let icon_jobs = std.sync.Channel.new<Job>(8)
+    // What is new at Core, which it may take 20 seconds to say.
+    let news = std.sync.Channel.new<Job>(8)
     let repos = std.sync.Channel.new<RepoAsk>(64)
     let changes = std.sync.Channel.new<RepoSaid>(64)
     let picks = std.sync.Channel.new<PickAsk>(8)
@@ -130,19 +132,25 @@ fn run(args: Args) -> u8
     let pictures = std.sync.Channel.unbounded<Picture>()
     let big = std.sync.Channel.unbounded<(str, u64)>()
     let small = std.sync.Channel.unbounded<Small>()
+    // Whoever puts something in a channel for the window rings the bell, and the window waits for the other end of it.
+    let ends = try { Option.Some(std.os.unix_pair_nonblocking()?) } catch { _ => Option<(std.os.Fd, std.os.Fd)>.None }
+    let (ear, hand) = match move ends { .Some((a, b)) => (std.os.into_raw(move a), std.os.into_raw(move b)), .None => (-1i32, -1i32) }
+    let bell = Bell { fd: hand }
     let code: u8 = 0
     scope {
-        let worker = fork { core_loop(server, token, jobs, answers) }
-        let far_worker = fork { core_loop(server, token, far_jobs, answers) }
-        let icon_worker = fork { core_loop(server, token, icon_jobs, answers) }
-        let reader = fork { repo_loop(repos, changes) }
-        let picker = fork { pick_loop(picks, picked) }
-        let painter = fork { picture_loop(shots, pictures) }
-        let shrinker = fork { thumb_loop(big, small) }
-        code = window_loop(mut app, args, keeps, jobs, far_jobs, icon_jobs, answers, repos, changes, picks, picked, shots, pictures, big, small)
+        let worker = fork { core_loop(server, token, jobs, answers, bell) }
+        let far_worker = fork { core_loop(server, token, far_jobs, answers, bell) }
+        let icon_worker = fork { core_loop(server, token, icon_jobs, answers, bell) }
+        let watcher = fork { watch_loop(server, token, news, answers, bell) }
+        let reader = fork { repo_loop(repos, changes, bell) }
+        let picker = fork { pick_loop(picks, picked, bell) }
+        let painter = fork { picture_loop(shots, pictures, bell) }
+        let shrinker = fork { thumb_loop(big, small, bell) }
+        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, changes, picks, picked, shots, pictures, big, small)
         jobs.close()
         far_jobs.close()
         icon_jobs.close()
+        news.close()
         repos.close()
         picks.close()
         shots.close()
@@ -150,6 +158,7 @@ fn run(args: Args) -> u8
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move far_worker)
         std.tasks.Task.join_ok(move icon_worker)
+        std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move painter)
         std.tasks.Task.join_ok(move shrinker)
@@ -158,6 +167,7 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move far_jobs)
     std.sync.Channel.release(move icon_jobs)
+    std.sync.Channel.release(move news)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
     std.sync.Channel.release(move changes)
@@ -167,19 +177,22 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move big)
     std.sync.Channel.release(move small)
+    for fd in [ear, hand] { if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) } }
     code
 }
 
-const POLL_NS: u64 = 2_500_000_000
-/// While an agent on screen is working.
-const POLL_LIVE_NS: u64 = 200_000_000
-/// While one works in a thread that isn't on screen.
-const POLL_WORK_NS: u64 = 500_000_000
+/// The least time between two questions, so that an agent who types fast doesn't keep the whole computer busy. The second is
+/// for when no agent on screen works.
+const LIVE_NS: u64 = 120_000_000
+const WORK_NS: u64 = 250_000_000
+const REST_NS: u64 = 60_000_000
+/// The longest that Linux lets a window sleep in one go.
+const HOST_NAP_MS: u64 = 1_900
 /// How often to look whether this computer became a device.
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -189,16 +202,13 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let web = WebHost.new()
     let blood = BloodHost.new(prefs_path().0)
     let ptys = Vec.new_linear<Pty>()
-    let etag = ""
-    // The thread the last snapshot had in full, and the fields to mark all the text of.
-    let active: Option<str> = .Some("")
+    // What Core is asked about, and the fields to mark all the text of.
+    let watch = Watch {}
     let marks: Vec<ui.Id> = []
     let cooling = false
     let pulsed: u64 = 0
     let fds: Vec<i32> = []
     let begun = std.sys.Clock.now()
-    let core_at: u64 = 0
-    let core_waiting = false
     let posts: u64 = 0
     let core_said = args.demo
     let looked = false
@@ -214,6 +224,11 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let folders_at = begun
     let token_at = begun
     let tried = ("", "")
+    // How long the window sleeps when nothing wakes it, and when that began.
+    let nap: u64 = 0
+    let slept_at = begun
+    // Last cursor shape sent to the host (0 Default, 1 ResizeEW, 2 ResizeNS, 255 unset).
+    let last_cursor: u8 = 255
 
     while r.next(
         mut app,
@@ -226,17 +241,20 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: s.widgets_h }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
-            let fast = shooting || s.busy || !s.pages().is_empty() || !s.blood_pages().is_empty() || !s.todo.is_empty() || s.wants_keys
-            // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
-            let pace: i64 = if fast { 33 } else if s.is_live() { 100 } else if s.has_term() || s.is_working() { 500 } else { 1000 }
-            sh.every("tick-$pace", std.time.millis(pace), Msg.Tick)
+            // The keyboard only goes to what was drawn, so that takes a message of its own.
+            if shooting { sh.every("shot", std.time.millis(33), Msg.Tick) } else if s.wants_keys || s.wants_find { sh.every("keys", std.time.millis(10), Msg.Tick) }
+            if ear >= 0 { sh.fd(ear, Msg.Tick) }
             for fd in fds { sh.fd(fd, Msg.Tick) }
         },
         { which, s, mut v => if which == .Main { draw_main(s, mut v) } else { draw_widgets(s, mut v) } },
-        { mut s, move m, mut cmds => { s.now = wall_ms(); s.update(move m, mut cmds) } },
+        { mut s, move m, mut cmds => { s.now = wall_ms(); s.stirred = true; s.update(move m, mut cmds) } },
     ) {
         let now = std.sys.Clock.now()
         let changed = false
+        // Something woke the window before its time.
+        let woke = now - slept_at + 1_000_000 < std.num.min(nap, HOST_NAP_MS) * 1_000_000
+        let rang = if ear >= 0 { hush(ear) } else { false }
+        let ui_woke = woke && !rang
         if r.has_open_error(win) { std.sys.Stdio.eprintln("one-shell: no display to open a window on"); result = 1; break }
         if !r.is_open(win) { if shooting { continue } else { break } }
 
@@ -268,18 +286,21 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         loop {
             match answers.try_recv() {
                 .Ok(ans) => {
-                    if ans.job is .Snapshot { .. } {
-                        core_waiting = false
+                    if ans.job is .Snapshot { turn, since: had, .. } {
+                        if !watch.took(turn) { continue }
                         core_said = true
                         // Asked before something was done, so it may not have it yet. Another one follows.
                         if posts > 0 { continue }
-                        if take_snapshot(mut app, ans, mut etag) { changed = true }
+                        if take_snapshot(mut app, ans, mut watch.since) { changed = true }
+                        watch.plan(now, ans.etag, had, app.link == .Live, if app.is_live() { LIVE_NS } else if app.is_working() { WORK_NS } else { REST_NS })
                         continue
                     }
                     if ans.job is .Me {
-                        core_waiting = false
+                        if known { continue }
+                        watch.is_out = false
                         if posts > 0 { continue }
-                        if ans.status == 200 { known = true; core_at = 0; app.sign_on(app.server.clone(), person_in(ans.text)); app.kept = read_state(app.server, app.user_id); kept = "" } else if take_snapshot(mut app, ans, mut etag) { changed = true }
+                        watch.next = now + RETRY_NS
+                        if ans.status == 200 { known = true; watch.restart(); app.sign_on(app.server.clone(), person_in(ans.text)); app.kept = read_state(app.server, app.user_id); kept = "" } else if take_snapshot(mut app, ans, mut watch.since) { changed = true }
                         continue
                     }
                     if ans.job is .Favicon { thing, url, side } {
@@ -296,17 +317,15 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
                             drop_token(app.server)
                             app.sign_off()
-                            etag = ""
+                            watch.restart()
                         } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
                     }
                     if ans.job is .SignIn { server, token } {
                         if ans.status == 200 {
                             match far_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
                             match icon_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
-                        }
-                        if ans.status == 200 {
-                            etag = ""
-                            core_at = 0
+                            match news.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
+                            watch.restart()
                             let is_other = server != app.server
                             let was = app.user_id.clone()
                             // What the one before had open is theirs.
@@ -335,17 +354,17 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     if ans.job is .Whole { thread, message } { take_whole(mut app, thread, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
                         if posts > 0 { posts -= 1 }
-                        core_at = 0
+                        watch.hurry()
                         take_action(mut app, action, id, ans.status, ans.text)
                         // What was shown ahead of the answer may be wrong, so the next snapshot counts even if it is the same.
-                        if ans.status < 200 || ans.status >= 300 { etag = ""; app.seen = "" }
+                        if ans.status < 200 || ans.status >= 300 { watch.restart(); app.seen = "" }
                     }
                 }
                 .Err(_) => break
             }
         }
         // The window with only the widgets has nowhere to type a token, so it takes the one that the app was given.
-        if win == .Widgets && app.refused && !app.token_busy && now - token_at >= POLL_NS {
+        if win == .Widgets && app.refused && !app.token_busy && now - token_at >= RETRY_NS {
             token_at = now
             let server = chosen_server()
             let token = read_token(server)
@@ -353,11 +372,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         }
         // A thread that comes on screen needs its messages now.
         if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = enrolled_id(device_dir()) }
-        if app.active_thread() != active { active = app.active_thread(); etag = ""; core_at = 0 }
-        if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else if app.is_working() { POLL_WORK_NS } else { POLL_NS })) {
-            core_at = now
-            core_waiting = true
-            match jobs.try_send(if known { .Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() } } else { .Me }) { .Ok(_) => (), .Err(_) => core_waiting = false }
+        if app.active_thread() != watch.active { watch.hurry() }
+        if !args.demo && !app.signed_out && posts == 0 && watch.is_due(now) {
+            let ask = watch.ask(now, app.active_thread(), utc_offset(), app.link == .Live)
+            watch.is_out = news.try_send(if known { move ask } else { .Me }) is .Ok(_)
         }
 
         if app.link == .Live || app.link == .Demo { app.fetch_command() }
@@ -392,7 +410,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Sign { thing } => app.sign_thing(thing, device_dir())
                 .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
-                .Retry => { core_at = 0; etag = "" }
+                .Retry => watch.restart()
                 .CloseFolder { device, path } => {
                     let ok = app.link == .Demo || close_folder(device_dir(), path)
                     if ok { app.world.close_folder(device, path) } else { app.new_folder = NewFolder { device, problem: "It could not be removed from the settings of this computer" } }
@@ -478,7 +496,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             }
         }
         if !marks.is_empty() && mark_all(mut r, win, mut marks) { changed = true }
-        if follow_chats(mut app, mut r, win, hops, row, now) { changed = true }
+        if (changed || app.stirred || ui_woke || nap < 10_000 || !hops.is_empty() || row is .Some(_) || app.hold > 0) && follow_chats(mut app, mut r, win, hops, row, now) { changed = true }
 
         // Browser.
         web.wake(mut app)
@@ -517,7 +535,13 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
 
         // Changes and terminals. Only the ones on screen are read or started.
         app.follow_repos(now)
-        if now - folders_at >= HERE_NS { folders_at = now; app.folders = [] }
+        if now - folders_at >= HERE_NS {
+            folders_at = now
+            for i in 0..app.folders.len() {
+                let here = is_there(app.folders[i].0)
+                if here != app.folders[i].1 { app.folders[i].1 = here; changed = true }
+            }
+        }
         if app.unknown_folder() is .Some(dir) { let here = is_there(dir); app.folders.push((dir, here)); changed = true }
         let due = false
         for seen in app.areas[app.at].visible() {
@@ -600,12 +624,36 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
 
         if keeps && app.link != .Connecting && keep_due(app.touched, now - kept_at) { kept_at = now; app.touched = false; keep_state(app, mut kept) }
 
-        if !shooting { let _ = r.with_window(win) { mut w => { let _ = w.set_cursor(match app.over { .Some(axis) => if axis == .Horizontal { .ResizeEW } else { .ResizeNS }, .None => .Default }) } } }
+        if !shooting {
+            let want_cursor: u8 = match app.over { .Some(axis) => if axis == .Horizontal { 1 } else { 2 }, .None => 0 }
+            if want_cursor != last_cursor {
+                last_cursor = want_cursor
+                let _ = r.with_window(win) { mut w => { let _ = w.set_cursor(match app.over { .Some(axis) => if axis == .Horizontal { .ResizeEW } else { .ResizeNS }, .None => .Default }) } }
+            }
+        }
 
-        let reading = false
-        for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
-        app.busy = core_waiting || app.awaits_favicon() || app.is_searching() || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed || (keeps && app.touched)
+        let reading = app.repos.any({ x => !x.ready && x.asked_at > 0 })
+        let stirred = std.mem.take(mut app.stirred)
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
+
+        // Sleeps until the next thing that has a time. Everything else wakes the window by itself.
+        if changed || stirred { nap = 0 } else {
+            // What was just scrolled or moved is looked at once more, when it is drawn.
+            nap = if ui_woke { 30 } else { 10_000 }
+            if ear < 0 { nap = std.num.min(nap, 50) }
+            // Nothing says when another program wrote something, so for as long as one has to, it is looked at often.
+            if web.is_asked() { nap = std.num.min(nap, 8) } else if blood.is_asked(app) { nap = std.num.min(nap, 16) } else if !app.pages().is_empty() || !app.signing_in.is_empty() { nap = std.num.min(nap, 33) } else if blood.is_building() { nap = std.num.min(nap, 200) }
+            if shooting || !app.todo.is_empty() || !marks.is_empty() { nap = std.num.min(nap, 33) }
+            if cooling || app.opening() || app.is_closing() || app.is_searching() || app.undo is .Some(_) || !app.toast.is_empty() || !app.copied.is_empty() || app.chats.any({ c => c.begun is .Some(_) }) { nap = std.num.min(nap, 60) }
+            if keeps && app.touched { nap = std.num.min(nap, 300) }
+            if app.is_live() { nap = std.num.min(nap, 501 - app.now % 500) } else { nap = std.num.min(nap, 60_001 - app.now % 60_000) }
+            if due { nap = std.num.min(nap, 16) } else if app.has_term() { nap = std.num.min(nap, 500) }
+            if !app.repos.is_empty() { nap = std.num.min(nap, 500) }
+            if win == .Widgets && app.refused { nap = std.num.min(nap, 1000) }
+            if !args.demo && !app.signed_out && !watch.is_out && posts == 0 { nap = std.num.min(nap, std.u64.saturating_sub(watch.next, now) / 1_000_000 + 1) }
+        }
+        slept_at = std.sys.Clock.now()
+        r.set_idle_wait_ms(nap)
 
         if shooting {
             let old = now - begun
@@ -628,6 +676,16 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     web.stop()
     blood.stop()
     result
+}
+
+/// Empties the bell, before what it rang for is read. Returns true when the bell had rung.
+fn hush(ear: i32) -> bool needs { std.os.Libc } {
+    let fd = std.os.from_raw(ear)
+    let buf: [u8; 64] = [0u8; 64]
+    let rang = false
+    loop { match try std.os.recv(fd, mut buf) { .Ok(n) => { if n > 0 { rang = true }; if n < 64 { break } }, .Err(_) => break } }
+    let _ = std.os.into_raw(move fd)
+    rang
 }
 
 fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost, std.sys.Stdio } {
@@ -741,6 +799,7 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
     m.scale_factor = a.scale
     if toml_w > 2.0 { a.cell_w = toml_w }
     a.widths = move widths
+    a.prose = Prose {}
     a.rev += 1
     a.tend()
     a.cell = m
@@ -912,7 +971,7 @@ fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>,
 }
 
 /// Folds one snapshot into the state.
-fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
+fn take_snapshot(mut a: App, ans: Answer, mut since: str) -> bool {
     let before = a.link
     if ans.status == 304 && before != .Connecting {
         a.link = .Live
@@ -921,22 +980,24 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
         return before != .Live
     }
     if ans.status == 200 {
-        etag = ans.etag.clone()
-        if before == .Live && ans.text == a.seen { return false }
+        since = ans.etag.clone()
+        // Core counts every change, also one that doesn't show here.
+        let seen = without_rev(ans.text)
+        if before == .Live && seen == a.seen { return false }
         try {
             let world = World.parse(ans.text)?
             // The empty window before it had nothing worth keeping, but the one of last time may have.
             if before == .Connecting { a.areas = []; a.at = 0 } else { world.keep_turns(a.world) }
             a.world = move world
             if !a.kept.is_empty() { let text = std.mem.take(mut a.kept); a.restore(text) }
-            a.seen = ans.text.clone()
+            a.seen = move seen
             a.link = .Live
             a.why = ""
             a.refused = false
             if before != .Live { a.is_back() }
             a.settle()
             return true
-        } catch { Failure { .. } => etag = "" }
+        } catch { Failure { .. } => since = "" }
     }
     if before != .Connecting && a.refused != (ans.status == 401) { a.refused = !a.refused; a.link = .Lost; return true }
     if a.link == .Live { a.link = .Lost }
@@ -947,6 +1008,13 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
         if a.why != why { a.why = why; return true }
     }
     a.link != before
+}
+
+/// A snapshot without the `rev` that it starts with.
+pub fn without_rev(text: str) -> str {
+    if !text.starts_with("{\"rev\":") { return text.clone() }
+    let at = text.find(",") ?? return text.clone()
+    text[at + 1..text.len()].clone()
 }
 
 /// Core did something that was asked for, or says why not.

@@ -32,8 +32,9 @@ priv const MAX_BODY: u64 = 8_388_608
 priv const TICK_MS: u64 = 1000
 
 /// How many requests can wait for plugins, devices and websites at once, and how many more can queue.
-priv const WORKERS: u64 = 64
-priv const MAX_QUEUED: u64 = 256
+/// Each worker keeps about 1.3 MB for itself once it has run, so more of them cost memory.
+priv const WORKERS: u64 = 12
+priv const MAX_QUEUED: u64 = 1024
 priv const MAX_REPLY: u64 = 67_108_864
 
 /// Runs the server until it's told to stop.
@@ -57,7 +58,7 @@ pub fn serve(cfg: ServerConfig) needs {
     try {
         let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
         defer { std.sys.Signals.close(move signals) ?? () }
-        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { addr, port: cfg.port, config: http.Config { max_body: MAX_BODY } })?
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { addr, port: cfg.port, config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(WAIT_STEP_MS) })?
         defer handle.release()
         std.sys.Stdio.write_out(std.bytes.of_str("the One App is at http://${cfg.host}:${srv.port()}\nThe owner's token is in ${std.path.join(cfg.data_dir, OWNER_TOKEN_FILE)}\n")) ?? ()
         app.answer_on(move srv, signals)?
@@ -81,6 +82,8 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
             fail StartError { message: "this computer can't run ${workers} workers" }
         } }
         defer pool.release()
+        let polls = LongPolls.new(app, srv.handle())
+        defer LongPolls.close(move polls)
         let core = app.core.share()
         defer release_core(move core)
         let stop = std.sync.WaitFlag.new()
@@ -94,7 +97,7 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
             }
             let ended: Result<(), StartError> = provide { http.WorkerLane.FromPool(pool), http.PipeLane.None, http.Ticker.None, Services(move app.core.share()) } {
                 provide { Routes(move app.core.share()) } {
-                    provide { http.Exchange.FromApp } {
+                    provide { WaitingLane(polls), WaitingExchange(polls) } {
                         try { http.BoundServer.run_on_signals(move srv, signals)?; .Ok(()) } catch {
                             std.sys.IoError { .. } => .Err(StartError { message: "the server's socket broke" }),
                             _ => .Err(StartError { message: "two routes are the same" }),

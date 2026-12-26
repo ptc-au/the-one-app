@@ -107,8 +107,9 @@ done
 
 /// A server that hands out `<dir>/helper`, then `prompt`, then `stop` once the agent runs, and shuts the device out once the
 /// helper's answer is in. What happens goes in `events`, with the time in front.
-layer Script(dir: str): Api needs { std.sys.Fs, std.sys.Clock } {
+layer Script(dir: str): Api, Mail needs { std.sys.Fs, std.sys.Clock } {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { play(dir, path, body) }
+    fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure } { play(dir, poll_path(device_id, connection, wait_ms), "") }
 }
 
 priv fn note(dir: str, what: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -150,7 +151,7 @@ priv fn time_of(events: str, what: str) -> i64 fails { Failure } {
 }
 
 test "a prompt and a Stop run at once while a helper takes three seconds" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -183,8 +184,44 @@ test "a prompt and a Stop run at once while a helper takes three seconds" {
     }
 }
 
+/// A real connection to a server that never answers a poll. The first poll has this process told to stop a moment later.
+layer Held(server: str, dir: str): Api, Mail needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { play(dir, path, body) }
+    fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure } {
+        note(dir, "polls ${wait_ms}")
+        sh(dir, "(sleep 0.3; date +%s%3N > killed; kill -TERM $$PPID) > /dev/null 2>&1 &") ?? ()
+        send_live(server, "", .Get, poll_path(device_id, connection, wait_ms), "", poll_timeout(wait_ms))?
+    }
+}
+
+test "a poll says how long it can wait, and SIGTERM ends the device while one is held" {
+    assert poll_path("box", 7, POLL_WAIT_MS) == "/relay/poll/box?connection=7&wait=20000"
+    let (usual, held) = (http.ClientTimeout.default(), poll_timeout(POLL_WAIT_MS))
+    assert held.headers_ms > 30_000 && held.headers_ms == usual.headers_ms + 20_000 && held.total_ms > held.headers_ms && poll_timeout(0) == usual
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        // The system takes the connection, and nobody ever reads from it.
+        let deaf = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move deaf)
+        let port = std.sys.Net.local_port(deaf)?
+        provide { http.DnsLookup } { provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { Held("http://127.0.0.1:${port}", root), std.sys.Stdio.Capture } {
+                run_device(DaemonConfig { dir: "${root}/device", helpers_dir: "", server: "http://127.0.0.1:1", name: "Box", once: false, allow_shell_prompts: false })?
+                let took = now_ms() - (std.text.parse_i64(std.sys.Fs.read_text("${root}/killed")?.trim()) ?? 0)
+                dbg("SIGTERM ${took} ms")
+                assert took < 1_000 && std.sys.Stdio.Capture.stdout_text()?.contains("Stopping")
+                // It asked once and waited, and didn't ask again and again.
+                assert std.sys.Fs.read_text("${root}/events")?.split("polls 20000").len() == 2
+            }
+        } }
+    }
+}
+
 test "a device of a server elsewhere runs prompts from the Shell once it's started with --allow-shell-prompts" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
         one.core.crypto.init()?
         for allows in [true, false] {
             let tmp = std.r#test.TempDir.with_prefix("one-cli")?

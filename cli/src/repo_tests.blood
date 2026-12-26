@@ -380,12 +380,53 @@ test "a branch that another worktree has checked out moves the thread there" {
         assert text_at(parse_json(w.run_request(d, ask_repo("repo.checkout", "${there}/own", "\"branch\":\"main\"")?)?, "checkout")?, "cwd") == app
 
         // A thread never moves to a folder where it may not work, and a worktree that's gone isn't one.
-        sh(app, "git worktree add -q -b away ../../outside/away && git worktree add -q -b gone ../gone && rm -r ../gone")?
+        sh(app, "git worktree add -q -b away ../../home/.ssh/away && git worktree add -q -b gone ../gone && rm -r ../gone")?
         let said = refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"away\"")?))
-        assert said.starts_with("away is checked out in ") && said.ends_with(one.core.device_link.FOLDER_NOT_ALLOWED)
+        assert said.starts_with("away is checked out in ") && said.contains("keys or sign-ins")
         assert refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"gone\"")?)).contains("gone")
         assert !w.run_request(d, ask_repo("repo.branches", app, "")?)?.contains("code/gone")
         assert branch_of(app) == "main"
+    }
+}
+
+test "a worktree of an allowed repo is allowed wherever it is, unless keys are in it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        let d = repo_device(root)?
+        // As the owner allows a repo from the Shell, which then makes worktrees beside it.
+        d.policy.roots = [d.policy.worktree_dir.clone()]
+        d.thread_roots = ["~", "${root}/code/app"]
+        let (app, trees) = ("${root}/code/app", "${root}/code/worktrees/app")
+        sh(app, "git worktree add -q -b fix ../worktrees/app/fix && git -c worktree.useRelativePaths=true worktree add -q -b rel ../worktrees/app/rel")?
+        for path in ["${trees}/fix", "${trees}/fix/src", "${trees}/rel"] {
+            let here = d.in_folder(path)?
+            // Only a thread gets in, and only in the folder it asked for.
+            assert here.policy.roots == [d.policy.worktree_dir.clone(), path.clone()]
+        }
+        let w = Work.new()
+        defer Work.stop(move w)
+        assert text_at(parse_json(w.run_request(d, ask_repo("repo.changes", "${trees}/fix", "")?)?, "changes")?, "branch") == "fix"
+
+        // The folders around it stay closed, and so do another repo's worktrees and a `.git` file that only claims to be one.
+        sh("${root}/outside", "git init -q -b main other && cd other && git -c user.name=K -c user.email=k@example.com commit -q --allow-empty -m a && git worktree add -q -b b ../tree && mkdir ../fake && cp ${trees}/fix/.git ../fake/.git")?
+        for path in [trees.clone(), "${root}/code", "${root}/outside/other", "${root}/outside/tree", "${root}/outside/fake"] {
+            assert (try d.in_folder(path)) is .Err(Failure { message }) && message == one.core.device_link.FOLDER_NOT_ALLOWED
+        }
+        // Not one with sign-ins, nor one that has this device's keys somewhere inside.
+        sh(app, "mkdir ../../home/.ssh && git worktree add -q -b ssh ../../home/.ssh/tree && git worktree add -q -b keys ../../keys && mkdir ../../keys/device")?
+        assert (try d.in_folder("${root}/home/.ssh/tree")) is .Err(Failure { message }) && message.contains("keys or sign-ins")
+        let _ = d.in_folder("${root}/keys")?
+        d.dir = "${root}/keys/device"
+        for home in [d.home.clone(), ""] {
+            d.home = home.clone()
+            for path in ["${root}/keys", "${root}/keys/src", "${root}/keys/device"] { assert (try d.in_folder(path)) is .Err(Failure { message }) && message.contains("keys or sign-ins") }
+        }
+        // It closes again with its repo.
+        d.thread_roots = []
+        assert (try d.in_folder("${trees}/fix")) is .Err(Failure { message }) && message == one.core.device_link.FOLDER_NOT_ALLOWED
     }
 }
 

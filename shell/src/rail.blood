@@ -49,15 +49,17 @@ fn row_look(on: bool, beside: bool = false) -> ui.Style { ui.Style { radius: 7.0
 /// How wide the rows are, and how far a folder's go in.
 const LIST_W: f32 = RAIL_W - 16.0
 const FOLDER_IN: f32 = 14.0
-pub const TILE_H: f32 = 44.0
+pub const TILE_H: f32 = 52.0
 const TILE_GAP: f32 = 6.0
+/// The size of the name in a tile.
+const TILE_NAME: f32 = 10.5
 const ZONE_GAP: f32 = 8.0
 
 /// How many tiles stand side by side, and how wide each is.
 pub fn tile_columns(n: u64) -> u64 { std.num.clamp(n, 2, 4) }
 fn tile_w(n: u64) -> f32 { let c = tile_columns(n).to_f32(); ((LIST_W - TILE_GAP * (c - 1.0)) / c).floor() }
 
-/// The favorites of a Space: only their icons.
+/// The favorites of a Space: their icons, each over its name.
 fn tiles(a: App, mut v: ui.View<Msg>, all: Vec<Item>) {
     let c = tile_columns(all.len())
     let w = tile_w(all.len())
@@ -79,11 +81,14 @@ fn tile(a: App, mut v: ui.View<Msg>, x: Item, w: f32) {
         .Loose { .. } => return
     }
     v.stack("tile-$id", ui.Box { w: px(w), h: px(TILE_H) }) { mut v =>
-        press(mut v, "open", name, look, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, on, .Some(move msg), { mut v => match x {
-            .Thread { i } => draw_mark(mut v, a, "mark", driver_mark(a.world.threads[i].driver))
-            .Thing { i } => draw_thing_mark(mut v, a, "mark", a.world.things[i])
-            _ => ()
-        } }, .None, .Some(move menu), .Some((name.clone(), a.tip == name)), id)
+        press(mut v, "open", name, look, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, on, .Some(move msg), { mut v => v.col("in", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v => {
+            match x {
+                .Thread { i } => draw_mark(mut v, a, "mark", driver_mark(a.world.threads[i].driver))
+                .Thing { i } => draw_thing_mark(mut v, a, "mark", a.world.things[i])
+                _ => ()
+            }
+            line(mut v, "name", name, std.num.min(text_w(mut v, name, TILE_NAME), w - 8.0), if on { T1 } else { T2 }, TILE_NAME)
+        } } }, .None, .Some(move menu), .Some((name.clone(), a.tip == name)), id)
         let state = match x { .Thread { i } => a.thread_state(a.world.threads[i]), .Thing { i } => a.world.things[i].state(), _ => Option<(str, u32)>.None }
         if state is .Some((_, rgb)) { v.row("state", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 } }) { mut v => { dot(mut v, "d", rgb); v.decorative() } } }
     }
@@ -142,23 +147,31 @@ pub fn fold_tip(name: str, folded: bool) -> str { "${if folded { "Expand" } else
 
 /// The line between what is pinned and Today, with the two things people do there.
 const TODAY_GAP: f32 = 15.0
-fn today_head(a: App, mut v: ui.View<Msg>, above: bool) {
+/// `any` says whether something is under Today.
+fn today_head(a: App, mut v: ui.View<Msg>, above: bool, any: bool) {
     if above { v.col("line", ui.Box { w: .Fill, h: px(TODAY_GAP), justify: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => rule(mut v, "l") } }
-    let clears = !a.clearable().is_empty() || !a.clearable_loose().is_empty()
-    let end = if clears { text_w(mut v, "Clear", 12.0) + 16.0 } else { 0.0 }
     v.stack("today", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: a.space.clone() }
         press(mut v, "make", "New thread", row_look(false), ui.Box { w: .Fill, h: .Fill, gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.NewThread { workspace: a.space.clone(), driver: "" }), { mut v =>
             icon(mut v, a, "i", "plus", 16.0)
             say(mut v, "t", "New thread", T2)
             v.space()
-            if !clears { say(mut v, "k", a.keys("N"), EDGE, 12.0) }
+            say(mut v, "k", a.keys("N"), EDGE, 12.0)
         }, .None, .Some(menu.clone()))
-        if clears { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            press(mut v, "clear", "Clear Today", ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(end), h: px(22.0), align: .Center, justify: .Center }, false, .Some(.ClearToday), { mut v => say(mut v, "t", "Clear", EDGE, 12.0) }, .None, .None, .Some((CLEAR_TIP, a.tip == CLEAR_TIP)))
-        } }
+    }
+    if !any { return }
+    // A row of its own, so that a press for a new thread never clears anything.
+    v.row("today-head", ui.Box { w: .Fill, h: px(TODAY_H), align: .Center, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        say(mut v, "t", "Today", EDGE, 12.0)
+        v.space()
+        if !a.clearable().is_empty() || !a.clearable_loose().is_empty() {
+            let w = text_w(mut v, "Clear", 12.0) + 16.0
+            press(mut v, "clear", "Clear Today", ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(w), h: px(22.0), align: .Center, justify: .Center }, false, .Some(.ClearToday), { mut v => say(mut v, "t", "Clear", EDGE, 12.0) }, .None, .None, .Some((CLEAR_TIP, a.tip == CLEAR_TIP)))
+        }
     }
 }
+/// The row over what is under Today.
+const TODAY_H: f32 = 26.0
 const CLEAR_TIP: str = "Archive everything below that's idle"
 
 /// The Things that the sidebar shows right now, from the top down.
@@ -443,8 +456,9 @@ fn draw_zones(a: App, mut v: ui.View<Msg>) {
     for x in pinned { item_row(a, mut v, x, false) }
     let folders = [i for i in a.folders_in(a.space) if s.has(a.world.workspaces[i].id)]
     for w in folders { folder_rows(a, mut v, w, 1, s) }
-    today_head(a, mut v, !stars.is_empty() || !pinned.is_empty() || !folders.is_empty())
-    for x in a.sifted(a.today(), s) { item_row(a, mut v, x, true) }
+    let today = a.sifted(a.today(), s)
+    today_head(a, mut v, !stars.is_empty() || !pinned.is_empty() || !folders.is_empty(), !today.is_empty())
+    for x in today { item_row(a, mut v, x, true) }
     if !s.on { archived_rows(a, mut v) }
 }
 

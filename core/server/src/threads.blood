@@ -310,7 +310,7 @@ pub fn Core.archive_thread(mut c: Core, who: Who, id: str) needs { Base } fails 
         if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? { fail conflict("an agent is still working in '${n.title}', and only the person whose device it is can stop it") }
         let _ = c.stop_from_shell(who, n, empty_object())?
     }
-    let _ = c.memory.live.remove(id)
+    if c.memory.live.remove(id).is_some() { c.changed() }
     c.put_away(who.caller, n)?
 }
 
@@ -681,9 +681,18 @@ pub fn Core.wants_secret(mut c: Core, id: str) -> bool needs { std.sys.Fs } fail
 /// With the last `most` of its messages. `role` is what the one who asks has here, and `no_send` why they can't send
 /// anything, or `""` when they can.
 pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.world.Role, no_send: str, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let config = n.config()
-    let device = text_or(config, "device", "")
     let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
+    let updated_at = try { if n.config_thing.is_empty() { 0 } else { c.store.get_thing(n.config_thing)?.updated_at } } catch { e => fail store_fault(e) }
+    let helpers = ["{\"id\":${quoted(h.id)},\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
+        for h in all if h.is_workspace && text_at(h.config(), "parent_thread") == .Some(n.id.clone())]
+    c.thread_json_with(n, n.config(), is_private, updated_at, helpers, role, no_send, most)?
+}
+
+/// Fast path of `thread_json` when workspace privacy, config, update time, and subagent helpers are already known.
+pub fn Core.thread_json_with(
+    mut c: Core, n: Node, config: std.json.Value, is_private: bool, config_updated_at: i64, helpers: Vec<str>, role: one.core.world.Role, no_send: str, most: u64,
+) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let device = text_or(config, "device", "")
     // One row more than is read, to know whether there are others. A tool's end always comes after its start, so what is cut
     // off here is never the end of a tool that shows.
     let rows = c.rows("SELECT role, content_json, at, id, created_at, about, device_id, user_id FROM (
@@ -710,7 +719,7 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     }
     let first: u64 = 0
     if reader.messages.len() > most { first = reader.messages.len() - most; has_earlier = true }
-    let updated_at = try { if n.config_thing.is_empty() { 0 } else { c.store.get_thing(n.config_thing)?.updated_at } } catch { e => fail store_fault(e) }
+    let updated_at = config_updated_at
     for m in reader.messages { updated_at = std.num.max(updated_at, m.at) }
     for q in waiting { updated_at = std.num.max(updated_at, int_cell(q, 2)) }
     let queue = ["{\"id\":\"m${int_cell(q, 0)}\",\"text\":${quoted(text_or(object_of(cell(q, 1)), "text", ""))},\"at\":${int_cell(q, 2)},\"note\":${quoted(if int_cell(q, 3) == WAITING { text_or(object_of(cell(q, 4)), "text", "") } else { "" })}}" for q in waiting]
@@ -726,8 +735,6 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     if mode.is_empty() { mode = c.default_mode(device) }
     let live = match c.memory.live.get_view(n.id) { .Some(l) => if status == "running" { LiveText { text: l.text.clone(), thinking: l.thinking.clone() } } else { LiveText { text: "", thinking: "" } }, .None => LiveText { text: "", thinking: "" } }
 
-    let helpers = ["{\"id\":${quoted(h.id)},\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
-        for h in all if h.is_workspace && text_at(h.config(), "parent_thread") == .Some(n.id.clone())]
     let secret: str = "null"
     let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE thread_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
     if !asked.is_empty() {
@@ -789,6 +796,7 @@ pub fn Core.relay_live(mut c: Core, req: http.Request) -> http.Response needs { 
     let live = LiveText { text: last_part(text_or(body, "text", "")), thinking: last_part(text_or(body, "thinking", "")), device: d.id.clone(), began_at }
     // After a turn, this is how an agent that woke up is first heard of. Before the first one there's nobody to wake.
     if (live.text.is_empty() && live.thinking.is_empty()) || c.last_prompt_or_end(n.id)? is .None { let _ = c.memory.live.remove(n.id) } else { c.memory.live.insert(n.id, live) }
+    c.changed()
     done()
 }
 
@@ -813,13 +821,17 @@ pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs
         let usual = default_model(a)
         out.push(merge_objects(a, object_of("{\"device\":${quoted(d.id)}${if usual.is_empty() { "" } else { ",\"default_model\":${quoted(usual)}" }}}")).encode())
     }
+    let folders = text_list(body, "folders")
+    // Devices say this every now and then, also when it's still the same.
+    if c.memory.catalogs.lookup(d.id) != .Some(out.clone()) || c.memory.folders.lookup(d.id) != .Some(folders.clone()) { c.changed() }
     c.memory.catalogs.insert(d.id.clone(), out)
-    c.memory.folders.insert(d.id, text_list(body, "folders"))
+    c.memory.folders.insert(d.id, folders)
     done()
 }
 
 /// Where a thread's agent works, as its device says: the git branch there or `""`, and how many of its helpers still run in
 /// the background.
+@derive(std.Eq)
 priv struct ThreadPlace { device: str = "", branch: str = "", helpers: i64 = 0 }
 
 /// The most threads that one `relay_places` may name.
@@ -837,7 +849,9 @@ pub fn Core.relay_places(mut c: Core, req: http.Request) -> http.Response needs 
     for s in threads {
         let .Some(n) = c.node(need_text(s, "thread_id")?)? else { continue }
         if !c.runs_agents(n.type_id) || !c.runs_on(n, who.user_id, d.id)? { continue }
-        c.memory.places.insert(n.id, ThreadPlace { device: d.id.clone(), branch: first_chars(text_or(s, "branch", ""), MAX_NAME), helpers: std.num.max(int_at(s, "active_helpers") ?? 0, 0) })
+        let place = ThreadPlace { device: d.id.clone(), branch: first_chars(text_or(s, "branch", ""), MAX_NAME), helpers: std.num.max(int_at(s, "active_helpers") ?? 0, 0) }
+        if c.memory.places.lookup(n.id) != .Some(place.clone()) { c.changed() }
+        c.memory.places.insert(n.id, place)
     }
     done()
 }

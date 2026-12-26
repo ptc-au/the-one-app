@@ -1,0 +1,180 @@
+/// Knowing whether a page still looks like its last picture, so that a page that stands still costs nothing. Chrome's own
+/// screencast tells: a tiny one, of which only the arrival of a frame counts, not what is in it.
+namespace one.browser_sidecar
+
+/// A page that something was just done to is drawn anew each time for this long, as it may still be about to change.
+const AWAKE_MS: u64 = 300
+/// A picture is taken again after this long, even if Chrome said nothing.
+const RECHECK_MS: u64 = 5_000
+/// Nobody looks at a tab that wasn't asked for a picture for this long.
+const UNSEEN_MS: u64 = 10_000
+/// A background tab unviewed while another tab is active sleeps after this long.
+const BG_SLEEP_MS: u64 = 5_000
+/// The smallest that Chrome draws at next to no cost.
+const CAST: str = "{\"format\":\"jpeg\",\"quality\":1,\"maxWidth\":16,\"maxHeight\":16}"
+
+/// The last picture of a tab, and what happened to the page since.
+struct Sight {
+    /// Whether Chrome was asked to tell about changes.
+    on: bool = false
+    /// Chrome's number for the screencast, and how many of its frames weren't acknowledged. Chrome goes quiet after a
+    /// few of those, so a page that moves while nobody asks for a picture doesn't flood us.
+    cast: u64 = 0
+    owed: u64 = 0
+    /// How often the page was drawn since the last picture was asked for. Taking the picture itself counts as one.
+    strokes: u64 = 0
+    /// The call for that picture.
+    ask: u64 = 0
+    /// How it was asked for, as `look_of` says, its mark, and the whole answer.
+    look: str = ""
+    frame: str = ""
+    picture: str = ""
+    /// When it was asked for, until when it can't be trusted, and when someone last wanted one.
+    taken_ms: u64 = 0
+    awake_ms: u64 = 0
+    wanted_ms: u64 = 0
+}
+
+/// Something was done to the page that may change its looks.
+fn Tab.wake(mut t: Tab, now: u64) {
+    t.sight.strokes = 2
+    t.sight.awake_ms = now + AWAKE_MS
+}
+
+/// Chrome drew the page.
+fn Sight.on_stroke(mut s: Sight, p: std.json.Value) {
+    s.cast = count_at(p, "sessionId")
+    s.owed += 1
+    s.strokes += 1
+}
+
+/// Whether the last picture still shows the page.
+fn Sight.is_current(s: Sight, now: u64) -> bool { !s.frame.is_empty() && s.strokes < 2 && now >= s.awake_ms && now < s.taken_ms + RECHECK_MS }
+
+/// The picture that `call` was for is in. A later call may have started counting anew, and then it isn't kept.
+fn Sight.keep(mut s: Sight, call: u64, look: str, frame: str, picture: str) {
+    if s.ask != call { return }
+    s.strokes = std.num.max(s.strokes, 1)
+    s.look = look.clone()
+    s.frame = frame.clone()
+    s.picture = picture.clone()
+}
+
+/// What Chrome is asked for: PNG unless the caller wants `"format":"jpeg"`, which may have a `quality` from 1 to 100.
+/// Chrome packs a PNG less tightly this way, but in half the time, and the pixels are the same.
+fn look_of(p: std.json.Value) -> str fails { Failure } {
+    match text_at(p, "format") {
+        "" | "png" => "{\"format\":\"png\",\"optimizeForSpeed\":true}"
+        "jpeg" => "{\"format\":\"jpeg\",\"quality\":${std.num.clamp(number_at(p, "quality", 80.0), 1.0, 100.0).to_u64()},\"optimizeForSpeed\":true}"
+        _ => fail engine_failure("format must be png or jpeg")
+    }
+}
+
+/// Whether the tab already has the size that `p` asks for.
+fn Tab.has_size(t: Tab, p: std.json.Value) -> bool {
+    let (w, h) = (length_at(p, "width"), length_at(p, "height"))
+    w == 0 || h == 0 || (t.width == w && t.height == h && t.scale == scale_at(p))
+}
+
+fn scale_at(p: std.json.Value) -> f64 { std.num.clamp(number_at(p, "scale", 1.0), 0.5, 4.0) }
+
+/// The answer to a request for a picture when the last one will do. A page that is silent, shows a message or is behind
+/// another tab goes the long way.
+fn Tab.glance(t: Tab, p: std.json.Value, look: str, now: u64) -> Option<str> {
+    let s = t.sight
+    if !s.is_current(now) || s.look != look || !t.has_size(p) { return .None }
+    if !t.front || !t.dialog.is_empty() || t.healing.step != .No || t.pulse.silent_ms(now) >= HELD_MS { return .None }
+    .Some(if text_at(p, "since") == s.frame { same_picture(p) } else { s.picture.clone() })
+}
+
+/// Asks Chrome for the picture, and to tell about every change from here on.
+fn Engine.take_picture(mut e: Engine, t: u64, look: str) -> u64 needs { std.sys.Clock } fails { Failure } {
+    let session = e.tabs[t].session.clone()
+    if !e.tabs[t].sight.on {
+        let _ = e.send(session, "Page.startScreencast", CAST)?
+        e.tabs[t].sight.on = true
+    }
+    e.acknowledge(t)?
+    let id = e.ask(session, "Page.captureScreenshot", look)?
+    e.tabs[t].sight.ask = id
+    e.tabs[t].sight.strokes = 0
+    e.tabs[t].sight.taken_ms = now_ms()
+    id
+}
+
+/// Lets Chrome tell about the next changes.
+fn Engine.acknowledge(mut e: Engine, t: u64) fails { Failure } {
+    let session = e.tabs[t].session.clone()
+    let cast = e.tabs[t].sight.cast
+    for _ in 0..std.mem.replace(mut e.tabs[t].sight.owed, 0) { let _ = e.send(session, "Page.screencastFrameAck", "{\"sessionId\":$cast}")? }
+}
+
+/// Lets go of the pictures that nobody asked for in a while, and stops listening for changes to those pages.
+fn Engine.look_away(mut e: Engine) fails { Failure } {
+    for t in 0..e.tabs.len() {
+        if e.tabs[t].gone || !e.tabs[t].sight.on || e.now_ms < e.tabs[t].sight.wanted_ms + UNSEEN_MS { continue }
+        e.tabs[t].sight = Sight {}
+        let session = e.tabs[t].session.clone()
+        let _ = e.send(session, "Page.stopScreencast", "{}")?
+    }
+}
+
+/// Whether `t` has been unviewed long enough to pause focus emulation and hide its window.
+fn Tab.should_sleep(t: Tab, now: u64, latest_active_ms: u64) -> bool {
+    if t.gone || t.asleep || t.hidden != 0 || t.loading || t.is_healing() || !t.pending.is_empty() || !t.dialog.is_empty() { return false }
+    let limit = if latest_active_ms > t.active_ms { BG_SLEEP_MS } else { UNSEEN_MS }
+    now >= t.active_ms + limit
+}
+
+/// Whether every live tab sharing Chrome window `win` is asleep and not busy.
+fn Engine.window_all_asleep(e: Engine, win: u64, busy: Vec<str>) -> bool {
+    for t in e.tabs {
+        if t.gone || t.window_id != win { continue }
+        if !t.asleep || busy.contains(t.id) { return false }
+    }
+    true
+}
+
+/// Puts unviewed tabs to sleep so background animations stop burning CPU, minimizing any window whose tabs are all asleep.
+fn Engine.sleep_idle(mut e: Engine, busy: Vec<str>) fails { Failure } {
+    let latest: u64 = 0
+    for t in e.tabs { if !t.gone && t.active_ms > latest { latest = t.active_ms } }
+    for t in 0..e.tabs.len() {
+        if busy.contains(e.tabs[t].id) { continue }
+        if e.tabs[t].should_sleep(e.now_ms, latest) {
+            e.tabs[t].asleep = true
+            let session = e.tabs[t].session.clone()
+            let _ = e.send(session, "Emulation.setFocusEmulationEnabled", "{\"enabled\":false}")?
+            if e.tabs[t].sight.on {
+                e.tabs[t].sight = Sight {}
+                let _ = e.send(session, "Page.stopScreencast", "{}")?
+            }
+        }
+    }
+    for t in 0..e.tabs.len() {
+        let win = e.tabs[t].window_id
+        if e.tabs[t].gone || !e.tabs[t].asleep || e.tabs[t].minimized || win == 0 { continue }
+        if !e.window_all_asleep(win, busy) { continue }
+        let _ = e.send("", "Browser.setWindowBounds", "{\"windowId\":$win,\"bounds\":{\"windowState\":\"minimized\"}}")?
+        for other in mut e.tabs { if other.window_id == win { other.minimized = true } }
+    }
+}
+
+/// Wakes a sleeping tab and restores its window if minimized, so screenshots and actions see an active page.
+fn Engine.wake_tab(mut e: Engine, t: u64, now: u64) fails { Failure } {
+    e.tabs[t].active_ms = now
+    if !e.tabs[t].asleep && !e.tabs[t].minimized { return }
+    let win = e.tabs[t].window_id
+    if e.tabs[t].minimized && win != 0 {
+        let _ = e.send("", "Browser.setWindowBounds", "{\"windowId\":$win,\"bounds\":{\"windowState\":\"normal\"}}")?
+        for other in mut e.tabs {
+            if other.window_id == win { other.minimized = false; other.front = false }
+        }
+        e.tabs[t].wake(now)
+    }
+    if e.tabs[t].asleep {
+        e.tabs[t].asleep = false
+        let session = e.tabs[t].session.clone()
+        let _ = e.send(session, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")?
+    }
+}

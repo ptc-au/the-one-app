@@ -39,6 +39,10 @@ test "an invite link opens a page that lets someone new in" {
                 assert joined.status == 200 && is_page(joined) && body_text(joined).contains("You've joined &lt;script&gt;".replace("'", "&#39;"))
                 let token = body_text(joined).split("<code id=\"token\">")[1].split("</code>")[0].clone()
                 assert text_at(get("/api/auth/me", token).json, "name") == .Some("Sam Lee") && seen_in(token, "workspaces", ptc)
+                // Someone new also gets a workspace of their own, which nobody else sees.
+                let own = find(snap(token), "workspaces", "name", "Home")
+                assert bool_at(own, "private") == .Some(true) && text_at(own, "role") == .Some("admin") && text_at(own, "parent") == .Some("")
+                assert !seen_in(owner, "workspaces", id_of(own))
 
                 let page = body_text(joined)
                 assert page.contains("Copy token</button>") && page.contains("Don't close this tab before you're signed in") && page.contains("Copy sign-in link</button>")

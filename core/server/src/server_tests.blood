@@ -2301,7 +2301,8 @@ test "text shows while it's written, devices say which agents they have, and an 
                 let auth = "Authorization: Bearer ${owner}\r\n"
                 let first = http.call(.Get, "/api/shell/snapshot", auth)
                 let tag = first.header("ETag") ?? ""
-                assert first.status == 200 && tag.len() > 32
+                assert first.status == 200 && tag == "\"${int_at(object_of(body_text(first)), "rev") ?? 0}\"" && first.header("X-One-Rev") == .Some(tag.trim_matches("\""))
+                assert get("/api/shell/snapshot?since=${tag.trim_matches("\"")}", owner).status == 304
                 let same = http.call(.Get, "/api/shell/snapshot", "${auth}If-None-Match: ${tag}\r\n")
                 assert same.status == 304 && body_text(same).is_empty() && same.header("ETag") == .Some(tag.clone())
                 assert act(owner, "thread.rename", chat, "\"title\":\"Other\"").status == 200
@@ -2718,14 +2719,14 @@ test "making a workspace takes the editor role in every way there is, and only p
                 assert refused.status == 403 && refused.text.contains("needs the editor role on 'Theirs'")
                 assert post("/api/things", owner, "{\"workspace\":${quoted(inside)},\"type\":\"note\",\"name\":\"n\"}").status == 200
 
-                // Someone without a single workspace starts with one of their own.
+                // Someone who's in no shared workspace still has their own, and can make another.
                 assert post("/api/shell/action", owner, share_action(ptc, "sam", "none")).status == 200
-                assert list_in(snap(sam), "workspaces").is_empty()
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Home"]
                 assert act(sam, "workspace.new", "", "\"name\":\" \"").status == 400
-                let made = act(sam, "workspace.new", "", "\"name\":\"Home\"")
+                let made = act(sam, "workspace.new", "", "\"name\":\"Studio\"")
                 assert made.status == 200
                 let home = id_of(made.json)
-                assert [id_of(w) for w in list_in(snap(sam), "workspaces")] == [home.clone()] && member_role(sam, home, "sam") == "admin"
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Home", "Studio"] && member_role(sam, home, "sam") == "admin"
                 let own = id_of(act(sam, "thing.new", home, "\"type\":\"chat\",\"name\":\"Mine\",\"config\":{\"driver\":\"d\"}").json)
                 assert seen_in(sam, "threads", own) && !seen_in(lee, "workspaces", home)
                 let before = app.with_core(|mut c: Core| -> u64 { c.store.list_workspaces()?.len() })?

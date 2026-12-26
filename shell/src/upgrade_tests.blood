@@ -169,7 +169,7 @@ test "an invite that waits shows in Share and can be revoked" {
     a.world.invites = [Invite { id: "i1", workspace: "one", role: "viewer", by: "Andre", expires_at: 1000 + 3 * 86_400_000 }, Invite { id: "i2", workspace: "family", role: "editor" }]
     send(mut a, .Share { target: "one" })
     let out = outline_of(a)
-    assert out.contains("Pending invites") && out.contains("Viewer") && out.contains("3 days left")
+    assert out.contains("Pending invites") && out.contains("i1… · Viewer · 3d")
     a.todo = []
     send(mut a, .RevokeInvite { id: "i1" })
     assert sent(a) == "{\"action\":\"invite.revoke\",\"id\":\"i1\"}\n" && a.world.invites.len() == 1 && !outline_of(a).contains("Pending invites")

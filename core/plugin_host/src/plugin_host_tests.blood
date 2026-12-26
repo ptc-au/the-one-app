@@ -614,7 +614,7 @@ test "a script a person wrote can run and park too" {
     }
 }
 
-test "a VM stops runaway code and lives through many calls" {
+test "runaway code is stopped, and the next call starts afresh" {
     provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         let grant = Grant { owner: "x", caps: [PluginCap { kind: "db", allow: [], targets: [], max_bytes: .None }] }
         let scope = Scope { plugin_id: "x", thing_id: "", actor: "" }
@@ -622,12 +622,13 @@ test "a VM stops runaway code and lives through many calls" {
 export function setup(ctx) {
   console.log("setting up");
   ctx.tool.register({ name: "spin", permission: "viewer", handler() { for (;;) {} } });
+  let calls = 0;
   ctx.tool.register({ name: "work", permission: "viewer", async handler(i, ctx) {
     console.log("line " + "x".repeat(1000));
     await ctx.kv.get("a");
     let n = 0;
     for (let k = 0; k < 20000; k++) n += k;
-    return n;
+    return [n, ++calls];
   } });
 }
 "#)?
@@ -637,18 +638,19 @@ export function setup(ctx) {
         let logs: Vec<str> = []
         let regs = value_of(vm_call(mut vm, "setup", "[{}]", grant, scope, false, mut fx, mut logs, mut host)?)
         assert regs.contains("tool:spin:1") && regs.contains("tool:work:2")
-        vm_keep_image(mut vm)?
+        let image = vm_image(vm)?
         assert logs.len() == 1
-        for _ in 0..450 {
-            let r = try vm_call(mut vm, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
-            assert r is .Ok(_)
+        for i in 0u64..20u64 {
+            let vm = vm_from_image(image, 200)?
+            let r = value_of(vm_call(mut vm, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)?)
+            assert r == "[199990000,1]" && logs.len() == i + 2
         }
-        assert logs.len() == 451
-        let spin = try vm_call(mut vm, "handle", "[\"tool:spin:1\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
-        assert spin is .Err(_)
-        let after = try vm_call(mut vm, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
-        assert after is .Ok(_)
-        assert logs.len() == 452
+        let stuck = vm_from_image(image, 200)?
+        let spin = try vm_call(mut stuck, "handle", "[\"tool:spin:1\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
+        assert spin is .Err(e) && e.kind == .TimedOut
+        let next = vm_from_image(image, 200)?
+        let after = value_of(vm_call(mut next, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)?)
+        assert after == "[199990000,1]" && logs.len() == 22
     }
 }
 
@@ -688,7 +690,6 @@ export function setup(ctx) {
         let (host, fx) = (PsHost.new(), Effects.new())
         let logs: Vec<str> = []
         let _ = vm_call(mut vm, "setup", "[{}]", grant, scope, false, mut fx, mut logs, mut host)?
-        vm_keep_image(mut vm)?
         let waited = try vm_call(mut vm, "handle", "[\"tool:wait:1\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
         assert (match waited { .Ok(e) => value_of(e.clone()), .Err(e) => e.message.clone() }) == "\"done\""
         assert (try vm_call(mut vm, "handle", "[\"tool:spin:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)) is .Err(_)
@@ -817,7 +818,7 @@ priv layer RandomStore: PluginStore needs { std.sys.Random } {
     }
 }
 
-test "random values never repeat, also after a VM starts over" {
+test "random values never repeat, though each call starts from the same image" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, NoSecrets } {
         let dice = r#"
 export function setup(ctx) {
@@ -836,7 +837,6 @@ export function setup(ctx) {
                     assert !seen.contains(v)
                     seen.push(v.clone())
                 }
-                // A failed call starts the VM over from its image.
                 assert use_tool(mut host, "dice", "{\"bad\":true}").contains("oops")
             }
         }
@@ -879,9 +879,8 @@ priv layer LendingStore(): PluginStore {
         std.sync.Shared.with_mutex<Lent, ()>(lent, |mut l: Lent| {
             l.log.push("free at ${host.depth}")
             l.host = std.mem.replace(mut host, PsHost.new())
-            // As when the plugin restarts now: another run, and no VM yet.
-            l.host.plugins[0].run_id = std.sync.next_unique_id()
-            l.host.plugins[0].image = []
+            // As when the plugin is stopped meanwhile.
+            l.host.plugins[0].image = .None
         })
     }
     fn take_back(mut host: PsHost) {
@@ -896,7 +895,7 @@ priv layer LendingStore(): PluginStore {
     }
 }
 
-test "the host is free while a device is asked, and a VM from before a restart isn't used again" {
+test "the host is free while a device is asked, and a plugin that stops meanwhile stays stopped" {
     provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, LendingStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_plugin("files", "description = \"x\"\nentry = \"index.ts\"\nrequires = []\ncaps = [{ kind = \"db\" }, { kind = \"device.files\", targets = [\"*\"] }]\n", r#"
 export function setup(ctx: any) {
@@ -909,11 +908,10 @@ export function setup(ctx: any) {
 "#)
         let host = load_all()?
         assert host.plugins[0].state is .Running
-        let run_id = host.plugins[0].run_id
         // Only the call that waits for a device lets go.
         assert use_tool(mut host, "look", "{}") == "\"free at 0 device.files.list with 1 back device.files.read with 0\""
         assert host.depth == 0
-        assert host.plugins[0].run_id != run_id && host.plugins[0].vm is .None
+        assert host.plugins[0].image is .None
     }
 }
 

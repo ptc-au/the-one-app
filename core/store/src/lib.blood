@@ -46,6 +46,7 @@ pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, std.sys.Clock, one
     script(mut s, "PRAGMA journal_mode=WAL")?
     script(mut s, "PRAGMA foreign_keys=ON")?
     migrate(mut s)?
+    script(mut s, "CREATE INDEX IF NOT EXISTS invites_workspace ON invites(workspace_id)")?
     s
 }
 
@@ -57,6 +58,9 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
 /// Sets SQL's own clock, as in `datetime('now')`, to the time now. bsqlite's stands still, so do this again before
 /// later statements that need it.
 pub fn Store.refresh_clock(mut s: Store) needs { std.sys.Clock } { s.db.set_clock_wall_ns(std.sys.Clock.wall().ns) }
+
+/// How many rows were written since it was opened.
+pub fn Store.total_changes(s: Store) -> i64 { s.db.total_changes() }
 
 pub fn Store.data_dir(s: Store) -> str { s.data_dir.clone() }
 

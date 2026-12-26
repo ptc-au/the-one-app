@@ -46,7 +46,7 @@ fn App.lay_pages(mut a: App) {
     for (thread, w, _) in want {
         if a.page(thread, w) is .Some(_) { continue }
         let .Some(i) = a.world.thread_ix(thread) else { continue }
-        let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: !a.world.has_computer(), card: a.asked_now(thread), can_allow: a.world.is_owner, me: a.world.user.clone(), told: a.told.clone() })
+        let page = lay_again(mut a.prose, a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: !a.world.has_computer(), card: a.asked_now(thread), can_allow: a.world.is_owner, me: a.world.user.clone(), told: a.told.clone() })
         a.pages.push(move page)
     }
     // What was said in an archived thread is only there to read: nothing in it runs, waits or can be tried again.
@@ -56,7 +56,7 @@ fn App.lay_pages(mut a: App) {
         let .Some(i) = a.old_thread(id) else { continue }
         if a.world.archived_threads[i].turns.is_empty() || a.page(id, w) is .Some(_) { continue }
         let s = Thread { status: "idle", queued: [], approvals: [], quizzes: [], live_text: "", live_thinking: "", active_helpers: 0, ..a.world.archived_threads[i].clone() }
-        let page = lay_thread(s, w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), me: a.world.user.clone(), told: a.told.clone() })
+        let page = lay_again(mut a.prose, s, w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), me: a.world.user.clone(), told: a.told.clone() })
         for b in mut page.blocks { if b.kind is .Alert { raw, .. } { b.kind = .Alert { retry: false, allow: false, raw: raw.clone() } } }
         a.pages.push(move page)
     }
@@ -155,8 +155,10 @@ fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
 // --- A new thread ---
 
 /// Whether nothing was ever said or set up in a thread, here or by an agent.
-fn App.is_unused(a: App, s: Thread) -> bool {
-    let quiet = s.title == NEW_TITLE && (s.status.is_empty() || s.status == "idle") && s.error.is_empty() && s.ask is .None && !s.has_earlier
+fn App.is_unused(a: App, s: Thread) -> bool { s.title == NEW_TITLE && a.is_blank(s) }
+/// Whether nothing was said in a thread yet, whatever its name is. Core names the first one of an account after its agent.
+fn App.is_blank(a: App, s: Thread) -> bool {
+    let quiet = (s.status.is_empty() || s.status == "idle") && s.error.is_empty() && s.ask is .None && !s.has_earlier
     if !quiet || !s.turns.is_empty() || !s.live_text.is_empty() || !s.live_thinking.is_empty() || !s.queued.is_empty() || !s.approvals.is_empty() || !s.quizzes.is_empty() || !s.helpers.is_empty() { return false }
     match a.chat_ix(s.id) { .Some(c) => a.chats[c].draft.text.is_empty() && a.chats[c].files.is_empty() && a.chats[c].sending.is_empty() && a.chats[c].begun is .None, .None => true }
 }
@@ -224,7 +226,7 @@ fn App.go_write(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
 pub fn App.fill_folder(mut a: App, thread: str) -> bool {
     let .Some(i) = a.world.thread_ix(thread) else { return false }
     let s = a.world.threads[i]
-    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_unused(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return false }
+    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_blank(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return false }
     let dir = a.dir.clone()
     a.configure(thread, "", "", "", "", dir)
     true

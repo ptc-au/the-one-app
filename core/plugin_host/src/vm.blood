@@ -44,30 +44,20 @@ pub struct Effects {
 
 pub fn Effects.new() -> Effects { Effects { events: [], jobs: [] } }
 
-/// How many calls a VM answers before it starts over from its image. A VM never gives back everything a
-/// call used, so each call into an old one is slower.
-priv const CALLS_PER_IMAGE: u64 = 200
-
-/// A plugin's VM.
-///
-/// After `vm_keep_image` it starts over from the state `setup` left, both after a failed call and every
-/// `CALLS_PER_IMAGE` calls. PsychoScript never runs a VM again once it hits a limit, so without this one
-/// endless loop would break the plugin until its next reload. Plugins keep lasting state in `ctx.kv`.
+/// A VM that runs one call or job.
 priv struct PluginVm {
     rt: ps.Runtime
-    timeout_ms: u64
-    /// `PSB1` bytes from right after `setup`, or empty.
-    image: Vec<u8>
-    image_logs: u64
-    /// Calls since the image was taken or restored.
-    calls: u64
     /// How long the current call has waited for host calls.
     waited_ns: u64
-    /// Whether the last call didn't end well.
-    broken: bool
     /// How many log lines were already handed out.
     logs_seen: u64
 }
+
+/// A plugin right after its `setup`, as `PSB1` bytes.
+///
+/// Every call restores a VM from these and drops it at the end. A live VM takes some ten times the memory of its
+/// bytes, and restoring one takes about a millisecond. Plugins keep lasting state in `ctx.kv`.
+priv struct VmImage { bytes: Vec<u8>, logs_seen: u64 }
 
 /// The clock a VM's time limit runs on. It stands still during host calls, because PsychoScript counts the wait
 /// for one as the code's own time when it goes on. The time of day is the real one.
@@ -121,40 +111,24 @@ priv fn vm_boot(bundle: Bundle, timeout_ms: u64) -> PluginVm needs { PluginStore
     let rt = new_runtime(timeout_ms)?
     let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_start(mut rt, bundle.source) }
     if !out.ok { fail HostError { kind: if out.error.kind == OUT_OF_TIME { .TimedOut } else { .Failed }, message: out.error.message.clone() } }
-    new_vm(move rt, timeout_ms)
+    new_vm(move rt)
 }
 
-priv fn new_vm(move rt: ps.Runtime, timeout_ms: u64) -> PluginVm {
-    PluginVm { rt, timeout_ms, image: [], image_logs: 0, calls: 0, waited_ns: 0, broken: false, logs_seen: 0 }
-}
+priv fn new_vm(move rt: ps.Runtime) -> PluginVm { PluginVm { rt, waited_ns: 0, logs_seen: 0 } }
 
-/// Makes the VM's state now the one it starts over from.
-priv fn vm_keep_image(mut vm: PluginVm) fails { HostError } {
+/// The state the VM is in now.
+priv fn vm_image(vm: PluginVm) -> VmImage fails { HostError } {
     match ps.rt_snapshot_to_bytes(vm.rt) {
-        .Ok(bytes) => { vm.image = bytes.clone() },
+        .Ok(bytes) => VmImage { bytes: bytes.clone(), logs_seen: vm.logs_seen },
         .Err(why) => fail HostError.failed("its state after setup can't be kept: ${why}"),
     }
-    vm.image_logs = vm.logs_seen
-    vm.calls = 0
 }
 
-/// Starts the VM over if it's broken or has answered enough calls.
-priv fn vm_refresh(mut vm: PluginVm) needs { std.sys.Clock } fails { HostError } {
-    if vm.image.len() > 0 && (vm.broken || vm.calls >= CALLS_PER_IMAGE) { vm_start_over(mut vm)? }
-}
-
-/// Another VM in the state `image` holds.
-priv fn vm_from_image(image: Vec<u8>, image_logs: u64, timeout_ms: u64) -> PluginVm needs { std.sys.Clock } fails { HostError } {
-    let vm = new_vm(saved_runtime(image, timeout_ms)?, timeout_ms)
-    vm.logs_seen = image_logs
+/// A new VM in the state that `image` holds.
+priv fn vm_from_image(image: VmImage, timeout_ms: u64) -> PluginVm needs { std.sys.Clock } fails { HostError } {
+    let vm = new_vm(saved_runtime(image.bytes, timeout_ms)?)
+    vm.logs_seen = image.logs_seen
     vm
-}
-
-priv fn vm_start_over(mut vm: PluginVm) needs { std.sys.Clock } fails { HostError } {
-    vm.rt = saved_runtime(vm.image, vm.timeout_ms)?
-    vm.logs_seen = vm.image_logs
-    vm.calls = 0
-    vm.broken = false
 }
 
 /// The log lines printed since the last call.
@@ -170,14 +144,9 @@ priv fn vm_call(
     mut vm: PluginVm, name: str, args_json: str, grant: Grant, scope: Scope, in_job: bool,
     mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
 ) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
-    vm_refresh(mut vm)?
-    vm.calls += 1
-    vm.broken = true
     vm.waited_ns = 0
     let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_call(mut vm.rt, name, args_json) }
-    let ended = vm_drive(mut vm, move out, grant, scope, in_job, mut fx, mut logs, mut host)?
-    vm.broken = false
-    ended
+    vm_drive(mut vm, move out, grant, scope, in_job, mut fx, mut logs, mut host)?
 }
 
 priv fn vm_drive(

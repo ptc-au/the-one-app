@@ -52,6 +52,8 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             if a.repos[n].can_pick() { a.repos[n].branches = move branches; a.repos[n].remotes = move remotes; a.repos[n].is_worktree = is_worktree }
             a.repos[n].ahead = ahead
             a.repos[n].behind = behind
+            // The other side has something new, so this checkout isn't level with it any more.
+            if behind > 0 && (a.repos[n].note == "Committed and pushed" || a.repos[n].note == "Pushed" || a.repos[n].note == "Pulled") { a.repos[n].note = "" }
             a.repos[n].is_alone = is_alone
             a.repos[n].at = a.repos[n].files.find_index({ f => f.path == open }) ?? 0
             // Picked lines are only still the same ones in the same change.
@@ -63,6 +65,8 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.repos[n].look()
         }
         .Files => {
+            a.repos[n].listed = true
+            a.repos[n].list_problem = problem.clone()
             if problem.is_empty() { a.repos[n].paths = tree_order(paths) }
             if std.mem.take(mut a.repos[n].seek) is .Some(x) { let dir = a.repos[n].dir.clone(); a.found_file(dir, x) }
         }
@@ -578,6 +582,8 @@ pub fn App.code_places(a: App, d: Repo, room: f32) -> Vec<(u64, u64)> {
 
 // --- What shows ---
 
+/// The button for the branch where its name has no room, with the space after it.
+const BRANCH_W: f32 = 32.0
 /// Over a checkout: its changes or its files, its branch, and what was last done.
 fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
     v.row("way-row", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -585,7 +591,8 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         let left = room - 16.0 - 8.0 - WAYS_GAPS
         for x in all { left -= text_w(mut v, x.0, 12.0, SANS_MEDIUM) }
         ways(mut v, "way", all)
-        // What waits to be sent off or brought in matters more than the whole name of the branch.
+        // What waits to be sent off or brought in matters more than the whole name of the branch, but its button always has room.
+        if !d.branch.is_empty() { left -= BRANCH_W }
         let busy = d.committing || d.pushing || d.pulling
         // Beside the words that say so already, a second one says nothing new.
         let pull = if d.behind == 0 || busy || d.problem.ends_with(BEHIND) { "" } else { "Pull ${counted(d.behind, "commit", "commits")}" }
@@ -598,6 +605,12 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         if !pull.is_empty() && button_w(mut v, push) + 8.0 > left { push = "" }
         let push_w = if push.is_empty() { 0.0 } else { button_w(mut v, push) + 8.0 }
         left -= push_w
+        if !d.branch.is_empty() { left += BRANCH_W }
+        if !d.branch.is_empty() && left > 0.0 && left <= 60.0 {
+            let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
+            icon_button(mut v, a, "branch", "git-branch", "Branch ${d.branch}", a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir, .OpenHere { menu: menu.clone() }, 24.0, 16.0, .Some(menu.clone()))
+            left -= BRANCH_W
+        }
         if !d.branch.is_empty() && left > 60.0 {
             let w = std.num.min(text_w(mut v, d.branch, 11.5, MONO), std.num.min(left - 34.0, 240.0))
             let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
@@ -676,7 +689,7 @@ fn code_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
 fn file_tree(a: App, mut v: ui.View<Msg>, d: Repo, w: f32, side: bool, r: Rect) {
     let rows = tree_rows(d.paths, d.open)
     v.stack("list", ui.Box { w: if side { px(w) } else { .Fill }, h: .Fill }) { mut v =>
-        if rows.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.paths_at == 0 || !d.ready { "Loading" } else { "No files" }, T2) }; return }
+        if rows.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if !d.listed { "Loading…" } else if !d.list_problem.is_empty() { d.list_problem } else { "No files" }, T2) }; return }
         let top = match a.scroll_at(v.scope_id().child("rows")) { .Some(x) => x.top, .None => 0.0 }
         let from = std.num.min((std.num.max(top - 400.0, 0.0) / TREE_ROW).to_u64(), rows.len())
         let to = std.num.min(((top + r.h + 400.0) / TREE_ROW).to_u64() + 1, rows.len())

@@ -307,7 +307,6 @@ test "a message can be stopped as soon as it is sent" {
     // One that didn't get there runs nothing.
     a.answered("thread.send", "s3", "No", "")
     assert !a.world.threads[i].is_running() && chat_of(a, "s3").draft.text == "Go"
-    assert POLL_LIVE_NS == 200_000_000
 }
 
 test "Stop looks the same and stays where it is, whatever else there is" {

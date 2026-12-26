@@ -84,7 +84,7 @@ fn App.providers(a: App, device: str) -> Vec<Offer> {
 /// best match first.
 fn model_rows(a: App, s: Thread, mut out: Vec<Choice>) {
     let offers = a.providers(s.device)
-    let query = a.model_query.trim()
+    let query = a.menu_query.trim()
     if !query.is_empty() {
         let hits: Vec<(u64, Choice)> = []
         for o in offers { if o.ready { for m in offered(s, o) {
@@ -92,9 +92,7 @@ fn model_rows(a: App, s: Thread, mut out: Vec<Choice>) {
             let fit = fit_of(query, row.label, "${m.id} ${driver_label(o.driver)}")
             if fit > 0 { hits.push((fit, with_mark(driver_mark(o.driver), move row))) }
         } } }
-        let best: u64 = 0
-        for h in hits { best = std.num.max(best, h.0) }
-        while best > 0 { for h in hits { if h.0 == best { out.push(h.1.clone()) } }; best -= 1 }
+        best_first(hits, mut out)
         if out.is_empty() { out.push(Choice { label: "No model found" }) }
         return
     }

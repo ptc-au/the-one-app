@@ -67,10 +67,11 @@ fn run_git(dir: str, args: Vec<str>, ns: u64 = 5_000_000_000) -> (bool, str, str
 }
 fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } { run_git(dir, args).1 }
 
-pub fn repo_loop(asks: std.sync.Channel<RepoAsk>, answers: std.sync.Channel<RepoSaid>) needs { std.sys.Process, std.sys.Fs } {
+pub fn repo_loop(asks: std.sync.Channel<RepoAsk>, answers: std.sync.Channel<RepoSaid>, bell: Bell) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     loop {
         let ask = try { asks.recv()? } catch { _ => return }
         match answers.try_send(do_repo(move ask)) { _ => () }
+        bell.ring()
     }
 }
 

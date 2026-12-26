@@ -266,6 +266,11 @@ pub fn Store.list_things(mut s: Store, workspace_id: str) -> Vec<Thing> needs { 
     things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ? AND archived_at IS NULL ORDER BY name, id", [txt(workspace_id)])?)
 }
 
+/// Every Thing that is not archived, in any workspace, ordered by workspace then name.
+pub fn Store.list_live_things(mut s: Store) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE archived_at IS NULL ORDER BY workspace_id, name, id", [])?)
+}
+
 /// Every Thing of one type that is not archived, in any workspace.
 pub fn Store.list_things_of_type(mut s: Store, thing_type: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
     things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE thing_type = ? AND archived_at IS NULL ORDER BY id", [txt(thing_type)])?)
@@ -273,6 +278,11 @@ pub fn Store.list_things_of_type(mut s: Store, thing_type: str) -> Vec<Thing> ne
 
 pub fn Store.list_archived_things(mut s: Store, workspace_id: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
     things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id", [txt(workspace_id)])?)
+}
+
+/// Every archived Thing in any workspace, newest archived first.
+pub fn Store.list_all_archived_things(mut s: Store) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id", [])?)
 }
 
 /// Saves new contents as the next revision. Fails `.Conflict` when the Thing is no longer at

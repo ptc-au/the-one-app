@@ -1,0 +1,162 @@
+namespace one.core.server
+
+test "a request that waits is answered as soon as there is news, when its time is up, or when the server stops" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (ptc, device) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } { (id_of(find(snap(owner), "workspaces", "name", "ptc")), start_device(owner, "Mac")?) }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(WAIT_STEP_MS) })?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork { wait_for_news(port, owner, ptc, device, stop) }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert seen == [
+            "without wait 304 in 0 bytes", "at once", "timed out 304", "on time",
+            "snapshot 200", "newer", "has it", "woke",
+            "signed out 401", "at once",
+            "poll timed out {\"envelopes\":[]}", "on time",
+            "mail true", "woke", "waiting mail true", "at once",
+            "old line 409", "woke",
+            "mail after hanging up true",
+            "stopping 304", "stopping {\"envelopes\":[]}", "at once",
+        ]
+    }
+}
+
+priv fn ms_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+/// What a call got, and when the answer came.
+priv struct Timed { reply: Reply, at: u64 }
+
+priv fn timed_get(port: u16, path: str, token: str) -> Timed needs { std.sys.Net, std.sys.Clock } {
+    let reply = call_over_socket(port, "GET", path, token, "")
+    Timed { reply, at: std.sys.Clock.now() }
+}
+
+/// Sends `change` while `waiting` waits. Gives the answer to `waiting` and how many ms after sending `change` it came.
+priv fn while_waiting(port: u16, token: str, waiting: str, change: (str, str)) -> (Reply, u64) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let waiter = fork { timed_get(port, waiting, token) }
+        std.sys.Clock.sleep(std.time.millis(150))
+        let start = std.sys.Clock.now()
+        let _ = call_over_socket(port, "POST", change.0, token, change.1)
+        let got = std.tasks.Task.join_ok(move waiter)
+        (got.reply.clone(), if got.at < start { 9999 } else { (got.at - start) / 1_000_000 })
+    }
+}
+
+priv fn mail_to(device: TestDevice, name: str) -> str {
+    let envelope = one.core.device_link.RelayEnvelope {
+        envelope_id: name.clone(), from_device: device.id.clone(), to_device: device.id.clone(), sender_pub_key: "", ciphertext_hex: "", sig_hex: "", sent_at_ms: 0,
+    }
+    "{\"connection\":${device.line},\"envelope\":${std.json.encode<one.core.device_link.RelayEnvelope>(envelope)}}"
+}
+
+priv fn wait_for_news(port: u16, owner: str, ptc: str, device: TestDevice, stop: http.ServerHandle) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium }
+{
+    let out: Vec<str> = []
+    // The first ticks notice that the device came online. After that nothing changes by itself for a while.
+    std.sys.Clock.sleep(std.time.millis(2500))
+    let rev = rev_in(call_over_socket(port, "GET", "/api/shell/snapshot", owner, ""))
+    let start = std.sys.Clock.now()
+    let same = call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev}", owner, "")
+    out.push("without wait ${same.status} in ${same.text.len()} bytes")
+    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+    start = std.sys.Clock.now()
+    out.push("timed out ${call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev}&wait=400", owner, "").status}")
+    out.push(if ms_since(start) >= 400 && ms_since(start) < 1500 { "on time" } else { "${ms_since(start)} ms" })
+
+    let (got, ms) = while_waiting(port, owner, "/api/shell/snapshot?since=${rev}&wait=20000", ("/api/workspaces", "{\"parent\":${quoted(ptc)},\"name\":\"Fresh\"}"))
+    out.push("snapshot ${got.status}")
+    out.push(if rev_in(got) > rev { "newer" } else { "rev ${rev_in(got)} after ${rev}" })
+    out.push(if text_at(find(got.json, "workspaces", "name", "Fresh"), "name").is_some() { "has it" } else { "lacks it" })
+    out.push(woke(ms))
+
+    // Nobody waits without signing in.
+    start = std.sys.Clock.now()
+    out.push("signed out ${call_over_socket(port, "GET", "/api/shell/snapshot?since=${rev_in(got)}&wait=20000", "nobody", "").status}")
+    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+
+    let poll = "/relay/poll/${device.id}?connection=${device.line}"
+    start = std.sys.Clock.now()
+    out.push("poll timed out ${call_over_socket(port, "GET", "${poll}&wait=400", owner, "").text}")
+    out.push(if ms_since(start) >= 400 && ms_since(start) < 1500 { "on time" } else { "${ms_since(start)} ms" })
+    let (mail, mail_ms) = while_waiting(port, owner, "${poll}&wait=20000", ("/relay/send", mail_to(device, "first")))
+    out.push("mail ${mail.text.contains("first")}")
+    out.push(woke(mail_ms))
+    let _ = call_over_socket(port, "POST", "/relay/send", owner, mail_to(device, "second"))
+    start = std.sys.Clock.now()
+    out.push("waiting mail ${call_over_socket(port, "GET", "${poll}&wait=20000", owner, "").text.contains("second")}")
+    out.push(if ms_since(start) < 100 { "at once" } else { "${ms_since(start)} ms" })
+
+    // A device that connects again ends the poll on its old connection.
+    let challenge = text_or(call_over_socket(port, "POST", "/relay/connect", owner, "{\"device_id\":${quoted(device.id)}}").json, "challenge", "")
+    let signature = one.core.crypto.sign_detached_hex(device.key.secret_hex(), std.bytes.of_str("one-relay-connect:${challenge}")) ?? ""
+    let (old, old_ms) = while_waiting(port, owner, "${poll}&wait=20000", ("/relay/connect", "{\"device_id\":${quoted(device.id)},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}"))
+    out.push("old line ${old.status}")
+    out.push(woke(old_ms))
+    let line = open_line(port, owner, device)
+    let now = TestDevice { line, ..device.clone() }
+    let poll = "/relay/poll/${device.id}?connection=${line}"
+
+    // Mail that comes after someone hung up waits for the next poll.
+    hang_up_after(port, "${poll}&wait=20000", owner)
+    let _ = call_over_socket(port, "POST", "/relay/send", owner, mail_to(now, "third"))
+    out.push("mail after hanging up ${call_over_socket(port, "GET", poll, owner, "").text.contains("third")}")
+
+    // Whoever still waits when the server stops gets an answer.
+    std.sys.Clock.sleep(std.time.millis(2500))
+    let last = rev_in(call_over_socket(port, "GET", "/api/shell/snapshot", owner, ""))
+    scope {
+        let snapshot = fork { timed_get(port, "/api/shell/snapshot?since=${last}&wait=20000", owner) }
+        let polling = fork { timed_get(port, "${poll}&wait=20000", owner) }
+        std.sys.Clock.sleep(std.time.millis(200))
+        let start = std.sys.Clock.now()
+        stop.shutdown()
+        let (a, b) = (std.tasks.Task.join_ok(move snapshot), std.tasks.Task.join_ok(move polling))
+        out.push("stopping ${a.reply.status}")
+        out.push("stopping ${b.reply.text}")
+        out.push(if ms_since(start) < 1000 { "at once" } else { "${ms_since(start)} ms" })
+    }
+    out
+}
+
+priv fn rev_in(r: Reply) -> i64 { int_at(r.json, "rev") ?? 0 }
+
+priv fn woke(ms: u64) -> str { if ms < 250 { "woke" } else { "woke after ${ms} ms" } }
+
+priv fn open_line(port: u16, owner: str, device: TestDevice) -> i64 needs { std.sys.Net, one.core.crypto.Sodium } {
+    let challenge = text_or(call_over_socket(port, "POST", "/relay/connect", owner, "{\"device_id\":${quoted(device.id)}}").json, "challenge", "")
+    let signature = one.core.crypto.sign_detached_hex(device.key.secret_hex(), std.bytes.of_str("one-relay-connect:${challenge}")) ?? ""
+    int_at(call_over_socket(port, "POST", "/relay/connect", owner, "{\"device_id\":${quoted(device.id)},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}").json, "connection") ?? 0
+}
+
+/// Asks for `path` and closes the connection before the answer.
+priv fn hang_up_after(port: u16, path: str, token: str) needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET ${path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n")?
+        std.sys.Clock.sleep(std.time.millis(100))
+        std.sys.Net.close_quiet(move fd)
+        std.sys.Clock.sleep(std.time.millis(100))
+    } catch { std.sys.IoError { .. } => () }
+}

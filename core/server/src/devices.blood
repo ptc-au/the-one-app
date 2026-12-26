@@ -93,20 +93,28 @@ pub fn Core.known_device(mut c: Core, id: str) -> Option<one.core.store.Device> 
     }
 }
 
-/// The workspace that a person's new devices go in: the highest one where they may add Things, and the oldest of those.
+/// The workspace that a person's new devices go in: the highest one that they see and may add Things
+/// to, and the oldest of those. So the devices of someone who was invited go where they were invited to, not in their own
+/// "Home", where the threads they share couldn't use them.
 priv fn home_of(mut store: one.core.store.Store, user_id: str) -> Option<str> needs { std.sys.Fs } fails { one.core.store.StoreError } {
     let caller = one.core.world.Caller.User { user_id: user_id.clone() }
     let roles = one.core.world.visible_roles(mut store, caller)?
+    let seen = one.core.world.visible_workspaces(mut store, caller)?
     let best: Option<one.core.store.Workspace> = .None
-    for w in one.core.world.visible_workspaces(mut store, caller)? {
+    for w in seen {
         if w.kind != PLAIN_WORKSPACE || w.leaf || (roles.lookup(w.id) ?? .None) < .Member { continue }
         let is_better = match best { .None => true, .Some(b) => {
-            let (depth, most) = (w.path_ids().len(), b.path_ids().len())
-            depth < most || (depth == most && w.created_at < b.created_at)
+            let (here, there) = (seen_depth(seen, w), seen_depth(seen, b))
+            here < there || (here == there && w.created_at < b.created_at)
         } }
         if is_better { best = .Some(w.clone()) }
     }
     match best { .Some(w) => .Some(w.id.clone()), .None => .None }
+}
+
+/// How deep `w` is for someone who sees only the workspaces in `seen`.
+priv fn seen_depth(seen: Vec<one.core.store.Workspace>, w: one.core.store.Workspace) -> u64 {
+    [id.clone() for id in w.path_ids() if seen.any({ s => s.id == id })].len()
 }
 
 /// Makes the Things that this person's devices don't have yet, if there is a workspace for them.
@@ -340,9 +348,10 @@ priv fn relay_fault(e: one.core.device_link.RelayError) -> Fault {
     }
 }
 
-/// `GET /relay/poll/<device-id>?connection=`: takes everything waiting for a device, oldest first. A connection
+/// `GET /relay/poll/<device-id>?connection=&wait=`: takes everything waiting for a device, oldest first. When there is
+/// nothing yet, the answer waits up to `wait` ms for something to come in. A connection
 /// that a newer one replaced, or that the server forgot in a restart, gets a 409 and has to connect again.
-pub fn Core.relay_poll(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+pub fn Core.take_mail(mut c: Core, req: http.Request) -> Vec<one.core.device_link.RelayEnvelope> needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let d = c.own_device(who.user_id, req.param(0) ?? "")?
@@ -352,7 +361,11 @@ pub fn Core.relay_poll(mut c: Core, req: http.Request) -> http.Response needs { 
     c.hub.touch(d.id, connection, now)
     // The database only needs to know roughly.
     if now - (d.last_seen ?? 0) > 60_000 { try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) } }
-    json_ok("{\"envelopes\":${std.json.encode<Vec<one.core.device_link.RelayEnvelope>>(c.hub.drain(d.id, connection))}}")
+    c.hub.drain(d.id, connection)
+}
+
+priv fn mail_json(envelopes: Vec<one.core.device_link.RelayEnvelope>) -> http.Response {
+    json_ok("{\"envelopes\":${std.json.encode<Vec<one.core.device_link.RelayEnvelope>>(envelopes)}}")
 }
 
 priv fn connection_number(body: std.json.Value) -> u64 fails { Fault } {
@@ -361,8 +374,9 @@ priv fn connection_number(body: std.json.Value) -> u64 fails { Fault } {
     n.to_u64()
 }
 
-/// How long after its last request a device counts as offline. One that's on asks for its envelopes many times a second.
-const OFFLINE_AFTER_MS: i64 = 25_000
+/// How long after its last request a device counts as offline. One that's on asks for its envelopes all
+/// the time, but an answer can take `MAX_WAIT_MS`.
+const OFFLINE_AFTER_MS: i64 = 35_000
 
 pub fn Core.is_online(c: Core, device_id: str) -> bool needs { std.sys.Clock } {
     match c.hub.status(device_id) {

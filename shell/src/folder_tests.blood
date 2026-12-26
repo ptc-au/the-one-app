@@ -332,7 +332,8 @@ test "the first thread of a window gets the folder of --repo by itself" {
     let a = live_app()
     a.has_repo = true
     a.dir = "/work/app"
-    a.world.threads = [Thread { workspace: "one", ..unused("starter", NOW) }]
+    // As Core makes it: with the name of its agent.
+    a.world.threads = [Thread { workspace: "one", title: "Claude Code", ..unused("starter", NOW) }]
     a.areas = []
     a.at = 0
     a.todo = []

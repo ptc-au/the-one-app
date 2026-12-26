@@ -197,18 +197,79 @@ pub fn Core.list(mut c: Core, caller: one.core.world.Caller, parent: Option<str>
 
 /// Every workspace and Thing the caller can see, parents first.
 pub fn Core.visible(mut c: Core, caller: one.core.world.Caller) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let world = try { one.core.world.visible_world(mut c.store, caller)? } catch { e => fail store_fault(e) }
+    c.nodes_of_world(world)?
+}
+
+/// Builds visible `Node`s from an already-loaded `VisibleWorld` without per-workspace queries.
+pub fn Core.nodes_of_world(mut c: Core, world: one.core.world.VisibleWorld) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let things_by_id: Map<str, one.core.store.Thing> = Map.new()
+    let has_device = false
+    for t in world.all_things {
+        if t.thing_type == one.core.store.DEVICE { has_device = true }
+        things_by_id.insert(t.id.clone(), t.clone())
+    }
+    let devices_by_id: Map<str, one.core.store.Device> = Map.new()
+    if has_device {
+        for d in try { c.store.list_all_devices()? } catch { e => fail store_fault(e) } {
+            devices_by_id.insert(d.id.clone(), d.clone())
+        }
+    }
+    let visible_by_ws: Map<str, Vec<one.core.store.Thing>> = Map.new()
+    for t in world.things {
+        let list = visible_by_ws.lookup(t.workspace_id) ?? []
+        list.push(t.clone())
+        visible_by_ws.insert(t.workspace_id.clone(), move list)
+    }
+    let open: Map<str, bool> = Map.new()
     let out: Vec<Node> = []
-    let open: Vec<str> = []
-    for w in try { one.core.world.visible_workspaces(mut c.store, caller)? } catch { e => fail store_fault(e) } {
-        open.push(w.id.clone())
-        let n = c.workspace_node(w)?
-        out.push(n.clone())
-        for t in c.things_in(caller, w.id, n.config_thing)? { out.push(t.clone()) }
+    for w in world.workspaces {
+        open.insert(w.id.clone(), true)
+        let n = Node {
+            id: w.id.clone(), type_id: w.kind.clone(), title: w.name.clone(), parent_id: w.parent_id.clone(), is_workspace: true,
+            config_toml: "", data_json: "{}", config_thing: "", pinned: w.pinned, favorite: w.favorite,
+        }
+        if w.opens_with is .Some(id) && things_by_id.get_view(id) is .Some(t) && t.workspace_id == w.id && t.thing_type == w.kind {
+            n.config_toml = t.config_toml.clone()
+            n.data_json = t.data_json.clone()
+            n.config_thing = t.id.clone()
+            n.revision = t.revision
+        }
+        let hidden = n.config_thing.clone()
+        out.push(move n)
+        if visible_by_ws.get_view(w.id) is .Some(ws_things) {
+            for t in ws_things.view_of() {
+                if t.id == hidden { continue }
+                let data = if t.thing_type == one.core.store.DEVICE {
+                    match devices_by_id.get_view(t.id) {
+                        .Some(d) => "{\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)}}",
+                        .None => "{}",
+                    }
+                } else { t.data_json.clone() }
+                out.push(Node {
+                    id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
+                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+                })
+            }
+        }
     }
     // A Thing can be shared without its workspace.
-    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
+    for w in world.all_workspaces {
         if open.contains(w.id) || w.archived_at.is_some() { continue }
-        for t in c.things_in(caller, w.id, "")? { out.push(t.clone()) }
+        if visible_by_ws.get_view(w.id) is .Some(ws_things) {
+            for t in ws_things.view_of() {
+                let data = if t.thing_type == one.core.store.DEVICE {
+                    match devices_by_id.get_view(t.id) {
+                        .Some(d) => "{\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)}}",
+                        .None => "{}",
+                    }
+                } else { t.data_json.clone() }
+                out.push(Node {
+                    id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
+                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+                })
+            }
+        }
     }
     out
 }

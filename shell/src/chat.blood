@@ -83,8 +83,12 @@ fn draw_run(mut v: ui.View<Msg>, l: Line, i: u64) {
     let st = v.style(ui.Style { color: .Some(tone(r.rgb)), hover_color: if live { .Some(tone(T1)) } else { .None }, font: ui.Font.sized(r.size, r.face) })
     match r.look {
         .Plain => {
-            let parts = faced(r.text, r.face)
-            if parts.len() == 1 && parts[0].1 == r.face { v.text(key, r.text, st) } else { v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v => for n in 0..parts.len() { v.text("$n", parts[n].0, v.style(ui.Style { color: .Some(tone(r.rgb)), font: ui.Font.sized(r.size, parts[n].1) })) } } }
+            if !has_spare_face(r.text) {
+                v.text(key, r.text, st)
+            } else {
+                let parts = faced(r.text, r.face)
+                if parts.len() == 1 && parts[0].1 == r.face { v.text(key, r.text, st) } else { v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v => for n in 0..parts.len() { v.text("$n", parts[n].0, v.style(ui.Style { color: .Some(tone(r.rgb)), font: ui.Font.sized(r.size, parts[n].1) })) } } }
+            }
         }
         .Code => {
             let pill = v.style(ui.Style { radius: 4.0, bg: .Some(tone(SEL)), pad: ui.Insets.xy(CODE_PAD, 1.0) })
@@ -526,6 +530,8 @@ fn approval_card(mut v: ui.View<Msg>, a: App, s: Thread, x: Approval, i: u64, n:
 pub fn always_label(x: Approval) -> str {
     let parts = x.tool.trim().split("__")
     let name = parts[parts.len() - 1].clone()
+    // What Codex calls it in its own protocol.
+    if name == "CommandExecution" { return "Allow all Shell" }
     if name.is_empty() || name.contains(" ") || name.len() > 32 { return "Always allow" }
     "Allow all ${if name.contains("_") { name } else { capital(name) }}"
 }
@@ -688,7 +694,7 @@ pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, mo
 /// How wide the names under the message box are, in the order given, when the buttons around them share `room`. The first
 /// one stays whole, and of the others the longest get shorter first, so that all of them stay in sight. Only without room
 /// for a few letters of each is the last one left out, and then it takes no room for its button either.
-pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD) -> Vec<f32> {
+pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD, mark: f32 = 0.0) -> Vec<f32> {
     let out = [0.0f32 for _ in wants]
     let shown = [i for i in 0..wants.len() if wants[i] > 0.0]
     while !shown.is_empty() {
@@ -696,7 +702,7 @@ pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD) -> Vec<f32> {
         let rest = [shown[k] for k in 1..shown.len()]
         let left = room - (pad + PICK_GAP) * shown.len().to_f32()
         let least: f32 = 0.0
-        for i in rest { least += std.num.min(wants[i], NAME_MIN) }
+        for i in rest { least += std.num.min(wants[i], if i == 1 { NAME_MIN + mark } else { NAME_MIN }) }
         if left - least < std.num.min(wants[first], if rest.is_empty() { NAME_MIN } else { wants[first] }) { let _ = shown.pop() ?? 0; continue }
         out[first] = std.num.min(wants[first], left - least)
         left -= out[first]
@@ -729,11 +735,12 @@ fn problem_bar(mut v: ui.View<Msg>, a: App, thread: str, problem: str, w: f32) {
 fn picker(mut v: ui.View<Msg>, a: App, key: str, label: str, shown: str, name_w: f32, rgb: u32, menu: Menu, live: bool, pad: f32, mark: Option<Mark> = .None) {
     let open = a.menu is .Some(m) && m.kind == menu.kind && m.group == menu.group
     let look = ui.Style { radius: 7.0, bg: if open { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }
-    press(mut v, key, "$label: $shown", look, ui.Box { w: px(name_w + pad), h: px(28.0), align: .Center, pad: ui.Insets.xy(PICK_PAD / 2.0, 0.0) }, open, if live { .Some(.OpenMenu { menu: menu.clone() }) } else { .None }, { mut v =>
+    let tight = pad == PICK_TIGHT
+    press(mut v, key, "$label: $shown", look, ui.Box { w: px(name_w + pad), h: px(28.0), align: .Center, pad: ui.Insets.xy(if tight { 6.0 } else { PICK_PAD / 2.0 }, 0.0) }, open, if live { .Some(.OpenMenu { menu: menu.clone() }) } else { .None }, { mut v =>
         if mark is .Some(m) { draw_mark(mut v, a, "mark", m); v.spacer("mark-gap", px(PICK_MARK - MARK_W), px(1.0)) }
         line(mut v, "t", shown, name_w - (if mark is .Some(_) { PICK_MARK } else { 0.0 }), rgb)
         // There is more to choose from.
-        if live && pad > PICK_PAD { v.spacer("gap", px(4.0), px(1.0)); icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
+        if live && pad > PICK_PAD { v.spacer("gap", px(if tight { 2.0 } else { 4.0 }), px(1.0)); icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
     }, .None, .None, .Some((label.clone(), a.tip == label)))
 }
 const PICK_PAD: f32 = 16.0
@@ -741,6 +748,10 @@ const PICK_PAD: f32 = 16.0
 const PICK_MARK: f32 = 22.0
 /// The same with an arrow after the name, where there is room for one.
 const PICK_MORE: f32 = 32.0
+/// And closer together, where not every name fits.
+const PICK_TIGHT: f32 = 26.0
+/// With less room than this for the pickers, only their words show.
+const SNUG: f32 = 200.0
 /// What is between two of them.
 const PICK_GAP: f32 = 2.0
 
@@ -807,12 +818,14 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let now_w = if running && go && !carded && w >= NOW_FROM { button_w(mut v, "Send now") + PICK_GAP * 2.0 } else { 0.0 }
             let room = w - 14.0 - ends - now_w - PICK_GAP - ATTACH_W
             let wants: Vec<f32> = [text_w(mut v, mode_name), text_w(mut v, model), if effort.is_empty() { 0.0 } else { text_w(mut v, effort) }, text_w(mut v, folder), if device.is_empty() { 0.0 } else { text_w(mut v, device) }]
-            // The buttons are wider when that costs no name anything, and the mark of the agent goes before any word does.
-            let pad = if w >= ROOMY && names_w(wants, PICK_MORE) <= room { PICK_MORE } else { PICK_PAD }
-            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model == "Claude Code" { model = "Claude"; wants[1] = text_w(mut v, model) }
-            let mark: Option<Mark> = if w >= ROOMY && names_w(wants, pad) + PICK_MARK <= room { .Some(driver_mark(s.driver)) } else { .None }
-            if mark is .Some(_) { wants[1] += PICK_MARK }
-            let names = chat_names(room, wants, pad)
+            // The arrows and the mark of the agent stay in a narrow pane too: a whole button goes in the menu before they do.
+            let snug = room < SNUG
+            let mark_w = if snug { 0.0 } else { PICK_MARK }
+            let pad = if snug { PICK_PAD } else if names_w(wants, PICK_MORE) + mark_w <= room { PICK_MORE } else { PICK_TIGHT }
+            if wants[0] + wants[1] + mark_w + (pad + PICK_GAP) * 2.0 > room && model == "Claude Code" { model = "Claude"; wants[1] = text_w(mut v, model) }
+            let mark: Option<Mark> = if snug { .None } else { .Some(driver_mark(s.driver)) }
+            wants[1] += mark_w
+            let names = chat_names(room, wants, pad, mark_w)
             // What has no room is one press away, with the file to attach.
             let left_out = [n for n in 0..wants.len() if wants[n] > 0.0 && names[n] == 0.0]
             let x = r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 19.0 + ATTACH_W

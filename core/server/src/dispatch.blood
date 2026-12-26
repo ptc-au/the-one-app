@@ -702,7 +702,7 @@ pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: 
     let name = match found { .Some(d) => d.name.clone(), .None => wanted.clone() }
     if !problem.is_empty() { return c.tell(id, "Couldn't move to ${name}: ${problem}")? }
     let _ = c.memory.handed.remove(id)
-    let _ = c.memory.live.remove(id)
+    if c.memory.live.remove(id).is_some() { c.changed() }
     let is_there = found is .Some(d) && c.is_online(d.id)
     c.tell(id, if is_there { "Moved to ${name}" } else if found is .None && c.is_pending(who.user_id, wanted)? { "Moved to ${name}. ${WAITS_FOR_APPROVAL}." } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
     c.send_waiting()?
@@ -752,7 +752,7 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     ])?
     c.make_room(thread.id, f, seq)?
     // Whatever was still being written is in this frame, or comes again.
-    let _ = c.memory.live.remove(thread.id)
+    if c.memory.live.remove(thread.id).is_some() { c.changed() }
     if f.role is .User || ends_turn(f.content_json) { let _ = c.memory.handed.remove(thread.id) }
     if ends_turn(f.content_json) { c.forget_stop(thread.id)? }
     // An agent that starts again can use the same id for something else it asks.

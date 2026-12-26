@@ -89,7 +89,9 @@ pub fn App.rail_rows(a: App) -> Vec<RailRow> {
     // The row to make a new thread.
     out.push(RailRow { y })
     y += ROW_H
-    for x in a.sifted(a.today(), s) { a.push_row(x, "", mut y, mut out) }
+    let today = a.sifted(a.today(), s)
+    if !today.is_empty() { y += TODAY_H }
+    for x in today { a.push_row(x, "", mut y, mut out) }
     out
 }
 fn App.push_row(a: App, x: Item, folder: str, mut y: f32, mut out: Vec<RailRow>) { out.push(RailRow { id: a.item_id(x), y, folder: folder.clone(), is_thing: x is .Thing { .. } }); y += ROW_H }

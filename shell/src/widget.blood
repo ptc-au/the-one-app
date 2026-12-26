@@ -112,12 +112,18 @@ pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room
     }
 }
 
+/// The name over a card. That it is a widget shows already.
+pub fn widget_title(title: str) -> str {
+    let name = title.trim()
+    if lower(name).ends_with(" widget") { name[0..name.len() - 7].trim() } else { name }
+}
+
 /// `h` is `.Fill` for cards side by side, so that they end together.
 pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32, h: ui.Sizing = .Hug) {
     let st = v.style(ui.Style { radius: 14.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(16.0) })
     let x = a.world.widgets[i]
     v.col_at("widget", i, ui.Box { style: st, w: px(w), h, gap: 11.0 }) { mut v =>
-        line(mut v, "title", x.title, w - 32.0, T1, 13.0, SANS_SEMIBOLD)
+        line(mut v, "title", widget_title(x.title), w - 32.0, T1, 13.0, SANS_SEMIBOLD)
         let left = PARTS_MAX
         part(mut v, a, x.id, x.layout, w - 32.0, 0, mut left)
     }

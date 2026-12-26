@@ -63,12 +63,11 @@ test "a device that enrolls gets a pending Thing in its person's root workspace"
                 // The one of someone else goes in the workspace they are in. Whoever is there sees it, but not whose folders it opens.
                 let sams = enroll_test_device(sam, "Sam's", one.core.crypto.sign_keypair())
                 assert text_at(device_thing(sam, sams), "workspace") == .Some(ptc.clone()) && bool_at(device_thing(owner, sams), "is_owner") == .Some(false)
-                // Someone who may only look around has no place for theirs, until they get one.
+                // Someone who may only look around there has theirs in their own workspace.
                 let lees = enroll_test_device(viewer, "Lee's", one.core.crypto.sign_keypair())
-                assert id_of(device_thing(viewer, lees)) == "" && text_at(find(snap(viewer), "devices", "id", lees), "workspace") == .Some("")
-                assert act(owner, "share.set", ptc, "\"name\":\"lee@example.com\",\"role\":\"member\"").status == 200
-                assert act(owner, "grant.approve", lees, "").status == 200
-                assert text_at(device_thing(viewer, lees), "workspace") == .Some(ptc.clone())
+                let own = workspace_named(viewer, "Home")
+                assert own != home && text_at(device_thing(viewer, lees), "workspace") == .Some(own.clone())
+                assert act(owner, "grant.approve", lees, "").status == 200 && status_kept(viewer, lees) == "active"
             }
         }
     }

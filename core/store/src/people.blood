@@ -205,6 +205,11 @@ pub fn Store.list_roles_of(mut s: Store, party: Party) -> Vec<RoleRow> needs { s
         [txt(party_type(party)), txt(party_id(party))])?)
 }
 
+/// Every role row on any workspace, ordered by workspace then party.
+pub fn Store.list_all_workspace_roles(mut s: Store) -> Vec<RoleRow> needs { std.sys.Fs } fails { StoreError } {
+    roles_of(select(mut s, "SELECT target_type, target_id, party_type, party_id, role FROM roles WHERE target_type = 'workspace' ORDER BY target_id, party_type, party_id", [])?)
+}
+
 // Devices
 
 /// The type of the Things that stand for devices. Such a Thing has the id of its device and says which workspace that's in.
@@ -304,6 +309,11 @@ pub fn Store.get_device(mut s: Store, id: str) -> Device needs { std.sys.Fs } fa
 
 pub fn Store.list_devices(mut s: Store, user_id: str) -> Vec<Device> needs { std.sys.Fs } fails { StoreError } {
     devices_of(select(mut s, "SELECT $DEVICE_COLS FROM devices WHERE user_id = ? ORDER BY id", [txt(user_id)])?)
+}
+
+/// Every device of any user, ordered by id.
+pub fn Store.list_all_devices(mut s: Store) -> Vec<Device> needs { std.sys.Fs } fails { StoreError } {
+    devices_of(select(mut s, "SELECT $DEVICE_COLS FROM devices ORDER BY id", [])?)
 }
 
 /// Revoking a device also signs it out and archives its Thing.
@@ -428,6 +438,11 @@ pub fn Store.get_invite(mut s: Store, code: str) -> Invite needs { std.sys.Fs } 
 
 pub fn Store.list_invites(mut s: Store, workspace_id: str) -> Vec<Invite> needs { std.sys.Fs } fails { StoreError } {
     invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by, created_at FROM invites WHERE workspace_id = ? ORDER BY expires_at DESC, code", [txt(workspace_id)])?)
+}
+
+/// Every unused invite that has not expired yet, newest-expiring first.
+pub fn Store.list_active_invites(mut s: Store, now_ms: i64) -> Vec<Invite> needs { std.sys.Fs } fails { StoreError } {
+    invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by, created_at FROM invites WHERE used_by IS NULL AND expires_at > ? ORDER BY expires_at DESC, code", [int(now_ms)])?)
 }
 
 pub fn Store.delete_invite(mut s: Store, code: str) needs { std.sys.Fs } fails { StoreError } {

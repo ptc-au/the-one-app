@@ -195,8 +195,8 @@ test "someone invited sees their own workspaces, how to sign in, and no invite t
                 let sam = join(owner, camps, "editor", "sam@example.com")
 
                 let seen = snap(sam)
-                assert [text_or(w, "name", "") for w in list_in(seen, "workspaces")] == ["Camps"]
-                assert text_at(list_in(seen, "workspaces")[0], "parent") == .Some("")
+                assert [text_or(w, "name", "") for w in list_in(seen, "workspaces")] == ["Camps", "Home"]
+                assert [text_or(w, "parent", "-") for w in list_in(seen, "workspaces")] == ["", ""]
                 assert is_owner(seen) == .Some(false) && is_owner(snap(owner)) == .Some(true)
                 assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
                 assert hint_at(sam, "localhost:8780") == "one login --server http://localhost:8780 && one device --server http://localhost:8780"

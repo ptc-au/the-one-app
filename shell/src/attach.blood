@@ -151,11 +151,12 @@ fn App.tend_thumbs(mut a: App) {
 }
 
 /// Reads pictures and makes them small on a task of its own, so that a big one never holds up a frame.
-pub fn thumb_loop(asks: std.sync.Channel<(str, u64)>, answers: std.sync.Channel<Small>) needs { std.sys.Fs } {
+pub fn thumb_loop(asks: std.sync.Channel<(str, u64)>, answers: std.sync.Channel<Small>, bell: Bell) needs { std.sys.Fs, std.os.Libc } {
     loop {
         let (path, side) = try { asks.recv()? } catch { _ => return }
         let pic = try { image.decode(std.sys.Fs.read_regular_bounded_nofollow(path, THUMB_BYTES)?.view_of(), image.Caps {})? } catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
         match answers.try_send(Small { path, side, pixels: square_of(pic, side) }) { _ => () }
+        bell.ring()
     }
 }
 
@@ -219,7 +220,7 @@ pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str }, Page 
 /// `none` is when this computer has no window to pick a file in. `page` is the web tab that asked, and the field it did that with.
 pub struct Picked { thread: str, page: Option<(u64, str)> = .None, paths: Vec<str> = [], none: bool = false }
 
-pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>) needs { std.sys.Process, std.sys.Fs } {
+pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>, bell: Bell) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     loop {
         let ask = try { asks.recv()? } catch { _ => return }
         let got = match move ask {
@@ -236,6 +237,7 @@ pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Pick
             }
         }
         match answers.try_send(move got) { _ => () }
+        bell.ring()
     }
 }
 /// Opens the window of this desktop to pick files in.

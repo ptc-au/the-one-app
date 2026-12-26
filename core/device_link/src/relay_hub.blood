@@ -34,12 +34,30 @@ priv struct DeviceRoute {
     last_seen_ms: i64,
     queue: Vec<RelayEnvelope>,
     queued_bytes: u64,
+    /// Goes up when this device connects, disconnects, or receives an envelope.
+    rev: u64 = 0,
 }
 
 /// In-memory routing table: which connection each enrolled device is on, and what waits for it.
 pub struct RelayHub {
     priv routes: Map<str, DeviceRoute>,
     priv limits: RelayLimits,
+    priv changes: u64 = 0,
+    priv online_changes: u64 = 0,
+}
+
+/// Goes up whenever a device has something new to fetch, or its connection was replaced or ended.
+pub fn RelayHub.changes(hub: RelayHub) -> u64 { hub.changes }
+
+/// Goes up whenever any device connects, disconnects, or is removed.
+pub fn RelayHub.online_changes(hub: RelayHub) -> u64 { hub.online_changes }
+
+/// Goes up whenever this specific device has new mail or its connection changed, or 0 when unknown.
+pub fn RelayHub.device_rev(hub: RelayHub, device_id: str) -> u64 {
+    match hub.routes.get_view(device_id) {
+        .Some(route) => route.rev,
+        .None => 0,
+    }
 }
 
 pub fn RelayHub.new(limits: RelayLimits) -> RelayHub {
@@ -60,6 +78,8 @@ pub fn RelayHub.enroll(mut hub: RelayHub, device_id: str) {
 /// Forgets a device and everything queued for it.
 pub fn RelayHub.remove(mut hub: RelayHub, device_id: str) {
     let _ = hub.routes.remove(device_id)
+    hub.changes += 1
+    hub.online_changes += 1
 }
 
 /// Marks a device online on `connection_id`, replacing an older connection. Call this only after
@@ -69,7 +89,10 @@ pub fn RelayHub.connect(mut hub: RelayHub, device_id: str, connection_id: u64, n
     hub.routes.with_value_mut(at) { mut route =>
         route.connection_id = .Some(connection_id)
         route.last_seen_ms = now_ms
+        route.rev += 1
     }
+    hub.changes += 1
+    hub.online_changes += 1
     .Ok(())
 }
 
@@ -85,7 +108,9 @@ pub fn RelayHub.disconnect(mut hub: RelayHub, device_id: str, connection_id: u64
     hub.routes.with_value_mut(at) { mut route =>
         route.connection_id = .None
         route.last_seen_ms = now_ms
+        route.rev += 1
     }
+    hub.online_changes += 1
 }
 
 /// Queues an envelope for its target, unchanged. Returns the target's connection to wake, or
@@ -103,6 +128,8 @@ pub fn RelayHub.route(mut hub: RelayHub, from_connection: u64, move envelope: Re
     let slots = hub.routes.values_view_mut()
     slots[at].queued_bytes += size
     slots[at].queue.push(move envelope)
+    slots[at].rev += 1
+    hub.changes += 1
     .Ok(wake)
 }
 

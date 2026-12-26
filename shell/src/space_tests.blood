@@ -50,7 +50,7 @@ test "Clear archives what is idle under Today, and can be undone" {
     let a = flat_app()
     // s1 and s2 wait for the person, so they stay.
     assert std.text.join(a.clearable(), " ") == "s6 s7"
-    provide { ui.WindowHost } { host_press(mut a, row_id("today").child("end").child("clear")) }
+    provide { ui.WindowHost } { host_press(mut a, row_id("today-head").child("clear")) }
     assert sent(a) == "{\"action\":\"workspace.clear_today\",\"id\":\"one\"}\n" && a.undo is .Some(u) && u.word() == "Cleared"
     a.todo = []
     take_action(mut a, "workspace.clear_today", "one", 200, "{\"ok\":true,\"archived_ids\":[\"s6\"]}")
@@ -60,7 +60,7 @@ test "Clear archives what is idle under Today, and can be undone" {
     // With nothing idle there is nothing to clear.
     let b = flat_app()
     for s in mut b.world.threads { s.pinned = true }
-    assert b.clearable().is_empty() && place_of(b, row_id("today").child("end").child("clear")) is .None
+    assert b.clearable().is_empty() && place_of(b, row_id("today-head").child("clear")) is .None
 }
 
 test "the switcher has every Space, and going to one brings back what was open there" {

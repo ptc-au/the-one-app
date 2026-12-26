@@ -1436,42 +1436,46 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
 
 /// A way in for someone who isn't here yet.
 fn invite_row(a: App, mut v: ui.View<Msg>) {
-    let role = capital(a.share_role)
-    if a.invite.is_empty() {
-        v.row("invite", ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            say(mut v, "t", "Invite by link")
-            say(mut v, "r", "as $role", T2)
-            v.space()
-            button(mut v, "make", if a.inviting { "Creating" } else { "Create invite" }, .Plain, .Invite)
-        }
-        return
-    }
-    let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)) })
-    v.row("invite", ui.Box { style: st, w: .Fill, h: px(44.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-        let ends = button_w(mut v, if a.copied == "invite-link" { "Copied" } else { "Copy link" })
-        let about = "$role, one person, $INVITE_DAYS days"
-        line(mut v, "about", about, 522.0 - 18.0 - 16.0 - ends)
+    v.row("invite", ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        say(mut v, "t", "Invite by link")
+        say(mut v, "r", "as ${capital(a.share_role)}", T2)
         v.space()
-        quiet(mut v, "copy-link", if a.copied == "invite-link" { "Copied" } else { "Copy link" }, .CopyText { key: "invite-link", text: a.invite_link() })
+        button(mut v, "make", if a.inviting { "Creating" } else { "Create invite" }, .Plain, .Invite)
     }
 }
 
-/// The invites that nobody used yet, each with a way to take it back.
+/// The invites that nobody used yet. The one just made comes first, before Core says it as well.
+fn App.pending_invites(a: App) -> Vec<Invite> {
+    let all = [x.clone() for x in a.world.invites if x.workspace == a.share_target && x.id != a.invite]
+    if a.invite.is_empty() { return all }
+    let made = Invite { id: a.invite.clone(), workspace: a.share_target.clone(), role: a.share_role.clone(), expires_at: a.now + INVITE_DAYS * 86_400_000 }
+    for x in a.world.invites { if x.id == a.invite { made = x.clone() } }
+    made.link = a.invite_link()
+    let out: Vec<Invite> = [move made]
+    for x in all { out.push(x.clone()) }
+    out
+}
+/// What tells one invite from another: the start of its code, what it lets someone do, and how long it still works.
+pub fn invite_label(x: Invite, now: u64) -> str {
+    let days = std.num.max((std.u64.saturating_sub(x.expires_at, now) + 86_399_999) / 86_400_000, 1)
+    let code: str = x.id[0..std.num.min(x.id.len(), 4)].clone()
+    "$code… · ${capital(x.role)} · ${days}d"
+}
+
+/// Every invite with its link, and a way to take it back.
 fn pending_rows(a: App, mut v: ui.View<Msg>) {
-    // The one that was just made is right above.
-    let rows = [x.clone() for x in a.world.invites if x.workspace == a.share_target && x.id != a.invite]
+    let rows = a.pending_invites()
     if rows.is_empty() { return }
     v.spacer("g4", px(1.0), px(10.0))
     v.row("pending", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => caption(mut v, "t", "Pending invites") }
     v.scroll("invites", ui.Box { w: .Fill, h: px(std.num.min(rows.len().to_f32(), 4.5) * 36.0) }) { mut v => for x in rows {
-        v.row(x.id, ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let role = capital(x.role)
-            say(mut v, "r", role)
-            let days = (std.u64.saturating_sub(x.expires_at, a.now) + 86_399_999) / 86_400_000
-            let about = "${if x.by.is_empty() { "" } else { "from ${x.by}, " }}${if days <= 1 { "ends within a day" } else { "$days days left" }}"
-            line(mut v, "a", about, std.num.min(text_w(mut v, about, 12.0), 240.0), T2, 12.0)
+        let made = x.id == a.invite
+        let st = v.style(ui.Style { radius: 7.0, bg: if made { .Some(tone(BAND)) } else { .None } })
+        v.row(x.id, ui.Box { style: st, w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "r", invite_label(x, a.now))
+            if !x.by.is_empty() { line(mut v, "a", "from ${x.by}", std.num.min(text_w(mut v, "from ${x.by}", 12.0), 160.0), T2, 12.0) }
             v.space()
-            let key = "invite-${x.id}"
+            let key = if made { "invite-link" } else { "invite-${x.id}" }
             if !x.link.is_empty() { quiet(mut v, "copy", if a.copied == key { "Copied" } else { "Copy link" }, .CopyText { key, text: x.link.clone() }) }
             quiet(mut v, "revoke", "Revoke", .RevokeInvite { id: x.id.clone() })
         }

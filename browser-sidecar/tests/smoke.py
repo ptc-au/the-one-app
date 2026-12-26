@@ -166,7 +166,12 @@ SECRETS = [
     ("http://localhost:3000|me@b.c", "http://localhost:3000|me@b.c"),
     ("http://h:80,me@b.c", "http://h:80,me@b.c"),
 ]
+# Stands still, and changes when it's told to: once after a while, in itself or in a frame of another site.
+STILL = b"""<title>Still</title><style>body{margin:0;background:#fff}iframe{width:300px;height:100px}</style><p>nothing moves</p><button onclick="setTimeout(()=>p.style.background='red',700)">Later</button><div id=p style="width:9px;height:9px"></div>
+<iframe src="http://localhost:PORT/blinks"></iframe>"""
+BLINKS = b"""<title>Blinks</title><button onclick="setTimeout(()=>p.style.background='blue',700)">Inside</button><div id=p style="width:9px;height:9px"></div>"""
 PAGES = {
+    "/still": STILL, "/blinks": BLINKS,
     "/tall": b"<title>Tall</title><textarea aria-label=Tall style='height:3000px'></textarea>", "/covers": COVERS, "/covers-near": COVERED_FRAME.replace(b"HOST", b"127.0.0.1"), "/covers-far": COVERED_FRAME.replace(b"HOST", b"localhost"),
     "/covers-port": COVERED_FRAME.replace(b"HOST:PORT", b"127.0.0.1:SECOND"), "/covers-deep": COVERED_FRAME.replace(b"HOST:PORT/covers", b"127.0.0.1:SECOND/covers-far"),
     "/bulky": b"<title>Bulky</title><a href=/two download='" + b"n" * 5000 + b".txt'>Get</a><script>history.replaceState(0,'','/bulky?'+'q'.repeat(1700000));document.title='x'.repeat(4085)+' http://me:hunter2@host/';console.log(document.title)</script>",
@@ -2246,7 +2251,55 @@ def switches(site, data):
         print(f"ok: switches, 30,000 files refused in {took * 1000:.0f} ms")
 
 
-PARTS = [covers, bulky, tricks, editable, rich, blocks, keeps, switches, old_refs, replaced, secrets, full_disk, detours, racing, cut_ids, ghosts, dark, oversized, beside, stalled, stubborn, reads, logs, leaving, frame_logs, uploads, zooms, pasting, family, blanks, buttons, closing, basics, sign_in, swaps, recovery, navigation, errors, typing, popups, panes, memory, hung, frozen, frames, strict, messages, stranded]
+def still(site, data):
+    """A page that stands still costs no pictures, and every change to it shows at once."""
+    with sidecar(data, "andre") as call:
+        t = call("tabs.open", profile="andre", url=site + "still", width=400, height=300)["tab"]
+        call.until(t, lambda s: not s["loading"])
+        time.sleep(1)
+        first = call("screenshot", tab=t)
+        time.sleep(0.1)
+        spent = []
+        for _ in range(40):
+            reply, took = timed(call, "screenshot", tab=t, since=first["frame"])
+            assert reply == {"frame": first["frame"], "unchanged": True}, reply
+            spent.append(took)
+        spent.sort()
+        assert spent[20] < 0.005, f"a page that stands still took {spent[20] * 1000:.1f} ms"
+        assert call("screenshot", tab=t) == first == call("screenshot", tab=t, since="old"), "who has another picture gets this one"
+
+        def next_change(frame):
+            begin = time.monotonic()
+            while "data" not in (reply := call("screenshot", tab=t, since=frame)):
+                assert time.monotonic() - begin < 3, "the change never showed"
+                time.sleep(0.02)
+            return reply["frame"], time.monotonic() - begin
+
+        # Long after the click, so only the page itself tells. Its colour is all that changes.
+        for name in ("Later", "Inside"):
+            ref = call.find(t, name)
+            call("click", tab=t, ref=ref)
+            time.sleep(0.45)
+            frame = call("screenshot", tab=t)["frame"]
+            _, took = next_change(frame)
+            assert took < 1, (name, took)
+
+        jpeg = call("screenshot", tab=t, format="jpeg", quality=60)
+        assert jpeg["mime"] == "image/jpeg" and base64.b64decode(jpeg["data"])[:2] == b"\xff\xd8"
+        assert call("screenshot", tab=t, format="jpeg", quality=60, since=jpeg["frame"])["unchanged"]
+        assert call("screenshot", tab=t, since=jpeg["frame"])["mime"] == "image/png"
+        assert "png or jpeg" in call.refused("screenshot", tab=t, format="gif")["message"]
+        # Nobody looked for a while, so it starts over.
+        frame = call("screenshot", tab=t)["frame"]
+        time.sleep(10.5)
+        assert call("screenshot", tab=t, since=frame)["unchanged"]
+        call("click", tab=t, ref=call.find(t, "Later"))
+        call("reload", tab=t)
+        assert "data" in call("screenshot", tab=t, since=frame), "the reload took the colours away"
+        print(f"ok: still, an unchanged picture takes {spent[20] * 1000:.2f} ms")
+
+
+PARTS = [still, covers, bulky, tricks, editable, rich, blocks, keeps, switches, old_refs, replaced, secrets, full_disk, detours, racing, cut_ids, ghosts, dark, oversized, beside, stalled, stubborn, reads, logs, leaving, frame_logs, uploads, zooms, pasting, family, blanks, buttons, closing, basics, sign_in, swaps, recovery, navigation, errors, typing, popups, panes, memory, hung, frozen, frames, strict, messages, stranded]
 
 # These measure short times.
 ALONE = (swaps, beside, stalled, oversized, ghosts)

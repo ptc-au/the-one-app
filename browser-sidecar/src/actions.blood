@@ -45,8 +45,9 @@ fn close_browser(move e: Engine) needs { std.sys.Clock, std.sys.Fs, std.sys.Proc
 }
 
 pub fn Host.drain(mut h: Host) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let busy: Vec<str> = h.pending.map({ p => p.tab.clone() })
     for i in 0..h.engines.len() {
-        try { h.engines[i].drain()?; h.engines[i].beat()? } catch { Failure { .. } => () }
+        try { h.engines[i].drain()?; h.engines[i].beat()?; h.engines[i].look_away()?; h.engines[i].sleep_idle(busy)? } catch { Failure { .. } => () }
         h.engines[i].reap()
         h.engines[i].clear_uploads()
     }
@@ -356,6 +357,7 @@ fn Host.open_in(mut h: Host, w: Waiting, i: u64, t: u64) -> Option<str> needs { 
     let url = want_url(p)?
     h.engines[i].tabs[t].holds_dialogs = flag_at(p, "dialogs", false)
     h.engines[i].tabs[t].born_blank = url == "about:blank"
+    h.engines[i].tabs[t].active_ms = now_ms()
     let (width, height) = size_at(p) ?? (1280, 800)
     let _ = h.engines[i].resize(t, width, height, std.num.clamp(number_at(p, "scale", 1.0), 0.5, 4.0), 1.0)?
     if url == "about:blank" { h.engines[i].tabs[t].loading = false; return .Some(tab_json(h.engines[i], t, now_ms())) }
@@ -449,6 +451,7 @@ fn Host.run(mut h: Host, w: Waiting) -> Option<str> needs { Work } fails { Failu
 fn Host.act(mut h: Host, w: Waiting, i: u64, t: u64) -> Option<str> needs { Work } fails { Failure } {
     let p = w.params
     let commits = h.engines[i].tabs[t].commits
+    match w.method { "screenshot" | "snapshot" | "console" | "network" | "copy" => (), _ => h.engines[i].tabs[t].wake(now_ms()) }
     match w.method {
         "tabs.close" => h.close_politely(w, i, t)?
         "navigate" => { h.engines[i].go(t, want_url(p)?)?; h.settle(w, i, t, .Go, false, commits)? }

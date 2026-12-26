@@ -108,14 +108,22 @@ pub fn face_of(ch: u32, face: u8) -> u8 {
     if (ch >= 0x2600 && ch < 0x27c0) || (ch >= 0x2b00 && ch < 0x2c00) || (ch >= 0x2300 && ch < 0x2400) { return SIGNS }
     face
 }
+/// Fast check for whether `s` may contain any character needing a spare fallback font (all bytes >= 0xe1).
+pub fn has_spare_face(s: str) -> bool {
+    if on_mac() { return false }
+    for i in 0..s.len() { if s.byte(i) >= 0xe1 { return true } }
+    false
+}
 /// How wide a text is, every letter in the face it is drawn with.
 pub fn wide_of(mut v: ui.View<Msg>, s: str, size: f32, face: u8) -> f32 {
+    if !has_spare_face(s) { return v.measure_text(s, ui.Font.sized(size, face)) }
     let sum: f32 = 0.0
     for (part, f) in faced(s, face) { sum += v.measure_text(part, ui.Font.sized(size, f)) }
     sum
 }
 /// One line of text, `w` wide, in as many faces as it needs.
 fn text_line(mut v: ui.View<Msg>, key: str, s: str, w: ui.Sizing, rgb: u32, size: f32, face: u8) {
+    if !has_spare_face(s) { v.text_box(key, s, w, px(line_h(size)), ink(mut v, rgb, size, face)); return }
     let parts = faced(s, face)
     if parts.len() == 1 { v.text_box(key, s, w, px(line_h(size)), ink(mut v, rgb, size, parts[0].1)); return }
     v.row(key, ui.Box { w, h: px(line_h(size)), align: .Center }) { mut v => for i in 0..parts.len() { v.text_box("$i", parts[i].0, .Hug, px(line_h(size)), ink(mut v, rgb, size, parts[i].1)) } }
@@ -123,7 +131,7 @@ fn text_line(mut v: ui.View<Msg>, key: str, s: str, w: ui.Sizing, rgb: u32, size
 
 pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
     if !s.contains("\n") { text_line(mut v, key, s, .Hug, rgb, size, face); return }
-    if faced(s, face).len() == 1 { v.text(key, s, ink(mut v, rgb, size, face)); return }
+    if !has_spare_face(s) || faced(s, face).len() == 1 { v.text(key, s, ink(mut v, rgb, size, face)); return }
     let lines = s.split("\n")
     v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v => for i in 0..lines.len() { text_line(mut v, "$i", lines[i], .Hug, rgb, size, face) } }
 }
@@ -400,9 +408,6 @@ pub const MARK_PICTURES: [(str, str); 2] = [("antigravity", ANTIGRAVITY_PNG), ("
 /// Every other icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
 pub fn icon_pairs() -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
-    out.push(("1password", BLUE))
-    out.push(("1password", T2))
-    out.push(("1password", INK))
     out.push(("arrow-up", BG))
     out.push(("check", BG))
     out.push(("warning", BAD))
@@ -414,7 +419,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
-    for name in ["browser", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
+    for name in ["browser", "git-branch", "laptop", "desktop-tower", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
     out.push(("archive", EDGE))
     out.push(("archive", T2))
     out.push(("arrow-left", FILL3))

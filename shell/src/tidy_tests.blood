@@ -1,0 +1,133 @@
+/// Small things that were in the way: names that didn't show, buttons too close together, and words that weren't true.
+namespace one.shell
+
+fn branch_menu(a: App) -> Vec<Choice> { menu_rows(a, Menu { kind: .Branch, group: a.areas[a.at].focused, about: "/r" }, a.areas[a.at].panes()[0]) }
+
+test "many branches fit in a short menu with a search" {
+    let a = code_app()
+    a.w = 900.0
+    a.h = 700.0
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", branches: ["branch-$n" for n in 0..80], remotes: ["origin/login"], files: [] })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Branch, group: a.areas[a.at].focused, x: 300.0, about: "/r" } })
+    let card = ui.key("root").child("menu").child("at").child("card")
+    assert place_of(a, card) is .Some(r) && r.h == BRANCHES_H && r.y >= 0.0 && r.y + r.h <= a.h
+    assert place_of(a, menu_field()) is .Some(_)
+    send(mut a, .MenuText { text: "branch-41" })
+    assert branch_menu(a)[0].label == "branch-41" && a.menu_at == .Some(0)
+    send(mut a, .MenuText { text: "login" })
+    assert branch_menu(a)[0].label == "origin/login"
+    send(mut a, .MenuText { text: "zzzz" })
+    assert [x.label.clone() for x in branch_menu(a)] == ["No branch found", "New branch…"]
+}
+
+test "the branch can be picked in a narrow pane, whatever waits there" {
+    for (ahead, behind) in [(0u64, 0u64), (3, 0), (3, 2)] {
+        let a = code_app()
+        // The chat and the code side by side, as in a window of 900 by 700.
+        a.w = 900.0
+        a.h = 700.0
+        a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "a-long-name-for-a-branch", files: [], ahead, behind })
+        let row = view_of(a).child("way-row")
+        let all = places(a, [row, row.child("branch")], draw_main)
+        assert near(all[0].w, 317.0) && all[1].w >= 24.0
+        assert all[1].x + all[1].w <= all[0].x + all[0].w
+        let found = false
+        for p in a.areas[a.at].panes() { if p.tab(p.active) is .Some(t) && t.view is .Diff { .. } { found = menu_rows(a, Menu { kind: .Tab, group: p.id, tab: t.id }, p).any({ x => x.label == "Branch" }) } }
+        assert found
+    }
+}
+
+test "the list of files says that it is loading until it is here" {
+    let a = live_app()
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [] })
+    send(mut a, .CodeFiles { repo: "/r", on: true })
+    a.follow_repos(5_000_000_000)
+    assert outline_of(a).contains("Loading…") && !outline_of(a).contains("No files")
+    a.repo_said(RepoSaid { repo: "/r", what: .Files, problem: "Box is offline" })
+    assert outline_of(a).contains("Box is offline") && !outline_of(a).contains("No files")
+    a.repo_said(RepoSaid { repo: "/r", what: .Files })
+    assert outline_of(a).contains("No files")
+}
+
+test "a commit that was pushed isn't the last word once the other side has more" {
+    let a = code_app()
+    a.repos[0].note = "Committed and pushed"
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [] })
+    assert a.repos[0].note == "Committed and pushed"
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [], behind: 1 })
+    assert a.repos[0].note.is_empty()
+}
+
+test "Clear has a row of its own, away from New thread" {
+    let a = flat_app()
+    let all = places(a, [row_id("today"), row_id("today-head"), row_id("today-head").child("clear")], draw_main)
+    assert all[0].h == ROW_H && all[1].y >= all[0].y + all[0].h && all[2].y >= all[1].y && all[2].w > 0.0
+    assert outline_of(a).contains(a.keys("N"))
+    // The rows under it are where the sidebar thinks they are.
+    let first = a.item_id(a.today()[0])
+    let y: f32 = -1.0
+    for r in a.rail_rows() { if r.id == first { y = r.y } }
+    assert place_of(a, row_id("thread-$first")) is .Some(r) && near(r.y, a.tree_top() + y)
+}
+
+test "a favorite has its name under its icon, on one line" {
+    let a = flat_app()
+    let tile = tile_of(a, "builds-db")
+    let all = places(a, [tile, tile.child("open").child("face").child("in").child("mark"), tile.child("open").child("face").child("in").child("name")], draw_main)
+    assert all[1].h > 0.0 && all[2].h > 0.0 && all[2].y >= all[1].y + all[1].h && all[2].x >= all[0].x && all[2].x + all[2].w <= all[0].x + all[0].w && all[2].y + all[2].h <= all[0].y + all[0].h
+}
+
+test "the message box of a pane in a small split keeps the mark of the agent and its arrows" {
+    let a = live_app()
+    a.w = 317.0
+    a.h = 700.0
+    a.rail = false
+    send(mut a, .PickThread { id: "s3" })
+    a.tend()
+    let model = in_chat(a, ["foot", "composer", "tools"]).child("model").child("face")
+    let all = places(a, [model.child("mark"), model.child("t"), model.child("more")], draw_main)
+    assert all.all({ r => r.w > 0.0 }) && all[1].w >= 24.0
+}
+
+test "every action in the search has an icon that is loaded" {
+    for name in ["laptop", "desktop-tower", "git-branch"] { assert icon_pairs().contains((name.clone(), T2)) }
+    assert icon_pairs().contains((device_icon(""), T2))
+}
+
+test "a chat in a split has Code and Terminal in its menu" {
+    let a = split_desk()
+    let words = ""
+    for p in a.areas[a.at].panes() { if p.tab(p.active) is .Some(t) && t.view is .Chat { .. } { words = std.text.join([x.label.clone() for x in menu_rows(a, Menu { kind: .Tab, group: p.id, tab: t.id }, p)], " · ") } }
+    assert words.contains("Split down · Code · Terminal")
+    // By itself they are in the header.
+    let b = live_app()
+    assert !labels(b, Menu { kind: .Tab, group: b.areas[b.at].panes()[0].id, tab: b.areas[b.at].panes()[0].active }).contains("Terminal")
+}
+
+test "the folders of a computer can be picked for a thread" {
+    let a = live_app()
+    let i = thread_at(a, "s3")
+    a.world.threads[i].device = "box"
+    a.world.threads[i].cwd = "/work/now"
+    a.world.things.push(Thing { id: "box", kind: DEVICE, name: "Box", machine: .Some(Machine { os: "linux", online: true, folders: ["/work/now", "/work/api", "/work/old"] }), ..a.world.things[0].clone() })
+    a.recent = [("box", "/work/old")]
+    let rows = menu_rows(a, Menu { kind: .Folder, group: 1, thread: "s3" }, a.areas[a.at].panes()[0])
+    assert std.text.join([x.label.clone() for x in rows], " · ").contains("Allowed folders · api")
+    assert rows.count({ x => x.note == "/work/old" }) == 1 && rows.count({ x => x.note == "/work/now" }) == 1
+    let .Some(api) = rows.find({ x => x.note == "/work/api" }) else { assert false; return }
+    assert api.msg is .Some(m) && m is .Config { cwd, .. } && cwd == "/work/api"
+}
+
+test "Escape closes Attach a file, with the keyboard in its field or nowhere" {
+    for id in [attach_field(), ui.Id.none()] {
+        let a = live_app()
+        a.attaching = .Some(Attaching { thread: "s1" })
+        keys_on(mut a, id, .Escape)
+        assert a.attaching is .None
+    }
+}
+
+test "a card doesn't say that it is a widget" {
+    assert widget_title("Build status widget") == "Build status" && widget_title("Stay awake Widget ") == "Stay awake" && widget_title("Widgets sold") == "Widgets sold" && widget_title("Widget") == "Widget"
+}

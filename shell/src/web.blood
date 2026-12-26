@@ -5,13 +5,13 @@ namespace one.shell
 @derive(Eq) enum Asked { Open { key: u64 }, Upload { key: u64 }, Shot { key: u64 }, Find { key: u64 }, Copy, Close { tab: str }, List, Profiles, SignIn { profile: str }, Other }
 struct Wait { id: u64, what: Asked }
 
-/// A screenshot as the sidecar sent it, base64 and PNG, on its way to `picture_loop`.
+/// A screenshot as the sidecar sent it, base64, on its way to `picture_loop`.
 pub struct Shot { key: u64, tab: str, frame: str, data: str }
 /// The same one as RGBA. No pixels means it could not be read.
 pub struct Picture { key: u64, tab: str, frame: str, pixels: Vec<u8>, w: u64, h: u64 }
 
 /// Unpacks screenshots on its own task, because a full window takes longer than a frame has.
-pub fn picture_loop(shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) {
+pub fn picture_loop(shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, bell: Bell) needs { std.os.Libc } {
     loop {
         let Shot { key, tab, frame, data } = try { shots.recv()? } catch { _ => return }
         let pic = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?.view_of(), image.Caps {})? } catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
@@ -19,6 +19,7 @@ pub fn picture_loop(shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Pi
         let h = pic.h.to_u64()
         let image.Image { pixels, .. } = move pic
         match pictures.try_send(Picture { key, tab, frame, pixels: move pixels, w, h }) { _ => () }
+        bell.ring()
     }
 }
 
@@ -36,6 +37,19 @@ pub struct WebHost {
 pub fn WebHost.new() -> WebHost { WebHost { child: Vec.new_linear<std.sys.IoChild>() } }
 
 const SHOT_NS: u64 = 100_000_000
+/// A page moves once so many screenshots in a row were new. Then it is sent as JPEG, which is much less to unpack, and a
+/// sharp one follows when it stands still.
+pub const MOVING: u64 = 2
+
+/// How to ask for the next screenshot of a page.
+pub fn WebTab.look(t: WebTab) -> str { if t.moves >= MOVING { ",\"format\":\"jpeg\",\"quality\":82" } else { ",\"format\":\"png\"" } }
+
+/// The sidecar answered. `is_new` is whether it had another picture. Asks for the sharp one right away once the page stands still.
+pub fn WebTab.took_shot(mut t: WebTab, is_new: bool) {
+    if is_new { t.moves += 1; return }
+    t.moves = 0
+    if t.is_quick { t.shot_at = 0 }
+}
 const LIST_NS: u64 = 500_000_000
 
 fn sidecar_path() -> str needs { std.sys.Env, std.sys.Process } {
@@ -150,6 +164,9 @@ pub fn WebHost.waiting(h: WebHost, what: Asked) -> bool {
     false
 }
 
+/// Whether the sidecar still has something to answer.
+pub fn WebHost.is_asked(h: WebHost) -> bool { !h.waits.is_empty() }
+
 /// Takes back a screenshot `picture_loop` is done with. Gives the web tab it goes in, unless its page closed or went
 /// out of sight since.
 pub fn WebHost.unpacked(mut h: WebHost, mut a: App, pic: Picture) -> Option<u64> {
@@ -157,6 +174,7 @@ pub fn WebHost.unpacked(mut h: WebHost, mut a: App, pic: Picture) -> Option<u64>
     let i = a.web_ix(pic.key)?
     if pic.pixels.is_empty() || a.web[i].tab != pic.tab || a.areas[a.at].find(.Web { key: pic.key }) is .None { return .None }
     a.web[i].seen = pic.frame.clone()
+    a.web[i].is_quick = a.web[i].asks_quick
     a.web[i].w = pic.w.to_f32() / a.scale
     a.web[i].h = pic.h.to_f32() / a.scale
     .Some(i)
@@ -208,7 +226,9 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channe
         if a.web[i].tab.is_empty() { continue }
         if now - a.web[i].shot_at >= SHOT_NS && !h.waiting(.Shot { key }) && !h.unpacking.contains(key) {
             a.web[i].shot_at = now
-            let _ = h.ask(.Shot { key }, "screenshot", "{\"tab\":${quoted(a.web[i].tab)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"since\":${quoted(a.web[i].seen)}}")
+            a.web[i].asks_quick = a.web[i].moves >= MOVING
+            let look = a.web[i].look()
+            let _ = h.ask(.Shot { key }, "screenshot", "{\"tab\":${quoted(a.web[i].tab)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"since\":${quoted(a.web[i].seen)}$look}")
         }
         if now - h.list_at >= LIST_NS && !h.waiting(.List) { h.list_at = now; let _ = h.ask(.List, "tabs.list", "{}") }
     }
@@ -274,8 +294,11 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
         }
         .Close { tab } => { if text_at(r, "tab").is_empty() { a.page_gone(tab) } else { a.page_stays(r) }; true }
         .Shot { key } => {
-            let data = text_at(r, "data")
             let .Some(i) = a.web_ix(key) else { return false }
+            let is_new = !flag_at(r, "unchanged")
+            a.web[i].took_shot(is_new)
+            if !is_new { return false }
+            let data = text_at(r, "data")
             if data.is_empty() { return false }
             shots.push(Shot { key, tab: a.web[i].tab.clone(), frame: text_at(r, "frame"), data })
             false

@@ -193,7 +193,20 @@ fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { 
     }
     // Nobody can allow a folder with keys from the Shell, so say that and not that it isn't allowed yet.
     d.check_not_secret(cwd)?
+    if worktree_at(cwd) is .Some(t) && d.is_open(t.repo) {
+        // The worktree can hold more than the folder in it that was asked for.
+        if touches(d.dir, t.top) || (!d.home.is_empty() && holds(t.top, d.home)) { fail Failure { message: "Agents don't work in ${t.top}, because keys or sign-ins are kept there." } }
+        d.check_not_secret(t.top)?
+        let here = d.clone()
+        here.policy.roots.push(cwd.clone())
+        return here
+    }
     fail Failure { message: one.core.device_link.FOLDER_NOT_ALLOWED.clone() }
+}
+
+/// Whether policy.json lets threads work in `dir`.
+priv fn Device.is_open(d: Device, dir: str) -> bool needs { std.sys.Fs } {
+    d.policy.roots.any({ root => holds(root, dir) }) || (d.thread_roots.any({ root => holds(d.full_folder(root), dir) }) && (try d.check_not_secret(dir)) is .Ok(_))
 }
 
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is

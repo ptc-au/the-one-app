@@ -99,7 +99,7 @@ priv fn ask_repo(app: AppServer, who: Who, id: str, needed: one.core.world.Role,
     let answer = said_by_device(app, asked)?
     if text_at(object_of(answer), "branch") is .Some(branch) {
         app.with_core(|mut c: Core| {
-            if c.memory.places.lookup(id) is .Some(p) { c.memory.places.insert(id.clone(), ThreadPlace { branch: branch.clone(), ..p }) }
+            if c.memory.places.lookup(id) is .Some(p) { c.memory.places.insert(id.clone(), ThreadPlace { branch: branch.clone(), ..p }); c.changed() }
         })
     }
     answer
@@ -146,6 +146,7 @@ priv fn new_thread_in_worktree(app: AppServer, who: Who, workspace: str, body: s
         let id = c.new_thread(who, workspace, merge_objects(body, object_of("{\"cwd\":${quoted(there)}}")))?
         let device = match c.node(id)? { .Some(n) => text_or(n.config(), "device", ""), .None => "" }
         c.memory.places.insert(id.clone(), ThreadPlace { device, branch: text_or(made, "branch", "") })
+        c.changed()
         id
     })?
 }
@@ -184,7 +185,7 @@ priv fn allow_folder(app: AppServer, who: Who, id: str, body: std.json.Value) ->
     app.with_core(|mut c: Core| {
         // The device tells about all its folders when it notices. Until then this one is known.
         let (folder, known) = (text_or(object_of(answer), "folder", path), c.memory.folders.lookup(id) ?? [])
-        if !known.contains(folder) { known.push(folder.clone()); c.memory.folders.insert(id.clone(), known) }
+        if !known.contains(folder) { known.push(folder.clone()); c.memory.folders.insert(id.clone(), known); c.changed() }
         c.audit(who.caller, "device.allow_folder", id)?
     })?
     json_ok(answer)

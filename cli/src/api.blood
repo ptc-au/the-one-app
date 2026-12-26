@@ -8,17 +8,33 @@ service Api {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure }
 }
 
-layer LiveApi(move server: str, move token: str): Api needs { http.Client } {
-    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { send_live(server, token, method, path, body)? }
+/// Waits at the server for a device's commands. Its own service, since it runs on another thread than all else.
+shareable service Mail {
+    /// The answer comes with the first command, or after `wait_ms` without one.
+    fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure }
 }
 
-priv fn send_live(server: str, token: str, method: http.Method, path: str, body: str) -> Reply needs { http.Client } fails { Failure } {
+layer LiveApi(move server: str, move token: str): Api, Mail needs { http.Client } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { send_live(server, token, method, path, body, http.ClientTimeout.default())? }
+    fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure } { send_live(server, token, .Get, poll_path(device_id, connection, wait_ms), "", poll_timeout(wait_ms))? }
+}
+
+fn poll_path(device_id: str, connection: i64, wait_ms: u64) -> str { "/relay/poll/${device_id}?connection=${connection}&wait=${wait_ms}" }
+
+/// A server that holds a poll for `wait_ms` gets as long as any other to answer after that.
+fn poll_timeout(wait_ms: u64) -> http.ClientTimeout {
+    let usual = http.ClientTimeout.default()
+    http.ClientTimeout { headers_ms: usual.headers_ms + wait_ms, total_ms: usual.total_ms + wait_ms, ..usual }
+}
+
+priv fn send_live(server: str, token: str, method: http.Method, path: str, body: str, timeout: http.ClientTimeout) -> Reply needs { http.Client } fails { Failure } {
     let req = http.ClientRequest.new(method, "${server}${path}")
     if !body.is_empty() { req = http.ClientRequest.with_json_body(move req, body) }
     if !token.is_empty() {
         req = http.ClientRequest.with_bearer(move req, token) ?? fail Failure { message: "the token has characters that can't be sent" }
     }
     req = http.ClientRequest.with_max_response_bytes(move req, 67_108_864)
+    req = http.ClientRequest.with_timeout(move req, timeout)
     try {
         let res = http.Client.execute(req)?
         Reply { status: res.status, text: std.text.from_utf8_lossy(res.bytes()) }

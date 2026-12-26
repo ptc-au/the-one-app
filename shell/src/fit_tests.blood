@@ -578,10 +578,15 @@ test "Share makes an invite for a workspace, with a link to copy" {
     take_action(mut a, "share.invite", "one", 200, "{\"code\":\"abc123\",\"expires_at\":1}")
     assert a.invite == "abc123" && a.invite_link() == "http://127.0.0.1:8780/invite?code=abc123"
     a.todo = []
-    provide { ui.WindowHost } { host_press(mut a, card.child("invite").child("copy-link")) }
+    provide { ui.WindowHost } { host_press(mut a, card.child("invites").child("abc123").child("copy")) }
     assert a.todo.find_index({ x => x is .CopyText { text } && text == "http://127.0.0.1:8780/invite?code=abc123" }) is .Some(_)
-    // The code alone opens nothing.
-    assert place_of(a, card.child("invite").child("copy-code")) is .None
+    // The next one can be made right away, and the last one shows by the start of its code.
+    let out = outline_of(a)
+    assert out.contains("Create invite") && out.contains("Pending invites") && out.contains("abc1… · Editor · 7d") && !out.contains("abc123")
+    // Core says the same one a moment later, and it still shows once.
+    a.world.invites.push(Invite { id: "abc123", workspace: "one", role: "editor", expires_at: a.now + 86_400_000 })
+    assert a.pending_invites().len() == 1 && outline_of(a).contains("abc1… · Editor · 1d")
+    a.world.invites = []
     // It was made for one role.
     send(mut a, .ShareRole { role: "viewer" })
     assert a.invite.is_empty()

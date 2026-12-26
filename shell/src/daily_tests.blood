@@ -300,16 +300,16 @@ test "a long list of models has a field to find one" {
     let g = a.areas[a.at].focused
     send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: g, thread: "s3" } })
     assert place_of(a, menu_field()) is .Some(_)
-    send(mut a, .ModelText { text: "MODEL 4" })
+    send(mut a, .MenuText { text: "MODEL 4" })
     assert a.menu_choices()[0].label == "Model 4" && a.menu_choices().len() == 12 && a.menu_at == .Some(0)
-    send(mut a, .ModelText { text: "maker 47" })
+    send(mut a, .MenuText { text: "maker 47" })
     assert [x.label.clone() for x in a.menu_choices()] == ["Model 47"]
     a.todo = []
     keys_on(mut a, menu_field(), .Enter)
     assert sent(a).contains("\"model\":\"maker/model-47\"") && a.menu is .None
     send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: g, thread: "s3" } })
     assert a.menu_choices().len() > 40
-    send(mut a, .ModelText { text: "zzz" })
+    send(mut a, .MenuText { text: "zzz" })
     assert a.menu_choices().len() == 1 && a.menu_choices()[0].msg is .None
 }
 

@@ -27,6 +27,11 @@ fn pin_rows(id: str, pinned: bool, favorite: bool, mut out: Vec<Choice>) {
     out.push(act(if pinned { "Unpin" } else { "Pin" }, .Pin { id: id.clone(), on: !pinned }))
 }
 
+/// Whether a menu starts with a field to find something in it.
+pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch }
+/// How tall the menu of branches gets before it scrolls.
+const BRANCHES_H: f32 = 420.0
+
 /// What a menu offers.
 fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     let group = m.group
@@ -140,6 +145,16 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         .Files => if a.repo_ix(m.about) is .Some(n) { for i in 0..a.repos[n].files.len() { out.push(Choice { label: file_label(a.repos[n].files, i), on: i == a.repos[n].at, msg: .Some(.File { repo: m.about.clone(), i }) }) } }
         .Branch => if a.repo_ix(m.about) is .Some(n) {
             let d = a.repos[n]
+            let query = a.menu_query.trim()
+            if !query.is_empty() {
+                let hits: Vec<(u64, Choice)> = []
+                for b in d.branches { hits.push((fit_of(query, b, ""), Choice { label: b.clone(), on: b == d.branch, msg: if b == d.branch { .None } else { .Some(.Switch { repo: d.dir.clone(), branch: b.clone() }) } })) }
+                for b in d.remotes { hits.push((fit_of(query, b, ""), act(b, .Switch { repo: d.dir.clone(), branch: b.clone() }))) }
+                best_first(hits, mut out)
+                if out.is_empty() { out.push(Choice { label: "No branch found" }) }
+                out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
+                return out
+            }
             out.push(Choice { label: "Branches", head: true })
             if !d.branches.contains(d.branch) { out.push(Choice { label: d.branch.clone(), on: true }) }
             for b in d.branches { out.push(Choice { label: b.clone(), on: b == d.branch, msg: if b == d.branch { .None } else { .Some(.Switch { repo: d.dir.clone(), branch: b.clone() }) } }) }
@@ -179,6 +194,12 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if !target.is_empty() && a.may_share(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
+            // A pane by itself has these in its header, and in a split there is no room for them.
+            if t.view is .Chat { .. } && a.areas[a.at].panes().len() > 1 {
+                out.push(act("Code", .CodeHere))
+                out.push(act("Terminal", .TermHere))
+            }
+            if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].branch.is_empty() { out.push(Choice { label: "Branch", note: a.repos[n].branch.clone(), msg: .Some(.OpenMenu { menu: Menu { kind: .Branch, about: repo.clone(), ..m.clone() } }) }) }
             if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
                 if a.web[i].can_forward { out.push(act("Forward", .Nav { key, what: "forward" })) }
@@ -291,6 +312,10 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
             let recent = [x.clone() for x in a.recent_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
             if !recent.is_empty() { out.push(Choice { label: "Recent folders", head: true }) }
             for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: file_name(recent[n]), note: recent[n].clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: recent[n].clone() }) }) }
+            // Then the ones that agents may work in on that computer.
+            let allowed = [x.clone() for x in a.allowed_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
+            if !allowed.is_empty() { out.push(Choice { label: "Allowed folders", head: true }) }
+            for x in allowed { out.push(Choice { label: file_name(x), note: x.clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: x.clone() }) }) }
             // Only before anything was said, because a thread can't move into one later.
             if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { thread: s.id.clone(), on: !s.worktree }) }) }
         }
@@ -303,6 +328,17 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
 }
 
 const RECENT_SHOWN: u64 = 6
+/// The folders that agents may work in on a computer.
+fn App.allowed_folders(a: App, device: str) -> Vec<str> {
+    for t in a.world.things { if t.id == device && t.machine is .Some(m) { return m.folders.clone() } }
+    []
+}
+/// The rows that fit what was typed, the best match first.
+fn best_first(hits: Vec<(u64, Choice)>, mut out: Vec<Choice>) {
+    let best: u64 = 0
+    for h in hits { best = std.num.max(best, h.0) }
+    while best > 0 { for h in hits { if h.0 == best { out.push(h.1.clone()) } }; best -= 1 }
+}
 
 /// The line above a row that takes something away.
 const CUT_H: f32 = 9.0
@@ -327,14 +363,14 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let rows = menu_rows(a, m, p)
     let r = a.rect_of(m.group)
     let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
-    let finds = m.kind == .Model
-    let w = std.num.min(if finds { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
+    let finds = m.kind.finds()
+    let w = std.num.min(if m.kind == .Model { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + a.band() + 2.0
-    let (y, tall) = menu_place(if finds { std.num.min(all, MODELS_H) } else { all }, start, m.up, a.h)
+    let (y, tall) = menu_place(if finds { std.num.min(all, if m.kind == .Branch { BRANCHES_H } else { MODELS_H }) } else { all }, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
     let over = v.style(ui.Style { overlay: true })
     v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
@@ -367,13 +403,13 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
 fn menu_typed(a: App, mut v: ui.View<Msg>, m: Menu, h: f32) {
     v.col("any", ui.Box { w: .Fill, h: px(h), pad: ui.Insets.all(4.0), gap: 4.0 }) { mut v =>
         v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-            if m.kind == .Model {
+            if m.kind.finds() {
                 v.stack("text", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-                    entry(mut v, "field", "Search models…", a.model_query, 34.0, 13.0, BG, 8.0) { move text => Msg.ModelText { text } }
+                    entry(mut v, "field", if m.kind == .Branch { "Search branches…" } else { "Search models…" }, a.menu_query, 34.0, 13.0, BG, 8.0) { move text => Msg.MenuText { text } }
                     v.on_key(.Enter, ui.Mods {}, .MenuRun)
                     v.on_key(.Escape, ui.Mods {}, .CloseMenu)
                     // With something typed, the arrow moves the caret.
-                    if a.model_query.is_empty() && a.has_efforts(m.thread) { v.on_key(.Right, ui.Mods {}, .OpenPicker { thread: m.thread.clone(), kind: .Effort }) }
+                    if m.kind == .Model && a.menu_query.is_empty() && a.has_efforts(m.thread) { v.on_key(.Right, ui.Mods {}, .OpenPicker { thread: m.thread.clone(), kind: .Effort }) }
                 }
                 return
             }

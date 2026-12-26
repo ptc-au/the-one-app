@@ -1,7 +1,8 @@
 /// The Shell's side of Core's HTTP API. It runs on its own task so a slow server never holds up a frame.
 ///
 /// `GET /api/shell/snapshot` returns the whole picture (see `World`). With `?active=<thread>` only that thread has all its
-/// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/thread/{id}/message/{message}` returns one message in full.
+/// messages. With `since`, the `ETag` of the last one, it answers 304 when nothing changed, and with `wait` it first waits
+/// up to so many ms for something to change. `GET /api/shell/thread/{id}/message/{message}` returns one message in full.
 /// `GET /api/shell/search?q=<words>&limit=20` returns `{"results": [{"kind", "id", "title", "workspace", "snippet"}]}`, where `id`
 /// is a thread or a Thing.
 /// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
@@ -55,9 +56,10 @@
 namespace one.shell
 
 pub enum Job {
-    /// `etag` is that of the last snapshot, or empty. `active` is the one thread on screen, or nothing when all of them
-    /// need their messages. `offset` is how many minutes this computer's clock is ahead of UTC.
-    Snapshot { etag: str, active: Option<str>, offset: i64 }
+    /// `since` is the mark of the last snapshot, or empty. `active` is the one thread on screen, or nothing when all of them
+    /// need their messages. `offset` is how many minutes this computer's clock is ahead of UTC. `wait` is how many ms Core
+    /// may take until something changes. `turn` counts these questions: an answer to an older one is not needed any more.
+    Snapshot { since: str, active: Option<str>, offset: i64, wait: u64, turn: u64 }
     Action { action: str, id: str, body: str }
     Whole { thread: str, message: str }
     /// The revisions of a file.
@@ -91,69 +93,171 @@ fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.
 /// `pixels` is the icon of a website, ready to draw. Every other answer is `text`.
 pub struct Answer { job: Job, status: u64, text: str, etag: str, pixels: Vec<u8> = [] }
 
-pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
+/// How soon to ask again when Core didn't answer.
+pub const RETRY_NS: u64 = 2_500_000_000
+/// How long Core may wait for something to change before it answers.
+pub const WATCH_MS: u64 = 20_000
+
+/// The question to Core about what is new. There is always one out, and Core answers it when something changes.
+pub struct Watch {
+    /// The mark of the last snapshot. It only counts for the same person, `active` and `offset`.
+    since: str = ""
+    active: Option<str> = .Some("")
+    offset: i64 = 0
+    /// The number of the last question, when it went, how long Core may wait with it, and whether it is still out.
+    turn: u64 = 0
+    asked: u64 = 0
+    wait: u64 = 0
+    is_out: bool = false
+    /// When the next one goes. 0 is right now, even when one is still out.
+    next: u64 = 0
+}
+
+/// Asks again right away. The one that is out ends, and its answer doesn't count.
+pub fn Watch.hurry(mut w: Watch) { w.next = 0 }
+/// The same, but for everything and not only what is new.
+pub fn Watch.restart(mut w: Watch) { w.since = ""; w.next = 0 }
+pub fn Watch.is_due(w: Watch, now: u64) -> bool { w.next == 0 || (!w.is_out && now >= w.next) }
+
+/// The next question. Another thread on screen, or a clock in another time zone, needs a whole snapshot.
+pub fn Watch.ask(mut w: Watch, now: u64, active: Option<str>, offset: i64, is_live: bool) -> Job {
+    if active != w.active || offset != w.offset { w.since = "" }
+    w.active = active.clone()
+    w.offset = offset
+    w.turn += 1
+    w.asked = now
+    w.next = now + RETRY_NS
+    // Whether the server is back is good to know right away.
+    w.wait = if is_live && !w.since.is_empty() { WATCH_MS } else { 0 }
+    w.is_out = true
+    .Snapshot { since: w.since.clone(), active: active.clone(), offset, wait: w.wait, turn: w.turn }
+}
+
+/// Core answered. False when it is the answer to an older question.
+pub fn Watch.took(mut w: Watch, turn: u64) -> bool {
+    if turn != w.turn || w.next == 0 { return false }
+    w.is_out = false
+    true
+}
+
+/// Plans the next question, `gap` after the last one at the soonest. `mark` is what the answer to that had. A server that
+/// doesn't wait, or doesn't answer, would be asked without end.
+pub fn Watch.plan(mut w: Watch, now: u64, mark: str, had: str, is_live: bool, gap: u64) {
+    let hasty = w.wait > 0 && mark == had && now - w.asked < w.wait * 500_000
+    w.next = if !is_live || hasty { now + RETRY_NS } else { w.asked + gap }
+}
+
+/// Wakes the window from another task, so that an answer shows at once. The window waits for the other end of `fd`.
+@derive(Copy) pub struct Bell { fd: i32 = -1 }
+
+/// Say this after something was put in a channel that the window reads.
+pub fn Bell.ring(b: Bell) needs { std.os.Libc } {
+    if b.fd < 0 { return }
+    let fd = std.os.from_raw(b.fd)
+    // When it can't take any more, the window is about to wake up anyway.
+    let _ = try std.os.send(fd, b"!")
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Answers one question after the other.
+pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc } {
     let using = token.clone()
     let server = first.clone()
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         if job is .Token { server: there, token: other } { using = other.clone(); server = there.clone(); continue }
-        let req = match job {
-            .Token { .. } => continue
-            .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
-            .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
-            .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
-            .Repo { ask } => {
-                let thread = far_thread(ask.repo)
-                match ask.what {
-                    .Changes => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=changes")
-                    .Files => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=files")
-                    .Read { path } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=read&path=${path_part(path)}")
-                    .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
-                    .Commits => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commits")
-                    .Show { sha } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commit&sha=${path_part(sha)}")
-                    .Branches => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branches")
-                    .Switch { branch } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(branch)}}")
-                    .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")
-                    .RemoveWorktree => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"worktree.remove\",\"id\":${quoted(thread)}}")
-                    // Nothing here asks these of another computer.
-                    .Discard { .. } | .NewWorktree { .. } => continue
-                    .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
-                    .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
-                    .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
-                }
-            }
-            .Snapshot { active, .. } => http.ClientRequest.get("$server/api/shell/snapshot${match active { .Some(id) => "?active=${path_part(id)}", .None => "" }}")
-            // The things that the Shell's own actions have no word for.
-            .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
-            .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
-            .Action { action, .. } if action == "auth.connect-code" => http.ClientRequest.post("$server/api/auth/connect-code").with_json_body("{}")
-            .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
-            .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
-            .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }
-            .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
-            .Me => http.ClientRequest.get("$server/api/auth/me")
-            .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
-            .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
-            .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
-            .Exchange { server: other, code } => http.ClientRequest.post("$other/api/auth/exchange-code").with_json_body("{\"code\":${quoted(code)}}")
-            .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
-            .History { thing } => http.ClientRequest.get("$server/api/shell/thing/${path_part(thing)}/history")
-            .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
-        }
-        // Core's token goes to nobody else, such as the website that an icon comes from.
-        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } || job is .Exchange { .. } || (job is .Favicon { thing, .. } && page_icon(thing).is_some()) { "" } else { using.clone() }
-        if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return } }
-        if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
-        if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
-        // Core looks for an icon for a few seconds, and nothing is lost when that takes longer.
-        req = req.with_timeout(if job is .Favicon { .. } { http.ClientTimeout { connect_ms: 2000, headers_ms: 9000, total_ms: 10000, idle_ms: 9000 } } else { http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 } })
-        let got = http.Client.execute_all([move req], 1)
-        let answer = match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
-            .Some(.Ok(resp)) => if job is .Favicon { side, .. } { let pixels: Vec<u8> = if resp.status == 200 { icon_of(resp.body.view_of(), side) } else { [] }; Answer { job: move job, status: resp.status.to_u64(), text: "", etag: "", pixels } } else { Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: resp.headers.get("ETag") ?? "" } }
-            _ => Answer { job: move job, status: 0, text: "", etag: "" }
-        }
+        let .Some(answer) = ask_core(server, using, move job) else { continue }
         if answer.job is .SignIn { server: there, token: other } && answer.status == 200 { using = other.clone(); server = there.clone() }
         match answers.try_send(move answer) { _ => () }
+        bell.ring()
+    }
+}
+
+/// Asks what is new. Core can take 20 seconds to answer that, so a newer question ends the one before it.
+pub fn watch_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc } {
+    let using = token.clone()
+    let server = first.clone()
+    let job = try { jobs.recv()? } catch { _ => return }
+    loop {
+        let next: Option<Job> = .None
+        if job is .Token { server: there, token: other } {
+            using = other.clone()
+            server = there.clone()
+            next = try { .Some(jobs.recv()?) } catch { _ => .None }
+        } else {
+            scope {
+                let asking = fork {
+                    if ask_core(server, using, job.clone()) is .Some(answer) && !std.tasks.scope_cancelled() { match answers.try_send(answer.clone()) { _ => () }; bell.ring() }
+                }
+                next = try { .Some(jobs.recv()?) } catch { _ => .None }
+                std.tasks.Task.cancel(move asking)
+            }
+        }
+        let .Some(x) = move next else { return }
+        job = move x
+    }
+}
+
+/// The answer to one question, or nothing when it can't be asked.
+fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { http.Client } {
+    let req = match job {
+        .Token { .. } => return .None
+        .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
+        .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
+        .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
+        .Repo { ask } => {
+            let thread = far_thread(ask.repo)
+            match ask.what {
+                .Changes => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=changes")
+                .Files => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=files")
+                .Read { path } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=read&path=${path_part(path)}")
+                .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
+                .Commits => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commits")
+                .Show { sha } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commit&sha=${path_part(sha)}")
+                .Branches => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branches")
+                .Switch { branch } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(branch)}}")
+                .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")
+                .RemoveWorktree => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"worktree.remove\",\"id\":${quoted(thread)}}")
+                // Nothing here asks these of another computer.
+                .Discard { .. } | .NewWorktree { .. } => return .None
+                .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
+                .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
+                .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
+            }
+        }
+        .Snapshot { active, since, wait, .. } => http.ClientRequest.get("$server/api/shell/snapshot?wait=$wait${match active { .Some(id) => "&active=${path_part(id)}", .None => "" }}${if since.is_empty() { "" } else { "&since=${path_part(since)}" }}")
+        // The things that the Shell's own actions have no word for.
+        .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
+        .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
+        .Action { action, .. } if action == "auth.connect-code" => http.ClientRequest.post("$server/api/auth/connect-code").with_json_body("{}")
+        .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
+        .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+        .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }
+        .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
+        .Me => http.ClientRequest.get("$server/api/auth/me")
+        .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
+        .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
+        .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
+        .Exchange { server: other, code } => http.ClientRequest.post("$other/api/auth/exchange-code").with_json_body("{\"code\":${quoted(code)}}")
+        .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
+        .History { thing } => http.ClientRequest.get("$server/api/shell/thing/${path_part(thing)}/history")
+        .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
+    }
+    // Core's token goes to nobody else, such as the website that an icon comes from.
+    let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } || job is .Exchange { .. } || (job is .Favicon { thing, .. } && page_icon(thing).is_some()) { "" } else { using.clone() }
+    if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return .None } }
+    if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return .None } }
+    let ms: u64 = match job {
+        .Snapshot { wait, .. } => wait + 10000
+        // Core looks for an icon for a few seconds, and nothing is lost when that takes longer.
+        .Favicon { .. } => 9000
+        _ => 15000
+    }
+    req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 5000, idle_ms: ms })
+    let got = http.Client.execute_all([move req], 1)
+    match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
+        .Some(.Ok(resp)) => if job is .Favicon { side, .. } { let pixels: Vec<u8> = if resp.status == 200 { icon_of(resp.body.view_of(), side) } else { [] }; Option.Some(Answer { job: move job, status: resp.status.to_u64(), text: "", etag: "", pixels }) } else { Option.Some(Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: (resp.headers.get("ETag") ?? "").replace("\"", "") }) }
+        _ => Option.Some(Answer { job: move job, status: 0, text: "", etag: "" })
     }
 }
 

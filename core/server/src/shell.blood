@@ -23,17 +23,99 @@ priv const STUCK_MS: i64 = 60_000
 priv const HOME_ROW: str = "home:"
 
 /// `GET /api/shell/snapshot`. With `?active=<thread id>` only that thread has all its messages, and the others have their
-/// last `PREVIEW_MESSAGES`. A caller who names the `ETag` it has gets a 304 while nothing changed.
+/// last `PREVIEW_MESSAGES`.
+///
+/// Its `rev` is in `ETag` and `X-One-Rev` too. A caller who sends that back as `since`, or in `If-None-Match`, gets a 304
+/// while nothing changed, and with `wait` that answer takes up to so many ms, so that news arrives as it happens. A `rev`
+/// is only good for the same person, `active` and clock offset.
+priv const MAX_SNAP_CACHE: u64 = 256
+
+priv fn snap_cache_key(who: Who, active: Option<str>, asked_at: str, offset: i64) -> str {
+    let who_key = match who.caller {
+        .Agent { thread_id, .. } => "a:${who.user_id}:${thread_id}",
+        _ => "u:${who.user_id}",
+    }
+    let active_key = match active {
+        .Some(id) => "s:${id}",
+        .None => "n",
+    }
+    "${who_key}\n${active_key}\n${asked_at}\n${offset}"
+}
+
+priv fn Core.any_expired_layout(c: Core) -> bool needs { std.sys.Clock } {
+    let now = now_ms()
+    c.memory.layouts.values_view().any({ l => l.expires_at <= now })
+}
+
+pub fn Core.cached_snapshot(mut c: Core, who: Who, active: Option<str>, asked_at: str, offset: i64) -> Option<(str, u64)> needs { std.sys.Clock } {
+    let rev = c.world_rev()
+    let online = c.hub.online_changes()
+    if c.memory.snap_rev != rev || c.memory.snap_online != online {
+        c.memory.snap_cache.clear()
+        c.memory.snap_rev = rev
+        c.memory.snap_online = online
+        return .None
+    }
+    if c.any_expired_layout() { return .None }
+    match c.memory.snap_cache.lookup(snap_cache_key(who, active, asked_at, offset)) {
+        .Some(body) => .Some((body, rev)),
+        .None => .None,
+    }
+}
+
+pub fn Core.remember_snapshot(mut c: Core, who: Who, active: Option<str>, asked_at: str, offset: i64, rev: u64, body: str) {
+    if c.world_rev() != rev { return }
+    let online = c.hub.online_changes()
+    if c.memory.snap_rev != rev || c.memory.snap_online != online {
+        c.memory.snap_cache.clear()
+        c.memory.snap_rev = rev
+        c.memory.snap_online = online
+    }
+    if c.memory.snap_cache.len() >= MAX_SNAP_CACHE { c.memory.snap_cache.clear() }
+    c.memory.snap_cache.insert(snap_cache_key(who, active, asked_at, offset), body.clone())
+}
+
+pub fn Core.has_stale_widgets(mut c: Core, who: Who, offset: i64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    for n in c.visible(who.caller)? {
+        if c.shape_of(n.type_id).calls.contains("render") && !c.is_drawn(who, n, offset) { return true }
+    }
+    false
+}
+
 priv fn snapshot(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
-    draw_widgets(app, who)?
     // Only for what it says on the screen, so a Host header that makes no sense is no reason to fail.
     let asked_at = match try origin_of(req) { .Ok(o) => o.text.clone(), .Err(_) => "" }
-    let json = app.with_core(|mut c: Core| -> str { c.snapshot_json(who, query_value(req, "active"), asked_at)? })?
-    let tag = "\"${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(json))}\""
-    let is_same = false
-    for known in (req.header("If-None-Match") ?? "").split(",") { if after(known.trim(), "W/") == tag { is_same = true } }
-    let res = if is_same { http.Response.empty(304) } else { json_ok(json) }
-    (move res).with_header("ETag", tag).with_header("Cache-Control", "private, no-cache")
+    let active = query_value(req, "active")
+    let offset = app.utc_offset_minutes()
+    let fast = app.with_core(|mut c: Core| -> Option<(Option<str>, u64)> {
+        let rev = c.world_rev()
+        if knows_rev(req, rev) { return .Some((.None, rev)) }
+        match c.cached_snapshot(who, active, asked_at, offset) {
+            .Some((body, r)) => .Some((.Some(body), r)),
+            .None => .None,
+        }
+    })
+    if fast is .Some((.None, rev)) { return with_rev(http.Response.empty(304), rev) }
+    if fast is .Some((.Some(body), rev)) { return with_rev(json_ok(body), rev) }
+    draw_widgets(app, who)?
+    let (body, rev) = app.with_core(|mut c: Core| -> (str, u64) {
+        if c.cached_snapshot(who, active, asked_at, offset) is .Some((hit, r)) { return (hit, r) }
+        let json = c.snapshot_json(who, active, asked_at)?
+        let rev = c.world_rev()
+        let body = "{\"rev\":${rev},${json[1..json.len()]}"
+        c.remember_snapshot(who, active, asked_at, offset, rev, body.clone())
+        (body, rev)
+    })?
+    with_rev(json_ok(body), rev)
+}
+
+/// Whether `rev` is the one the caller has already.
+priv fn knows_rev(req: http.Request, rev: u64) -> bool {
+    query_value(req, "since") == .Some("${rev}") || (req.header("If-None-Match") ?? "").split(",").any({ t => after(t.trim(), "W/") == "\"${rev}\"" })
+}
+
+priv fn with_rev(move res: http.Response, rev: u64) -> http.Response {
+    (move res).with_header("ETag", "\"${rev}\"").with_header("X-One-Rev", "${rev}").with_header("Cache-Control", "private, no-cache")
 }
 
 /// Draws the widgets this person sees whose drawing is missing or old. One that another request is drawing already is
@@ -49,7 +131,7 @@ priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } 
     })?
     let start = now_ms()
     for n in stale {
-        if now_ms() - start > DRAW_BUDGET_MS { break }
+        if now_ms() - start > DRAW_BUDGET_MS { app.with_core(|mut c: Core| { c.memory.is_undrawn = true }); break }
         let size = widget_size(n)
         let mark = std.sync.next_unique_id()
         if !app.with_core(|mut c: Core| -> bool { c.start_drawing(who, n, mark) }) { continue }
@@ -61,7 +143,11 @@ priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } 
                 try { host.call_thing(call)?.value_json }
             })
         // An event it follows may have come in while it was drawn. Then what it shows is old already.
-        let is_current = app.with_core(|mut c: Core| -> bool { c.end_drawing(who, n, mark) })
+        let is_current = app.with_core(|mut c: Core| -> bool {
+            let is_current = c.end_drawing(who, n, mark)
+            if drawn is .None || !is_current { c.memory.is_undrawn = true }
+            is_current
+        })
         let .Some(out) = drawn else { break }
         if out is .Err(e) && e.kind == .TimedOut {
             app.with_core(|mut c: Core| { c.keep_stuck(who, n, offset) })
@@ -110,15 +196,20 @@ pub fn Core.is_drawn(c: Core, who: Who, n: Node, offset: i64) -> bool needs { st
 
 pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str, offset: i64) needs { std.sys.Clock } {
     let seconds = std.num.clamp(int_at(n.config(), "refresh_seconds") ?? DEFAULT_REFRESH_S, 5, 86_400)
-    c.memory.layouts.insert(layout_key(who, n.id), Layout {
-        json: json.clone(), made_from: made_from(n, offset), expires_at: now_ms() + seconds * 1000,
-    })
+    c.put_layout(who, n, move Layout { json: json.clone(), made_from: made_from(n, offset), expires_at: now_ms() + seconds * 1000 })
+}
+
+priv fn Core.put_layout(mut c: Core, who: Who, n: Node, move layout: Layout) {
+    let key = layout_key(who, n.id)
+    let is_same = match c.memory.layouts.get_view(key) { .Some(old) => old.json == layout.json, .None => false }
+    if !is_same { c.changed() }
+    c.memory.layouts.insert(key, layout)
 }
 
 /// Remembers that the widget's code didn't finish, until `STUCK_MS` is over or someone changes the widget.
 pub fn Core.keep_stuck(mut c: Core, who: Who, n: Node, offset: i64) needs { std.sys.Clock } {
     let said = "This takes too long to draw. It tries again in a minute."
-    c.memory.layouts.insert(layout_key(who, n.id), Layout {
+    c.put_layout(who, n, move Layout {
         json: "{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"style\":\"title\",\"text\":${quoted(n.title)}},${text_layout(said)}]}",
         made_from: made_from(n, offset), expires_at: now_ms() + STUCK_MS, is_stuck: true,
     })
@@ -144,14 +235,72 @@ pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
     for key in gone {
         if !(c.memory.layouts.get_view(key) is .Some(l) && l.is_stuck) { let _ = c.memory.layouts.remove(key) }
         let _ = c.memory.drawing.remove(key)
+        c.changed()
     }
 }
 
 /// Without `active` every thread has all its messages. `asked_at` is the address the request came in on.
 pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: str) -> str needs { Base } fails { Fault } {
-    let all = c.visible(who.caller)?
+    let world = try { one.core.world.visible_world(mut c.store, who.caller)? } catch { e => fail store_fault(e) }
+    let all_workspaces = world.all_workspaces.clone()
+    let roles = world.roles.clone()
+    let ws_by_id: Map<str, one.core.store.Workspace> = Map.new()
+    let has_archived_ws = false
+    for w in all_workspaces {
+        if w.archived_at.is_some() { has_archived_ws = true }
+        ws_by_id.insert(w.id.clone(), w.clone())
+    }
+    let thing_updated: Map<str, i64> = Map.new()
+    for t in world.all_things { thing_updated.insert(t.id.clone(), t.updated_at) }
+    let all = c.nodes_of_world(world)?
     let top = c.top_workspace()?
     let open = [n.id.clone() for n in all if n.is_workspace]
+    let open_set: Map<str, bool> = Map.new()
+    for id in open { open_set.insert(id.clone(), true) }
+
+    // Batch-load reference tables once instead of N+1 per workspace/device/member.
+    let all_users = try { c.store.list_users()? } catch { e => fail store_fault(e) }
+    let users_by_id: Map<str, one.core.store.User> = Map.new()
+    for u in all_users { users_by_id.insert(u.id.clone(), u.clone()) }
+    let all_groups = try { c.store.list_groups()? } catch { e => fail store_fault(e) }
+    let group_names: Map<str, str> = Map.new()
+    for g in all_groups { group_names.insert(g.id.clone(), g.name.clone()) }
+    let ws_roles: Map<str, Vec<one.core.store.RoleRow>> = Map.new()
+    for r in try { c.store.list_all_workspace_roles()? } catch { e => fail store_fault(e) } {
+        let list = ws_roles.lookup(r.target_id) ?? []
+        list.push(r.clone())
+        ws_roles.insert(r.target_id.clone(), move list)
+    }
+    let invites_by_ws: Map<str, Vec<one.core.store.Invite>> = Map.new()
+    for inv in try { c.store.list_active_invites(now_ms())? } catch { e => fail store_fault(e) } {
+        let list = invites_by_ws.lookup(inv.workspace_id) ?? []
+        list.push(inv.clone())
+        invites_by_ws.insert(inv.workspace_id.clone(), move list)
+    }
+    let all_devices = try { c.store.list_all_devices()? } catch { e => fail store_fault(e) }
+    let devices_by_id: Map<str, one.core.store.Device> = Map.new()
+    for d in all_devices { devices_by_id.insert(d.id.clone(), d.clone()) }
+
+    let user = match users_by_id.lookup(who.user_id) {
+        .Some(u) => u,
+        .None => try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) },
+    }
+    let is_net_owner = match who.caller { .Server => true, .User { .. } => user.is_owner, .Agent { .. } => false }
+
+    // Pre-index subagent helper threads once so thread_json avoids an O(threads * nodes) config re-parse.
+    let helpers_by_parent: Map<str, Vec<str>> = Map.new()
+    for h in all {
+        if !h.is_workspace { continue }
+        if !h.config_toml.contains("parent_thread") && !h.data_json.contains("parent_thread") { continue }
+        let hc = h.config()
+        if text_at(hc, "parent_thread") is .Some(pid) {
+            let entry = "{\"id\":${quoted(h.id)},\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(hc, "driver", ""))},\"status\":${quoted(text_or(hc, "status", "idle"))}}"
+            let list = helpers_by_parent.lookup(pid) ?? []
+            list.push(entry)
+            helpers_by_parent.insert(pid, move list)
+        }
+    }
+
     let workspaces: Vec<str> = []
     let things: Vec<str> = []
     let members: Vec<str> = []
@@ -159,43 +308,71 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let widgets: Vec<str> = []
     let invites: Vec<str> = []
     let server = c.address(asked_at)
-    let named: Vec<str> = []
-    let roles = try { one.core.world.visible_roles(mut c.store, who.caller)? } catch { e => fail store_fault(e) }
+    let named: Map<str, bool> = Map.new()
     // Why a device doesn't take this person's messages, or `""`, by its name or id.
     let refusals: Map<str, str> = Map.new()
+    let fingerprints: Map<str, str> = Map.new()
     for n in all {
         let role = roles.lookup(n.id) ?? .None
+        let shape = c.shape_of(n.type_id)
+        let ws_config: Option<std.json.Value> = .None
+        let is_th = false
+        if n.is_workspace && n.type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf {
+            let cfg = n.config()
+            is_th = text_at(cfg, "driver").is_some()
+            ws_config = .Some(cfg)
+        }
         // Someone may see a Thing or thread without the workspace it's in. Then that one gets a name, and nothing else. The
         // closed ones further up are left out, because there is nothing in them for this person.
         let place = n.parent_id ?? ""
-        if (!n.is_workspace || c.is_thread(n)) && !open.contains(place) && !named.contains(place) {
+        if (!n.is_workspace || is_th) && !open_set.contains(place) && !named.contains(place) {
             for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { place })? } catch { e => fail store_fault(e) } {
                 if w.id != place { continue }
-                named.push(w.id.clone())
-                workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, .None, open, top))
+                named.insert(w.id.clone(), true)
+                workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, .None, open_set, top))
             }
         }
-        if n.is_workspace && c.is_thread(n) {
-            let device = text_or(n.config(), "device", "")
+        if is_th {
+            let config = ws_config ?? n.config()
+            let device = text_or(config, "device", "")
             if refusals.lookup(device) is .None { refusals.insert(device.clone(), c.device_refusal(who.user_id, device)?) }
             // What `send_from_shell` asks for.
             let no_send = if who.caller is .Agent { .. } { "Only a person can send messages here" }
                 else if role < .Editor { "You have ${capitalized(role.name())} access" }
                 else { refusals.lookup(device) ?? "" }
-            threads.push(c.thread_json(n, all, role, no_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
-            for i in c.invites_json(who, n.id, server)? { invites.push(i.clone()) }
-            for m in c.members_json(n.id)? { members.push(m.clone()) }
+            let is_priv = match ws_by_id.get_view(n.id) { .Some(w) => w.is_private, .None => false }
+            let cfg_updated = if n.config_thing.is_empty() { 0 } else { thing_updated.lookup(n.config_thing) ?? 0 }
+            let helpers = helpers_by_parent.lookup(n.id) ?? []
+            threads.push(c.thread_json_with(n, config, is_priv, cfg_updated, helpers, role, no_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
+            if !(who.caller is .Agent { .. }) && role >= .Admin && invites_by_ws.get_view(n.id) is .Some(inv_list) {
+                for inv in inv_list.view_of() {
+                    let by = one.core.world.Caller.User { user_id: inv.created_by.clone() }
+                    if c.role(by, n.id)? < .Admin { continue }
+                    let by_name = match users_by_id.get_view(inv.created_by) { .Some(u) => u.name.clone(), .None => "" }
+                    invites.push("{\"id\":${quoted(inv.code)},\"workspace\":${quoted(n.id)},\"code\":${quoted(inv.code)},\"role\":${quoted(inv.role)},\"created_at\":${inv.created_at},\"expires_at\":${inv.expires_at},\"by\":${quoted(by_name)},\"link\":${quoted(invite_link(server, inv.code))}}")
+                }
+            }
+            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, mut members)
             continue
         }
         if n.is_workspace {
-            let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
-            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, role, open, top))
-            for i in c.invites_json(who, n.id, server)? { invites.push(i.clone()) }
-            for m in c.members_json(n.id)? { members.push(m.clone()) }
+            let w = match ws_by_id.lookup(n.id) {
+                .Some(w) => w,
+                .None => try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) },
+            }
+            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, role, open_set, top))
+            if !(who.caller is .Agent { .. }) && role >= .Admin && invites_by_ws.get_view(n.id) is .Some(inv_list) {
+                for inv in inv_list.view_of() {
+                    let by = one.core.world.Caller.User { user_id: inv.created_by.clone() }
+                    if c.role(by, n.id)? < .Admin { continue }
+                    let by_name = match users_by_id.get_view(inv.created_by) { .Some(u) => u.name.clone(), .None => "" }
+                    invites.push("{\"id\":${quoted(inv.code)},\"workspace\":${quoted(n.id)},\"code\":${quoted(inv.code)},\"role\":${quoted(inv.role)},\"created_at\":${inv.created_at},\"expires_at\":${inv.expires_at},\"by\":${quoted(by_name)},\"link\":${quoted(invite_link(server, inv.code))}}")
+                }
+            }
+            push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, mut members)
             continue
         }
         let config = n.config()
-        let shape = c.shape_of(n.type_id)
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
         // Browsers can't send a token, so the address itself opens the page.
         let has_screen = !is_secret && !text_or(config, "ui_code", "").is_empty()
@@ -203,7 +380,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         let url = if has_screen { blood_ui_url.clone() } else if serves_pages(shape, config) { c.page_url(who, n.id)? } else { text_or(config, "url", "") }
         // Only for those that have one, such as the folder of a repo.
         let path = text_or(config, "path", "")
-        let place = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
+        let place_attr = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
         // Only for a file, so the Shell knows how to open it.
         let mime = text_or(config, "mime", "")
         let kind = if mime.is_empty() || is_secret { "" } else { ",\"mime\":${quoted(mime)}" }
@@ -212,30 +389,97 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         let content = if blob.is_empty() || is_secret { "" } else { ",\"blob\":${quoted(blob)},\"size\":${int_at(config, "size") ?? 0}" }
         let runtime = if runs_blood(config) { ",\"runtime\":\"blood\"" } else { "" }
         let screen = if has_screen { ",\"has_blood_ui\":true,\"blood_ui_url\":${quoted(blood_ui_url)}" } else { "" }
-        let device = if n.type_id == one.core.store.DEVICE { c.device_members(who, n.id)? } else { "" }
+        let device = if n.type_id == one.core.store.DEVICE {
+            match devices_by_id.get_view(n.id) {
+                .Some(d) => {
+                    let is_dev_own = d.user_id == who.user_id && !(who.caller is .Agent { .. })
+                    let folders = if is_dev_own || is_net_owner { c.memory.folders.lookup(n.id) ?? [] } else { [] }
+                    let drivers = [text_or(object_of(a), "driver", "") for a in c.memory.catalogs.lookup(n.id) ?? [] if bool_at(object_of(a), "ready") ?? true]
+                    let fp = match fingerprints.lookup(d.id) {
+                        .Some(f) => f,
+                        .None => { let f = fingerprint(d); fingerprints.insert(d.id.clone(), f.clone()); f }
+                    }
+                    ",\"device_id\":${quoted(n.id)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${d.status == "active" && c.is_online(n.id)},\"fingerprint\":${quoted(fp)},\"drivers\":${json_list([quoted(name) for name in drivers])},\"folders\":${json_list([quoted(p) for p in folders])},\"is_owner\":${is_dev_own}"
+                },
+                .None => "",
+            }
+        } else { "" }
         // Only for what tells agents what to do, since that counts only while its signature does.
         let signature = if shape.is_signed { ",\"signature_note\":${quoted(c.signature_note(who, n)?)}" } else { "" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"pinned\":${n.pinned},\"favorite\":${n.favorite}${place}${kind}${content}${runtime}${screen}${device}${signature}}")
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"pinned\":${n.pinned},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
-            let place = n.parent_id ?? ""
+            let wplace = n.parent_id ?? ""
             let placements = text_list(config, "placements")
             let rest = "\"title\":${quoted(n.title)},\"placements\":${json_list([quoted(p) for p in placements])},\"layout\":${layout}}"
-            widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(place)},${rest}")
+            widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(wplace)},${rest}")
             if placements.contains("home") {
-                let root = try { c.store.get_workspace(place)?.path_ids()[0].clone() } catch { e => fail store_fault(e) }
-                if root != place { widgets.push("{\"id\":${quoted("${HOME_ROW}${n.id}")},\"workspace\":${quoted(root)},${rest}") }
+                let root = match ws_by_id.get_view(wplace) {
+                    .Some(w) => w.path_ids()[0].clone(),
+                    .None => try { c.store.get_workspace(wplace)?.path_ids()[0].clone() } catch { e => fail store_fault(e) },
+                }
+                if root != wplace { widgets.push("{\"id\":${quoted("${HOME_ROW}${n.id}")},\"workspace\":${quoted(root)},${rest}") }
             }
         }
     }
-    let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
-    let (devices, grants) = c.devices_json(who, all)?
+    // Build devices, grants, and catalog from already-loaded devices & users.
+    let node_parent: Map<str, str> = Map.new()
+    for n in all { node_parent.insert(n.id.clone(), n.parent_id.clone() ?? "") }
+    let devices: Vec<str> = []
+    let grants: Vec<str> = []
+    let catalog_items: Vec<str> = []
+    for d in all_devices {
+        if d.user_id == who.user_id && d.status == "active" {
+            if c.memory.catalogs.get_view(d.id) is .Some(agents) {
+                for a in agents.view_of() { catalog_items.push(a.clone()) }
+            }
+        }
+        if !is_net_owner && d.user_id != who.user_id { continue }
+        if d.status == "revoked" { continue }
+        let dplace = node_parent.lookup(d.id) ?? ""
+        let owner_name = match users_by_id.get_view(d.user_id) { .Some(u) => u.name.clone(), .None => "" }
+        let fp = match fingerprints.lookup(d.id) {
+            .Some(f) => f,
+            .None => { let f = fingerprint(d); fingerprints.insert(d.id.clone(), f.clone()); f }
+        }
+        devices.push("{\"id\":${quoted(d.id)},\"workspace\":${quoted(dplace)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fp)}}")
+        grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(owner_name)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
+    }
+    let arch_threads = if has_archived_ws { c.archived_threads_from(who, active ?? "", all_workspaces)? } else { [] }
+    let arch_things = c.archived_things_from(who, open_set, all_workspaces, has_archived_ws)?
     // Only this computer can use a loopback address, and there the token of the owner this server started with is in a file
     // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
     let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
     let is_here = is_loopback(server) && is_dev_owner && (std.sys.Fs.exists(std.path.join(c.cfg.data_dir, OWNER_TOKEN_FILE)) ?? false)
     let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
-    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(c.archived_threads(who, active ?? "")?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(arch_threads)},\"archived_things\":${json_list(arch_things)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${json_list(catalog_items)}}"
+}
+
+priv fn push_members_fast(
+    id: str,
+    ws_by_id: Map<str, one.core.store.Workspace>,
+    ws_roles: Map<str, Vec<one.core.store.RoleRow>>,
+    users_by_id: Map<str, one.core.store.User>,
+    group_names: Map<str, str>,
+    mut out: Vec<str>,
+) {
+    let seen: Vec<one.core.store.Party> = []
+    let at: Option<str> = .Some(id.clone())
+    while at is .Some(here) {
+        let .Some(w) = ws_by_id.get_view(here) else { break }
+        if ws_roles.get_view(here) is .Some(rows) {
+            for r in rows.view_of() {
+                if seen.contains(r.party) { continue }
+                seen.push(r.party.clone())
+                let (name, kind, party_id) = match r.party {
+                    .User { id: uid } => (match users_by_id.get_view(uid) { .Some(u) => u.name.clone(), .None => "" }, "user", uid.clone()),
+                    .Group { id: gid } => (group_names.lookup(gid) ?? "", "group", gid.clone()),
+                }
+                out.push("{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
+            }
+        }
+        at = if w.is_private { .None } else { w.parent_id.clone() }
+    }
 }
 
 /// Whether an address only works on the computer that it's opened on.
@@ -249,7 +493,12 @@ priv const MAX_ARCHIVED: u64 = 50
 /// The archived threads this person could restore, the last archived first. Those that went with the workspace they
 /// were in come back with that. The `active` one comes with all that a thread in `threads` has, to read.
 pub fn Core.archived_threads(mut c: Core, who: Who, active: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let old = [w.clone() for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } if w.archived_at.is_some() && c.runs_agents(w.kind)]
+    let all_workspaces = try { c.store.list_workspaces()? } catch { e => fail store_fault(e) }
+    c.archived_threads_from(who, active, all_workspaces)?
+}
+
+priv fn Core.archived_threads_from(mut c: Core, who: Who, active: str, all_workspaces: Vec<one.core.store.Workspace>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let old = [w.clone() for w in all_workspaces if w.archived_at.is_some() && c.runs_agents(w.kind)]
     old.sort_by { (a: one.core.store.Workspace, b: one.core.store.Workspace) -> Ordering => (b.archived_at ?? 0).cmp(a.archived_at ?? 0) }
     let out: Vec<str> = []
     for w in old {
@@ -298,18 +547,26 @@ priv struct ArchivedThing { id: str, title: str, type_id: str, workspace_id: str
 /// The archived Things and workspaces this person could restore, the last archived first. `seen` is what they see now:
 /// whoever may put something back in a workspace sees that workspace. One at the top has no `workspace_id`.
 pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let open_set: Map<str, bool> = Map.new()
+    for n in seen { if n.is_workspace { open_set.insert(n.id.clone(), true) } }
+    let all_workspaces = try { c.store.list_workspaces()? } catch { e => fail store_fault(e) }
+    c.archived_things_from(who, open_set, all_workspaces, true)?
+}
+
+priv fn Core.archived_things_from(mut c: Core, who: Who, places: Map<str, bool>, all_workspaces: Vec<one.core.store.Workspace>, has_archived_ws: bool) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let old: Vec<ArchivedThing> = []
-    let places = [n.id.clone() for n in seen if n.is_workspace]
-    for place in places {
-        for t in try { c.store.list_archived_things(place)? } catch { e => fail store_fault(e) } {
-            old.push(ArchivedThing { id: t.id.clone(), title: t.name.clone(), type_id: t.thing_type.clone(), workspace_id: place.clone(), archived_at: t.archived_at ?? 0, pinned: t.pinned, is_workspace: false })
+    for t in try { c.store.list_all_archived_things()? } catch { e => fail store_fault(e) } {
+        if !places.contains(t.workspace_id) { continue }
+        old.push(ArchivedThing { id: t.id.clone(), title: t.name.clone(), type_id: t.thing_type.clone(), workspace_id: t.workspace_id.clone(), archived_at: t.archived_at ?? 0, pinned: t.pinned, is_workspace: false })
+    }
+    if has_archived_ws {
+        for w in all_workspaces {
+            let place = w.parent_id ?? ""
+            if w.archived_at is .None || c.runs_agents(w.kind) || (w.parent_id.is_some() && !places.contains(place)) { continue }
+            old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, pinned: w.pinned, is_workspace: true })
         }
     }
-    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
-        let place = w.parent_id ?? ""
-        if w.archived_at is .None || c.runs_agents(w.kind) || (w.parent_id.is_some() && !places.contains(place)) { continue }
-        old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, pinned: w.pinned, is_workspace: true })
-    }
+    if old.is_empty() { return [] }
     old.sort_by { (a: ArchivedThing, b: ArchivedThing) -> Ordering => b.archived_at.cmp(a.archived_at) }
     let out: Vec<str> = []
     for t in old {
@@ -353,7 +610,7 @@ priv fn exports(code: str, name: str) -> bool {
 /// `kind` is `workspace` for a top-level Space and `folder` for what is inside one, which then has a `parent`. The
 /// Spaces right below the network's top workspace have no parent here, because the Shell takes the topmost parent as the
 /// browser profile. Nor does one whose parent this person can't open: for them it stands on its own.
-priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, role: one.core.world.Role, open: Vec<str>, top: str) -> str {
+priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>, top: str) -> str {
     let shown = if parent == top || !open.contains(parent) { "" } else { parent.clone() }
     let kind = if shown.is_empty() { "workspace" } else { "folder" }
     "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"

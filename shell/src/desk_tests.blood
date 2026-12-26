@@ -458,7 +458,7 @@ test "a Thing someone else renamed has its new name in the tab and the sidebar" 
     let text = DEMO.replace(quoted(was), quoted("Renamed"))
     let etag = ""
     a.seen = DEMO.clone()
-    assert take_snapshot(mut a, Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 200, text, etag: "2" }, mut etag)
+    assert take_snapshot(mut a, Answer { job: .Snapshot { since: "", active: .None, offset: 0, wait: 0, turn: 1 }, status: 200, text, etag: "2" }, mut etag)
     assert view_name(a, .Unit { thing: "skill" }) == "Renamed" && a.world.things[a.world.thing_ix("skill") ?? 0].name == "Renamed"
 }
 

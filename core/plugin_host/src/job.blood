@@ -83,7 +83,7 @@ priv fn resume_step(
 priv fn resume_vm(
     bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
 ) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
-    let vm = new_vm(saved_runtime(bytes, JOB_TIMEOUT_MS)?, JOB_TIMEOUT_MS)
+    let vm = new_vm(saved_runtime(bytes, JOB_TIMEOUT_MS)?)
     let call = parse_pending(ps.rt_pending_call_json(vm.rt))?
     if call.op != "job.wait" { fail HostError.invalid("the job isn't waiting for an answer") }
     let out = match answer {

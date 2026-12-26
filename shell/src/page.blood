@@ -113,8 +113,11 @@ fn Reading.whole(r: Reading, thread: str, id: str, t: Tool) -> Tool {
 const INDENT: f32 = 16.0
 pub const FOLD_H: f32 = 30.0
 
-pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
-    let sheet = Sheet { page: Page { thread: s.id.clone(), rev, w, card: match r.card { .Some(x) => x.id.clone(), .None => "" } } }
+pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page { let none = Prose {}; lay_again(mut none, s, w, rev, r) }
+
+/// The same, but what is in `prose` already isn't laid out again.
+pub fn lay_again(mut prose: Prose, s: Thread, w: f32, rev: u64, r: Reading) -> Page {
+    let sheet = Sheet { prose: std.mem.replace(mut prose, Prose {}), page: Page { thread: s.id.clone(), rev, w, card: match r.card { .Some(x) => x.id.clone(), .None => "" } } }
     if s.has_earlier { sheet.text(r.widths, "earlier", "Older messages aren't shown here.", 0.0, w, 12.5, 18.0, T2, 0.0) }
     let i: u64 = 0
     while i < s.turns.len() {
@@ -161,7 +164,10 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
     // The turn is over, but something it started still runs.
     if !s.is_running() && s.active_helpers > 0 { sheet.add("background", .Background, 0.0, w, 30.0, [], 14.0) }
     for n in 0..s.queued.len() { sheet.add("queued-${s.queued[n].id}", .Queued { i: n }, 0.0, w, 36.0, [], if n == 0 { 14.0 } else { 6.0 }) }
-    sheet.page
+    let Sheet { page, prose: kept, .. } = move sheet
+    prose = move kept
+    prose.sweep()
+    page
 }
 
 /// Says that the person stopped the turn that ends before `end`, once it is over.
@@ -326,7 +332,7 @@ fn Sheet.bubble(mut s: Sheet, widths: Widths, id: str, text: str) {
 
 fn Sheet.answer(mut s: Sheet, widths: Widths, id: str, text: str, done: bool) {
     let w = s.page.w
-    s.markdown(widths, id, text, 0.0, w, T1, PROSE, 14.0)
+    if done { s.settled_markdown(widths, id, text, 0.0, w, T1, PROSE, 14.0) } else { s.markdown(widths, id, text, 0.0, w, T1, PROSE, 14.0, true) }
     if done && !text.trim().is_empty() { s.gap = 0.0; s.add(id, .Tail { text: text.clone() }, 0.0, w, 26.0, [], 2.0) }
 }
 
@@ -336,7 +342,7 @@ fn Sheet.thought(mut s: Sheet, r: Reading, id: str, text: str, live: bool) {
     let open = r.open.contains(key) != live
     let w = s.page.w
     s.add(key, .Fold { open, leaf: text.trim().is_empty(), title: if live { "Thinking" } else { "Thought" }, note: "", status: if live { "running" } else { "" }, failed: 0, added: 0, removed: 0, mono: false, verb: "" }, 0.0, w, FOLD_H, [], 8.0)
-    if open { s.markdown(r.widths, id, text, INDENT, w - INDENT, T2, 13.0, 4.0) }
+    if open { if live { s.markdown(r.widths, id, text, INDENT, w - INDENT, T2, 13.0, 4.0, true) } else { s.settled_markdown(r.widths, id, text, INDENT, w - INDENT, T2, 13.0, 4.0) } }
 }
 
 /// What an error says, without the JSON some agents wrap it in.

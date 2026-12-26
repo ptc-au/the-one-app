@@ -317,14 +317,19 @@ pub fn plain_output(s: str) -> str {
 
 /// Builds a page from top to bottom.
 /// `near` is while a name was just put over the message that comes next.
-pub struct Sheet { page: Page, gap: f32 = 0.0, near: bool = false }
+pub struct Sheet { page: Page, gap: f32 = 0.0, near: bool = false, prose: Prose = Prose {} }
+
+/// Adds a block `gap` below the one before it, taking ownership of `kind` and `lines`.
+fn Sheet.add_owned(mut s: Sheet, key: str, move kind: Kind, x: f32, w: f32, h: f32, move lines: Vec<Line>, gap: f32, bars: u64 = 0) {
+    let y = if s.page.blocks.is_empty() { 0.0 } else { s.page.h + std.num.max(gap, s.gap) }
+    s.gap = 0.0
+    s.page.blocks.push(Block { key: "$key/${s.page.blocks.len()}", kind: move kind, x, y, w, h, lines: move lines, bars })
+    s.page.h = y + h
+}
 
 /// Adds a block `gap` below the one before it.
 fn Sheet.add(mut s: Sheet, key: str, kind: Kind, x: f32, w: f32, h: f32, lines: Vec<Line>, gap: f32, bars: u64 = 0) {
-    let y = if s.page.blocks.is_empty() { 0.0 } else { s.page.h + std.num.max(gap, s.gap) }
-    s.gap = 0.0
-    s.page.blocks.push(Block { key: "$key/${s.page.blocks.len()}", kind: kind.clone(), x, y, w, h, lines: lines.clone(), bars })
-    s.page.h = y + h
+    s.add_owned(key, kind.clone(), x, w, h, lines.clone(), gap, bars)
 }
 
 fn height_of(lines: Vec<Line>) -> f32 { if lines.is_empty() { 0.0 } else { let l = lines[lines.len() - 1]; l.y + l.h } }
@@ -468,22 +473,114 @@ fn pieces_of(mut inlines: md.Inlines, src: [u8], cell: bool, size: f32, face: u8
     k.out
 }
 
-/// Markdown, `w` wide.
-pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, w: f32, rgb: u32 = T1, size: f32 = 14.5, gap: f32 = 10.0) {
+/// Markdown as it was laid out at the top of an empty page.
+struct Laid { hash: u64, bytes: u64, x: f32, w: f32, rgb: u32, size: f32, page: Page, gap: f32, used: u64 }
+
+/// One cached Markdown block from a streaming message, so earlier paragraphs and code blocks aren't re-laid out.
+struct LiveBlock { hash: u64, bytes: u64, tag: u8, room: f32, rgb: u32, size: f32, block: Block, plain: str, used: u64 }
+
+/// Messages that were laid out before. While an agent types, only the message that grows has to be read and measured again.
+/// It only counts for the widths it was made with.
+pub struct Prose { laid: Vec<Laid> = [], live: Vec<LiveBlock> = [], turn: u64 = 0, hits: u64 = 0, live_hits: u64 = 0 }
+
+/// How much text it remembers. What is on screen stays, however long that is.
+pub const PROSE_BYTES: u64 = 400_000
+
+/// Say this for each page that was laid out. When there is too much, what the last few pages didn't have goes.
+pub fn Prose.sweep(mut p: Prose) {
+    let sum: u64 = 0
+    for x in p.laid { sum += x.bytes }
+    let turn = p.turn
+    if sum > PROSE_BYTES { p.laid.retain({ x => x.used + PAGES_KEPT > turn }) }
+    let live_sum: u64 = 0
+    for x in p.live { live_sum += x.bytes }
+    if live_sum > PROSE_BYTES / 2 || p.live.len() > 256 { p.live.retain({ x => x.used + PAGES_KEPT > turn }) }
+    p.turn += 1
+}
+/// As many as there can be next to each other, so that they don't push each other out.
+const PAGES_KEPT: u64 = 6
+
+fn Prose.find_live(p: Prose, hash: u64, bytes: u64, tag: u8, room: f32, rgb: u32, size: f32) -> Option<u64> {
+    for i in 0..p.live.len() {
+        let l = p.live[i]
+        if l.hash == hash && l.bytes == bytes && l.tag == tag && l.room == room && l.rgb == rgb && l.size == size { return .Some(i) }
+    }
+    .None
+}
+
+fn Sheet.emit_live(mut s: Sheet, idx: u64, key: str, left: f32, gap: f32, bars: u64) {
+    s.prose.live[idx].used = s.prose.turn
+    let from = s.page.plain.len()
+    s.page.plain.push(s.prose.live[idx].plain)
+    let y = if s.page.blocks.is_empty() { 0.0 } else { s.page.h + std.num.max(gap, s.gap) }
+    s.gap = 0.0
+    let b = Block { key: "$key/${s.page.blocks.len()}", x: left, y, bars, ..s.prose.live[idx].block.clone() }
+    for l in mut b.lines { for r in mut l.runs { if r.at != BULLET { r.at += from } } }
+    s.page.h = y + b.h
+    s.page.blocks.push(move b)
+}
+
+fn Sheet.save_live(mut s: Sheet, hash: u64, bytes: u64, tag: u8, room: f32, rgb: u32, size: f32, plain_from: u64) {
+    if s.page.blocks.is_empty() { return }
+    let b = s.page.blocks[s.page.blocks.len() - 1].clone()
+    for l in mut b.lines { for r in mut l.runs { if r.at != BULLET { r.at -= plain_from } } }
+    let plain = s.page.plain[plain_from..s.page.plain.len()].clone()
+    s.prose.live.push(LiveBlock { hash, bytes, tag, room, rgb, size, block: move b, plain: move plain, used: s.prose.turn })
+}
+
+/// Markdown that doesn't change any more, `w` wide.
+pub fn Sheet.settled_markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, w: f32, rgb: u32, size: f32, gap: f32) {
+    let hash = std.hash.xxh64(std.bytes.of_str(src), 0)
+    let bytes = src.len()
+    let at = s.prose.laid.find_index({ l => l.hash == hash && l.bytes == bytes && l.w == w && l.x == x && l.rgb == rgb && l.size == size })
+    if at is .Some(_) { s.prose.hits += 1 } else {
+        let alone = Sheet { page: Page { thread: "", rev: 0, w: s.page.w } }
+        alone.markdown(widths, "", src, x, w, rgb, size, 0.0)
+        let Sheet { page, gap: after, .. } = move alone
+        at = .Some(s.prose.laid.len())
+        s.prose.laid.push(Laid { hash, bytes, x, w, rgb, size, page: move page, gap: after, used: 0 })
+    }
+    let i = at ?? 0
+    s.prose.laid[i].used = s.prose.turn
+    if s.prose.laid[i].page.blocks.is_empty() { return }
+    let top = if s.page.blocks.is_empty() { 0.0 } else { s.page.h + std.num.max(gap, s.gap) }
+    let from = s.page.plain.len()
+    s.page.plain.push(s.prose.laid[i].page.plain)
+    s.page.h = top + s.prose.laid[i].page.h
+    s.gap = s.prose.laid[i].gap
+    for old in s.prose.laid[i].page.blocks {
+        let b = Block { key: "$key/${s.page.blocks.len()}", y: top + old.y, ..old.clone() }
+        for l in mut b.lines { for r in mut l.runs { if r.at != BULLET { r.at += from } } }
+        s.page.blocks.push(move b)
+    }
+}
+
+/// Markdown, `w` wide. With `live_cache`, already-finished blocks of a streaming message are reused from `s.prose.live`.
+pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, w: f32, rgb: u32 = T1, size: f32 = 14.5, gap: f32 = 10.0, live_cache: bool = false) {
     let line_h = (size * 1.48).round()
     let first = true
     // One step in for each list, and for each quote.
     let steps: Vec<(f32, bool)> = []
     let bullet = ""
-    md.parse_events(src, .Gfm) { batch, mut inlines =>
-        for i in 0..batch.events.len() {
-            let left: f32 = x
-            let bars: u64 = 0
-            for (n, quote) in steps { left += n; if quote { bars += 1 } }
-            let room = std.num.max(w - (left - x), 60.0)
-            let space = if first { gap } else if md.is_tight_para(batch.events, i) { 4.0 } else { 12.0 }
-            let ink = if bars > 0 { T2 } else { rgb }
-            match batch.events[i] {
+    let stream = md.EventStream.new(.Gfm)
+    stream.feed(std.bytes.of_str(src)) { batch, mut inlines =>
+        s.markdown_batch(widths, key, batch, mut inlines, x, w, rgb, size, line_h, gap, mut first, mut steps, mut bullet, live_cache)
+    }
+    stream.finish() { batch, mut inlines =>
+        s.markdown_batch(widths, key, batch, mut inlines, x, w, rgb, size, line_h, gap, mut first, mut steps, mut bullet, false)
+    }
+}
+
+fn Sheet.markdown_batch(mut s: Sheet, widths: Widths, key: str, batch: md.Batch, mut inlines: md.Inlines, x: f32, w: f32, rgb: u32, size: f32, line_h: f32, gap: f32, mut first: bool, mut steps: Vec<(f32, bool)>, mut bullet: str, settled_ev: bool) {
+    let ev_n = batch.events.len()
+    for i in 0..ev_n {
+        let left: f32 = x
+        let bars: u64 = 0
+        for (n, quote) in steps { left += n; if quote { bars += 1 } }
+        let room = std.num.max(w - (left - x), 60.0)
+        let space = if first { gap } else if md.is_tight_para(batch.events, i) { 4.0 } else { 12.0 }
+        let ink = if bars > 0 { T2 } else { rgb }
+        match batch.events[i] {
                 .Quote { count } => for _ in 0..count { steps.push((14.0, true)) }
                 .EndQuote { count } => for _ in 0..count { let _ = steps.pop() ?? (0.0, true) }
                 .EndList { count, .. } => for _ in 0..count { let _ = steps.pop() ?? (0.0, false) }
@@ -494,21 +591,46 @@ pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, 
                     steps.push((if kind is .Ordered { .. } { std.num.max(widths.of(bullet, size, SANS) + 8.0, 22.0) } else { 20.0 }, false))
                 }
                 .Heading { level, text } => {
+                    let raw = text.slice(batch.text)
+                    let tag = (10u64 + level).to_u8()
+                    let hash = if settled_ev { std.hash.xxh64(raw, 0) } else { 0u64 }
+                    if settled_ev && s.prose.find_live(hash, raw.len, tag, room, rgb, size) is .Some(ci) {
+                        s.prose.live_hits += 1
+                        s.emit_live(ci, key, left, if first { gap } else { 24.0 }, bars)
+                        first = false
+                        s.gap = 8.0
+                        continue
+                    }
+                    let plain_from = s.page.plain.len()
                     let big = std.num.max(heading_size(level), size)
                     let f = Flow.new(0.0, room, (big * 1.3).round())
-                    f.words(mut s.page.plain, widths, pieces_of(mut inlines, text.slice(batch.text), false, big, if level < 3 { DISPLAY } else { SANS_SEMIBOLD }, rgb))
+                    f.words(mut s.page.plain, widths, pieces_of(mut inlines, raw, false, big, if level < 3 { DISPLAY } else { SANS_SEMIBOLD }, rgb))
                     s.page.plain.push("\n\n")
-                    s.add(key, .Words, left, room, f.y, f.lines, if first { gap } else { 24.0 }, bars)
+                    s.add_owned(key, .Words, left, room, f.y, std.mem.take(mut f.lines), if first { gap } else { 24.0 }, bars)
+                    if settled_ev { s.save_live(hash, raw.len, tag, room, rgb, size, plain_from) }
                     first = false
                     s.gap = 8.0
                 }
                 .Para { text, .. } | .Raw { text } => {
+                    let is_raw = batch.events[i] is .Raw { .. }
+                    let raw = text.slice(batch.text)
+                    let tight = md.is_tight_para(batch.events, i)
+                    let can_cache = settled_ev && bullet.is_empty() && !is_raw
+                    let tag: u8 = if tight { 2 } else { 1 }
+                    let hash = if can_cache { std.hash.xxh64(raw, 0) } else { 0u64 }
+                    if can_cache && s.prose.find_live(hash, raw.len, tag, room, ink, size) is .Some(ci) {
+                        s.prose.live_hits += 1
+                        s.emit_live(ci, key, left, space, bars)
+                        first = false
+                        continue
+                    }
+                    let plain_from = s.page.plain.len()
                     let f = Flow.new(0.0, room, line_h)
                     if !bullet.is_empty() {
                         // The bullet hangs to the left of its text.
                         s.page.plain.push("$bullet ")
                     }
-                    f.words(mut s.page.plain, widths, if batch.events[i] is .Raw { .. } { [Piece { text: std.text.from_utf8_lossy(text.slice(batch.text)).trim(), size, rgb: ink }] } else { pieces_of(mut inlines, text.slice(batch.text), false, size, SANS, ink) })
+                    f.words(mut s.page.plain, widths, if is_raw { [Piece { text: std.text.from_utf8_lossy(raw).trim(), size, rgb: ink }] } else { pieces_of(mut inlines, raw, false, size, SANS, ink) })
                     if !bullet.is_empty() {
                         let hang = steps[steps.len() - 1].0
                         let mark = Run { text: bullet.clone(), at: BULLET, size, face: SANS, rgb: T2, link: "", look: .Plain, w: widths.of(bullet, size, SANS) }
@@ -520,20 +642,34 @@ pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, 
                         // Its box starts further left and ends where the others do.
                         f.lines[0].w += hang
                         s.page.plain.push("\n")
-                        s.add(key, .Words, left - hang, room + hang, f.y, f.lines, space, bars)
+                        s.add_owned(key, .Words, left - hang, room + hang, f.y, std.mem.take(mut f.lines), space, bars)
                         s.page.blocks[s.page.blocks.len() - 1].lines[0].mark = hang.to_u8()
                     } else {
-                        s.page.plain.push(if md.is_tight_para(batch.events, i) { "\n" } else { "\n\n" })
-                        s.add(key, .Words, left, room, f.y, f.lines, space, bars)
+                        s.page.plain.push(if tight { "\n" } else { "\n\n" })
+                        s.add_owned(key, .Words, left, room, f.y, std.mem.take(mut f.lines), space, bars)
+                        if can_cache { s.save_live(hash, raw.len, tag, room, ink, size, plain_from) }
                     }
                     bullet = ""
                     first = false
                 }
-                .Rule => { s.add(key, .Rule, left, room, 1.0, [], if first { gap } else { 16.0 }, bars); s.gap = 16.0; s.page.plain.push("---\n\n"); first = false }
+                .Rule => { s.add_owned(key, .Rule, left, room, 1.0, [], if first { gap } else { 16.0 }, bars); s.gap = 16.0; s.page.plain.push("---\n\n"); first = false }
                 .Code { info, text } => {
-                    let words = std.text.from_utf8_lossy(info.slice(batch.text)).trim()
+                    let info_raw = info.slice(batch.text)
+                    let text_raw = text.slice(batch.text)
+                    let total_bytes = info_raw.len + text_raw.len
+                    let hash = if settled_ev { std.hash.xxh64(text_raw, std.hash.xxh64(info_raw, 0)) } else { 0u64 }
+                    if settled_ev && s.prose.find_live(hash, total_bytes, 3, room, 0, 0.0) is .Some(ci) {
+                        s.prose.live_hits += 1
+                        s.emit_live(ci, key, left, if first { gap } else { 10.0 }, bars)
+                        s.gap = 12.0
+                        bullet = ""
+                        first = false
+                        continue
+                    }
+                    let plain_from = s.page.plain.len()
+                    let words = std.text.from_utf8_lossy(info_raw).trim()
                     let lang = if words.contains(" ") { words[0..words.find(" ") ?? 0].clone() } else { words }
-                    let whole = std.text.from_utf8_lossy(text.slice(batch.text))
+                    let whole = std.text.from_utf8_lossy(text_raw)
                     let body = if whole.ends_with("\n") { whole[0..whole.len() - 1].clone() } else { whole }
                     // One line says by itself what it is.
                     let named = body.contains("\n") && !lang_name(lang).is_empty()
@@ -552,7 +688,8 @@ pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, 
                     s.page.plain.push("\n\n")
                     for l in mut lines { l.y += head }
                     let h = height_of(lines) + 14.0
-                    s.add(key, .Code { lang: if named { lang } else { "" }, code: body }, left, room, h, lines, if first { gap } else { 10.0 }, bars)
+                    s.add_owned(key, .Code { lang: if named { lang } else { "" }, code: body }, left, room, h, move lines, if first { gap } else { 10.0 }, bars)
+                    if settled_ev { s.save_live(hash, total_bytes, 3, room, 0, 0.0, plain_from) }
                     s.gap = 12.0
                     bullet = ""
                     first = false
@@ -563,7 +700,6 @@ pub fn Sheet.markdown(mut s: Sheet, widths: Widths, key: str, src: str, x: f32, 
                     first = false
                 }
             }
-        }
     }
 }
 /// The bar above a code block.
