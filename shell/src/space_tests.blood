@@ -243,3 +243,143 @@ test "the name of Code or Pin goes when it is pressed" {
         assert !a.tip_on
     }
 }
+
+// --- The icons of Spaces ---
+
+/// What a node of the drawn window has right inside of it: a letter or a picture.
+fn pill_has(a: App, id: str, what: str) -> bool { place_of(a, ui.key("root").child("frame").child("rail").child("foot").child("space-$id").child("b").child("face").child(what)) is .Some(_) }
+fn icon_of_space(a: App, id: str) -> str { a.world.workspaces[a.world.workspace_ix(id) ?? 0].icon.clone() }
+fn icon_menu(id: str) -> Menu { Menu { kind: .SpaceIcon, group: 1, workspace: id.clone(), y: .Some(700.0) } }
+fn icon_tile(id: str) -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("grid").child("icons").child("row-${(SPACE_ICONS.find_index({ x => x.0 == id }) ?? 0) / 4}").child("icon-$id") }
+
+test "a Space has the icon that Core sends, and its first letter without one" {
+    let w = try { World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"Travel\",\"icon\":\"rocket\"},{\"id\":\"b\",\"name\":\"Work\"},{\"id\":\"c\",\"name\":\"Zoo\",\"icon\":\"zebra\"}],\"threads\":[],\"things\":[]}")? } catch { Failure { .. } => World {} }
+    assert w.workspaces[0].icon == "rocket" && w.workspaces[1].icon.is_empty() && w.workspaces[2].icon == "zebra"
+    assert space_icon_name("rocket") == "rocket" && space_icon_name("briefcase") == "briefcase-fill" && space_icon_name("").is_empty() && space_icon_name("zebra").is_empty()
+    assert space_mark("globe") == Mark { name: "globe-simple", rgb: T2 } && space_mark("shield", T1) == Mark { name: "shield-check", rgb: T1 }
+    assert space_mark("") == WORKSPACE_MARK && space_mark("zebra") == WORKSPACE_MARK
+}
+
+test "every icon of a Space is in the atlas and loaded in both inks, each pair once" {
+    let all = icon_pairs()
+    for (_, name, _) in SPACE_ICONS { assert ICON_NAMES.to_vec().contains(name); for rgb in [T1, T2] { assert all.contains((name.clone(), rgb)) } }
+    for i in 0..all.len() { for j in i + 1..all.len() { assert all[i] != all[j] } }
+}
+
+test "the switcher draws the icon of a Space, or its first letter" {
+    let a = live_app()
+    assert ["global", "andre", "family", "ptc"].all({ id => pill_has(a, id, "i") && !pill_has(a, id, "t") })
+    // The dot of one that waits stays with an icon.
+    assert place_of(a, ui.key("root").child("frame").child("rail").child("foot").child("space-family").child("waits").child("d")) is .Some(_)
+    for icon in ["", "zebra"] {
+        for w in mut a.world.workspaces { w.icon = icon.clone() }
+        assert ["family", "ptc"].all({ id => pill_has(a, id, "t") && !pill_has(a, id, "i") })
+    }
+}
+
+test "the icon before the name of the Space takes its room from the name" {
+    let a = live_app()
+    a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].name = "A Space with a name that is much too long for the sidebar"
+    let face = ui.key("root").child("frame").child("rail").child("top").child("name").child("face")
+    let r = places(a, [face, face.child("icon"), face.child("n")], draw_main)
+    assert r[1].x + MARK_W + 6.0 == r[2].x && r[2].x + r[2].w <= r[0].x + r[0].w - 8.0 + 0.5
+    a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].icon = ""
+    assert place_of(a, face.child("icon")) is .None && place_of(a, face.child("n")) is .Some(n) && n.x == r[1].x
+}
+
+test "lists of Spaces show the icon of each" {
+    let a = live_app()
+    let rows = menu_rows(a, Menu { kind: .Spaces, group: 1 }, a.areas[a.at].panes()[0])
+    let names = ["globe-simple", "home", "heart", "briefcase-fill"]
+    for i in 0..4 { assert rows[i].mark is .Some(m) && m == Mark { name: names[i].clone(), rgb: T2 } }
+}
+
+test "only a Space that the person may change can get another icon" {
+    let a = live_app()
+    let space = labels(a, Menu { kind: .Workspace, group: 1, workspace: "ptc" })
+    assert space.contains("Rename · Change icon…") && !labels(a, Menu { kind: .Workspace, group: 1, workspace: "claims" }).contains("Change icon")
+    a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].role = "viewer"
+    assert !labels(a, Menu { kind: .Workspace, group: 1, workspace: "ptc" }).contains("Change icon")
+}
+
+test "picking an icon shows at once and closes the grid, and it goes back when Core says no" {
+    let a = live_app()
+    send(mut a, .OpenMenu { menu: Menu { kind: .Workspace, group: 1, workspace: "family", y: .Some(700.0) } })
+    a.menu_at = a.menu_choices().find_index({ x => x.label == "Change icon…" })
+    send(mut a, .MenuRun)
+    assert a.menu is .Some(m) && m.kind == .SpaceIcon && m.workspace == "family"
+    // Four by four, inside the window.
+    let first = place_of(a, icon_tile("home")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let last = place_of(a, icon_tile("shield")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert first.w == 36.0 && first.h == 36.0 && last.x - first.x == 120.0 && last.y - first.y == 120.0 && last.y + last.h < a.h
+    provide { ui.WindowHost } { host_press(mut a, icon_tile("rocket")) }
+    assert sent(a) == "{\"action\":\"workspace.icon\",\"id\":\"family\",\"icon\":\"rocket\"}\n" && icon_of_space(a, "family") == "rocket" && a.menu is .None
+    a.answered("workspace.icon", "family", "", "")
+    assert icon_of_space(a, "family") == "rocket" && a.old_icons.is_empty()
+    a.todo = []
+    send(mut a, .OpenMenu { menu: icon_menu("family") })
+    provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("menu").child("at").child("card").child("letter")) }
+    assert sent(a) == "{\"action\":\"workspace.icon\",\"id\":\"family\",\"icon\":\"\"}\n" && icon_of_space(a, "family").is_empty() && pill_has(a, "family", "t")
+    a.answered("workspace.icon", "family", "You can't do that here.", "")
+    assert icon_of_space(a, "family") == "rocket" && a.notice.contains("You can't do that here.")
+}
+
+test "two icons in a row end on what Core took" {
+    for (one, two, ends) in [(true, true, "flame"), (true, false, "rocket"), (false, true, "flame"), (false, false, "heart")] {
+        let a = live_app()
+        for icon in ["rocket", "flame"] { send(mut a, .SpaceIcon { id: "family", icon: icon.clone() }) }
+        for ok in [one, two] { a.answered("workspace.icon", "family", if ok { "" } else { "No" }, "") }
+        assert icon_of_space(a, "family") == ends && a.old_icons.is_empty()
+    }
+}
+
+test "the grid of icons works with the keyboard, and Escape or a press beside it closes it" {
+    let a = live_app()
+    send(mut a, .OpenMenu { menu: icon_menu("family") })
+    // It starts on the one that the Space has: heart is the last of the first row.
+    let steps: Vec<(ui.KeyIn, u64)> = [(.Down, 3), (.Down, 7), (.Left, 6), (.Up, 2), (.Up, 2), (.Right, 3), (.Down, 7), (.Down, 11), (.Down, 15), (.Down, 16), (.Up, 12)]
+    for (key, at) in steps { keys_on(mut a, ui.Id.none(), key.clone()); assert a.menu_at == .Some(at) }
+    keys_on(mut a, ui.Id.none(), .Enter)
+    assert icon_of_space(a, "family") == "compass" && a.menu is .None
+    a.todo = []
+    send(mut a, .OpenMenu { menu: icon_menu("family") })
+    keys_on(mut a, ui.Id.none(), .Escape)
+    assert a.menu is .None
+    send(mut a, .OpenMenu { menu: icon_menu("family") })
+    provide { ui.WindowHost } { host_click(mut a, a.w - 40.0, 40.0, 0) }
+    assert a.menu is .None && a.todo.all({ x => !(x is .Core { .. }) })
+    // Without an icon there is nothing to take away.
+    a.world.workspaces[a.world.workspace_ix("family") ?? 0].icon = ""
+    send(mut a, .OpenMenu { menu: icon_menu("family") })
+    assert a.menu_choices()[16].msg is .None
+    // The Space can go while it is open.
+    a.world.workspaces.retain({ w => w.id != "family" })
+    a.settle()
+    assert a.menu is .None
+}
+
+fn new_tile(id: str, row: u64) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("icons").child("row-$row").child("icon-$id") }
+test "a new Space can start with an icon" {
+    let a = live_app()
+    send(mut a, .Name { kind: SPACE })
+    send(mut a, .NameText { text: "Travel" })
+    let field = place_of(a, name_field()) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert place_of(a, new_tile("home", 0)) is .Some(r) && r.y > field.y && place_of(a, new_tile("shield", 1)) is .Some(s) && s.x + s.w <= field.x + field.w + 9.0
+    provide { ui.WindowHost } { host_press(mut a, new_tile("compass", 1)) }
+    assert a.naming is .Some(n) && n.icon == "compass" && n.name == "Travel"
+    // Again takes it away.
+    provide { ui.WindowHost } { host_press(mut a, new_tile("compass", 1)) }
+    assert a.naming is .Some(m) && m.icon.is_empty()
+    provide { ui.WindowHost } { host_press(mut a, new_tile("rocket", 0)) }
+    send(mut a, .NameText { text: "Trips" })
+    send(mut a, .NameDone)
+    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\",\"icon\":\"rocket\"}\n"
+    a.world.pretend(node("{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\",\"icon\":\"rocket\"}"), NOW)
+    assert a.world.workspaces[a.world.workspaces.len() - 1].icon == "rocket"
+    a.world.pretend(node("{\"action\":\"workspace.icon\",\"id\":\"ptc\",\"icon\":\"flame\"}"), NOW)
+    assert icon_of_space(a, "ptc") == "flame"
+    // A folder has none.
+    let b = live_app()
+    send(mut b, .Name { kind: FOLDER, workspace: "ptc" })
+    assert place_of(b, new_tile("home", 0)) is .None
+}

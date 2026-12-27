@@ -5,10 +5,10 @@ namespace one.shell
 pub const DEMO: str = r#"{
 "user":{"name":"Andre"},
 "workspaces":[
- {"id":"global","name":"Global","parent":"","private":false},
- {"id":"andre","name":"Andre","parent":"","private":true},
- {"id":"family","name":"Family","parent":"","private":false},
- {"id":"ptc","name":"PTC","parent":"","private":false},
+ {"id":"global","name":"Global","icon":"globe","parent":"","private":false},
+ {"id":"andre","name":"Andre","icon":"home","parent":"","private":true},
+ {"id":"family","name":"Family","icon":"heart","parent":"","private":false},
+ {"id":"ptc","name":"PTC","icon":"briefcase","parent":"","private":false},
  {"id":"one","name":"the One App","parent":"ptc","private":false},
  {"id":"claims","name":"Claims","parent":"ptc","private":false}],
 "things":[

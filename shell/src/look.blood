@@ -391,6 +391,24 @@ pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
 }
 const WORKSPACE_MARK: Mark = Mark { name: "stack", rgb: T2 }
 
+/// The icons a Space can have: what Core calls each, its name in the atlas, and what people read.
+pub const SPACE_ICONS: [(str, str, str); 16] = [
+    ("home", "home", "Home"), ("briefcase", "briefcase-fill", "Work"), ("users", "users", "Team"), ("heart", "heart", "Personal")
+    ("globe", "globe-simple", "Web"), ("code", "code", "Code"), ("terminal", "terminal-window", "Terminal"), ("rocket", "rocket", "Launch")
+    ("star", "star", "Favorites"), ("zap", "zap", "Automation"), ("book-open", "book-open", "Docs"), ("flame", "flame", "Focus")
+    ("compass", "compass", "Explore"), ("coffee", "coffee", "Lounge"), ("sparkles", "sparkles", "AI"), ("shield", "shield-check", "Security")
+]
+/// The name in the atlas of a Space's icon. Empty when it has none, or one that this version doesn't know.
+pub fn space_icon_name(icon: str) -> str {
+    for (id, name, _) in SPACE_ICONS { if id == icon { return name.clone() } }
+    ""
+}
+/// The mark of a Space in a list.
+pub fn space_mark(icon: str, rgb: u32 = T2) -> Mark {
+    let name = space_icon_name(icon)
+    if name.is_empty() { WORKSPACE_MARK } else { Mark { name, rgb } }
+}
+
 fn file_mark(name: str) -> Mark {
     let parts = lower(name.trim()).split(".")
     let end = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
@@ -447,6 +465,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("archive", T2))
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))
+    for (_, name, _) in SPACE_ICONS { for rgb in [T1, T2] { if !out.contains((name.clone(), rgb)) { out.push((name.clone(), rgb)) } } }
     out
 }
 

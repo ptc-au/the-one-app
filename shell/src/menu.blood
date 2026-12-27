@@ -81,12 +81,20 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 // A folder is one of the things in there. The Space on screen has a button for it beside this menu.
                 if id != a.space || !a.rail { out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } })) }
                 out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
+                if a.place_word(id) == "Space" { out.push(act("Change icon…", .OpenMenu { menu: Menu { kind: .SpaceIcon, ..m.clone() } })) }
             }
             if a.may_share(id) && !a.has_share_button(id) { out.push(act("Share", .Share { target: id.clone() })) }
             if a.may_change(id) && a.place_word(id) == "folder" { out.push(move_choice(id)) }
             if a.may_change(id) && !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
-        .Spaces => for id in a.spaces() { out.push(Choice { label: a.place(id), note: if a.space_waits(id) { "Needs you" } else { "" }, on: id == a.space, mark: .Some(WORKSPACE_MARK), msg: .Some(.PickSpace { id: id.clone() }) }) }
+        // Drawn as a grid, but the keys go over these rows like in any menu.
+        .SpaceIcon => {
+            let id = m.workspace
+            let now = a.icon_of(id)
+            for (icon, name, label) in SPACE_ICONS { out.push(Choice { label: label.clone(), on: icon == now, mark: .Some(Mark { name: name.clone() }), msg: .Some(.SpaceIcon { id: id.clone(), icon: icon.clone() }) }) }
+            out.push(Choice { label: "Use letter", msg: if now.is_empty() { .None } else { .Some(.SpaceIcon { id: id.clone(), icon: "" }) } })
+        }
+        .Spaces => for id in a.spaces() { out.push(Choice { label: a.place(id), note: if a.space_waits(id) { "Needs you" } else { "" }, on: id == a.space, mark: .Some(space_mark(a.icon_of(id))), msg: .Some(.PickSpace { id: id.clone() }) }) }
         .Loose => {
             out.push(act("Open", .Pick { id: m.about.clone() }))
             if a.can_keep(m.about) {
@@ -286,6 +294,7 @@ fn App.menu_next(a: App, step: i64) -> Option<u64> {
     let rows = a.menu_choices()
     let n = rows.len()
     if n == 0 { return .None }
+    if a.menu is .Some(m) && m.kind == .SpaceIcon { return icon_next(rows, a.menu_at, step) }
     let at = match a.menu_at { .Some(i) => i, .None => if step > 0 { n - 1 } else { 0u64 } }
     for _ in 0..n {
         at = ((at + n).to_i64() + step).to_u64() % n
@@ -379,11 +388,11 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let r = a.rect_of(m.group)
     let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
     let finds = m.kind.finds()
-    let w = std.num.min(if m.kind == .Model { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
+    let w = std.num.min(if m.kind == .Model { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else if m.kind == .SpaceIcon { ICONS_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
-    for x in rows { all += choice_h(x) }
+    if m.kind == .SpaceIcon { all = ICONS_H } else { for x in rows { all += choice_h(x) } }
     let start = m.y ?? r.y + a.band() + 2.0
     let (y, tall) = menu_place(if finds { std.num.min(all, if m.kind == .Branch { BRANCHES_H } else { MODELS_H }) } else { all }, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
@@ -396,10 +405,12 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
             v.col("card", ui.Box { style: st, w: px(w), h: px(tall) }) { mut v =>
                 // In here, because an open overlay turns off the keys of what is behind it.
                 v.key(.Escape, ui.Mods {}, .CloseMenu)
-                v.key(.Up, ui.Mods {}, .MenuStep { step: -1 })
-                v.key(.Down, ui.Mods {}, .MenuStep { step: 1 })
+                let down: i64 = if m.kind == .SpaceIcon { ICONS_ACROSS.to_i64() } else { 1 }
+                v.key(.Up, ui.Mods {}, .MenuStep { step: 0 - down })
+                v.key(.Down, ui.Mods {}, .MenuStep { step: down })
                 v.key(.Enter, ui.Mods {}, .MenuRun)
                 if m.kind == .Effort { v.key(.Left, ui.Mods {}, .OpenPicker { thread: m.thread.clone(), kind: .Model }) }
+                if m.kind == .SpaceIcon { draw_icons(a, mut v, m, rows); return }
                 if finds { menu_typed(a, mut v, m, extra) }
                 v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>

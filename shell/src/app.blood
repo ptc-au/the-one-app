@@ -167,7 +167,11 @@ pub enum Msg {
     NameText { text: str }
     /// Where the new Thing is: its address, or its folder.
     NamePlace { text: str }
+    /// The icon for a new Space. The one it has already takes it away.
+    NameIcon { icon: str }
     NameDone
+    /// Gives a Space an icon, or its first letter back when `icon` is empty.
+    SpaceIcon { id: str, icon: str }
     NameStop
     /// Saves what a question is about, and then goes ahead.
     SaveFirst
@@ -653,13 +657,13 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
 /// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, GroupPeople }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, SpaceIcon, Picks, Spaces, Loose, GroupPeople }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
 /// Something new on its way: `kind` is `SPACE`, `FOLDER` or a kind of Thing.
 /// With `auto`, its name was filled in from the address, and the first thing typed there takes its place.
-pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false, auto: bool = false }
+pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false, auto: bool = false, icon: str = "" }
 
 /// Something that was just archived, or `restored`. `kind` is as in `Gone`.
 pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false, ids: Vec<str> = []
@@ -697,6 +701,8 @@ pub struct App {
     drag_row: str = ""
     /// Pins that Core hasn't confirmed, each with how it was: pinned, and a favorite.
     unpins: Vec<(str, bool, bool)> = []
+    /// The icons that Spaces had, until Core has the new ones.
+    old_icons: Vec<(str, str)> = []
     /// The loose page that becomes a link once Core made it.
     keeping: Option<u64> = .None
     /// When Escape was last pressed while an agent worked.
@@ -1163,7 +1169,7 @@ pub fn App.tend(mut a: App) {
     a.finished.retain({ id => !shown.contains(ViewRef.Chat { thread: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
-    if a.menu is .Some(m) && a.areas[a.at].pane(m.group) is .None { a.menu = .None }
+    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || (m.kind == .SpaceIcon && a.world.workspace_ix(m.workspace) is .None)) { a.menu = .None }
     // Since when each card is there to be read. One that comes up under a click that was meant for another is not pressed.
     for c in mut a.chats {
         let card = if shown.contains(ViewRef.Chat { thread: c.thread.clone() }) && a.world.thread_ix(c.thread) is .Some(i) { card_of(a.world.threads[i], c) } else { "" }
@@ -1737,6 +1743,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseMenu => { a.menu = .None; a.focus_box(mut cmds) }
         .MenuStep { step } => {
             a.menu_at = a.menu_next(step)
+            if a.menu is .Some(m) && m.kind == .SpaceIcon { return }
             if a.menu_at is .Some(at) { let rows = a.menu_choices(); let y: f32 = 0.0; for i in 0..at { y += choice_h(rows[i]) }; a.todo.push(.ShowRow { y, h: choice_h(rows[at]) }) }
         }
         .MenuRun => if a.menu_at is .Some(i) {
@@ -2173,7 +2180,13 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let name = if auto { host_of(text.trim()) } else { n.name.clone() }
             a.naming = .Some(Naming { place: move text, problem: "", auto: auto && !name.is_empty(), name, ..n.clone() })
         }
+        .NameIcon { icon } => {
+            if a.naming is .Some(n) && !n.asked { a.naming = .Some(Naming { icon: if n.icon == icon { "" } else { move icon }, ..n.clone() }) }
+            // So that typing and Enter go on as before.
+            cmds.focus(a.naming_field())
+        }
         .NameDone => a.name_done()
+        .SpaceIcon { id, icon } => { a.menu = .None; a.set_icon(id, icon); a.focus_box(mut cmds) }
         .NameStop => { a.naming = .None; a.focus_box(mut cmds) }
         .Ask { ask } => a.question = .Some(move ask)
         // The keyboard goes back to where it was.
@@ -2498,7 +2511,7 @@ fn App.name_done(mut a: App) {
     if n.kind == RENAME_THING { a.core("thing.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == GROUP { a.core("group.new", "", ",\"name\":${quoted(name)}"); return }
-    if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}"); return }
+    if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}${if n.icon.is_empty() { "" } else { ",\"icon\":${quoted(n.icon)}" }}"); return }
     let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
 }

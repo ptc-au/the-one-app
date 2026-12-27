@@ -185,6 +185,15 @@ priv fn clean_name(name: str) -> str fails { Fault } {
 }
 priv const MAX_NAME: u64 = 256
 
+/// The name of an icon, or `""` for none. Which icons there are is up to the Shell.
+priv fn clean_icon(raw: str) -> str fails { Fault } {
+    let out = std.text.ascii_lower_str(raw.trim())
+    let is_name = std.bytes.of_str(out).all({ b => (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 })
+    if out.len() > MAX_ICON_NAME || !is_name { fail bad_request("that icon name isn't valid") }
+    out
+}
+priv const MAX_ICON_NAME: u64 = 40
+
 /// Fails unless a config's `url` is empty, a web or mail address, or a path on this server. The Shell opens a Thing's
 /// `url` whatever its type is.
 priv fn check_url(config: std.json.Value) fails { Fault } {
@@ -304,6 +313,8 @@ priv struct NewNode {
     is_workspace: bool = false
     leaf: bool = false
     is_private: bool = false
+    /// Only for a workspace.
+    icon: str = ""
     pins: Pins = Pins {}
 }
 
@@ -364,7 +375,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
     try {
         let made = if new.is_workspace {
             let w = c.store.create_workspace(one.core.store.NewWorkspace {
-                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, pinned, favorite,
+                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, pinned, favorite, icon: new.icon.clone(),
             })?
             let inherits = new.parent_id.is_some() && new.type_id == PLAIN_WORKSPACE && !new.is_private
             if by != "" && !inherits { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
@@ -483,6 +494,17 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
         }
     } catch { e => fail store_fault(e) }
     c.announce(caller, "thing.updated", n.id, n.type_id, ["title"])
+}
+
+/// Gives a workspace another icon, or none with `""`.
+pub fn Core.set_icon(mut c: Core, caller: one.core.world.Caller, n: Node, raw: str) needs { Base } fails { Fault } {
+    let icon = clean_icon(raw)?
+    try {
+        let w = c.store.get_workspace(n.id)?
+        w.icon = icon
+        c.store.update_workspace(w)?
+    } catch { e => fail store_fault(e) }
+    c.announce(caller, "thing.updated", n.id, n.type_id, ["icon"])
 }
 
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and

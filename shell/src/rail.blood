@@ -407,7 +407,10 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
         if i is .Some(n) {
             let w = a.world.workspaces[n]
             press(mut v, "name", w.name, ui.Style { radius: 7.0, border_w: if takes { 1.0 } else { 0.0 }, border: if takes { .Some(tone(BLUE)) } else { .None }, bg: if takes { .Some(tone(BLUE, 0.16)) } else if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
-                line(mut v, "n", w.name, room - 16.0 - (if w.private { LOCK_W + 6.0 } else { 0.0 }), T1, 13.0, SANS_SEMIBOLD)
+                let mark = space_icon_name(w.icon)
+                // With the gap of the row, 6 is left between the icon and the name.
+                if !mark.is_empty() { v.row("icon", ui.Box { w: px(MARK_W + 2.0), h: px(MARK_W) }) { mut v => icon(mut v, a, "i", mark, MARK_W, T1) } }
+                line(mut v, "n", w.name, room - 16.0 - (if mark.is_empty() { 0.0 } else { MARK_W + 6.0 }) - (if w.private { LOCK_W + 6.0 } else { 0.0 }), T1, 13.0, SANS_SEMIBOLD)
                 if w.private { v.spacer("lock-gap", px(6.0), px(1.0)); icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
             }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
         } else { v.space() }
@@ -432,10 +435,12 @@ pub fn App.pills(a: App) -> (Vec<str>, bool) {
 /// The first letter of a workspace, for its place in the switcher.
 pub fn initial_of(name: str) -> str { for i in 1..name.len() + 1 { if name.is_char_boundary(i) { return capital(name[0..i].clone()) } }; "?" }
 
-fn space_pill(a: App, mut v: ui.View<Msg>, key: str, name: str, tip: str, on: bool, waits: bool, move msg: Msg, menu: Option<Menu>) {
+/// `mark` is the name of its icon in the atlas. Without one it shows its first letter.
+fn space_pill(a: App, mut v: ui.View<Msg>, key: str, name: str, mark: str, tip: str, on: bool, waits: bool, move msg: Msg, menu: Option<Menu>) {
     v.stack(key, ui.Box { w: px(PILL), h: px(PILL) }) { mut v =>
-        press(mut v, "b", name, ui.Style { radius: 8.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(if on { FILL } else { SEL })) }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, on, .Some(move msg), { mut v => if key == "all" { icon(mut v, a, "i", "dots-three") } else { say(mut v, "t", initial_of(name), if on { T1 } else { T2 }, 12.0, SANS_SEMIBOLD) } }, .None, menu, .Some((tip.clone(), a.tip == tip)))
-        if waits { v.row("waits", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { mut v => { dot(mut v, "d"); v.decorative() } } }
+        press(mut v, "b", name, ui.Style { radius: 8.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(if on { FILL } else { SEL })) }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, on, .Some(move msg), { mut v => if !mark.is_empty() { icon(mut v, a, "i", mark, 16.0, if on && key != "all" { T1 } else { T2 }) } else { say(mut v, "t", initial_of(name), if on { T1 } else { T2 }, 12.0, SANS_SEMIBOLD) } }, .None, menu, .Some((tip.clone(), a.tip == tip)))
+        // Right in the corner, so that it never lies over the icon.
+        if waits { v.row("waits", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { dot(mut v, "d"); v.decorative() } } }
     }
 }
 
@@ -448,12 +453,12 @@ fn rail_foot(a: App, mut v: ui.View<Msg>) {
         for n in 0..shown.len() {
             let id = shown[n].clone()
             let name = a.place(id)
-            space_pill(a, mut v, "space-$id", name, if n < 9 { "$name  ${a.keys("${n + 1}")}" } else { name.clone() }, id == here, a.space_waits(id), .PickSpace { id: id.clone() }, if a.may_change(id) { .Some(Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: id.clone() }) } else { .None })
+            space_pill(a, mut v, "space-$id", name, space_icon_name(a.icon_of(id)), if n < 9 { "$name  ${a.keys("${n + 1}")}" } else { name.clone() }, id == here, a.space_waits(id), .PickSpace { id: id.clone() }, if a.may_change(id) { .Some(Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: id.clone() }) } else { .None })
         }
         if more {
             let rest = [x.clone() for x in a.spaces() if !shown.contains(x)]
             let listed = a.menu is .Some(m) && m.kind == .Spaces
-            space_pill(a, mut v, "all", "All Spaces", "All Spaces", listed || rest.contains(here), rest.any({ x => a.space_waits(x) }), .OpenHere { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused } }, .None)
+            space_pill(a, mut v, "all", "All Spaces", "dots-three", "All Spaces", listed || rest.contains(here), rest.any({ x => a.space_waits(x) }), .OpenHere { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused } }, .None)
         }
         icon_button(mut v, a, "add", "plus", "New Space", false, .Name { kind: SPACE }, PILL)
         v.space()

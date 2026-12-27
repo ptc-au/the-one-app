@@ -1104,7 +1104,7 @@ fn roles(mut v: ui.View<Msg>, person: str, now: str, w: f32, ready: bool) {
 }
 
 fn workspace_choices(a: App) -> Vec<Choice> {
-    [Choice { id: a.world.workspaces[i].id.clone(), name: a.world.workspaces[i].name.clone(), note: a.world.path(a.world.workspaces[i].parent) } for (i, _) in a.world.tree()]
+    [Choice { id: a.world.workspaces[i].id.clone(), name: a.world.workspaces[i].name.clone(), note: a.world.path(a.world.workspaces[i].parent), symbol: if a.world.workspaces[i].is_folder() { "folder" } else { space_symbol(a.world.workspaces[i].icon) } } for (i, _) in a.world.tree()]
 }
 fn driver_choices(a: App, device: str) -> Vec<Choice> {
     [Choice { id: d.clone(), name: driver_label(d), note: a.problem(d, device), symbol: provider_symbol(d) } for d in a.drivers(device)]
@@ -1399,7 +1399,47 @@ fn space_sheet(a: App, mut v: ui.View<Msg>) {
     v.scroll("space", page(a)) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             field(a, mut v, "name", a.name_hint(), a.space, w, .Space)
+            if !a.names_folder() {
+                say(mut v, "icon", "Icon", T2, 13.0, ui.FACE_MEDIUM)
+                // Two rows where eight fit next to each other, and four on a narrower phone.
+                icon_grid(mut v, a.icon, w, if w >= TOUCH * 8.0 { 8 } else { 4 }, TOUCH, 0.0, !making)
+            }
             chip(a, mut v, .Workspace, "Inside", w)
+        }
+    }
+}
+
+/// Another icon for a Space. A tap takes it and closes the sheet.
+fn icon_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(i) = a.world.workspace_ix(a.moving) else { return }
+    let w = a.w - SIDE * 2.0
+    let now = a.world.workspaces[i].icon.clone()
+    let ready = a.doing("icon/${a.moving}").is_empty()
+    sheet_head(a, mut v, "Change icon", "", Act { word: "Cancel", msg: .Back })
+    v.scroll("icons", page(a)) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+            icon_grid(mut v, now, w, 4, 60.0, 8.0, ready)
+            v.row("usual", ui.Box { w: .Fill, h: button_h(v, 50.0) }) { mut v => wide_button(mut v, "Use default", .Plain, .TakeIcon { icon: "" }, ready && !now.is_empty()) }
+        }
+    }
+}
+
+/// The icons a Space can have, `cols` in a row. Ones with a `gap` between them each stand on a tile.
+fn icon_grid(mut v: ui.View<Msg>, now: str, w: f32, cols: u64, h: f32, gap: f32, ready: bool) {
+    let each = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    v.col("grid", ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+        for r in 0..SPACE_ICONS.len / cols {
+            v.row_at("icons", r, ui.Box { w: .Fill, h: .Hug, gap }) { mut v =>
+                for k in r * cols..(r + 1) * cols {
+                    let (id, symbol, label) = SPACE_ICONS[k]
+                    let on = id == now
+                    v.stack(id, ui.Box { w: px(each), h: px(h) }) { mut v =>
+                        let bg = if on { tone(T1) } else if gap > 0.0 { tone(FILL) } else { tone(0, 0.0) }
+                        press(mut v, label, ui.Style { radius: 12.0, bg: .Some(bg), pressed_bg: .Some(tone(FILL3)) }, (if on { ui.SELECTED } else { 0u8 }) | (if ready { 0u8 } else { ui.DISABLED }), .TakeIcon { icon: id.clone() })
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", symbol, 22.0, if on { BG } else if ready { T1 } else { EDGE }) } }
+                    }
+                }
+            }
         }
     }
 }

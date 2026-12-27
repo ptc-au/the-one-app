@@ -2,7 +2,7 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what the versions after 3 added.
-priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at;"
+priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon;"
 
 priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
@@ -528,7 +528,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 6
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
@@ -557,7 +557,7 @@ test "a database from version 2 has its sessions as threads" {
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 6
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
             assert s.get_workspace(ids[0])?.kind == "thread" && !s.get_workspace(ids[0])?.pinned
             assert s.get_thing(ids[2])?.pinned && s.list_workspaces()?.any({ w => w.name == "w" && w.pinned && !w.favorite })
             let t = s.get_thing(ids[1])?
@@ -629,13 +629,46 @@ test "a database from version 5 keeps its Things and people" {
             let w = root(mut old, "w")?
             ids.push(thing(mut old, w, "note")?.id.clone())
             ids.push(person(mut old, "kim")?.id.clone())
-            script(mut old, "ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; UPDATE schema_version SET version = 5;")?
+            script(mut old, "ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 5;")?
         }
         Store.close(move old)
         assert made is .Ok
         let s = Store.open(dir)?
         defer Store.close(move s)
         assert s.get_thing(ids[0])?.created_by_thread is .None && s.get_user(ids[1])?.removed_at is .None
+    }
+}
+
+test "a database from version 6 keeps its workspaces, which have no icon yet" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let before: Vec<Workspace> = []
+        let old = Store.open(dir)?
+        let made = try {
+            let w = root(mut old, "w")?
+            let _ = child(mut old, w, "below")?
+            for one in old.list_workspaces()? { before.push(one.clone()) }
+            script(mut old, "ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 6;")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        let s = Store.open(dir)?
+        let kept = try {
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
+            assert before.len() == 2 && before.all({ w => w.icon == "" }) && s.list_workspaces()? == before
+            let w = before[0].clone()
+            w.icon = "rocket"
+            s.update_workspace(w)?
+            assert s.create_workspace(NewWorkspace { name: "new", kind: "folder", icon: "home" })?.icon == "home"
+        }
+        Store.close(move s)
+        assert kept is .Ok
+        // Opening it again leaves the icon as it is.
+        let again = Store.open(dir)?
+        defer Store.close(move again)
+        assert again.get_workspace(before[0].id)?.icon == "rocket" && again.get_workspace(before[1].id)?.icon == ""
     }
 }
 

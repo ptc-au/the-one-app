@@ -4,8 +4,9 @@ namespace one.shell_ios
 
 pub struct Failure { pub message: str }
 
-/// `kind` is "workspace" for a Space, which is at the top, and "folder" for a folder in one.
-pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace" }
+/// `kind` is "workspace" for a Space, which is at the top, and "folder" for a folder in one. `icon` is one of `SPACE_ICONS`, or
+/// empty for the usual one. Only a Space has one.
+pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace", icon: str = "" }
 pub fn Workspace.is_folder(w: Workspace) -> bool { w.kind == FOLDER }
 const FOLDER: str = "folder"
 /// What people call it, in the middle of a sentence.
@@ -130,7 +131,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
         user, things, connect_hint: text_at(v, "connect_hint")
         is_owner: match v.get_first_view("user") { .Some(u) => flag_or(u, "is_owner", true), .None => true }
         workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), kind: kind_of(r)
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), kind: kind_of(r), icon: text_at(r, "icon")
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         threads: each(v, "threads", |r| read_thread(r))

@@ -168,11 +168,13 @@ fn App.thread_words(a: App, s: Thread) -> str { "${s.title} ${a.previews.get_clo
 /// The name of a workspace over what is in it.
 fn branch_head(a: App, mut v: ui.View<Msg>, x: Workspace, w: f32) {
     list_row(mut v, "ws-${x.id}", x.name, if x.parent.is_empty() { "" } else { a.world.path(x.id) }, TOUCH, .Go { place: .Workspace, id: x.id.clone() }) { mut v =>
+        lead(mut v) { mut v => thing_icon(mut v, a, "i", x.id, x.kind, "") }
         // A folder says where it belongs, instead of moving in.
         let up = a.world.path(x.parent)
-        let before = if up.is_empty() { 0.0 } else { std.num.min(v.measure_text("$up / ", font(v, HEADING)) + 1.0, w * 0.5) }
+        let room = w - ROW_LEAD
+        let before = if up.is_empty() { 0.0 } else { std.num.min(v.measure_text("$up / ", font(v, HEADING)) + 1.0, room * 0.5) }
         if !up.is_empty() { line(mut v, "up", "$up / ", before, EDGE, HEADING) }
-        line(mut v, "n", x.name, w - before - 24.0, T2, HEADING, ui.FACE_SEMIBOLD)
+        line(mut v, "n", x.name, room - before - 24.0, T2, HEADING, ui.FACE_SEMIBOLD)
         v.space()
         icon(mut v, "c", "chevron.right", 12.0, EDGE)
     }

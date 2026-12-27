@@ -276,7 +276,7 @@ pub fn Core.join_as_new(mut c: Core, invite: one.core.store.Invite, body: std.js
 
 /// Makes the private workspace that everyone who joins gets for themselves.
 pub fn Core.make_home(mut c: Core, user_id: str) needs { Base } fails { Fault } {
-    let _ = c.create(.User { user_id: user_id.clone() }, plain_workspace(.None, "Home", true))?
+    let _ = c.create(.User { user_id: user_id.clone() }, home_workspace(true))?
 }
 
 pub fn Core.accept_invite(mut c: Core, invite: one.core.store.Invite, user_id: str) needs { Base } fails { Fault } {

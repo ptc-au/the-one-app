@@ -326,14 +326,14 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             is_th = text_at(cfg, "driver").is_some()
             ws_config = .Some(cfg)
         }
-        // Someone may see a Thing or thread without the workspace it's in. Then that one gets a name, and nothing else. The
+        // Someone may see a Thing or thread without the workspace it's in. Then that one gets a name and icon, and nothing else. The
         // closed ones further up are left out, because there is nothing in them for this person.
         let place = n.parent_id ?? ""
         if (!n.is_workspace || is_th) && !open_set.contains(place) && !named.contains(place) {
             for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { place })? } catch { e => fail store_fault(e) } {
                 if w.id != place { continue }
                 named.insert(w.id.clone(), true)
-                workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, .None, open_set, top))
+                workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", true, .None, open_set, top))
             }
         }
         if is_th {
@@ -364,7 +364,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                 .Some(w) => w,
                 .None => try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) },
             }
-            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, role, open_set, top))
+            workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", w.is_private, role, open_set, top))
             if !(who.caller is .Agent { .. }) && role >= .Admin && invites_by_ws.get_view(n.id) is .Some(inv_list) {
                 for inv in inv_list.view_of() {
                     let by = one.core.world.Caller.User { user_id: inv.created_by.clone() }
@@ -640,10 +640,10 @@ priv fn exports(code: str, name: str) -> bool {
 /// `kind` is `workspace` for a top-level Space and `folder` for what is inside one, which then has a `parent`. The
 /// Spaces right below the network's top workspace have no parent here, because the Shell takes the topmost parent as the
 /// browser profile. Nor does one whose parent this person can't open: for them it stands on its own.
-priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>, top: str) -> str {
+priv fn shell_workspace(id: str, name: str, icon: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>, top: str) -> str {
     let shown = if parent == top || !open.contains(parent) { "" } else { parent.clone() }
     let kind = if shown.is_empty() { "workspace" } else { "folder" }
-    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"
+    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"icon\":${quoted(icon)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"
 }
 
 /// A conversation is a workspace type that nothing goes inside and that some driver runs.
@@ -790,11 +790,13 @@ pub fn Core.thread_to_make(mut c: Core, who: Who, workspace: str, body: std.json
 }
 
 /// Makes a Folder called `name` in `parent`, or a top-level Space when that's `""`. With `private`, the people in `parent`
-/// don't get in. Without it, `private_unless_said` decides.
+/// don't get in. Without it, `private_unless_said` decides. `icon` can be left out.
 pub fn Core.new_workspace(mut c: Core, who: Who, parent: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
     let above: Option<str> = if parent.is_empty() { .None } else { .Some(c.need_folder(who.caller, parent, .Editor)?.id.clone()) }
     let is_private = c.private_unless_said(who.caller, parent, body)?
-    c.create(who.caller, plain_workspace(above, need_text(body, "name")?, is_private))?.id.clone()
+    let new = plain_workspace(above, need_text(body, "name")?, is_private)
+    new.icon = clean_icon(maybe_text_at(body, "icon")? ?? "")?
+    c.create(who.caller, new)?.id.clone()
 }
 
 /// Whether a new workspace is private: what `body` says, or else only a Space that someone makes for themselves at the top.
@@ -924,6 +926,10 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
         "workspace.rename" => {
             let n = c.need_folder(who.caller, id, .Editor)?
             c.rename(who.caller, n, need_text(body, "name")?)?
+        },
+        "workspace.icon" => {
+            let n = c.need_folder(who.caller, id, .Editor)?
+            c.set_icon(who.caller, n, need_text(body, "icon")?)?
         },
         "workspace.delete" => {
             let _ = c.need_folder(who.caller, id, .Admin)?

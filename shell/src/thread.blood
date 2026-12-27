@@ -809,6 +809,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         return
     }
     if action == "thread.pin" || action == "thing.pin" { a.pin_done(id, ok); if !ok { a.notice = problem.clone() }; return }
+    if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.clear_today" { if !ok { if a.undo is .Some(u) && u.kind == TODAY { a.undo = if u.areas.is_empty() { .None } else { .Some(Undo { ids: [], title: counted(u.areas.len(), "item", "items"), ..u.clone() }) } }; a.notice = problem.clone() }; return }
     if action == "thing.new" && a.keeping is .Some(key) {
         a.keeping = .None

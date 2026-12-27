@@ -154,14 +154,14 @@ test "Spaces and folders are called that everywhere" {
         assert t.shows("Other Spaces and folders (2)")
         t.tap("Home")
         t.tap("Space options")
-        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Delete Space!"], 1)
+        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 1)
         assert t.shows("Create Space") && t.value("Inside") == "Top level" && t.field().contains("Space name")
         // Inside another one it is a folder.
         t.takes("Inside", "ptc")
         assert t.shows("New folder") && t.shows("Create folder") && t.field().contains("Folder name")
         t.tap("Cancel")
         t.tap("Space options")
-        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Delete Space!"], 0)
+        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 0)
         assert t.shows("Create folder") && t.value("Inside") == "Home"
         t.tap("Cancel")
         t.tap("Back")

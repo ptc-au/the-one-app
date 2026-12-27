@@ -167,6 +167,19 @@ pub fn provider_icon(mut v: ui.View<Msg>, key: str, driver: str, size: f32 = ROW
     if name == "cpu" { icon(mut v, key, name, size, 0xA78BFA) } else { v.system_symbol(key, name, size, size, ui.FACE_REGULAR, .Native {}) }
 }
 
+/// The icons a Space can have: the name the server knows, the SF Symbol, and what people call it.
+pub const SPACE_ICONS: [(str, str, str); 16] = [
+    ("home", "house", "Home"), ("briefcase", "briefcase", "Work"), ("users", "person.2", "Team"), ("heart", "heart", "Personal")
+    ("globe", "globe", "Web"), ("code", "chevron.left.forwardslash.chevron.right", "Code"), ("terminal", "terminal", "Terminal"), ("rocket", "paperplane", "Launch")
+    ("star", "star", "Favorites"), ("zap", "bolt", "Automation"), ("book-open", "book", "Docs"), ("flame", "flame", "Focus")
+    ("compass", "safari", "Explore"), ("coffee", "cup.and.saucer", "Lounge"), ("sparkles", "sparkles", "AI"), ("shield", "checkmark.shield", "Security")
+]
+/// The SF Symbol of a Space with this icon. One without an icon, or with one this app doesn't know, has the usual one.
+pub fn space_symbol(icon: str) -> str {
+    for x in SPACE_ICONS { if x.0 == icon { return x.1.clone() } }
+    "square.stack"
+}
+
 /// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says whether a file is code or prose.
 pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
     if runtime == "blood" { return ("bolt.fill", 0xE06C75) }
@@ -175,7 +188,7 @@ pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
         "agents-md" => ("book", 0xA78BFA), "agent-skill" => ("bolt", 0x818CF8), "terminal" => ("terminal", 0x4ADE80)
         "database" => ("cylinder.split.1x2", 0x2DD4BF), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
         "server-encrypted" | "e2e-encrypted" => ("lock", 0xF472B6), "schedule" => ("clock", 0x818CF8), "browser-profile" => ("safari", 0x38BDF8)
-        "workspace" => ("square.stack", T2)
+        "workspace" => (space_symbol(""), T2)
         // One in the archive. `device_look` knows how a computer that is here does.
         "device" => ("desktopcomputer", EDGE)
         // An app, also one of a type that a plugin brought.
@@ -190,9 +203,10 @@ fn file_look(name: str) -> (str, u32) {
         _ => ("doc.text", 0xCBD5E1)
     }
 }
-/// A link has the icon of its website, once the host has it.
+/// A link has the icon of its website, once the host has it, and a Space the one it was given.
 pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, name: str, runtime: str = "", size: f32 = ROW_ICON) {
     if kind == "link" && a.favicons.contains(id) { v.system_symbol(key, "one-favicon:$id", size, size, ui.FACE_REGULAR, .Native {}); return }
+    if kind == "workspace" && a.world.workspace_ix(id) is .Some(i) { icon(mut v, key, space_symbol(a.world.workspaces[i].icon), size, T2); return }
     let (symbol, rgb) = if kind == DEVICE_KIND && a.world.thing_ix(id) is .Some(i) && a.world.things[i].computer is .Some(d) { device_look(name, d) } else { kind_look(kind, name, runtime) }
     icon(mut v, key, symbol, size, rgb)
 }

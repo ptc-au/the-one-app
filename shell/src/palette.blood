@@ -412,7 +412,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { WORKSPACE_MARK }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
+        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { space_mark(a.icon_of(id)) }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "plus" } }
         .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .MoveOpen { .. } => Mark { name: "arrow-right" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }
@@ -553,6 +553,7 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
         prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
         if n.kind == "link" || n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
+        if n.kind == SPACE { icon_grid(mut v, a, "", n.icon, 8, ((w - 7.0 * ICON_GAP) / 8.0).floor(), 34.0) }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>

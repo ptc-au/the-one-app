@@ -1,0 +1,72 @@
+/// The icon of a Space: the grid it is picked from, in the menu of a Space and in the window that makes one.
+namespace one.shell
+
+const ICON_TILE: f32 = 36.0
+const ICON_GAP: f32 = 4.0
+const ICONS_ACROSS: u64 = 4
+/// The menu around four by four of them, with "Use letter" under a line.
+const ICONS_W: f32 = 10.0 + 8.0 + ICON_TILE * 4.0 + ICON_GAP * 3.0
+const ICONS_H: f32 = ICONS_W + CUT_H - 4.0 + MENU_ROW
+
+fn App.icon_of(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].icon.clone(), .None => "" } }
+
+/// Gives a Space another icon. It shows at once, and Core hears of it.
+fn App.set_icon(mut a: App, id: str, icon: str) {
+    let .Some(i) = a.world.workspace_ix(id) else { return }
+    let was = a.world.workspaces[i].icon.clone()
+    if was == icon { return }
+    a.old_icons.push((id.clone(), was))
+    a.world.workspaces[i].icon = icon.clone()
+    a.core("workspace.icon", id, ",\"icon\":${quoted(icon)}")
+}
+
+/// Core has the icon, or not. When not, the one from before comes back.
+fn App.icon_done(mut a: App, id: str, ok: bool) {
+    let .Some(n) = a.old_icons.find_index({ x => x.0 == id }) else { return }
+    let (_, was) = a.old_icons.remove(n) ?? return
+    if ok { return }
+    // Another one was picked since, so that stays for now. If Core refuses it too, it goes back to `was`.
+    if a.old_icons.find_index({ x => x.0 == id }) is .Some(next) { a.old_icons[next].1 = was; return }
+    if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].icon = was }
+}
+
+/// Every icon a Space can have, `across` in a row. `at` is the one the arrow keys are on. Without a `space` it is for the one that is being made.
+fn icon_grid(mut v: ui.View<Msg>, a: App, space: str, picked: str, across: u64, w: f32, h: f32, at: Option<u64> = .None) {
+    v.col("icons", ui.Box { w: .Fill, h: .Hug, gap: ICON_GAP }) { mut v =>
+        for y in 0..SPACE_ICONS.len() / across { v.row("row-$y", ui.Box { w: .Fill, h: px(h), gap: ICON_GAP }) { mut v =>
+            for x in 0..across {
+                let n = y * across + x
+                let id = SPACE_ICONS[n].0.clone()
+                let name = SPACE_ICONS[n].1.clone()
+                let label = SPACE_ICONS[n].2.clone()
+                let on = id == picked
+                let msg: Msg = if space.is_empty() { .NameIcon { icon: id.clone() } } else { .SpaceIcon { id: space.clone(), icon: id.clone() } }
+                let tip = (label.clone(), a.tip == label)
+                let look = ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if on { mix(BLUE, 0.6, POP) } else { tone(POP) }), bg: if on { .Some(tone(SEL)) } else if at == .Some(n) { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }
+                press(mut v, "icon-$id", label, look, ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, 16.0, if on { T1 } else { T2 }) }, .None, .None, .Some(move tip))
+            }
+        } }
+    }
+}
+
+/// What is in the menu that gives a Space its icon.
+fn draw_icons(a: App, mut v: ui.View<Msg>, m: Menu, rows: Vec<Choice>) {
+    v.key(.Left, ui.Mods {}, .MenuStep { step: -1 })
+    v.key(.Right, ui.Mods {}, .MenuStep { step: 1 })
+    v.col("grid", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        icon_grid(mut v, a, m.workspace, a.icon_of(m.workspace), ICONS_ACROSS, ICON_TILE, ICON_TILE, a.menu_at)
+    }
+    v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") }
+    let last = rows[rows.len() - 1]
+    press(mut v, "letter", last.label, ui.Style { radius: 7.0, bg: if a.menu_at == .Some(rows.len() - 1) { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(MENU_ROW), align: .Center, justify: .Center }, false, last.msg.clone()) { mut v => say(mut v, "t", last.label, if last.msg is .None { EDGE } else { T2 }, 13.0, SANS_MEDIUM) }
+}
+
+/// Where the arrow keys go in the grid. Left and right are a step of one, and up and down go a whole row, with "Use letter" as the last.
+fn icon_next(rows: Vec<Choice>, from: Option<u64>, step: i64) -> Option<u64> {
+    let letter = rows.len() - 1
+    let .Some(at) = from else { return .Some(rows.find_index({ x => x.on }) ?? 0) }
+    let next = at.to_i64() + step
+    if next < 0 { return from }
+    let to = std.num.min(next.to_u64(), letter)
+    if rows[to].msg is .None { from } else { .Some(to) }
+}

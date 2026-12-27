@@ -496,3 +496,56 @@ test "renaming or moving a Thing fails when it changed since it was read" {
         }
     }
 }
+
+test "a workspace has an icon, which an editor can change" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = workspace_named(owner, "ptc")
+                assert space_icon(owner, ptc) == .Some("") && space_icon(owner, workspace_named(owner, "Home")) == .Some("home")
+
+                let space = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Launch\",\"icon\":\" Rocket \"").json)
+                assert space_icon(owner, space) == .Some("rocket") && app.with_core(|mut c: Core| -> str { c.store.get_workspace(space)?.icon.clone() })? == "rocket"
+                assert space_icon(owner, id_of(act(owner, "workspace.new", ptc, "\"name\":\"Plain\"").json)) == .Some("")
+                let count = list_in(snap(owner), "workspaces").len()
+                assert act(owner, "workspace.new", ptc, "\"name\":\"x\",\"icon\":\"no spaces\"").status == 400
+                assert act(owner, "workspace.new", ptc, "\"name\":\"x\",\"icon\":7").status == 400
+                assert list_in(snap(owner), "workspaces").len() == count
+
+                let ed = join(owner, ptc, "editor", "ed@example.com")
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                let vi = join(owner, ptc, "viewer", "vi@example.com")
+                assert space_icon(vi, workspace_named(vi, "Home")) == .Some("home")
+                assert act(ed, "workspace.icon", space, "\"icon\":\"map-pin-2\"").status == 200
+                for token in [owner.clone(), ed.clone(), vi.clone()] { assert space_icon(token, space) == .Some("map-pin-2") }
+                // Another name leaves it alone.
+                assert act(ed, "workspace.rename", space, "\"name\":\"Trips\"").status == 200 && space_icon(vi, space) == .Some("map-pin-2")
+
+                for bad in ["a_b", "a b", "../x", "<svg>", "café", "🚀", "a".repeat(41)] {
+                    let r = act(ed, "workspace.icon", space, "\"icon\":${quoted(bad)}")
+                    assert r.status == 400 && r.text.contains("that icon name isn't valid")
+                }
+                assert act(ed, "workspace.icon", space, "").status == 400
+                for token in [sam.clone(), vi.clone()] { assert act(token, "workspace.icon", space, "\"icon\":\"rocket\"").status == 403 }
+                assert act(ed, "workspace.icon", "nope", "\"icon\":\"rocket\"").status == 404
+                assert space_icon(owner, space) == .Some("map-pin-2")
+
+                let longest = "a".repeat(40)
+                assert act(ed, "workspace.icon", space, "\"icon\":${quoted(longest)}").status == 200 && space_icon(vi, space) == .Some(longest)
+                assert act(ed, "workspace.icon", space, "\"icon\":\"\"").status == 200 && space_icon(vi, space) == .Some("")
+
+                // A thread has none, and isn't a workspace here.
+                let chat = id_of(act(owner, "thread.new", space, "").json)
+                assert act(owner, "workspace.icon", chat, "\"icon\":\"rocket\"").status == 400
+            }
+        }
+    }
+}
+
+/// The icon a workspace has in the snapshot of `token`.
+priv fn space_icon(token: str, id: str) -> Option<str> needs { http.App } { text_at(find(snap(token), "workspaces", "id", id), "icon") }

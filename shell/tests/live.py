@@ -222,7 +222,7 @@ class Core(http.server.BaseHTTPRequestHandler):
                                       "mode": body.get("mode", "full-access"), "cwd": body.get("cwd", ""), "status": "idle", "updated_at": now_ms(), "messages": [], "approvals": [], "subagents": [], "secret": None})
             return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
         if what == "workspace.new":
-            world["workspaces"].append({"id": "made", "name": body["name"], "parent": body["id"], "private": False})
+            world["workspaces"].append({"id": "made", "name": body["name"], "icon": body.get("icon", ""), "parent": body["id"], "private": False})
             return self.reply(200, b'{"ok":true,"id":"made"}')
         if what in ("thread.unarchive", "thing.restore"):
             of, back = archived[body["id"]]
@@ -244,6 +244,7 @@ class Core(http.server.BaseHTTPRequestHandler):
             for of in ("things", "devices"): world[of][:] = [d for d in world[of] if d["id"] != body["id"]]
         if what == "device.allow_folder": next(t for t in world["things"] if t["id"] == body["id"])["folders"].append(body["path"])
         if what == "workspace.rename": next(w for w in world["workspaces"] if w["id"] == body["id"])["name"] = body["name"]
+        if what == "workspace.icon": next(w for w in world["workspaces"] if w["id"] == body["id"])["icon"] = body["icon"]
         if what in ("thing.delete", "workspace.delete"):
             of = what.split(".")[0] + "s"
             put_by(of, next(t for t in world[of] if t["id"] == body["id"]))
@@ -2864,15 +2865,45 @@ try:
         type_text("", enter=True)
         check("and the message is still there to send after that", until(lambda: [a["text"] for a in sent("thread.send")] == ["use staging"], 5), actions[-2:])
 
-        # The + of the switcher makes a Space, which only has a name.
+        # A right click on a Space in the switcher changes its icon, and gives its letter back.
+        def pill(): away(); return subprocess.run(["import", "-window", "root", "-crop", "16x16+72+870", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+        def icon_grid():
+            x("mousemove", 82, 878)
+            time.sleep(.3)
+            x("click", 3)
+            time.sleep(.5)
+            key(*["Down"] * 5, "Return")
+        heart = pill()
+        icon_grid()
+        shot("icon-grid")
+        click(228, 749)
+        rocket = pill()
+        shot("icon-changed")
+        got = sent("workspace.icon")
+        check("a press in the grid gives a Space its icon", [(a["id"], a["icon"]) for a in got] == [("family", "rocket")] and rocket != heart, got)
+        time.sleep(3)
+        check("and it stays once Core has it", pill() == rocket)
+        icon_grid()
+        click(169, 872)
+        got = sent("workspace.icon")
+        letter = pill()
+        shot("icon-letter")
+        check("Use letter takes it away", [a["icon"] for a in got] == ["rocket", ""] and letter not in (heart, rocket), got)
+        icon_grid()
+        key("Escape")
+        check("Escape leaves the grid without a change", pill() == letter and len(sent("workspace.icon")) == 2)
+
+        # The + of the switcher makes a Space, with a name and maybe an icon. The name can still be typed after the icon was picked.
         click(172, 878)
         time.sleep(.4)
-        type_text("Suppliers")
+        type_text("Supp")
+        click(886, 443)
+        type_text("liers")
         shot("new-space")
         key("Return")
         time.sleep(1.5)
         got = sent("workspace.new")
-        check("the + under the sidebar makes a Space", [(a["name"], a["id"]) for a in got] == [("Suppliers", "")], got)
+        check("the + under the sidebar makes a Space", [(a["name"], a["id"], a["icon"]) for a in got] == [("Suppliers", "", "rocket")], got)
 
     if PART == "folders":
         # PTC has two folders in it, and the computers are rows like all else.

@@ -13,7 +13,8 @@
 ///   share.remove {name}                       id is the workspace or thread
 ///   share.private {private}                   id is the workspace or thread
 ///   grant.approve, grant.revoke               id is the device
-///   workspace.new {name}                      id is the workspace that the new folder goes in, or empty for a new Space; the answer's `id` is the new one
+///   workspace.new {name, icon?}               id is the workspace that the new folder goes in, or empty for a new Space; the answer's `id` is the new one
+///   workspace.icon {icon}                     id is the Space, and `icon` one of `SPACE_ICONS` or empty for its first letter
 ///   thing.move {workspace}                    id is a Thing, thread or folder, and `workspace` the Space or folder it goes in
 ///   repo.checkout {branch, create?}           id is the thread. When a worktree has the branch, the thread moves there
 ///   worktree.remove                           id is the thread, which goes back to the repo's own folder

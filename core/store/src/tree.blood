@@ -23,6 +23,8 @@ pub struct Workspace {
     pinned: bool,
     /// Always pinned too.
     favorite: bool,
+    /// The name of its icon, or `""` for none.
+    icon: str = "",
 }
 
 pub struct NewWorkspace {
@@ -35,6 +37,7 @@ pub struct NewWorkspace {
     shows_things: bool = true,
     pinned: bool = true,
     favorite: bool = false,
+    icon: str = "",
 }
 
 /// The ids on this workspace's path, root first and itself last.
@@ -44,14 +47,14 @@ pub fn Workspace.path_ids(w: Workspace) -> Vec<str> {
     ids
 }
 
-priv const WORKSPACE_COLS: str = "id, parent_id, path, name, kind, leaf, is_private, opens_with, shows_things, archived_at, created_at, updated_at, pinned, favorite"
+priv const WORKSPACE_COLS: str = "id, parent_id, path, name, kind, leaf, is_private, opens_with, shows_things, archived_at, created_at, updated_at, pinned, favorite, icon"
 
 priv fn workspace_of(r: bsqlite.OutRow) -> Workspace {
     Workspace {
         id: text_at(r, 0), parent_id: opt_text_at(r, 1), path: text_at(r, 2), name: text_at(r, 3), kind: text_at(r, 4),
         leaf: bool_at(r, 5), is_private: bool_at(r, 6), opens_with: opt_text_at(r, 7), shows_things: bool_at(r, 8),
         archived_at: opt_int_at(r, 9), created_at: int_at(r, 10), updated_at: int_at(r, 11),
-        pinned: bool_at(r, 12), favorite: bool_at(r, 13),
+        pinned: bool_at(r, 12), favorite: bool_at(r, 13), icon: text_at(r, 14),
     }
 }
 
@@ -76,9 +79,9 @@ pub fn Store.create_workspace(mut s: Store, new: NewWorkspace) -> Workspace need
     begin(mut s)?
     errdefer rollback(mut s)
     let base = path_under(mut s, new.parent_id)?
-    let _ = write(mut s, "INSERT INTO workspaces($WORKSPACE_COLS) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)", [
+    let _ = write(mut s, "INSERT INTO workspaces($WORKSPACE_COLS) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)", [
         txt(id), opt_txt(new.parent_id), txt("$base$id/"), txt(new.name), txt(new.kind), flag(new.leaf), flag(new.is_private),
-        opt_txt(new.opens_with), flag(new.shows_things), int(now), int(now), flag(new.pinned || new.favorite), flag(new.favorite),
+        opt_txt(new.opens_with), flag(new.shows_things), int(now), int(now), flag(new.pinned || new.favorite), flag(new.favorite), txt(new.icon),
     ])?
     let made = s.get_workspace(id)?
     commit(mut s)?
@@ -113,12 +116,12 @@ pub fn Store.list_children(mut s: Store, parent_id: Option<str>) -> Vec<Workspac
     })
 }
 
-/// Saves `name`, `is_private`, `opens_with` and `shows_things` from `w`. Moving and archiving have
+/// Saves `name`, `is_private`, `opens_with`, `shows_things` and `icon` from `w`. Moving and archiving have
 /// their own calls; `kind` and `leaf` are fixed when the workspace is made.
 pub fn Store.update_workspace(mut s: Store, w: Workspace) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if w.name.is_empty() { fail .Invalid }
-    write_one(mut s, "UPDATE workspaces SET name = ?, is_private = ?, opens_with = ?, shows_things = ?, updated_at = ? WHERE id = ?",
-        [txt(w.name), flag(w.is_private), opt_txt(w.opens_with), flag(w.shows_things), int(now_ms()), txt(w.id)])?
+    write_one(mut s, "UPDATE workspaces SET name = ?, is_private = ?, opens_with = ?, shows_things = ?, icon = ?, updated_at = ? WHERE id = ?",
+        [txt(w.name), flag(w.is_private), opt_txt(w.opens_with), flag(w.shows_things), txt(w.icon), int(now_ms()), txt(w.id)])?
 }
 
 /// Moves a workspace and everything below it.

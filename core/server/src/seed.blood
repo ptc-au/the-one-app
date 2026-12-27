@@ -39,7 +39,7 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
         let owner = try { c.store.get_user_by_email(c.cfg.dev_user_email)? } catch { e => fail store_fault(e) }
         let caller = one.core.world.Caller.User { user_id: owner.id.clone() }
         let starter = c.find_starter("")?
-        let root = c.create(caller, plain_workspace(.None, "Home", false))?
+        let root = c.create(caller, home_workspace(false))?
         let own = c.create(caller, plain_workspace(.Some(root.id.clone()), own_workspace_name(owner.name), true))?
 
         let made: Map<str, str> = Map.new()
@@ -82,6 +82,14 @@ priv fn starter_node(s: Starter, workspace: str, title: str, settings: std.json.
 priv fn plain_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {
     NewNode { type_id: PLAIN_WORKSPACE, parent_id: parent.clone(), title: name.clone(), config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private }
 }
+
+/// A workspace at the top that is called Home.
+priv fn home_workspace(is_private: bool) -> NewNode {
+    let out = plain_workspace(.None, "Home", is_private)
+    out.icon = HOME_ICON
+    out
+}
+priv const HOME_ICON: str = "home"
 
 pub fn Core.seed_sets(c: Core) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     if c.cfg.things_dir.is_empty() { return [] }

@@ -107,7 +107,7 @@ priv fn home_of(mut store: one.core.store.Store, user_id: str) -> str needs { st
         if best is .None || (best is .Some(b) && w.created_at < b.created_at) { best = .Some(w.clone()) }
     }
     if best is .Some(w) { return w.id.clone() }
-    let made = store.create_workspace(one.core.store.NewWorkspace { parent_id: .None, name: "Home", kind: PLAIN_WORKSPACE.clone(), is_private: true })?
+    let made = store.create_workspace(one.core.store.NewWorkspace { parent_id: .None, name: "Home", kind: PLAIN_WORKSPACE.clone(), is_private: true, icon: HOME_ICON.clone() })?
     store.set_role(.Workspace, made.id, me, "admin")?
     made.id.clone()
 }

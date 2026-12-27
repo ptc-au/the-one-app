@@ -8,7 +8,7 @@ namespace one.shell_ios
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename, Server, Models, Move }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename, Server, Models, Move, Icon }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread }
 /// Something with a list of choices.
@@ -38,6 +38,11 @@ pub enum Msg {
     /// Opens the sheet that asks where a Thing, a thread or a folder should go, and takes it there.
     MoveTo { id: str }
     Move { id: str, to: str }
+    /// Opens the sheet with the icons a Space can have.
+    IconOf { id: str }
+    /// Gives the Space that sheet is about this icon, or the usual one when it is empty. In the sheet for a new Space it picks
+    /// the icon, and a second tap on the same one takes that back.
+    TakeIcon { icon: str }
     /// Asks before a Thing or a workspace goes, and `DeleteNow` is the yes.
     Delete { id: str }
     DeleteNow { action: str, id: str }
@@ -258,13 +263,15 @@ pub struct App {
     person: str = ""
     /// The name of a new workspace while it is typed.
     space: str = ""
+    /// The icon picked for a new Space, or empty.
+    icon: str = ""
     /// The workspace the new one goes in, or empty for the top level.
     above: str = ""
     /// The sheet that the one for a new workspace or for models was opened from, and goes back to.
     under: Sheet = .Closed
     /// What is typed to search the models, or the places something can move to.
     find: str = ""
-    /// What the sheet for moving is about.
+    /// What the sheet for moving, or the one for an icon, is about.
     moving: str = ""
     /// What new threads start with.
     driver: str = ""
@@ -642,10 +649,11 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
         // It was for a new thread, which starts in it.
         "workspace.new" => if a.from_new() {
             a.space = ""
+            a.icon = ""
             a.typing = .Nothing
             a.sheet = .New
             if made.is_empty() { return }
-            if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false, kind: if id.is_empty() { "workspace" } else { FOLDER.clone() } }) }
+            if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false, kind: if id.is_empty() { "workspace" } else { FOLDER.clone() }, icon: text_at(sent, "icon") }) }
             a.fresh.workspace = made.clone()
         }
         _ => ()
@@ -675,6 +683,7 @@ fn App.forget(mut a: App) {
     a.stopping = []
     a.archiving = []
     a.space = ""
+    a.icon = ""
     a.loaded = Set.new<str>()
     a.back_to = Map.new<str, i64>()
     a.fetching = Set.new<str>()
@@ -739,11 +748,12 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
         }
         "workspace.new" => if a.space.is_empty() {
             a.space = text_at(failed, "name")
+            a.icon = text_at(failed, "icon")
             if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
         }
         "secret.submit" => a.saving = false
-        // The next snapshot says which device it is on, or where it is.
-        "thing.save" | "thing.pin" | "thread.pin" | "thing.move" => a.seen = ""
+        // The next snapshot says which device it is on, where it is, or which icon it has.
+        "thing.save" | "thing.pin" | "thread.pin" | "thing.move" | "workspace.icon" => a.seen = ""
         "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -769,8 +779,8 @@ pub fn App.settle(mut a: App, live: bool) {
         a.trail = move left
         if a.here() != .Thread && !a.thread.is_empty() { a.open_thread("") }
         for id in a.open_folders() { if a.world.workspace_ix(id) is .None { let _ = a.unfolded.remove(folder_key(id)) } }
-        // What was about to move is gone.
-        if a.sheet == .Move && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.sheet = .Closed; a.typing = .Nothing }
+        // What was about to move or to get another icon is gone.
+        if (a.sheet == .Move || a.sheet == .Icon) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.sheet = .Closed; a.typing = .Nothing }
     }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
     // The question that was being answered is gone.
@@ -1008,7 +1018,7 @@ fn App.back(mut a: App) {
     a.typing = .Nothing
     if a.sheet != .Closed {
         let next = a.below()
-        if a.sheet == .Space || a.sheet == .Rename { a.space = "" }
+        if a.sheet == .Space || a.sheet == .Rename { a.space = ""; a.icon = "" }
         if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
         a.sheet = next
         // Back to where they were typing.
@@ -1153,6 +1163,7 @@ fn act_key(v: std.json.Value) -> str {
         "share.set" | "share.remove" => "role/$id/${text_at(v, "name")}"
         "workspace.new" => "workspace"
         "workspace.rename" => "rename/$id"
+        "workspace.icon" => "icon/$id"
         "thing.delete" | "workspace.delete" | "thing.restore" | "thread.unarchive" => "gone/$id"
         "thing.save" => "save/$id"
         "thing.pin" | "thread.pin" => "pin/$id"
@@ -1236,6 +1247,7 @@ fn App.workspace_menu(mut a: App) {
     if !is_folder { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace }) }
     if a.can_move(id) { items.push(a.move_item(id)) }
     items.push(Item { label: "Rename $word", symbol: "pencil", msg: .Open { sheet: .Rename } })
+    if !is_folder { items.push(Item { label: "Change icon", symbol: space_symbol(a.world.workspaces[i].icon), msg: .IconOf { id: id.clone() } }) }
     items.push(Item { label: "Delete $word", symbol: "trash", msg: .Delete { id }, danger: true })
     a.menu("", .None, items)
 }
@@ -1281,6 +1293,17 @@ fn App.move_there(mut a: App, id: str, to: str) {
     else if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].workspace = to.clone() }
     else if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].parent = to.clone() }
     a.seen = ""
+}
+
+/// The screen shows the new icon at once. The next snapshot has the old one again when the server didn't take it.
+fn App.take_icon(mut a: App, icon: str) {
+    if a.sheet == .Space { a.icon = if a.icon == icon { "" } else { icon.clone() }; return }
+    if a.sheet != .Icon { return }
+    let id = a.moving.clone()
+    let .Some(i) = a.world.workspace_ix(id) else { return }
+    if icon != a.world.workspaces[i].icon && !a.act("workspace.icon", id, ",\"icon\":${quoted(icon)}") { return }
+    a.world.workspaces[i].icon = icon.clone()
+    a.back()
 }
 
 /// Opens the choices of a setting where it stands.
@@ -1411,11 +1434,14 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let name = a.space.trim()
             if name.is_empty() { a.typing = .Space; return }
             let above = if a.sheet == .Space { a.above.clone() } else { a.workspace.clone() }
-            if a.act("workspace.new", above, ",\"name\":${quoted(name)}") {
+            // Only a Space has an icon, also when one was picked before this became a folder.
+            let icon = if a.icon.is_empty() || !above.is_empty() { "" } else { ",\"icon\":${quoted(a.icon)}" }
+            if a.act("workspace.new", above, ",\"name\":${quoted(name)}$icon") {
                 a.typing = .Nothing
                 // For a new thread it waits here until the server has made it; see `App.did`.
                 if a.from_new() { return }
                 a.space = ""
+                a.icon = ""
                 if a.sheet == .Space { a.sheet = .Closed }
             }
         }
@@ -1440,6 +1466,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .NewSpace => { a.open_sheet(.Space); a.above = "" }
         .WorkspaceMenu => a.workspace_menu()
         .MoveTo { id } => if !a.places_for(id).is_empty() { a.open_sheet(.Move); a.moving = id }
+        .IconOf { id } => if a.world.workspace_ix(id) is .Some(i) && !a.world.workspaces[i].is_folder() { a.open_sheet(.Icon); a.moving = id }
+        .TakeIcon { icon } => a.take_icon(icon)
         .Move { id, to } => { if a.sheet == .Move { a.back() }; a.move_there(id, to) }
         .Delete { id } => a.ask_delete(id)
         .DeleteNow { action, id } => { let _ = a.act(action, id, "") }
@@ -1842,7 +1870,7 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.under = if (sheet == .Space && a.sheet == .New) || sheet == .Models { a.sheet } else { .Closed }
     a.find = ""
     a.sheet = sheet
-    if sheet == .Space { a.above = if a.here() == .Workspace { a.here_id() } else { "" }; a.typing = .Space }
+    if sheet == .Space { a.icon = ""; a.above = if a.here() == .Workspace { a.here_id() } else { "" }; a.typing = .Space }
     if sheet == .Rename { if a.world.workspace_ix(a.here_id()) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.typing = .Space } }
     if sheet == .Server { a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.threads[i].title.clone() } }

@@ -50,7 +50,7 @@ pub enum Target { Workspace { id: str }, Thing { id: str } }
 
 /// A workspace the caller can't open, shown only so the way to something they can open makes sense.
 @derive(std.Eq, std.Show, std.Json)
-pub struct InertWorkspace { id: str, parent_id: Option<str>, name: str }
+pub struct InertWorkspace { id: str, parent_id: Option<str>, name: str, icon: str = "" }
 
 pub fn effective_role_at_workspace(mut store: one.core.store.Store, caller: Caller, workspace_id: str) -> Role needs { std.sys.Fs } fails { one.core.store.StoreError } {
     let .Some(w) = find_workspace(mut store, workspace_id)? else { return Role.None }
@@ -223,7 +223,7 @@ pub fn inert_ancestors(mut store: one.core.store.Store, caller: Caller, target_w
         let w = store.get_workspace(id)?
         at = who.enter(at, w)
         if who.cap(at.role, w, false) == Role.None {
-            out.push(InertWorkspace { id: w.id.clone(), parent_id: w.parent_id.clone(), name: w.name.clone() })
+            out.push(InertWorkspace { id: w.id.clone(), parent_id: w.parent_id.clone(), name: w.name.clone(), icon: w.icon.clone() })
         }
     }
     out

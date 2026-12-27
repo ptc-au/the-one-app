@@ -57,7 +57,7 @@ fn mark_of(a: App, view: ViewRef) -> Mark {
     if a.world.thing_ix(a.thing_of(view)) is .Some(i) { return a.world.things[i].mark() }
     match view {
         .Chat { thread } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
-        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { workspace } => if a.place_word(workspace) == "folder" { thing_mark("folder", "") } else { WORKSPACE_MARK }
+        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { workspace } => if a.place_word(workspace) == "folder" { thing_mark("folder", "") } else { space_mark(match a.world.workspace_ix(workspace) { .Some(i) => a.world.workspaces[i].icon.clone(), .None => "" }) }
         .Unit { .. } => thing_mark("", ""), .Settings => Mark { name: "gear-six" }
         .Archived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
     }
@@ -1775,7 +1775,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
                 quiet(mut v, "go", "Undo", .UndoLast)
             } }
         } }
-        if a.tip_on && !a.tip.is_empty() && a.menu is .None { draw_tip(a, mut v) }
+        if a.tip_on && !a.tip.is_empty() && (a.menu is .None || (a.menu is .Some(m) && m.kind == .SpaceIcon)) { draw_tip(a, mut v) }
     }
 }
 

@@ -135,7 +135,7 @@ pub fn draw_move(a: App, mut v: ui.View<Msg>, m: MoveTo) {
                     let on = i == m.list.at && x.can
                     press(mut v, "to-${x.id}", x.path, ui.Style { radius: 7.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) }, ui.Box { w: .Fill, h: px(MOVE_ROW), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, if x.can { .Some(.MoveTo { to: x.id.clone() }) } else { .None }) { mut v =>
                         let is_space = x.path == x.name
-                        draw_mark(mut v, a, "mark", if is_space { WORKSPACE_MARK } else { thing_mark("folder", "") })
+                        draw_mark(mut v, a, "mark", if is_space { space_mark(a.icon_of(x.id)) } else { thing_mark("folder", "") })
                         let end = if x.here { text_w(mut v, "Here now", 12.0) + 9.0 } else { 0.0 }
                         v.row("p", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => path_line(mut v, x, w - 20.0 - MARK_W - 9.0 - 10.0 - end, if x.can { T1 } else { EDGE }) }
                         if x.here { say(mut v, "here", "Here now", EDGE, 12.0) }

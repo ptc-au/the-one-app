@@ -35,6 +35,7 @@ ICON_NAMES = [
     "brain", "trash", "arrow-down", "globe-simple", "gauge",
     "shield-check", "chat-circle", "keyboard", "stop", "push-pin",
     "star", "funnel-simple", "arrows-in-line-vertical", "arrow-u-down-left", "zap",
+    "home", "heart", "rocket", "flame", "compass", "coffee", "sparkles",
 ]
 
 # 1:1 mapping from our icon slot names to official Lucide (MIT) icon names
@@ -110,6 +111,13 @@ LUCIDE_MAP = {
     "arrows-in-line-vertical": "chevrons-down-up",
     "arrow-u-down-left": "corner-down-left",
     "zap": "zap",
+    "home": "house",
+    "heart": "heart",
+    "rocket": "rocket",
+    "flame": "flame",
+    "compass": "compass",
+    "coffee": "coffee",
+    "sparkles": "sparkles",
 }
 
 SVG_CLAUDE_PATH = (

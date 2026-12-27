@@ -132,3 +132,165 @@ test "the settings of a thread go out as thread.set" {
         assert phone_close(t.h)
     }
 }
+
+/// Two Spaces, of which only the first has an icon of its own, and a folder in it.
+const SPACES: str = r#"{"user":{"name":"Andre","is_owner":true},"workspaces":[{"id":"home","name":"Base","parent":"","icon":"rocket"},{"id":"ptc","name":"ptc","parent":""},{"id":"claims","name":"Claims","kind":"folder","parent":"home"}],
+"things":[{"id":"db","workspace":"home","type":"database","name":"claims.db"},{"id":"n","workspace":"ptc","type":"database","name":"notes.db"},{"id":"c","workspace":"claims","type":"database","name":"old.db"}],
+"members":[],"widgets":[],"devices":[],"grants":[],"threads":[]}"#
+const SPACE_LOOK: str = "${0xa0a0a0u32}"
+fn Host.spaces() -> Host needs { ui.WindowHost } {
+    let t = Host.open("")
+    assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(SPACES)
+    t
+}
+/// Whether a screen reader says that `label` is chosen.
+fn Host.chosen(t: Host, label: str) -> bool {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let on = false
+    for n in p.surface.shell.a11y_nodes { if std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label { on = (n.flags & ui.SELECTED) != 0 } }
+    std.hot.box_put<Phone>(t.h, move p)
+    on
+}
+/// Opens the sheet for the icon of the open Space from its menu.
+fn Host.change_icon(mut t: Host) needs { ui.WindowHost } {
+    t.tap("Space options")
+    let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 3)
+    assert phone_sheets(t.h) == 1 && t.shows("Use default")
+}
+
+test "a snapshot says which icon a Space has, and one nobody knows is the usual one" {
+    let w = World.read(std.json.Value.parse(SPACES)?)?
+    assert [x.icon.clone() for x in w.workspaces] == ["rocket", "", ""]
+    assert [space_symbol(x) for x in ["rocket", "users", "coffee", "", "unicorn"]] == ["paperplane", "person.2", "cup.and.saucer", "square.stack", "square.stack"]
+    let ids = Set.new<str>()
+    for x in SPACE_ICONS { assert ids.insert(x.0.clone()) && space_symbol(x.0) == x.1 && !x.2.is_empty() }
+}
+
+test "a Space shows its icon in the list, in a search and where something moves" {
+    provide { ui.WindowHost } {
+        let t = Host.spaces()
+        let folder = "${0x60A5FAu32}"
+        assert t.has_icon("paperplane", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        t.tap("Search")
+        t.write("base")
+        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("square.stack", SPACE_LOOK)
+        t.tap("Clear search")
+        t.update(.MoveTo { id: "db" })
+        t.frame()
+        assert t.shows("Move 'claims.db'") && t.has_icon("paperplane", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        assert phone_close(t.h)
+    }
+}
+
+test "the icon of a Space is changed from its options, and cleared again" {
+    provide { ui.WindowHost } {
+        let t = Host.spaces()
+        t.tap("Base")
+        t.change_icon()
+        assert t.chosen("Launch") && !t.chosen("Team") && !t.disabled("Use default")
+        // The one it has asks nothing of the server.
+        t.tap("Launch")
+        assert t.action().is_empty() && phone_sheets(t.h) == 0
+        t.change_icon()
+        t.tap("Team")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"users\"}" && phone_sheets(t.h) == 0
+        // It shows before the server has answered, and nothing else is asked until then.
+        t.change_icon()
+        assert t.chosen("Team") && t.disabled("Work") && t.disabled("Use default")
+        t.tap("Cancel")
+        assert t.done(body) && t.world(SPACES.replace("rocket", "users"))
+        t.change_icon()
+        t.tap("Use default")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"\"}"
+        t.tap("Back")
+        assert !t.has_icon("person.2", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK)
+        // Refused, so the next snapshot has the old one again, even when it is the same as the last.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(SPACES.replace("rocket", "users")) && t.has_icon("person.2", SPACE_LOOK)
+        t.tap("ptc")
+        t.change_icon()
+        assert t.disabled("Use default") && !t.chosen("Launch")
+        // The Space goes while the sheet is open.
+        assert t.world(SPACES.replace(",{\"id\":\"ptc\",\"name\":\"ptc\",\"parent\":\"\"}", "")) && phone_sheets(t.h) == 0
+        // A folder has none to change.
+        t.update(.IconOf { id: "claims" })
+        t.frame()
+        assert phone_sheets(t.h) == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "a new Space can have an icon from the start, and a folder can't" {
+    provide { ui.WindowHost } {
+        let t = Host.spaces()
+        t.update(.NewSpace)
+        t.frame()
+        t.write("Trips")
+        t.tap("Launch")
+        assert t.chosen("Launch") && t.field().contains("Space name")
+        t.tap("Launch")
+        assert !t.chosen("Launch")
+        t.tap("Explore")
+        t.tap("Create Space")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\",\"icon\":\"compass\"}"
+        // Refused, so both are still there to try again.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore")
+        // Moved into a Space it is a folder, and sends no icon.
+        t.takes("Inside", "Base")
+        assert !t.shows("Explore")
+        t.tap("Create folder")
+        assert t.action() == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Trips\"}"
+        t.update(.NewSpace)
+        t.frame()
+        assert !t.chosen("Explore")
+        assert phone_close(t.h)
+    }
+}
+
+test "a Space made for a new thread has its icon before a snapshot does" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New thread")
+        t.takes("Space", "New Space")
+        t.write("Trips")
+        t.tap("Lounge")
+        t.tap("Create Space")
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.value("Space") == "Trips"
+        t.update(.Go { place: .Workspace, id: "trips" })
+        t.frame()
+        let p = std.hot.box_take<Phone>(t.h)
+        assert p.app.world.workspaces.any({ x => x.id == "trips" && x.icon == "coffee" }) && p.app.icon.is_empty()
+        std.hot.box_put<Phone>(t.h, move p)
+        assert phone_close(t.h)
+    }
+}
+
+test "every icon is large enough for a finger at every width and text size" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            for scale in ["1.0", "2.0"] {
+                for making in [true, false] {
+                    let t = Host.spaces()
+                    assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                    t.update(if making { .NewSpace } else { .IconOf { id: "home" } })
+                    t.send(ui.engine.EV_RESIZE, w * 16, 1000 * 16, "")
+                    t.frame()
+                    let spots: Vec<(f32, f32, f32, f32)> = []
+                    for x in SPACE_ICONS { spots.push(t.place(x.2)) }
+                    for i in 0..spots.len() {
+                        let (x, y, wide, high) = spots[i]
+                        assert wide >= TOUCH && high >= TOUCH && x >= SIDE - 0.1 && x + wide <= w.to_f32() - SIDE + 0.1
+                        for k in 0..i { let (ox, oy, ow, oh) = spots[k]; assert x + 0.1 >= ox + ow || ox + 0.1 >= x + wide || y + 0.1 >= oy + oh || oy + 0.1 >= y + high }
+                    }
+                    let (_, y, _, high) = spots[15]
+                    let (x, next, wide, tall) = t.place(if making { "Inside" } else { "Use default" })
+                    assert next >= y + high && tall >= TOUCH && x >= SIDE && x + wide <= w.to_f32() - SIDE + 0.1
+                    assert phone_close(t.h)
+                }
+            }
+        }
+    }
+}
