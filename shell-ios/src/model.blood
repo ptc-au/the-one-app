@@ -693,6 +693,30 @@ fn World.branch(w: World, i: u64, depth: u64, mut out: Vec<(u64, u64)>) {
     for k in 0..w.workspaces.len() { if k != i && w.workspaces[k].parent == w.workspaces[i].id { w.branch(k, depth + 1, mut out) } }
 }
 
+/// The Spaces: every workspace at the top. One whose parent isn't here counts as one too, whatever its kind.
+pub fn World.spaces(w: World) -> Vec<u64> { [i for i in 0..w.workspaces.len() if w.workspace_ix(w.workspaces[i].parent) is .None] }
+/// The Space that a workspace is in, which is itself for one at the top.
+pub fn World.space_of(w: World, id: str) -> Option<u64> {
+    let at = w.workspace_ix(id)?
+    for _ in 0..13 {
+        let .Some(up) = w.workspace_ix(w.workspaces[at].parent) else { return .Some(at) }
+        at = up
+    }
+    .None
+}
+pub fn World.is_space(w: World, id: str) -> bool { w.workspace_ix(id) is .Some(i) && w.workspace_ix(w.workspaces[i].parent) is .None }
+
+/// The workspace that lists something: the one it is in, or the one of the thread it is in. What waits for this person must be
+/// somewhere they can see it, so without a workspace they can open it is in the first Space.
+pub fn World.home_of(w: World, workspace: str, waits: bool) -> str {
+    if w.workspace_ix(workspace) is .Some(_) { return workspace.clone() }
+    if w.thread_ix(workspace) is .Some(i) { return w.threads[i].workspace.clone() }
+    let spaces = w.spaces()
+    if waits && !spaces.is_empty() { w.workspaces[spaces[0]].id.clone() } else { workspace.clone() }
+}
+pub fn World.thread_home(w: World, s: Thread) -> str { w.home_of(s.workspace, s.waiting() > 0) }
+pub fn World.thing_home(w: World, t: Thing) -> str { w.home_of(t.workspace, w.asks(t)) }
+
 /// Whether `id` is the workspace `top` or somewhere in it.
 pub fn World.inside(w: World, id: str, top: str) -> bool {
     let at = id.clone()

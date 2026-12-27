@@ -8,7 +8,7 @@ const OFFLINE: str = "{\"host\":{\"link\":\"offline\"}}"
 test "every page says when the server is away, and a turn's seconds stand still" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.wait(1000)
         assert t.shows("Working · 13s")
         assert t.world(OFFLINE) && t.count("Offline") == 1
@@ -19,10 +19,10 @@ test "every page says when the server is away, and a turn's seconds stand still"
         t.wait(1000)
         assert t.shows("Working · 13s")
         assert t.world("{\"host\":{\"link\":\"live\"}}") && t.shows("Working · 44s") && !t.shows("Offline")
-        for page in ["Home", "Settings"] {
-            t.update(.Go { place: .Root, id: "" })
+        for page in ["", "Claims", "Settings"] {
+            t.update(.Go { place: .Workspace, id: "ptc" })
             t.frame()
-            t.tap(page)
+            if !page.is_empty() { t.tap(page) }
             assert !t.shows("Offline") && t.world(OFFLINE) && t.count("Offline") == 1
             assert t.world("{\"host\":{\"link\":\"live\"}}")
         }
@@ -34,7 +34,7 @@ test "a turn from last time shows no seconds until the server answers" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"now\":1766665000000,\"cached\":$TEAM}}")
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         assert t.shows("Working") && t.world(TEAM) && t.shows("Working · 12s")
         assert phone_close(t.h)
     }
@@ -130,7 +130,7 @@ test "going back while a thread starts still sends its first message" {
         // The server never took the message, so it is in the box of that thread.
         assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":$body}}")
         t.tap("Cancel")
-        t.tap("Fresh one")
+        t.tap_in("claims", "Fresh one")
         assert t.world(made) && t.typed("Message") == "Find the receipts"
         assert phone_close(t.h)
     }
@@ -334,7 +334,6 @@ test "an archived thread can be brought back, at once or later" {
         assert t.world(gone)
         t.tap("ptc")
         assert !t.shows("Archived (1)")
-        t.tap("Back")
         t.tap("Home")
         assert !t.shows("Restore 'Read me'")
         t.tap("Archived (1)")

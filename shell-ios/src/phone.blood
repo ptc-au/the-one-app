@@ -49,6 +49,10 @@ pub struct Phone {
     /// How many more frames the page stays as it is before the host takes its picture for behind a sheet. By then the button
     /// that opened the sheet doesn't look pressed any more.
     calm: u64 = 0
+    /// The field that was brought in sight last.
+    in_sight: Field = .Nothing
+    /// How far a finger went sideways on the bar with the Spaces.
+    dock_by: f32 = 0.0
     /// How far the end of the conversation was when messages came over it, which it goes back to.
     hold_end: Option<f32> = Option.None
 }
@@ -107,7 +111,7 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     }
     let ready = p.app.ready()
     p.tell_time(ev.t_ns)
-    if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.row = ""; p.let_go(ev.t_ns); p.spent = false; p.rising = false }
+    if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.row = ""; p.let_go(ev.t_ns); p.spent = false; p.rising = false; p.dock_by = 0.0 }
     if ev.kind == EV_LIFT { p.let_go(ev.t_ns) }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == EV_LIFT { p.knocked = false }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE { p.at_x = ev.a.to_f32() / 16.0; p.at_y = ev.b.to_f32() / 16.0 }
@@ -121,8 +125,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     let ev = ev.clone()
     // How fast a page coasts, in points per second. Blood would take it for a sideways scroll.
     let speed = if coasts { ev.a.to_f32() } else { 0.0 }
-    // A finger that pulls the conversation down puts the keyboard away, as in Messages.
-    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && (p.on_chat() || (p.app.tight() && p.scrolled_to() < 1.0)) { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
+    // A finger that pulls the conversation down puts the keyboard away, as in Messages, and so does one that pulls what a search found.
+    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && (p.on_chat() || p.app.typing == .Search || (p.app.tight() && p.scrolled_to() < 1.0)) { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
     if ev.kind == ui.engine.EV_SCROLL { ev.a = 0; ev.b = p.unpulled(ev.b, coasts) }
     let from = p.scrolled_to()
     if ev.kind == EV_TOP { p.app.unpull(); p.rising = true; p.rise_ns = ev.t_ns; p.app.follow = false }
@@ -184,7 +188,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
         if moved || was != p.app.away { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
     }
     // The keyboard takes room and a text gets longer, but what is typed stays in sight.
-    if p.app.typing != .Nothing && (p.app.typing != typing || ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_COMMIT) && p.show_field() { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
+    if p.app.typing != .Nothing && (p.app.typing != p.in_sight || ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_COMMIT) && p.show_field() { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
+    p.in_sight = p.app.typing
     // Close to the start of what is here, the messages before that come by themselves.
     if chat && ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && p.talk() is .Some(_) && p.scrolled_to() < EARLY && p.app.wants_older() { p.app.get_older(); p.app.unlaid = true; p.surface.window.invalidate() }
     p.page_at = p.scrolled_to()
@@ -302,14 +307,14 @@ fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
 fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
     let .Some(i) = p.talk() else { return .None }
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
-    if y < page.y || y >= page.y + page.h || !p.app.swiped.is_empty() || p.on_undo(x, y) { return .None }
+    if y < page.y || y >= page.y + page.h || !p.app.swiped.is_empty() || p.on_float(x, y) { return .None }
     let keys: Vec<str> = []
     if p.app.current() is .Some(at) { for m in p.app.world.threads[at].messages { keys.push(m.id.clone()) }; for k in 0..p.app.pending.len() { keys.push("pending-$k") } }
     for s in p.surface.window.slab.shown.surfaces {
         if !inside(s.rect, x, y) { continue }
         for key in keys { if hold_slot(key) == s.slot_id && p.app.pages.get_view(key) is .Some(found) { return .Some(.Message { text: found.source.clone(), manner: found.manner, at: seen_of(s.rect, ui.Rect.new(page.x, page.y + 8.0, page.w, page.h - 16.0)) }) } }
-        for row in p.app.world.threads { if swipe_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
-        for row in p.app.world.things { if thing_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
+        for row in p.app.world.threads { if swipe_slot(row.id) == s.slot_id || still_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
+        for row in p.app.world.things { if still_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
     }
     .None
 }
@@ -324,8 +329,9 @@ fn Phone.hold(mut p: Phone, x: f32, y: f32) -> bool {
 
 fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
 
-/// Whether this is on what floats over the page to take something back.
-fn Phone.on_undo(p: Phone, x: f32, y: f32) -> bool { p.app.undo is .Some(_) && p.surface.window.surface(UNDO_SLOT) is .Some(at) && inside(at.rect, x, y) }
+/// Whether this is on something that floats over the page: what takes something back, or the bar with the Spaces.
+fn Phone.on_float(p: Phone, x: f32, y: f32) -> bool { (p.app.undo is .Some(_) && p.surface.window.surface(UNDO_SLOT) is .Some(at) && inside(at.rect, x, y)) || p.on_dock(x, y) }
+fn Phone.on_dock(p: Phone, x: f32, y: f32) -> bool { p.app.docked() && p.surface.window.surface(DOCK_SLOT) is .Some(at) && inside(at.rect, x, y) }
 
 // --- Rows that slide ---
 
@@ -333,7 +339,7 @@ fn Phone.on_undo(p: Phone, x: f32, y: f32) -> bool { p.app.undo is .Some(_) && p
 fn Phone.row_under(p: Phone) -> str {
     let .Some(i) = p.talk() else { return "" }
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
-    if p.down_y < page.y || p.down_y >= page.y + page.h || p.on_undo(p.down_x, p.down_y) { return "" }
+    if p.down_y < page.y || p.down_y >= page.y + page.h || p.on_float(p.down_x, p.down_y) { return "" }
     for at in p.surface.window.slab.shown.surfaces {
         if !inside(at.rect, p.down_x, p.down_y) { continue }
         for s in p.app.world.threads { if swipe_slot(s.id) == at.slot_id { return s.id.clone() } }
@@ -375,8 +381,21 @@ fn Phone.settle_on(mut p: Phone, t_ns: u64) {
     p.surface.window.invalidate()
 }
 
+/// A finger that goes sideways on the bar with the Spaces turns to the next one, as a page would: to the left for the one after.
+fn Phone.slide_dock(mut p: Phone, ev: ui.engine.HostEvent) {
+    if ev.b == 0 { p.dock_by += ev.a.to_f32() / 16.0; return }
+    let (by, speed) = (std.mem.replace(mut p.dock_by, 0.0), ev.a.to_f32())
+    if ev.b == 2 || (std.f32.abs(by) < DOCK_FLICK && std.f32.abs(speed) < 300.0) { return }
+    let way = if std.f32.abs(speed) >= 300.0 { speed } else { by }
+    // One that turned around on the way goes nowhere.
+    if way * by >= 0.0 { p.app.next_space(way < 0.0) }
+    p.surface.window.invalidate()
+}
+const DOCK_FLICK: f32 = 40.0
+
 /// Moves the row, code or table under the finger.
 fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
+    if p.row.is_empty() && p.grip is .None && p.on_dock(p.down_x, p.down_y) { p.slide_dock(ev); return }
     if p.row.is_empty() && p.grip is .None && ev.b == 0 { p.row = p.row_under() }
     if !p.row.is_empty() { p.slide_row(ev, still); return }
     if ev.b == 2 { return }
@@ -738,7 +757,7 @@ pub fn phone_thumb(handle: u64, mut out: [u8]) -> u64 {
         let page = p.surface.window.slab.laid.target[node]
         // What a finger pulls it past its end is not part of the page.
         let end = p.scroll_end(node) - std.f32.abs(p.app.pulled) * GIVE
-        let room = page.h - 8.0 - p.app.home_room()
+        let room = page.h - 8.0 - p.app.home_room() - p.app.dock_room()
         if end > 1.0 && room > THUMB {
             let h = std.num.max(room * page.h / (page.h + end), THUMB)
             let y = page.y + 4.0 + (room - h) * std.num.clamp(p.page_at / end, 0.0, 1.0)
@@ -751,10 +770,10 @@ pub fn phone_thumb(handle: u64, mut out: [u8]) -> u64 {
 }
 const THUMB: f32 = 36.0
 
-/// Whether the finger went down on something that slides sideways: code, a table, or the row of a thread.
+/// Whether the finger went down on something that slides sideways: code, a table, the row of a thread, or the bar with the Spaces.
 pub fn phone_slides(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
-    let slides = p.under_finger() is .Some(_) || !p.row_under().is_empty()
+    let slides = p.on_dock(p.down_x, p.down_y) || p.under_finger() is .Some(_) || !p.row_under().is_empty()
     std.hot.box_put<Phone>(handle, move p)
     slides
 }

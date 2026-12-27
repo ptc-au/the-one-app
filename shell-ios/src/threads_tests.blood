@@ -79,17 +79,15 @@ fn Host.disabled(t: Host, label: str) -> bool {
 }
 fn Host.with(mut t: Host, json: str) -> bool needs { ui.WindowHost } { t.world(json) }
 
-test "what needs a person comes first, and in each workspace what works, then the newest" {
+test "in a Space what needs a person comes first, then what works, then the newest" {
     provide { ui.WindowHost } {
         let t = Host.team()
         // One that failed needs someone too, after the ones that wait for an answer.
-        assert t.top("Needs you") < t.top("Deploy") && t.top("Deploy") < t.top("Broken") && t.top("Broken") < t.top("Home") && t.count("Broken") == 1
-        assert t.top("Home") < t.top("Old idea") && t.top("Old idea") < t.top("Read me")
-        assert t.top("Read me") < t.top("Claims") && t.top("Claims") < t.top("Match receipts")
+        assert t.world(TEAM.replace("\"id\":\"run\",\"workspace\":\"claims\"", "\"id\":\"run\",\"workspace\":\"home\""))
+        for (a, b) in [("Deploy", "Broken"), ("Broken", "Match receipts"), ("Match receipts", "Old idea"), ("Old idea", "Read me")] { assert t.top(a) < t.top(b) }
+        assert t.count("Broken") == 1
         // One word says how each is doing.
-        for (name, word) in [("Deploy", "2 requests"), ("Match receipts", "Working"), ("Broken", "Failed"), ("Old idea", "1h")] { assert t.value(name) == word }
-        t.tap("Home")
-        assert t.value("Deploy") == "Needs you" && t.top("Deploy") < t.top("Old idea")
+        for (name, word) in [("Deploy", "Needs you"), ("Match receipts", "Working"), ("Broken", "Failed"), ("Old idea", "1h")] { assert t.value(name) == word }
         assert phone_close(t.h)
     }
 }
@@ -214,7 +212,7 @@ test "thread settings: model, effort, access, agent, name and archive" {
 test "handoff goes to a device that is online, and never in the middle of a turn" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Thread settings")
         t.update(.Choose { slot: .Device, id: "linux" })
         assert t.action().is_empty()
@@ -222,7 +220,7 @@ test "handoff goes to a device that is online, and never in the middle of a turn
         assert t.shows("Stop the turn first")
         t.tap("Done")
         t.tap("Back")
-        t.tap("Read me")
+        t.tap_in("home", "Read me")
         t.tap("Thread settings")
         t.update(.Choose { slot: .Device, id: "mac" })
         t.frame()
@@ -414,28 +412,28 @@ test "a long change can't be allowed while part of it is hidden, only denied" {
 test "a new thread starts in the workspace of the thread that was open" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Back")
         t.tap("New thread")
         assert t.value("Space").contains("Claims")
         t.tap("Cancel")
-        // Back on the page of a workspace, that one counts again.
+        // Back on the first screen, it is the Space of that thread.
         t.update(.Go { place: .Workspace, id: "home" })
         t.update(.Go { place: .Thread, id: "run" })
         t.update(.Back)
         t.update(.Open { sheet: .New })
         t.frame()
-        assert t.value("Space").contains("Home")
+        assert t.value("Space") == "ptc"
         assert phone_close(t.h)
     }
 }
 
-test "a secret from last time's snapshot is still called one" {
+test "a thread from last time's snapshot that asks for a secret needs someone" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         let old = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\",", "\"id\":\"doc\",\"workspace\":\"home\",\"asked_secret\":true,").replace("\"status\":\"idle\",\"updated_at\":1766640000000", "\"status\":\"needs-input\",\"updated_at\":1766640000000")
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"cached\":$old}}") && t.world("{\"host\":{\"link\":\"offline\"}}")
-        assert t.value("Read me") == "Secret"
+        assert t.value("Read me") == "Needs you"
         assert phone_close(t.h)
     }
 }
@@ -481,7 +479,7 @@ test "a tool that worked says nothing, and no other state passes for it" {
 test "a tool opens to its command, output and exit code" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Ran 4 steps · 1 failed · 1 denied")
         for label in ["Done: ls -la", "Failed: bun test", "Denied: src/a.ts", "Running: sleep 60", "Stopped: make"] { assert t.shows(label) }
         assert !t.shows("1 fail")
@@ -516,7 +514,7 @@ test "a diff is coloured line by line" {
 test "tools in a row are one line, and those still running show" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         assert t.shows("Ran 4 steps · 1 failed · 1 denied") && t.shows("Running: sleep 60") && !t.shows("Done: ls -la")
         t.tap("Ran 4 steps · 1 failed · 1 denied")
         assert t.shows("Done: ls -la") && t.shows("Failed: bun test")
@@ -529,7 +527,7 @@ test "tools in a row are one line, and those still running show" {
 test "thinking shows three lines until it is tapped" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.update(.Fold { key: "11" })
         t.frame()
         let p = std.hot.box_take<Phone>(t.h)
@@ -547,7 +545,7 @@ test "thinking shows three lines until it is tapped" {
 test "a running thread streams its text and counts the seconds" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         assert t.shows("I found the") && t.shows("Let me look") && t.shows("Working · 12s") && t.shows("Stop") && phone_busy(t.h)
         for _ in 0..70 { t.frame() }
         assert t.shows("Working · 13s")
@@ -857,7 +855,7 @@ test "long output shows its start until all of it is asked for" {
         let long = ""
         for i in 0..80 { long.push("row $i\\n") }
         assert t.world(TEAM.replace("\"output\":\"total 4\"", "\"output\":\"$long\""))
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Ran 4 steps · 1 failed · 1 denied")
         t.tap("Done: ls -la")
         t.tap("Jump to latest")
@@ -881,7 +879,7 @@ fn asking() -> str {
 test "a question is answered one step at a time, with a suggestion or the person's own words" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        assert t.world(asking()) && t.value("Deploy") == "Question"
+        assert t.world(asking()) && t.value("Deploy") == "Needs you"
         t.tap("Deploy")
         assert t.shows("Which \"db\"?") && t.shows("1 of 2") && !t.shows("Waiting for an answer") && t.value("SQLite") == "One file"
         t.wait(500)
@@ -951,7 +949,7 @@ test "a message that waits for its turn can be taken back" {
     provide { ui.WindowHost } {
         let t = Host.team()
         let queued = TEAM.replace("\"has_earlier\":true,", "\"has_earlier\":true,\"queued\":[{\"id\":\"m9\",\"text\":\"And the tests\",\"at\":1766664995000,\"note\":\"\"}],")
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Message")
         t.write("And the tests")
         t.tap("Send")

@@ -73,6 +73,13 @@ fn Host.tap(mut t: Host, label: str) needs { ui.WindowHost } {
     t.frame()
 }
 
+/// Goes to the Space or folder `place`, and taps `label` there.
+fn Host.tap_in(mut t: Host, place: str, label: str) needs { ui.WindowHost } {
+    t.update(.Go { place: .Workspace, id: place.clone() })
+    t.frame()
+    t.tap(label)
+}
+
 fn took(n: u64, out: Vec<u8>) -> str { std.text.from_utf8_lossy(out.view_of()[0..n]) }
 fn Host.action(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_action(t.h, mut out); took(n, out) }
 fn Host.url(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_url(t.h, mut out); took(n, out) }
@@ -121,16 +128,16 @@ test "a window opens, draws, saves once and closes" {
 test "the server and the open page come back after a restart" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Home")
+        t.tap_in("claims", "claims.db")
         t.update(.OpenThing { id: "linux" })
         t.frame()
         let saved = t.saved()
-        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"workspace\",\"id\":\"home\"},{\"place\":\"thing\",\"id\":\"linux\"}]")
+        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"workspace\",\"id\":\"claims\"},{\"place\":\"thing\",\"id\":\"db\"},{\"place\":\"thing\",\"id\":\"linux\"}]")
         let again = Host.open(saved)
         assert again.world(SNAPSHOT) && again.shows("Revoke")
         assert again.saved() == saved
         // A page that no longer exists falls back to the one before it.
-        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Revoke") && again.shows("Checks")
+        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Revoke") && again.shows("Database")
         assert Host.open("not json").h != 0
         assert phone_close(t.h) && phone_close(again.h)
     }
@@ -158,31 +165,28 @@ test "only a snapshot or host news is taken" {
     }
 }
 
-test "the first screen is the tree: what needs you, then each workspace with its threads and Things" {
+test "the first screen is one Space, with its widgets, threads, Things and folders" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.shows("the One App") && t.shows("New thread") && t.shows("Settings") && t.shows("Search")
-        assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
-        assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
-        assert t.top("Match receipts") < t.top("Other Spaces (1)") && t.top("Needs you") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Fix grants")
-        // Every Thing is here, whatever it is.
-        assert t.top("Home") < t.top("Relay token") && t.top("Relay token") < t.top("ptc") && t.top("Claims") < t.top("claims.db")
-        for gone in ["Things", "Threads", "Devices", "Back"] { assert !t.shows(gone) }
-        // A workspace with nothing in it takes no heading. It is one tap away.
-        assert !t.shows("andre") && t.value("Other Spaces (1)") == "Collapsed"
-        t.tap("Other Spaces (1)")
-        assert t.shows("andre") && t.value("Claims") == "ptc / Claims" && t.value("MacBook Air") == "Needs approval"
+        for s in ["New thread", "Space options", "Settings", "Search"] { assert t.shows(s) }
+        // Its name is at the top, over its widgets, its threads and every Thing, whatever it is. A computer that waits goes before the others.
+        assert t.place("Home").1 > 600.0 && t.count("Home") == 2 && t.top("Search") < t.top("Checks") && t.top("Checks") < t.top("Fix grants")
+        assert t.top("Fix grants") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Agent Board") && t.top("Agent Board") < t.top("Relay token")
+        assert t.value("Fix grants") == "Needs you" && t.value("MacBook Air") == "Needs approval"
+        // What another Space has is one tap away.
+        for gone in ["Match receipts", "Claims", "claims.db", "Things", "Threads", "Devices", "Back", "the One App"] { assert !t.shows(gone) }
+        t.tap("ptc")
+        assert t.shows("Match receipts") && t.shows("Folders") && t.value("Claims") == "1 item" && t.count("ptc") == 2 && t.count("Home") == 1
+        for gone in ["Checks", "Fix grants", "Agent Board", "MacBook Air", "Back"] { assert !t.shows(gone) }
         assert phone_close(t.h)
     }
 }
 
-test "everything opens over the tree, and Back goes the way it came" {
+test "everything opens over the Space, and Back goes the way it came" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap("Agent Board")
-        assert t.url() == "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/abc/board/\"}" && t.shows("the One App")
-        t.tap("Home")
-        assert t.shows("Relay token") && t.shows("Checks") && !t.shows("the One App")
+        assert t.url() == "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/abc/board/\"}" && t.shows("Checks")
         t.tap("Relay token")
         assert t.url().is_empty() && t.shows("Saved key") && !t.shows("[unit]\ntype = \"server-encrypted\"\n")
         t.tap("Back")
@@ -190,12 +194,13 @@ test "everything opens over the tree, and Back goes the way it came" {
         t.tap("Fix grants")
         assert t.shows("Secret value")
         t.tap("Back")
-        assert t.shows("Checks")
-        t.tap("Back")
-        assert t.shows("the One App") && !phone_deep(t.h)
+        assert t.shows("Checks") && !phone_deep(t.h)
         t.tap("ptc")
+        assert !phone_deep(t.h)
         t.tap("Claims")
-        assert t.shows("claims.db") && !t.shows("GitHub")
+        assert t.shows("claims.db") && !t.shows("GitHub") && phone_deep(t.h)
+        t.tap("Back")
+        assert t.shows("Match receipts") && t.count("ptc") == 2 && !phone_deep(t.h)
         assert phone_close(t.h)
     }
 }
@@ -203,8 +208,7 @@ test "everything opens over the tree, and Back goes the way it came" {
 test "a swipe back shows the page before while the finger is down, and changes nothing until it lets go" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("the One App")
-        t.tap("Home")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks")
         t.tap("Fix grants")
         let saved = t.saved()
         assert phone_deep(t.h) && t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Secret value") && t.saved() == saved
@@ -231,20 +235,23 @@ test "the host hears which conversation is open" {
     }
 }
 
-test "a long workspace folds, and a search looks past the fold" {
+test "a long folder folds, and a search looks past the fold" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         let skills = ""
         for i in 0..10 { skills.push("{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},") }
-        // Without a device that waits and without what is in Home, whose rows would push the last ones off the screen.
-        assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\""))
+        // Without what is in Home, whose rows would push the last ones off the screen, which is high for the same reason.
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 1000 * 16, "")
+        assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\"")
+            .replace("\"name\":\"andre\",\"parent\":\"\"", "\"name\":\"Skills\",\"parent\":\"home\""))
+        t.tap("Expand Skills")
         assert t.shows("skill 7") && !t.shows("skill 8")
         t.tap("2 more")
         assert t.shows("skill 9") && t.shows("Show less")
         t.tap("Show less")
         t.tap("Search")
         t.write("skill 9")
-        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Linux Box")
+        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("ptc") && !t.shows("Linux Box")
         assert phone_close(t.h)
     }
 }
@@ -260,13 +267,11 @@ test "only web addresses open" {
 test "widgets act at once, and sharing asks first" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Home")
         t.tap("Run again")
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
         // One at the top has nothing above it to share with.
         assert !t.shows("Private folder")
-        t.tap("Back")
-        t.tap("Claims")
+        t.tap_in("ptc", "Claims")
         assert !t.shows("Private folder")
         t.tap("Shared with (2)")
         t.tap("Private folder")
@@ -281,7 +286,7 @@ test "widgets act at once, and sharing asks first" {
 test "a workspace is shared from its page" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Claims")
+        t.tap_in("ptc", "Claims")
         // Folded away until it is asked for.
         assert !t.shows("Priya") && !t.shows("Add a person or group") && t.value("Shared with (2)") == "Collapsed"
         t.tap("Shared with (2)")
@@ -373,10 +378,8 @@ test "the token and secrets only travel over https, or to this phone itself" {
 test "an empty Space says so" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Other Spaces (1)")
         t.tap("andre")
         assert t.shows("Nothing in this Space yet")
-        t.tap("Back")
         t.tap("Home")
         assert !t.shows("Nothing in this Space yet")
         assert phone_close(t.h)
@@ -461,7 +464,7 @@ test "instructions open as text to read" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         assert t.world(SNAPSHOT.replace("\"type\":\"database\",\"name\":\"claims.db\",\"url\":\"\",\"toml\":\"[unit]\\ntype = \\\"database\\\"\\n\"", "\"type\":\"agents-md\",\"name\":\"House rules\",\"url\":\"\",\"toml\":\"text = \\\"Be **kind**\\\"\\n\""))
-        t.tap("House rules")
+        t.tap_in("claims", "House rules")
         assert t.shows("Be kind")
         assert t.shows("Agent instructions")
         t.tap("More")
@@ -533,6 +536,15 @@ fn Host.place(t: Host, label: str) -> (f32, f32, f32, f32) {
     std.hot.box_put<Phone>(t.h, move p)
     found
 }
+/// The same for the first of them. The name of a Space is at the top and again in the bar at the bottom.
+fn Host.first(t: Host, label: str) -> (f32, f32, f32, f32) {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let found = Option<(f32, f32, f32, f32)>.None
+    for n in p.surface.shell.a11y_nodes { if found is .None && std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label { found = .Some((n.x, n.y, n.w, n.h)) } }
+    std.hot.box_put<Phone>(t.h, move p)
+    found ?? (-1.0, -1.0, 0.0, 0.0)
+}
 fn Host.count(t: Host, label: str) -> u64 {
     let p = std.hot.box_take<Phone>(t.h)
     let bytes = p.surface.window.a11y.curr.name_bytes()
@@ -571,9 +583,9 @@ test "the page says once that the server is away or wants a sign-in" {
 test "a banner is under the name of the page, not over it" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("the One App") < t.top("Sign in required") && t.top("Sign in required") < t.top("Needs you")
-        t.tap("Home")
-        assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("Search") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
+        t.tap_in("ptc", "Claims")
+        assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("claims.db")
         t.tap("New thread")
         assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Cancel") < t.top("No") && t.top("No") < t.top("What should it do?")
         assert phone_close(t.h)
@@ -582,9 +594,9 @@ test "a banner is under the name of the page, not over it" {
 
 test "a page opened again before the server answers has a way back and says what is wrong" {
     provide { ui.WindowHost } {
-        let t = Host.open("{\"server\":\"https://100.71.215.84:8780\",\"trail\":[{\"place\":\"workspace\",\"id\":\"home\"}]}")
+        let t = Host.open("{\"server\":\"https://100.71.215.84:8780\",\"trail\":[{\"place\":\"workspace\",\"id\":\"claims\"}]}")
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.shows("Back") && t.count("Sign in") == 1 && !t.shows("Sign in required")
-        assert t.world(SNAPSHOT) && t.shows("Checks")
+        assert t.world(SNAPSHOT) && t.shows("claims.db") && t.shows("Back")
         assert phone_close(t.h)
     }
 }
@@ -594,7 +606,7 @@ test "the first header fits at the largest text" {
         let t = Host.ready()
         assert t.world("{\"host\":{\"link\":\"connecting\"}}") && t.shows("Connecting")
         assert t.world("{\"host\":{\"text_scale\":2}}")
-        let (x, _, w, _) = t.place("the One App")
+        let (x, _, w, _) = t.first("Home")
         let (new, _, _, _) = t.place("New thread")
         let (gear, _, gear_w, _) = t.place("Settings")
         assert x == SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
@@ -612,7 +624,6 @@ test "a widget shows red where it asks for it, and wraps what is long" {
         let long = "Couldn't read your reminders because the Mac that keeps them has been asleep since yesterday evening"
         let rows = "{\"type\":\"text\",\"text\":\"$long\",\"style\":\"caption\",\"color\":\"danger\"},{\"type\":\"row\",\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":\"d\"},{\"type\":\"row_item\",\"title\":\"Ring $long\",\"subtitle\":\"Today\"}]},"
         assert t.world(SNAPSHOT.replace("\"layout\":{\"type\":\"column\",\"children\":[", "\"layout\":{\"type\":\"column\",\"children\":[$rows"))
-        t.tap("Home")
         for s in [long.clone(), "Ring $long"] {
             let (x, _, w, h) = t.place(s)
             assert x >= SIDE + 16.0 && x + w <= 390.0 - SIDE - 16.0 + 1.0 && h > 30.0

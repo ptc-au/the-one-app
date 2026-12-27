@@ -38,12 +38,9 @@ test "each type of Thing has its icon and colour" {
 test "threads and Things show their icons in every list" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        for page in ["", "Home"] {
-            if !page.is_empty() { t.tap(page) }
-            assert t.has_icon("one-provider-claude", "native") && t.has_icon("one-favicon:gh", "native") && t.has_icon("app.badge", "${0x818CF8u32}")
-        }
+        assert t.has_icon("one-provider-claude", "native") && t.has_icon("one-favicon:gh", "native") && t.has_icon("app.badge", "${0x818CF8u32}")
         assert t.has_icon("lock", "${0xF472B6u32}")
-        t.tap("Back")
+        t.tap("ptc")
         assert t.has_icon("one-provider-codex", "native")
         t.tap("Search")
         t.write("g")
@@ -101,10 +98,13 @@ test "a snapshot says what is in the archive, the last first" {
 
 test "what a workspace has comes before its archive" {
     provide { ui.WindowHost } {
-        for page in ["", "Home"] {
+        for folder in [false, true] {
             let t = Host.ready()
-            assert !t.shows("Archived (2)") && t.world(archived_world())
-            if !page.is_empty() { t.tap(page); assert t.top("Fix grants") < t.top("Agent Board") }
+            t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
+            let json = if folder { archived_world().replace("{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\"", "{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"andre\"") } else { archived_world() }
+            assert !t.shows("Archived (2)") && t.world(json)
+            if folder { t.tap_in("andre", "Home") }
+            assert t.shows("Back") == folder && t.top("Fix grants") < t.top("Agent Board")
             for gone in ["Threads", "Things", "Sessions"] { assert !t.shows(gone) }
             assert t.top("GitHub") < t.top("Archived (2)") && t.top("Fix grants") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
             t.tap("Archived (2)")
@@ -155,7 +155,7 @@ fn Host.chosen(t: Host, label: str) -> bool {
 /// Opens the sheet for the icon of the open Space from its menu.
 fn Host.change_icon(mut t: Host) needs { ui.WindowHost } {
     t.tap("Space options")
-    let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 3)
+    let _ = t.picks("", ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"], 1)
     assert phone_sheets(t.h) == 1 && t.shows("Use default")
 }
 
@@ -167,11 +167,14 @@ test "a snapshot says which icon a Space has, and one nobody knows is the usual 
     for x in SPACE_ICONS { assert ids.insert(x.0.clone()) && space_symbol(x.0) == x.1 && !x.2.is_empty() }
 }
 
-test "a Space shows its icon in the list, in a search and where something moves" {
+test "a Space shows its icon at the top and in the bar, in a search and where something moves" {
     provide { ui.WindowHost } {
         let t = Host.spaces()
         let folder = "${0x60A5FAu32}"
-        assert t.has_icon("paperplane", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        // The open one is bright. One without an icon has none at the top, and its first letter in the bar.
+        assert t.has_icon("paperplane", "$T1") && !t.has_icon("square.stack", "$T1") && !t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        t.tap("ptc")
+        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("paperplane", "$T1") && !t.has_icon("square.stack", "$T1")
         t.tap("Search")
         t.write("base")
         assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("square.stack", SPACE_LOOK)
@@ -186,7 +189,6 @@ test "a Space shows its icon in the list, in a search and where something moves"
 test "the icon of a Space is changed from its options, and cleared again" {
     provide { ui.WindowHost } {
         let t = Host.spaces()
-        t.tap("Base")
         t.change_icon()
         assert t.chosen("Launch") && !t.chosen("Team") && !t.disabled("Use default")
         // The one it has asks nothing of the server.
@@ -205,10 +207,9 @@ test "the icon of a Space is changed from its options, and cleared again" {
         t.tap("Use default")
         let body = t.action()
         assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"\"}"
-        t.tap("Back")
-        assert !t.has_icon("person.2", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK)
+        assert !t.has_icon("person.2", "$T1")
         // Refused, so the next snapshot has the old one again, even when it is the same as the last.
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(SPACES.replace("rocket", "users")) && t.has_icon("person.2", SPACE_LOOK)
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(SPACES.replace("rocket", "users")) && t.has_icon("person.2", "$T1")
         t.tap("ptc")
         t.change_icon()
         assert t.disabled("Use default") && !t.chosen("Launch")

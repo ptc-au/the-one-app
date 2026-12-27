@@ -51,13 +51,15 @@ test "computers are in their Space, and one that waits needs you" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
         assert !t.shows("Devices") && t.count("MacBook Air") == 1 && t.value("MacBook Air") == "Needs approval"
-        assert t.top("Needs you") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Home") && t.top("Home") < t.top("Linux Box") && t.top("Claims") < t.top("Mac mini")
-        assert t.value("Linux Box") == "Online" && t.value("Mac mini") == "Offline"
-        assert t.has_icon("laptopcomputer", "$BLUE") && t.has_icon("desktopcomputer", "${0x38BDF8u32}") && t.has_icon("desktopcomputer", "$EDGE")
+        // It goes before the others.
+        assert t.top("Plan") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Linux Box") && t.value("Linux Box") == "Online" && !t.shows("Mac mini")
+        assert t.has_icon("laptopcomputer", "$BLUE") && t.has_icon("desktopcomputer", "${0x38BDF8u32}") && !t.has_icon("desktopcomputer", "$EDGE")
         // The badge counts it.
         assert told("", FLEET).0 == 1
         // Once it is in, it is with the others.
-        assert t.world(FLEET.replace("\"status\":\"pending\"", "\"status\":\"active\"")) && !t.shows("Needs you") && t.top("Home") < t.top("MacBook Air") && !t.shows("Devices")
+        assert t.world(FLEET.replace("\"status\":\"pending\"", "\"status\":\"active\"")) && t.top("Linux Box") < t.top("MacBook Air") && t.value("MacBook Air") == "Online" && !t.shows("Devices")
+        t.tap_in("ptc", "Claims")
+        assert t.value("Mac mini") == "Offline" && t.has_icon("desktopcomputer", "$EDGE")
         assert phone_close(t.h)
     }
 }
@@ -94,7 +96,7 @@ test "the page of a computer has its agents and folders, and only its owner can 
         assert phone_close(t.h)
         // Someone who doesn't own the network can't approve one, so it doesn't need them.
         let t = Host.fleet(FLEET.replace("\"is_owner\":true},\"connect_hint\"", "\"is_owner\":false},\"connect_hint\""))
-        assert !t.shows("Needs you") && t.top("Home") < t.top("MacBook Air") && t.value("MacBook Air") == "Waiting for approval"
+        assert t.top("Linux Box") < t.top("MacBook Air") && t.value("MacBook Air") == "Waiting for approval"
         t.tap("MacBook Air")
         for s in ["Approve", "Revoke", "Move to…"] { assert !t.shows(s) }
         t.tap("Back")
@@ -137,7 +139,9 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
         t.holds("claims.db", "claims.db", ["Add to Favorites", "Move to…"], 1)
         assert t.url().is_empty() && t.shows("Move 'claims.db'")
         t.tap("ptc")
-        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && t.top("ptc") < t.top("claims.db")
+        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && !t.shows("claims.db")
+        t.tap("ptc")
+        assert t.shows("claims.db")
         t.update(.Move { id: "t", to: "ptc" })
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"t\",\"workspace\":\"ptc\"}"
         // A folder never goes in itself or in what is in it, and a Space stays at the top.
@@ -151,26 +155,22 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
 test "Spaces and folders are called that everywhere" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
-        assert t.shows("Other Spaces and folders (2)")
-        t.tap("Home")
-        t.tap("Space options")
-        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 1)
+        t.tap("New Space")
         assert t.shows("Create Space") && t.value("Inside") == "Top level" && t.field().contains("Space name")
         // Inside another one it is a folder.
         t.takes("Inside", "ptc")
         assert t.shows("New folder") && t.shows("Create folder") && t.field().contains("Folder name")
         t.tap("Cancel")
         t.tap("Space options")
-        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Change icon", "Delete Space!"], 0)
+        let _ = t.picks("", ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"], 2)
         assert t.shows("Create folder") && t.value("Inside") == "Home"
         t.tap("Cancel")
-        t.tap("Back")
-        t.tap("Claims")
+        t.tap_in("ptc", "Claims")
         assert t.shows("Folders") && t.shows("Old claims")
         t.tap("Old claims")
         assert t.shows("Nothing in this folder yet")
         t.tap("Folder options")
-        let _ = t.picks("", ["New folder", "Move to…", "Rename folder", "Delete folder!"], 1)
+        let _ = t.picks("", ["Rename folder", "New folder", "Move to…", "Share", "Delete folder!"], 2)
         // It can't go in itself.
         assert t.shows("Move 'Old claims'") && t.shows("Home") && t.value("Claims") == "Current, ptc" && !t.shows("Old claims")
         assert phone_close(t.h)
@@ -191,14 +191,14 @@ test "a computer is connected from Settings" {
     }
 }
 
-test "a computer fits on its page and under Needs you at every text size" {
+test "a computer fits on its page and in its Space at every text size" {
     provide { ui.WindowHost } {
         let long = "The MacBook Air on the desk by the window upstairs"
         for scale in [1u64, 2] {
             let t = Host.fleet(FLEET.replace("\"name\":\"MacBook Air\"", "\"name\":\"$long\""))
             assert t.world("{\"host\":{\"text_scale\":$scale}}")
             let (x, _, w, h) = t.place(long)
-            assert x >= 0.0 && x + w <= 390.0 && h == 52.0 * scale.to_f32()
+            assert x >= 0.0 && x + w <= 390.0 && h == TOUCH * scale.to_f32()
             t.tap(long)
             for name in ["macOS · arm64", MAC_PRINT.clone(), "Approve", "Move to…", "Revoke"] { let (x, _, w, _) = t.place(name); assert w > 0.0 && x >= SIDE && x + w <= 390.0 - SIDE + 0.5 }
             assert phone_close(t.h)

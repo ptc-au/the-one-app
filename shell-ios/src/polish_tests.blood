@@ -13,14 +13,14 @@ test "sheets rise and sink, and a thread that starts takes their place" {
         let t = Host.team()
         t.nudge("New thread")
         // The page before it is still there for its picture, which waits until the button doesn't look pressed any more.
-        assert t.shows("the One App") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
+        assert t.shows("Read me") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
         for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert t.shows("the One App") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
+        assert t.shows("Read me") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
         t.frame()
         t.nudge("Cancel")
         assert t.shows("Start thread") && phone_turn(t.h) == TURN_DOWN
         t.frame()
-        assert t.shows("the One App")
+        assert t.shows("Read me")
         t.tap("New thread")
         let (names, n) = t.offers("Space")
         assert names[names.len() - 1] == "New Space" && phone_sheets(t.h) == 1
@@ -280,7 +280,7 @@ test "the buttons of a card are dim until they take taps" {
 test "a tool that worked says nothing twice" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Ran 4 steps · 1 failed · 1 denied")
         t.tap("Done: ls -la")
         // The row doesn't have all of what went in.
@@ -326,7 +326,7 @@ test "a secret has one line about where it goes" {
 test "a device that waits says so in one line" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.value("MacBook Air") == "Needs approval" && t.place("MacBook Air").3 == 52.0
+        assert t.value("MacBook Air") == "Needs approval" && t.place("MacBook Air").3 == TOUCH
         assert phone_close(t.h)
     }
 }

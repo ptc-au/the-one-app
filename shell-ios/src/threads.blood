@@ -1386,7 +1386,7 @@ fn access(a: App, mut v: ui.View<Msg>, w: f32) {
 /// Whether the sheet for a name is about a folder.
 fn App.names_folder(a: App) -> bool {
     if a.sheet == .Space { return !a.above.is_empty() }
-    a.sheet == .Rename && a.world.workspace_ix(a.here_id()) is .Some(i) && a.world.workspaces[i].is_folder()
+    a.sheet == .Rename && a.world.workspace_ix(a.open_workspace()) is .Some(i) && a.world.workspaces[i].is_folder()
 }
 pub fn App.name_hint(a: App) -> str { if a.names_folder() { "Folder name" } else { "Space name" } }
 

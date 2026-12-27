@@ -124,14 +124,20 @@ test "a reply can be copied while its turn goes on, and so can an error" {
     }
 }
 
+/// The page of a folder, which has the threads that `Host.team` has in a Space.
+fn Host.team_folder() -> Host needs { ui.WindowHost } {
+    let t = Host.team()
+    assert t.world(TEAM.replace("\"workspace\":\"home\"", "\"workspace\":\"claims\""))
+    t.tap_in("ptc", "Claims")
+    t
+}
 /// The right end of what shows of `label`.
 fn Host.edge(t: Host, label: str) -> f32 { let (x, _, w, _) = t.place(label); x + w }
 
 test "a thread row slides to its Archive button, or all the way out" {
     provide { ui.WindowHost } {
-        for page in ["", "Home"] {
-            let t = Host.team()
-            if !page.is_empty() { t.tap(page) }
+        for folder in [false, true] {
+            let t = if folder { Host.team_folder() } else { Host.team() }
             let before = t.edge("Read me")
             // Too little springs back.
             t.swipe("Read me", -20)
@@ -179,9 +185,9 @@ test "a thread row slides to its Archive button, or all the way out" {
 test "a folder is made in the Space that was picked" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Claims")
+        t.tap_in("ptc", "Claims")
         assert !t.shows("New Space")
-        t.choose(0)
+        t.choose(1)
         assert t.value("Inside") == "ptc / Claims" || t.value("Inside") == "Claims"
         t.write("Receipts")
         t.takes("Inside", "Home")
@@ -199,24 +205,27 @@ test "a folder is made in the Space that was picked" {
 test "pages turn on the way in and out, but not with less motion or a finger" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        let (x, y) = t.find("Home") ?? (0.0, 0.0)
+        t.tap("ptc")
+        // Another Space is no other page.
+        assert phone_turn(t.h) == 0 && t.count("ptc") == 2
+        let (x, y) = t.find("Claims") ?? (0.0, 0.0)
         let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
         t.moving(ui.engine.EV_DOWN, a, b)
         assert phone_turn(t.h) == 0
         t.moving(ui.engine.EV_UP, a, b)
         // The old page is still there for its picture, and the new one comes with the next frame.
-        assert t.shows("the One App") && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        assert t.shows("Folders") && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
         assert phone_turn(t.h) == TURN_ON && phone_turn(t.h) == 0
         t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
-        assert !t.shows("the One App") && t.shows("Shared with")
+        assert !t.shows("Folders") && t.shows("Match receipts") && t.shows("Shared with")
         let (x, y) = t.find("Back") ?? (0.0, 0.0)
         t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
         t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
         assert phone_turn(t.h) == TURN_BACK
         t.frame()
-        t.tap("Home")
+        t.tap("Claims")
         assert phone_turn(t.h) == 0
-        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("the One App") && phone_turn(t.h) == 0
+        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Folders") && phone_turn(t.h) == 0
         assert phone_close(t.h)
     }
 }
@@ -245,9 +254,8 @@ test "the mark at the right edge follows a finger, and only a finger" {
 
 test "pulling down says what it will do, and then that it does" {
     provide { ui.WindowHost } {
-        for page in ["", "Home"] {
-            let t = Host.team()
-            if !page.is_empty() { t.tap(page) }
+        for folder in [false, true] {
+            let t = if folder { Host.team_folder() } else { Host.team() }
             t.send(ui.engine.EV_DOWN, 195 * 16, 400 * 16, "")
             t.send(ui.engine.EV_SCROLL, 0, 40 * 16, "")
             assert t.shows("Pull to refresh") && t.url().is_empty()

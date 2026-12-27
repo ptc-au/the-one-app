@@ -17,6 +17,9 @@ pub const FILL3: u32 = 0x3a3a3a
 pub const LINE: u32 = 0x1c1c1c
 /// Around what floats or takes input, and nothing else.
 pub const RIM: u32 = 0x292929
+/// The bar with the Spaces, which floats over the first screen, and the edge around it.
+pub const DOCK: u32 = 0x141414
+pub const DOCK_RIM: u32 = 0x262626
 pub const T1: u32 = 0xededed
 pub const T2: u32 = 0xa0a0a0
 /// The third ink. Too faint on `FILL`.
@@ -77,7 +80,7 @@ pub fn heavier(face: u8) -> u8 {
 
 /// The same colour with more contrast against the page.
 pub fn sharper(rgb: u32) -> u32 {
-    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, _ => rgb }
+    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM | DOCK_RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, _ => rgb }
 }
 /// `rgb` as this person needs to see it.
 pub fn shade(v: ui.View<Msg>, rgb: u32) -> ui.Color { tone(if is_sharp(v) { sharper(rgb) } else { rgb }) }
@@ -174,10 +177,18 @@ pub const SPACE_ICONS: [(str, str, str); 16] = [
     ("star", "star", "Favorites"), ("zap", "bolt", "Automation"), ("book-open", "book", "Docs"), ("flame", "flame", "Focus")
     ("compass", "safari", "Explore"), ("coffee", "cup.and.saucer", "Lounge"), ("sparkles", "sparkles", "AI"), ("shield", "checkmark.shield", "Security")
 ]
-/// The SF Symbol of a Space with this icon. One without an icon, or with one this app doesn't know, has the usual one.
-pub fn space_symbol(icon: str) -> str {
+/// The SF Symbol of a Space with this icon. Empty for one without an icon, or with one this app doesn't know.
+pub fn space_mark(icon: str) -> str {
     for x in SPACE_ICONS { if x.0 == icon { return x.1.clone() } }
-    "square.stack"
+    ""
+}
+/// The same, with the usual one for those.
+pub fn space_symbol(icon: str) -> str { let mark = space_mark(icon); if mark.is_empty() { "square.stack" } else { mark } }
+/// The first letter of a Space, for one without an icon of its own.
+pub fn initial_of(name: str) -> str {
+    let s = name.trim()
+    for i in 1..s.len() + 1 { if s.is_char_boundary(i) { return capital(s[0..i].clone()) } }
+    "?"
 }
 
 /// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says whether a file is code or prose.
@@ -352,11 +363,11 @@ pub fn kind_word(kind: str) -> str {
 }
 
 /// "agent-board" as "Agent board".
-pub fn plain_words(id: str) -> str {
-    let s = id.replace("-", " ").replace("_", " ").replace(".", " ").trim()
-    if s.is_empty() || !s.is_char_boundary(1) { return s }
+pub fn plain_words(id: str) -> str { capital(id.replace("-", " ").replace("_", " ").replace(".", " ").trim()) }
+fn capital(s: str) -> str {
+    if s.is_empty() || !s.is_char_boundary(1) { return s.clone() }
     let first = s.byte(0)
-    if first < 97 || first > 122 { return s }
+    if first < 97 || first > 122 { return s.clone() }
     let out = std.bytes.Bytes.new()
     out.push_byte(first - 32)
     out.push_str(s[1..s.len()])

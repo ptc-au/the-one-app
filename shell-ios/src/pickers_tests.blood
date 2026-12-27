@@ -183,7 +183,7 @@ fn Host.nested(json: str, saved: str = "") -> Host needs { ui.WindowHost } {
 fn Host.dots(t: Host) -> u64 {
     let p = std.hot.box_take<Phone>(t.h)
     let n: u64 = 0
-    for q in p.surface.shell.core.fb.quads { let r = std.simd.f32x4.to_array(q.rect); if r[2] == 8.0 && r[3] == 8.0 { n += 1 } }
+    for q in p.surface.shell.core.fb.quads { let r = std.simd.f32x4.to_array(q.rect); if r[2] == DOT && r[3] == DOT { n += 1 } }
     std.hot.box_put<Phone>(t.h, move p)
     n
 }

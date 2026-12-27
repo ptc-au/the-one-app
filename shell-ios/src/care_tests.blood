@@ -7,6 +7,8 @@ test "a full swipe archives any thread, also one at work, and Undo has it back" 
     provide { ui.WindowHost } {
         for (name, id) in [("Read me", "doc"), (RUNNING, "run"), ("Deploy", "ask")] {
             let t = Host.team()
+            let team = TEAM.replace("\"workspace\":\"claims\"", "\"workspace\":\"home\"")
+            assert t.world(team)
             // Not far enough: the button stays, and is as wide as it was.
             t.swipe(name, -100)
             t.let_go(0)
@@ -19,7 +21,7 @@ test "a full swipe archives any thread, also one at work, and Undo has it back" 
             assert t.shows("Archived '$name'") && !t.shows(name) && t.action().is_empty() && t.url().is_empty()
             // Its turn goes on until Undo is gone, and with Undo nothing ever reached the server.
             t.wait(7000)
-            assert t.world(TEAM) && t.action().is_empty() && !t.shows(name)
+            assert t.world(team) && t.action().is_empty() && !t.shows(name)
             t.tap("Undo")
             t.wait(9000)
             assert t.shows(name) && t.action().is_empty()
@@ -258,7 +260,7 @@ fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
 /// The same with the menu of the open folder, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
     t.tap("Folder options")
-    let v = t.picks("", ["New folder", "Move to…", "Rename folder", "Delete folder!"], choice)
+    let v = t.picks("", ["Rename folder", "New folder", "Move to…", "Share", "Delete folder!"], choice)
     assert number_at(v, "x") is .None
 }
 /// The same with the menu of what is under a finger that stays down, which is felt.
@@ -279,8 +281,8 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         // Tall enough for the end of the page.
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
-        t.tap("Claims")
-        t.choose(2)
+        t.tap_in("ptc", "Claims")
+        t.choose(0)
         assert t.draft() == "Claims" && t.field().contains("Folder name")
         t.write("Refunds")
         t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
@@ -290,15 +292,15 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         t.tap("Cancel")
         assert t.world(SNAPSHOT) && t.shows("Claims") && !t.shows("Refunds")
         // The same name again asks nothing of the server.
-        t.choose(2)
+        t.choose(0)
         t.tap("Save")
         assert t.action().is_empty() && t.shows("Shared with (2)")
-        t.choose(3)
+        t.choose(4)
         t.yes("Delete 'Claims'?", "Delete")
         let body = t.action()
         assert body == "{\"action\":\"workspace.delete\",\"id\":\"claims\"}" && t.shows("Deleting…") && !t.shows("Undo")
         let gone = SNAPSHOT.replace(",{\"id\":\"claims\",\"name\":\"Claims\",\"parent\":\"ptc\",\"private\":false}", "")
-        assert t.done(body) && t.world(gone) && t.shows("the One App") && t.shows("Deleted 'Claims'") && !t.shows("Claims")
+        assert t.done(body) && t.world(gone) && t.shows("Match receipts") && t.shows("Deleted 'Claims'") && !t.shows("Claims")
         t.tap("Undo")
         let body = t.action()
         assert body == "{\"action\":\"thing.restore\",\"id\":\"claims\"}" && !t.shows("Undo") && t.done(body) && t.world(SNAPSHOT) && t.shows("Claims")
@@ -315,7 +317,6 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
 test "a Thing can be deleted from its page, and from the menu of its web page" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Home")
         t.tap("Relay token")
         t.tap("More")
         let _ = t.picks("", ["Move to…", "Delete!"], 1)
@@ -375,24 +376,24 @@ test "a finger that stays on a message opens a menu to copy or share all of it" 
 test "a pulled list goes back smoothly, and waits while it looks for news" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        let before = t.top("Needs you")
+        let before = t.top("Deploy")
         t.moving(ui.engine.EV_MOVE, 195 * 16, 400 * 16)
         t.moving(ui.engine.EV_SCROLL, 0, 50 * 16)
         t.frame()
         t.moving(ui.engine.EV_SCROLL, 0, 5 * 16)
         assert t.shows("Pull to refresh")
-        let pulled = t.top("Needs you")
+        let pulled = t.top("Deploy")
         t.moving(EV_LIFT, 0, 0)
         t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
-        let part = t.top("Needs you")
+        let part = t.top("Deploy")
         assert part > before && part < pulled && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
         for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert t.top("Needs you") == before && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+        assert t.top("Deploy") == before && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
         for _ in 0..4 { t.moving(ui.engine.EV_SCROLL, 0, 50 * 16) }
         assert t.url() == BUMP_URL && t.url() == RECONNECT_URL
         t.moving(EV_LIFT, 0, 0)
         for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert t.shows("Refreshing…") && t.top("Needs you") == before + REFRESH_H
+        assert t.shows("Refreshing…") && t.top("Deploy") == before + REFRESH_H
         assert phone_close(t.h)
     }
 }
@@ -400,15 +401,15 @@ test "a pulled list goes back smoothly, and waits while it looks for news" {
 test "a frame that comes before the host asked which way pages moved waits for that" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        let (x, y) = t.find("Home") ?? (0.0, 0.0)
+        let (x, y) = t.find("Read me") ?? (0.0, 0.0)
         t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
         t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
         // The screen refreshes first. The old page must still be there for the host's picture.
         for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert (t.last & ui.ios.REQ_WANTS_FRAME) != 0 && t.shows("the One App") && !t.shows("Folder options")
+        assert (t.last & ui.ios.REQ_WANTS_FRAME) != 0 && t.shows("Broken") && !t.shows("Message")
         assert phone_turn(t.h) == TURN_ON
         t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
-        assert !t.shows("the One App") && t.shows("Back") && phone_turn(t.h) == 0
+        assert !t.shows("Broken") && t.shows("Back") && phone_turn(t.h) == 0
         assert phone_close(t.h)
     }
 }
@@ -475,7 +476,9 @@ test "a row never hides just one" {
         for (n, more) in [(8u64, ""), (9, ""), (10, "2 more"), (11, "3 more")] {
             let t = Host.ready()
             let skills = std.text.join(["{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false}," for i in 0..n], "")
-            assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills")) && !t.shows("1 more") && !t.shows("Show less")
+            assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills").replace("\"name\":\"andre\",\"parent\":\"\"", "\"name\":\"Skills\",\"parent\":\"home\""))
+            t.tap("Expand Skills")
+            assert !t.shows("1 more") && !t.shows("Show less")
             if more.is_empty() { assert t.shows("skill ${n - 1}") } else { assert t.shows(more) && t.shows("skill 7") && !t.shows("skill 8") }
             assert phone_close(t.h)
         }

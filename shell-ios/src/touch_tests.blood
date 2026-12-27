@@ -61,9 +61,8 @@ fn Host.row(t: Host, thread: str) -> (f32, f32) {
 
 test "a swiped row goes from edge to edge, and its words stay at the margin" {
     provide { ui.WindowHost } {
-        for page in ["", "Home"] {
-            let t = Host.team()
-            if !page.is_empty() { t.tap(page) }
+        for folder in [false, true] {
+            let t = if folder { Host.team_folder() } else { Host.team() }
             assert t.row("doc") == (0.0, 390.0)
             // What lights up under a finger still stands in from the edges.
             let (x, _, w, _) = t.place("Read me")
@@ -102,16 +101,16 @@ test "a folder keeps New, Move, Rename and Delete in the menu of its bar" {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
-        t.tap("Claims")
+        t.tap_in("ptc", "Claims")
         assert !t.shows("Rename folder") && !t.shows("Delete folder") && !t.shows("New folder") && t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Folder options")
         assert x + w == 386.0 && t.place("New thread").0 + TOUCH == x && y < 52.0
-        t.choose(2)
+        t.choose(0)
         assert t.shows("Save") && t.draft() == "Claims"
         t.tap("Cancel")
         // An answer to an older menu, or one that isn't in it, does nothing.
         for stale in ["\"chosen\":0,\"choice\":1", "\"chosen\":1,\"choice\":1", "\"chosen\":1,\"choice\":7"] { assert t.world("{\"host\":{$stale}}") && t.url().is_empty() }
-        t.choose(3)
+        t.choose(4)
         t.yes("Delete 'Claims'?", "Delete")
         assert t.action().contains("workspace.delete") && t.shows("Deleting…")
         t.tap("Folder options")
@@ -124,7 +123,7 @@ test "Stop says that it stops until the turn is over, and works again when it ta
     provide { ui.WindowHost } {
         for (name, id) in [("Match receipts", "run"), ("Deploy", "ask")] {
             let t = Host.team()
-            t.tap(name)
+            t.tap_in(if id == "run" { "claims" } else { "home" }, name)
             t.wait(500)
             t.tap("Stop")
             let body = t.action()
@@ -144,7 +143,7 @@ test "Stop says that it stops until the turn is over, and works again when it ta
         }
         // The next turn is not the one that was stopped.
         let t = Host.team()
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Stop")
         assert t.shows("Stopping…") && t.world(TEAM.replace("\"turn_started_at\":", "\"turn_started_at\":1")) && t.shows("Stop") && !t.shows("Stopping…")
         assert phone_close(t.h)
@@ -221,18 +220,18 @@ test "a page that coasts into its end goes a little past it, once" {
 test "a pulled list follows at a third of the finger and still looks for news" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        let before = t.top("Needs you")
+        let before = t.top("Deploy")
         t.drag(60)
-        assert near(t.top("Needs you"), before + 21.0) && t.shows("Pull to refresh") && t.url().is_empty()
+        assert near(t.top("Deploy"), before + 21.0) && t.shows("Pull to refresh") && t.url().is_empty()
         // The list itself must come down 60 points, which takes a finger 171.
         t.moving(ui.engine.EV_SCROLL, 0, 110 * 16)
-        assert near(t.top("Needs you"), before + 59.5) && t.shows("Pull to refresh") && t.url().is_empty()
+        assert near(t.top("Deploy"), before + 59.5) && t.shows("Pull to refresh") && t.url().is_empty()
         t.moving(ui.engine.EV_SCROLL, 0, 2 * 16)
         assert t.shows("Refreshing…") && t.url() == BUMP_URL && t.url() == RECONNECT_URL && t.url().is_empty()
         t.moving(EV_LIFT, 0, 0)
         assert t.world(TEAM)
         t.rest()
-        assert near(t.top("Needs you"), before)
+        assert near(t.top("Deploy"), before)
         assert phone_close(t.h)
     }
 }
@@ -357,7 +356,7 @@ test "Stopping stays on a turn that waits, until it is over or takes too long" {
         for (first, then) in [(waits.clone(), waits.clone()), (TEAM.clone(), waits.clone()), (waits.clone(), TEAM.clone())] {
             let t = Host.team()
             assert t.world(first)
-            t.tap("Match receipts")
+            t.tap_in("claims", "Match receipts")
             t.tap("Stop")
             let body = t.action()
             assert body == "{\"action\":\"thread.stop\",\"id\":\"run\"}" && t.disabled("Stopping…")
@@ -368,7 +367,7 @@ test "Stopping stays on a turn that waits, until it is over or takes too long" {
         }
         let t = Host.team()
         assert t.world(waits)
-        t.tap("Match receipts")
+        t.tap_in("claims", "Match receipts")
         t.tap("Stop")
         t.wait(10_100)
         assert t.shows("Stop") && !t.shows("Stopping…")
@@ -393,7 +392,7 @@ test "Undo floats over every page, and a chat at its end makes room for it" {
         t.let_go(0)
         t.tap("Archive 'Read me'")
         let _ = t.url()
-        t.floats_over(760.0)
+        t.floats_over(760.0 - t.dock_high())
         t.tap("Broken")
         let (_, foot, _, _) = t.place("Message")
         t.floats_over(foot)
@@ -426,9 +425,8 @@ test "Undo floats over every page, and a chat at its end makes room for it" {
 
 test "a finger that stays on a thread's row can rename or archive it" {
     provide { ui.WindowHost } {
-        for page in ["", "Home"] {
-            let t = Host.team()
-            if !page.is_empty() { t.tap(page) }
+        for folder in [false, true] {
+            let t = if folder { Host.team_folder() } else { Host.team() }
             t.holds("Read me", "Read me", ["Add to Favorites", "Rename", "Move to…", "Archive"], 1)
             assert t.shows("Rename thread") && t.draft() == "Read me" && t.field().contains("Thread name")
             t.write("Read us")

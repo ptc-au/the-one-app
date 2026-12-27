@@ -18,7 +18,6 @@ const STARRED: str = r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","nam
 fn Host.starred(json: str) -> Host needs { ui.WindowHost } {
     let t = Host.open("")
     assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(json)
-    t.tap("Home")
     t
 }
 
@@ -73,7 +72,7 @@ test "a widget opens as what it shows, and the address of agent tools as a card"
     assert page_of(own, "https://one.example.com") == "https://one.example.com/s/m/"
 }
 
-test "a workspace has its favorites, then everything else in one list, then its folders and its archive" {
+test "a Space has its favorites, then everything else in one list, then its folders and its archive" {
     provide { ui.WindowHost } {
         let t = Host.starred(STARRED)
         let order = ["Favorites", "Best repo", "Busy thread", "Kept thread", "Done thread", "claims.db", "Scratch", "Folders", "Reports", "Archived (1)"]
@@ -115,7 +114,7 @@ test "a finger that stays on a row makes it a favorite, which shows at once and 
         // A thread goes back the same way.
         t.holds("Kept thread", "Kept thread", ["Add to Favorites", "Rename", "Move to…", "Archive"], 0)
         let body = t.action()
-        assert t.done(body) && t.world(one.replace("\"title\":\"Kept thread\"", "\"title\":\"Kept thread\",\"favorite\":true")) && t.top("Kept thread") < t.top("claims.db")
+        assert t.done(body) && t.world(one.replace("\"title\":\"Kept thread\"", "\"title\":\"Kept thread\",\"favorite\":true")) && t.place("Kept thread").0 < t.place("claims.db").0
         t.holds("Kept thread", "Kept thread", ["Remove from Favorites", "Rename", "Move to…", "Archive"], 0)
         assert t.action() == "{\"action\":\"thread.favorite\",\"id\":\"kept\",\"favorite\":false}" && t.top("claims.db") < t.top("Kept thread")
         assert phone_close(t.h)
@@ -125,7 +124,6 @@ test "a finger that stays on a row makes it a favorite, which shows at once and 
 test "Things have the same menu on the first screen and in a search" {
     provide { ui.WindowHost } {
         let t = Host.starred(STARRED)
-        t.tap("Back")
         t.holds("Scratch", "Scratch", ["Add to Favorites", "Move to…"], 0)
         assert t.action().contains("thing.favorite")
         t.tap("Search")
