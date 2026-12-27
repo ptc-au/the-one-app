@@ -553,12 +553,6 @@ try:
         threads = lambda w: sorted((s for s in world["threads"] if s["workspace"] == w), key=lambda s: -s["updated_at"])
         things = lambda w: [t for t in world["things"] if t["workspace"] == w]
         here = threads(space) + things(space)
-        told = []
-        for s in sorted((s for s in world["threads"] if waits(s) and not inside(s["workspace"], space)), key=lambda s: s["updated_at"]):
-            if space_of(s["workspace"]) not in told: told.append(space_of(s["workspace"]))
-        for d in world["things"]:
-            if d.get("status") == "pending" and not inside(d["workspace"], space) and space_of(d["workspace"]) not in told: told.append(space_of(d["workspace"]))
-        for w in told[:2]: add("needs-" + w)
         add("search")
         at += 8
         stars = [x_ for x_ in here if x_.get("favorite")]
@@ -2847,12 +2841,12 @@ try:
         go("skill")
         away()
 
-        # Another Space waits: a row says so at the top, and its place in the switcher has a dot.
-        check("the switcher has a dot for it", bool(find(BLUE, 85, 860, 14, 14, 20)) and bool(find(BLUE, 12, row("needs-family") - 8, 200, 16, 20)))
-        go("needs-family")
+        # Another Space waits: its place in the switcher has a dot, with no extra row at the top.
+        check("the switcher has a dot for it", bool(find(BLUE, 85, 860, 14, 14, 20)))
+        click(80, 878)
         away()
         shot("needs-you")
-        check("the row goes right to the thread that waits", is_lit("s8") and remembered()["space"] == "family")
+        check("clicking the Space goes to it", remembered()["space"] == "family" and "s8" in spots())
         key("ctrl+5")
         away()
         check("and Ctrl+5 goes back to what was open", remembered()["space"] == "one" and is_lit("skill"))

@@ -75,17 +75,14 @@ test "the switcher has every Space, and going to one brings back what was open t
     assert a.areas[a.at].owner == "s1" && a.space == "ptc" && a.folders_in("ptc").len() == 2 && place_of(a, row_id("ws-one")) is .Some(_)
 }
 
-test "a thread that waits in another Space is one press away" {
+test "a Space that waits shows its dot in the switcher and nothing extra at the top" {
     let a = live_app()
     assert a.space_waits("family") && !a.space_waits("andre")
     let start = ui.key("root").child("frame").child("rail").child("start")
-    let row = start.child("needs-family")
-    assert place_of(a, row) is .Some(_) && place_of(a, start.child("needs-ptc")) is .None
-    provide { ui.WindowHost } { host_press(mut a, row) }
-    let s = a.world.threads[thread_at(a, a.areas[a.at].owner)].clone()
-    assert a.space == "family" && s.workspace == "family" && needs_you(s)
-    // Now the ones that wait are in the Space it came from.
-    assert place_of(a, row) is .None && a.space_waits("ptc")
+    let foot = ui.key("root").child("frame").child("rail").child("foot")
+    assert place_of(a, start.child("needs-family")) is .None && place_of(a, foot.child("space-family").child("waits").child("d")) is .Some(_)
+    provide { ui.WindowHost } { host_press(mut a, foot.child("space-family")) }
+    assert a.space == "family" && !a.space_waits("family") && a.space_waits("ptc")
 }
 
 test "in a split the pane with the focus says so" {

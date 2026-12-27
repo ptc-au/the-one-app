@@ -110,7 +110,7 @@ fn App.folder_walk(a: App, i: u64, depth: u64, s: Sift, mut y: f32, mut out: Vec
 
 /// Everything over the list of the sidebar, as tall as `draw_rail` makes it.
 pub fn App.tree_top(a: App) -> f32 {
-    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + a.told_elsewhere().len().to_f32() * ROW_H + ROW_H + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
+    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + ROW_H + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
 }
 pub const FILTER_H: f32 = 34.0
 /// The foot of the sidebar, with the line over it.

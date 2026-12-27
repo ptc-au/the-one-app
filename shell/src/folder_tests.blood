@@ -72,14 +72,14 @@ test "a computer is a Thing in its Space, and one that waits says so everywhere"
     assert word == "Needs approval" && look == BLUE && a.world.things[a.world.thing_ix("linux-box") ?? 0].state() is .None
     assert a.world.things[a.world.thing_ix("linux-box") ?? 0].mark().rgb == ONLINE && a.world.things[a.world.thing_ix("mac-studio") ?? 0].mark().rgb == BLUE
     assert at_y(a, row_id("thing-linux-box")) > 0.0 && at_y(a, row_id("thing-mac-studio").child("open").child("face").child("state")) > 0.0
-    // Its Space has the dot, and there is a way to it from any other.
+    // Its Space has the dot in the switcher, and no extra banner at the top.
     send(mut a, .PickSpace { id: "andre" })
     for s in mut a.world.threads { if s.workspace == "one" { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None } }
     a.settle()
-    let go = ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")
-    assert a.space_waits("ptc") && place_of(a, go) is .Some(_)
-    provide { ui.WindowHost } { host_press(mut a, go) }
-    assert a.areas[a.at].owner == "mac-studio" && a.space == "ptc"
+    let foot = ui.key("root").child("frame").child("rail").child("foot")
+    assert a.space_waits("ptc") && place_of(a, foot.child("space-ptc").child("waits").child("d")) is .Some(_) && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")) is .None
+    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
+    assert a.space == "ptc" && at_y(a, row_id("thing-mac-studio")) > 0.0
     // Only the owner can let it in, so nobody else is asked.
     a.world.is_owner = false
     assert !a.space_waits("ptc")

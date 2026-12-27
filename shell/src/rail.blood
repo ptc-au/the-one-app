@@ -476,32 +476,12 @@ fn draw_zones(a: App, mut v: ui.View<Msg>) {
     if !s.on { archived_rows(a, mut v) }
 }
 
-/// The other Spaces where something waits, with what that is. One for each, and no more than two.
-pub fn App.told_elsewhere(a: App) -> Vec<(str, str, Msg)> {
-    let out: Vec<(str, str, Msg)> = []
-    for x in a.needed_elsewhere() {
-        let id = a.item_id(x)
-        let (name, msg) = match x { .Thread { i } => (a.world.threads[i].title.clone(), Msg.PickThread { id }), .Thing { i } => (a.world.things[i].name.clone(), Msg.OpenThing { id }), _ => continue }
-        let place = a.space_of(a.home_of(a.item_id(x)))
-        if out.len() == 2 || out.any({ t => t.0 == place }) { continue }
-        out.push((place, name, msg))
-    }
-    out
-}
-
 pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
     let back = v.style(ui.Style { bg: .Some(tone(RAIL)) })
     v.col("rail", ui.Box { style: back, w: px(RAIL_W), h: .Fill }) { mut v =>
         rail_top(a, mut v)
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: ZONE_GAP } }) { mut v =>
             if a.link == .Demo || a.link == .Lost { v.row("link", ui.Box { w: .Fill, h: px(22.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => say(mut v, "t", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) } }
-            // Something in another Space waits. One row for each Space, and no more than two.
-            for (place, name, msg) in a.told_elsewhere() {
-                press(mut v, "needs-$place", "Needs you in ${a.place(place)}: $name", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(msg.clone())) { mut v =>
-                    v.row("d", ui.Box { w: px(MARK_W), h: px(MARK_W), align: .Center, justify: .Center }) { mut v => dot(mut v, "dot") }
-                    line(mut v, "t", "Needs you in ${a.place(place)}", LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP, BLUE)
-                }
-            }
             v.stack("find", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
             press(mut v, "search", "Search", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.Search { on: true })) { mut v =>
                 icon(mut v, a, "i", "magnifying-glass", 16.0)

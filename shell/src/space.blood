@@ -321,14 +321,6 @@ fn App.go_to_space(mut a: App, id: str) {
     a.enter(id)
 }
 
-/// What waits for the person and isn't in the Space on screen: threads, the one that waits longest first, and then computers.
-pub fn App.needed_elsewhere(a: App) -> Vec<Item> {
-    let threads = [i for i in 0..a.world.threads.len() if needs_you(a.world.threads[i]) && !a.shows(a.world.threads[i].workspace, a.space)]
-    threads.sort_by({ x, y => a.world.threads[x].updated_at.cmp(a.world.threads[y].updated_at).then(x.cmp(y)) })
-    let out: Vec<Item> = [.Thread { i } for i in threads]
-    for i in 0..a.world.things.len() { if a.world.waits(a.world.things[i]) && !a.shows(a.thing_home(a.world.things[i]), a.space) { out.push(.Thing { i }) } }
-    out
-}
 /// Whether a thread or a computer in this workspace, or somewhere below it, waits for the person.
 pub fn App.waits_in(a: App, id: str) -> bool {
     a.world.threads.any({ s => needs_you(s) && a.world.inside(s.workspace, id) }) || a.world.things.any({ t => a.world.waits(t) && a.world.inside(a.thing_home(t), id) })
