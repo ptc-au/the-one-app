@@ -7,12 +7,12 @@ namespace one.shell_ios
 /// `id` says which workspace, thread or Thing.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread }
-/// Something with a list of choices.
-@derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode, Role }
+/// Something with a list of choices. `Create` is the menu of what else can be made in the open Space or folder.
+@derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode, Role, Create }
 
 pub enum Msg {
     /// Opens a page over the one that is open. A Space is no page of its own: the first screen turns to it.
@@ -29,6 +29,11 @@ pub enum Msg {
     AddPerson
     /// Opens the sheet for a new Space, at the top level.
     NewSpace
+    /// Opens an empty browser tab, which becomes a link in the open Space or folder.
+    NewTab
+    /// Opens the form for a new Thing of this type, and makes it once that is filled in.
+    NewThing { kind: str }
+    MakeThing
     /// Asks for the name of a new Space or folder, or makes it once there is one.
     NewWorkspace
     /// Gives a Space or folder the name that was typed in its settings, which stay open.
@@ -37,7 +42,7 @@ pub enum Msg {
     SettingsDone
     /// Asks for another name for a thread from its row in a list.
     RenameRow { thread: str }
-    /// What else can be done with the open Space or folder.
+    /// Opens the settings of the open Space, or the menu of the open folder.
     WorkspaceMenu
     /// Opens the sheet that says who a Thing is shared with.
     ShareThing { id: str }
@@ -129,7 +134,10 @@ pub enum Msg {
     Refresh
     SignOut
     Hush
+    /// Empties a search, which stays open on the first screen.
     ClearSearch
+    /// Ends the search on the first screen.
+    LeaveSearch
 }
 
 /// What the host does itself. Things can only open web addresses, so none can fake one of these.
@@ -174,7 +182,9 @@ pub const COPY_URL: str = "one-ios:copy:"
 pub const SHARE_URL: str = "one-ios:share:"
 /// Followed by the text to show where any part of it can be chosen, as `picked_text` writes it.
 pub const SELECT_URL: str = "one-ios:select:"
-/// Followed by `{"id":"..","name":"..","url":".."}`: opens the web page of a Thing.
+/// Followed by `{"url":"..","name":"..","id":"..","workspace":"..","space":"..","is_link":true,"new_tab":false}`: opens the web page of a
+/// Thing. A link is a browser tab, and `new_tab` is one that isn't a Thing yet, without a url, name or id. `workspace` is where it
+/// is, and `space` the Space around that.
 pub const PAGE_URL: str = "one-ios:page:"
 /// A light tap under the finger.
 pub const BUMP_URL: str = "one-ios:bump"
@@ -233,6 +243,11 @@ pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode
 /// The model and effort an agent was last set to, for the next time it is picked.
 pub struct Preference { driver: str, model: str, effort: str }
 pub struct ModelRef { driver: str, model: str }
+/// A new Thing while its form is open. `home` is the Space or folder it goes in, `place` its address or folder, `device` where that
+/// folder is, and `problem` what is wrong with them.
+pub struct Making { home: str = "", kind: str = "", name: str = "", place: str = "", device: str = "", problem: str = "" }
+/// The types a person can make, besides a link, which is a browser tab.
+pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
 /// An invite that was pasted to sign in with, what the server said it is for, and who takes it.
 pub struct Joining { server: str, code: str, workspace: str = "", role: str = "", name: str = "", email: str = "" }
 
@@ -271,7 +286,8 @@ pub struct App {
     icon: str = ""
     /// The workspace the new one goes in, or empty for the top level.
     above: str = ""
-    /// The sheet that the one for a new workspace or for models was opened from, and goes back to.
+    making: Making = Making {}
+    /// The sheet that the one for a new workspace, a new Thing or for models was opened from, and goes back to.
     under: Sheet = .Closed
     /// What is typed to search the models, or the places something can move to.
     find: str = ""
@@ -653,6 +669,8 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
             for x in a.acts { if x.key == key { title = .Some(x.title.clone()) } }
             if title is .Some(name) { a.offer_undo(id, name, true, false) }
         }
+        // Unless its form was left for another one.
+        "thing.new" => if a.sheet == .Thing && a.making.kind == text_at(sent, "type") && a.making.home == id { a.sheet = .Closed; a.typing = .Nothing; a.making = Making {} }
         // It was for a new thread, which starts in it.
         "workspace.new" => if a.from_new() {
             a.space = ""
@@ -699,6 +717,7 @@ fn App.forget(mut a: App) {
     a.undo = .None
     a.stopping = []
     a.archiving = []
+    a.making = Making {}
     a.space = ""
     a.icon = ""
     a.loaded = Set.new<str>()
@@ -805,6 +824,7 @@ pub fn App.settle(mut a: App, live: bool) {
         for id in a.open_folders() { if a.world.workspace_ix(id) is .None { let _ = a.unfolded.remove(folder_key(id)) } }
         // What the sheet is about is gone.
         if (a.sheet == .Move || a.sheet == .SpaceSettings || a.sheet == .Share) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.leave_settings(); a.sheet = .Closed; a.typing = .Nothing }
+        if (a.sheet == .More || a.sheet == .Thing) && a.world.workspace_ix(a.making.home) is .None { a.sheet = .Closed; a.typing = .Nothing }
         // Someone else may have changed the name, which only what was typed here goes before.
         if a.sheet == .SpaceSettings && a.doing("rename/${a.moving}").is_empty() && a.world.workspace_ix(a.moving) is .Some(i) {
             let name = a.world.workspaces[i].name.clone()
@@ -1082,7 +1102,7 @@ fn App.leave_settings(mut a: App) {
 }
 
 /// The sheet that is under the open one, which goes back to it.
-pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models { a.under } else { .Closed } }
+pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Thing { a.under } else { .Closed } }
 /// Whether the sheet for a new workspace goes back to New Thread.
 pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .New }
 /// The sheet whose settings are on screen. The ones for models and for moving have none of their own, and while a finger slides a
@@ -1206,6 +1226,7 @@ fn act_key(v: std.json.Value) -> str {
         "share.private" => "private/$id"
         "share.set" | "share.remove" => "role/$id/${text_at(v, "name")}"
         "workspace.new" => "workspace"
+        "thing.new" => "thing"
         "workspace.rename" => "rename/$id"
         "workspace.icon" => "icon/$id"
         "thing.delete" | "workspace.delete" | "thing.restore" | "thread.unarchive" => "gone/$id"
@@ -1277,16 +1298,30 @@ fn App.menu(mut a: App, title: str, at: Option<(f32, f32)>, items: Vec<Item>, li
     a.urls.push("${MENU_URL}{\"n\":${a.asked},\"title\":${quoted(title)},$place$up$under\"choices\":[${std.text.join(lines, ",")}]}")
 }
 
-/// What can be done with the open workspace. Its name is right over this.
+/// What else can be made in the open Space or folder, in a menu that hangs from its button.
+fn App.create_menu(mut a: App, at: ui.Rect) {
+    let id = a.open_workspace()
+    if a.world.workspace_ix(id) is .None || !a.doing("gone/$id").is_empty() { return }
+    a.typing = .Nothing
+    a.menu("", .None, [
+        Item { label: "New browser tab", symbol: "globe", msg: .NewTab }
+        Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }
+        Item { label: "New Space", symbol: "square.grid.2x2", msg: .NewSpace }
+        Item { label: "More", symbol: "chevron.right", msg: .Open { sheet: .More }, apart: true }
+    ], .None, .Some(at))
+}
+
+/// What can be done with the open folder, whose name is right over this. All there is for a Space is in its settings.
 fn App.workspace_menu(mut a: App) {
     let id = a.open_workspace()
     // It is on its way out.
     let .Some(i) = a.world.workspace_ix(id) else { return }
     if !a.doing("gone/$id").is_empty() { return }
+    if !a.world.workspaces[i].is_folder() { a.open_sheet(.SpaceSettings); return }
     a.typing = .Nothing
-    let items: Vec<Item> = [Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }]
+    let items: Vec<Item> = []
     if a.can_move(id) { items.push(a.move_item(id)) }
-    items.push(Item { label: if a.world.workspaces[i].is_folder() { "Folder settings" } else { "Space settings" }, symbol: "gearshape", msg: .Open { sheet: .SpaceSettings } })
+    items.push(Item { label: "Folder settings", symbol: "gearshape", msg: .Open { sheet: .SpaceSettings } })
     a.menu("", .None, items)
 }
 
@@ -1346,6 +1381,7 @@ fn App.take_icon(mut a: App, icon: str) {
 
 /// Opens the choices of a setting where it stands.
 fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
+    if slot == .Create { a.create_menu(at); return }
     let (now, choices) = a.picks(slot)
     let items = [Item { label: c.name.clone(), symbol: c.symbol.clone(), msg: .Choose { slot, id: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in choices]
     if slot == .Workspace && a.sheet == .New { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace, apart: true }) }
@@ -1356,6 +1392,7 @@ fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
 fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
     let sheet = a.set_on()
     if sheet == .Space { return (a.above.clone(), workspace_choices(a)) }
+    if sheet == .Thing { return (a.making.device.clone(), device_choices(a, "")) }
     if sheet == .Setup && a.current() is .Some(i) {
         let s = a.world.threads[i]
         return match slot {
@@ -1429,7 +1466,53 @@ pub fn page_of(t: Thing, server: str) -> str {
     web_url(t.url, server)
 }
 
-fn App.push_page(mut a: App, i: u64, page: str) { a.urls.push("$PAGE_URL{\"id\":${quoted(a.world.things[i].id)},\"name\":${quoted(a.world.things[i].name)},\"url\":${quoted(page)}}") }
+fn App.push_page(mut a: App, i: u64, page: str) {
+    let t = a.world.things[i]
+    a.urls.push(a.page_url(page, t.name, t.id, t.workspace, t.kind == "link", false))
+}
+fn App.page_url(a: App, url: str, name: str, id: str, workspace: str, is_link: bool, new_tab: bool) -> str {
+    // Something shared by itself is in no Space that is here.
+    let space = match a.world.space_of(workspace) { .Some(i) => a.world.workspaces[i].id.clone(), .None => a.space_id() }
+    "$PAGE_URL{\"url\":${quoted(url)},\"name\":${quoted(name)},\"id\":${quoted(id)},\"workspace\":${quoted(workspace)},\"space\":${quoted(space)},\"is_link\":$is_link,\"new_tab\":$new_tab}"
+}
+
+/// The address of an MCP server as it was typed, with what goes without saying. Empty when it is none.
+fn address_of(typed: str, server: str) -> str {
+    let t = typed.trim()
+    if t.contains(" ") { return "" }
+    let page = web_url(t, server)
+    if !page.is_empty() || t.contains("://") || t.starts_with("/") { return page }
+    if t.starts_with("localhost") || t.starts_with("127.0.0.1") { "http://$t" } else if t.contains(".") { "https://$t" } else { "" }
+}
+/// "mcp.example.com" for "https://mcp.example.com/sse".
+fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "").split("/")[0].split("?")[0].clone() }
+
+/// Whether enough is filled in to make the new Thing. A server without a name is called after its address.
+fn App.can_make(a: App) -> bool {
+    let (name, place) = (!a.making.name.trim().is_empty(), !a.making.place.trim().is_empty())
+    match a.making.kind { "mcp-server" => place, "repo" => name && place, _ => name }
+}
+
+/// Asks the server for the new Thing, as the desktop does. The form stays until the server has it.
+fn App.make_thing(mut a: App) {
+    if a.sheet != .Thing || !a.doing("thing").is_empty() { return }
+    let (kind, name, place) = (a.making.kind.clone(), a.making.name.trim(), a.making.place.trim())
+    let (by_address, is_repo) = (kind == "mcp-server", kind == "repo")
+    if name.is_empty() && !by_address { a.typing = .ThingName; return }
+    if place.is_empty() && (by_address || is_repo) { a.typing = .ThingPlace; return }
+    let config = ""
+    if by_address {
+        let url = address_of(place, a.server)
+        if url.is_empty() { a.making.problem = "That isn't a web address"; return }
+        if name.is_empty() { name = host_of(url) }
+        config = ",\"config\":{\"transport\":\"http\",\"url\":${quoted(url)}}"
+    }
+    if is_repo {
+        if !place.starts_with("/") && !place.starts_with("~/") { a.making.problem = "Add the folder, from the top: /home/me/project"; return }
+        config = ",\"config\":{\"device\":${quoted(a.making.device)},\"path\":${quoted(place)}}"
+    }
+    if a.act("thing.new", a.making.home.clone(), ",\"type\":${quoted(kind)},\"name\":${quoted(name)}$config") { a.making.problem = ""; a.typing = .Nothing }
+}
 
 /// Opens an address from a message or a widget. The page of a Thing, "/s/<id>/" on this server, opens under the Thing's own name.
 fn App.open_page(mut a: App, url: str) {
@@ -1492,6 +1575,19 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.typing = .Name
         }
         .NewSpace => { a.open_sheet(.Space); a.above = "" }
+        .NewTab => {
+            let id = a.open_workspace()
+            if a.world.workspace_ix(id) is .Some(_) { a.typing = .Nothing; a.urls.push(a.page_url("", "", "", id, true, true)) }
+        }
+        .NewThing { kind } => {
+            a.open_sheet(.Thing)
+            // One that is online, or else any.
+            let all = device_choices(a, "")
+            let device = if all.is_empty() { "" } else { all[all.find_index({ c => a.world.is_online(c.id) }) ?? 0].id.clone() }
+            a.typing = if kind == "mcp-server" { .ThingPlace } else { .ThingName }
+            a.making = Making { home: a.making.home.clone(), kind, device }
+        }
+        .MakeThing => a.make_thing()
         .WorkspaceMenu => a.workspace_menu()
         .ShareThing { id } => if a.world.thing_ix(id) is .Some(_) && a.shared(id) is .Some(_) { a.open_sheet(.Share); a.moving = id }
         .MoveTo { id } => if !a.places_for(id).is_empty() { a.open_sheet(.Move); a.moving = id }
@@ -1654,7 +1750,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Refresh => { a.refreshing = true; a.urls.push(RECONNECT_URL.clone()) }
         .SignOut => a.urls.push(SIGN_OUT_URL.clone())
         .Hush => a.notice = ""
-        .ClearSearch => { if a.sheet == .Closed { a.search = "" } else { a.find = "" }; a.typing = .Nothing }
+        .ClearSearch => if a.sheet == .Closed { a.search = ""; a.typing = .Search } else { a.find = ""; a.typing = .Nothing }
+        .LeaveSearch => { a.search = ""; a.typing = .Nothing }
     }
 }
 
@@ -1900,10 +1997,11 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.typing = .Nothing
     a.renaming = ""
     a.unpull()
-    a.under = if (sheet == .Space && (a.sheet == .New || a.sheet == .Spaces)) || sheet == .Models { a.sheet } else { .Closed }
+    a.under = if (sheet == .Space && (a.sheet == .New || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
     a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.icon = ""; a.above = a.open_workspace(); a.typing = .Space }
+    if sheet == .More { a.making = Making { home: a.open_workspace() } }
     if sheet == .SpaceSettings {
         a.moving = a.open_workspace()
         if a.world.workspace_ix(a.moving) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.space_was = a.space.clone() }
@@ -1994,6 +2092,7 @@ fn App.choose(mut a: App, slot: Slot, id: str) {
     if a.sheet == .Setup { a.configure(slot, id); return }
     if a.sheet == .Closed && a.here() == .Thing { a.place_thing(a.here_id(), id); return }
     if a.sheet == .Space { a.above = id.clone(); return }
+    if a.sheet == .Thing { a.making.device = id.clone(); return }
     if a.sheet == .New {
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
@@ -2111,7 +2210,7 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
         .Model => { a.core("thread.set", thread, ",\"model\":${quoted(id)}"); a.world.threads[i].model = id.clone() }
         .Effort => { a.core("thread.set", thread, ",\"effort\":${quoted(id)}"); a.world.threads[i].effort = id.clone() }
         .Mode => { a.core("thread.set", thread, ",\"mode\":${quoted(id)}"); a.world.threads[i].mode = id.clone() }
-        .Workspace | .Role => ()
+        .Workspace | .Role | .Create => ()
     }
     if slot == .Model || slot == .Effort { a.prefer(a.world.threads[i].driver.clone(), a.world.threads[i].model.clone(), a.world.threads[i].effort.clone()) }
     // The change is only on screen, so the same snapshot again must count as news.
@@ -2222,7 +2321,7 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone(), .ThingName => a.making.name.clone(), .ThingPlace => a.making.place.clone()
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
@@ -2238,6 +2337,8 @@ pub fn App.type_text(mut a: App, text: str) {
         .Find => a.find = text.clone()
         .Person => a.person = text.clone()
         .Space => a.space = text.clone()
+        .ThingName => a.making.name = text.clone()
+        .ThingPlace => { a.making.place = text.clone(); a.making.problem = "" }
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
         .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }
         .JoinName => if a.joining.clone() is .Some(j) { a.joining = .Some(Joining { name: text.clone(), ..j }) }

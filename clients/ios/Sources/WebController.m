@@ -1,5 +1,6 @@
 #import "WebController.h"
 #import "Look.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <WebKit/WebKit.h>
 #import <arpa/inet.h>
 
@@ -69,19 +70,98 @@ static NSString *const kLook = @"(() => {"
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture { (void)gesture; return YES; }
 @end
 
-@interface WebController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate>
+/// What is watched of the web view.
+static NSArray<NSString *> *watched(void) { return @[@"title", @"canGoBack", @"canGoForward", @"estimatedProgress", @"loading", @"URL"]; }
+
+/// Where the cookies and sign-ins of a Space are kept. Its id is a UUID, and any other text makes one that is always the same.
+static WKWebsiteDataStore *storeOf(NSString *space) {
+    if (!space.length) return WKWebsiteDataStore.defaultDataStore;
+    NSUUID *key = [[NSUUID alloc] initWithUUIDString:space];
+    if (!key) {
+        NSData *text = [space dataUsingEncoding:NSUTF8StringEncoding];
+        unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(text.bytes, (CC_LONG)text.length, hash);
+        key = [[NSUUID alloc] initWithUUIDBytes:hash];
+    }
+    return [WKWebsiteDataStore dataStoreForIdentifier:key];
+}
+
+static BOOL isWeb(NSURL *url) { return url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]; }
+
+/// Whether both are the same place, however each is written: a site's first page has a slash at the end or none.
+static BOOL urlsMatch(NSURL *a, NSURL *b) {
+    if (!a || !b) return NO;
+    NSArray *(^parts)(NSURL *) = ^NSArray *(NSURL *url) {
+        NSURLComponents *all = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
+        NSString *scheme = all.scheme.lowercaseString ?: @"", *path = all.percentEncodedPath;
+        return @[scheme, all.host.lowercaseString ?: @"", all.port ?: ([scheme isEqual:@"https"] ? @443 : @80), path.length ? path : @"/",
+                 all.percentEncodedQuery ?: @"", all.percentEncodedFragment ?: @""];
+    };
+    return [parts(a) isEqual:parts(b)];
+}
+
+/// Turns what a person typed into an address, as `address_of` does in the desktop's `app.blood`: words are a search. Nil when it is nothing to open.
+static NSURL *addressOf(NSString *typed, BOOL *search) {
+    *search = NO;
+    BOOL (^is)(NSString *) = ^BOOL(NSString *pattern) { return [typed rangeOfString:pattern options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound; };
+    NSString *text = nil;
+    if (is(@"^https?://")) text = typed;
+    // Such an address is no words to search for either: that would send it to a stranger.
+    else if (is(@"^(file|javascript|data):\\S")) return nil;
+    else if (is(@"^(localhost|127\\.0\\.0\\.1)([:/?#]\\S*)?$")) text = [@"http://" stringByAppendingString:typed];
+    else if (is(@"^\\S*\\.\\S*$")) text = [@"https://" stringByAppendingString:typed];
+    else {
+        *search = YES;
+        NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+        text = [@"https://duckduckgo.com/?q=" stringByAppendingString:[typed stringByAddingPercentEncodingWithAllowedCharacters:plain] ?: @""];
+    }
+    NSURL *url = [NSURL URLWithString:text];
+    return isWeb(url) ? url : nil;
+}
+
+/// The site that `url` is on, as short as people say it.
+static NSString *shortSite(NSURL *url) {
+    NSString *host = url.host ?: @"";
+    return [host hasPrefix:@"www."] ? [host substringFromIndex:4] : host;
+}
+
+/// How high the bar is that says a link's page is not where it started.
+static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
+
+@interface WebController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate, UITextFieldDelegate>
 @end
 
 @implementation WebController {
+    /// What this was opened for. For a link it is the address that is saved, and a new tab has none at first.
     NSURL *_url;
-    NSString *_name;
+    NSString *_name, *_space;
     WKWebView *_web;
     /// The page's name and the menu at the top, as `nav_bar` in `screens.blood` draws them.
     UIView *_head;
     UILabel *_title;
     /// What the menu hangs from, right under the bar, where the name stays in sight.
     UIButton *_menu;
+    UIButton *_more;
     NSLayoutConstraint *_headHeight;
+    /// In place of `_title` on the page of a link.
+    UITextField *_address;
+    NSLayoutConstraint *_addressHeight;
+    /// Somebody types in `_address`, so what is there stays.
+    BOOL _typing;
+    /// Under the page's top edge, which makes room for it while the page is not where the link starts.
+    UIView *_drift;
+    UILabel *_saved;
+    BOOL _drifted;
+    NSLayoutConstraint *_webTop;
+    /// On its way to `_url`, and where that led: a site may send each visitor on to another address, and that is no drift.
+    WKNavigation *_homing;
+    NSURL *_home;
+    /// Over the page of a new tab, and over any other while an address is typed.
+    UIControl *_blank, *_shade;
+    /// The keyboard came up by itself, which it does once.
+    BOOL _asked;
+    /// The link of a new tab is being made.
+    BOOL _creating;
     UIProgressView *_bar;
     /// Over the page when it couldn't be had.
     UIView *_failed;
@@ -104,8 +184,8 @@ static NSString *const kLook = @"(() => {"
     UIView *_cover;
 }
 
-- (instancetype)initWithURL:(NSURL *)url name:(NSString *)name {
-    if ((self = [super initWithNibName:nil bundle:nil])) { _url = url; _name = [name copy]; }
+- (instancetype)initWithURL:(NSURL *)url name:(NSString *)name space:(NSString *)space {
+    if ((self = [super initWithNibName:nil bundle:nil])) { _url = url; _name = [name copy]; _space = [space copy]; }
     return self;
 }
 
@@ -119,6 +199,7 @@ static NSString *const kLook = @"(() => {"
 
 - (void)loadView {
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.websiteDataStore = storeOf(_space);
     // In a world of its own, so the page neither sees this nor can call it.
     WKContentWorld *world = [WKContentWorld worldWithName:@"canvas"];
     __weak WebController *weak = self;
@@ -135,11 +216,7 @@ static NSString *const kLook = @"(() => {"
     [_web addGestureRecognizer:_past];
     // What scrolls in the page waits until this is no swipe back.
     [_web.scrollView.panGestureRecognizer requireGestureRecognizerToFail:_past];
-    [_web addObserver:self forKeyPath:@"title" options:0 context:NULL];
-    [_web addObserver:self forKeyPath:@"canGoBack" options:NSKeyValueObservingOptionInitial context:NULL];
-    [_web addObserver:self forKeyPath:@"canGoForward" options:0 context:NULL];
-    [_web addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
-    [_web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
+    for (NSString *path in watched()) [_web addObserver:self forKeyPath:path options:[path isEqual:@"canGoBack"] ? NSKeyValueObservingOptionInitial : 0 context:NULL];
     _web.opaque = NO;
     [self paintCanvas:NO];
     self.view = [[UIView alloc] init];
@@ -152,14 +229,19 @@ static NSString *const kLook = @"(() => {"
 /// between a page of the app and this one.
 - (void)addHead {
     _head = [[UIView alloc] init];
-    _title = [[UILabel alloc] init];
-    _title.textColor = grey(0xed);
-    _title.textAlignment = NSTextAlignmentCenter;
-    _title.accessibilityTraits = UIAccessibilityTraitHeader;
+    if (self.isLink) [self addAddress];
+    else {
+        _title = [[UILabel alloc] init];
+        _title.textColor = grey(0xed);
+        _title.textAlignment = NSTextAlignmentCenter;
+        _title.accessibilityTraits = UIAccessibilityTraitHeader;
+    }
+    UIView *middle = self.isLink ? _address : _title;
+    CGFloat beside = self.isLink ? 4 : 0;
     __weak WebController *weak = self;
     UIButton *back = [self button:@"chevron.left" says:@"Back"];
     [back addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; [weak.navigationController popViewControllerAnimated:YES]; }] forControlEvents:UIControlEventPrimaryActionTriggered];
-    UIButton *more = [self button:@"ellipsis" says:@"More"];
+    UIButton *more = _more = [self button:@"ellipsis" says:@"More"];
     [more addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; WebController *me = weak; if (me) [me->_menu performPrimaryAction]; }] forControlEvents:UIControlEventPrimaryActionTriggered];
     _menu = [[UIButton alloc] init];
     _menu.showsMenuAsPrimaryAction = YES;
@@ -168,10 +250,11 @@ static NSString *const kLook = @"(() => {"
     _menu.accessibilityElementsHidden = YES;
     UIView *line = [[UIView alloc] init];
     line.backgroundColor = grey(0x1c);
-    for (UIView *view in @[back, _title, more, line, _menu]) { view.translatesAutoresizingMaskIntoConstraints = NO; [_head addSubview:view]; }
+    for (UIView *view in @[back, middle, more, line, _menu]) { view.translatesAutoresizingMaskIntoConstraints = NO; [_head addSubview:view]; }
     [self.view addSubview:_head];
     _head.translatesAutoresizingMaskIntoConstraints = _web.translatesAutoresizingMaskIntoConstraints = NO;
     _headHeight = [_head.heightAnchor constraintEqualToConstant:52];
+    _webTop = [_web.topAnchor constraintEqualToAnchor:line.bottomAnchor];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         _headHeight,
@@ -182,9 +265,9 @@ static NSString *const kLook = @"(() => {"
         [back.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
         [more.trailingAnchor constraintEqualToAnchor:_head.trailingAnchor constant:-4],
         [more.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
-        [_title.leadingAnchor constraintEqualToAnchor:back.trailingAnchor],
-        [_title.trailingAnchor constraintEqualToAnchor:more.leadingAnchor],
-        [_title.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
+        [middle.leadingAnchor constraintEqualToAnchor:back.trailingAnchor constant:beside],
+        [middle.trailingAnchor constraintEqualToAnchor:more.leadingAnchor constant:-beside],
+        [middle.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
         [_menu.topAnchor constraintEqualToAnchor:_head.bottomAnchor],
         [_menu.heightAnchor constraintEqualToConstant:1],
         [_menu.leadingAnchor constraintEqualToAnchor:more.leadingAnchor],
@@ -193,11 +276,12 @@ static NSString *const kLook = @"(() => {"
         [line.heightAnchor constraintEqualToConstant:1],
         [line.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [line.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_web.topAnchor constraintEqualToAnchor:line.bottomAnchor],
+        _webTop,
         [_web.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_web.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
+    if (self.isLink) [self addDrift];
     [self sizeHead];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification]) [nc addObserver:self selector:@selector(sizeHead) name:name object:nil];
@@ -206,16 +290,105 @@ static NSString *const kLook = @"(() => {"
 - (void)sizeHead {
     _headHeight.constant = barHeight();
     _title.font = [UIFont systemFontOfSize:16 * barScale() weight:UIFontWeightSemibold];
+    _address.font = [UIFont systemFontOfSize:16 * barScale()];
+    _addressHeight.constant = 36 * MAX(barScale(), 1.0);
+    _address.layer.cornerRadius = _addressHeight.constant / 2;
+    _webTop.constant = _drifted ? driftHeight() : 0;
+}
+
+- (void)addAddress {
+    _address = [[UITextField alloc] init];
+    _address.delegate = self;
+    _address.textColor = _address.tintColor = grey(0xed);
+    _address.backgroundColor = grey(0x16);
+    _address.layer.borderColor = grey(0x28).CGColor;
+    _address.layer.borderWidth = 1;
+    _address.textAlignment = NSTextAlignmentCenter;
+    // The one for addresses has no space bar, and words to search for need one.
+    _address.keyboardType = UIKeyboardTypeWebSearch;
+    _address.returnKeyType = UIReturnKeyGo;
+    _address.enablesReturnKeyAutomatically = YES;
+    _address.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _address.autocorrectionType = UITextAutocorrectionTypeNo;
+    _address.spellCheckingType = UITextSpellCheckingTypeNo;
+    _address.smartQuotesType = UITextSmartQuotesTypeNo;
+    _address.smartDashesType = UITextSmartDashesTypeNo;
+    _address.clearButtonMode = UITextFieldViewModeWhileEditing;
+    _address.accessibilityLabel = @"Address";
+    // Keeps the words off the round ends.
+    _address.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 1)];
+    _address.leftViewMode = UITextFieldViewModeAlways;
+    _address.rightView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 1)];
+    _address.rightViewMode = UITextFieldViewModeUnlessEditing;
+    _addressHeight = [_address.heightAnchor constraintEqualToConstant:36];
+    _addressHeight.active = YES;
+}
+
+/// What shows under the bar at the top when the page is not the one the link is saved with.
+- (void)addDrift {
+    _drift = [[UIView alloc] init];
+    _drift.backgroundColor = grey(0x12);
+    _drift.hidden = YES;
+    // Its words grow as far as `barScale` lets the bar above it.
+    _drift.maximumContentSizeCategory = UIContentSizeCategoryExtraExtraExtraLarge;
+    _saved = [[UILabel alloc] init];
+    _saved.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    _saved.adjustsFontForContentSizeCategory = YES;
+    _saved.textColor = grey(0xa0);
+    _saved.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [_saved setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIButton *reset = [self small:@"Reset" symbol:@"arrow.uturn.backward" color:grey(0xed) does:^(WebController *me) { [me reset]; }];
+    UIButton *update = [self small:@"Update" symbol:@"checkmark" color:UIColor.systemBlueColor does:^(WebController *me) { [me update]; }];
+    UIView *line = [[UIView alloc] init];
+    line.backgroundColor = grey(0x1c);
+    for (UIView *view in @[_saved, reset, update, line]) { view.translatesAutoresizingMaskIntoConstraints = NO; [_drift addSubview:view]; }
+    _drift.translatesAutoresizingMaskIntoConstraints = NO;
+    // The page lies over it, and slides down to show it.
+    [self.view insertSubview:_drift belowSubview:_web];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_drift.topAnchor constraintEqualToAnchor:_head.bottomAnchor constant:1],
+        [_drift.bottomAnchor constraintEqualToAnchor:_web.topAnchor],
+        [_drift.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_drift.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_saved.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [_saved.trailingAnchor constraintLessThanOrEqualToAnchor:reset.leadingAnchor constant:-4],
+        [_saved.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
+        [reset.trailingAnchor constraintEqualToAnchor:update.leadingAnchor],
+        [reset.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
+        [update.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-6],
+        [update.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:_drift.bottomAnchor],
+        [line.heightAnchor constraintEqualToConstant:1],
+        [line.leadingAnchor constraintEqualToAnchor:_drift.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:_drift.trailingAnchor],
+    ]];
+}
+
+- (UIButton *)small:(NSString *)title symbol:(NSString *)symbol color:(UIColor *)color does:(void (^)(WebController *))does {
+    UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+    look.buttonSize = UIButtonConfigurationSizeSmall;
+    look.title = title;
+    look.image = [UIImage systemImageNamed:symbol];
+    look.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleCaption1];
+    look.imagePadding = 4;
+    look.baseForegroundColor = color;
+    __weak WebController *weak = self;
+    UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; WebController *me = weak; if (me) does(me); }]];
+    [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return button;
 }
 
 /// What shows where a page paints nothing. It is black until a page turns out to need white, so a dark one never flashes.
 - (void)paintCanvas:(BOOL)light { _web.backgroundColor = _web.scrollView.backgroundColor = light ? UIColor.whiteColor : UIColor.blackColor; }
 
-- (void)dealloc { for (NSString *path in @[@"title", @"canGoBack", @"canGoForward", @"estimatedProgress", @"loading"]) [_web removeObserver:self forKeyPath:path]; }
+- (void)dealloc { for (NSString *path in watched()) [_web removeObserver:self forKeyPath:path]; }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     (void)object; (void)change; (void)context;
     if ([path isEqual:@"title"]) { [self showTitle]; return; }
+    // Pages change it all the time as they go, so the menu is only made again when something in it is different.
+    if ([path isEqual:@"URL"]) { [self showTitle]; if ([self hasDrifted] != _drifted) [self showWhere]; return; }
     if (![path hasPrefix:@"canGo"]) { [self showProgress]; return; }
     [self chooseSwipe];
     [self showWhere];
@@ -276,8 +449,51 @@ static NSString *const kLook = @"(() => {"
     ]];
 }
 
+/// What a new tab shows, and what goes over a page while its address is typed. A tap on the first starts to type, and on the second stops.
+- (void)addBlank {
+    __weak WebController *weak = self;
+    _blank = [[UIControl alloc] init];
+    _blank.backgroundColor = UIColor.blackColor;
+    [_blank addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; WebController *me = weak; if (me) [me->_address becomeFirstResponder]; }] forControlEvents:UIControlEventTouchUpInside];
+    _shade = [[UIControl alloc] init];
+    _shade.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
+    _shade.hidden = YES;
+    [_shade addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; [weak.viewIfLoaded endEditing:YES]; }] forControlEvents:UIControlEventTouchDown];
+    UILabel *hint = [[UILabel alloc] init];
+    hint.text = @"Enter a website or search";
+    hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    hint.adjustsFontForContentSizeCategory = YES;
+    hint.textColor = grey(0xa0);
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.numberOfLines = 0;
+    [_blank addSubview:hint];
+    for (UIView *view in @[_blank, _shade]) {
+        view.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view insertSubview:view aboveSubview:_failed];
+        [NSLayoutConstraint activateConstraints:@[
+            [view.topAnchor constraintEqualToAnchor:_web.topAnchor],
+            [view.bottomAnchor constraintEqualToAnchor:_web.bottomAnchor],
+            [view.leadingAnchor constraintEqualToAnchor:_web.leadingAnchor],
+            [view.trailingAnchor constraintEqualToAnchor:_web.trailingAnchor],
+        ]];
+    }
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    // In the middle of what the keyboard leaves.
+    UILayoutGuide *room = [[UILayoutGuide alloc] init], *safe = self.view.safeAreaLayoutGuide;
+    [self.view addLayoutGuide:room];
+    [NSLayoutConstraint activateConstraints:@[
+        [room.topAnchor constraintEqualToAnchor:_web.topAnchor],
+        [room.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+        [hint.centerYAnchor constraintEqualToAnchor:room.centerYAnchor],
+        [hint.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:32],
+        [hint.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-32],
+    ]];
+}
+
 - (void)failedAt:(NSURL *)url because:(NSString *)why {
     _wanted = url;
+    // The bar at the top now names the address that failed.
+    if (self.isLink) [self showWhere];
     _why.text = why;
     _failed.hidden = NO;
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _why);
@@ -341,13 +557,20 @@ static NSString *const kLook = @"(() => {"
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    [self showWhere];
     [self addCovers];
+    if (self.isLink) [self addBlank];
+    [self showWhere];
+    if (!_url) return;
+    // One that comes with an address needs nobody to type it.
+    if (self.createLink) [self make:_name.length ? _name : shortSite(_url)];
     [self load:_url];
 }
 
 /// A page of the person's own server is told that it's in the app, which has its name and Reload at the top already.
-- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:[self isOurs:url] ? [self say:YES in:url] : url]]; }
+- (void)load:(NSURL *)url {
+    WKNavigation *trip = [_web loadRequest:[NSURLRequest requestWithURL:[self isOurs:url] ? [self say:YES in:url] : url]];
+    if (self.isLink) _homing = urlsMatch(url, _url) ? trip : nil;
+}
 
 - (NSURL *)say:(BOOL)embedded in:(NSURL *)url {
     NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
@@ -388,10 +611,14 @@ static NSString *const kLook = @"(() => {"
     _swipe = [[PopSwipe alloc] init];
     _swipe.owner = edge.delegate;
     edge.delegate = _swipe;
+    if (!self.isLink || _url || _asked) return;
+    _asked = YES;
+    [_address becomeFirstResponder];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [_address resignFirstResponder];
     UIGestureRecognizer *edge = self.navigationController.interactivePopGestureRecognizer;
     if (_swipe) edge.delegate = _swipe.owner;
     _swipe = nil;
@@ -470,14 +697,147 @@ static NSString *siteOf(NSURL *url) {
     else if (_settled) self.title = (ours ? nil : siteOf(at)) ?: _name;
     else if (!self.title.length) self.title = _name;
     _title.text = self.title;
+    if (!_typing) _address.text = shortSite([self place]);
 }
+
+#pragma mark The page of a link
+
+/// Where a link's page is, or where it should have been when it failed.
+- (NSURL *)place { return _wanted ?: _web.URL ?: _url; }
+
+- (BOOL)hasDrifted {
+    NSURL *at = [self place];
+    // Until it gets there, a trip to the saved address goes past others.
+    if (!self.isLink || !self.thing.length || _homing || !isWeb(at)) return NO;
+    return !urlsMatch(at, _url) && !urlsMatch(at, _home);
+}
+
+- (void)showDrift {
+    if (!_drift) return;
+    NSString *path = _url.path.length > 1 ? _url.path : @"";
+    _saved.text = [NSString stringWithFormat:@"Saved: %@%@", shortSite(_url), path];
+    BOOL drifted = [self hasDrifted];
+    if (drifted == _drifted) return;
+    _drifted = drifted;
+    // Whatever waits to be laid out goes first, so that only this moves.
+    BOOL moves = self.view.window && !UIAccessibilityIsReduceMotionEnabled();
+    if (moves) [self.view layoutIfNeeded];
+    _drift.hidden = !drifted;
+    _webTop.constant = drifted ? driftHeight() : 0;
+    if (moves) [UIView animateWithDuration:0.2 animations:^{ [self.view layoutIfNeeded]; }];
+}
+
+- (void)reset {
+    [self.view endEditing:YES];
+    _wanted = nil;
+    [self load:_url];
+}
+
+/// Saves the link with the address its page has now.
+- (void)update {
+    [self.view endEditing:YES];
+    NSURL *before = _url;
+    _url = [self place];
+    _home = nil;
+    [self saveOver:before];
+}
+
+/// Saves the link with `_url`, which was `before` until now.
+- (void)saveOver:(NSURL *)before {
+    NSURL *now = _url;
+    [self showWhere];
+    __weak WebController *weak = self;
+    self.saveLink(now, self.thing, ^(NSString *wrong) {
+        WebController *me = weak;
+        if (!me || !wrong) return;
+        // It is still saved as it was, unless somebody has changed it again since.
+        if (me->_url == now) me->_url = before;
+        [me showWhere];
+        [me complain:wrong];
+    });
+}
+
+/// Makes the link of a new tab, once.
+- (void)make:(NSString *)name {
+    NSURL *url = _url;
+    _creating = YES;
+    __weak WebController *weak = self;
+    self.createLink(url, name, ^(NSString *thing, NSString *wrong) {
+        WebController *me = weak;
+        if (!me) return;
+        me->_creating = NO;
+        // The next address that is typed tries again.
+        if (!thing.length) { [me complain:wrong]; return; }
+        me.thing = thing;
+        me->_name = [name copy];
+        [me showWhere];
+        // Another address was typed while this was on its way.
+        if (!urlsMatch(me->_url, url)) [me saveOver:url];
+    });
+}
+
+/// Opens what was typed. A new address changes the link too, but words to search for only lead somewhere from it, where Update can save that.
+- (void)go:(NSString *)typed {
+    BOOL search = NO;
+    NSURL *url = addressOf(typed, &search);
+    if (!url) { [self complain:@"That isn't a web address"]; return; }
+    NSURL *before = _url;
+    BOOL makes = self.createLink && !self.thing.length && !_creating;
+    BOOL changes = makes || ((!search || _creating) && !urlsMatch(url, [self place]) && !urlsMatch(url, _url));
+    [_address resignFirstResponder];
+    _wanted = nil;
+    if (changes) { _url = url; _home = nil; }
+    // On its way first, so that the page it leaves is no drift from the new address.
+    [self load:url];
+    if (makes) [self make:search ? typed : shortSite(url)];
+    else if (changes && self.thing.length) [self saveOver:before];
+    [self showWhere];
+}
+
+- (void)complain:(NSString *)wrong {
+    UIAlertController *box = [UIAlertController alertControllerWithTitle:wrong message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [box addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self show:box otherwise:^{}];
+}
+
+/// All of the address, chosen, so that the first key replaces it.
+- (void)textFieldDidBeginEditing:(UITextField *)field {
+    _typing = YES;
+    _shade.hidden = !_url;
+    field.textAlignment = NSTextAlignmentNatural;
+    field.text = [self place].absoluteString;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (field.isFirstResponder) [field selectAll:nil]; });
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)field {
+    _typing = NO;
+    _shade.hidden = YES;
+    field.textAlignment = NSTextAlignmentCenter;
+    [self showTitle];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)field {
+    NSString *typed = [field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (typed.length) [self go:typed];
+    return NO;
+}
+
+#pragma mark The menu
 
 - (void)showWhere {
     [self showTitle];
+    [self showDrift];
+    // A blank tab has nothing to reload, share or delete.
+    _blank.hidden = _url != nil;
+    _more.hidden = !_url;
     NSMutableArray<UIMenuElement *> *choices = [NSMutableArray array];
     if (_web.canGoBack) [choices addObject:[self choice:@"Back" symbol:@"chevron.left" does:^(WebController *me) { [me->_web goBack]; }]];
     if (_web.canGoForward) [choices addObject:[self choice:@"Forward" symbol:@"chevron.right" does:^(WebController *me) { [me->_web goForward]; }]];
     [choices addObject:[self choice:@"Reload" symbol:@"arrow.clockwise" does:^(WebController *me) { [me reload]; }]];
+    if (_drifted) {
+        [choices addObject:[self choice:@"Reset to start" symbol:@"arrow.uturn.backward" does:^(WebController *me) { [me reset]; }]];
+        [choices addObject:[self choice:@"Update saved link" symbol:@"checkmark" does:^(WebController *me) { [me update]; }]];
+    }
     [choices addObject:[self choice:@"Open in Safari" symbol:@"safari" does:^(WebController *me) { [me safari]; }]];
     // The address of a Thing's own page has a ticket in it, which lets whoever gets it in as this person. Without one it opens for nobody.
     if (![self isOurs:_web.URL ?: _url]) {
@@ -503,11 +863,12 @@ static NSString *siteOf(NSURL *url) {
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation { (void)web; (void)navigation; _settled = NO; }
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
-    (void)web; (void)navigation;
+    if (_homing && navigation == _homing) { _homing = nil; _home = web.URL; }
     _renewed = NO;
     _wanted = nil;
     _failed.hidden = YES;
     [self paintCanvas:NO];
+    if (self.isLink) [self showWhere];
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     (void)web; (void)navigation;
@@ -518,7 +879,7 @@ static NSString *siteOf(NSURL *url) {
     [self webView:web didFailProvisionalNavigation:navigation withError:error];
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    (void)navigation;
+    if (_homing && navigation == _homing) _homing = nil;
     if (_refused) { _refused = NO; [self showWhere]; return; }
     _settled = YES;
     [self showWhere];
@@ -529,7 +890,7 @@ static NSString *siteOf(NSURL *url) {
     [self failedAt:error.userInfo[NSURLErrorFailingURLErrorKey] ?: _url because:error.localizedDescription];
 }
 // iOS ends a page that takes too much memory, which leaves it blank.
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [self failedAt:web.URL ?: _url because:@"The page stopped working"]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { _homing = nil; [self failedAt:web.URL ?: _url because:@"The page stopped working"]; }
 
 #pragma mark What a page asks
 

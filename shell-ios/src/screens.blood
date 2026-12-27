@@ -13,6 +13,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if a.peek && a.below() == .New { new_sheet(a, mut v); return }
                 if a.peek && a.below() == .Spaces { spaces_sheet(a, mut v); return }
+                if a.peek && a.below() == .More { more_sheet(a, mut v); return }
                 if a.peek && a.below() == .Setup && a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }
                 if over && !a.peek {
                     if a.sheet == .New { new_sheet(a, mut v); return }
@@ -23,6 +24,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
                     if a.sheet == .Models { models_sheet(a, mut v); return }
                     if a.sheet == .Move { move_sheet(a, mut v); return }
+                    if a.sheet == .More { more_sheet(a, mut v); return }
+                    if a.sheet == .Thing { thing_sheet(a, mut v); return }
                     if a.sheet == .Server { server_sheet(a, mut v); return }
                     if a.starting { starting(a, mut v); return }
                     if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }
@@ -30,7 +33,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 if depth == 0 { root(a, mut v); return }
                 let id = a.trail[depth - 1].id.clone()
                 // Opened again after a restart, before the server has said what is in it.
-                if !a.world.has(a.trail[depth - 1]) { nav_bar(a, mut v, "", "", true, 1.0) { mut _v => () }; nothing_yet(a, mut v); return }
+                if !a.world.has(a.trail[depth - 1]) { nav_bar(a, mut v, "", "", true, TOUCH) { mut _v => () }; nothing_yet(a, mut v); return }
                 match a.trail[depth - 1].place {
                     .Root => root(a, mut v)
                     .Workspace => workspace(a, mut v, id)
@@ -41,7 +44,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if a.docked() { dock(a, mut v) }
+        if a.footed() { dock(a, mut v) }
         // A conversation has it over its composer.
         if !over && (depth == 0 || a.trail[depth - 1].place != .Thread) { floats(a, mut v, a.home_room() + a.dock_room()) }
     }
@@ -81,18 +84,20 @@ fn App.undo_room(a: App) -> f32 { if a.undo is .Some(_) { UNDO_H * std.num.max(a
 /// it. The keyboard takes that room away.
 pub fn App.home_room(a: App) -> f32 { std.num.clamp(a.home_h - (a.full_h - a.h), 0.0, a.home_h) }
 
-/// The top of every page but the first, and what is wrong under it. `end` draws `ends` buttons at most, and the other
-/// side keeps as much room, so the name stays in the middle. Every page says here when the server is away. `told` is for `banners`.
+/// The top of every page but the first, and what is wrong under it. `end` draws what is `ends` wide at most. The other
+/// side keeps as much room, so the name stays in the middle, unless the name needs some of it. Every page says here when the server is away. `told` is for `banners`.
 fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends: f32, end: |mut ui.View<Msg>| -> ()) {
     v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        v.row("start", ui.Box { w: px(TOUCH * ends), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back) }
-        let room = a.w - 8.0 - TOUCH * ends * 2.0
+        let wide = std.num.max(v.measure_text(name, font(v, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)), v.measure_text(under, font(v, up_to(v, 12.0, BAR_MOST)))) + 1.0
+        let start = std.num.clamp(a.w - 8.0 - ends - wide, TOUCH, ends)
+        v.row("start", ui.Box { w: px(start), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back) }
+        let room = a.w - 8.0 - start - ends
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0, align: .Center }) { mut v =>
             line(mut v, "n", name, room, T1, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)
             if a.link == .Offline { line(mut v, "u", link_name(.Offline), room, BAD, up_to(v, 12.0, BAR_MOST)) }
             else if !under.is_empty() { line(mut v, "u", under, room, T2, up_to(v, 12.0, BAR_MOST)) }
         }
-        v.row("end", ui.Box { w: px(TOUCH * ends), h: px(TOUCH), justify: .End }) { mut v => end(mut v) }
+        v.row("end", ui.Box { w: px(ends), h: px(TOUCH), justify: .End }) { mut v => end(mut v) }
     }
     rule(mut v, "under")
     banners(a, mut v, told)
@@ -223,7 +228,7 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     let kind = kind_label(t.kind)
     let about = a.pages.get_view("about")
     let under = if !a.doing("gone/$id").is_empty() { "Deleting…" } else if kind.lower() == t.name.trim().lower() { "" } else { kind.clone() }
-    nav_bar(a, mut v, t.name, under, false, 1.0) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
+    nav_bar(a, mut v, t.name, under, false, TOUCH) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
     v.scroll("unit-${t.id}", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(12.0))
         if !t.signature_note.is_empty() && (t.kind == "agents-md" || t.kind == "agent-skill") { signature_warning(a, mut v, t.signature_note) }
@@ -296,7 +301,7 @@ fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", 
 fn device(a: App, mut v: ui.View<Msg>, t: Thing, d: Device) {
     let doing = a.doing("grant/${d.id}")
     let asks = a.world.asks(t)
-    nav_bar(a, mut v, t.name, a.world.path(t.workspace), false, 1.0) { mut _v => () }
+    nav_bar(a, mut v, t.name, a.world.path(t.workspace), false, TOUCH) { mut _v => () }
     v.scroll("device-${t.id}", page(a)) { mut v =>
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
         let w = a.w - (SIDE + CARD) * 2.0
@@ -341,7 +346,7 @@ fn App.connect_command(a: App) -> str { if a.world.connect_hint.is_empty() { "on
 
 fn connect(a: App, mut v: ui.View<Msg>) {
     let blank = a.world.workspaces.is_empty() && a.link != .Live
-    nav_bar(a, mut v, "Connect a computer", "", blank, 1.0) { mut _v => () }
+    nav_bar(a, mut v, "Connect a computer", "", blank, TOUCH) { mut _v => () }
     v.scroll("connect", page(a)) { mut v =>
         if blank { nothing_yet(a, mut v); return }
         let w = a.w - SIDE * 2.0
@@ -367,7 +372,7 @@ fn fact(mut v: ui.View<Msg>, name: str, value: str, w: f32, face: u8 = ui.FACE_R
 
 fn settings(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
-    nav_bar(a, mut v, "Settings", "", true, 1.0) { mut _v => () }
+    nav_bar(a, mut v, "Settings", "", true, TOUCH) { mut _v => () }
     v.scroll("settings", page(a)) { mut v =>
         let away = a.server.is_empty() || !a.token || a.link == .SignIn
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 2.0) })

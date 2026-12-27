@@ -191,9 +191,9 @@ test "small words are right" {
     assert step_verb(step("read", "read", "Read a.ts")).is_empty()
 }
 
-test "a link is called after its website until someone names it" {
+test "a server is called after its website until someone names it" {
     let a = live_app()
-    send(mut a, .Name { kind: "link" })
+    send(mut a, .Name { kind: "mcp-server" })
     assert !name_of(a).can_go()
     send(mut a, .NamePlace { text: "https://status.example.com/a" })
     assert name_of(a).name == "status.example.com" && name_of(a).auto && name_of(a).can_go()

@@ -253,7 +253,7 @@ test "the server can be changed from Settings, and the way back is Cancel" {
 test "every dialog darkens the window the same" {
     // What is behind it is 18% as bright.
     assert SCRIM == 0.82
-    for open in [Msg.Name { kind: SPACE }, Msg.Name { kind: "file" }, Msg.Name { kind: "link" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
+    for open in [Msg.Name { kind: SPACE }, Msg.Name { kind: "file" }, Msg.Name { kind: "mcp-server" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
         let a = live_app()
         send(mut a, open.clone())
         assert a.covered()
@@ -283,6 +283,7 @@ test "a loose page can be saved, and then it is a link" {
     assert words == "Open · Save · Add to Favorites · Open in split · Close"
     for (msg, star) in [(Msg.Keep { id: "web-1" }, false), (Msg.Favorite { id: "web-1", on: true }, true)] {
         a.todo = []
+        a.web[0].saving = ""
         send(mut a, msg.clone())
         assert sent(a).contains("\"thing.new\",\"id\":\"andre\",\"type\":\"link\"") && sent(a).contains("\"favorite\":$star") && sent(a).contains("https://example.com/0") && !sent(a).contains("pinned")
     }

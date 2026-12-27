@@ -311,9 +311,9 @@ test "small words are honest" {
     assert a.chats[c].problem.is_empty()
 }
 
-test "a new link asks for its address first, and gets its name from that" {
+test "a new server asks for its address first, and gets its name from that" {
     let a = live_app()
-    send(mut a, .Name { kind: "link", workspace: "" })
+    send(mut a, .Name { kind: "mcp-server", workspace: "" })
     assert a.naming_field() == ui.key("root").child("naming").child("mid").child("card").child("place").child("field") && place_of(a, a.naming_field()) is .Some(_)
     send(mut a, .NamePlace { text: "https://www.example.com/a/b" })
     assert a.naming is .Some(n) && n.name == "example.com"

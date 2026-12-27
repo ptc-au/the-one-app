@@ -366,13 +366,13 @@ test "a new Space, folder or Thing asks for a name" {
     a.answered("workspace.new", "one", "You can't do that here.", "")
     assert a.naming is .Some(n) && n.problem == "You can't do that here." && n.name == " Trips " && !n.asked
     a.todo = []
-    send(mut a, .Name { kind: "link" })
+    send(mut a, .Name { kind: "mcp-server" })
     send(mut a, .NameText { text: "Docs" })
     send(mut a, .NameDone)
     assert a.todo.is_empty() && a.naming is .Some(m) && !m.problem.is_empty()
     send(mut a, .NamePlace { text: "example.com" })
     send(mut a, .NameDone)
-    assert sent(a).contains("\"type\":\"link\",\"name\":\"Docs\",\"config\":{\"url\":\"https://example.com\"}")
+    assert sent(a).contains("\"type\":\"mcp-server\",\"name\":\"Docs\",\"config\":{\"transport\":\"http\",\"url\":\"https://example.com\"}")
 }
 
 fn turn_of(id: str) -> Turn { Turn { id: id.clone(), role: "user", text: id.clone() } }

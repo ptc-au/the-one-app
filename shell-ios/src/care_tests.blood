@@ -257,10 +257,19 @@ fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
     dbg(names)
     assert false
 }
+/// The same with the menu of what else can be made here, which hangs from its button.
+fn Host.creates(mut t: Host, choice: u64) needs { ui.WindowHost } {
+    let (x, y, w, h) = t.place("Create")
+    t.tap("Create")
+    let v = t.picks("", ["New browser tab", "New folder", "New Space", "More"], choice)
+    let from = v.get_first_view("from") ?? std.json.Value.Null
+    for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
+    assert each(v, "choices", |c| flag_at(c, "apart")) == [false, false, false, true]
+}
 /// The same with the menu of the open folder, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
     t.tap("Folder options")
-    let v = t.picks("", ["New folder", "Move to…", "Folder settings"], choice)
+    let v = t.picks("", ["Move to…", "Folder settings"], choice)
     assert number_at(v, "x") is .None
 }
 /// The same with the menu of what is under a finger that stays down, which is felt.
@@ -282,7 +291,7 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
         t.tap_in("ptc", "Claims")
-        t.choose(2)
+        t.choose(1)
         assert t.shows("Folder settings") && t.field().is_empty() && !t.shows("Save")
         t.tap("Folder name")
         assert t.draft() == "Claims" && t.field().contains("Folder name")
@@ -300,10 +309,10 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         t.frame()
         assert t.shows("Claims") && !t.shows("Refunds") && t.action().is_empty()
         // The same name again asks nothing of the server.
-        t.choose(2)
+        t.choose(1)
         t.tap("Done")
         assert t.action().is_empty() && t.shows("Folder options")
-        t.choose(2)
+        t.choose(1)
         t.tap("Delete folder")
         t.yes("Delete 'Claims'?", "Delete")
         let body = t.action()
@@ -674,7 +683,7 @@ test "an invite link that is pasted to sign in asks who takes it" {
 test "the page of a Thing opens under its own name, from a widget and a link too" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        let page = "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/board/~t/\"}"
+        let page = "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/s/board/~t/\",\"name\":\"Agent Board\",\"id\":\"board\",\"workspace\":\"home\",\"space\":\"home\",\"is_link\":false,\"new_tab\":false}"
         assert t.world("{\"host\":{\"page\":\"/s/board/~t/\"}}") && t.url() == page
         t.update(.Link { url: "https://100.71.215.84:8780/s/board/~t/" })
         assert t.url() == page
@@ -701,7 +710,7 @@ fn Host.hint_at(t: Host, label: str) -> (f32, f32) {
 
 test "the words in an empty field stay where they are when it is typed in" {
     provide { ui.WindowHost } {
-        for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("home", "Search"), ("new", "What should it do?")] {
+        for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("new", "What should it do?")] {
             let t = if page.is_empty() { Host.open("") } else { Host.ready() }
             if page == "ask" { assert t.world(long_asking(2, 2)) }
             if page == "ask" || page == "s1" { t.update(.Go { place: .Thread, id: page.clone() }) }

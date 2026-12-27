@@ -75,6 +75,9 @@ pub enum Msg {
     DialogText { key: u64, text: str }
     /// Ctrl+T, Ctrl+L and Ctrl+F.
     BrowserHere
+    /// Takes the tab of a link back to its saved address, or saves the page it shows as that address.
+    LinkReset { key: u64 }
+    LinkUpdate { key: u64 }
     AddressHere
     FindHere
     SignIn { key: u64 }
@@ -476,6 +479,8 @@ pub struct WebTab {
     address: str
     /// Where its Thing was when Core was last heard.
     home: str = ""
+    /// The address it is being saved as a link with, until Core answers.
+    saving: str = ""
     /// The sidecar's id, empty until the page exists.
     tab: str = ""
     /// The last screenshot, its size in points, and the sidecar's name for it.
@@ -701,8 +706,8 @@ pub struct App {
     old_stars: Vec<(str, bool)> = []
     /// The icons that Spaces had, until Core has the new ones.
     old_icons: Vec<(str, str)> = []
-    /// The loose page that becomes a link once Core made it.
-    keeping: Option<u64> = .None
+    /// The new addresses of links that are on their way to Core.
+    link_saves: Vec<LinkSave> = []
     /// When Escape was last pressed while an agent worked.
     esc_at: u64 = 0
     /// What agents had written when they were stopped.
@@ -1469,8 +1474,9 @@ fn App.make_web(mut a: App, thing: str, title: str, url: str) -> u64 {
     key
 }
 
-/// The address the browser opens for a tab. A tab of a Thing shows the One App's own pages without their header.
-fn App.page_url(a: App, i: u64) -> str { if !a.web[i].thing.is_empty() && is_own(a, a.web[i].url) { embedded(a.web[i].url) } else { a.web[i].url.clone() } }
+/// The address the browser opens for a tab. A tab of a Thing shows the One App's own pages without their header. A link is a
+/// plain browser tab, wherever it goes.
+fn App.page_url(a: App, i: u64) -> str { if !a.web[i].thing.is_empty() && !a.is_link(a.web[i].thing) && is_own(a, a.web[i].url) { embedded(a.web[i].url) } else { a.web[i].url.clone() } }
 
 /// Sends a tab to another address.
 fn App.go_to(mut a: App, i: u64, url: str) {
@@ -1488,6 +1494,7 @@ fn App.go_to(mut a: App, i: u64, url: str) {
 fn App.follow_links(mut a: App) {
     for i in 0..a.web.len() {
         let .Some(n) = a.world.thing_ix(a.web[i].thing) else { continue }
+        if a.is_saving_link(a.web[i].thing) { continue }
         let home = address_of(a.world.things[n].url, a.server)
         let was = a.web[i].home.clone()
         a.web[i].home = home.clone()
@@ -1535,7 +1542,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let asked = ui.Cmds.new<Msg>()
     // The button under the pointer can go away or move with what it does, and then its name goes too.
     let (owner, panes) = (a.areas[a.at].owner.clone(), a.areas[a.at].panes().len())
-    let moves = msg is .Favorite { .. } || msg is .Keep { .. } || msg is .CloseItem { .. } || msg is .Unarchive { .. }
+    let moves = msg is .Favorite { .. } || msg is .Keep { .. } || msg is .LinkReset { .. } || msg is .LinkUpdate { .. } || msg is .CloseItem { .. } || msg is .Unarchive { .. }
     a.take(move msg, mut asked)
     a.tend()
     if moves || a.areas[a.at].owner != owner || a.areas[a.at].panes().len() != panes { a.tip = ""; a.tip_on = false }
@@ -1778,7 +1785,11 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let why = refused_address(a.web[i].address)
             if !why.is_empty() { a.notice = why; return }
             let url = with_ticket(address_of(a.web[i].address, a.server), a.web[i].url)
-            if !url.is_empty() { a.go_to(i, url) }
+            if url.is_empty() { return }
+            // Enter on the address that was there only loads it again.
+            let is_new = a.web[i].address != display_url(a.web[i].url)
+            a.go_to(i, url)
+            if is_new { a.address_typed(i, url) }
         }
         .Nav { key, what } => {
             a.menu = .None
@@ -1811,6 +1822,14 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DialogText { key, text } => if a.web_ix(key) is .Some(i) && a.web[i].dialog is .Some(d) { a.web[i].dialog = .Some(PageDialog { text: move text, ..d.clone() }) }
         .BrowserHere => { a.menu = .None; let key = a.make_web("", "New Tab", ""); a.own(.Web { key }); a.wants_keys = true }
+        .LinkReset { key } => { a.menu = .None; if a.web_ix(key) is .Some(i) && a.has_strayed(i) { let home = a.web[i].home.clone(); a.go_to(i, home) } }
+        .LinkUpdate { key } => {
+            a.menu = .None
+            let .Some(i) = a.web_ix(key) else { return }
+            if !a.has_strayed(i) || !is_web(a.web[i].url) { return }
+            if !a.may_change(a.web[i].thing) { a.notice = "You can't change this link"; return }
+            a.save_link(a.web[i].thing.clone(), a.web[i].url.clone())
+        }
         .AddressHere => if a.areas[a.at].current() is .Some(view) && view is .Web { key } { a.take(.AddressOn { key }, mut cmds) }
         .FindHere => {
             a.hold_find()
@@ -2166,8 +2185,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.naming = .Some(Naming { name: move text, problem: "", auto: false, ..n.clone() })
         }
         .NamePlace { text } => if a.naming is .Some(n) {
-            // A link is called after its website until someone names it.
-            let auto = (n.kind == "link" || n.kind == "mcp-server") && (n.auto || n.name.is_empty())
+            // A server is called after its website until someone names it.
+            let auto = n.kind == "mcp-server" && (n.auto || n.name.is_empty())
             let name = if auto { host_of(text.trim()) } else { n.name.clone() }
             a.naming = .Some(Naming { place: move text, problem: "", auto: auto && !name.is_empty(), name, ..n.clone() })
         }
@@ -2489,7 +2508,7 @@ fn App.name_done(mut a: App) {
     let .Some(n) = a.naming.clone() else { return }
     let name = n.name.trim()
     let place = n.place.trim()
-    let by_address = n.kind == "link" || n.kind == "mcp-server"
+    let by_address = n.kind == "mcp-server"
     if by_address && name.is_empty() { name = host_of(place) }
     if (name.is_empty() && !by_address) || n.asked { return }
     let missing = if by_address && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
@@ -2503,7 +2522,7 @@ fn App.name_done(mut a: App) {
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == GROUP { a.core("group.new", "", ",\"name\":${quoted(name)}"); return }
     if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}${if n.icon.is_empty() { "" } else { ",\"icon\":${quoted(n.icon)}" }}"); return }
-    let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
+    let more = match n.kind { "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
 }
 

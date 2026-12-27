@@ -37,6 +37,20 @@ pub fn with_ticket(typed: str, open: str) -> str {
     "${open[0..end]}${if rest.is_empty() { "/" } else { rest.to_owned() }}"
 }
 
+/// Whether two addresses are the same place. A site that only adds the slash after its name, `www.` or `https` sent nobody elsewhere.
+pub fn urls_same(a: str, b: str) -> bool { plain_url(a) == plain_url(b) }
+fn plain_url(url: str) -> str {
+    let s = display_url(url.trim())
+    let rest = if lower(s).starts_with("https://") { s[8..s.len()].clone() } else if lower(s).starts_with("http://") { s[7..s.len()].clone() } else { return s }
+    let end = rest.len()
+    for mark in ["/", "?", "#"] { end = std.num.min(end, rest.find(mark) ?? end) }
+    let host = lower(rest[0..end])
+    if host.starts_with("www.") { host = host[4..host.len()].clone() }
+    let path = rest[end..rest.len()].clone()
+    if path.starts_with("/") { path = path[1..path.len()].clone() }
+    "$host/$path"
+}
+
 /// An address that asks the page to leave out the header that the Shell already shows.
 pub fn embedded(url: str) -> str {
     let hash = url.find("#") ?? url.len()

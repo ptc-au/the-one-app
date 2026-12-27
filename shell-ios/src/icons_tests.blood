@@ -152,11 +152,10 @@ fn Host.chosen(t: Host, label: str) -> bool {
     std.hot.box_put<Phone>(t.h, move p)
     on
 }
-/// Opens the settings of the open Space from its menu.
+/// Opens the settings of the open Space.
 fn Host.space_settings(mut t: Host) needs { ui.WindowHost } {
-    t.tap("Space options")
-    let _ = t.picks("", ["New folder", "Space settings"], 1)
-    assert phone_sheets(t.h) == 1 && t.shows("Space settings") && !t.shows("Use default")
+    t.tap("Space settings")
+    assert t.url().is_empty() && phone_sheets(t.h) == 1 && t.shows("Space settings") && !t.shows("Use default")
 }
 
 test "a snapshot says which icon a Space has, and one nobody knows is the usual one" {
@@ -238,8 +237,7 @@ test "a new Space can have an icon from the start, and a folder can't" {
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore") && !t.shows("Inside")
         t.tap("Cancel")
         // A new folder has no icon grid and sends no icon.
-        t.tap("Space options")
-        let _ = t.picks("", ["New folder", "Space settings"], 0)
+        t.creates(1)
         assert !t.shows("Explore") && t.value("Inside") == "Base"
         t.write("Trips")
         t.tap("Create folder")

@@ -212,9 +212,9 @@ test "the way to clear a search is inside its field" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.send(ui.engine.EV_RESIZE, 375 * 16, 647 * 16, "")
-        let whole = t.place("Search")
-        assert whole.2 == 375.0 - SIDE * 2.0 && t.value("Search") == TEXT_FIELD && !t.shows("Clear search")
         t.tap("Search")
+        let whole = t.place("Search")
+        assert whole.2 > 250.0 && !t.shows("Clear search") && t.field().contains("search")
         t.write("old")
         let (x, y, w, h) = t.place("Clear search")
         assert t.place("Search") == whole && x >= whole.0 && x + w <= whole.0 + whole.2 && y >= whole.1 && y + h <= whole.1 + whole.3 && w == TOUCH
@@ -225,7 +225,8 @@ test "the way to clear a search is inside its field" {
         t.frame()
         assert t.value("Search") == "old, $TEXT_FIELD"
         t.tap("Clear search")
-        assert !t.shows("Clear search") && t.value("Search") == TEXT_FIELD
+        // It is empty, and still open to type something else.
+        assert !t.shows("Clear search") && t.typed("Search") == "" && t.field().contains("search") && t.shows("Cancel search")
         assert phone_close(t.h)
     }
 }

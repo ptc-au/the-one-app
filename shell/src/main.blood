@@ -416,7 +416,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
                             "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
-                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
+                            "thing.new" | "link.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
                             "auth.connect-code" => if id == TO_CONNECT { "one-v2 device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()

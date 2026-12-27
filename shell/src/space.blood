@@ -381,10 +381,8 @@ fn App.save_page(mut a: App, id: str, favorite: bool) {
     a.menu = .None
     let .Some(n) = a.area_ix(id) else { return }
     for (_, view) in a.areas[n].visible() { if view is .Web { key } && "web-$key" == id && a.web_ix(key) is .Some(i) && is_web(a.web[i].url) {
-        a.keeping = .Some(key)
-        let home = a.areas[n].workspace.clone()
         let name = if a.web[i].title.trim().is_empty() || a.web[i].title == "New Tab" { host_of(a.web[i].url) } else { a.web[i].title.clone() }
-        a.core("thing.new", home, ",\"type\":\"link\",\"name\":${quoted(name)},\"favorite\":$favorite,\"config\":{\"url\":${quoted(a.web[i].url)}}")
+        a.make_link(i, a.areas[n].workspace.clone(), name, favorite)
         return
     } }
 }

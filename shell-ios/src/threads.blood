@@ -197,7 +197,7 @@ pub fn App.lay_pages(mut a: App, host: u64) -> bool needs { ui.WindowHost } {
 // --- The conversation ---
 
 fn starting(a: App, mut v: ui.View<Msg>) {
-    nav_bar(a, mut v, "New thread", "${driver_label(a.fresh.driver)}${on_device(a, a.fresh.device)}", false, 1.0) { mut _v => () }
+    nav_bar(a, mut v, "New thread", "${driver_label(a.fresh.driver)}${on_device(a, a.fresh.device)}", false, TOUCH) { mut _v => () }
     v.col("wait", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets.all(SIDE) }) { mut v =>
         if !a.launches.is_empty() {
             let said = a.launches[a.launches.len() - 1].prompt.trim()
@@ -221,7 +221,7 @@ const LOW: f32 = 420.0
 
 fn chat(a: App, mut v: ui.View<Msg>, s: Thread) {
     if a.tight() { tight_card(a, mut v, s); return }
-    nav_bar(a, mut v, s.title, "${driver_label(s.driver)}${on_device(a, s.device)}", false, 1.0) { mut v => icon_button(mut v, "set", "ellipsis", "Thread settings", .Open { sheet: .Setup }) }
+    nav_bar(a, mut v, s.title, "${driver_label(s.driver)}${on_device(a, s.device)}", false, TOUCH) { mut v => icon_button(mut v, "set", "ellipsis", "Thread settings", .Open { sheet: .Setup }) }
     let w = chat_room(a)
     // Part of a line is worse than none, so a card on a low screen can have all of the room.
     let bare = a.h < LOW && a.card_leaves(mut v, s) < SIDE + BODY * 1.25 * zoom(v)
@@ -971,7 +971,7 @@ fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
 fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, which: Field, least: f32 = TOUCH, hint: str = "") {
     let on = a.typing == which
     // As high as the host's own text view needs for one line, so the words stay where they are when it opens.
-    let one = if which == .Draft || which == .Prompt { px(one_line_h(v)) } else { tall(v, TOUCH) }
+    let one = if which == .Draft || which == .Prompt { px(one_line_h(v)) } else if which == .Search { px(a.dock_h()) } else { tall(v, TOUCH) }
     let least = match one { .Fixed { pt } => std.num.max(least, pt), _ => least }
     let f = font(v, BODY)
     let hint = if hint.is_empty() { label.clone() } else { hint }
@@ -979,15 +979,15 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, w
     let glass = 18.0 * std.num.max(zoom(v), 1.0)
     let lead = if which.seeks() { glass + 6.0 } else { 0.0 }
     // And a way to clear it at its end.
-    let tail = if which.seeks() && (on || !text.is_empty()) { TOUCH } else { 0.0 }
+    let tail = if which.seeks() && ((on && which != .Search) || !text.is_empty()) { TOUCH } else { 0.0 }
     // Only whole dots, so none is cut at the edge.
     let text = if which == .Secret || which == .Token { dots_in(text, w - 26.0, v.measure_text("••••••••", f) / 8.0) } else { text.clone() }
     let start = text[0..text.floor_char_boundary(std.num.min(text.len(), 600))].clone()
     let long = which == .Draft || which == .Prompt
     let shown = if long && !on { first_lines(wrap(start, w - 30.0, |t| v.measure_text(t, f)), FIELD_LINES) } else { "" }
-    // On a card it is a hole in it, and the composer draws its own box.
+    // On a card it is a hole in it. The composer and the search of the first screen draw their own box.
     let hole = which == .Secret || which == .Reply
-    let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
+    let look = if which == .Draft || which == .Search { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
     v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
         press(mut v, label, look, 0, .Type { field: which })
         // Blood draws it as a button, so VoiceOver has to be told that this takes text. The host's own text view says so itself.
@@ -1516,6 +1516,45 @@ fn icon_grid(mut v: ui.View<Msg>, now: str, w: f32, cols: u64, h: f32, gap: f32,
                     }
                 }
             }
+        }
+    }
+}
+
+/// The types of Things to make that have no line of their own in the menu.
+fn more_sheet(a: App, mut v: ui.View<Msg>) {
+    sheet_head(a, mut v, "New", "", Act { word: "Cancel", msg: .Back })
+    v.scroll("more", list_box(a)) { mut v =>
+        v.spacer("top", px(1.0), px(4.0))
+        for (kind, name) in NEW_THINGS {
+            list_row(mut v, kind, name, "", 52.0, .NewThing { kind: kind.clone() }) { mut v =>
+                lead(mut v) { mut v => thing_icon(mut v, a, "i", "", kind, "") }
+                say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM)
+                v.space()
+                icon(mut v, "c", "chevron.right", 12.0, EDGE)
+            }
+        }
+    }
+}
+
+pub fn App.place_hint(a: App) -> str { if a.making.kind == "repo" { "Folder" } else { "Address" } }
+
+/// The form for a new Thing.
+fn thing_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let (kind, making) = (a.making.kind.clone(), !a.doing("thing").is_empty())
+    let name = ""
+    for (id, label) in NEW_THINGS { if id == kind { name = label.clone() } }
+    sheet_head(a, mut v, name, "Cancel", Act { word: if making { "Creating…" } else { "Create" }, msg: .MakeThing, on: !making && a.can_make() })
+    v.scroll("thing", page(a)) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let server = kind == "mcp-server"
+            if server { field(a, mut v, "place", a.place_hint(), a.making.place, w, .ThingPlace, TOUCH, "https://mcp.example.com") }
+            field(a, mut v, "name", "Name", a.making.name, w, .ThingName)
+            if kind == "repo" {
+                field(a, mut v, "place", a.place_hint(), a.making.place, w, .ThingPlace, TOUCH, "/home/me/project")
+                if !device_choices(a, "").is_empty() { chip(a, mut v, .Device, "Device", w) }
+            }
+            if !a.making.problem.is_empty() { prose(mut v, "problem", a.making.problem, w, BAD, 14.0) }
         }
     }
 }

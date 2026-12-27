@@ -515,7 +515,8 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         "thing.new" => {
             let name = text_at(action, "name")
             let kind = text_at(action, "type")
-            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(action, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, favorite: flag_at(action, "favorite") })
+            let config = match action.get_first_view("config") { .Some(c) => c.to_owned(), .None => std.json.Value.Null }
+            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(config, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, favorite: flag_at(action, "favorite") })
         }
         "thing.move" => {
             let to = text_at(action, "workspace")

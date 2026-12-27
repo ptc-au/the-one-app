@@ -155,11 +155,10 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
 test "Spaces and folders are called that everywhere" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
-        t.tap("New Space")
+        t.creates(2)
         assert t.shows("Create Space") && !t.shows("Inside") && t.field().contains("Space name")
         t.tap("Cancel")
-        t.tap("Space options")
-        let _ = t.picks("", ["New folder", "Space settings"], 0)
+        t.creates(1)
         assert t.shows("Create folder") && t.value("Inside") == "Home" && t.field().contains("Folder name")
         t.tap("Cancel")
         t.tap_in("ptc", "Claims")
@@ -167,7 +166,7 @@ test "Spaces and folders are called that everywhere" {
         t.tap("Old claims")
         assert t.shows("Nothing in this folder yet")
         t.tap("Folder options")
-        let _ = t.picks("", ["New folder", "Move to…", "Folder settings"], 1)
+        let _ = t.picks("", ["Move to…", "Folder settings"], 0)
         // It can't go in itself.
         assert t.shows("Move 'Old claims'") && t.shows("Home") && t.value("Claims") == "Current, ptc" && !t.shows("Old claims")
         assert phone_close(t.h)

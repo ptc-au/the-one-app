@@ -256,7 +256,8 @@ fn draw_drag(a: App, mut v: ui.View<Msg>, d: TabDrag) {
 /// What the address bar says about a page: the name of a Thing, or the address without what every address has.
 pub fn page_name(a: App, t: WebTab) -> str {
     // A page of the One App that belongs to no Thing has only its address to say what it is.
-    if a.thing_name(t) is .Some(name) && is_own(a, t.url) { return name }
+    // The name of a link doesn't say where its tab is now.
+    if !a.is_link(t.thing) && a.thing_name(t) is .Some(name) && is_own(a, t.url) { return name }
     let s = display_url(t.url)
     for start in ["https://", "http://"] { if s.starts_with(start) { s = s[start.len()..s.len()].clone(); break } }
     if s.starts_with("www.") { s = s[4..s.len()].clone() }
@@ -298,8 +299,17 @@ fn is_own(a: App, url: str) -> bool { !a.server.is_empty() && (url == a.server |
 
 /// Whether a page has the bar with its address. A tab that belongs to a Thing says nothing with it on the One App's own
 /// pages, so there it only has one while something is typed, when the page doesn't load, and while its profile is in a
-/// sign-in window. A plain browser tab always has one, wherever it goes.
-pub fn App.has_bar(a: App, i: u64) -> bool { a.web[i].thing.is_empty() || !is_own(a, a.web[i].url) || a.web[i].typing || !a.web[i].problem.is_empty() || a.is_signing_in(i) }
+/// sign-in window. A plain browser tab and a link always have one, wherever they go.
+pub fn App.has_bar(a: App, i: u64) -> bool { a.world.thing_ix(a.web[i].thing) is .None || a.is_link(a.web[i].thing) || !is_own(a, a.web[i].url) || a.web[i].typing || !a.web[i].problem.is_empty() || a.is_signing_in(i) }
+
+/// The narrowest page whose bar has room for the buttons of a link that went somewhere else, and for their words.
+const STRAY_MIN: f32 = 260.0
+const STRAY_WORDS: f32 = 560.0
+
+/// A button at the end of the address bar, `w` wide. Without room for its word it is only the icon.
+fn bar_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, tip: str, w: f32, move msg: Msg) {
+    press(mut v, key, label, ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(move msg), { mut v => { icon(mut v, a, "i", mark); if w > 28.0 { say(mut v, "t", label, T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+}
 
 fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
     let .Some(i) = a.web_ix(key) else { return }
@@ -308,6 +318,12 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
     let loading = t.loading && !t.url.is_empty() && t.problem.is_empty() && !away
     let signs = !away && is_web(t.url) && !is_own(a, t.url)
     let sign_w = if !signs { 0.0 } else if w >= ROOMY { text_w(mut v, "Sign in", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
+    // A link that went somewhere else can go back, or stay there from now on.
+    let strays = a.has_strayed(i) && !away && w >= STRAY_MIN
+    let stray_words = w >= STRAY_WORDS
+    let reset_w = if stray_words { text_w(mut v, "Reset", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
+    let update_w = if !is_web(t.url) { 0.0 } else if stray_words { text_w(mut v, "Update", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
+    let stray_w = if !strays { 0.0 } else { reset_w + 4.0 + (if update_w > 0.0 { update_w + 4.0 } else { 0.0 }) }
     if a.has_bar(i) { v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         // Both always keep their place, so nothing moves under the pointer.
         step_button(mut v, a, "back", "arrow-left", "Back", t.can_back, key)
@@ -322,17 +338,16 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
                 } else {
                     let name = page_name(a, t)
                     // All that the buttons on both sides leave, so that as much of the path shows as fits.
-                    let room = w - 16.0 - 32.0 * 3.0 - 20.0 - (if signs { sign_w + 4.0 } else { 0.0 }) - (if loading { 20.0 } else { 0.0 })
+                    let room = w - 16.0 - 32.0 * 3.0 - 20.0 - (if signs { sign_w + 4.0 } else { 0.0 }) - stray_w - (if loading { 20.0 } else { 0.0 })
                     press(mut v, "name", "Address: $name", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(.AddressOn { key })) { mut v => { line(mut v, "t", name, std.num.max(std.num.min(text_w(mut v, name), room), 20.0)); if loading { pulse(mut v, a, "loading", EDGE) } } }
                 }
             }
         }
-        let name = a.place(a.world.top_of(t.workspace))
-        if signs {
-            let tip = "Sign in to $name in a Chrome window"
-            let word = w >= ROOMY
-            press(mut v, "sign-in", "Sign in", ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(sign_w), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(.SignIn { key }), { mut v => { icon(mut v, a, "i", "key"); if word { say(mut v, "t", "Sign in", T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+        if strays {
+            bar_button(mut v, a, "reset", "arrow-u-down-left", "Reset", "Go back to the saved address", reset_w, .LinkReset { key })
+            if update_w > 0.0 { bar_button(mut v, a, "update", "check", "Update", "Save this address in the link", update_w, .LinkUpdate { key }) }
         }
+        if signs { bar_button(mut v, a, "sign-in", "key", "Sign in", "Sign in to ${a.place(a.world.top_of(t.workspace))} in a Chrome window", sign_w, .SignIn { key }) }
     }; rule(mut v, "under") }
     if away {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })

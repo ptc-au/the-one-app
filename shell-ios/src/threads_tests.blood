@@ -824,6 +824,8 @@ test "searching the list keeps the threads with every word" {
         t.write("zzz")
         assert t.shows("Nothing matches")
         t.tap("Clear search")
+        assert t.shows("Broken") && !t.field().is_empty()
+        t.tap("Cancel search")
         assert t.shows("Broken") && t.field().is_empty()
         t.update(.Refresh)
         t.frame()

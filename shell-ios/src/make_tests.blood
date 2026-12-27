@@ -1,0 +1,201 @@
+/// What the buttons in the head of a Space or folder make: threads, browser tabs, folders, Spaces and Things.
+namespace one.shell_ios
+
+/// Opens the form for a new Thing of the type called `name`, from the menu of the open Space or folder.
+fn Host.new_thing(mut t: Host, name: str) needs { ui.WindowHost } {
+    t.creates(3)
+    assert phone_sheets(t.h) == 1 && t.shows("New")
+    t.tap(name)
+}
+fn new_tab(place: str, space: str) -> str { "$PAGE_URL{\"url\":\"\",\"name\":\"\",\"id\":\"\",\"workspace\":\"$place\",\"space\":\"$space\",\"is_link\":true,\"new_tab\":true}" }
+/// The body that makes a Thing in the folder "Claims".
+fn making(kind: str, name: str, config: str = "") -> str { "{\"action\":\"thing.new\",\"id\":\"claims\",\"type\":\"$kind\",\"name\":\"$name\"$config}" }
+
+test "New thread is one tap, and the menu next to it makes a folder and a Space" {
+    provide { ui.WindowHost } {
+        for place in ["ptc", "claims"] {
+            let t = Host.ready()
+            t.update(.Go { place: .Workspace, id: place.clone() })
+            t.frame()
+            assert t.has_icon("square.and.pencil", "$T1") && t.has_icon("chevron.down", "$T1") && !t.has_icon("plus", "$T1")
+            t.tap("New thread")
+            assert t.shows("Start thread") && t.url().is_empty() && t.value("Space") == (if place == "ptc" { "ptc" } else { "Claims" })
+            t.tap("Cancel")
+            t.creates(1)
+            assert t.shows("Create folder") && t.field().contains("Folder name")
+            t.tap("Cancel")
+            t.creates(2)
+            assert t.shows("Create Space") && !t.shows("Inside")
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "a new browser tab says where it goes, and which Space that is in" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.creates(0)
+        assert t.url() == new_tab("home", "home") && phone_sheets(t.h) == 0
+        t.tap_in("ptc", "Claims")
+        t.creates(0)
+        assert t.url() == new_tab("claims", "ptc") && t.action().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "the page of a link two folders down is a tab of its Space" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three().replace("\"id\":\"link\",\"workspace\":\"plans\"", "\"id\":\"link\",\"workspace\":\"old\""))
+        t.update(.OpenThing { id: "link" })
+        assert t.url() == "$PAGE_URL{\"url\":\"https://example.com\",\"name\":\"Hotel booking\",\"id\":\"link\",\"workspace\":\"old\",\"space\":\"work\",\"is_link\":true,\"new_tab\":false}"
+        assert phone_close(t.h)
+    }
+}
+
+test "every type of Thing is made in the open folder" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap_in("ptc", "Claims")
+        t.creates(3)
+        for (_, name) in NEW_THINGS { assert t.place(name).3 >= TOUCH }
+        for other in ["Link", "Browser tab"] { assert !t.shows(other) }
+        t.tap("Cancel")
+        assert phone_sheets(t.h) == 0
+        for (name, kind) in [("File", "file"), ("Instructions", "agents-md"), ("Skill", "agent-skill")] {
+            t.new_thing(name)
+            assert t.shows(name) && t.field().contains("Name") && t.disabled("Create") && !t.shows("Folder") && !t.shows("Address")
+            t.write(" Notes ")
+            t.tap("Create")
+            let body = t.action()
+            assert body == making(kind, "Notes") && t.disabled("Creating…")
+            assert t.world("{\"host\":{\"done\":$body}}") && phone_sheets(t.h) == 0 && t.field().is_empty() && t.shows("Folder options") && t.world(SNAPSHOT)
+        }
+        // An MCP server is an address, and a name if there is a better one than that.
+        t.new_thing("MCP server")
+        assert t.shows("MCP server") && t.field().contains("Address") && t.top("Address") < t.top("Name")
+        t.write("mcp.example.com/sse")
+        t.tap("Create")
+        let body = t.action()
+        assert body == making("mcp-server", "mcp.example.com", ",\"config\":{\"transport\":\"http\",\"url\":\"https://mcp.example.com/sse\"}")
+        assert t.world("{\"host\":{\"done\":$body}}") && phone_sheets(t.h) == 0 && t.world(SNAPSHOT)
+        t.new_thing("Repo")
+        assert t.shows("Repo") && t.value("Device") == "Linux Box"
+        t.write("Site")
+        assert t.disabled("Create")
+        t.tap("Folder")
+        t.write("/srv/site")
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        assert t.action() == making("repo", "Site", ",\"config\":{\"device\":\"linux\",\"path\":\"/srv/site\"}")
+        assert phone_close(t.h)
+    }
+}
+
+test "a new Thing that can't be made keeps what was typed and says why" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap_in("ptc", "Claims")
+        t.new_thing("MCP server")
+        t.write("not an address")
+        t.tap("Create")
+        assert t.action().is_empty() && t.shows("That isn't a web address")
+        t.tap("Address")
+        t.write("https://mcp.example.com")
+        assert !t.shows("That isn't a web address")
+        t.tap("Create")
+        let body = t.action()
+        // Not twice.
+        t.update(.MakeThing)
+        assert t.action().is_empty()
+        assert t.world("{\"host\":{\"notice\":\"You can't add here\",\"failed\":$body}}") && t.shows("You can't add here") && t.typed("Address") == "https://mcp.example.com" && t.shows("Create")
+        // Cancel goes back to the types, and from there to the folder.
+        t.tap("Cancel")
+        assert t.shows("Skill") && phone_sheets(t.h) == 1
+        t.tap("Repo")
+        t.write("Site")
+        t.tap("Folder")
+        t.write("site")
+        t.tap("Create")
+        assert t.action().is_empty() && t.shows("Add the folder, from the top: /home/me/project")
+        t.tap("Cancel")
+        t.tap("Cancel")
+        assert phone_sheets(t.h) == 0 && t.shows("Folder options")
+        assert phone_close(t.h)
+    }
+}
+
+test "the settings of a Space are one tap away, and a folder has a menu" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Space settings")
+        assert t.url().is_empty() && phone_sheets(t.h) == 1 && t.typed("Space name") == "Home"
+        t.tap("Done")
+        t.tap_in("ptc", "Claims")
+        t.choose(0)
+        assert t.shows("Move 'Claims'")
+        t.tap("Cancel")
+        t.choose(1)
+        assert t.shows("Folder settings") && t.typed("Folder name") == "Claims"
+        assert phone_close(t.h)
+    }
+}
+
+test "the buttons and forms to make something fit at every width and text size" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                let wide = w.to_f32()
+                let t = Host.ready()
+                assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                t.send(ui.engine.EV_RESIZE, w * 16, 1000 * 16, "")
+                t.tap_in("ptc", "Claims")
+                let head = [t.place("Back"), t.first("Claims"), t.place("New thread"), t.place("Create"), t.place("Folder options")]
+                for i in 0..head.len() {
+                    let (x, _, ww, h) = head[i]
+                    assert x >= 0.0 && x + ww <= wide && (i == 1 || (ww >= TOUCH && h >= TOUCH))
+                    for k in 0..i { assert apart(head[i], head[k]) }
+                }
+                t.creates(3)
+                for (_, name) in NEW_THINGS { let (x, _, ww, h) = t.place(name); assert h >= TOUCH && x >= 0.0 && x + ww <= wide }
+                for (name, fields) in [("Repo", "Name,Folder,Device"), ("MCP server", "Address,Name")] {
+                    t.tap(name)
+                    let spots = [t.place(s) for s in fields.split(",")]
+                    for s in ["Cancel", "Create"] { spots.push(t.place(s)) }
+                    for i in 0..spots.len() {
+                        let (x, _, ww, h) = spots[i]
+                        assert ww >= TOUCH && h >= TOUCH && x >= 0.0 && x + ww <= wide
+                        for k in 0..i { assert apart(spots[i], spots[k]) }
+                    }
+                    t.tap("Cancel")
+                }
+                assert phone_close(t.h)
+            }
+        }
+    }
+}
+
+/// All text on screen, as it is drawn.
+fn Host.drawn(t: Host) -> str {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let out = std.text.from_utf8_lossy(text)
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+
+test "the usual names of Spaces are never cut off, and a long one is" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                for (name, whole) in [("Work", true), ("Personal", true), ("Everything about the garden", false)] {
+                    let t = Host.docks("{\"user\":{\"name\":\"Sam\"},\"workspaces\":[{\"id\":\"a\",\"name\":\"$name\",\"parent\":\"\"}],\"things\":[],\"members\":[],\"devices\":[],\"grants\":[],\"threads\":[],\"widgets\":[]}")
+                    t.send(ui.engine.EV_RESIZE, w * 16, 760 * 16, "")
+                    assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                    let words = t.drawn()
+                    if words.contains("…") == whole { dbg("$w $scale $words"); assert false }
+                    assert phone_close(t.h)
+                }
+            }
+        }
+    }
+}

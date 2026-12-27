@@ -148,7 +148,7 @@ test "a short buffer keeps what it was asked for" {
         let t = Host.ready()
         t.tap("GitHub")
         let small = Vec.filled(4, 0u8)
-        let page = "$PAGE_URL{\"id\":\"gh\",\"name\":\"GitHub\",\"url\":\"https://github.com/\"}"
+        let page = "$PAGE_URL{\"url\":\"https://github.com/\",\"name\":\"GitHub\",\"id\":\"gh\",\"workspace\":\"home\",\"space\":\"home\",\"is_link\":true,\"new_tab\":false}"
         assert phone_take_url(t.h, mut small) == page.len()
         assert t.url() == page
         assert t.url().is_empty()
@@ -168,9 +168,9 @@ test "only a snapshot or host news is taken" {
 test "the first screen is one Space, with its widgets, threads, Things and folders" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        for s in ["New thread", "Space options", "Settings", "Search"] { assert t.shows(s) }
+        for s in ["New thread", "Create", "Space settings", "Settings", "Search"] { assert t.shows(s) }
         // Its name is at the top, over its widgets, its threads and every Thing, whatever it is. A computer that waits goes before the others.
-        assert t.place("Home").1 > 600.0 && t.count("Home") == 2 && t.top("Search") < t.top("Checks") && t.top("Checks") < t.top("Fix grants")
+        assert t.place("Home").1 > 600.0 && t.count("Home") == 2 && t.top("Settings") < t.top("Checks") && t.top("Checks") < t.top("Fix grants")
         assert t.top("Fix grants") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Agent Board") && t.top("Agent Board") < t.top("Relay token")
         assert t.value("Fix grants") == "Needs you" && t.value("MacBook Air") == "Needs approval"
         // What another Space has is one tap away.
@@ -186,7 +186,7 @@ test "everything opens over the Space, and Back goes the way it came" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap("Agent Board")
-        assert t.url() == "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/abc/board/\"}" && t.shows("Checks")
+        assert t.url() == "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/s/abc/board/\",\"name\":\"Agent Board\",\"id\":\"board\",\"workspace\":\"home\",\"space\":\"home\",\"is_link\":false,\"new_tab\":false}" && t.shows("Checks")
         t.tap("Relay token")
         assert t.url().is_empty() && t.shows("Saved key") && !t.shows("[unit]\ntype = \"server-encrypted\"\n")
         t.tap("Back")
@@ -271,7 +271,7 @@ test "widgets act at once, and sharing asks first" {
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
         t.tap_in("ptc", "Claims")
         assert !t.shows("Private folder")
-        t.choose(2)
+        t.choose(1)
         t.tap("Private folder")
         t.yes("Make 'Claims' private?", "Make private")
         assert t.action() == "{\"action\":\"share.private\",\"id\":\"claims\",\"private\":true}"
@@ -287,7 +287,7 @@ test "a folder is shared from its settings" {
         t.tap_in("ptc", "Claims")
         // Its page says nothing about it.
         assert !t.shows("Priya") && !t.shows("Add a person or group") && !t.shows("Shared with (2)")
-        t.choose(2)
+        t.choose(1)
         assert t.shows("Shared with (2)") && t.value("Priya") == "Member"
         t.update(.Role { name: "Priya", role: "editor" })
         let body = t.action()
@@ -581,7 +581,7 @@ test "the page says once that the server is away or wants a sign-in" {
 test "a banner is under the name of the page, not over it" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("Search") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("Settings") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
         t.tap_in("ptc", "Claims")
         assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("claims.db")
         t.tap("New thread")
@@ -607,7 +607,7 @@ test "the first header fits at the largest text" {
         let (x, _, w, _) = t.first("Home")
         let (new, _, _, _) = t.place("New thread")
         let (gear, _, gear_w, _) = t.place("Settings")
-        assert x > SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
+        assert x >= SIDE && x + w <= new && new + TOUCH * 3.0 <= gear && gear + gear_w <= 390.0
         assert phone_close(t.h)
     }
 }
@@ -645,7 +645,7 @@ test "a Blood UI Thing parses its fields and opens its web page" {
         assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$blood_thing"))
         assert t.shows("Habit Tracker") && t.has_icon("bolt.fill", "${0xE06C75u32}")
         t.tap("Habit Tracker")
-        assert t.url() == "${PAGE_URL}{\"id\":\"b1\",\"name\":\"Habit Tracker\",\"url\":\"https://100.71.215.84:8780/things/b1/blood-ui/\"}"
+        assert t.url() == "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/things/b1/blood-ui/\",\"name\":\"Habit Tracker\",\"id\":\"b1\",\"workspace\":\"home\",\"space\":\"home\",\"is_link\":false,\"new_tab\":false}"
         assert phone_close(t.h)
     }
 }

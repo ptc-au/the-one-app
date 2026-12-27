@@ -223,6 +223,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "workspace.new":
             world["workspaces"].append({"id": "made", "name": body["name"], "icon": body.get("icon", ""), "parent": body["id"], "private": False})
             return self.reply(200, b'{"ok":true,"id":"made"}')
+        if what == "thing.new" and body["type"] == "link":
+            made, url = f"link-{len(sent('thing.new'))}", body["config"]["url"]
+            world["things"].append({"id": made, "workspace": body["id"], "type": "link", "name": body["name"], "url": url, "toml": f'url = "{url}"\n', "revision": 1, "device": "", "private": False, "favorite": body.get("favorite", False)})
+            return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
         if what in ("thread.unarchive", "thing.restore"):
             of, back = archived[body["id"]]
             world[of].append(back)
@@ -244,6 +248,7 @@ class Core(http.server.BaseHTTPRequestHandler):
             if thing["type"] in ("agents-md", "agent-skill") and list(tomllib.loads(body["toml"])) != ["signed"]: return self.reply(400, json.dumps({"ok": False, "error": "a device of the owner has to sign this"}).encode())
             if body.get("revision", thing["revision"]) != thing["revision"]: return self.reply(409, json.dumps({"ok": False, "error": "Someone else changed this."}).encode())
             thing.update(toml=body["toml"], revision=thing["revision"] + 1)
+            if thing["type"] == "link": thing["url"] = tomllib.loads(body["toml"])["url"]
         if what == "thing.revert": put(next(t for t in world["things"] if t["id"] == body["id"]), next(r for r in revisions if r["revision"] == body["revision"])["text"])
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
         if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
@@ -945,7 +950,7 @@ try:
         def new_tab(name):
             key("ctrl+t")
             type_text(f"/t/{name}", enter=True)
-        def loose(): return [a["owner"] for a in remembered().get("areas", []) if a["owner"].startswith("web-")]
+        def tabs(): return [a["owner"] for a in remembered().get("areas", []) if a["owner"].startswith(("web-", "link-"))]
 
         for n, name in enumerate(["builds", "quarterly-report", "agent-board", "google-calendar", "google-drive"]): new_tab(name)
         time.sleep(2)
@@ -955,20 +960,16 @@ try:
             shot(f"tabs-{w}")
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        check("each page has a row under the line", len(loose()) == 5 and is_lit(loose()[-1]), loose())
-        first = loose()[0]
-        x("mousemove", *place(first))
-        time.sleep(.4)
-        shot("page-hover")
-        click(241, row(first))  # its cross
-        check("a cross closes its page the first time", until(lambda: first not in loose(), 6), loose())
-        while loose():
-            was = len(loose())
+        links = [f"link-{n + 1}" for n in range(5)]
+        check("each page is saved as a link, once", tabs() == links and is_lit(links[-1]) and "line" not in spots() and [a["config"]["url"].rsplit("/", 1)[1] for a in sent("thing.new")] == ["builds", "quarterly-report", "agent-board", "google-calendar", "google-drive"], (tabs(), sent("thing.new")))
+        while tabs():
+            was = len(tabs())
             key("ctrl+w")
-            if not until(lambda: len(loose()) < was, 6): break
+            if not until(lambda: len(tabs()) < was, 6): break
         away()
         shot("last-closed")
-        check("Ctrl+W closes the rest, and then the browser", until(lambda: not chrome(False)) and is_lit("one"), loose())
+        check("Ctrl+W closes them, and then the browser", until(lambda: not chrome(False)) and is_lit("one"), tabs())
+        check("and the links stay", all(id in spots() for id in links) and not sent("thing.delete"), spots())
 
         # Split down, and drag panes around.
         new_tab("drive")
@@ -2686,6 +2687,30 @@ try:
         key("alt+Left")
         check("Alt+Left goes back", until(lambda: hits.count("shown") > before, 6), hits)
         time.sleep(1)
+
+        # Away from its saved address, the tab of a link can go back or keep the new one.
+        def stray():
+            click(START + 500, SITE_Y + 620)
+            time.sleep(1.5)
+        stray()
+        away()
+        shot("link-strayed")
+        before = hits.count("shown")
+        click(1310, HEAD + 20)
+        check("Reset goes back to the saved address", until(lambda: hits.count("shown") > before, 6) and not sent("thing.save"), (hits, sent("thing.save")))
+        time.sleep(1.5)
+        away()
+        shot("link-reset")
+        stray()
+        click(1390, HEAD + 20)
+        check("Update saves the new one", until(lambda: [tomllib.loads(a["toml"])["url"].rsplit("/", 1)[1] for a in sent("thing.save")] == ["other"], 5), sent("thing.save"))
+        time.sleep(1.5)
+        away()
+        shot("link-updated")
+        key("ctrl+l")
+        type_text("/t/daily", enter=True)
+        check("and so does an address typed in the bar", until(lambda: [tomllib.loads(a["toml"])["url"].rsplit("/", 1)[1] for a in sent("thing.save")] == ["other", "daily"], 5) and len(sent("thing.new")) == 1, (sent("thing.save"), sent("thing.new")))
+        time.sleep(1.5)
         click(1420, HEAD // 2)
         time.sleep(.5)
         shot("page-menu")
@@ -2798,15 +2823,14 @@ try:
         shot("row-hover")
         check("a row has one button under the pointer", not find((163, 163, 163), 196, row("s7") - 8, 30, 16, 30) and bool(find((163, 163, 163), 230, row("s7") - 8, 22, 16, 40)))
 
-        # A page that isn't saved is under a line of its own, and goes with its cross.
+        # A blank tab is under a line of its own, and goes with its cross.
         go("one")
         key("ctrl+t")
-        type_text("/t/loose", enter=True)
         time.sleep(1)
         away()
         shot("loose")
         page = next((id for id in spots() if id.startswith("web-")), "")
-        check("a page that isn't saved is below everything, under a line", bool(page) and row(page) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(page), spots())
+        check("a blank tab is below everything, under a line", bool(page) and row(page) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(page), spots())
         x("mousemove", *place(page))
         time.sleep(.4)
         shot("loose-hover")
@@ -2816,6 +2840,14 @@ try:
         away()
         shot("loose-closed")
         check("its cross closes it, and the line goes too", page not in spots() and "line" not in spots() and not like(pixel(*line), LINE), spots())
+        check("and leaves nothing behind", not sent("thing.new"), sent("thing.new"))
+
+        # One that goes somewhere is a link from then on, in the same row as any other Thing.
+        key("ctrl+t")
+        type_text("/t/kept", enter=True)
+        check("a new tab is saved as a link once it goes somewhere", until(lambda: "link-1" in spots() and is_lit("link-1"), 6) and "line" not in spots() and [(a["id"], a["type"]) for a in sent("thing.new")] == [("one", "link")], (spots(), sent("thing.new")))
+        away()
+        shot("kept")
 
         # Ctrl+W only puts a thread away.
         go("s7")

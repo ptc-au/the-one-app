@@ -294,8 +294,9 @@ fn seconds(from: u64, to: u64) -> f32 { std.num.min((to - std.num.min(from, to))
 /// How much of the way something goes in `s` seconds that slows down as it gets there. Two half steps come to one whole.
 fn eased(rate: f32, s: f32) -> f32 { 1.0 - std.f32.exp(-rate * s) }
 
-/// What a finger that stays down has a menu for: a message, by its text, or the row of a thread or a Thing. `at` is where it is.
-enum Held { Message { text: str, manner: Manner, at: ui.Rect }, Row { id: str, at: ui.Rect } }
+/// What a finger that stays down has a menu for: a message, by its text, the row of a thread or a Thing, or the bar
+/// with the Spaces, which opens all of them. `at` is where it is.
+enum Held { Spaces, Message { text: str, manner: Manner, at: ui.Rect }, Row { id: str, at: ui.Rect } }
 
 /// The part of `r` that is on the page.
 fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
@@ -305,6 +306,7 @@ fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
 
 /// What is under a finger at `x` and `y`. Pages also have things where they were scrolled out of sight.
 fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
+    if p.app.docked() && p.surface.window.surface(PILL_SLOT) is .Some(s) && inside(s.rect, x, y) { return .Some(.Spaces) }
     let .Some(i) = p.talk() else { return .None }
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
     if y < page.y || y >= page.y + page.h || !p.app.swiped.is_empty() || p.on_float(x, y) { return .None }
@@ -322,16 +324,16 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
 /// Opens the menu of what is under a finger that stays down, and says whether there was anything.
 fn Phone.hold(mut p: Phone, x: f32, y: f32) -> bool {
     let .Some(found) = p.held(x, y) else { return false }
-    match move found { .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { id, at } => p.app.row_menu(id, (x, y), at) }
+    match move found { .Spaces => { p.app.bump(); p.app.open_sheet(.Spaces) }, .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { id, at } => p.app.row_menu(id, (x, y), at) }
     p.surface.window.invalidate()
     true
 }
 
 fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
 
-/// Whether this is on something that floats over the page: what takes something back, or the bar with the Spaces.
+/// Whether this is on something that floats over the page: what takes something back, or the bar at the end of the first screen.
 fn Phone.on_float(p: Phone, x: f32, y: f32) -> bool { (p.app.undo is .Some(_) && p.surface.window.surface(UNDO_SLOT) is .Some(at) && inside(at.rect, x, y)) || p.on_dock(x, y) }
-fn Phone.on_dock(p: Phone, x: f32, y: f32) -> bool { p.app.docked() && p.surface.window.surface(DOCK_SLOT) is .Some(at) && inside(at.rect, x, y) }
+fn Phone.on_dock(p: Phone, x: f32, y: f32) -> bool { p.app.footed() && p.surface.window.surface(DOCK_SLOT) is .Some(at) && inside(at.rect, x, y) }
 
 // --- Rows that slide ---
 
@@ -395,7 +397,7 @@ const DOCK_FLICK: f32 = 40.0
 
 /// Moves the row, code or table under the finger.
 fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
-    if p.row.is_empty() && p.grip is .None && p.on_dock(p.down_x, p.down_y) { p.slide_dock(ev); return }
+    if p.row.is_empty() && p.grip is .None && p.app.docked() && p.on_dock(p.down_x, p.down_y) { p.slide_dock(ev); return }
     if p.row.is_empty() && p.grip is .None && ev.b == 0 { p.row = p.row_under() }
     if !p.row.is_empty() { p.slide_row(ev, still); return }
     if ev.b == 2 { return }
@@ -556,7 +558,7 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
         p.field_text = text.clone()
         p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Prompt => .Start, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .JoinName => .Type { field: .JoinEmail }, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Prompt => .Start, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .ThingName | .ThingPlace => .MakeThing, .JoinName => .Type { field: .JoinEmail }, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -618,7 +620,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .Find => "find", _ => "search" }
+    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .ThingName => "thing-name", .ThingPlace => "thing-place", .Find => "find", _ => "search" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -700,7 +702,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .ThingName => ("line", "Name"), .ThingPlace => ("url", p.app.place_hint()), .Prompt => ("text", "First message"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
@@ -773,7 +775,7 @@ const THUMB: f32 = 36.0
 /// Whether the finger went down on something that slides sideways: code, a table, the row of a thread, or the bar with the Spaces.
 pub fn phone_slides(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
-    let slides = p.on_dock(p.down_x, p.down_y) || p.under_finger() is .Some(_) || !p.row_under().is_empty()
+    let slides = (p.app.docked() && p.on_dock(p.down_x, p.down_y)) || p.under_finger() is .Some(_) || !p.row_under().is_empty()
     std.hot.box_put<Phone>(handle, move p)
     slides
 }

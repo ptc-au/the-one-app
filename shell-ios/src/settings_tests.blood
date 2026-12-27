@@ -22,7 +22,7 @@ fn Host.shared() -> Host needs { ui.WindowHost } {
 fn Host.folder_settings(mut t: Host, id: str) needs { ui.WindowHost } {
     t.update(.Go { place: .Workspace, id: id.clone() })
     t.frame()
-    t.choose(2)
+    t.choose(1)
     assert phone_sheets(t.h) == 1 && t.shows("Folder settings")
 }
 

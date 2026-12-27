@@ -1,4 +1,5 @@
-/// The bar with the Spaces, which floats over the end of the first screen, and the sheet with all of them.
+/// What floats over the end of the first screen: the bar with the Spaces and the way to search, or the search itself. And the
+/// sheet with all Spaces.
 namespace one.shell_ios
 
 /// Left and right of the bar, inside of it, and between its buttons.
@@ -6,32 +7,39 @@ const DOCK_SIDE: f32 = 12.0
 const DOCK_PAD: f32 = 4.0
 const DOCK_GAP: f32 = 4.0
 const DOCK_H: f32 = 56.0
+/// The least room between the bar and the button to search.
+const DOCK_APART: f32 = 12.0
+/// How wide a button of the bar is, and how narrow it gets before one goes to the sheet with all of them.
+const DOCK_EACH: f32 = 52.0
+const DOCK_LEAST: f32 = 48.0
 /// The least room under it, on a phone without a home indicator.
 const DOCK_UP: f32 = 8.0
 /// How far over it the list starts to run out.
 const DOCK_FADE: f32 = 24.0
-/// The most Spaces it has. With more than that the last place opens the sheet with all of them.
-const DOCK_MOST: u64 = 5
-/// Where it is, so that a finger on it is not one on the page.
+/// Where all of this is, so that a finger on it is not one on the page, and where the Spaces are in it.
 const DOCK_SLOT: u32 = 3
+const PILL_SLOT: u32 = 4
 
-/// Whether the bar is on screen: only over the first screen, also when a finger slides away what lies over that, and not
-/// while something is typed there, because the keyboard has its place then.
-fn App.docked(a: App) -> bool {
-    if a.space_ix() is .None || a.typing == .Search { return false }
+/// Whether anything floats there: only over the first screen, also when a finger slides away what lies over that.
+fn App.footed(a: App) -> bool {
+    if a.space_ix() is .None { return false }
     if a.sheet != .Closed || a.starting { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }
+/// Whether the first screen is searched. What was typed stays there without the keyboard too.
+fn App.seeking(a: App) -> bool { a.typing == .Search || !a.search.is_empty() }
+/// Whether the Spaces are what floats there.
+fn App.docked(a: App) -> bool { a.footed() && !a.seeking() }
 fn App.dock_h(a: App) -> f32 { DOCK_H * std.num.clamp(a.text_scale, 1.0, BAR_MOST) }
 /// What it takes of the page besides what the home indicator lies over.
-fn App.dock_room(a: App) -> f32 { if a.docked() { a.dock_h() + std.num.max(DOCK_UP - a.home_room(), 0.0) } else { 0.0 } }
+fn App.dock_room(a: App) -> f32 { if a.footed() { a.dock_h() + std.num.max(DOCK_UP - a.home_room(), 0.0) } else { 0.0 } }
 
-/// The Spaces that have a button of their own, and whether there are more. Every button stays wide enough for a finger.
+/// How wide the buttons of the bar can be together, with what is between them.
+fn App.dock_wide(a: App) -> f32 { a.w - (DOCK_SIDE + DOCK_PAD) * 2.0 - a.dock_h() - DOCK_APART }
+/// The Spaces that have a button of their own, and whether there are more, for which the last place opens the sheet with all of them.
 fn App.dock_spaces(a: App) -> (Vec<u64>, bool) {
     let all = a.world.spaces()
-    let fit = ((a.w - (DOCK_SIDE + DOCK_PAD) * 2.0 + DOCK_GAP) / (TOUCH + DOCK_GAP)).to_u64()
-    // The last place is for a new Space.
-    let most = std.num.clamp(fit - std.num.min(fit, 1), 2, DOCK_MOST)
+    let most = std.num.max(((a.dock_wide() + DOCK_GAP) / (DOCK_LEAST + DOCK_GAP)).to_u64(), 2)
     if all.len() <= most { return (all, false) }
     ([all[i] for i in 0..most - 1], true)
 }
@@ -56,28 +64,62 @@ fn dock(a: App, mut v: ui.View<Msg>) {
         let floor = v.style(ui.Style { bg: .Some(tone(BG)), overlay: true })
         v.stack("floor", ui.Box { style: floor, w: .Fill, h: px(high + under) }) { mut v =>
             v.surface("at", DOCK_SLOT, .Fill, .Fill)
-            v.col("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: DOCK_SIDE, top: 0.0, right: DOCK_SIDE, bottom: under } }) { mut v =>
-                let st = v.style(ui.Style { radius: 18.0, bg: .Some(tone(DOCK)), border_w: 1.0, border: .Some(shade(v, DOCK_RIM)) })
-                v.row("bar", ui.Box { style: st, w: .Fill, h: px(high), gap: DOCK_GAP, align: .Center, pad: ui.Insets.all(DOCK_PAD) }) { mut v => dock_buttons(a, mut v) }
+            v.row("place", ui.Box { w: .Fill, h: px(high), justify: .SpaceBetween, pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
+                if a.seeking() { search_bar(a, mut v); return }
+                spaces_bar(a, mut v)
+                orb(a, mut v, "search", "magnifyingglass", "Search", .Type { field: .Search })
             }
         }
     }
 }
 
-fn dock_buttons(a: App, mut v: ui.View<Msg>) {
+/// The bar is only as wide as its Spaces.
+fn spaces_bar(a: App, mut v: ui.View<Msg>) {
     let (shown, more) = a.dock_spaces()
+    let count = shown.len() + (if more { 1u64 } else { 0u64 })
+    let gaps = DOCK_GAP * (count - 1).to_f32()
+    let each = std.num.min(DOCK_EACH * a.dock_h() / DOCK_H, (a.dock_wide() - gaps) / count.to_f32())
+    let wide = each * count.to_f32() + gaps + DOCK_PAD * 2.0
+    let st = v.style(glass(v, a.dock_h() / 2.0))
+    v.stack("bar", ui.Box { style: st, w: px(wide), h: .Fill }) { mut v =>
+        gleam(mut v, wide, a.dock_h() / 2.0)
+        v.surface("at", PILL_SLOT, .Fill, .Fill)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: DOCK_GAP, align: .Center, pad: ui.Insets.all(DOCK_PAD) }) { mut v => dock_buttons(a, mut v, shown, more) }
+    }
+}
+
+/// What is typed to search, and the way out of that.
+fn search_bar(a: App, mut v: ui.View<Msg>) {
+    let wide = a.w - DOCK_SIDE * 2.0 - a.dock_h() - 8.0
+    let st = v.style(glass(v, a.dock_h() / 2.0))
+    v.stack("bar", ui.Box { style: st, w: px(wide), h: .Fill }) { mut v =>
+        gleam(mut v, wide, a.dock_h() / 2.0)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => field(a, mut v, "f", "Search", a.search, wide - 12.0, .Search) }
+    }
+    orb(a, mut v, "leave", "xmark", "Cancel search", .LeaveSearch)
+}
+
+/// A round button as high as the bar, next to it.
+fn orb(a: App, mut v: ui.View<Msg>, key: str, symbol: str, label: str, move msg: Msg) {
+    let high = a.dock_h()
+    v.stack(key, ui.Box { w: px(high), h: px(high) }) { mut v =>
+        press(mut v, label, ui.Style { pressed_bg: .Some(tone(FILL2)), ..glass(v, high / 2.0) }, 0, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", symbol, 21.0, T1) } }
+    }
+}
+
+fn dock_buttons(a: App, mut v: ui.View<Msg>, shown: Vec<u64>, more: bool) {
     let tallies = a.tallies()
     let here = a.space_ix() ?? 0
     for i in shown {
         let x = a.world.workspaces[i]
-        dock_button(mut v, "space-${x.id}", x.name, i == here, i != here && tallies[i].waits, .Go { place: .Workspace, id: x.id.clone() }) { mut v => space_face(mut v, x, 22.0, if i == here { T1 } else { T2 }) }
+        dock_button(a, mut v, "space-${x.id}", x.name, i == here, i != here && tallies[i].waits, .Go { place: .Workspace, id: x.id.clone() }) { mut v => space_face(mut v, x, 22.0, if i == here { T1 } else { T2 }) }
     }
     if more {
         let rest = [i for i in a.world.spaces() if !shown.contains(i)]
         let on = rest.contains(here)
-        dock_button(mut v, "all", "All Spaces", on, rest.any({ i => i != here && tallies[i].waits }), .Open { sheet: .Spaces }) { mut v => icon(mut v, "i", "ellipsis", 22.0, if on { T1 } else { T2 }) }
+        dock_button(a, mut v, "all", "All Spaces", on, rest.any({ i => i != here && tallies[i].waits }), .Open { sheet: .Spaces }) { mut v => icon(mut v, "i", "ellipsis", 22.0, if on { T1 } else { T2 }) }
     }
-    dock_button(mut v, "add", "New Space", false, false, .NewSpace) { mut v => icon(mut v, "i", "plus", 20.0, T2) }
 }
 
 /// The icon of a Space.
@@ -86,10 +128,10 @@ fn space_face(mut v: ui.View<Msg>, x: Workspace, size: f32, rgb: u32) {
 }
 
 /// One place of the bar. They share its width evenly.
-fn dock_button(mut v: ui.View<Msg>, key: str, name: str, on: bool, waits: bool, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+fn dock_button(a: App, mut v: ui.View<Msg>, key: str, name: str, on: bool, waits: bool, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let flags = if on { ui.SELECTED } else { 0u8 }
-        press(mut v, name, ui.Style { radius: 14.0, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
+        press(mut v, name, ui.Style { radius: a.dock_h() / 2.0 - DOCK_PAD, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
         if waits { v.describe(flags, "Needs you") }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()

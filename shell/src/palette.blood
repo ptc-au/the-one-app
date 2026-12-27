@@ -54,7 +54,7 @@ pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").c
 /// Where a file to attach is typed.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
 /// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
-pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && (n.kind == "link" || n.kind == "mcp-server") { "place" } else { "name" }).child("field") }
+pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.kind == "mcp-server" { "place" } else { "name" }).child("field") }
 
 /// Where something new gets its name.
 pub fn name_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
@@ -131,7 +131,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         ("Connect a computer", "", Msg.Connect { on: true }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
         if msg is .Name { kind, .. } && kind == FOLDER && !a.may_change(a.workspace) { continue }
-        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
+        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .AddBrowser { .. } { "new link web page" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
     }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
@@ -537,8 +537,8 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
     }
 }
 
-/// Whether there is enough to go ahead with. A link without a name is called after its website.
-pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "link" || n.kind == "mcp-server" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
+/// Whether there is enough to go ahead with. A server without a name is called after its website.
+pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "mcp-server" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
 
 /// Names a new Space, folder or Thing.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
@@ -551,7 +551,7 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let again = n.kind == RENAME || n.kind == RENAME_THING
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
         prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
-        if n.kind == "link" || n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        if n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == SPACE { icon_grid(mut v, a, "", n.icon, 8, ((w - 7.0 * ICON_GAP) / 8.0).floor(), 34.0) }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }

@@ -36,26 +36,39 @@ fn root(a: App, mut v: ui.View<Msg>) {
     v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         let (name, symbol, going) = match space { .Some(i) => (a.world.workspaces[i].name.clone(), space_symbol(a.world.workspaces[i].icon), !a.doing("gone/${a.world.workspaces[i].id}").is_empty()), .None => ("the One App", "", false) }
         let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
-        let before = if symbol.is_empty() { 0.0 } else { (SPACE_ICON + 8.0) * z }
-        let room = a.w - SIDE - 4.0 - TOUCH * (if blank { 1.0 } else { 3.0 }) - before
+        let all = a.w - SIDE - 4.0 - (if blank { TOUCH } else { MAKE_W + TOUCH * 2.0 })
+        // On a narrow phone a name gets smaller, and then its icon makes room, before any of it is cut off.
+        let usual = up_to(v, SPACE_NAME, BAR_MOST)
+        let least = v.measure_text(name, font(v, up_to(v, SPACE_LEAST, BAR_MOST), ui.FACE_SEMIBOLD)) + 1.0
+        let mark_w = (SPACE_ICON + 8.0) * z
+        let before = if symbol.is_empty() || (least > all - mark_w && least <= all) { 0.0 } else { mark_w }
+        let room = all - before
+        let size = std.num.clamp(usual * (room - 1.0) / std.num.max(v.measure_text(name, font(v, usual, ui.FACE_SEMIBOLD)), 1.0), up_to(v, SPACE_LEAST, BAR_MOST), usual)
+        let wide = std.num.min(v.measure_text(name, font(v, size, ui.FACE_SEMIBOLD)) + 1.0, room)
         // Says when the server isn't there, unless the page below does. A long name or large text leaves no room for it beside the name.
         let mark = if going { "Deleting…" } else if blank || a.link == .Live || a.link == .SignIn { "" } else { link_name(a.link) }
         let tint = if going { T2 } else { link_tone(a.link) }
-        let beside = v.measure_text(name, font(v, up_to(v, SPACE_NAME, BAR_MOST), ui.FACE_SEMIBOLD)) + v.measure_text(mark, font(v, 14.0)) + 12.0 <= room
+        let beside = wide + v.measure_text(mark, font(v, 14.0)) + 12.0 <= room
         // The gear itself ends at the margin, not the space around it that takes a finger.
         v.row("head", ui.Box { w: .Fill, h: px(48.0 * z), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if !symbol.is_empty() { v.row("mark", ui.Box { w: px(before), h: .Hug }) { mut v => icon(mut v, "i", symbol, SPACE_ICON * z, T1) } }
-            line(mut v, "t", name, room, T1, up_to(v, SPACE_NAME, BAR_MOST), ui.FACE_SEMIBOLD)
+            if blank { line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD) }
+            else {
+                // The way to every Space.
+                v.stack("name", ui.Box { w: px(std.num.max(before + wide, TOUCH)), h: px(TOUCH) }) { mut v =>
+                    press(mut v, name, ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .Open { sheet: .Spaces })
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                        v.decorative()
+                        if before > 0.0 { v.row("mark", ui.Box { w: px(before), h: .Hug }) { mut v => icon(mut v, "i", symbol, SPACE_ICON * z, T1) } }
+                        line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD)
+                    }
+                }
+            }
             v.space()
             if beside && !mark.is_empty() { say(mut v, "s", mark, tint, 14.0) }
-            if space is .Some(i) {
-                icon_button(mut v, "new", "plus", "New thread", .Open { sheet: .New })
-                icon_button(mut v, "more", "ellipsis", if a.world.workspaces[i].is_folder() { "Folder options" } else { "Space options" }, .WorkspaceMenu)
-            }
+            if space is .Some(i) { make_buttons(mut v); options_button(mut v, a.world.workspaces[i]) }
             icon_button(mut v, "settings", "gearshape", "Settings", .Go { place: .Settings, id: "" })
         }
         if !beside && !mark.is_empty() { v.row("away", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => say(mut v, "s", mark, tint, 14.0) } }
-        if !blank { search_field(a, mut v, w) }
     }
     banners(a, mut v, blank)
     refresh_row(a, mut v)
@@ -63,8 +76,9 @@ fn root(a: App, mut v: ui.View<Msg>) {
     if !a.search.trim().is_empty() { v.scroll("tree", list_box(a)) { mut v => results(a, mut v, w) }; return }
     v.scroll("space-${a.world.workspaces[at].id}", list_box(a)) { mut v => inside_of(a, mut v, at, w) }
 }
-/// How large the name of the open Space is, and its icon.
+/// How large the name of the open Space is, how small it gets to fit, and its icon.
 const SPACE_NAME: f32 = 26.0
+const SPACE_LEAST: f32 = 17.0
 const SPACE_ICON: f32 = 23.0
 
 /// The icon at the start of a row, in a box that keeps the words of all rows in one line.
@@ -337,9 +351,26 @@ fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32,
     }
 }
 
-fn search_field(a: App, mut v: ui.View<Msg>, w: f32) {
-    v.row("search", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => field(a, mut v, "f", "Search", a.search, w, .Search) }
+/// What makes something in the open Space or folder: a tap for a thread, and a menu with the rest.
+fn make_buttons(mut v: ui.View<Msg>) {
+    let st = v.style(glass(v, TOUCH / 2.0))
+    v.stack("make", ui.Box { style: st, w: px(MAKE_W), h: px(TOUCH) }) { mut v =>
+        gleam(mut v, MAKE_W, TOUCH / 2.0)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            icon_button(mut v, "new", "square.and.pencil", "New thread", .Open { sheet: .New })
+            let line = v.style(ui.Style { bg: .Some(shade(v, FILL3)) })
+            v.rect("line", ui.Box { style: line, w: px(1.0), h: px(20.0) })
+            v.stack("else", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+                v.surface("at", pick_slot(.Create), .Fill, .Fill)
+                icon_button(mut v, "b", "chevron.down", "Create", .Pick { slot: .Create }, T1, 15.0)
+            }
+        }
+    }
 }
+const MAKE_W: f32 = TOUCH * 2.0 + 1.0
+
+/// The settings of a Space, or what can be done with a folder.
+fn options_button(mut v: ui.View<Msg>, x: Workspace) { icon_button(mut v, "more", "ellipsis", if x.is_folder() { "Folder options" } else { "Space settings" }, .WorkspaceMenu) }
 
 // --- What is in a Space or folder ---
 
@@ -347,10 +378,7 @@ fn search_field(a: App, mut v: ui.View<Msg>, w: f32) {
 fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(at) = a.world.workspace_ix(id) else { return }
     let x = a.world.workspaces[at]
-    nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { a.world.path(x.parent) } else { "Deleting…" }, false, 2.0) { mut v =>
-        icon_button(mut v, "new", "plus", "New thread", .Open { sheet: .New })
-        icon_button(mut v, "more", "ellipsis", if x.is_folder() { "Folder options" } else { "Space options" }, .WorkspaceMenu)
-    }
+    nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { a.world.path(x.parent) } else { "Deleting…" }, false, MAKE_W + TOUCH) { mut v => { make_buttons(mut v); options_button(mut v, x) } }
     refresh_row(a, mut v)
     v.scroll("workspace-$id", list_box(a)) { mut v => inside_of(a, mut v, at, a.w - SIDE * 2.0) }
 }

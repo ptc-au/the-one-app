@@ -810,11 +810,8 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     }
     if action == "thread.favorite" || action == "thing.favorite" { a.favorite_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "thing.new" && a.keeping is .Some(key) {
-        a.keeping = .None
-        if ok { if a.web_ix(key) is .Some(i) { a.web[i].thing = made.clone(); a.web[i].home = a.web[i].url.clone() } } else { a.notice = problem.clone() }
-        return
-    }
+    if action == "link.new" { a.link_made(id, problem, made); return }
+    if action == "link.save" { a.link_saved(id, problem); return }
     if action == "workspace.new" && a.move_made(id, problem, made) { return }
     if action == "workspace.new" || action == "thing.new" {
         if ok { a.naming = .None; a.goal = made.clone(); return }

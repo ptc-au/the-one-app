@@ -96,7 +96,7 @@ test "Undo comes although a snapshot dropped the Thing before the answer" {
     }
 }
 
-test "a folder keeps New, Move and its settings in the menu of its bar" {
+test "a folder keeps Move and its settings in the menu of its bar" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
@@ -104,13 +104,13 @@ test "a folder keeps New, Move and its settings in the menu of its bar" {
         t.tap_in("ptc", "Claims")
         assert !t.shows("Rename folder") && !t.shows("Delete folder") && !t.shows("New folder") && !t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Folder options")
-        assert x + w == 386.0 && t.place("New thread").0 + TOUCH == x && y < 52.0
-        t.choose(2)
+        assert x + w == 386.0 && t.place("Create").0 + TOUCH == x && t.place("New thread").0 + TOUCH + 1.0 == t.place("Create").0 && y < 52.0
+        t.choose(1)
         assert t.shows("Shared with (2)") && t.typed("Folder name") == "Claims"
         t.tap("Done")
         // An answer to an older menu, or one that isn't in it, does nothing.
         for stale in ["\"chosen\":0,\"choice\":1", "\"chosen\":1,\"choice\":1", "\"chosen\":1,\"choice\":7"] { assert t.world("{\"host\":{$stale}}") && t.url().is_empty() }
-        t.choose(2)
+        t.choose(1)
         t.tap("Delete folder")
         t.yes("Delete 'Claims'?", "Delete")
         assert t.action().contains("workspace.delete") && t.shows("Deleting…")

@@ -220,6 +220,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
                 if a.web[i].can_forward { out.push(act("Forward", .Nav { key, what: "forward" })) }
                 out.push(act("Reload", .Nav { key, what: "reload" }))
+                // A narrow pane has no room for these in its bar.
+                if a.has_strayed(i) { out.push(act("Reset", .LinkReset { key })); if is_web(a.web[i].url) { out.push(act("Update", .LinkUpdate { key })) } }
                 // Without the ticket of a page of the One App, which is secret.
                 let url = display_url(a.web[i].url)
                 if is_web(url) {
@@ -260,7 +262,7 @@ fn App.connect_choice(a: App) -> Choice { with_mark(Mark { name: device_icon("")
 fn App.inside_of(a: App, id: str) -> str { if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].parent.clone() } else { a.home_of(id) } }
 
 /// The Things a person can make right here, and what the menu calls them.
-pub const NEW_THINGS: [(str, str); 6] = [("file", "File"), ("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
+pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
 
 /// The rows of the menu that is open.
 fn App.menu_choices(a: App) -> Vec<Choice> {

@@ -1,0 +1,73 @@
+/// A saved link is a browser tab: how a page becomes a link, when a tab has left its saved address, and saving a new one.
+namespace one.shell
+
+/// A new address of a link that Core doesn't have yet.
+pub struct LinkSave { thing: str, url: str, toml: str }
+
+pub fn App.is_link(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .Some(n) && a.world.things[n].kind == "link" }
+
+/// Whether the tab of a link shows another page than the one it was saved with.
+pub fn App.has_strayed(a: App, i: u64) -> bool {
+    let t = a.web[i]
+    a.is_link(t.thing) && !t.home.is_empty() && !t.url.is_empty() && !urls_same(t.url, t.home)
+}
+
+/// The address bar sent a tab somewhere. A new page becomes a link, and a link gets the new address.
+fn App.address_typed(mut a: App, i: u64, url: str) {
+    if a.is_link(a.web[i].thing) {
+        if display_url(url) != a.web[i].home && a.may_change(a.web[i].thing) { a.save_link(a.web[i].thing.clone(), url) }
+        return
+    }
+    // The page of a Thing is in the sidebar already.
+    if !a.web[i].thing.is_empty() || !(a.link == .Live || a.link == .Demo) || !a.may_change(a.web[i].workspace) || !a.thing_here(a.web[i]).is_empty() { return }
+    a.make_link(i, a.web[i].workspace.clone(), host_of(url), false)
+}
+
+/// Asks Core to save a page as a link, once.
+fn App.make_link(mut a: App, i: u64, workspace: str, name: str, favorite: bool) {
+    // Without the ticket of a page of the One App, which is secret.
+    let url = display_url(a.web[i].url)
+    if !is_web(url) || !a.web[i].saving.is_empty() || !a.web[i].thing.is_empty() { return }
+    a.web[i].saving = url.clone()
+    a.todo.push(.Core { action: "link.new", id: "web-${a.web[i].key}", body: "{\"action\":\"thing.new\",\"id\":${quoted(workspace)},\"type\":\"link\",\"name\":${quoted(name)},\"favorite\":$favorite,\"config\":{\"url\":${quoted(url)}}}" })
+}
+
+/// Core made the link of a page, or says why not. The page may be closed by now, and then only the link is left.
+fn App.link_made(mut a: App, id: str, problem: str, made: str) {
+    if !problem.is_empty() { a.notice = problem.clone() }
+    let .Some(i) = a.web.find_index({ t => "web-${t.key}" == id }) else { return }
+    let url = std.mem.take(mut a.web[i].saving)
+    if !problem.is_empty() || made.is_empty() { return }
+    a.web[i].thing = made.clone()
+    a.web[i].home = url
+    a.tend()
+}
+
+/// Saves another address for a link. Everything else in its file stays as it is.
+fn App.save_link(mut a: App, thing: str, to: str) {
+    let .Some(n) = a.world.thing_ix(thing) else { return }
+    let url = display_url(to)
+    let was = a.world.things[n].toml.clone()
+    let text = try { toml.edit(was, [.Set { path: link_path(was), raw_value: url.clone(), as_string: true }])? } catch { _ => { a.notice = "The address can't be saved, because the settings of this link can't be read"; return } }
+    a.link_saves.push(LinkSave { thing: thing.clone(), url: url.clone(), toml: text.clone() })
+    for t in mut a.web { if t.thing == thing { t.home = url.clone() } }
+    a.todo.push(.Core { action: "link.save", id: thing.clone(), body: "{\"action\":\"thing.save\",\"id\":${quoted(thing)},\"toml\":${quoted(text)}${match a.world.things[n].rev { .Some(r) => ",\"revision\":$r", .None => "" }}}" })
+}
+fn link_path(text: str) -> str {
+    let v = try { toml.parse(text)? } catch { _ => return "url" }
+    if v.get("link") is .Some(link) && link.get_str("url") is .Some(_) { "link.url" } else { "url" }
+}
+
+/// Core has the new address, or not. When not, the link keeps the one it had.
+fn App.link_saved(mut a: App, thing: str, problem: str) {
+    let .Some(at) = a.link_saves.find_index({ x => x.thing == thing }) else { return }
+    let saved = a.link_saves.remove(at) ?? return
+    if !problem.is_empty() { a.notice = problem.clone() }
+    let .Some(n) = a.world.thing_ix(thing) else { return }
+    // A snapshot from before the save must not send the tab back to the old address.
+    if problem.is_empty() { a.world.things[n].url = saved.url; a.world.things[n].toml = saved.toml }
+    if a.is_saving_link(thing) { return }
+    let home = address_of(a.world.things[n].url, a.server)
+    for t in mut a.web { if t.thing == thing { t.home = home.clone() } }
+}
+fn App.is_saving_link(a: App, thing: str) -> bool { a.link_saves.any({ x => x.thing == thing }) }
