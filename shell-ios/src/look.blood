@@ -184,12 +184,6 @@ pub fn space_mark(icon: str) -> str {
 }
 /// The same, with the usual one for those.
 pub fn space_symbol(icon: str) -> str { let mark = space_mark(icon); if mark.is_empty() { "square.stack" } else { mark } }
-/// The first letter of a Space, for one without an icon of its own.
-pub fn initial_of(name: str) -> str {
-    let s = name.trim()
-    for i in 1..s.len() + 1 { if s.is_char_boundary(i) { return capital(s[0..i].clone()) } }
-    "?"
-}
 
 /// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says whether a file is code or prose.
 pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {

@@ -34,7 +34,7 @@ fn root(a: App, mut v: ui.View<Msg>) {
     let space = a.space_ix()
     let blank = space is .None
     v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-        let (name, symbol, going) = match space { .Some(i) => (a.world.workspaces[i].name.clone(), space_mark(a.world.workspaces[i].icon), !a.doing("gone/${a.world.workspaces[i].id}").is_empty()), .None => ("the One App", "", false) }
+        let (name, symbol, going) = match space { .Some(i) => (a.world.workspaces[i].name.clone(), space_symbol(a.world.workspaces[i].icon), !a.doing("gone/${a.world.workspaces[i].id}").is_empty()), .None => ("the One App", "", false) }
         let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
         let before = if symbol.is_empty() { 0.0 } else { (SPACE_ICON + 8.0) * z }
         let room = a.w - SIDE - 4.0 - TOUCH * (if blank { 1.0 } else { 3.0 }) - before

@@ -4,9 +4,9 @@ namespace one.shell
 const ICON_TILE: f32 = 36.0
 const ICON_GAP: f32 = 4.0
 const ICONS_ACROSS: u64 = 4
-/// The menu around four by four of them, with "Use letter" under a line.
+/// The menu around four by four icons.
 const ICONS_W: f32 = 10.0 + 8.0 + ICON_TILE * 4.0 + ICON_GAP * 3.0
-const ICONS_H: f32 = ICONS_W + CUT_H - 4.0 + MENU_ROW
+const ICONS_H: f32 = ICONS_W
 
 fn App.icon_of(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].icon.clone(), .None => "" } }
 
@@ -50,23 +50,19 @@ fn icon_grid(mut v: ui.View<Msg>, a: App, space: str, picked: str, across: u64, 
 }
 
 /// What is in the menu that gives a Space its icon.
-fn draw_icons(a: App, mut v: ui.View<Msg>, m: Menu, rows: Vec<Choice>) {
+fn draw_icons(a: App, mut v: ui.View<Msg>, m: Menu, _rows: Vec<Choice>) {
     v.key(.Left, ui.Mods {}, .MenuStep { step: -1 })
     v.key(.Right, ui.Mods {}, .MenuStep { step: 1 })
-    v.col("grid", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+    v.col("grid", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(4.0) }) { mut v =>
         icon_grid(mut v, a, m.workspace, a.icon_of(m.workspace), ICONS_ACROSS, ICON_TILE, ICON_TILE, a.menu_at)
     }
-    v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") }
-    let last = rows[rows.len() - 1]
-    press(mut v, "letter", last.label, ui.Style { radius: 7.0, bg: if a.menu_at == .Some(rows.len() - 1) { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(MENU_ROW), align: .Center, justify: .Center }, false, last.msg.clone()) { mut v => say(mut v, "t", last.label, if last.msg is .None { EDGE } else { T2 }, 13.0, SANS_MEDIUM) }
 }
 
-/// Where the arrow keys go in the grid. Left and right are a step of one, and up and down go a whole row, with "Use letter" as the last.
+/// Where the arrow keys go in the grid. Left and right are a step of one, and up and down go a whole row.
 fn icon_next(rows: Vec<Choice>, from: Option<u64>, step: i64) -> Option<u64> {
-    let letter = rows.len() - 1
+    if rows.is_empty() { return .None }
     let .Some(at) = from else { return .Some(rows.find_index({ x => x.on }) ?? 0) }
     let next = at.to_i64() + step
     if next < 0 { return from }
-    let to = std.num.min(next.to_u64(), letter)
-    if rows[to].msg is .None { from } else { .Some(to) }
+    .Some(std.num.min(next.to_u64(), rows.len() - 1))
 }

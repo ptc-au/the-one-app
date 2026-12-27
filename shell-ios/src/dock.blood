@@ -80,10 +80,9 @@ fn dock_buttons(a: App, mut v: ui.View<Msg>) {
     dock_button(mut v, "add", "New Space", false, false, .NewSpace) { mut v => icon(mut v, "i", "plus", 20.0, T2) }
 }
 
-/// The icon of a Space, or the first letter of its name.
+/// The icon of a Space.
 fn space_face(mut v: ui.View<Msg>, x: Workspace, size: f32, rgb: u32) {
-    let symbol = space_mark(x.icon)
-    if symbol.is_empty() { say(mut v, "i", initial_of(x.name), rgb, up_to(v, size * 0.82, BAR_MOST), ui.FACE_SEMIBOLD) } else { icon(mut v, "i", symbol, size, rgb) }
+    icon(mut v, "i", space_symbol(x.icon), size, rgb)
 }
 
 /// One place of the bar. They share its width evenly.

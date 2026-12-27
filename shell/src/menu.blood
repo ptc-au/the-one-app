@@ -88,7 +88,6 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             let id = m.workspace
             let now = a.icon_of(id)
             for (icon, name, label) in SPACE_ICONS { out.push(Choice { label: label.clone(), on: icon == now, mark: .Some(Mark { name: name.clone() }), msg: .Some(.SpaceIcon { id: id.clone(), icon: icon.clone() }) }) }
-            out.push(Choice { label: "Use letter", msg: if now.is_empty() { .None } else { .Some(.SpaceIcon { id: id.clone(), icon: "" }) } })
         }
         .Spaces => for id in a.spaces() { out.push(Choice { label: a.place(id), note: if a.space_waits(id) { "Needs you" } else { "" }, on: id == a.space, mark: .Some(space_mark(a.icon_of(id))), msg: .Some(.PickSpace { id: id.clone() }) }) }
         .Loose => {

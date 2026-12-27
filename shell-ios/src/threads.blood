@@ -1403,8 +1403,9 @@ fn space_sheet(a: App, mut v: ui.View<Msg>) {
                 say(mut v, "icon", "Icon", T2, 13.0, ui.FACE_MEDIUM)
                 // Two rows where eight fit next to each other, and four on a narrower phone.
                 icon_grid(mut v, a.icon, w, if w >= TOUCH * 8.0 { 8 } else { 4 }, TOUCH, 0.0, !making)
+            } else {
+                chip(a, mut v, .Workspace, "Inside", w)
             }
-            chip(a, mut v, .Workspace, "Inside", w)
         }
     }
 }
@@ -1419,7 +1420,6 @@ fn icon_sheet(a: App, mut v: ui.View<Msg>) {
     v.scroll("icons", page(a)) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
             icon_grid(mut v, now, w, 4, 60.0, 8.0, ready)
-            v.row("usual", ui.Box { w: .Fill, h: button_h(v, 50.0) }) { mut v => wide_button(mut v, "Use default", .Plain, .TakeIcon { icon: "" }, ready && !now.is_empty()) }
         }
     }
 }

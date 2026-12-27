@@ -156,7 +156,7 @@ fn Host.chosen(t: Host, label: str) -> bool {
 fn Host.change_icon(mut t: Host) needs { ui.WindowHost } {
     t.tap("Space options")
     let _ = t.picks("", ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"], 1)
-    assert phone_sheets(t.h) == 1 && t.shows("Use default")
+    assert phone_sheets(t.h) == 1 && !t.shows("Use default")
 }
 
 test "a snapshot says which icon a Space has, and one nobody knows is the usual one" {
@@ -171,13 +171,13 @@ test "a Space shows its icon at the top and in the bar, in a search and where so
     provide { ui.WindowHost } {
         let t = Host.spaces()
         let folder = "${0x60A5FAu32}"
-        // The open one is bright. One without an icon has none at the top, and its first letter in the bar.
-        assert t.has_icon("paperplane", "$T1") && !t.has_icon("square.stack", "$T1") && !t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        // The open one is bright. One without an icon shows square.stack, never a letter.
+        assert t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
         t.tap("ptc")
-        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("paperplane", "$T1") && !t.has_icon("square.stack", "$T1")
+        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", "$T1")
         t.tap("Search")
         t.write("base")
-        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("square.stack", SPACE_LOOK)
+        assert t.has_icon("paperplane", SPACE_LOOK)
         t.tap("Clear search")
         t.update(.MoveTo { id: "db" })
         t.frame()
@@ -186,11 +186,11 @@ test "a Space shows its icon at the top and in the bar, in a search and where so
     }
 }
 
-test "the icon of a Space is changed from its options, and cleared again" {
+test "the icon of a Space is changed from its options, and reverts if refused" {
     provide { ui.WindowHost } {
         let t = Host.spaces()
         t.change_icon()
-        assert t.chosen("Launch") && !t.chosen("Team") && !t.disabled("Use default")
+        assert t.chosen("Launch") && !t.chosen("Team")
         // The one it has asks nothing of the server.
         t.tap("Launch")
         assert t.action().is_empty() && phone_sheets(t.h) == 0
@@ -200,19 +200,19 @@ test "the icon of a Space is changed from its options, and cleared again" {
         assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"users\"}" && phone_sheets(t.h) == 0
         // It shows before the server has answered, and nothing else is asked until then.
         t.change_icon()
-        assert t.chosen("Team") && t.disabled("Work") && t.disabled("Use default")
+        assert t.chosen("Team") && t.disabled("Work")
         t.tap("Cancel")
         assert t.done(body) && t.world(SPACES.replace("rocket", "users"))
         t.change_icon()
-        t.tap("Use default")
+        t.tap("Focus")
         let body = t.action()
-        assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"\"}"
+        assert body == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"flame\"}"
         assert !t.has_icon("person.2", "$T1")
         // Refused, so the next snapshot has the old one again, even when it is the same as the last.
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(SPACES.replace("rocket", "users")) && t.has_icon("person.2", "$T1")
         t.tap("ptc")
         t.change_icon()
-        assert t.disabled("Use default") && !t.chosen("Launch")
+        assert !t.chosen("Launch")
         // The Space goes while the sheet is open.
         assert t.world(SPACES.replace(",{\"id\":\"ptc\",\"name\":\"ptc\",\"parent\":\"\"}", "")) && phone_sheets(t.h) == 0
         // A folder has none to change.
@@ -238,10 +238,13 @@ test "a new Space can have an icon from the start, and a folder can't" {
         let body = t.action()
         assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\",\"icon\":\"compass\"}"
         // Refused, so both are still there to try again.
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore")
-        // Moved into a Space it is a folder, and sends no icon.
-        t.takes("Inside", "Base")
-        assert !t.shows("Explore")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore") && !t.shows("Inside")
+        t.tap("Cancel")
+        // A new folder has no icon grid and sends no icon.
+        t.tap("Space options")
+        let _ = t.picks("", ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"], 2)
+        assert !t.shows("Explore") && t.value("Inside") == "Base"
+        t.write("Trips")
         t.tap("Create folder")
         assert t.action() == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Trips\"}"
         t.update(.NewSpace)
@@ -286,9 +289,6 @@ test "every icon is large enough for a finger at every width and text size" {
                         assert wide >= TOUCH && high >= TOUCH && x >= SIDE - 0.1 && x + wide <= w.to_f32() - SIDE + 0.1
                         for k in 0..i { let (ox, oy, ow, oh) = spots[k]; assert x + 0.1 >= ox + ow || ox + 0.1 >= x + wide || y + 0.1 >= oy + oh || oy + 0.1 >= y + high }
                     }
-                    let (_, y, _, high) = spots[15]
-                    let (x, next, wide, tall) = t.place(if making { "Inside" } else { "Use default" })
-                    assert next >= y + high && tall >= TOUCH && x >= SIDE && x + wide <= w.to_f32() - SIDE + 0.1
                     assert phone_close(t.h)
                 }
             }

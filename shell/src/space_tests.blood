@@ -348,14 +348,14 @@ test "every icon of a Space is in the atlas and loaded in both inks, each pair o
     for i in 0..all.len() { for j in i + 1..all.len() { assert all[i] != all[j] } }
 }
 
-test "the switcher draws the icon of a Space, or its first letter" {
+test "the switcher always draws an icon for every Space, never a letter" {
     let a = live_app()
     assert ["global", "andre", "family", "ptc"].all({ id => pill_has(a, id, "i") && !pill_has(a, id, "t") })
     // The dot of one that waits stays with an icon.
     assert place_of(a, ui.key("root").child("frame").child("rail").child("foot").child("space-family").child("waits").child("d")) is .Some(_)
     for icon in ["", "zebra"] {
         for w in mut a.world.workspaces { w.icon = icon.clone() }
-        assert ["family", "ptc"].all({ id => pill_has(a, id, "t") && !pill_has(a, id, "i") })
+        assert ["family", "ptc"].all({ id => pill_has(a, id, "i") && !pill_has(a, id, "t") })
     }
 }
 
@@ -365,8 +365,9 @@ test "the icon before the name of the Space takes its room from the name" {
     let face = ui.key("root").child("frame").child("rail").child("top").child("name").child("face")
     let r = places(a, [face, face.child("icon"), face.child("n")], draw_main)
     assert r[1].x + MARK_W + 6.0 == r[2].x && r[2].x + r[2].w <= r[0].x + r[0].w - 8.0 + 0.5
+    // Even without a chosen icon it keeps the default icon.
     a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].icon = ""
-    assert place_of(a, face.child("icon")) is .None && place_of(a, face.child("n")) is .Some(n) && n.x == r[1].x
+    assert place_of(a, face.child("icon")) is .Some(_) && place_of(a, face.child("n")) is .Some(n) && n.x == r[2].x
 }
 
 test "lists of Spaces show the icon of each" {
@@ -400,8 +401,9 @@ test "picking an icon shows at once and closes the grid, and it goes back when C
     assert icon_of_space(a, "family") == "rocket" && a.old_icons.is_empty()
     a.todo = []
     send(mut a, .OpenMenu { menu: icon_menu("family") })
-    provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("menu").child("at").child("card").child("letter")) }
-    assert sent(a) == "{\"action\":\"workspace.icon\",\"id\":\"family\",\"icon\":\"\"}\n" && icon_of_space(a, "family").is_empty() && pill_has(a, "family", "t")
+    assert place_of(a, ui.key("root").child("menu").child("at").child("card").child("letter")) is .None
+    provide { ui.WindowHost } { host_press(mut a, icon_tile("flame")) }
+    assert sent(a) == "{\"action\":\"workspace.icon\",\"id\":\"family\",\"icon\":\"flame\"}\n" && icon_of_space(a, "family") == "flame"
     a.answered("workspace.icon", "family", "You can't do that here.", "")
     assert icon_of_space(a, "family") == "rocket" && a.notice.contains("You can't do that here.")
 }
@@ -419,7 +421,7 @@ test "the grid of icons works with the keyboard, and Escape or a press beside it
     let a = live_app()
     send(mut a, .OpenMenu { menu: icon_menu("family") })
     // It starts on the one that the Space has: heart is the last of the first row.
-    let steps: Vec<(ui.KeyIn, u64)> = [(.Down, 3), (.Down, 7), (.Left, 6), (.Up, 2), (.Up, 2), (.Right, 3), (.Down, 7), (.Down, 11), (.Down, 15), (.Down, 16), (.Up, 12)]
+    let steps: Vec<(ui.KeyIn, u64)> = [(.Down, 3), (.Down, 7), (.Left, 6), (.Up, 2), (.Up, 2), (.Right, 3), (.Down, 7), (.Down, 11), (.Down, 15), (.Down, 15), (.Up, 11), (.Right, 12)]
     for (key, at) in steps { keys_on(mut a, ui.Id.none(), key.clone()); assert a.menu_at == .Some(at) }
     keys_on(mut a, ui.Id.none(), .Enter)
     assert icon_of_space(a, "family") == "compass" && a.menu is .None
@@ -430,10 +432,10 @@ test "the grid of icons works with the keyboard, and Escape or a press beside it
     send(mut a, .OpenMenu { menu: icon_menu("family") })
     provide { ui.WindowHost } { host_click(mut a, a.w - 40.0, 40.0, 0) }
     assert a.menu is .None && a.todo.all({ x => !(x is .Core { .. }) })
-    // Without an icon there is nothing to take away.
-    a.world.workspaces[a.world.workspace_ix("family") ?? 0].icon = ""
+    // The grid has only the 16 icons.
+    assert a.menu_choices().len() == 0
     send(mut a, .OpenMenu { menu: icon_menu("family") })
-    assert a.menu_choices()[16].msg is .None
+    assert a.menu_choices().len() == 16
     // The Space can go while it is open.
     a.world.workspaces.retain({ w => w.id != "family" })
     a.settle()

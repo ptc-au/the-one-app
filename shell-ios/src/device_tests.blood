@@ -156,14 +156,11 @@ test "Spaces and folders are called that everywhere" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
         t.tap("New Space")
-        assert t.shows("Create Space") && t.value("Inside") == "Top level" && t.field().contains("Space name")
-        // Inside another one it is a folder.
-        t.takes("Inside", "ptc")
-        assert t.shows("New folder") && t.shows("Create folder") && t.field().contains("Folder name")
+        assert t.shows("Create Space") && !t.shows("Inside") && t.field().contains("Space name")
         t.tap("Cancel")
         t.tap("Space options")
         let _ = t.picks("", ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"], 2)
-        assert t.shows("Create folder") && t.value("Inside") == "Home"
+        assert t.shows("Create folder") && t.value("Inside") == "Home" && t.field().contains("Folder name")
         t.tap("Cancel")
         t.tap_in("ptc", "Claims")
         assert t.shows("Folders") && t.shows("Old claims")

@@ -609,7 +609,7 @@ test "the first header fits at the largest text" {
         let (x, _, w, _) = t.first("Home")
         let (new, _, _, _) = t.place("New thread")
         let (gear, _, gear_w, _) = t.place("Settings")
-        assert x == SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
+        assert x > SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
         assert phone_close(t.h)
     }
 }

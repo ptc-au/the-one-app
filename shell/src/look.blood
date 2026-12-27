@@ -465,6 +465,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("archive", T2))
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))
+    out.push(("stack", T1))
     for (_, name, _) in SPACE_ICONS { for rgb in [T1, T2] { if !out.contains((name.clone(), rgb)) { out.push((name.clone(), rgb)) } } }
     out
 }

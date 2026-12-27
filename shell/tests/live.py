@@ -2850,7 +2850,7 @@ try:
         type_text("", enter=True)
         check("and the message is still there to send after that", until(lambda: [a["text"] for a in sent("thread.send")] == ["use staging"], 5), actions[-2:])
 
-        # A right click on a Space in the switcher changes its icon, and gives its letter back.
+        # A right click on a Space in the switcher changes its icon.
         def pill(): away(); return subprocess.run(["import", "-window", "root", "-crop", "16x16+72+870", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
         def icon_grid():
             x("mousemove", 82, 878)
@@ -2861,7 +2861,7 @@ try:
         heart = pill()
         icon_grid()
         shot("icon-grid")
-        click(228, 749)
+        click(228, 789)
         rocket = pill()
         shot("icon-changed")
         got = sent("workspace.icon")
@@ -2869,14 +2869,8 @@ try:
         time.sleep(3)
         check("and it stays once Core has it", pill() == rocket)
         icon_grid()
-        click(169, 872)
-        got = sent("workspace.icon")
-        letter = pill()
-        shot("icon-letter")
-        check("Use letter takes it away", [a["icon"] for a in got] == ["rocket", ""] and letter not in (heart, rocket), got)
-        icon_grid()
         key("Escape")
-        check("Escape leaves the grid without a change", pill() == letter and len(sent("workspace.icon")) == 2)
+        check("Escape leaves the grid without a change", pill() == rocket and len(sent("workspace.icon")) == 1)
 
         # The + of the switcher makes a Space, with a name and maybe an icon. The name can still be typed after the icon was picked.
         click(172, 878)

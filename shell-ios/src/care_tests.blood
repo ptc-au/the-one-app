@@ -189,7 +189,7 @@ test "a workspace made for a new thread comes back to it, chosen" {
         t.write("Book the flights")
         assert !t.shows("New Space")
         t.takes("Space", "New Space")
-        assert t.field().contains("Space name") && t.value("Inside") == "Top level" && t.disabled("Create Space")
+        assert t.field().contains("Space name") && !t.shows("Inside") && t.disabled("Create Space")
         // While a finger slides it away, New Thread shows under it.
         assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start thread") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create Space")
         t.tap("Cancel")

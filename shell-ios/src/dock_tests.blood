@@ -61,17 +61,13 @@ fn Host.to_end(mut t: Host) needs { ui.WindowHost } {
 }
 fn apart(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool { a.0 + a.2 <= b.0 + 0.1 || b.0 + b.2 <= a.0 + 0.1 || a.1 + a.3 <= b.1 + 0.1 || b.1 + b.3 <= a.1 + 0.1 }
 
-test "the first letter stands in for an icon, whatever it is" {
-    assert [initial_of(s) for s in ["ptc", "Home", " élan", "Élan", "7 days", "-x", "日本", ""]] == ["P", "H", "é", "É", "7", "-", "日", "?"]
-}
-
 test "one tap on the bar goes to another Space" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
         assert t.first("Work").1 < 60.0 && t.shows("Read me") && t.shows("Claims") && t.chosen("Work") && !t.chosen("Plans") && !t.chosen("family")
         for other in ["Book the flights", "Hotel booking", "All Spaces"] { assert !t.shows(other) }
-        // Its icon, or its first letter.
-        assert t.has_icon("paperplane", "$T1") && t.has_icon("cup.and.saucer", SPACE_LOOK) && t.shows("New Space")
+        // Every Space in the bar shows an icon (defaulting to square.stack when unset), never a letter.
+        assert t.has_icon("paperplane", "$T1") && t.has_icon("cup.and.saucer", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK) && t.shows("New Space")
         let (_, y, _, _) = t.bar()
         t.tap("Plans")
         assert t.first("Plans").1 < 60.0 && t.shows("Book the flights") && t.shows("Hotel booking") && t.chosen("Plans") && !t.chosen("Work")
@@ -133,7 +129,7 @@ test "with many Spaces the last place opens the sheet with all of them" {
         assert t.shows("Spaces") && t.shows("Done")
         for s in ["Work", "Everything about the garden and the shed", "Far"] { let (x, _, w, h) = t.place(s); assert x >= 0.0 && x + w <= 320.0 && h >= TOUCH }
         t.tap("New Space")
-        assert t.shows("Create Space") && t.value("Inside") == "Top level"
+        assert t.shows("Create Space") && !t.shows("Inside")
         assert phone_close(t.h)
     }
 }
@@ -142,7 +138,7 @@ test "a new Space is made from the bar, and opens when it is there" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
         t.tap("New Space")
-        assert phone_sheets(t.h) == 1 && t.value("Inside") == "Top level" && t.field().contains("Space name")
+        assert phone_sheets(t.h) == 1 && !t.shows("Inside") && t.field().contains("Space name")
         t.write("Trips")
         t.tap("Create Space")
         let body = t.action()

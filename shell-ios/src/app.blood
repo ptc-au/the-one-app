@@ -1342,11 +1342,7 @@ fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
 /// What a setting is now, and what it can be, wherever it is on screen.
 fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
     let sheet = a.set_on()
-    if sheet == .Space {
-        let places: Vec<Choice> = [Choice { id: "", name: "Top level", note: "" }]
-        for c in workspace_choices(a) { places.push(c.clone()) }
-        return (a.above.clone(), places)
-    }
+    if sheet == .Space { return (a.above.clone(), workspace_choices(a)) }
     if sheet == .Setup && a.current() is .Some(i) {
         let s = a.world.threads[i]
         return match slot {
