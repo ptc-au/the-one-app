@@ -352,6 +352,43 @@ test "no words of the old kinds are left" {
     for x in a.found("") { assert !lower(x.title).contains("workspace") && x.title != "Devices" }
     for id in ["ptc", "one"] { for x in choices(a, Menu { kind: .Workspace, group: 1, workspace: id.clone() }) { assert !lower(x.label).contains("workspace") } }
     a.world.workspaces.retain({ w => w.id != "claims" })
-    a.deleted = [Gone { id: "claims", workspace: "ptc", title: "Claims", at: NOW }, Gone { id: "old-space", workspace: a.world.home(), title: "Old", at: NOW }]
-    assert a.gone_word(a.deleted[0]) == "Folder" && a.gone_word(a.deleted[1]) == "Space"
+    a.deleted = [Gone { id: "claims", workspace: "ptc", title: "Claims", at: NOW }, Gone { id: "old-space", workspace: "", title: "Old", at: NOW }]
+    assert gone_word(a.deleted[0]) == "Folder" && gone_word(a.deleted[1]) == "Space"
+}
+
+test "a Space called Home is a Space like any other" {
+    let a = live_app()
+    a.world.workspaces.insert(0, Workspace { id: "root", name: "Home", parent: "", private: false })?
+    a.world.widgets.push(Widget { id: "home:w", workspace: "root", title: "W", layout: node("{\"type\":\"text\",\"text\":\"W\"}") })
+    a.settle()
+    // Folders are made in it, from the menu, the palette and the window that moves something.
+    assert has_choice(a, Menu { kind: .NewThing, group: 1, workspace: "root" }, "Folder")
+    send(mut a, .Pick { id: "root" })
+    assert a.found("new folder").any({ x => x.msg is .Name { kind, .. } && kind == FOLDER && x.note == "In Home" })
+    assert a.new_folder_in(MoveTo { id: "s1", list: Palette { at: a.places_for("s1", "").find_index({ x => x.id == "root" }) ?? 99 } }) == "root"
+    // A folder, a thread and a Thing go in it, but no Space does.
+    for id in ["claims", "s1", "gh"] { assert a.can_go_in(id, "root") }
+    assert !a.can_go_in("family", "root") && !a.found("move").any({ x => x.msg is .MoveOpen { id } && id == "root" })
+    // It can be archived from everywhere, and brought back as a Space.
+    assert has_choice(a, Menu { kind: .Workspace, group: 1, workspace: "root" }, "Archive") && has_choice(a, Menu { kind: .Tab, group: a.areas[a.at].focused, tab: a.areas[a.at].panes()[0].active }, "Archive Space")
+    assert a.found("archive").any({ x => x.msg is .DeleteWorkspace { id } && id == "root" })
+    a.todo = []
+    send(mut a, .DeleteWorkspace { id: "root" })
+    assert a.question is .Some(_) && a.notice.is_empty()
+    send(mut a, .Confirm)
+    assert sent(a) == "{\"action\":\"workspace.delete\",\"id\":\"root\"}\n"
+    a.world.workspaces.retain({ w => w.id != "root" })
+    a.settle()
+    let .Some(x) = a.gone("root") else { assert false; return }
+    assert gone_word(x) == "Space" && [y.id.clone() for y in a.put_away(a.world.home())] == ["root"] && a.put_away("ptc").is_empty()
+    assert has_choice(a, Menu { kind: .Archived, group: 1, about: "root" }, "Restore")
+}
+
+test "a folder archived from the first Space is still a folder" {
+    let a = live_app()
+    a.world.workspaces.push(Workspace { id: "plans", name: "Plans", parent: "global", private: false })
+    a.settle()
+    send(mut a, .DeleteWorkspace { id: "plans" })
+    send(mut a, .Confirm)
+    assert a.deleted[0].workspace == a.world.home() && gone_word(a.deleted[0]) == "Folder"
 }

@@ -1,0 +1,107 @@
+namespace one.core.server
+
+// Sharing one Thing by itself, without the workspace it's in.
+
+priv const LINK: str = "url = \"https://plan.example\"\n"
+
+/// A member as the snapshot has it for `id`, or an empty object.
+priv fn member_of(token: str, id: str, name: str) -> std.json.Value needs { http.App } {
+    for m in list_in(snap(token), "members") { if text_or(m, "workspace", "") == id && text_or(m, "name", "") == name { return m.clone() } }
+    empty_object()
+}
+
+priv fn opens(token: str, id: str) -> u16 needs { http.App } { get("/api/things/${id}", token).status }
+
+test "a Thing is shared by itself, with a person or a group, and taken back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (team, other) = (new_space(owner, "", "Team", false), new_space(owner, "", "Other", false))
+                let sam = join(owner, other, "viewer", "sam@example.com")
+                let sams = id_of(get("/api/auth/me", sam).json)
+                let (note, beside) = (make(owner, team, "link", "Plan", LINK), make(owner, team, "link", "Beside", LINK))
+                assert !note.is_empty() && opens(sam, note) == 404 && !seen_in(sam, "things", note)
+                assert text_or(member_of(owner, note, "sam"), "role", "") == ""
+
+                // Without a role it's a member. The Thing shows, and nothing around it does.
+                assert act(owner, "share.add", note, "\"name\":\"sam@example.com\"").status == 200
+                let m = member_of(owner, note, "sam")
+                assert id_of(m) == sams && text_or(m, "kind", "") == "user" && text_or(m, "role", "") == "member" && bool_at(m, "inherited") == .Some(false)
+                assert opens(sam, note) == 200 && text_or(find(snap(sam), "things", "id", note), "role", "") == "member"
+                assert opens(sam, beside) == 404 && opens(sam, team) == 404 && role_of(owner, team, "sam") == ""
+                // Whoever isn't its admin doesn't share it, and can't change it before they are an editor.
+                for action in ["share.add", "share.set", "share.remove"] { assert act(sam, action, note, "\"name\":\"sam\",\"role\":\"admin\"").status == 403 }
+                assert act(sam, "thing.save", note, "\"toml\":${quoted(LINK)}").status == 403
+                assert act(owner, "share.set", note, "\"name\":\"sam\",\"role\":\"editor\"").status == 200
+                assert role_of(owner, note, "sam") == "editor" && act(sam, "thing.save", note, "\"toml\":${quoted(LINK)}").status == 200
+                // An admin of just this Thing shares it further. An agent never does.
+                assert act(owner, "share.set", note, "\"name\":\"sam\",\"role\":\"admin\"").status == 200
+                let _ = join(owner, other, "viewer", "lee@example.com")
+                assert act(sam, "share.add", note, "\"name\":\"lee@example.com\",\"role\":\"viewer\"").status == 200 && role_of(sam, note, "lee") == "viewer"
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", team, "").json))
+                assert act(agent, "share.add", note, "\"name\":\"sam\"").status == 403
+
+                assert act(owner, "share.remove", note, "\"name\":\"sam\"").status == 200
+                assert opens(sam, note) == 404 && !seen_in(sam, "things", note) && role_of(owner, note, "sam") == ""
+                assert act(owner, "share.remove", note, "\"name\":\"sam\"").status == 404
+
+                let group = id_of(post("/api/groups", owner, "{\"name\":\"Readers\"}").json)
+                assert post("/api/groups/${group}/members", owner, user_id_of(sams)).status == 200
+                assert act(owner, "share.add", note, "\"name\":\"Readers\",\"role\":\"viewer\"").status == 200
+                assert opens(sam, note) == 200 && text_or(member_of(owner, note, "Readers"), "kind", "") == "group"
+                // `none` shuts out someone who gets in through a group.
+                assert act(owner, "share.set", note, "\"name\":\"sam\",\"role\":\"none\"").status == 200 && opens(sam, note) == 404
+                assert act(owner, "share.remove", note, "\"name\":\"sam\"").status == 200 && opens(sam, note) == 200
+                assert act(owner, "share.remove", note, "\"name\":\"Readers\"").status == 200 && opens(sam, note) == 404
+                // Only a workspace can be private.
+                assert act(owner, "share.private", note, "\"private\":true").status == 400
+            }
+        }
+    }
+}
+
+test "a computer isn't shared, and sharing a Thing never locks its last admin out or gives more than was asked" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Team", false)
+                let sam = join(owner, team, "viewer", "sam@example.com")
+                let me = get("/api/auth/me", owner).json
+                let my_name = text_or(me, "name", "")
+                let mac = start_device(owner, "Mac")?
+                for action in ["share.add", "share.set", "share.remove"] {
+                    let said = act(owner, action, mac.id, "\"name\":\"sam\",\"role\":\"viewer\"")
+                    assert said.status == 400 && said.text.contains("a computer belongs to its person and isn't shared")
+                }
+                assert opens(sam, mac.id) == 404 && role_of(owner, mac.id, my_name) == ""
+
+                // What would shut the admin out leaves everything as it was, also for a group that had no role.
+                let note = make(owner, team, "link", "Plan", LINK)
+                assert act(owner, "share.set", note, "\"name\":${quoted(id_of(me))},\"role\":\"none\"").status == 409
+                assert role_of(owner, note, my_name) == "" && opens(owner, note) == 200
+                let group = id_of(post("/api/groups", owner, "{\"name\":\"Everyone\"}").json)
+                for id in [id_of(me), id_of(get("/api/auth/me", sam).json)] { assert post("/api/groups/${group}/members", owner, user_id_of(id)).status == 200 }
+                for place in [note.clone(), team.clone()] {
+                    assert act(owner, "share.set", place, "\"name\":\"Everyone\",\"role\":\"none\"").status == 409
+                    assert role_of(owner, place, "Everyone") == ""
+                }
+                assert act(sam, "thing.save", note, "\"toml\":${quoted(LINK)}").status == 403
+
+                // Someone who is taken out of the workspace loses what they were given in it.
+                assert act(owner, "share.add", note, "\"name\":\"sam\",\"role\":\"editor\"").status == 200 && role_of(owner, note, "sam") == "editor"
+                assert act(owner, "share.remove", team, "\"name\":\"sam\"").status == 200
+                assert opens(sam, note) == 404 && role_of(owner, note, "sam") == ""
+            }
+        }
+    }
+}

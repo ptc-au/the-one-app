@@ -232,11 +232,11 @@ test "the Shell starts with one pane, on the thread that needs you" {
     assert a.areas[a.at].owner == "s1" && views_here(a) == "[s1]"
     let r = a.rects()
     assert r.len() == 1 && r[0].1.x == RAIL_W + 1.0 && r[0].1.w == a.w - RAIL_W - 1.0
-    // With no thread at all, it is the person's own workspace.
+    // With no thread at all, it is the first Space.
     let world = try { World.parse(DEMO)? } catch { Failure { .. } => World {} }
     world.threads = []
     let b = App.start(move world)
-    assert b.areas[b.at].owner == "andre" && views_here(b) == "[things]"
+    assert b.areas[b.at].owner == "global" && views_here(b) == "[things]"
 }
 
 test "every item keeps what is split beside it" {

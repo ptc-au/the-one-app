@@ -1570,7 +1570,7 @@ try:
         check("and Alt and Up goes back", is_lit("s1"))
 
     if PART == "home":
-        # Five widgets on one page, which Core also sends as copies for Home.
+        # Five widgets on one page, which Core also sends as copies in the top workspace.
         layout = {"type": "row", "children": [{"type": "text", "text": "All good", "style": "title"}]}
         five = [{"id": f"w{n}", "workspace": "andre", "title": f"Widget {n}", "layout": layout} for n in range(1, 6)]
         world["widgets"][:] = [{**w, "id": "home:" + w["id"], "workspace": "one"} for w in five] + five

@@ -258,7 +258,7 @@ pub fn switch_row(mut v: ui.View<Msg>, name: str, spoken: str, under: str, lit: 
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
             v.decorative()
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, w - 62.0, if on { T1 } else { T2 }, BODY, if side > 0.0 { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }); if !under.is_empty() { line(mut v, "u", under, w - 62.0, T2, 14.0) } } }
-            let track = v.style(ui.Style { radius: 15.0, bg: .Some(tone(if lit && on { T1 } else if is_sharp(v) { FILL3 } else { FILL2 })), pad: ui.Insets.all(2.0) })
+            let track = v.style(ui.Style { radius: 15.0, bg: .Some(tone(if lit && on { T1 } else { FILL3 })), pad: ui.Insets.all(2.0) })
             let knob = v.style(ui.Style { radius: 13.0, bg: .Some(tone(if lit && on { BG } else { T2 })) })
             v.row("switch", ui.Box { style: track, w: px(50.0), h: px(30.0), justify: if lit { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(26.0), h: px(26.0) }) }
         }

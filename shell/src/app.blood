@@ -1098,7 +1098,7 @@ fn App.unit_name(a: App, thing: str) -> str {
 /// What is typed in an editor, the way the person sees it.
 pub fn Unit.typed(u: Unit) -> str { if u.raw && !u.file { u.edit.text.clone() } else { u.note.text.clone() } }
 
-/// The Shell starts with the thread that matters most, else in the person's own workspace.
+/// The Shell starts with the thread that matters most, else in the first Space.
 fn App.first_area(mut a: App) {
     let thread = a.liveliest()
     a.enter(if thread.is_empty() { a.world.home() } else { thread })
@@ -2020,7 +2020,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = .None
             let .Some(i) = a.world.workspace_ix(id) else { return }
             let name = a.world.workspaces[i].name.clone()
-            if a.world.is_top(id) { a.notice = "$name can't be archived, because everything else is in it"; return }
             if !a.sure {
                 a.question = .Some(Question { title: "Archive $name?", body: "${a.contents(id)} $TO_ARCHIVE", yes: "Archive", safe: true, msg: .DeleteWorkspace { id } })
                 return
@@ -2028,7 +2027,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let up = a.world.workspaces[i].parent.clone()
             a.deleted.retain({ x => x.id != id })
             if a.deleted.len() == GONE_MAX { let _ = a.deleted.try_remove(0) }
-            a.deleted.push(Gone { id: id.clone(), workspace: if up.is_empty() { a.world.home() } else { up }, title: name.clone(), at: a.now })
+            a.deleted.push(Gone { id: id.clone(), workspace: up, title: name.clone(), at: a.now })
             a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, kind: "workspace" })
             a.core("workspace.delete", id, "")
         }

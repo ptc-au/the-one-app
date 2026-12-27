@@ -1,6 +1,6 @@
 namespace one.cli
 
-// What a thread's workspaces tell its agent: every AGENTS.md from the top workspace down, and their skills.
+// What a thread's workspaces tell its agent: every AGENTS.md from the Space down, and their skills.
 //
 // Core refuses to hand out text whose signature doesn't hold. A workspace can have admins besides this device's person,
 // and what those sign must not steer agents here unasked. So on a server this device trusts (see `Device.allow_shell`),

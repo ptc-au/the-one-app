@@ -190,14 +190,10 @@ test "without a computer, a thread says what it waits for and where to connect o
     for p in a.pages { if p.thread == "s5" { for b in p.blocks { if b.kind is .Working { key = b.key.clone() } } } }
     let .Some(link) = place_of(a, (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block").child("working").child("connect")) else { assert false; return }
     assert link.w > 100.0
-    // Home says so too, also with threads, and the pages of other workspaces don't repeat it.
-    for (id, name) in [("andre", ""), ("global", "Home")] {
-        if !name.is_empty() { let n = a.world.workspace_ix(id) ?? 0; a.world.workspaces[n].name = name.clone() }
-        assert a.world.front() == id
-        for w in a.world.workspaces.clone() {
-            send(mut a, .Pick { id: w.id.clone() })
-            assert place_of(a, page_in(a, "things").child("connect")).is_some() == (w.id == id)
-        }
+    // The first Space says so too, and the pages of other workspaces don't repeat it.
+    for w in a.world.workspaces.clone() {
+        send(mut a, .Pick { id: w.id.clone() })
+        assert place_of(a, page_in(a, "things").child("connect")).is_some() == (w.id == "global")
     }
 }
 

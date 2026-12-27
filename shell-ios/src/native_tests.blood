@@ -66,7 +66,7 @@ test "the page of a Mac's app says where it runs, and picks the Mac" {
         assert t.world(KINDS.replace("platform = \\\"macos\\\"\\n\",\"device\":\"\"", "platform = \\\"macos\\\"\\n\",\"device\":\"mini\"")) && t.shows("Offline")
         // Its menu can delete it, and has nothing to copy.
         t.tap("More")
-        let _ = t.picks("", ["Delete!"], 0)
+        let _ = t.picks("", ["Share", "Delete!"], 1)
         t.yes("Delete 'iMessage'?", "Delete")
         assert t.action().contains("\"action\":\"thing.delete\",\"id\":\"msg\"")
         assert phone_close(t.h)
@@ -111,7 +111,7 @@ test "instructions, skills and text files are pages to read" {
         assert t.world(KINDS) && t.url().is_empty()
         assert t.world("{\"host\":{\"file\":{\"id\":\"notes\",\"contents\":\"v1\",\"text\":\"See **this**\"}}}") && t.shows("See this") && !t.shows("Loading…")
         t.tap("More")
-        let _ = t.picks("", ["Copy", "Select text", "Share", "Delete!"], 0)
+        let _ = t.picks("", ["Copy", "Select text", "Share text", "Share", "Delete!"], 0)
         assert t.url() == "${COPY_URL}See **this**"
         // New contents are read again, and a try that failed goes again with the next snapshot.
         let newer = KINDS.replace("notes.md\",\"url\":\"\",\"toml\":\"blob = \\\"v1", "notes.md\",\"url\":\"\",\"toml\":\"blob = \\\"v2")

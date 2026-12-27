@@ -32,15 +32,13 @@ pub fn Core.find_starter(c: Core, driver: str) -> Option<Starter> needs { std.sy
     .None
 }
 
-/// Makes the top workspace and the owner's own private one in it, and puts the Things and a first conversation in the private one. A folder
-/// that can't be read is reported and skipped.
+/// Makes the owner's own Space, and puts the Things and a first conversation in it. A folder that can't be read is reported and skipped.
 priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     app.with_core(|mut c: Core| {
         let owner = try { c.store.get_user_by_email(c.cfg.dev_user_email)? } catch { e => fail store_fault(e) }
         let caller = one.core.world.Caller.User { user_id: owner.id.clone() }
         let starter = c.find_starter("")?
-        let root = c.create(caller, home_workspace(false))?
-        let own = c.create(caller, plain_workspace(.Some(root.id.clone()), own_workspace_name(owner.name), true))?
+        let own = c.create(caller, own_workspace(owner.name))?
 
         let made: Map<str, str> = Map.new()
         let links: Vec<SeedLink> = []
@@ -61,7 +59,7 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     deliver_events(app)
 }
 
-/// What someone's own workspace is called: their first name, or the first word of their email address, which is their name
+/// What someone's own Space is called: their first name, or the first word of their email address, which is their name
 /// when they gave none.
 priv fn own_workspace_name(name: str) -> str {
     let words = name.clone()
@@ -83,9 +81,9 @@ priv fn plain_workspace(parent: Option<str>, name: str, is_private: bool) -> New
     NewNode { type_id: PLAIN_WORKSPACE, parent_id: parent.clone(), title: name.clone(), config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private }
 }
 
-/// A workspace at the top that is called Home.
-priv fn home_workspace(is_private: bool) -> NewNode {
-    let out = plain_workspace(.None, "Home", is_private)
+/// The private Space of the person called `name`.
+priv fn own_workspace(name: str) -> NewNode {
+    let out = plain_workspace(.None, own_workspace_name(name), true)
     out.icon = HOME_ICON
     out
 }

@@ -18,7 +18,7 @@ priv const DRAW_BUDGET_MS: i64 = 3000
 priv const WIDGET_MS: u64 = 1500
 priv const STUCK_MS: i64 = 60_000
 
-/// A widget placed on "home" gets a second row, in the top workspace. Rows need their own ids, so that one's id is
+/// A widget placed on "home" gets a second row, in the Space it's in. Rows need their own ids, so that one's id is
 /// the widget's with this in front. `widget.action` takes either.
 priv const HOME_ROW: str = "home:"
 
@@ -253,7 +253,6 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let thing_updated: Map<str, i64> = Map.new()
     for t in world.all_things { thing_updated.insert(t.id.clone(), t.updated_at) }
     let all = c.nodes_of_world(world)?
-    let top = c.top_workspace()?
     let open = [n.id.clone() for n in all if n.is_workspace]
     let open_set: Map<str, bool> = Map.new()
     for id in open { open_set.insert(id.clone(), true) }
@@ -269,12 +268,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let all_groups = try { c.store.list_groups()? } catch { e => fail store_fault(e) }
     let group_names: Map<str, str> = Map.new()
     for g in all_groups { group_names.insert(g.id.clone(), g.name.clone()) }
-    let ws_roles: Map<str, Vec<one.core.store.RoleRow>> = Map.new()
-    for r in try { c.store.list_all_workspace_roles()? } catch { e => fail store_fault(e) } {
-        let list = ws_roles.lookup(r.target_id) ?? []
-        list.push(r.clone())
-        ws_roles.insert(r.target_id.clone(), move list)
-    }
+    let ws_roles = by_target(try { c.store.list_all_roles(.Workspace)? } catch { e => fail store_fault(e) })
+    let thing_roles = by_target(try { c.store.list_all_roles(.Thing)? } catch { e => fail store_fault(e) })
     let invites_by_ws: Map<str, Vec<one.core.store.Invite>> = Map.new()
     for inv in try { c.store.list_active_invites(now_ms())? } catch { e => fail store_fault(e) } {
         let list = invites_by_ws.lookup(inv.workspace_id) ?? []
@@ -333,7 +328,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { place })? } catch { e => fail store_fault(e) } {
                 if w.id != place { continue }
                 named.insert(w.id.clone(), true)
-                workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", true, .None, open_set, top))
+                workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", true, .None, open_set))
             }
         }
         if is_th {
@@ -364,7 +359,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                 .Some(w) => w,
                 .None => try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) },
             }
-            workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", w.is_private, role, open_set, top))
+            workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", w.is_private, role, open_set))
             if !(who.caller is .Agent { .. }) && role >= .Admin && invites_by_ws.get_view(n.id) is .Some(inv_list) {
                 for inv in inv_list.view_of() {
                     let by = one.core.world.Caller.User { user_id: inv.created_by.clone() }
@@ -375,6 +370,10 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             }
             push_members_fast(n.id, ws_by_id, ws_roles, users_by_id, group_names, owners, mut members)
             continue
+        }
+        // Only the roles given on the Thing itself. The rest come from the workspace it's in. A device isn't shared.
+        if n.type_id != one.core.store.DEVICE && thing_roles.get_view(n.id) is .Some(rows) {
+            for r in rows.view_of() { members.push(member_json(n.id, r, users_by_id, group_names)) }
         }
         let config = n.config()
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
@@ -473,6 +472,25 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
 /// Someone who gets into every workspace that no private one is around, without a role there. `parties` is them and their groups.
 priv struct NetworkOwner { id: str, name: str, parties: Vec<one.core.store.Party> }
 
+priv fn by_target(rows: Vec<one.core.store.RoleRow>) -> Map<str, Vec<one.core.store.RoleRow>> {
+    let out: Map<str, Vec<one.core.store.RoleRow>> = Map.new()
+    for r in rows {
+        let list = out.lookup(r.target_id) ?? []
+        list.push(r.clone())
+        out.insert(r.target_id.clone(), move list)
+    }
+    out
+}
+
+/// One of a snapshot's `members`: the role `r` as it counts on `id`, which is in `workspace` even for a Thing.
+priv fn member_json(id: str, r: one.core.store.RoleRow, users_by_id: Map<str, one.core.store.User>, group_names: Map<str, str>) -> str {
+    let (name, kind, party_id) = match r.party {
+        .User { id: uid } => (match users_by_id.get_view(uid) { .Some(u) => u.name.clone(), .None => "" }, "user", uid.clone()),
+        .Group { id: gid } => (group_names.lookup(gid) ?? "", "group", gid.clone()),
+    }
+    "{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${r.target_id != id}}"
+}
+
 /// Who can get into the workspace `id`: whoever has a role there or above, and the network's owners.
 priv fn push_members_fast(
     id: str,
@@ -494,11 +512,7 @@ priv fn push_members_fast(
                 if seen.contains(r.party) { continue }
                 seen.push(r.party.clone())
                 if r.role == "none" { shut_out.push(r.party.clone()) }
-                let (name, kind, party_id) = match r.party {
-                    .User { id: uid } => (match users_by_id.get_view(uid) { .Some(u) => u.name.clone(), .None => "" }, "user", uid.clone()),
-                    .Group { id: gid } => (group_names.lookup(gid) ?? "", "group", gid.clone()),
-                }
-                out.push("{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
+                out.push(member_json(id, r, users_by_id, group_names))
             }
         }
         is_open = !w.is_private && w.parent_id is .None
@@ -637,11 +651,10 @@ priv fn exports(code: str, name: str) -> bool {
     false
 }
 
-/// `kind` is `workspace` for a top-level Space and `folder` for what is inside one, which then has a `parent`. The
-/// Spaces right below the network's top workspace have no parent here, because the Shell takes the topmost parent as the
-/// browser profile. Nor does one whose parent this person can't open: for them it stands on its own.
-priv fn shell_workspace(id: str, name: str, icon: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>, top: str) -> str {
-    let shown = if parent == top || !open.contains(parent) { "" } else { parent.clone() }
+/// `kind` is `workspace` for a top-level Space and `folder` for what is inside one, which then has a `parent`. A
+/// Folder whose parent this person can't open has none here: for them it stands on its own.
+priv fn shell_workspace(id: str, name: str, icon: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>) -> str {
+    let shown = if open.contains(parent) { parent.clone() } else { "" }
     let kind = if shown.is_empty() { "workspace" } else { "folder" }
     "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"icon\":${quoted(icon)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"
 }
@@ -1005,46 +1018,63 @@ priv fn Core.standing_of(mut c: Core, party: one.core.store.Party) -> Vec<Standi
     match party { .Group { id } => c.standing_of_group(id)?, .User { .. } => [] }
 }
 
-/// Gives a person or group a role in a workspace, or shuts them out with `none`. Roles they have below it come down to it.
-pub fn Core.share(mut c: Core, who: Who, id: str, party: one.core.store.Party, role: one.core.world.Role) needs { Base } fails { Fault } {
+/// The workspace or Thing `id`, for an admin who shares it. A device is only its person's.
+priv fn Core.need_to_share(mut c: Core, who: Who, id: str) -> (Node, one.core.store.TargetType) needs { std.sys.Fs } fails { Fault } {
     need_person(who)?
-    let w = c.need(who.caller, id, .Admin)?
-    if !w.is_workspace { fail bad_request("a role is given on a workspace") }
-    let before = c.standing_of(party)?
-    try { c.store.set_role(.Workspace, id, party, role.name())? } catch { e => fail store_fault(e) }
+    let n = c.need(who.caller, id, .Admin)?
+    if n.type_id == one.core.store.DEVICE { fail bad_request("a computer belongs to its person and isn't shared") }
+    let target = if n.is_workspace { one.core.store.TargetType.Workspace } else { one.core.store.TargetType.Thing }
+    (n, target)
+}
+
+/// The role `party` was given on exactly this workspace or Thing, or `""`.
+priv fn Core.given(mut c: Core, target: one.core.store.TargetType, id: str, party: one.core.store.Party) -> str needs { std.sys.Fs } fails { Fault } {
+    for r in try { c.store.list_roles_on(target, id)? } catch { e => fail store_fault(e) } { if r.party == party { return r.role.clone() } }
+    ""
+}
+
+/// Gives a person or group a role on a workspace or Thing, or shuts them out with `none`. Roles they have below a workspace
+/// come down to it.
+pub fn Core.share(mut c: Core, who: Who, id: str, party: one.core.store.Party, role: one.core.world.Role) needs { Base } fails { Fault } {
+    let (n, target) = c.need_to_share(who, id)?
+    let had = c.given(target, id, party)?
+    let before = if n.is_workspace { c.standing_of(party)? } else { [] }
+    try { c.store.set_role(target, id, party, role.name())? } catch { e => fail store_fault(e) }
     // Nobody could undo it if the last admin left.
     if c.role(who.caller, id)? < .Admin {
-        try { c.store.set_role(.Workspace, id, party, "admin")? } catch { e => fail store_fault(e) }
-        fail conflict("that would leave you without the admin role on '${w.title}'")
+        try { if had.is_empty() { c.store.clear_role(target, id, party)? } else { c.store.set_role(target, id, party, had)? } } catch { e => fail store_fault(e) }
+        fail conflict("that would leave you without the admin role on '${n.title}'")
     }
-    let _ = c.cap_party_below(id, party, role)?
-    c.cap_below(before)?
+    if n.is_workspace {
+        let _ = c.cap_party_below(id, party, role)?
+        c.cap_below(before)?
+    }
     c.audit(who.caller, "share.${role.name()}", id)?
 }
 
 /// Takes away the role someone was given right here, and all they were given below it. They keep what they have from above.
 pub fn Core.unshare(mut c: Core, who: Who, id: str, name: str) needs { Base } fails { Fault } {
-    need_person(who)?
-    let w = c.need(who.caller, id, .Admin)?
-    if !w.is_workspace { fail bad_request("a role is given on a workspace") }
+    let (n, target) = c.need_to_share(who, id)?
     let party = c.find_party(name)?
-    let had: str = ""
-    for r in try { c.store.list_roles_on(.Workspace, id)? } catch { e => fail store_fault(e) } { if r.party == party { had = r.role.clone() } }
+    let had = c.given(target, id, party)?
     if had.is_empty() {
+        if !n.is_workspace { fail not_found("'${name}' has no role of their own on '${n.title}'") }
         // Before roles below went too, someone who was taken out could still have those.
         let is_out = match party { .User { id: user_id } => c.role(.User { user_id: user_id.clone() }, id)? == .None, .Group { .. } => false }
-        if !is_out || c.cap_party_below(id, party, .None)? == 0 { fail not_found("'${name}' has no role of their own on '${w.title}'") }
+        if !is_out || c.cap_party_below(id, party, .None)? == 0 { fail not_found("'${name}' has no role of their own on '${n.title}'") }
         return c.audit(who.caller, "share.remove", id)?
     }
-    let before = c.standing_of(party)?
-    try { c.store.clear_role(.Workspace, id, party)? } catch { e => fail store_fault(e) }
+    let before = if n.is_workspace { c.standing_of(party)? } else { [] }
+    try { c.store.clear_role(target, id, party)? } catch { e => fail store_fault(e) }
     // Nobody could undo it if the last admin left.
     if c.role(who.caller, id)? < .Admin {
-        try { c.store.set_role(.Workspace, id, party, had)? } catch { e => fail store_fault(e) }
-        fail conflict("that would leave you without the admin role on '${w.title}'")
+        try { c.store.set_role(target, id, party, had)? } catch { e => fail store_fault(e) }
+        fail conflict("that would leave you without the admin role on '${n.title}'")
     }
-    let _ = c.cap_party_below(id, party, .None)?
-    c.cap_below(before)?
+    if n.is_workspace {
+        let _ = c.cap_party_below(id, party, .None)?
+        c.cap_below(before)?
+    }
     c.audit(who.caller, "share.remove", id)?
 }
 

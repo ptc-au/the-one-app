@@ -591,7 +591,7 @@ test "a new computer is only its person's to see, and runs their threads in ever
             provide { Routes(move app.core.share()) } {
                 let team = new_space(owner, "", "Acme Team", false)
                 let (bea, cal) = (join(owner, team, "editor", "bea@example.com"), join(owner, team, "viewer", "cal@example.com"))
-                let home = workspace_named(bea, "Home")
+                let home = workspace_named(bea, "Bea")
                 // It starts before there is a computer, and goes on by itself.
                 let early = new_chat(bea, team)
                 assert act(bea, "thread.send", early, "\"text\":\"Early\"").status == 200 && text_or(thread_in(bea, early), "status", "") == "queued"

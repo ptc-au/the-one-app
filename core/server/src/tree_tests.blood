@@ -17,7 +17,6 @@ test "the Shell makes, renames, deletes and restores workspaces" {
             provide { Routes(move app.core.share()) } {
                 let before = snap(owner)
                 let ptc = id_of(find(before, "workspaces", "name", "ptc"))
-                let root = app.with_core(|mut c: Core| -> str { c.store.list_workspaces()?[0].id.clone() })?
 
                 let made = act(owner, "workspace.new", ptc, "\"name\":\" Events \"")
                 assert made.status == 200 && bool_at(made.json, "ok") == .Some(true)
@@ -47,14 +46,12 @@ test "the Shell makes, renames, deletes and restores workspaces" {
                     assert act(lee, action, secret, "\"name\":\"x\"").status == 404
                 }
 
-                // A thread and a Thing aren't workspaces, and the top one stays.
+                // A thread and a Thing aren't workspaces.
                 let chat = id_of(act(owner, "thread.new", events, "").json)
                 let link = id_of(act(owner, "thing.new", events, "\"type\":\"link\",\"name\":\"Site\",\"config\":{\"url\":\"https://example.com\"}").json)
                 for id in [chat.clone(), link.clone()] {
                     for action in ["workspace.new", "workspace.rename", "workspace.delete"] { assert act(owner, action, id, "\"name\":\"x\"").status == 400 }
                 }
-                assert act(owner, "workspace.delete", root, "").status == 400
-                assert seen_in(owner, "workspaces", ptc)
 
                 // Nothing goes away under an agent at work.
                 let mac = start_device(owner, "Mac")?
@@ -375,7 +372,7 @@ test "a new network starts with a workspace named after its owner, and nobody el
             provide { Routes(move app.core.share()) } {
                 let first = snap(owner)
                 let names = [text_or(w, "name", "") for w in list_in(first, "workspaces")]
-                assert names == ["Home", "Sam"]
+                assert names == ["Sam"]
                 assert bool_at(find(first, "workspaces", "name", "Sam"), "private") == .Some(true)
                 let chat = list_in(first, "threads")[0].clone()
                 assert text_at(chat, "device") == .Some(STARTER_DEVICE.clone())
@@ -432,16 +429,12 @@ test "a Space at the top can be deleted, but not the last one" {
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
-                let root = app.with_core(|mut c: Core| -> str { c.top_workspace()? })?
-                let last = act(owner, "workspace.delete", root, "")
+                for name in ["ptc", "family"] { assert act(owner, "workspace.delete", workspace_named(owner, name), "").status == 200 }
+                let last = act(owner, "workspace.delete", workspace_named(owner, "Kim"), "")
                 assert last.status == 400 && last.text.contains("you can't delete your last Space")
 
                 let trips = new_space(owner, "", "Trips", false)
                 let japan = new_space(owner, trips, "Japan", false)
-                // The shared Spaces are in the network's top workspace, and don't go with it unseen.
-                let full = act(owner, "workspace.delete", root, "")
-                assert full.status == 409 && full.text.contains("still holds other Spaces") && seen_in(owner, "workspaces", workspace_named(owner, "ptc"))
-
                 let sam = join(owner, trips, "editor", "sam@example.com")
                 assert act(sam, "workspace.delete", trips, "").status == 403
                 let hidden = new_space(sam, japan, "Sam's", true)
@@ -507,7 +500,7 @@ test "a workspace has an icon, which an editor can change" {
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
                 let ptc = workspace_named(owner, "ptc")
-                assert space_icon(owner, ptc) == .Some("") && space_icon(owner, workspace_named(owner, "Home")) == .Some("home")
+                assert space_icon(owner, ptc) == .Some("") && space_icon(owner, workspace_named(owner, "Kim")) == .Some("home")
 
                 let space = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Launch\",\"icon\":\" Rocket \"").json)
                 assert space_icon(owner, space) == .Some("rocket") && app.with_core(|mut c: Core| -> str { c.store.get_workspace(space)?.icon.clone() })? == "rocket"
@@ -520,7 +513,7 @@ test "a workspace has an icon, which an editor can change" {
                 let ed = join(owner, ptc, "editor", "ed@example.com")
                 let sam = join(owner, ptc, "member", "sam@example.com")
                 let vi = join(owner, ptc, "viewer", "vi@example.com")
-                assert space_icon(vi, workspace_named(vi, "Home")) == .Some("home")
+                assert space_icon(vi, workspace_named(vi, "Vi")) == .Some("home")
                 assert act(ed, "workspace.icon", space, "\"icon\":\"map-pin-2\"").status == 200
                 for token in [owner.clone(), ed.clone(), vi.clone()] { assert space_icon(token, space) == .Some("map-pin-2") }
                 // Another name leaves it alone.

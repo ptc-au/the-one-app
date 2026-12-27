@@ -391,12 +391,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
     }
 }
 
-/// The network's top workspace, which holds the shared Spaces: the first one made at the top. `""` before there is any.
-pub fn Core.top_workspace(mut c: Core) -> str needs { std.sys.Fs } fails { Fault } {
-    one.core.world.top_workspace(try { c.store.list_workspaces()? } catch { e => fail store_fault(e) }) ?? ""
-}
-
-/// A Space or a Folder. Which of the two it is follows from where it is.
+/// A Space or a Folder: a Space is at the top, and a Folder is inside another workspace.
 priv const PLAIN_WORKSPACE: str = "workspace"
 
 /// Renames a Thing, merges `config` into its config, or both. With a `revision` it fails when the Thing isn't at that one
@@ -501,17 +496,13 @@ pub fn Core.set_icon(mut c: Core, caller: one.core.world.Caller, n: Node, raw: s
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.type_id == one.core.store.DEVICE { let _ = c.need_folder(caller, to, c.role_to_add(n.type_id, to)?)?; return }
-    let is_plain = n.is_workspace && n.type_id == PLAIN_WORKSPACE
-    let top = c.top_workspace()?
-    if is_plain && (n.parent_id is .None || n.parent_id == .Some(top.clone())) { fail bad_request("'${n.title}' is a Space, and a Space can't go inside another one") }
+    let .Some(from) = n.parent_id else { fail bad_request("'${n.title}' is a Space, and a Space can't go inside another one") }
     let around: one.core.world.Role = if c.shape_of(n.type_id).is_signed { .Admin } else { .Editor }
-    let .Some(from) = n.parent_id else { fail bad_request("the top workspace can't be moved") }
     let _ = c.need(caller, from, around)?
     let into = c.need(caller, to, around)?
     if !into.is_workspace { fail bad_request("'${into.title}' is not a workspace") }
-    if is_plain && to == top { fail bad_request("'${n.title}' is a Folder, so it goes in a Space or another Folder") }
-    if n.is_workspace && (c.leaves_people_out(from, to, top)? || c.leaves_people_out(to, from, top)?) { let _ = c.need(caller, id, .Admin)? }
-    if c.leaves_people_out(from, to, top)? && c.role(caller, from)? < .Admin {
+    if n.is_workspace && (c.leaves_people_out(from, to)? || c.leaves_people_out(to, from)?) { let _ = c.need(caller, id, .Admin)? }
+    if c.leaves_people_out(from, to)? && c.role(caller, from)? < .Admin {
         fail forbidden("people here could lose '${n.title}' that way, so this needs the admin role on '${c.need(caller, from, .Viewer)?.title}'")
     }
     try {
@@ -529,10 +520,10 @@ pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: 
 
 /// Whether what moves from one workspace to another can get out of reach for people who have it now: it changes Space, or goes
 /// into a private workspace that it wasn't in.
-priv fn Core.leaves_people_out(mut c: Core, from: str, to: str, top: str) -> bool needs { std.sys.Fs } fails { Fault } {
+priv fn Core.leaves_people_out(mut c: Core, from: str, to: str) -> bool needs { std.sys.Fs } fails { Fault } {
     try {
         let (old, new) = (c.store.get_workspace(from)?, c.store.get_workspace(to)?)
-        if one.core.world.space_of(old, .Some(top.clone())) != one.core.world.space_of(new, .Some(top.clone())) { return true }
+        if one.core.world.space_of(old) != one.core.world.space_of(new) { return true }
         let around = old.path_ids()
         for id in new.path_ids() { if !around.contains(id) && c.store.get_workspace(id)?.is_private { return true } }
         false
@@ -571,14 +562,12 @@ pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { 
 }
 
 /// Fails when deleting a workspace would take away something inside it that the caller isn't an admin of, such as someone
-/// else's private folder, or would leave the caller without a Space at the top. The network's top workspace stays as long
-/// as it holds other Spaces, because people see those as separate from it.
+/// else's private folder, or would leave the caller without a Space.
 priv fn Core.check_delete_workspace(mut c: Core, caller: one.core.world.Caller, n: Node) needs { std.sys.Fs } fails { Fault } {
     let world = try { one.core.world.visible_world(mut c.store, caller)? } catch { e => fail store_fault(e) }
     let inside: Map<str, bool> = Map.new()
     inside.insert(n.id.clone(), true)
-    let (holds_spaces, has_other) = (false, false)
-    let is_top = one.core.world.top_workspace(world.all_workspaces) == .Some(n.id.clone())
+    let has_other = false
     // Parents come first. What is in an archived workspace is gone already, so it doesn't count.
     for w in world.all_workspaces {
         if w.archived_at.is_some() || w.id == n.id { continue }
@@ -591,10 +580,8 @@ priv fn Core.check_delete_workspace(mut c: Core, caller: one.core.world.Caller, 
         // This says nothing about whose it is or what it's called.
         if role < .Admin { fail conflict("this folder contains a private folder you can't remove") }
         inside.insert(w.id.clone(), true)
-        if is_top && parent == n.id && w.kind == PLAIN_WORKSPACE { holds_spaces = true }
     }
     if n.parent_id is .None && !has_other { fail bad_request("you can't delete your last Space") }
-    if holds_spaces { fail conflict("'${n.title}' still holds other Spaces: delete those first") }
 }
 
 /// Archives what `caller` was found to be allowed to.

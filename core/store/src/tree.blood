@@ -128,10 +128,15 @@ pub fn Store.move_workspace(mut s: Store, id: str, new_parent: Option<str>) need
     let base = path_under(mut s, new_parent)?
     if base.starts_with(old) { fail .Invalid }
     write_one(mut s, "UPDATE workspaces SET parent_id = ?, updated_at = ? WHERE id = ?", [opt_txt(new_parent), int(now_ms()), txt(id)])?
+    change_paths(mut s, old, "$base$id/")?
+    commit(mut s)?
+}
+
+/// Gives the workspace at the path `old`, and everything below it, paths that start with `new` instead.
+priv fn change_paths(mut s: Store, old: str, new: str) needs { std.sys.Fs } fails { StoreError } {
     // `0` is the character after `/`, so this range is the workspace and everything below it.
     let _ = write(mut s, "UPDATE workspaces SET path = ? || substr(path, ?) WHERE path >= ? AND path < ?",
-        [txt("$base$id/"), int(old.len().to_i64() + 1), txt(old), txt("${old[0..old.len() - 1]}0")])?
-    commit(mut s)?
+        [txt(new), int(old.len().to_i64() + 1), txt(old), txt("${old[0..old.len() - 1]}0")])?
 }
 
 /// Soft delete. Everything below is hidden with it and comes back with it.

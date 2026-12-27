@@ -870,8 +870,8 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 if beside { make_buttons(mut v, a, group, workspace) }
             }
             if !beside { v.row("make", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => make_buttons(mut v, a, group, workspace) } }
-            // Once, on Home, and not again on every page.
-            if workspace == a.world.front() && a.to_connect() is .Some((label, msg)) {
+            // Once, on the first Space, and not again on every page.
+            if workspace == a.world.home() && a.to_connect() is .Some((label, msg)) {
                 v.col("connect", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0, bottom: 6.0 } }) { mut v =>
                     say(mut v, "t", CONNECT, T1, 15.0, SANS_SEMIBOLD)
                     v.row("go", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "connect", label, .Main, msg.clone()) }
@@ -938,19 +938,20 @@ fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
 const CARD_MIN: f32 = 200.0
 const CARD_GAP: f32 = 12.0
 
-/// What an archived workspace was: a folder in something else than Home, or else a Space.
-fn App.gone_word(a: App, x: Gone) -> str { if a.world.workspace_ix(x.workspace) is .Some(_) && x.workspace != a.world.home() && !a.world.is_top(x.workspace) { "Folder" } else { "Space" } }
+/// What an archived workspace was. Only a Space was in nothing else.
+fn gone_word(x: Gone) -> str { if x.workspace.is_empty() { "Space" } else { "Folder" } }
 /// Whether something that was archived can be brought back from here.
 pub fn App.can_restore(a: App, id: str) -> bool { a.gone(id) is .Some(x) && (a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None) }
 pub fn App.gone(a: App, id: str) -> Option<Gone> { for x in a.put_away("") { if x.id == id { return .Some(x.clone()) } }; .None }
 
 /// What was archived in a workspace, newest first. A thread still called "New thread" never had a message, so
-/// there is nothing to bring back.
+/// there is nothing to bring back. An archived Space was in nothing, so it is listed in the first one.
 pub fn App.put_away(a: App, workspace: str) -> Vec<Gone> {
+    let has_spaces = workspace == a.world.home()
     let out = [Gone { id: s.id.clone(), workspace: workspace.clone(), title: s.title.clone(), at: s.updated_at, kind: "thread", driver: s.driver.clone() } for s in a.world.archived_threads if (workspace.is_empty() || s.workspace == workspace) && s.title != NEW_TITLE]
     // Without a workspace, everything.
-    for x in a.world.archived_things { if workspace.is_empty() || x.workspace == workspace { out.push(x.clone()) } }
-    for x in a.deleted { if workspace.is_empty() || x.workspace == workspace { out.push(x.clone()) } }
+    for x in a.world.archived_things { if workspace.is_empty() || x.workspace == workspace || (has_spaces && x.workspace.is_empty()) { out.push(x.clone()) } }
+    for x in a.deleted { if workspace.is_empty() || x.workspace == workspace || (has_spaces && x.workspace.is_empty()) { out.push(x.clone()) } }
     out.sort_by({ x, y => y.at.cmp(x.at) })
     out
 }
@@ -989,7 +990,7 @@ fn archived_page(a: App, mut v: ui.View<Msg>, id: str, group: u64, r: Rect) {
     let .Some(x) = a.gone(id) else { return }
     let w = r.w
     let can = a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None
-    let (kind, what) = match x.kind { "thread" => ("Thread with ${driver_label(x.driver)}", "This thread is archived"), "workspace" => (a.gone_word(x), "This ${lower(a.gone_word(x))} is archived".replace("space", "Space")), _ => (kind_label(x.kind), "This item is archived") }
+    let (kind, what) = match x.kind { "thread" => ("Thread with ${driver_label(x.driver)}", "This thread is archived"), "workspace" => (gone_word(x), "This ${lower(gone_word(x))} is archived".replace("space", "Space")), _ => (kind_label(x.kind), "This item is archived") }
     let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
     v.row("banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         icon(mut v, a, "i", "archive")

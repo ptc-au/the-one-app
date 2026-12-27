@@ -86,9 +86,55 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
         if version < 6 { script(mut s, FROM_5_TO_6)? }
         if version < 7 { script(mut s, FROM_6_TO_7)? }
         if version < 8 { script(mut s, FROM_7_TO_8)? }
+        if version < 9 { migrate_8_to_9(mut s)? }
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?
+}
+
+/// From version 8 to 9: Spaces are at the top. Before, the first workspace made at the top was a "Home" that held them. It goes
+/// away, and what was right inside it moves to someone's own Space. Another "Home" is a person's own Space, and stays.
+priv fn migrate_8_to_9(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    let first = select(mut s, "SELECT id, name, leaf, archived_at FROM workspaces WHERE parent_id IS NULL ORDER BY created_at, path LIMIT 1", [])?
+    if first.is_empty() || text_at(first[0], 1) != "Home" || bool_at(first[0], 2) || opt_int_at(first[0], 3).is_some() { return }
+    let home = text_at(first[0], 0)
+    let spaces = select(mut s, "SELECT id, is_private, archived_at FROM workspaces WHERE parent_id = ? AND leaf = 0 ORDER BY created_at, path", [txt(home)])?
+    // What was in Home goes in the oldest private Space of the network's owner. Without one it goes in the oldest shared Space,
+    // and only when there is none of those either in someone else's.
+    let (own, shared, oldest) = ("", "", "")
+    for space in spaces {
+        if opt_int_at(space, 2).is_some() { continue }
+        let id = text_at(space, 0)
+        if oldest.is_empty() { oldest = id.clone() }
+        if !bool_at(space, 1) {
+            if shared.is_empty() { shared = id }
+            continue
+        }
+        let is_owners = !select(mut s, "SELECT 1 FROM roles JOIN users ON users.id = roles.party_id WHERE roles.target_type = 'workspace' AND roles.target_id = ? AND roles.party_type = 'user' AND roles.role = 'admin' AND users.is_owner = 1", [txt(id)])?.is_empty()
+        if own.is_empty() && is_owners { own = id }
+    }
+    let target = if !own.is_empty() { own } else if !shared.is_empty() { shared } else { oldest }
+    // Without a Space in it, it's an ordinary one itself.
+    if target.is_empty() { return }
+
+    for space in spaces {
+        let id = text_at(space, 0)
+        let _ = write(mut s, "UPDATE workspaces SET parent_id = NULL WHERE id = ?", [txt(id)])?
+        change_paths(mut s, "/$home/$id/", "/$id/")?
+        if bool_at(space, 1) { continue }
+        // Whoever got into a shared Space through Home still does.
+        let _ = write(mut s, "INSERT OR IGNORE INTO roles(target_type, target_id, party_type, party_id, role) SELECT 'workspace', ?, party_type, party_id, role FROM roles WHERE target_type = 'workspace' AND target_id = ? AND role != 'none'", [txt(id), txt(home)])?
+    }
+    let _ = write(mut s, "UPDATE things SET workspace_id = ? WHERE workspace_id = ?", [txt(target), txt(home)])?
+    for thread in select(mut s, "SELECT id FROM workspaces WHERE parent_id = ?", [txt(home)])? {
+        let id = text_at(thread, 0)
+        let _ = write(mut s, "UPDATE workspaces SET parent_id = ? WHERE id = ?", [txt(target), txt(id)])?
+        change_paths(mut s, "/$home/$id/", "/$target/$id/")?
+    }
+    let _ = write(mut s, "UPDATE groups SET workspace_id = NULL WHERE workspace_id = ?", [txt(home)])?
+    let _ = write(mut s, "DELETE FROM invites WHERE workspace_id = ?", [txt(home)])?
+    let _ = write(mut s, "DELETE FROM roles WHERE target_type = 'workspace' AND target_id = ?", [txt(home)])?
+    write_one(mut s, "DELETE FROM workspaces WHERE id = ?", [txt(home)])?
 }
 
 priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { StoreError } {

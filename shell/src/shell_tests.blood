@@ -412,13 +412,14 @@ test "opening a workspace unfolds the way to it" {
     assert a.world.inside("claims", "ptc") && !a.world.inside("ptc", "claims")
 }
 
-test "Devices goes in the person's own workspace" {
+test "the window starts from the first Space, whoever's it is and whatever it is called" {
     let a = demo_app()
-    assert a.world.home() == "andre"
-    a.world.user = "Someone"
-    assert a.world.home() == "andre"
-    for w in mut a.world.workspaces { w.private = false }
-    assert a.world.home() == "global" && World {}.home() == ""
+    assert a.world.home() == "global"
+    a.world.workspaces.reverse()
+    assert a.world.home() == "ptc"
+    // Someone who only sees a folder starts there.
+    a.world.workspaces.retain({ w => w.id == "claims" })
+    assert a.world.home() == "claims" && World {}.home() == ""
 }
 
 test "a screenshot shows once it is unpacked, unless its page is gone" {

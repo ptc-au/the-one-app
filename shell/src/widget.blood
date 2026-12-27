@@ -158,10 +158,10 @@ fn state_card(mut v: ui.View<Msg>, word: str) {
     }
 }
 
-/// How many widgets there are, without the copies for Home.
+/// How many widgets there are, without their copies in the top workspace.
 fn World.widgets_once(w: World) -> u64 { let n: u64 = 0; for i in 0..w.widgets.len() { if !w.widgets[i].id.starts_with(COPY) && !w.needs_mac(i) { n += 1 } }; n }
 
-/// One line for all the widgets that can't show anything yet. How to set each of them up is on Home, in the app.
+/// One line for all the widgets that can't show anything yet. How to set each of them up is in the app.
 fn setup_row(mut v: ui.View<Msg>, n: u64, all: bool) {
     v.row("setup", ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         say(mut v, "t", setup_word(n, all), T2, 12.0)

@@ -187,17 +187,17 @@ test "a folder is made in the Space that was picked" {
         let t = Host.team()
         t.tap_in("ptc", "Claims")
         assert !t.shows("New Space")
-        t.choose(1)
+        t.choose(0)
         assert t.value("Inside") == "ptc / Claims" || t.value("Inside") == "Claims"
         t.write("Receipts")
         t.takes("Inside", "Home")
         t.tap("Create folder")
         let body = t.action()
-        assert body == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Receipts\"}" && t.shows("Shared with") && t.field().is_empty()
+        assert body == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Receipts\"}" && t.shows("Folder options") && t.field().is_empty()
         // Refused, so the name is still there to try again.
         assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Folder name") == "Receipts" && t.shows("You can't do that here")
         t.tap("Cancel")
-        assert t.shows("Shared with")
+        assert t.shows("Folder options")
         assert phone_close(t.h)
     }
 }
@@ -214,10 +214,10 @@ test "pages turn on the way in and out, but not with less motion or a finger" {
         assert phone_turn(t.h) == 0
         t.moving(ui.engine.EV_UP, a, b)
         // The old page is still there for its picture, and the new one comes with the next frame.
-        assert t.shows("Folders") && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        assert t.shows("Space options") && !t.shows("Folders") && t.value("Claims") == "1 item" && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
         assert phone_turn(t.h) == TURN_ON && phone_turn(t.h) == 0
         t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
-        assert !t.shows("Folders") && t.shows("Match receipts") && t.shows("Shared with")
+        assert t.shows("Folder options") && !t.shows("Space options") && t.shows("Match receipts") && !t.shows("Shared with")
         let (x, y) = t.find("Back") ?? (0.0, 0.0)
         t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
         t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
@@ -225,7 +225,7 @@ test "pages turn on the way in and out, but not with less motion or a finger" {
         t.frame()
         t.tap("Claims")
         assert phone_turn(t.h) == 0
-        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Folders") && phone_turn(t.h) == 0
+        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Space options") && !t.shows("Folders") && t.value("Claims") == "1 item" && phone_turn(t.h) == 0
         assert phone_close(t.h)
     }
 }

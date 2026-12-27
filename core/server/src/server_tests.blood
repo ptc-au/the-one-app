@@ -25,7 +25,7 @@ test "the first start makes the key, the owner's token, the workspaces and the T
                 assert snap.status == 200
                 let names = [text_or(w, "name", "") for w in list_in(snap.json, "workspaces")]
                 names.sort()
-                assert names == ["Home", "Kim", "family", "ptc"]
+                assert names == ["Kim", "family", "ptc"]
                 assert bool_at(find(snap.json, "workspaces", "name", "Kim"), "private") == .Some(true)
                 assert list_in(snap.json, "things").len() == 2
                 let secret = find(snap.json, "things", "name", "Made here")
@@ -51,7 +51,6 @@ test "workspaces and Things are made, changed and deleted, and people see only w
                 let snap = get("/api/shell/snapshot", owner).json
                 let own = id_of(find(snap, "workspaces", "name", "Kim"))
                 let family = id_of(find(snap, "workspaces", "name", "family"))
-                let root = id_of(find(snap, "workspaces", "name", "Home"))
                 let welcome = id_of(find(snap, "things", "name", "Welcome"))
 
                 let made = post("/api/workspaces", owner, "{\"parent\":${quoted(family)},\"name\":\"Trips\"}")
@@ -83,10 +82,11 @@ test "workspaces and Things are made, changed and deleted, and people see only w
                 assert !seen.text.contains(welcome)
                 assert seen.text.contains(plan)
 
-                // A role from the top workspace doesn't get past a private one either.
-                let lee = join(owner, root, "admin", "lee@example.com")
+                // A role from a Space doesn't get past a private folder in it either.
+                let closed = new_named(owner, new_space(owner, family, "Closed", true), "note", "Secret", "")
+                let lee = join(owner, family, "admin", "lee@example.com")
                 assert get("/api/things/${plan}", lee).status == 200
-                assert get("/api/things/${welcome}", lee).status == 404
+                for hidden in [closed, welcome.clone()] { assert get("/api/things/${hidden}", lee).status == 404 }
 
                 assert send(.Delete, "/api/things/${plan}", owner, "").status == 200
                 assert get("/api/things/${plan}", owner).status == 404
@@ -133,21 +133,21 @@ test "the Shell's actions share, close off, save, talk and tap" {
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
                 let snap = get("/api/shell/snapshot", owner).json
-                let root = id_of(find(snap, "workspaces", "name", "Home"))
                 let ptc = id_of(find(snap, "workspaces", "name", "ptc"))
+                let camps = new_space(owner, ptc, "Camps", false)
                 let welcome = id_of(find(snap, "things", "name", "Welcome"))
-                let sam = join(owner, root, "member", "sam@example.com")
-                assert get("/api/shell/snapshot", sam).text.contains(ptc)
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                assert get("/api/shell/snapshot", sam).text.contains(camps)
 
-                assert post("/api/shell/action", sam, "{\"action\":\"share.private\",\"id\":${quoted(ptc)},\"private\":true}").status == 403
-                let closed = post("/api/shell/action", owner, "{\"action\":\"share.private\",\"id\":${quoted(ptc)},\"private\":true}")
+                assert post("/api/shell/action", sam, "{\"action\":\"share.private\",\"id\":${quoted(camps)},\"private\":true}").status == 403
+                let closed = post("/api/shell/action", owner, "{\"action\":\"share.private\",\"id\":${quoted(camps)},\"private\":true}")
                 assert closed.status == 200
                 assert closed.text == "{\"ok\":true}"
-                assert !get("/api/shell/snapshot", sam).text.contains(ptc)
-                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(ptc)},\"name\":\"sam\",\"role\":\"viewer\"}").status == 200
-                assert get("/api/shell/snapshot", sam).text.contains(ptc)
-                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(ptc)},\"name\":\"kim\",\"role\":\"viewer\"}").status == 409
-                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(ptc)},\"name\":\"nobody\",\"role\":\"viewer\"}").status == 404
+                assert !get("/api/shell/snapshot", sam).text.contains(camps)
+                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(camps)},\"name\":\"sam\",\"role\":\"viewer\"}").status == 200
+                assert get("/api/shell/snapshot", sam).text.contains(camps)
+                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(camps)},\"name\":\"kim\",\"role\":\"viewer\"}").status == 409
+                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(camps)},\"name\":\"nobody\",\"role\":\"viewer\"}").status == 404
 
                 assert text_at(object_of(raw_at(find(snap, "widgets", "id", welcome), "layout", "{}")), "text") == .Some("medium: hello")
                 assert post("/api/shell/action", owner, "{\"action\":\"thing.save\",\"id\":${quoted(welcome)},\"toml\":\"text = \\\"bye\\\"\"}").status == 200
@@ -155,7 +155,7 @@ test "the Shell's actions share, close off, save, talk and tap" {
                 assert post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(welcome)},\"tap\":\"go\"}").status == 200
                 assert get("/api/shell/snapshot", owner).text.contains("tapped go")
 
-                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"chat\",\"name\":\"Fix it\",\"toml\":\"driver = \\\"d\\\"\"}").json)
+                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(camps)},\"type\":\"chat\",\"name\":\"Fix it\",\"toml\":\"driver = \\\"d\\\"\"}").json)
                 assert post("/api/shell/action", owner, "{\"action\":\"thread.send\",\"id\":${quoted(chat)},\"text\":\"started\"}").status == 200
                 assert post("/api/shell/action", owner, "{\"action\":\"thread.handoff\",\"id\":${quoted(chat)},\"device\":\"mac\"}").status == 200
                 let thread = find(get("/api/shell/snapshot", owner).json, "threads", "id", chat)
@@ -177,7 +177,7 @@ priv fn places_of(widgets: Vec<std.json.Value>, title: str) -> Vec<str> {
     [text_or(w, "workspace", "") for w in widgets if text_at(w, "title") == .Some(title.clone())]
 }
 
-test "a widget placed on home also shows in the top workspace, for those who can see it" {
+test "a widget placed on home also shows in its Space, for those who can see it" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -187,17 +187,16 @@ test "a widget placed on home also shows in the top workspace, for those who can
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
                 let snap = get("/api/shell/snapshot", owner).json
-                let root = id_of(find(snap, "workspaces", "name", "Home"))
-                let own = id_of(find(snap, "workspaces", "name", "Kim"))
-                let google = id_of(post("/api/workspaces", owner, "{\"name\":\"Google\",\"parent\":${quoted(own)}}").json)
+                let ptc = id_of(find(snap, "workspaces", "name", "ptc"))
+                let google = new_space(owner, ptc, "Google", true)
                 let calendar = add_widget(owner, google, "Calendar", "[\"home\", \"workspace\"]")
                 let hidden = add_widget(owner, google, "Tray", "[\"menu-bar\"]")
-                let top = add_widget(owner, root, "Top", "[\"home\"]")
+                let top = add_widget(owner, ptc, "Top", "[\"home\"]")
 
                 let widgets = list_in(get("/api/shell/snapshot", owner).json, "widgets")
-                assert places_of(widgets, "Calendar") == [google.clone(), root.clone()]
+                assert places_of(widgets, "Calendar") == [google.clone(), ptc.clone()]
                 assert places_of(widgets, "Tray") == [google.clone()]
-                assert places_of(widgets, "Top") == [root.clone()]
+                assert places_of(widgets, "Top") == [ptc.clone()]
                 let rows = [w.clone() for w in widgets if text_at(w, "title") == .Some("Calendar")]
                 for w in rows {
                     assert text_list(w, "placements") == ["home", "workspace"]
@@ -206,15 +205,15 @@ test "a widget placed on home also shows in the top workspace, for those who can
                 let ids = [id_of(w) for w in widgets]
                 for i in 0..ids.len() { for j in 0..i { assert ids[i] != ids[j] } }
 
-                // The row on Home takes taps, and both rows show what came of it.
+                // The row in the Space takes taps, and both rows show what came of it.
                 assert id_of(rows[0]) == calendar
                 assert post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(id_of(rows[1]))},\"tap\":\"go\"}").status == 200
                 let after_tap = [w.clone() for w in list_in(get("/api/shell/snapshot", owner).json, "widgets") if text_at(w, "title") == .Some("Calendar")]
                 assert after_tap.len() == 2
                 for w in after_tap { assert raw_at(w, "layout", "").contains("tapped go") }
 
-                // Being on Home shares nothing.
-                let sam = join(owner, root, "member", "sam@example.com")
+                // Being there shares nothing.
+                let sam = join(owner, ptc, "member", "sam@example.com")
                 let seen = get("/api/shell/snapshot", sam).text
                 assert seen.contains(top) && !seen.contains(calendar) && !seen.contains(hidden)
                 assert post("/api/shell/action", sam, "{\"action\":\"widget.action\",\"id\":${quoted(id_of(rows[1]))},\"tap\":\"go\"}").status == 404
@@ -2386,7 +2385,7 @@ priv fn work_meanwhile(port: u16, owner: str, device: TestDevice) -> Vec<str> ne
     let seen: Vec<str> = []
     let snap = call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json
     let note = id_of(find(snap, "things", "name", "Welcome"))
-    let home = id_of(find(snap, "workspaces", "name", "Home"))
+    let home = id_of(find(snap, "workspaces", "name", "Kim"))
     scope {
         let asking = fork { call_over_socket(port, "POST", "/api/rpc", owner, "{\"tool\":\"note_files\",\"thing_id\":${quoted(note)},\"input\":{\"device\":\"Linux Box\"}}") }
         let request_id: str = ""
@@ -2725,18 +2724,18 @@ test "making a workspace takes the editor role in every way there is, and only p
 
                 // Someone who's in no shared workspace still has their own, and can make another.
                 assert post("/api/shell/action", owner, share_action(ptc, "sam", "none")).status == 200
-                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Home"]
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Sam"]
                 assert act(sam, "workspace.new", "", "\"name\":\" \"").status == 400
                 let made = act(sam, "workspace.new", "", "\"name\":\"Studio\"")
                 assert made.status == 200
                 let home = id_of(made.json)
-                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Home", "Studio"] && member_role(sam, home, "sam") == "admin"
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Sam", "Studio"] && member_role(sam, home, "sam") == "admin"
                 let own = id_of(act(sam, "thing.new", home, "\"type\":\"chat\",\"name\":\"Mine\",\"config\":{\"driver\":\"d\"}").json)
                 assert seen_in(sam, "threads", own) && !seen_in(lee, "workspaces", home)
                 let before = app.with_core(|mut c: Core| -> u64 { c.store.list_workspaces()?.len() })?
                 for token in [agent.clone(), agent_in(sam, own)] {
-                    assert act(token, "workspace.new", "", "\"name\":\"Home\"").status == 403
-                    assert post("/api/workspaces", token, "{\"name\":\"Home\"}").status == 403
+                    assert act(token, "workspace.new", "", "\"name\":\"Mine\"").status == 403
+                    assert post("/api/workspaces", token, "{\"name\":\"Mine\"}").status == 403
                 }
                 // Nothing but a workspace goes there.
                 assert act(sam, "thing.new", "", "\"type\":\"note\",\"name\":\"x\"").status == 404

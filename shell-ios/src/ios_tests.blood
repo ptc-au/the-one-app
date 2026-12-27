@@ -176,7 +176,7 @@ test "the first screen is one Space, with its widgets, threads, Things and folde
         // What another Space has is one tap away.
         for gone in ["Match receipts", "Claims", "claims.db", "Things", "Threads", "Devices", "Back", "the One App"] { assert !t.shows(gone) }
         t.tap("ptc")
-        assert t.shows("Match receipts") && t.shows("Folders") && t.value("Claims") == "1 item" && t.count("ptc") == 2 && t.count("Home") == 1
+        assert t.shows("Match receipts") && !t.shows("Folders") && t.value("Claims") == "1 item" && t.count("ptc") == 2 && t.count("Home") == 1
         for gone in ["Checks", "Fix grants", "Agent Board", "MacBook Air", "Back"] { assert !t.shows(gone) }
         assert phone_close(t.h)
     }
@@ -269,11 +269,9 @@ test "widgets act at once, and sharing asks first" {
         let t = Host.ready()
         t.tap("Run again")
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
-        // One at the top has nothing above it to share with.
-        assert !t.shows("Private folder")
         t.tap_in("ptc", "Claims")
         assert !t.shows("Private folder")
-        t.tap("Shared with (2)")
+        t.choose(2)
         t.tap("Private folder")
         t.yes("Make 'Claims' private?", "Make private")
         assert t.action() == "{\"action\":\"share.private\",\"id\":\"claims\",\"private\":true}"
@@ -283,14 +281,14 @@ test "widgets act at once, and sharing asks first" {
     }
 }
 
-test "a workspace is shared from its page" {
+test "a folder is shared from its settings" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap_in("ptc", "Claims")
-        // Folded away until it is asked for.
-        assert !t.shows("Priya") && !t.shows("Add a person or group") && t.value("Shared with (2)") == "Collapsed"
-        t.tap("Shared with (2)")
-        assert t.value("Shared with (2)") == "Expanded"
+        // Its page says nothing about it.
+        assert !t.shows("Priya") && !t.shows("Add a person or group") && !t.shows("Shared with (2)")
+        t.choose(2)
+        assert t.shows("Shared with (2)") && t.value("Priya") == "Member"
         t.update(.Role { name: "Priya", role: "editor" })
         let body = t.action()
         assert body == "{\"action\":\"share.set\",\"id\":\"claims\",\"name\":\"Priya\",\"role\":\"editor\"}" && t.done(body) && t.world(SNAPSHOT)
@@ -468,7 +466,7 @@ test "instructions open as text to read" {
         assert t.shows("Be kind")
         assert t.shows("Agent instructions")
         t.tap("More")
-        let _ = t.picks("", ["Copy", "Select text", "Share", "Move to…", "Delete!"], 0)
+        let _ = t.picks("", ["Copy", "Select text", "Share text", "Share", "Move to…", "Delete!"], 0)
         assert t.url() == "${COPY_URL}Be **kind**" && t.shows("Copied")
         assert phone_close(t.h)
     }

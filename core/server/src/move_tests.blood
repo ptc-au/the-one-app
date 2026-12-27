@@ -28,9 +28,8 @@ test "a new workspace is a Space at the top and a Folder inside another" {
                 assert kind_and_parent(owner, folder) == ("folder", space.clone())
                 assert kind_and_parent(owner, deep) == ("folder", folder.clone())
 
-                // The shared Spaces are in the network's top workspace, and are Spaces all the same.
-                let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
-                assert kind_and_parent(owner, home) == ("workspace", "") && kind_and_parent(owner, ptc) == ("workspace", "")
+                let (own, ptc) = (workspace_named(owner, "Kim"), workspace_named(owner, "ptc"))
+                assert kind_and_parent(owner, own) == ("workspace", "") && kind_and_parent(owner, ptc) == ("workspace", "")
                 assert kind_and_parent(owner, new_space(owner, ptc, "Camps", false)) == ("folder", ptc.clone())
                 for w in list_in(snap(owner), "workspaces") { assert text_or(w, "kind", "") == "workspace" || text_or(w, "kind", "") == "folder" }
 
@@ -51,7 +50,7 @@ test "Things, threads and Folders move to another Space or Folder, and Spaces st
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
-                let (home, ptc, family) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"), workspace_named(owner, "family"))
+                let (own, ptc, family) = (workspace_named(owner, "Kim"), workspace_named(owner, "ptc"), workspace_named(owner, "family"))
                 let trips = new_space(owner, "", "Trips", false)
                 let folder = new_space(owner, ptc, "Camps", false)
                 let (inner, deep) = (new_space(owner, folder, "Inner", false), new_space(owner, folder, "Deep", false))
@@ -70,9 +69,9 @@ test "Things, threads and Folders move to another Space or Folder, and Spaces st
                 for to in [folder.clone(), inner.clone(), deep.clone(), chat.clone(), link.clone()] { assert move_in_shell(owner, folder, to) == 400 }
                 assert move_in_shell(owner, link, chat) == 400 && move_in_shell(owner, link, "nowhere") == 404 && move_in_shell(owner, "nowhere", ptc) == 404
                 assert act(owner, "thing.move", link, "").status == 400
-                // A Space stays one, also in the network's top workspace, and a Folder doesn't become one.
-                for space in [home.clone(), ptc.clone(), trips.clone()] { assert move_in_shell(owner, space, family) == 400 }
-                assert move_in_shell(owner, folder, home) == 400
+                // A Space stays one, and a Folder goes in any of them.
+                for space in [own.clone(), ptc.clone(), trips.clone()] { assert move_in_shell(owner, space, family) == 400 }
+                for to in [own.clone(), ptc.clone()] { assert move_in_shell(owner, folder, to) == 200 && kind_and_parent(owner, folder) == ("folder", to.clone()) }
                 assert kind_and_parent(owner, folder) == ("folder", ptc.clone()) && kind_and_parent(owner, ptc) == ("workspace", "") && kind_and_parent(owner, trips) == ("workspace", "")
 
                 // What's inside a Folder goes with it.

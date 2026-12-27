@@ -130,7 +130,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
         ("Connect a computer", "", Msg.Connect { on: true }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
-        if msg is .Name { kind, .. } && kind == FOLDER && (!a.may_change(a.workspace) || a.world.is_top(a.workspace)) { continue }
+        if msg is .Name { kind, .. } && kind == FOLDER && !a.may_change(a.workspace) { continue }
         all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
     }
     // What is open can be renamed and put away from here too.
@@ -145,8 +145,8 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         let w = a.world.workspaces[i]
         all.push(Found { title: "Rename ${a.place_word(w.id)}", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
         // In a thread, that one is what is meant.
-        if !a.world.is_top(w.id) { all.push(Found { title: "Move ${a.place_word(w.id)} to…", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .MoveOpen { id: w.id.clone() } }) }
-        if !a.world.is_top(w.id) { all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
+        if a.place_word(w.id) == "folder" { all.push(Found { title: "Move folder to…", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .MoveOpen { id: w.id.clone() } }) }
+        all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } })
     }
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { .. } | .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }

@@ -300,9 +300,9 @@ test "a second tap never asks the server twice" {
         t.press(x, y)
         assert t.action().contains("\"tap\":\"rerun\"") && t.action().is_empty() && t.disabled("Run again")
         t.update(.Go { place: .Workspace, id: "claims" })
-        t.update(.Fold { key: "sharing-claims" })
-        t.update(.SetPrivate { workspace: "claims", on: true })
-        t.update(.SetPrivate { workspace: "claims", on: true })
+        t.update(.Open { sheet: .SpaceSettings })
+        t.update(.SetPrivate { id: "claims", on: true })
+        t.update(.SetPrivate { id: "claims", on: true })
         assert t.action().contains("share.private") && t.action().is_empty()
         for _ in 0..2 { t.update(.Role { name: "Priya", role: "editor" }) }
         t.frame()

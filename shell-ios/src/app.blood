@@ -8,7 +8,7 @@ namespace one.shell_ios
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Spaces, Rename, Server, Models, Move, Icon }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread }
 /// Something with a list of choices.
@@ -21,36 +21,37 @@ pub enum Msg {
     OpenThing { id: str }
     /// What can be done with the open Thing.
     ThingMenu
+    /// Asks before what the open sheet shares becomes private, or stops being that. `SetPrivate` is the yes.
     Private { on: bool }
-    SetPrivate { workspace: str, on: bool }
-    /// Gives someone a role in the open workspace.
+    SetPrivate { id: str, on: bool }
+    /// Gives someone a role in what the open sheet shares.
     Role { name: str, role: str }
     AddPerson
     /// Opens the sheet for a new Space, at the top level.
     NewSpace
     /// Asks for the name of a new Space or folder, or makes it once there is one.
     NewWorkspace
-    /// Gives the open workspace the name that was typed.
+    /// Gives a Space or folder the name that was typed in its settings, which stay open.
     RenameSpace
+    /// The same, and then closes them.
+    SettingsDone
     /// Asks for another name for a thread from its row in a list.
     RenameRow { thread: str }
     /// What else can be done with the open Space or folder.
     WorkspaceMenu
-    /// Shows who the open Space or folder is shared with, ready to type someone's name.
-    ShareSpace
+    /// Opens the sheet that says who a Thing is shared with.
+    ShareThing { id: str }
     /// Opens the sheet that asks where a Thing, a thread or a folder should go, and takes it there.
     MoveTo { id: str }
     Move { id: str, to: str }
-    /// Opens the sheet with the icons a Space can have.
-    IconOf { id: str }
-    /// Gives the Space that sheet is about this icon, or the usual one when it is empty. In the sheet for a new Space it picks
-    /// the icon, and a second tap on the same one takes that back.
+    /// Gives the Space whose settings are open this icon. In the sheet for a new Space it picks the icon, and a second tap on
+    /// the same one takes that back.
     TakeIcon { icon: str }
     /// Asks before a Thing or a workspace goes, and `DeleteNow` is the yes.
     Delete { id: str }
     DeleteNow { action: str, id: str }
     Unshare { name: str }
-    UnshareNow { workspace: str, name: str }
+    UnshareNow { id: str, name: str }
     /// One step back: out of a sheet, or to what the open page was opened from.
     Back
     Latest
@@ -260,10 +261,12 @@ pub struct App {
     /// The first message of a new thread.
     prompt: str = ""
     search: str = ""
-    /// Who to share the open workspace with.
+    /// Who to share with, while the name is typed.
     person: str = ""
-    /// The name of a new workspace while it is typed.
+    /// The name of a new workspace while it is typed, or of the one whose settings are open.
     space: str = ""
+    /// The name that one has without what was typed, or empty when the server refused the last one.
+    space_was: str = ""
     /// The icon picked for a new Space, or empty.
     icon: str = ""
     /// The workspace the new one goes in, or empty for the top level.
@@ -272,7 +275,7 @@ pub struct App {
     under: Sheet = .Closed
     /// What is typed to search the models, or the places something can move to.
     find: str = ""
-    /// What the sheet for moving, or the one for an icon, is about.
+    /// What the sheet for moving, for sharing or for the settings of a Space or folder is about.
     moving: str = ""
     /// What new threads start with.
     driver: str = ""
@@ -326,7 +329,7 @@ pub struct App {
     /// How much further what scrolls on a card can go down.
     below: f32 = 0.0
     name: str = ""
-    /// The thread that gets the name in the sheet for that, or empty when it is for the open workspace.
+    /// The thread that gets the name in the sheet for that, or empty for the open one.
     renaming: str = ""
     secret: str = ""
     /// The request `secret` was typed for, so it can never go to another one.
@@ -758,7 +761,9 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
         }
         "workspace.rename" => {
             a.seen = ""
-            if a.sheet == .Closed && a.open_workspace() == id { a.space = text_at(failed, "name"); a.sheet = .Rename }
+            if a.sheet == .Closed && a.open_workspace() == id { a.open_sheet(.SpaceSettings); a.space = text_at(failed, "name") }
+            // What was typed is still there, and can be saved again.
+            if a.sheet == .SpaceSettings && a.moving == id { a.space_was = "" }
         }
         "workspace.new" => if a.space.is_empty() {
             a.space = text_at(failed, "name")
@@ -768,7 +773,7 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
         "secret.submit" => a.saving = false
         // The next snapshot says which device it is on, where it is, or which icon it has.
         "thing.save" | "thing.favorite" | "thread.favorite" | "thing.move" | "workspace.icon" => a.seen = ""
-        "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
+        "share.add" => if a.person.is_empty() && a.shared_here() is .Some(x) && x.id == id { a.person = text_at(failed, "name") }
         _ => ()
     }
 }
@@ -798,8 +803,14 @@ pub fn App.settle(mut a: App, live: bool) {
         a.settle_in()
         if a.here() != .Thread && !a.thread.is_empty() { a.open_thread("") }
         for id in a.open_folders() { if a.world.workspace_ix(id) is .None { let _ = a.unfolded.remove(folder_key(id)) } }
-        // What was about to move or to get another icon is gone.
-        if (a.sheet == .Move || a.sheet == .Icon) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.sheet = .Closed; a.typing = .Nothing }
+        // What the sheet is about is gone.
+        if (a.sheet == .Move || a.sheet == .SpaceSettings || a.sheet == .Share) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.leave_settings(); a.sheet = .Closed; a.typing = .Nothing }
+        // Someone else may have changed the name, which only what was typed here goes before.
+        if a.sheet == .SpaceSettings && a.doing("rename/${a.moving}").is_empty() && a.world.workspace_ix(a.moving) is .Some(i) {
+            let name = a.world.workspaces[i].name.clone()
+            if a.space == a.space_was { a.space = name.clone() }
+            a.space_was = name
+        }
     }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
     // The question that was being answered is gone.
@@ -951,6 +962,7 @@ fn App.drop_secret(mut a: App) {
 }
 
 fn App.open_thread(mut a: App, id: str) {
+    a.leave_settings()
     a.unswipe()
     a.unpull()
     a.drop_secret()
@@ -985,9 +997,9 @@ pub fn App.open_workspace(a: App) -> str { match a.here() { .Root => a.space_id(
 pub fn App.deep(a: App) -> bool { a.sheet != .Closed || a.starting || !a.trail.is_empty() }
 
 fn App.go(mut a: App, place: Place, id: str) {
+    a.leave_settings()
     a.typing = .Nothing
     a.sheet = .Closed
-    a.person = ""
     if place == .Workspace && a.world.is_space(id) { a.trail = []; a.workspace = id.clone(); a.search = "" }
     else if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
@@ -1044,7 +1056,8 @@ fn App.back(mut a: App) {
     a.typing = .Nothing
     if a.sheet != .Closed {
         let next = a.below()
-        if a.sheet == .Space || a.sheet == .Rename { a.space = ""; a.icon = "" }
+        a.leave_settings()
+        if a.sheet == .Space { a.space = ""; a.icon = "" }
         if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
         a.sheet = next
         // Back to where they were typing.
@@ -1058,9 +1071,14 @@ fn App.back(mut a: App) {
         return
     }
     a.trail.truncate(a.trail.len() - std.num.min(a.trail.len(), 1))
-    a.person = ""
     a.open_thread(if a.here() == .Thread { a.here_id() } else { "" })
     a.settle_in()
+}
+
+/// Drops what was typed in the settings of a Space or folder, or to share something, so it can't turn up in another sheet.
+fn App.leave_settings(mut a: App) {
+    if a.sheet == .SpaceSettings { a.space = ""; a.space_was = "" }
+    a.person = ""
 }
 
 /// The sheet that is under the open one, which goes back to it.
@@ -1266,14 +1284,9 @@ fn App.workspace_menu(mut a: App) {
     let .Some(i) = a.world.workspace_ix(id) else { return }
     if !a.doing("gone/$id").is_empty() { return }
     a.typing = .Nothing
-    let is_folder = a.world.workspaces[i].is_folder()
-    let word = space_word(is_folder)
-    let items: Vec<Item> = [Item { label: "Rename $word", symbol: "pencil", msg: .Open { sheet: .Rename } }]
-    if !is_folder { items.push(Item { label: "Change icon", symbol: space_symbol(a.world.workspaces[i].icon), msg: .IconOf { id: id.clone() } }) }
-    items.push(Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } })
+    let items: Vec<Item> = [Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }]
     if a.can_move(id) { items.push(a.move_item(id)) }
-    items.push(Item { label: "Share", symbol: "person.2", msg: .ShareSpace })
-    items.push(Item { label: "Delete $word", symbol: "trash", msg: .Delete { id }, danger: true })
+    items.push(Item { label: if a.world.workspaces[i].is_folder() { "Folder settings" } else { "Space settings" }, symbol: "gearshape", msg: .Open { sheet: .SpaceSettings } })
     a.menu("", .None, items)
 }
 
@@ -1287,10 +1300,11 @@ fn App.thing_menu(mut a: App) {
     if !note.is_empty() {
         items.push(Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: note.clone() } })
         items.push(Item { label: "Select text", symbol: "character.cursor.ibeam", msg: .SelectText { text: note.clone(), manner: if a.world.things[i].is_code() { .Mono } else { .Reply } } })
-        items.push(Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: note } })
+        items.push(Item { label: "Share text", symbol: "square.and.arrow.up", msg: .ShareText { text: note } })
     }
     let apart = !items.is_empty()
-    if a.can_move(id) { let one = a.move_item(id); one.apart = apart; items.push(move one) }
+    items.push(Item { label: "Share", symbol: "person.2", msg: .ShareThing { id: id.clone() }, apart })
+    if a.can_move(id) { items.push(a.move_item(id)) }
     items.push(Item { label: "Delete", symbol: "trash", msg: .Delete { id }, danger: true, apart })
     a.menu("", .None, items)
 }
@@ -1323,12 +1337,11 @@ fn App.move_there(mut a: App, id: str, to: str) {
 /// The screen shows the new icon at once. The next snapshot has the old one again when the server didn't take it.
 fn App.take_icon(mut a: App, icon: str) {
     if a.sheet == .Space { a.icon = if a.icon == icon { "" } else { icon.clone() }; return }
-    if a.sheet != .Icon { return }
+    if a.sheet != .SpaceSettings { return }
     let id = a.moving.clone()
     let .Some(i) = a.world.workspace_ix(id) else { return }
     if icon != a.world.workspaces[i].icon && !a.act("workspace.icon", id, ",\"icon\":${quoted(icon)}") { return }
     a.world.workspaces[i].icon = icon.clone()
-    a.back()
 }
 
 /// Opens the choices of a setting where it stands.
@@ -1388,10 +1401,11 @@ fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
         items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
         if a.can_move(id) { items.push(a.move_item(id)) }
         items.push(Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: id.clone() } })
-    } else if a.can_move(id) {
-        let one = a.move_item(id)
-        one.apart = true
-        items.push(move one)
+    } else {
+        // Whoever owns a computer has the say over it, so it isn't shared.
+        let shares = a.shared(id) is .Some(_)
+        if shares { items.push(Item { label: "Share", symbol: "person.2", msg: .ShareThing { id: id.clone() }, apart: true }) }
+        if a.can_move(id) { let one = a.move_item(id); one.apart = !shares; items.push(move one) }
     }
     a.bump()
     // A row goes from edge to edge, and what lights up in it doesn't. A tile is all of it.
@@ -1441,16 +1455,17 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .ThingMenu => a.thing_menu()
         .Private { on } => {
-            let id = a.open_workspace()
-            let .Some(i) = a.world.workspace_ix(id) else { return }
-            let (name, up) = (a.world.workspaces[i].name.clone(), a.world.path(a.world.workspaces[i].parent))
-            if on { a.ask("Make '$name' private?", "People who can see it because of $up will lose access.", "Make private", .SetPrivate { workspace: id, on }) }
-            else { a.ask("Share '$name' with $up?", "Everyone with access to $up will be able to see it.", "Share", .SetPrivate { workspace: id, on }, false) }
+            let .Some(x) = a.shared_here() else { return }
+            let (id, name, up) = (x.id.clone(), x.name.clone(), x.up.clone())
+            // Over a Space there is nothing but the server itself, whose owners get into every one that isn't private.
+            if on { a.ask("Make '$name' private?", if up.is_empty() { "The server's owners will lose access, unless it is shared with them." } else { "People who can see it because of $up will lose access." }, "Make private", .SetPrivate { id, on }) }
+            else if up.is_empty() { a.ask("Stop keeping '$name' private?", "The server's owners will be able to see it.", "Stop", .SetPrivate { id, on }, false) }
+            else { a.ask("Share '$name' with $up?", "Everyone with access to $up will be able to see it.", "Share", .SetPrivate { id, on }, false) }
         }
-        .SetPrivate { workspace, on } => { let _ = a.act("share.private", workspace, ",\"private\":$on") }
+        .SetPrivate { id, on } => { let _ = a.act("share.private", id, ",\"private\":$on") }
         .Role { name, role } => {
-            let id = a.open_workspace()
-            if a.act("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") { let _ = a.unfolded.remove("person-$name") }
+            let .Some(x) = a.shared_here() else { return }
+            if a.act("share.set", x.id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") { let _ = a.unfolded.remove("person-$name") }
         }
         .NewWorkspace => {
             let name = a.space.trim()
@@ -1467,56 +1482,44 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 if a.sheet == .Space { a.sheet = .Closed }
             }
         }
-        .RenameSpace => {
-            let id = a.open_workspace()
-            let name = a.space.trim()
-            let .Some(i) = a.world.workspace_ix(id) else { return }
-            if name.is_empty() || (name != a.world.workspaces[i].name && !a.act("workspace.rename", id, ",\"name\":${quoted(name)}")) { return }
-            a.world.workspaces[i].name = name
-            a.space = ""
-            a.typing = .Nothing
-            a.sheet = .Closed
-        }
+        .RenameSpace => { let _ = a.rename_space() }
+        .SettingsDone => if a.rename_space() { a.back() }
         .RenameRow { thread } => {
             let .Some(i) = a.world.thread_ix(thread) else { return }
             a.open_sheet(.Rename)
-            a.space = ""
             a.renaming = thread.clone()
             a.name = a.world.threads[i].title.clone()
             a.typing = .Name
         }
         .NewSpace => { a.open_sheet(.Space); a.above = "" }
         .WorkspaceMenu => a.workspace_menu()
-        .ShareSpace => { a.search = ""; let _ = a.unfolded.insert("sharing-${a.open_workspace()}"); a.typing = .Person }
+        .ShareThing { id } => if a.world.thing_ix(id) is .Some(_) && a.shared(id) is .Some(_) { a.open_sheet(.Share); a.moving = id }
         .MoveTo { id } => if !a.places_for(id).is_empty() { a.open_sheet(.Move); a.moving = id }
-        .IconOf { id } => if a.world.workspace_ix(id) is .Some(i) && !a.world.workspaces[i].is_folder() { a.open_sheet(.Icon); a.moving = id }
         .TakeIcon { icon } => a.take_icon(icon)
         .Move { id, to } => { if a.sheet == .Move { a.back() }; a.move_there(id, to) }
         .Delete { id } => a.ask_delete(id)
-        .DeleteNow { action, id } => { let _ = a.act(action, id, "") }
+        .DeleteNow { action, id } => {
+            // Its page says that it goes.
+            if a.act(action, id, "") && a.sheet == .SpaceSettings && a.moving == id { a.back() }
+        }
         .AddPerson => {
             let name = a.person.trim()
+            let .Some(x) = a.shared_here() else { return }
             if name.is_empty() || !a.reachable() { return }
-            let id = a.open_workspace()
-            a.core("share.add", id, ",\"name\":${quoted(name)},\"role\":\"member\"")
+            a.core("share.add", x.id, ",\"name\":${quoted(name)},\"role\":\"member\"")
             a.person = ""
             a.typing = .Nothing
         }
         .Unshare { name } => {
-            let id = a.open_workspace()
-            let .Some(i) = a.world.workspace_ix(id) else { return }
-            a.ask("Remove '$name'?", "They lose the role they were given in ${a.world.workspaces[i].name}.", "Remove", .UnshareNow { workspace: id, name })
+            let .Some(x) = a.shared_here() else { return }
+            a.ask("Remove '$name'?", "They lose the role they were given in ${x.name}.", "Remove", .UnshareNow { id: x.id.clone(), name })
         }
-        .UnshareNow { workspace, name } => { let _ = a.act("share.remove", workspace, ",\"name\":${quoted(name)}") }
+        .UnshareNow { id, name } => { let _ = a.act("share.remove", id, ",\"name\":${quoted(name)}") }
         .Back => a.back()
         .Latest => a.follow = true
         // What was tapped stays where it is.
         .Fold { key } => {
-            if !a.unfolded.insert(key.clone()) {
-                let _ = a.unfolded.remove(key)
-                // The field for someone's name folds away with the people.
-                if a.typing == .Person && key.starts_with("sharing-") { a.typing = .Nothing }
-            }
+            if !a.unfolded.insert(key.clone()) { let _ = a.unfolded.remove(key) }
             a.follow = false
             a.unread = ""
         }
@@ -1893,6 +1896,7 @@ pub fn App.problem(a: App, driver: str, device: str) -> str {
 }
 
 fn App.open_sheet(mut a: App, sheet: Sheet) {
+    a.leave_settings()
     a.typing = .Nothing
     a.renaming = ""
     a.unpull()
@@ -1900,7 +1904,10 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.icon = ""; a.above = a.open_workspace(); a.typing = .Space }
-    if sheet == .Rename { if a.world.workspace_ix(a.open_workspace()) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.typing = .Space } }
+    if sheet == .SpaceSettings {
+        a.moving = a.open_workspace()
+        if a.world.workspace_ix(a.moving) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.space_was = a.space.clone() }
+    }
     if sheet == .Server { a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.threads[i].title.clone() } }
     if sheet != .New { return }
@@ -2124,6 +2131,46 @@ fn App.rename(mut a: App) {
     a.world.threads[i].title = name
     a.seen = ""
 }
+
+/// Whether the settings of a Space or folder have another name in them than it has.
+fn App.renames(a: App) -> bool { !a.space.trim().is_empty() && a.space.trim() != a.space_was }
+
+/// Gives a Space or folder the name typed in its settings. False when there is one and the server can't be asked now.
+fn App.rename_space(mut a: App) -> bool {
+    if a.sheet != .SpaceSettings { return false }
+    if a.renames() {
+        let (id, name) = (a.moving.clone(), a.space.trim())
+        if !a.act("workspace.rename", id, ",\"name\":${quoted(name)}") { return false }
+        if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].name = name.clone() }
+        a.space_was = name
+    }
+    a.space = a.space_was.clone()
+    a.typing = .Nothing
+    true
+}
+
+// --- Sharing ---
+
+/// Something that people have roles in. `word` is "Space" or "folder", and empty for a Thing. `up` is where it is, from which it
+/// takes its people unless it is private, which a Thing never is.
+struct Shared { id: str, name: str, word: str, up: str, private: bool, members: Vec<Member> }
+
+/// How a Space, a folder or a Thing is shared. `.None` for a computer, which only its owner has a say over.
+fn App.shared(a: App, id: str) -> Option<Shared> {
+    let own = [m.clone() for m in a.world.members if m.workspace == id]
+    if a.world.workspace_ix(id) is .Some(i) {
+        let x = a.world.workspaces[i]
+        return .Some(Shared { id: id.clone(), name: x.name.clone(), word: space_word(x.is_folder()), up: a.world.path(x.parent), private: x.private, members: own })
+    }
+    let .Some(i) = a.world.thing_ix(id) else { return .None }
+    let t = a.world.things[i]
+    if t.computer is .Some(_) { return .None }
+    // Whoever gets into the place of a Thing sees it too.
+    for m in a.world.members { if m.workspace == t.workspace && !own.any({ x => x.name == m.name }) { own.push(Member { inherited: true, ..m.clone() }) } }
+    .Some(Shared { id: id.clone(), name: t.name.clone(), word: "", up: a.world.path(t.workspace), private: false, members: own })
+}
+/// What the open sheet shares.
+fn App.shared_here(a: App) -> Option<Shared> { if a.sheet == .SpaceSettings || a.sheet == .Share { a.shared(a.moving) } else { .None } }
 
 fn App.start(mut a: App) {
     if a.starting || !a.reachable() { return }

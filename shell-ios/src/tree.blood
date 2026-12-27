@@ -370,8 +370,8 @@ fn App.things_in(a: App, id: str) -> Vec<u64> {
     out
 }
 
-/// Everything in a Space or folder: its widgets, the favorites from anywhere in it, its threads and Things, its folders, its archive,
-/// and who can see it.
+/// Everything in a Space or folder: its widgets, the favorites from anywhere in it, one list of its threads, Things and folders, and its
+/// archive. Who it is shared with is in its settings.
 fn inside_of(a: App, mut v: ui.View<Msg>, at: u64, w: f32) {
     let x = a.world.workspaces[at]
     let empty = true
@@ -392,24 +392,19 @@ fn inside_of(a: App, mut v: ui.View<Msg>, at: u64, w: f32) {
     }
     let threads = [i for i in a.threads_in(x.id) if !a.world.threads[i].favorite]
     let things = [i for i in a.things_in(x.id) if !a.world.things[i].favorite]
+    let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == x.id]
     let count = threads.len() + things.len()
-    if count > 0 {
+    if count > 0 || !below.is_empty() {
         empty = false
         // Without a heading, the gap shows where the favorites end.
         v.spacer("all-gap", px(1.0), px(if has_favorites { 14.0 } else { 8.0 }))
         contents(a, mut v, threads, things, count, w)
-    }
-    let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == x.id]
-    if !below.is_empty() {
-        empty = false
-        caption(mut v, "below", "Folders")
         let tallies = a.tallies()
         for i in below { folder_row(a, mut v, i, tallies, w) }
     }
     if empty { none_yet(mut v, "Nothing in this ${space_word(x.is_folder())} yet") }
     v.spacer("more-gap", px(1.0), px(10.0))
     archive(a, mut v, x.id, w)
-    sharing(a, mut v, x, a.world.path(x.parent), w)
 }
 
 /// The favorites, two next to each other, or one where the text is too large for that.
@@ -493,40 +488,4 @@ fn archived_row(a: App, mut v: ui.View<Msg>, x: Archived, w: f32, place: str = "
         v.space()
         text_button(mut v, "go", word, .Restore { id: x.id.clone() }, if on { T1 } else { T2 }, "$word '${x.title}'", on)
     }
-}
-
-pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
-
-/// Who can see a workspace, and what they can do in it, folded away until it is asked for.
-fn sharing(a: App, mut v: ui.View<Msg>, x: Workspace, up: str, w: f32) {
-    let n = [m.name.clone() for m in a.world.members if m.workspace == x.id].len()
-    if !folder(a, mut v, "sharing-${x.id}", if n == 0 { "Shared with" } else { "Shared with ($n)" }) { return }
-    for m in a.world.members {
-        if m.workspace != x.id { continue }
-        let key = "person-${m.name}"
-        let open = a.unfolded.contains(key)
-        let doing = a.doing("role/${x.id}/${m.name}")
-        let word = match doing { "" => plain_words(m.role), "share.remove" => "Removing…", _ => "Saving…" }
-        list_row(mut v, key, m.name, word, TOUCH, .Fold { key: key.clone() }) { mut v =>
-            line(mut v, "n", m.name, w - 110.0)
-            v.space()
-            say(mut v, "r", word, EDGE, 14.0)
-        }
-        if !open { continue }
-        v.col("roles-${m.name}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
-            roles(mut v, m.name, m.role, w, doing.is_empty())
-            if m.inherited { say(mut v, "from", "From $up", T2, 13.0) }
-            else { text_button(mut v, "remove", "Remove", .Unshare { name: m.name.clone() }, BAD) }
-        }
-    }
-    v.row("add", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(SIDE, 6.0) }) { mut v =>
-        let some = !a.person.trim().is_empty()
-        let room = if some { w - 40.0 - v.measure_text("Add", font(v, 15.0, ui.FACE_MEDIUM)) } else { w }
-        field(a, mut v, "f", "Add a person or group", a.person, room, .Person)
-        if some { button(mut v, "go", "Add", .Main, .AddPerson) }
-    }
-    // Private means not taking access from the workspace above, so one at the top has nothing to switch.
-    if up.is_empty() { return }
-    let on = a.doing("private/${x.id}").is_empty()
-    switch_row(mut v, "Private", "Private ${space_word(x.is_folder())}", if on { "Not shared with $up" } else { "Saving…" }, x.private, on, w, SIDE, .Private { on: !x.private })
 }

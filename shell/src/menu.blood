@@ -81,7 +81,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             }
             if a.may_share(id) && !a.has_share_button(id) { out.push(act("Share", .Share { target: id.clone() })) }
             if a.may_change(id) && a.place_word(id) == "folder" { out.push(move_choice(id)) }
-            if a.may_change(id) && !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
+            if a.may_change(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
         // Drawn as a grid, but the keys go over these rows like in any menu.
         .SpaceIcon => {
@@ -231,19 +231,19 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if a.areas[a.at].panes().len() > 1 { out.push(act("Close pane", .CloseTab { group, tab })) } else if is_loose(a.areas[a.at].owner) { out.push(act("Close", .CloseHere)) }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
             if t.view is .Unit { thing } && !machine && a.may_change(thing) { out.push(act("Archive", .DeleteThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(act("Archive ${a.place_word(workspace)}", .DeleteWorkspace { id: workspace.clone() })) }
+            if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Archive ${a.place_word(workspace)}", .DeleteWorkspace { id: workspace.clone() })) }
         }
         .NewThing => {
             out.push(with_mark(thing_mark("browser-profile", ""), act("Browser tab", .BrowserHere)))
             out.push(with_mark(thing_mark("terminal", ""), act("Terminal", .NewTerminal)))
             for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone(), workspace: m.workspace.clone() }))) }
             let home = if m.workspace.is_empty() { a.workspace } else { m.workspace }
-            if !a.world.is_top(home) { out.push(with_mark(thing_mark("folder", ""), act("Folder", .Name { kind: FOLDER, workspace: home.clone() }))) }
+            out.push(with_mark(thing_mark("folder", ""), act("Folder", .Name { kind: FOLDER, workspace: home.clone() })))
             out.push(a.connect_choice())
         }
         .Archived => {
             out.push(act("Open", .OpenArchived { id: m.about.clone() }))
-            if a.gone(m.about) is .Some(x) && a.may_change(x.workspace) { out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false })) }
+            if a.can_restore(m.about) { out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false })) }
         }
     }
     out

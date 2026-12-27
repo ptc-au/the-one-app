@@ -260,7 +260,7 @@ fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
 /// The same with the menu of the open folder, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
     t.tap("Folder options")
-    let v = t.picks("", ["Rename folder", "New folder", "Move to…", "Share", "Delete folder!"], choice)
+    let v = t.picks("", ["New folder", "Move to…", "Folder settings"], choice)
     assert number_at(v, "x") is .None
 }
 /// The same with the menu of what is under a finger that stays down, which is felt.
@@ -282,20 +282,29 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
         t.tap_in("ptc", "Claims")
-        t.choose(0)
+        t.choose(2)
+        assert t.shows("Folder settings") && t.field().is_empty() && !t.shows("Save")
+        t.tap("Folder name")
         assert t.draft() == "Claims" && t.field().contains("Folder name")
         t.write("Refunds")
         t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
         let body = t.action()
-        assert body == "{\"action\":\"workspace.rename\",\"id\":\"claims\",\"name\":\"Refunds\"}" && t.shows("Refunds") && t.shows("Shared with (2)") && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Folder name") == "Refunds" && t.shows("No")
-        t.tap("Cancel")
-        assert t.world(SNAPSHOT) && t.shows("Claims") && !t.shows("Refunds")
+        // The settings stay open, and nothing is left to save.
+        assert body == "{\"action\":\"workspace.rename\",\"id\":\"claims\",\"name\":\"Refunds\"}" && t.typed("Folder name") == "Refunds" && t.shows("Folder settings") && !t.shows("Save") && t.field().is_empty()
+        t.tap("Done")
+        assert t.shows("Refunds") && t.shows("Folder options") && t.action().is_empty()
+        // Refused, so the settings are back with what was typed.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Folder name") == "Refunds" && t.shows("No") && t.shows("Save")
+        assert t.world(SNAPSHOT) && t.typed("Folder name") == "Refunds" && t.shows("Save")
+        t.update(.Back)
+        t.frame()
+        assert t.shows("Claims") && !t.shows("Refunds") && t.action().is_empty()
         // The same name again asks nothing of the server.
-        t.choose(0)
-        t.tap("Save")
-        assert t.action().is_empty() && t.shows("Shared with (2)")
-        t.choose(4)
+        t.choose(2)
+        t.tap("Done")
+        assert t.action().is_empty() && t.shows("Folder options")
+        t.choose(2)
+        t.tap("Delete folder")
         t.yes("Delete 'Claims'?", "Delete")
         let body = t.action()
         assert body == "{\"action\":\"workspace.delete\",\"id\":\"claims\"}" && t.shows("Deleting…") && !t.shows("Undo")
@@ -319,7 +328,7 @@ test "a Thing can be deleted from its page, and from the menu of its web page" {
         let t = Host.ready()
         t.tap("Relay token")
         t.tap("More")
-        let _ = t.picks("", ["Move to…", "Delete!"], 1)
+        let _ = t.picks("", ["Share", "Move to…", "Delete!"], 2)
         t.yes("Delete 'Relay token'?", "Delete")
         let body = t.action()
         assert body == "{\"action\":\"thing.delete\",\"id\":\"key\"}" && t.shows("Deleting…")

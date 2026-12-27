@@ -112,10 +112,10 @@ pub const FILTER_H: f32 = 34.0
 /// The foot of the sidebar, with the line over it.
 const RAIL_FOOT: f32 = 45.0
 
-/// Whether an item can go into a workspace. A folder can't go into itself, or where Core puts Spaces.
+/// Whether an item can go into a workspace. A Space can't go anywhere, and a folder can't go into itself.
 pub fn App.can_go_in(a: App, id: str, to: str) -> bool {
     if a.world.workspace_ix(to) is .None || !a.may_change(to) || a.inside_of(id) == to { return false }
-    if a.world.workspace_ix(id) is .Some(i) { return !a.is_space(a.world.workspaces[i]) && a.may_change(id) && !a.world.inside(to, id) && !a.world.is_top(to) }
+    if a.world.workspace_ix(id) is .Some(i) { return !a.is_space(a.world.workspaces[i]) && a.may_change(id) && !a.world.inside(to, id) }
     (a.world.thread_ix(id) is .Some(_) || a.world.thing_ix(id) is .Some(_)) && (a.may_change(id) || a.world.has_say(id))
 }
 

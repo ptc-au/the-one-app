@@ -50,7 +50,7 @@ test "a device that enrolls gets a pending Thing in its person's own private wor
                 for (role, name) in [("member", "sam"), ("admin", "ada"), ("viewer", "lee")] {
                     let token = join(owner, ptc, role, "${name}@example.com")
                     let id = enroll_test_device(token, "${name}'s", one.core.crypto.sign_keypair())
-                    assert text_at(device_thing(token, id), "workspace") == .Some(workspace_named(token, "Home")) && id_of(device_thing(owner, id)) == ""
+                    assert text_at(device_thing(token, id), "workspace") == .Some(workspace_named(token, capitalized(name))) && id_of(device_thing(owner, id)) == ""
                     assert act(owner, "grant.approve", id, "").status == 200 && status_kept(token, id) == "active"
                 }
             }
@@ -115,7 +115,7 @@ test "a device that's moved is there for its workspace and the ones below, and o
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
-                let home = workspace_named(owner, "Home")
+                let home = workspace_named(owner, "ptc")
                 let (a, b) = (new_space(owner, home, "A", false), new_space(owner, home, "B", false))
                 let (sub, closed) = (new_space(owner, b, "sub", false), new_space(owner, b, "closed", true))
                 let mac = start_device(owner, "Mac")?

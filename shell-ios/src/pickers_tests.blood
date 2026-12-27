@@ -191,7 +191,7 @@ fn Host.dots(t: Host) -> u64 {
 test "folders are folded at first, count everything in them, and say when something waits" {
     provide { ui.WindowHost } {
         let t = Host.nested(NESTED)
-        assert t.shows("Folders") && t.value("Claims") == "4 items, Needs you" && t.value("Bare").is_empty() && t.dots() == 1
+        assert !t.shows("Folders") && t.shows("Bare") && t.value("Claims") == "4 items, Needs you" && t.value("Bare").is_empty() && t.dots() == 1
         for hidden in ["Plan", "claims.db", "Old claims", "GitHub", "Collapse Claims", "Expand Bare"] { assert !t.shows(hidden) }
         t.tap("Expand Claims")
         assert t.shows("Plan") && t.shows("claims.db") && t.value("Old claims") == "2 items, Needs you" && !t.shows("GitHub") && t.dots() == 1
@@ -271,7 +271,7 @@ test "where something moves can be searched by its Space and folder" {
         t.frame()
         assert t.typed("Search Spaces and folders").is_empty()
         t.tap("Cancel")
-        assert t.action().is_empty() && t.shows("Folders")
+        assert t.action().is_empty() && !t.shows("Folders") && t.shows("Claims") && t.shows("Bare")
         t.update(.MoveTo { id: "t" })
         assert t.world(NESTED.replace("\"id\":\"t\"", "\"id\":\"t2\"")) && phone_sheets(t.h) == 0
         assert phone_close(t.h)

@@ -18,10 +18,11 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.sheet == .New { new_sheet(a, mut v); return }
                     if a.sheet == .Space { space_sheet(a, mut v); return }
                     if a.sheet == .Spaces { spaces_sheet(a, mut v); return }
+                    if a.sheet == .SpaceSettings { space_settings(a, mut v); return }
+                    if a.sheet == .Share { share_sheet(a, mut v); return }
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
                     if a.sheet == .Models { models_sheet(a, mut v); return }
                     if a.sheet == .Move { move_sheet(a, mut v); return }
-                    if a.sheet == .Icon { icon_sheet(a, mut v); return }
                     if a.sheet == .Server { server_sheet(a, mut v); return }
                     if a.starting { starting(a, mut v); return }
                     if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }

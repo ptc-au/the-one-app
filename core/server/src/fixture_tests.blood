@@ -116,14 +116,13 @@ priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std
     app
 }
 
-/// Puts two shared workspaces, "ptc" and "family", beside the owner's private "Kim" on the first start.
+/// Puts two shared Spaces, "ptc" and "family", beside the owner's private "Kim" on the first start.
 priv fn add_shared(app: AppServer) needs { Base } fails { StartError } {
     if !app.is_fresh { return }
     try {
         app.with_core(|mut c: Core| {
             let caller = one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(TEST_OWNER)?.id.clone() } catch { e => fail store_fault(e) } }
-            let top = c.visible(caller)?[0].id.clone()
-            for name in ["ptc", "family"] { let _ = c.create(caller, plain_workspace(.Some(top.clone()), name, false))? }
+            for name in ["ptc", "family"] { let _ = c.create(caller, plain_workspace(.None, name, false))? }
         })?
     } catch { Fault { message, .. } => fail StartError { message } }
 }

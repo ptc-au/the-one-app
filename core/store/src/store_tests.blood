@@ -231,6 +231,30 @@ test "a role is capped below a workspace, in the archive too, and nowhere else" 
     }
 }
 
+test "a role on a Thing is capped with the workspace it's in, and the one on a device stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "bea")?
+        let bea = Party.user(u.id)
+        let top = root(mut s, "Team")?
+        let (plans, other) = (child(mut s, top, "Plans")?, root(mut s, "Other")?)
+        let things: Vec<str> = []
+        for w in [top.id.clone(), plans.id.clone(), other.id.clone()] {
+            let t = s.create_thing(NewThing { workspace_id: w.clone(), thing_type: "note", name: "n" }, u.id)?
+            s.set_role(.Thing, t.id, bea, "editor")?
+            things.push(t.id.clone())
+        }
+        s.archive_thing(things[1])?
+        let d = s.create_device(NewDevice { user_id: u.id.clone(), name: "Mac", os: "macos", arch: "arm64", pub_sign_key: one.core.crypto.sign_keypair().public_hex(), pub_box_key: one.core.crypto.box_keypair().public_hex(), workspace_id: .Some(top.id.clone()) })?
+        things.push(d.id.clone())
+        assert s.cap_roles_below(top.id, bea, "viewer")? == 2
+        assert [s.list_roles_on(.Thing, id)?[0].role.clone() for id in things] == ["viewer", "viewer", "editor", "admin"]
+        assert s.cap_roles_below(top.id, bea, "none")? == 2 && s.list_all_roles(.Thing)?.len() == 2
+        assert s.list_roles_on(.Thing, things[2])?[0].role == "editor" && s.list_roles_on(.Thing, d.id)?[0].role == "admin"
+    }
+}
+
 test "devices start pending, and revoking one signs it out" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?
@@ -730,5 +754,145 @@ test "removing a person ends their sign-ins, roles, groups and invites, and keep
         assert (try s.set_role(.Workspace, w.id, Party.user(kim.id), "viewer")) is .Err(.NotFound)
         assert (try s.add_group_member(team.id, Party.user(kim.id))) is .Err(.NotFound)
         assert (try s.remove_user("nope")) is .Err(.NotFound)
+    }
+}
+
+priv fn all_paths(mut s: Store) -> Vec<str> needs { std.sys.Fs } fails { StoreError } { [w.path.clone() for w in s.list_workspaces()?] }
+
+priv fn made_at(mut s: Store, id: str, at: i64) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE workspaces SET created_at = ? WHERE id = ?", [int(at), txt(id)])?
+}
+
+priv struct OldHome { home: str, andre: str, ptc: str, family: str, trips: str, japan: str, camps: str, chat: str, deep_chat: str, sams: str, sams_folder: str, linux: str, mac: str, note: str, owner: str, sam: str, lee: str, group: str }
+
+/// A network as version 8 kept it: a "Home" with the owner's private Space and two shared ones.
+priv fn old_home(mut s: Store) -> OldHome needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let owner = s.create_user(NewUser { email: "andre@example.com", username: "andre", name: "andre", is_owner: true })?
+    let (sam, lee) = (person(mut s, "sam")?, person(mut s, "lee")?)
+    let home = root(mut s, "Home")?
+    let andre = s.create_workspace(NewWorkspace { parent_id: .Some(home.id.clone()), name: "andre", kind: "workspace", is_private: true, icon: "home" })?
+    // Shared Spaces that are older than the private one still don't get what was in Home.
+    let (ptc, family) = (child(mut s, home, "ptc")?, child(mut s, home, "family")?)
+    let trips = child(mut s, andre, "Trips")?
+    let japan = child(mut s, trips, "Japan")?
+    let camps = child(mut s, ptc, "Camps")?
+    let chats: Vec<str> = []
+    for w in [home.clone(), japan.clone()] { chats.push(s.create_workspace(NewWorkspace { parent_id: .Some(w.id.clone()), name: "Chat", kind: "thread", leaf: true })?.id.clone()) }
+    // Someone else's own Space has the same name, and a folder in it.
+    let sams = s.create_workspace(NewWorkspace { name: "Home", kind: "workspace", is_private: true })?
+    let sams_folder = child(mut s, sams, "Plans")?
+    for (id, at) in [(home.id.clone(), 1i64), (ptc.id.clone(), 2i64), (family.id.clone(), 3i64), (andre.id.clone(), 4i64), (sams.id.clone(), 5i64)] { made_at(mut s, id, at)? }
+
+    let devices: Vec<str> = []
+    for name in ["Linux Box", "MacBook Air"] {
+        devices.push(s.create_device(NewDevice { user_id: owner.id.clone(), name: name.clone(), os: "linux", arch: "x86_64", pub_sign_key: one.core.crypto.sign_keypair().public_hex(), pub_box_key: one.core.crypto.box_keypair().public_hex(), workspace_id: .Some(home.id.clone()) })?.id.clone())
+    }
+    let note = thing(mut s, japan, "note")?.id.clone()
+    let team = s.create_group("team", .Some(home.id.clone()))?
+    for (w, who, role) in [
+        (home.id.clone(), owner.id.clone(), "admin"), (home.id.clone(), sam.id.clone(), "member"), (home.id.clone(), lee.id.clone(), "none"),
+        (andre.id.clone(), owner.id.clone(), "admin"), (family.id.clone(), sam.id.clone(), "viewer"), (camps.id.clone(), lee.id.clone(), "editor"),
+        (sams.id.clone(), sam.id.clone(), "admin"),
+    ] { s.set_role(.Workspace, w, Party.user(who), role)? }
+    s.set_role(.Workspace, home.id, Party.group(team.id), "viewer")?
+    for w in [home.id.clone(), ptc.id.clone()] { let _ = s.create_invite(w, "viewer", owner.id, LATER)? }
+    OldHome {
+        home: home.id.clone(), andre: andre.id.clone(), ptc: ptc.id.clone(), family: family.id.clone(), trips: trips.id.clone(), japan: japan.id.clone(), camps: camps.id.clone(),
+        chat: chats[0].clone(), deep_chat: chats[1].clone(), sams: sams.id.clone(), sams_folder: sams_folder.id.clone(), linux: devices[0].clone(), mac: devices[1].clone(), note,
+        owner: owner.id.clone(), sam: sam.id.clone(), lee: lee.id.clone(), group: team.id.clone(),
+    }
+}
+
+/// Everyone's role on a workspace, as `<id>=<role>`, sorted.
+priv fn roles_at(mut s: Store, id: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    let out = ["${text_at(r, 0)}=${text_at(r, 1)}" for r in select(mut s, "SELECT party_id, role FROM roles WHERE target_type = 'workspace' AND target_id = ?", [txt(id)])?]
+    out.sort()
+    out
+}
+
+priv fn sorted(list: Vec<str>) -> Vec<str> { let out = list.clone(); out.sort(); out }
+
+test "a database from version 8 has its Spaces at the top, and no Home around them" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let old = Store.open(dir)?
+        let made = try {
+            let o = old_home(mut old)?
+            script(mut old, "UPDATE schema_version SET version = 8;")?
+            o
+        }
+        Store.close(move old)
+        let o = made?
+        for _ in 0..2 {
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+            assert (try s.get_workspace(o.home)) is .Err(.NotFound)
+            assert all_paths(mut s)? == sorted([
+                "/${o.andre}/", "/${o.andre}/${o.trips}/", "/${o.andre}/${o.trips}/${o.japan}/", "/${o.andre}/${o.trips}/${o.japan}/${o.deep_chat}/", "/${o.andre}/${o.chat}/",
+                "/${o.ptc}/", "/${o.ptc}/${o.camps}/", "/${o.family}/", "/${o.sams}/", "/${o.sams}/${o.sams_folder}/",
+            ])
+            // Each parent is the one its path names.
+            for w in s.list_workspaces()? {
+                let ids = w.path_ids()
+                assert w.parent_id == (if ids.len() == 1 { Option<str>.None } else { .Some(ids[ids.len() - 2].clone()) })
+            }
+            let andre = s.get_workspace(o.andre)?
+            assert andre.name == "andre" && andre.is_private && andre.icon == "home" && s.get_workspace(o.sams)?.name == "Home"
+
+            for id in [o.linux.clone(), o.mac.clone()] { assert s.get_thing(id)?.workspace_id == o.andre && s.get_thing(id)?.archived_at is .None && s.get_device(id)?.user_id == o.owner }
+            assert s.get_thing(o.note)?.workspace_id == o.japan && select(mut s, "SELECT 1 FROM things", [])?.len() == 3
+
+            // A shared Space has the roles that came from Home, but its own ones win, and a private one gets none.
+            assert roles_at(mut s, o.ptc)? == sorted(["${o.owner}=admin", "${o.sam}=member", "${o.group}=viewer"])
+            assert roles_at(mut s, o.family)? == sorted(["${o.owner}=admin", "${o.sam}=viewer", "${o.group}=viewer"])
+            assert roles_at(mut s, o.andre)? == ["${o.owner}=admin"] && roles_at(mut s, o.camps)? == ["${o.lee}=editor"] && roles_at(mut s, o.sams)? == ["${o.sam}=admin"]
+            assert roles_at(mut s, o.home)?.is_empty() && s.list_invites(o.home)?.is_empty() && s.list_invites(o.ptc)?.len() == 1
+            assert select(mut s, "SELECT 1 FROM groups WHERE workspace_id IS NULL", [])?.len() == 1
+            // Nothing names Home any more.
+            for (table, column) in [("workspaces", "parent_id"), ("things", "workspace_id"), ("groups", "workspace_id"), ("invites", "workspace_id"), ("roles", "target_id")] {
+                assert select(mut s, "SELECT 1 FROM $table WHERE $column = ?", [txt(o.home)])?.is_empty()
+            }
+        }
+    }
+}
+
+test "a Home in version 8 that holds no Spaces stays, and without one of the owner's own the oldest shared Space gets its Things" {
+    // What it holds, and whether it's still there afterwards.
+    for (kind, stays) in [("nothing", true), ("archived", true), ("not the first", true), ("someone else's", false)] {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+            let tmp = std.r#test.TempDir.with_prefix("one-store")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let dir = std.path.join(tmp.path(), "data")
+            let old = Store.open(dir)?
+            let made = try {
+                let home = root(mut old, "Home")?
+                made_at(mut old, home.id, 2)?
+                let t = thing(mut old, home, "note")?
+                let into = ""
+                if kind != "nothing" {
+                    // Sam's own private one, which the owner can't open.
+                    let private = old.create_workspace(NewWorkspace { parent_id: .Some(home.id.clone()), name: "Sam's", kind: "workspace", is_private: true })?
+                    old.set_role(.Workspace, private.id, Party.user(person(mut old, "sam")?.id), "admin")?
+                    made_at(mut old, private.id, 3)?
+                    if kind == "archived" { old.archive_workspace(private.id)? }
+                    if kind == "not the first" { made_at(mut old, root(mut old, "Kim")?.id, 1)? }
+                    if kind == "someone else's" {
+                        into = child(mut old, home, "ptc")?.id.clone()
+                        made_at(mut old, into, 4)?
+                    }
+                }
+                script(mut old, "UPDATE schema_version SET version = 8;")?
+                (home.id.clone(), t.id.clone(), into, all_paths(mut old)?)
+            }
+            Store.close(move old)
+            let (home, t, into, before) = made?
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            if stays { assert all_paths(mut s)? == before && s.get_thing(t)?.workspace_id == home }
+            else { assert (try s.get_workspace(home)) is .Err(.NotFound) && s.get_thing(t)?.workspace_id == into }
+        }
     }
 }

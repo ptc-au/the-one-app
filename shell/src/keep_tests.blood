@@ -180,14 +180,14 @@ test "Edit as TOML closes the menu" {
 
 fn five_widgets() -> App {
     let a = live_app()
-    a.world.workspaces.push(Workspace { id: "root", name: "Home", parent: "", private: false })
+    a.world.workspaces.push(Workspace { id: "root", name: "Top", parent: "", private: false })
     a.world.widgets = [Widget { id: "w$i", workspace: "one", title: "W$i", layout: node("{\"type\":\"text\",\"text\":\"$i\"}") } for i in 0..5]
     for i in 0..5 { a.world.widgets.push(Widget { id: "home:w$i", workspace: "root", title: "W$i", layout: node("{\"type\":\"text\",\"text\":\"$i\"}") }) }
     a.settle()
     a
 }
 
-test "all five Home widgets show, over as many rows as it takes" {
+test "all five widgets show, over as many rows as it takes" {
     for (w, h) in [(1440.0f32, 900.0f32), (960.0f32, 640.0f32)] {
         let a = five_widgets()
         a.w = w
@@ -267,12 +267,8 @@ test "the demo brings back what was deleted in it" {
     assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_) && w.threads.any({ s => s.workspace == "claims" })
 }
 
-test "Home can't be deleted, and a question counts what is really there" {
-    let a = five_widgets()
-    send(mut a, .DeleteWorkspace { id: "root" })
-    assert a.question is .None && !a.notice.is_empty() && a.todo.is_empty()
-    send(mut a, .Pick { id: "root" })
-    for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
+test "a question counts what is really there" {
+    let a = live_app()
     send(mut a, .DeleteWorkspace { id: "ptc" })
     assert a.question is .Some(q) && q.body.contains("5 folders, 6 threads and ")
     a.question = .None

@@ -153,7 +153,7 @@ test "a slow website holds up neither the plugin that asked it nor any other" {
         let (note, home) = provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
                 let snap = get("/api/shell/snapshot", owner).json
-                (id_of(find(snap, "things", "name", "Welcome")), id_of(find(snap, "workspaces", "name", "Home")))
+                (id_of(find(snap, "things", "name", "Welcome")), id_of(find(snap, "workspaces", "name", "Kim")))
             }
         }
         let signals = std.sys.Signals.open([std.sys.Signal.Int])?

@@ -18,7 +18,7 @@ const DOCK_SLOT: u32 = 3
 /// Whether the bar is on screen: only over the first screen, also when a finger slides away what lies over that, and not
 /// while something is typed there, because the keyboard has its place then.
 fn App.docked(a: App) -> bool {
-    if a.space_ix() is .None || a.typing == .Search || a.typing == .Person { return false }
+    if a.space_ix() is .None || a.typing == .Search { return false }
     if a.sheet != .Closed || a.starting { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }

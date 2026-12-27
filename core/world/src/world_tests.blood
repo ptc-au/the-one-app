@@ -219,13 +219,12 @@ test "an agent in a shared thread gets nothing private and nothing outside its S
         defer one.core.store.Store.close(move s)
         let kim = s.create_user(one.core.store.NewUser { email: "kim@example.com", username: "kim", name: "kim", is_owner: true })?.id
         let lee = user(mut s, "lee")?
-        let home = space(mut s, .None, "Home", false)?
-        let team = space(mut s, .Some(home.clone()), "Launch Team", false)?
+        let team = space(mut s, .None, "Launch Team", false)?
         let marketing = space(mut s, .Some(team.clone()), "Marketing", false)?
         let leads = space(mut s, .Some(team.clone()), "Leads only", true)?
         let deep = space(mut s, .Some(leads.clone()), "Pay", false)?
-        let other = space(mut s, .Some(home.clone()), "Other team", false)?
-        let own = space(mut s, .Some(home.clone()), "Owner secret", true)?
+        let other = space(mut s, .None, "Other team", false)?
+        let own = space(mut s, .None, "Owner secret", true)?
         let far = space(mut s, .None, "Far", false)?
         for w in [team.clone(), leads.clone(), own.clone(), far.clone()] { give(mut s, w, kim, "admin")? }
         give(mut s, team, lee, "editor")?
@@ -234,7 +233,7 @@ test "an agent in a shared thread gets nothing private and nothing outside its S
 
         assert effective_role_at_workspace(mut s, agent, thread)? == Role.Editor
         for w in [marketing.clone(), team.clone()] { assert effective_role_at_workspace(mut s, agent, w)? == Role.Member }
-        let hidden: Vec<str> = [leads.clone(), deep.clone(), other.clone(), own.clone(), far.clone(), home.clone()]
+        let hidden: Vec<str> = [leads.clone(), deep.clone(), other.clone(), own.clone(), far.clone()]
         for w in hidden {
             let t = item(mut s, w, "file", "salaries.md")?
             // A role on the Thing itself opens nothing either.
@@ -256,10 +255,10 @@ test "an agent in a shared thread gets nothing private and nothing outside its S
         for w in [team.clone(), leads.clone(), deep.clone()] { assert effective_role_at_workspace(mut s, alone, w)? == Role.Member }
         for w in [own.clone(), far.clone(), other.clone()] { assert effective_role_at_workspace(mut s, alone, w)? == Role.None }
 
-        // Right in the top workspace, everyone who reads the thread is in all Spaces that aren't private.
-        let top = as_agent(space(mut s, .Some(home.clone()), "thread", false)?, kim)
-        for w in [home.clone(), team.clone(), other.clone()] { assert effective_role_at_workspace(mut s, top, w)? == Role.Member }
-        for w in [own.clone(), leads.clone(), far.clone()] { assert effective_role_at_workspace(mut s, top, w)? == Role.None }
+        // Right in a Space, a thread gets that Space and no other.
+        let top = as_agent(space(mut s, .Some(team.clone()), "thread", false)?, kim)
+        for w in [team.clone(), marketing.clone()] { assert effective_role_at_workspace(mut s, top, w)? == Role.Member }
+        for w in [own.clone(), leads.clone(), other.clone(), far.clone()] { assert effective_role_at_workspace(mut s, top, w)? == Role.None }
     }
 }
 

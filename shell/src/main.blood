@@ -57,7 +57,7 @@ fn App.look_at(mut a: App, args: Args) {
         }
         "thread" => { let id = a.liveliest(); a.update(.PickThread { id }, mut cmds) }
         "device" => { let id = ""; for t in a.world.things { if t.kind == DEVICE && (id.is_empty() || t.asks()) { id = t.id.clone() } }; if !id.is_empty() { a.update(.OpenThing { id }, mut cmds) } }
-        "home" => { let id = a.world.front(); a.update(.Pick { id }, mut cmds) }
+        "home" => { let id = a.world.home(); a.update(.Pick { id }, mut cmds) }
         "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
@@ -901,7 +901,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
     moved
 }
 
-/// Opens the app itself on Home, from the window with only the widgets. It stays open when this one closes.
+/// Opens the app itself on the first Space, from the window with only the widgets. It stays open when this one closes.
 fn open_app(demo: bool) -> bool needs { std.sys.Process } {
     let own = std.sys.Process.self_path() ?? return false
     start_away(own, if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] })

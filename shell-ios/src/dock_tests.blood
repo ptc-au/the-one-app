@@ -155,7 +155,7 @@ test "favorites from every folder of the Space are tiles at its top" {
         let (deep, long, db) = (t.place("Match receipts"), t.place("A favorite with quite a long name to it"), t.place("old.db"))
         // Two next to each other, then the third.
         assert t.top("Search") < t.top("Favorites") && t.top("Favorites") < deep.1 && long.1 == deep.1 && deep.0 + deep.2 <= long.0 && db.0 == deep.0 && db.1 >= long.1 + long.3
-        assert deep.0 == SIDE && long.0 + long.2 == 390.0 - SIDE && db.1 + db.3 < t.top("Read me") && t.top("Read me") < t.top("Best repo") && t.top("Best repo") < t.top("Folders")
+        assert deep.0 == SIDE && long.0 + long.2 == 390.0 - SIDE && db.1 + db.3 < t.top("Read me") && t.top("Read me") < t.top("Best repo") && t.top("Best repo") < t.top("Claims") && !t.shows("Folders")
         // Its own ones are not in the list as well.
         assert t.count("A favorite with quite a long name to it") == 1 && t.value("Match receipts") == "Working"
         t.tap("Match receipts")
@@ -163,7 +163,7 @@ test "favorites from every folder of the Space are tiles at its top" {
         t.tap("Back")
         assert t.open_space() == "Work" && t.shows("Favorites")
         // The menu of a tile, which has no Archive button behind it.
-        t.holds("old.db", "old.db", ["Remove from Favorites", "Move to…"], 0)
+        t.holds("old.db", "old.db", ["Remove from Favorites", "Share", "Move to…"], 0)
         assert t.action() == "{\"action\":\"thing.favorite\",\"id\":\"db\",\"favorite\":false}" && !t.shows("old.db")
         let (x, y) = t.find("Match receipts") ?? (0.0, 0.0)
         t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
@@ -205,8 +205,8 @@ test "everything has its own place and is large enough for a finger, at every wi
                     assert (tiles[0].1 == tiles[1].1) == (scale == "1.0")
                     // The end of the list comes out from under the bar.
                     t.to_end()
-                    let last = t.place("Shared with")
-                    assert last.3 >= TOUCH && last.1 + last.3 < bar.1 && t.place("Archived (1)").1 < last.1
+                    let last = t.place("Archived (1)")
+                    assert last.3 >= TOUCH && last.1 + last.3 < bar.1 && t.place("Expand Claims").1 < last.1 && !t.shows("Shared with")
                     assert phone_close(t.h)
                 }
             }
@@ -341,7 +341,7 @@ test "Undo floats over the bar, and the list still ends over both" {
         assert undo.3 >= TOUCH && undo.1 + undo.3 <= bar.1 && undo.1 + undo.3 > bar.1 - 40.0
         t.send(ui.engine.EV_RESIZE, 390 * 16, 480 * 16, "")
         t.to_end()
-        let last = t.place("Shared with")
+        let last = t.place("Archived (1)")
         assert last.2 > 0.0 && last.1 + last.3 <= t.place("Undo").1
         t.tap("Undo")
         assert !t.shows("Undo") && t.action().is_empty()
@@ -349,23 +349,21 @@ test "Undo floats over the bar, and the list still ends over both" {
     }
 }
 
-test "the menu of a Space can rename, share and delete it" {
+test "the settings of a Space can rename, share and delete it" {
     provide { ui.WindowHost } {
-        let menu = ["Rename Space", "Change icon", "New folder", "Share", "Delete Space!"]
         let t = Host.docks(three())
-        t.tap("Space options")
-        let _ = t.picks("", [x.clone() for x in menu], 0)
-        assert t.draft() == "Work"
-        t.tap("Cancel")
-        t.tap("Space options")
-        let _ = t.picks("", [x.clone() for x in menu], 3)
-        t.wait(500)
-        assert t.value("Shared with") == "Expanded" && !t.field().is_empty() && t.bar().2 == 0.0
-        t.tap("Shared with")
-        assert t.field().is_empty()
+        t.space_settings()
+        assert t.typed("Space name") == "Work" && t.bar().2 == 0.0
+        t.tap("Add a person or group")
+        assert !t.field().is_empty()
+        // Whose name is typed stays behind when the settings close.
+        t.write("Sam")
+        t.tap("Done")
+        assert t.field().is_empty() && t.bar().2 > 0.0 && t.action().is_empty()
         t.tap("Plans")
-        t.tap("Space options")
-        let _ = t.picks("", [x.clone() for x in menu], 4)
+        t.space_settings()
+        assert t.typed("Space name") == "Plans" && t.typed("Add a person or group").is_empty()
+        t.tap("Delete Space")
         t.yes("Delete 'Plans'?", "Delete")
         assert t.action() == "{\"action\":\"workspace.delete\",\"id\":\"plans\"}" && t.shows("Deleting…")
         assert phone_close(t.h)

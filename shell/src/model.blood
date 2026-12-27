@@ -409,30 +409,12 @@ pub fn World.inside(w: World, id: str, top: str) -> bool {
     false
 }
 
-/// The signed-in person's own workspace: the top one with their name, else a private one, else the first.
+/// The first Space, else the first workspace there is.
 pub fn World.home(w: World) -> str {
-    let private = ""
-    let first = ""
-    for x in w.workspaces {
-        if !x.parent.is_empty() { continue }
-        if std.text.eq_ignore_ascii_case(x.name, w.user) { return x.id.clone() }
-        if private.is_empty() && x.private { private = x.id.clone() }
-        if first.is_empty() { first = x.id.clone() }
-    }
-    if private.is_empty() { first } else { private }
+    for x in w.workspaces { if x.parent.is_empty() { return x.id.clone() } }
+    if w.workspaces.is_empty() { "" } else { w.workspaces[0].id.clone() }
 }
 
-/// Whether this is the workspace that everything else is in. Core never deletes it. The widgets of all workspaces have a
-/// copy there.
-pub fn World.is_top(w: World, id: str) -> bool {
-    for x in w.widgets { if x.id.starts_with(COPY) { return x.workspace == id } }
-    match w.workspace_ix(id) { .Some(i) => w.workspaces[i].parent.is_empty() && w.workspaces[i].name == "Home", .None => false }
-}
-/// The workspace that is Home: the one everything is in, or the person's own when they can't see that one.
-pub fn World.front(w: World) -> str {
-    for x in w.workspaces { if w.is_top(x.id) { return x.id.clone() } }
-    w.home()
-}
 /// How the id of a widget's copy in the top workspace starts.
 pub const COPY: str = "home:"
 

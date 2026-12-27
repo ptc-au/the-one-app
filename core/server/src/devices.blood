@@ -92,22 +92,19 @@ pub fn Core.known_device(mut c: Core, id: str) -> Option<one.core.store.Device> 
     }
 }
 
-/// The workspace that a person's new devices go in: the oldest private Space that nobody else has a role in, or a new "Home".
+/// The workspace that a person's new devices go in: the oldest private Space that nobody else has a role in, or a new one.
 /// Others would see what their computer is called and what it runs.
 priv fn home_of(mut store: one.core.store.Store, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
     let me = one.core.store.Party.user(user_id)
-    let all = store.list_workspaces()?
-    let top = one.core.world.top_workspace(all)
     let best: Option<one.core.store.Workspace> = .None
-    for w in all {
-        let is_space = w.parent_id is .None || w.parent_id == top
-        if !is_space || !w.is_private || w.kind != PLAIN_WORKSPACE || w.leaf || w.archived_at.is_some() { continue }
+    for w in store.list_workspaces()? {
+        if w.parent_id.is_some() || !w.is_private || w.kind != PLAIN_WORKSPACE || w.leaf || w.archived_at.is_some() { continue }
         let roles = [r.clone() for r in store.list_roles_on(.Workspace, w.id)? if r.role != "none"]
         if roles.len() != 1 || roles[0].party != me || roles[0].role != "admin" { continue }
         if best is .None || (best is .Some(b) && w.created_at < b.created_at) { best = .Some(w.clone()) }
     }
     if best is .Some(w) { return w.id.clone() }
-    let made = store.create_workspace(one.core.store.NewWorkspace { parent_id: .None, name: "Home", kind: PLAIN_WORKSPACE.clone(), is_private: true, icon: HOME_ICON.clone() })?
+    let made = store.create_workspace(one.core.store.NewWorkspace { parent_id: .None, name: own_workspace_name(store.get_user(user_id)?.name), kind: PLAIN_WORKSPACE.clone(), is_private: true, icon: HOME_ICON.clone() })?
     store.set_role(.Workspace, made.id, me, "admin")?
     made.id.clone()
 }
