@@ -21,11 +21,7 @@ fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.c
 
 fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, msg: .Some(move msg) } }
 
-/// Where an item goes in the sidebar.
-fn pin_rows(id: str, pinned: bool, favorite: bool, mut out: Vec<Choice>) {
-    out.push(act(if favorite { "Remove from Favorites" } else { "Add to Favorites" }, .Pin { id: id.clone(), on: true, star: .Some(!favorite) }))
-    out.push(act(if pinned { "Unpin" } else { "Pin" }, .Pin { id: id.clone(), on: !pinned }))
-}
+fn favorite_choice(id: str, favorite: bool) -> Choice { act(if favorite { "Remove from Favorites" } else { "Add to Favorites" }, .Favorite { id: id.clone(), on: !favorite }) }
 
 /// Whether a menu starts with a field to find something in it.
 pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch }
@@ -47,8 +43,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(with_mark(Mark { name: "square-split-horizontal" }, act("Same again", .SplitHere)))
             // Anything else of the Space. The ones on screen already have a pane.
             let all = a.favorites()
-            for x in a.pinned() { all.push(x) }
-            for x in a.today() { all.push(x) }
+            for x in a.root_items() { all.push(x) }
+            for x in a.loose_items() { all.push(x) }
             let rows: Vec<Choice> = []
             for x in all {
                 let id = a.item_id(x)
@@ -98,14 +94,14 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         .Loose => {
             out.push(act("Open", .Pick { id: m.about.clone() }))
             if a.can_keep(m.about) {
-                out.push(act("Pin", .Pin { id: m.about.clone(), on: true }))
-                out.push(act("Add to Favorites", .Pin { id: m.about.clone(), on: true, star: .Some(true) }))
+                out.push(act("Save", .Keep { id: m.about.clone() }))
+                out.push(favorite_choice(m.about, false))
             }
             out.push(act("Open in split", .OpenBeside { id: m.about.clone() }))
             out.push(act("Close", .CloseItem { id: m.about.clone() }))
         }
         .Row => {
-            if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) { pin_rows(m.thread, a.world.threads[i].pinned, a.world.threads[i].favorite, mut out) }
+            if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) { out.push(favorite_choice(m.thread, a.world.threads[i].favorite)) }
             out.push(act("Open in split", .OpenBeside { id: m.thread.clone() }))
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
@@ -122,7 +118,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         }
         .Message => for x in a.message_rows(m.thread, m.about) { out.push(x.clone()) }
         .Thing => {
-            if a.may_change(m.about) && a.world.thing_ix(m.about) is .Some(i) { pin_rows(m.about, a.world.things[i].pinned, a.world.things[i].favorite, mut out) }
+            if a.may_change(m.about) && a.world.thing_ix(m.about) is .Some(i) { out.push(favorite_choice(m.about, a.world.things[i].favorite)) }
             out.push(act("Open", .OpenThing { id: m.about.clone() }))
             out.push(act("Open in split", .OpenBeside { id: m.about.clone() }))
             if a.world.thing_ix(m.about) is .Some(i) && a.world.things[i].kind == DEVICE {

@@ -231,53 +231,29 @@ const TRAIL_MAX: u64 = 40
 
 // --- Closing ---
 
-/// Ctrl+W. In a split it closes the pane. Else an unpinned item is archived, and a pinned one only put away.
+/// Ctrl+W. In a split it closes the pane, and something loose ends. A thread or a Thing is only put away: its row stays.
 fn App.close_here(mut a: App, mut cmds: ui.Cmds<Msg>) {
     let g = a.areas[a.at].focused
     let .Some(p) = a.areas[a.at].pane(g) else { return }
     let id = a.areas[a.at].owner.clone()
     if a.areas[a.at].panes().len() > 1 || is_loose(id) { a.take(.CloseTab { group: g, tab: p.active }, mut cmds); a.tend(); a.focus_box(mut cmds); return }
     if a.world.workspace_ix(id) is .Some(_) { return }
-    if a.world.thread_ix(id) is .Some(i) {
-        if a.world.threads[i].pinned || a.is_unused(a.world.threads[i]) { a.step_back() } else { a.take(.CloseItem { id }, mut cmds) }
-    } else if a.world.thing_ix(id) is .Some(i) && !a.world.things[i].pinned && a.world.things[i].kind != DEVICE { a.take(.CloseItem { id }, mut cmds) } else { a.take(.CloseTab { group: g, tab: p.active }, mut cmds) }
+    if a.world.thread_ix(id) is .Some(_) { a.step_back() } else { a.take(.CloseTab { group: g, tab: p.active }, mut cmds) }
     a.tend()
     a.focus_box(mut cmds)
 }
 
-/// The × of a row under Today.
-fn App.close_item(mut a: App, id: str, mut cmds: ui.Cmds<Msg>) {
+/// The × of something loose. A page may ask to stay, and a shell just ends.
+fn App.close_item(mut a: App, id: str) {
     a.menu = .None
-    if a.world.thread_ix(id) is .Some(i) {
-        let s = a.world.threads[i]
-        if !a.sure && s.is_running() { a.question = .Some(Question { title: "Archive ${s.title}?", body: "It's still working. Archiving stops it.", yes: "Archive", msg: .CloseItem { id: id.clone() } }); return }
-        a.leave(id)
-        a.take(.Archive { thread: id.clone() }, mut cmds)
+    let .Some(n) = a.area_ix(id) else { return }
+    for (_, view) in a.areas[n].visible() { if view is .Web { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
+        if !a.web[i].closing { a.web[i].closing = true; a.todo.push(.WebClose { tab: a.web[i].tab.clone(), force: false }) }
         return
-    }
-    if a.world.thing_ix(id) is .Some(i) {
-        // A computer is only put away. It goes when someone revokes it.
-        if a.world.things[i].kind == DEVICE { a.leave(id); return }
-        let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
-        if !unsaved { a.leave(id) }
-        let sure = a.sure
-        a.sure = sure || !unsaved
-        a.take(.DeleteThing { id: id.clone() }, mut cmds)
-        a.sure = sure
-        return
-    }
-    // A page may ask to stay, and a shell just ends.
-    if a.area_ix(id) is .Some(n) {
-        for (_, view) in a.areas[n].visible() { if view is .Web { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
-            if !a.web[i].closing { a.web[i].closing = true; a.todo.push(.WebClose { tab: a.web[i].tab.clone(), force: false }) }
-            return
-        } }
-        let g = a.areas[n].focused
-        if a.areas[n].pane(g) is .Some(p) { a.areas[n].take(g, p.active) }
-    }
+    } }
+    let g = a.areas[n].focused
+    if a.areas[n].pane(g) is .Some(p) { a.areas[n].take(g, p.active) }
 }
-/// Goes on to the item before when this one is all that is on screen.
-fn App.leave(mut a: App, id: str) { if a.areas[a.at].owner == id && a.areas[a.at].panes().len() == 1 { a.step_back() } }
 
 // --- Spaces ---
 
@@ -328,7 +304,7 @@ pub fn App.waits_in(a: App, id: str) -> bool {
 /// Whether something in another Space waits.
 pub fn App.space_waits(a: App, id: str) -> bool { id != a.space && a.waits_in(id) }
 
-// --- The three zones ---
+// --- What the sidebar lists ---
 
 /// An item of the sidebar: a thread, a Thing, or the area of something loose.
 @derive(Copy, Eq) pub enum Item { Thread { i: u64 }, Thing { i: u64 }, Loose { n: u64 } }
@@ -339,24 +315,28 @@ pub fn App.item_id(a: App, x: Item) -> str { match x { .Thread { i } => a.world.
 fn App.things_in(a: App, workspace: str) -> Vec<u64> { [i for i in 0..a.world.things.len() if a.thing_home(a.world.things[i]) == workspace] }
 
 pub fn App.favorites(a: App) -> Vec<Item> {
-    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if a.world.threads[i].favorite && !a.is_renamed(a.world.threads[i].id)]
-    for i in a.things_in(a.space) { if a.world.things[i].favorite { out.push(.Thing { i }) } }
+    let out: Vec<Item> = []
+    for i in 0..a.world.threads.len() {
+        let s = a.world.threads[i]
+        if s.favorite && a.world.inside(s.workspace, a.space) && !a.is_renamed(s.id) { out.push(.Thread { i }) }
+    }
+    for i in 0..a.world.things.len() {
+        let t = a.world.things[i]
+        if t.favorite && a.world.inside(a.thing_home(t), a.space) { out.push(.Thing { i }) }
+    }
     out
 }
 /// A favorite that gets another name needs a row to type it in.
 fn App.is_renamed(a: App, id: str) -> bool { a.renaming is .Some((x, _)) && x == id }
 
-pub fn App.pinned(a: App) -> Vec<Item> {
-    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if a.world.threads[i].pinned && (!a.world.threads[i].favorite || a.is_renamed(a.world.threads[i].id))]
-    for i in a.things_in(a.space) { if a.world.things[i].pinned && !a.world.things[i].favorite { out.push(.Thing { i }) } }
+/// The threads and then the Things that are right in the Space, without its favorites.
+pub fn App.root_items(a: App) -> Vec<Item> {
+    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if !a.world.threads[i].favorite || a.is_renamed(a.world.threads[i].id)]
+    for i in a.things_in(a.space) { if !a.world.things[i].favorite { out.push(.Thing { i }) } }
     out
 }
-pub fn App.today(a: App) -> Vec<Item> {
-    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if !a.world.threads[i].pinned]
-    for i in a.things_in(a.space) { if !a.world.things[i].pinned { out.push(.Thing { i }) } }
-    for n in 0..a.areas.len() { if a.is_loose_row(n) && a.shows(a.areas[n].workspace, a.space) { out.push(.Loose { n }) } }
-    out
-}
+/// The pages, terminals and changes that are open in the Space without being saved in it.
+pub fn App.loose_items(a: App) -> Vec<Item> { [.Loose { n } for n in 0..a.areas.len() if a.is_loose_row(n) && a.shows(a.areas[n].workspace, a.space)] }
 fn App.is_loose_row(a: App, n: u64) -> bool { is_loose(a.areas[n].owner) && !is_visit(a.areas[n].owner) && a.world.thing_ix(a.areas[n].owner) is .None }
 
 /// Everything in a folder of the sidebar.
@@ -366,111 +346,47 @@ pub fn App.folder_items(a: App, workspace: str) -> Vec<Item> {
     out
 }
 
-/// What "Clear" would archive: whatever is unpinned right in this Space, with nothing going on in it.
-pub fn App.clearable(a: App) -> Vec<str> {
-    if !a.may_change(a.space) { return [] }
-    let out = [s.id.clone() for s in a.world.threads if s.workspace == a.space && s.is_idle_today() && !(a.fresh is .Some(f) && f.id == s.id)]
-    for t in a.world.things { if t.workspace == a.space && !t.pinned && t.kind != DEVICE && !(a.unit_ix(t.id) is .Some(u) && a.units[u].is_dirty()) { out.push(t.id.clone()) } }
-    out
-}
+// --- Favorites ---
 
-/// The loose rows that "Clear" closes with it: pages that are done loading and terminals that nothing happens in. One that has
-/// something beside it, or something that isn't saved, stays.
-pub fn App.clearable_loose(a: App) -> Vec<str> {
-    let out: Vec<str> = []
-    for n in 0..a.areas.len() {
-        if !a.is_loose_row(n) || !a.shows(a.areas[n].workspace, a.space) || a.areas[n].panes().len() != 1 { continue }
-        let idle = match a.areas[n].current() {
-            .Some(view) => match view {
-                .Web { key } => a.web_ix(key) is .Some(i) && !a.web[i].loading && !a.web[i].closing && a.web[i].dialog is .None
-                .Terminal { id } => a.term_ix(id) is .Some(i) && a.terms[i].idle
-                .Diff { repo } => !(a.repo_ix(repo) is .Some(i) && (a.repos[i].is_dirty() || a.repos[i].committing || a.repos[i].pushing || a.repos[i].pulling || !a.repos[i].message.trim().is_empty()))
-                _ => false
-            }
-            .None => false
-        }
-        if idle { out.push(a.areas[n].owner.clone()) }
-    }
-    out
-}
-fn App.clear_today(mut a: App) {
-    let ids = a.clearable()
-    let loose = a.clearable_loose()
-    if ids.is_empty() && loose.is_empty() { return }
-    // A new thread that nothing was said in has nothing to keep or bring back. It only closes.
-    ids.retain({ id => !a.is_untouched(id) })
-    let here = a.areas[a.at].owner.clone()
-    if a.is_untouched(here) || (ids.contains(here) && a.areas[a.at].panes().len() == 1) || loose.contains(here) {
-        a.trail.retain({ x => !ids.contains(x) && !loose.contains(x) })
-        a.step_back()
-    }
-    a.drop_untouched()
-    if ids.is_empty() && loose.is_empty() { return }
-    let back = a.areas[a.at].owner.clone()
-    let areas = [x.clone() for x in a.areas if loose.contains(x.owner) && x.owner != back]
-    a.areas.retain({ x => !loose.contains(x.owner) || x.owner == back })
-    a.at = a.area_ix(back) ?? 0
-    let asks = !ids.is_empty()
-    a.undo = .Some(Undo { id: a.space.clone(), title: counted(ids.len() + areas.len(), "item", "items"), until: a.now + UNDO_MS, kind: TODAY, ids: move ids, areas })
-    if !asks { return }
-    let id = a.space.clone()
-    a.core("workspace.clear_today", id, "")
-}
-/// The kind of an `Undo` for all that "Clear" took away.
-pub const TODAY: str = "today"
-
-/// Core says what it archived, which can be less than what was idle here a moment ago.
-pub fn App.cleared(mut a: App, ids: Vec<str>) {
-    let .Some(u) = a.undo else { return }
-    if u.kind != TODAY { return }
-    let ids = [id.clone() for id in ids if !a.discarded.contains(id)]
-    a.undo = if ids.is_empty() && u.areas.is_empty() { .None } else { .Some(Undo { title: counted(ids.len() + u.areas.len(), "item", "items"), ids: ids.clone(), ..u.clone() }) }
-}
-
-// --- Pins ---
-
-/// Moves an item above the line or below it, or makes it a tile. It shows at once, and Core hears of it.
-fn App.pin(mut a: App, id: str, on: bool, star: Option<bool>, mut cmds: ui.Cmds<Msg>) {
+/// Makes a thread or a Thing a tile, or a row again. It shows at once, and Core hears of it.
+fn App.set_favorite(mut a: App, id: str, on: bool) {
     a.menu = .None
-    let more = "${match star { .Some(x) => ",\"favorite\":$x", .None => "" }}"
     if a.world.thread_ix(id) is .Some(i) {
         // Core doesn't have it yet.
-        if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then pin it"; return }
-        let s = a.world.threads[i]
-        a.unpins.push((id.clone(), s.pinned, s.favorite))
+        if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then add it to Favorites"; return }
         a.untouched.retain({ x => x != id })
-        a.world.threads[i].favorite = on && (star ?? s.favorite)
-        a.world.threads[i].pinned = on
-        a.core("thread.pin", id, ",\"pinned\":$on$more")
-        return
-    }
-    if a.world.thing_ix(id) is .Some(i) {
-        let t = a.world.things[i]
-        a.unpins.push((id.clone(), t.pinned, t.favorite))
-        a.world.things[i].favorite = on && (star ?? t.favorite)
-        a.world.things[i].pinned = on
-        a.core("thing.pin", id, ",\"pinned\":$on$more")
-        return
-    }
-    // A loose page becomes a link.
+        a.old_stars.push((id.clone(), a.world.threads[i].favorite))
+        a.world.threads[i].favorite = on
+        a.core("thread.favorite", id, ",\"favorite\":$on")
+    } else if a.world.thing_ix(id) is .Some(i) {
+        a.old_stars.push((id.clone(), a.world.things[i].favorite))
+        a.world.things[i].favorite = on
+        a.core("thing.favorite", id, ",\"favorite\":$on")
+    } else if on { a.save_page(id, true) }
+}
+
+/// Core has the favorite, or not. When not, it goes back to how it was.
+fn App.favorite_done(mut a: App, id: str, ok: bool) {
+    let .Some(n) = a.old_stars.find_index({ x => x.0 == id }) else { return }
+    let (_, was) = a.old_stars.remove(n) ?? return
+    if ok { return }
+    // It was changed again since, so that stays for now. If Core refuses that too, it goes back to `was`.
+    if a.old_stars.find_index({ x => x.0 == id }) is .Some(next) { a.old_stars[next].1 = was; return }
+    if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].favorite = was }
+    if a.world.thing_ix(id) is .Some(i) { a.world.things[i].favorite = was }
+}
+
+/// Saves a loose page as a link in its workspace.
+fn App.save_page(mut a: App, id: str, favorite: bool) {
+    a.menu = .None
     let .Some(n) = a.area_ix(id) else { return }
     for (_, view) in a.areas[n].visible() { if view is .Web { key } && "web-$key" == id && a.web_ix(key) is .Some(i) && is_web(a.web[i].url) {
         a.keeping = .Some(key)
         let home = a.areas[n].workspace.clone()
         let name = if a.web[i].title.trim().is_empty() || a.web[i].title == "New Tab" { host_of(a.web[i].url) } else { a.web[i].title.clone() }
-        a.core("thing.new", home, ",\"type\":\"link\",\"name\":${quoted(name)}$more,\"pinned\":true,\"config\":{\"url\":${quoted(a.web[i].url)}}")
+        a.core("thing.new", home, ",\"type\":\"link\",\"name\":${quoted(name)},\"favorite\":$favorite,\"config\":{\"url\":${quoted(a.web[i].url)}}")
         return
     } }
-}
-
-/// Core pinned it, or not. When not, it goes back to where it was.
-fn App.pin_done(mut a: App, id: str, ok: bool) {
-    let .Some(n) = a.unpins.find_index({ x => x.0 == id }) else { return }
-    let was = a.unpins[n].clone()
-    a.unpins.retain({ x => x.0 != id })
-    if ok { return }
-    if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].pinned = was.1; a.world.threads[i].favorite = was.2 }
-    if a.world.thing_ix(id) is .Some(i) { a.world.things[i].pinned = was.1; a.world.things[i].favorite = was.2 }
 }
 
 // --- What was said before Stop ---

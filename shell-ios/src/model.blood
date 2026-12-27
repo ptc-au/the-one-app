@@ -11,10 +11,9 @@ pub fn Workspace.is_folder(w: Workspace) -> bool { w.kind == FOLDER }
 const FOLDER: str = "folder"
 /// What people call it, in the middle of a sentence.
 pub fn space_word(is_folder: bool) -> str { if is_folder { "folder" } else { "Space" } }
-/// `path` is the folder or file it is about, and `revision` says which of its changes this is. A Thing is pinned unless the server
-/// says otherwise, and a thread only when it does. Only one of the kind "device" has a `computer`. `signature_note` is what the
-/// server says is wrong with the signature of instructions or a skill, or empty.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = "" }
+/// `path` is the folder or file it is about, and `revision` says which of its changes this is. Only one of the kind
+/// "device" has a `computer`. `signature_note` is what the server says is wrong with the signature of instructions or a skill, or empty.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = "" }
 /// The computer behind a device Thing. `status` is "pending" until the network's owner approves it, then "active". `folders` are
 /// where agents may work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
 pub struct Device { id: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
@@ -44,7 +43,7 @@ pub struct Thread {
     messages: Vec<Message>, approvals: Vec<Approval>, inquiries: Vec<Inquiry>, queued: Vec<Queued>, helpers: Vec<Helper>, ask: Option<Ask>
     /// Last time's snapshot only knows that it asked for a secret, not which.
     asked_secret: bool
-    pinned: bool = false, favorite: bool = false
+    favorite: bool = false
 }
 pub struct Model { id: str, title: str, efforts: Vec<str> }
 /// One agent on one device, and what it can be set to. `usual` is the model it takes when nobody picks one, or empty when
@@ -160,7 +159,7 @@ fn read_thing(r: std.json.Value) -> Thing {
         url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
         path: text_at(r, "path"), revision: number_at(r, "revision")
         runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
-        pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
+        favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
         computer: if text_at(r, "type") == DEVICE_KIND { Option.Some(read_device(r)) } else { Option.None }
     }
 }
@@ -230,7 +229,7 @@ fn read_thread(r: std.json.Value) -> Thread {
             .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
             .None => Option.None
         }
-        asked_secret: flag_at(r, "asked_secret"), pinned: flag_at(r, "pinned"), favorite: flag_at(r, "favorite")
+        asked_secret: flag_at(r, "asked_secret"), favorite: flag_at(r, "favorite")
     }
 }
 
@@ -657,12 +656,6 @@ fn engine_name(engine: str) -> str { match engine.lower() { "sqlite" => "SQLite"
 
 /// The folder that a repo is in on its device, or empty.
 pub fn Thing.folder(t: Thing) -> str { if t.kind != "repo" { "" } else if t.path.is_empty() { t.setting("path") } else { t.path.clone() } }
-
-/// The part of a workspace that something is in.
-@derive(Copy, Eq, Show) pub enum Zone { Favorites, Pinned, Today }
-fn zone_of(pinned: bool, favorite: bool) -> Zone { if favorite { .Favorites } else if pinned { .Pinned } else { .Today } }
-pub fn Thing.zone(t: Thing) -> Zone { zone_of(t.pinned, t.favorite) }
-pub fn Thread.zone(s: Thread) -> Zone { zone_of(s.pinned, s.favorite) }
 
 /// How many things in a thread wait for a person.
 pub fn Thread.waiting(s: Thread) -> u64 {

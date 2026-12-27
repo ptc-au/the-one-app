@@ -441,7 +441,7 @@ test "a whole workspace that goes takes nothing with it that isn't saved" {
         let was = a.areas[a.at].owner.clone()
         // From an older place of the same workspace, and from the one on screen.
         send(mut a, .Pick { id: "one" })
-        if live { a.world.workspaces.retain({ w => w.id != "ptc" && w.parent != "ptc" }); let left = [w.id.clone() for w in a.world.workspaces]; a.world.things.retain({ t => left.contains(t.workspace) }); a.world.threads.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
+        if live { let left = [w.id.clone() for w in a.world.workspaces if !a.world.inside(w.id, "ptc")]; a.world.workspaces.retain({ w => left.contains(w.id) }); a.world.things.retain({ t => left.contains(t.workspace) }); a.world.threads.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
         a.settle()
         assert !was.is_empty() && a.world.workspace_ix("one") is .None
         let u = a.unit_ix("agents") ?? 99

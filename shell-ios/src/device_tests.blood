@@ -134,7 +134,7 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
         t.takes("Move to…", "Home")
         assert t.action().is_empty()
         t.tap("Back")
-        t.holds("claims.db", "claims.db", ["Unpin", "Add to Favorites", "Move to…"], 2)
+        t.holds("claims.db", "claims.db", ["Add to Favorites", "Move to…"], 1)
         assert t.url().is_empty() && t.shows("Move 'claims.db'")
         t.tap("ptc")
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && t.top("ptc") < t.top("claims.db")

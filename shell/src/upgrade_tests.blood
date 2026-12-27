@@ -71,36 +71,6 @@ test "what is in the archive is found too, under everything else" {
     assert at > 0 && all[at].title == "Plan the relay move" && all[at..all.len()].all({ x => x.group() == ARCHIVED }) && all[0..at].any({ x => x.title == "Compare relay hosts" })
 }
 
-test "Clear takes idle pages and terminals along, and Undo brings them back" {
-    let a = flat_app()
-    send(mut a, .Pick { id: "one" })
-    a.open_web("", "Example", "https://example.com/")
-    let page = a.areas[a.at].owner.clone()
-    send(mut a, .Pick { id: "one" })
-    send(mut a, .TermHere)
-    a.web[0].loading = false
-    let there = a.areas.len()
-    let shell = a.terms.len()
-    assert shell == 1
-    a.terms[0].idle = true
-    send(mut a, .PickThread { id: "s1" })
-    let loose = a.clearable_loose()
-    assert loose.contains(page)
-    send(mut a, .ClearToday)
-    assert a.area_ix(page) is .None && a.undo is .Some(u) && !u.areas.is_empty() && a.web.len() == 1
-    send(mut a, .UndoLast)
-    assert a.area_ix(page) is .Some(_) && a.areas.len() >= there - 1
-}
-
-test "a terminal that runs something is not cleared" {
-    let a = flat_app()
-    a.areas.push(Area { workspace: "one", ..Area.new("term-x", false, .Terminal { id: "x" }) })
-    a.terms.push(Term { id: "x", dir: "/r", pane: ui.terminal.PaneState.new(10, 80, .Dark), started: true })
-    assert !a.clearable_loose().contains("term-x")
-    a.terms[0].idle = true
-    assert a.clearable_loose().contains("term-x")
-}
-
 test "the system says when a thread in the background needs you or is finished" {
     let a = live_app()
     a.settle()

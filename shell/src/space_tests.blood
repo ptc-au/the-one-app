@@ -1,66 +1,143 @@
-/// The sidebar as tabs: its three zones, the Spaces under it, and what is split beside an item.
+/// The sidebar as tabs: what it lists, the Spaces under it, and what is split beside an item.
 namespace one.shell
 
 fn ids_of(a: App, all: Vec<Item>) -> str { std.text.join([a.item_id(x) for x in all], " ") }
 
-test "favorites are tiles, pinned rows are above the line, and the rest is under Today" {
+/// Two of the things that are right in the Space, as favorites.
+fn starred_app() -> App {
     let a = flat_app()
-    assert a.space == "one" && ids_of(a, a.favorites()) == "gh builds builds-db"
-    assert ids_of(a, a.pinned()).starts_with("s5 claims-app repo term ") && ids_of(a, a.today()) == "s1 s2 s6 s7"
-    for id in ["gh", "builds", "builds-db"] { assert place_of(a, tile_of(a, id)) is .Some(r) && r.h == TILE_H }
-    let top = place_of(a, tile_of(a, "gh")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    let r = places(a, [row_id("thing-repo"), row_id("today"), row_id("thread-s1")], draw_main)
-    assert top.y < r[0].y && r[0].y < r[1].y && r[1].y < r[2].y
-    // An older Core says nothing of pins: threads start under Today, and Things above it.
-    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"a\"}],\"things\":[{\"id\":\"b\",\"type_id\":\"link\"}]}")? } catch { Failure { .. } => World {} }
-    assert !w.threads[0].pinned && !w.threads[0].favorite && w.things[0].pinned && !w.things[0].favorite
+    for id in ["repo", "term"] { send(mut a, .Favorite { id: id.clone(), on: true }); a.answered("thing.favorite", id, "", "") }
+    a.todo = []
+    a
+}
+
+test "a Space has its favorites, then its threads and Things in one list, its folders, and what is only open" {
+    let a = starred_app()
+    send(mut a, .Favorite { id: "s6", on: true })
+    assert a.space == "one" && ids_of(a, a.favorites()) == "s6 repo term" && ids_of(a, a.root_items()) == "s5 s1 s2 s7"
+    a.world.things.push(thing_of("plan", "one", "file", "Plan.md"))
+    a.unfolded = []
+    a.h = 2000.0
+    send(mut a, .Pick { id: "one" })
+    a.open_web("", "Example", "https://example.com/")
+    let page = a.areas[a.at].owner.clone()
+    a.settle()
+    let r = places(a, [tile_of(a, "s6"), row_id("thread-s5"), row_id("thread-s7"), row_id("thing-plan"), row_id("ws-links"), row_id("ws-agent-docs"), row_id("loose-line"), row_id("open-$page"), row_id("archived-one")], draw_main)
+    for i in 0..r.len() { assert r[i].h > 0.0 && (i == 0 || r[i].y >= r[i - 1].y + r[i - 1].h) }
+    // Rows follow each other without a gap, and only what is open for now has a line above it.
+    assert r[3].y == r[2].y + ROW_H && r[4].y == r[3].y + ROW_H && r[6].y == r[5].y + ROW_H && r[6].h == LOOSE_GAP && r[7].y == r[6].y + LOOSE_GAP
+    let line = place_of(a, row_id("loose-line").child("l")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert line.h == 1.0
+    let said = outline_of(a)
+    for word in ["Today", "Clear", "Pinned"] { assert !said.contains(word) }
+}
+
+test "the line only shows over something that is open without being saved" {
+    let a = flat_app()
+    assert a.loose_items().is_empty() && place_of(a, row_id("loose-line")) is .None && place_of(a, row_id("thread-s7")) is .Some(_)
+    // In a Space with nothing in it there is nothing to part it from.
+    let b = with_tabs(1)
+    b.world.threads = []
+    b.world.things = []
+    b.settle()
+    assert b.root_items().is_empty() && place_of(b, row_id("open-web-1")) is .Some(_) && place_of(b, row_id("loose-line")) is .None
+}
+
+test "the rows are where the sidebar thinks they are, whatever is in it" {
+    let a = starred_app()
+    a.h = 3000.0
+    send(mut a, .Pick { id: "one" })
+    a.open_web("", "Example", "https://example.com/")
+    a.settle()
+    assert a.loose_items().len() == 1
+    for filter in [Option<str>.None, .Some("e")] {
+        a.filter = filter.clone()
+        let rows = a.rail_rows()
+        assert rows.len() > 10
+        for r in rows {
+            let key = if r.is_folder { "ws-${r.id}" } else if r.is_thing { "thing-${r.id}" } else if a.world.thread_ix(r.id) is .Some(_) { "thread-${r.id}" } else { "open-${r.id}" }
+            let .Some(at) = place_of(a, row_id(key)) else { assert false; return }
+            assert at.h == ROW_H && near(at.y, a.tree_top() + r.y)
+        }
+    }
+}
+
+test "a snapshot says what is a favorite, and what it leaves out is not" {
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"a\"},{\"id\":\"b\",\"favorite\":true}],\"things\":[{\"id\":\"c\",\"type\":\"link\"},{\"id\":\"d\",\"type\":\"link\",\"favorite\":true}]}")? } catch { Failure { .. } => World {} }
+    assert [s.favorite for s in w.threads] == [false, true] && [t.favorite for t in w.things] == [false, true]
+    for (action, id) in [("thread.favorite", "a"), ("thing.favorite", "c")] { for on in [true, false] {
+        w.pretend(node("{\"action\":\"$action\",\"id\":\"$id\",\"favorite\":$on}"), NOW)
+        assert (if id == "a" { w.threads[0].favorite } else { w.things[0].favorite }) == on
+    } }
 }
 
 test "tiles are two to four in a row" {
     assert tile_columns(1) == 2 && tile_columns(2) == 2 && tile_columns(3) == 3 && tile_columns(4) == 4 && tile_columns(9) <= 4
 }
 
-test "pinning shows at once, and goes back when Core says no" {
+test "a favorite shows at once, and goes back when Core says no" {
     let a = flat_app()
-    send(mut a, .Pin { id: "s1", on: true })
-    assert sent(a) == "{\"action\":\"thread.pin\",\"id\":\"s1\",\"pinned\":true}\n" && ids_of(a, a.pinned()).contains("s1")
-    a.answered("thread.pin", "s1", "You can't do that here.", "")
-    assert !ids_of(a, a.pinned()).contains("s1") && ids_of(a, a.today()).contains("s1") && a.notice.contains("You can't do that here.")
+    send(mut a, .Favorite { id: "s1", on: true })
+    assert sent(a) == "{\"action\":\"thread.favorite\",\"id\":\"s1\",\"favorite\":true}\n" && ids_of(a, a.favorites()) == "s1" && !ids_of(a, a.root_items()).contains("s1")
+    a.answered("thread.favorite", "s1", "You can't do that here.", "")
+    assert a.favorites().is_empty() && ids_of(a, a.root_items()).contains("s1") && a.notice.contains("You can't do that here.")
     a.todo = []
-    send(mut a, .Pin { id: "repo", on: true, star: .Some(true) })
-    assert sent(a) == "{\"action\":\"thing.pin\",\"id\":\"repo\",\"pinned\":true,\"favorite\":true}\n" && ids_of(a, a.favorites()).contains("repo")
-    a.answered("thing.pin", "repo", "", "")
-    assert ids_of(a, a.favorites()).contains("repo")
-    // Unpinned it is no favorite any more either.
-    send(mut a, .Pin { id: "repo", on: false })
-    assert ids_of(a, a.today()).contains("repo") && !ids_of(a, a.favorites()).contains("repo")
+    send(mut a, .Favorite { id: "repo", on: true })
+    assert sent(a) == "{\"action\":\"thing.favorite\",\"id\":\"repo\",\"favorite\":true}\n"
+    a.answered("thing.favorite", "repo", "", "")
+    assert ids_of(a, a.favorites()) == "repo" && a.old_stars.is_empty()
+    a.todo = []
+    send(mut a, .Favorite { id: "repo", on: false })
+    assert sent(a) == "{\"action\":\"thing.favorite\",\"id\":\"repo\",\"favorite\":false}\n" && a.favorites().is_empty() && ids_of(a, a.root_items()).contains("repo")
+}
+
+test "two changes of a favorite in a row end on what Core took" {
+    // On and off again, and then what Core says to each.
+    for (one, two, ends) in [(true, true, false), (true, false, true), (false, true, false), (false, false, false)] {
+        let a = flat_app()
+        for on in [true, false] { send(mut a, .Favorite { id: "s6", on }) }
+        for ok in [one, two] { a.answered("thread.favorite", "s6", if ok { "" } else { "No" }, "") }
+        assert a.world.threads[thread_at(a, "s6")].favorite == ends && a.old_stars.is_empty()
+    }
 }
 
 fn labels(a: App, m: Menu) -> str { std.text.join([x.label.clone() for x in menu_rows(a, m, a.areas[a.at].panes()[0])], " · ") }
 
-test "every row can be pinned, split, renamed and archived from its menu" {
-    let a = live_app()
+test "every row can be a favorite, split, renamed and archived from its menu" {
+    let a = starred_app()
     let thread = labels(a, Menu { kind: .Row, group: 1, thread: "s1" })
-    for x in ["Pin", "Add to Favorites", "Open in split", "Rename", "Archive"] { assert thread.contains(x) }
-    let tile = labels(a, Menu { kind: .Thing, group: 1, about: "gh" })
-    for x in ["Remove from Favorites", "Unpin", "Archive"] { assert tile.contains(x) }
+    for x in ["Add to Favorites", "Open in split", "Rename", "Archive"] { assert thread.contains(x) }
+    let tile = labels(a, Menu { kind: .Thing, group: 1, about: "repo" })
+    for x in ["Remove from Favorites", "Archive"] { assert tile.contains(x) }
+    for x in [thread, tile] { assert !x.contains("Pin") && !x.contains("Unpin") }
 }
 
-test "Clear archives what is idle under Today, and can be undone" {
-    let a = flat_app()
-    // s1 and s2 wait for the person, so they stay.
-    assert std.text.join(a.clearable(), " ") == "s6 s7"
-    provide { ui.WindowHost } { host_press(mut a, row_id("today-head").child("clear")) }
-    assert sent(a) == "{\"action\":\"workspace.clear_today\",\"id\":\"one\"}\n" && a.undo is .Some(u) && u.word() == "Cleared"
+test "a row only has its menu under the pointer, and what is loose only its cross" {
+    let a = with_tabs(1)
+    a.space = "one"
+    a.world.workspaces[a.world.workspace_ix("one") ?? 0].parent = ""
+    for x in mut a.areas { if x.owner == "web-1" { x.workspace = "one" } }
+    a.settle()
     a.todo = []
-    take_action(mut a, "workspace.clear_today", "one", 200, "{\"ok\":true,\"archived_ids\":[\"s6\"]}")
-    assert a.undo is .Some(x) && x.ids == ["s6"] && x.title == "1 item"
-    send(mut a, .UndoLast)
-    assert sent(a).contains("\"thread.unarchive\",\"id\":\"s6\"") && !sent(a).contains("s7")
-    // With nothing idle there is nothing to clear.
-    let b = flat_app()
-    for s in mut b.world.threads { s.pinned = true }
-    assert b.clearable().is_empty() && place_of(b, row_id("today-head").child("clear")) is .None
+    for row in ["thread-s7", "thing-repo"] {
+        provide { ui.WindowHost } { host_press(mut a, row_id(row).child("end").child("more"), 0, .Some(row_id(row))) }
+        assert a.menu is .Some(_) && a.todo.is_empty()
+        a.menu = .None
+    }
+    provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1").child("end").child("x"), 0, .Some(row_id("open-web-1"))) }
+    assert a.todo.any({ x => x is .WebClose { .. } })
+}
+
+test "Ctrl+W puts a thread or a Thing away, and never archives it" {
+    for id in ["s6", "s5", "agents"] {
+        let a = flat_app()
+        send(mut a, .Pick { id: "repo" })
+        send(mut a, .Pick { id: id.clone() })
+        assert a.areas[a.at].owner == id
+        a.todo = []
+        send(mut a, .CloseHere)
+        assert a.areas[a.at].owner != id && sent(a).is_empty() && a.question is .None && a.undo is .None
+    }
 }
 
 test "the switcher has every Space, and going to one brings back what was open there" {
@@ -199,11 +276,16 @@ test "the search has a name over each group, and Enter still runs the best match
     assert a.found("settings")[0].msg is .Show { .. }
 }
 
-test "a loose page can be pinned, and then it is a link" {
+test "a loose page can be saved, and then it is a link" {
     let a = with_tabs(1)
-    assert a.can_keep("web-1") && ids_of(a, a.today()).contains("web-1")
-    send(mut a, .Pin { id: "web-1", on: true })
-    assert sent(a).contains("\"thing.new\",\"id\":\"andre\",\"type\":\"link\"") && sent(a).contains("\"pinned\":true") && sent(a).contains("https://example.com/0")
+    assert a.can_keep("web-1") && ids_of(a, a.loose_items()) == "web-1"
+    let words = labels(a, Menu { kind: .Loose, group: 1, about: "web-1" })
+    assert words == "Open · Save · Add to Favorites · Open in split · Close"
+    for (msg, star) in [(Msg.Keep { id: "web-1" }, false), (Msg.Favorite { id: "web-1", on: true }, true)] {
+        a.todo = []
+        send(mut a, msg.clone())
+        assert sent(a).contains("\"thing.new\",\"id\":\"andre\",\"type\":\"link\"") && sent(a).contains("\"favorite\":$star") && sent(a).contains("https://example.com/0") && !sent(a).contains("pinned")
+    }
 }
 
 test "the Space, its splits and loose pages are there after a restart" {
@@ -233,9 +315,9 @@ test "what an agent wrote is above the word that it was stopped, also before Cor
     assert text.find("Half a")? < text.find("Stopped")?
 }
 
-test "the name of Code or Pin goes when it is pressed" {
+test "the name of Code or Save goes when it is pressed" {
     let a = live_app()
-    for (tip, msg) in [("Code", Msg.CodeHere), ("Pin", Msg.Pin { id: "s1", on: true })] {
+    for (tip, msg) in [("Code", Msg.CodeHere), ("Save", Msg.Keep { id: "s1" })] {
         send(mut a, .Hover { text: tip.clone(), rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
         send(mut a, msg.clone())
         // The pointer hadn't rested long enough yet when it was pressed.
@@ -382,4 +464,12 @@ test "a new Space can start with an icon" {
     let b = live_app()
     send(mut b, .Name { kind: FOLDER, workspace: "ptc" })
     assert place_of(b, new_tile("home", 0)) is .None
+}
+
+test "a favorite inside a nested folder still shows as a tile at the top of its Space" {
+    let a = live_app()
+    assert a.space == "ptc" && !a.favorites().any({ x => a.item_id(x) == "gh" })
+    send(mut a, .Favorite { id: "gh", on: true })
+    assert sent(a) == "{\"action\":\"thing.favorite\",\"id\":\"gh\",\"favorite\":true}\n"
+    assert a.favorites().any({ x => a.item_id(x) == "gh" }) && place_of(a, tile_of(a, "gh")) is .Some(_)
 }

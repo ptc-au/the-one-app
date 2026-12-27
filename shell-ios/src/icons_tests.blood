@@ -104,7 +104,7 @@ test "what a workspace has comes before its archive" {
         for page in ["", "Home"] {
             let t = Host.ready()
             assert !t.shows("Archived (2)") && t.world(archived_world())
-            if !page.is_empty() { t.tap(page); assert t.top("Agent Board") < t.top("Fix grants") }
+            if !page.is_empty() { t.tap(page); assert t.top("Fix grants") < t.top("Agent Board") }
             for gone in ["Threads", "Things", "Sessions"] { assert !t.shows(gone) }
             assert t.top("GitHub") < t.top("Archived (2)") && t.top("Fix grants") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
             t.tap("Archived (2)")

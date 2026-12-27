@@ -429,16 +429,16 @@ test "a finger that stays on a thread's row can rename or archive it" {
         for page in ["", "Home"] {
             let t = Host.team()
             if !page.is_empty() { t.tap(page) }
-            t.holds("Read me", "Read me", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 2)
+            t.holds("Read me", "Read me", ["Add to Favorites", "Rename", "Move to…", "Archive"], 1)
             assert t.shows("Rename thread") && t.draft() == "Read me" && t.field().contains("Thread name")
             t.write("Read us")
             t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
             assert t.action() == "{\"action\":\"thread.rename\",\"id\":\"doc\",\"title\":\"Read us\"}" && t.shows("Read us") && !t.shows("Rename thread") && t.field().is_empty()
             // Cancel leaves it, and the sheet for a workspace is not mixed up with it.
-            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 2)
+            t.holds("Read us", "Read us", ["Add to Favorites", "Rename", "Move to…", "Archive"], 1)
             t.tap("Cancel")
             assert t.action().is_empty() && t.shows("Read us")
-            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 4)
+            t.holds("Read us", "Read us", ["Add to Favorites", "Rename", "Move to…", "Archive"], 3)
             assert t.shows("Archived 'Read us'") && t.shows("Undo") && t.action().is_empty() && t.url() == BUMP_URL
             t.tap("Undo")
             assert t.shows("Read us")

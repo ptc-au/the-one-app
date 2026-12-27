@@ -65,7 +65,7 @@ pub fn filter_field() -> ui.Id { ui.key("root").child("frame").child("rail").chi
 fn App.first_sifted(a: App) -> str {
     let s = a.sift()
     if !s.on { return "" }
-    for r in a.rail_rows() { if !r.id.is_empty() && !r.is_folder { return r.id.clone() } }
+    for r in a.rail_rows() { if !r.is_folder { return r.id.clone() } }
     for r in a.rail_rows() { if r.is_folder { return r.id.clone() } }
     ""
 }
@@ -73,7 +73,7 @@ fn App.first_sifted(a: App) -> str {
 // --- The rows ---
 
 /// A row of the sidebar, how far down it is, and the folder it is in. For a folder that is itself.
-pub struct RailRow { id: str = "", y: f32, folder: str = "", is_folder: bool = false, is_thing: bool = false }
+pub struct RailRow { id: str, y: f32, folder: str = "", is_folder: bool = false, is_thing: bool = false }
 
 /// The rows of the sidebar from the top down, as `draw_zones` draws them. The tiles above them aren't rows.
 pub fn App.rail_rows(a: App) -> Vec<RailRow> {
@@ -82,17 +82,13 @@ pub fn App.rail_rows(a: App) -> Vec<RailRow> {
     let y: f32 = 0.0
     let stars = a.sifted(a.favorites(), s)
     if !stars.is_empty() { y += ((stars.len() - 1) / tile_columns(stars.len()) + 1).to_f32() * (TILE_H + TILE_GAP) - TILE_GAP + ZONE_GAP }
-    let pinned = a.sifted(a.pinned(), s)
-    for x in pinned { a.push_row(x, "", mut y, mut out) }
+    let items = a.sifted(a.root_items(), s)
+    for x in items { a.push_row(x, "", mut y, mut out) }
     let folders = [i for i in a.folders_in(a.space) if s.has(a.world.workspaces[i].id)]
     for i in folders { a.folder_walk(i, 1, s, mut y, mut out) }
-    if !stars.is_empty() || !pinned.is_empty() || !folders.is_empty() { y += TODAY_GAP }
-    // The row to make a new thread.
-    out.push(RailRow { y })
-    y += ROW_H
-    let today = a.sifted(a.today(), s)
-    if !today.is_empty() { y += TODAY_H }
-    for x in today { a.push_row(x, "", mut y, mut out) }
+    let loose = a.sifted(a.loose_items(), s)
+    if !loose.is_empty() && y > 0.0 { y += LOOSE_GAP }
+    for x in loose { a.push_row(x, "", mut y, mut out) }
     out
 }
 fn App.push_row(a: App, x: Item, folder: str, mut y: f32, mut out: Vec<RailRow>) { out.push(RailRow { id: a.item_id(x), y, folder: folder.clone(), is_thing: x is .Thing { .. } }); y += ROW_H }
@@ -110,7 +106,7 @@ fn App.folder_walk(a: App, i: u64, depth: u64, s: Sift, mut y: f32, mut out: Vec
 
 /// Everything over the list of the sidebar, as tall as `draw_rail` makes it.
 pub fn App.tree_top(a: App) -> f32 {
-    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + ROW_H + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
+    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + ROW_H * 2.0 + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
 }
 pub const FILTER_H: f32 = 34.0
 /// The foot of the sidebar, with the line over it.

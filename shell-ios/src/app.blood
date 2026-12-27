@@ -99,10 +99,8 @@ pub enum Msg {
     Archive
     /// Archives a thread from its row in a list.
     ArchiveRow { thread: str }
-    /// Pins a thread or a Thing, or takes that back. A favorite is pinned too.
-    Pin { id: str, pinned: bool, favorite: bool }
-    /// Archives what isn't pinned in a workspace, apart from what is still at work.
-    ClearToday { workspace: str }
+    /// Adds a thread or a Thing to the favorites, or removes it.
+    Favorite { id: str, on: bool }
     /// Closes the row that was swiped open.
     Unswipe
     /// Takes back what the bar at the bottom says.
@@ -753,7 +751,7 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
         }
         "secret.submit" => a.saving = false
         // The next snapshot says which device it is on, where it is, or which icon it has.
-        "thing.save" | "thing.pin" | "thread.pin" | "thing.move" | "workspace.icon" => a.seen = ""
+        "thing.save" | "thing.favorite" | "thread.favorite" | "thing.move" | "workspace.icon" => a.seen = ""
         "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -1166,9 +1164,8 @@ fn act_key(v: std.json.Value) -> str {
         "workspace.icon" => "icon/$id"
         "thing.delete" | "workspace.delete" | "thing.restore" | "thread.unarchive" => "gone/$id"
         "thing.save" => "save/$id"
-        "thing.pin" | "thread.pin" => "pin/$id"
+        "thing.favorite" | "thread.favorite" => "favorite/$id"
         "thing.move" => "move/$id"
-        "workspace.clear_today" => "clear/$id"
         _ => ""
     }
 }
@@ -1359,10 +1356,9 @@ fn App.message_menu(mut a: App, text: str, manner: Manner, at: (f32, f32), on: u
 /// What can be done with a thread or a Thing from its row in a list.
 fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
     let thread = a.world.thread_ix(id)
-    let (title, zone) = if thread is .Some(i) { (a.world.threads[i].title.clone(), a.world.threads[i].zone()) } else if a.world.thing_ix(id) is .Some(i) { (a.world.things[i].name.clone(), a.world.things[i].zone()) } else { return }
+    let (title, starred) = if thread is .Some(i) { (a.world.threads[i].title.clone(), a.world.threads[i].favorite) } else if a.world.thing_ix(id) is .Some(i) { (a.world.things[i].name.clone(), a.world.things[i].favorite) } else { return }
     let items: Vec<Item> = [
-        if zone == .Today { Item { label: "Pin", symbol: "pin", msg: .Pin { id: id.clone(), pinned: true, favorite: false } } } else { Item { label: "Unpin", symbol: "pin.slash", msg: .Pin { id: id.clone(), pinned: false, favorite: false } } }
-        if zone == .Favorites { Item { label: "Remove from Favorites", symbol: "star.slash", msg: .Pin { id: id.clone(), pinned: true, favorite: false } } } else { Item { label: "Add to Favorites", symbol: "star", msg: .Pin { id: id.clone(), pinned: true, favorite: true } } }
+        if starred { Item { label: "Remove from Favorites", symbol: "star.slash", msg: .Favorite { id: id.clone(), on: false } } } else { Item { label: "Add to Favorites", symbol: "star", msg: .Favorite { id: id.clone(), on: true } } }
     ]
     if thread is .Some(_) {
         items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
@@ -1578,16 +1574,14 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Archive => { let id = a.thread.clone(); a.bump(); a.archive_thread(id) }
         // A swipe all the way was felt when it got there.
         .ArchiveRow { thread } => { if !a.swipes_away() { a.bump() }; a.unswipe(); a.archive_thread(thread) }
-        .Pin { id, pinned, favorite } => {
+        .Favorite { id, on } => {
             let thread = a.world.thread_ix(id)
-            if (thread is .None && a.world.thing_ix(id) is .None) || !a.act(if thread is .Some(_) { "thread.pin" } else { "thing.pin" }, id, ",\"pinned\":$pinned,\"favorite\":$favorite") { return }
+            if (thread is .None && a.world.thing_ix(id) is .None) || !a.act(if thread is .Some(_) { "thread.favorite" } else { "thing.favorite" }, id, ",\"favorite\":$on") { return }
             // It moves at once, so the same snapshot again must count as news.
-            if thread is .Some(i) { a.world.threads[i].pinned = pinned; a.world.threads[i].favorite = favorite }
-            else if a.world.thing_ix(id) is .Some(i) { a.world.things[i].pinned = pinned; a.world.things[i].favorite = favorite }
+            if thread is .Some(i) { a.world.threads[i].favorite = on }
+            else if a.world.thing_ix(id) is .Some(i) { a.world.things[i].favorite = on }
             a.seen = ""
         }
-        // A thread that waits for Undo goes with the rest, so that can't be taken back any more.
-        .ClearToday { workspace } => if a.act("workspace.clear_today", workspace, "") { a.finish_undo() }
         .Unswipe => a.unswipe()
         .Undo => {
             let .Some(u) = a.undo else { return }

@@ -1,0 +1,141 @@
+namespace one.core.server
+
+/// Whether something in the snapshot's `list` is a favorite. Nothing there says `pinned`.
+priv fn favorite_of(token: str, list: str, id: str) -> Option<bool> needs { http.App } {
+    let it = find(snap(token), list, "id", id)
+    assert bool_at(it, "pinned") is .None
+    bool_at(it, "favorite")
+}
+
+priv fn new_chat(token: str, workspace: str) -> str needs { http.App } { id_of(act(token, "thread.new", workspace, "").json) }
+
+/// `more` is JSON members after a comma, or `""`.
+priv fn new_named(token: str, workspace: str, kind: str, name: str, more: str) -> str needs { http.App } {
+    id_of(act(token, "thing.new", workspace, "\"type\":${quoted(kind)},\"name\":${quoted(name)}${more}").json)
+}
+
+priv fn texts_of(token: str, id: str) -> Vec<str> needs { http.App } { [text_or(r, "text", "?") for r in versions(token, id)] }
+
+priv fn blob_at(root: str, said: str) -> str needs { one.core.crypto.Sodium } { "${root}/data/blobs/${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(said))}" }
+
+test "an editor can make a thread or a Thing a favorite, and nothing is pinned any more" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (ed, vi) = (join(owner, ptc, "editor", "ed@example.com"), join(owner, ptc, "viewer", "vi@example.com"))
+                let first = snap(owner)
+                for list in ["threads", "things"] {
+                    assert !list_in(first, list).is_empty()
+                    for it in list_in(first, list) { assert favorite_of(owner, list, id_of(it)) == .Some(false) }
+                }
+                let (chat, link) = (new_chat(owner, ptc), new_named(owner, ptc, "link", "Docs", ""))
+                let loved_chat = id_of(act(owner, "thread.new", ptc, "\"favorite\":true").json)
+                let loved = new_named(owner, ptc, "link", "Loved", ",\"favorite\":true")
+                let posted = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"link\",\"name\":\"Posted\",\"favorite\":true}").json)
+                assert favorite_of(owner, "threads", chat) == .Some(false) && favorite_of(owner, "things", link) == .Some(false)
+                assert favorite_of(owner, "threads", loved_chat) == .Some(true) && favorite_of(owner, "things", loved) == .Some(true) && favorite_of(owner, "things", posted) == .Some(true)
+                assert act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"Bad\",\"favorite\":\"no\"").status == 400
+
+                let revision = int_at(find(snap(owner), "things", "id", link), "revision")
+                for (action, list, id) in [("thread.favorite", "threads", chat.clone()), ("thing.favorite", "things", link.clone())] {
+                    for favorite in [true, true, false, true] {
+                        assert act(ed, action, id, "\"favorite\":${favorite}").status == 200 && favorite_of(vi, list, id) == .Some(favorite)
+                    }
+                    assert act(vi, action, id, "\"favorite\":false").status == 403 && act(ed, action, "nope", "\"favorite\":true").status == 404
+                    for bad in ["", "\"favorite\":\"yes\"", "\"pinned\":true"] { assert act(ed, action, id, bad).status == 400 }
+                    assert favorite_of(vi, list, id) == .Some(true)
+                }
+                assert act(ed, "thread.favorite", link, "\"favorite\":true").status == 400 && act(ed, "thing.favorite", chat, "\"favorite\":true").status == 400
+                assert act(owner, "thing.favorite", ptc, "\"favorite\":true").status == 400
+                // It isn't a change to what the Thing says.
+                assert int_at(find(snap(owner), "things", "id", link), "revision") == revision
+
+                // Plugins hear of it.
+                app.with_core(|mut c: Core| {
+                    c.memory.events.clear()
+                    let n = c.node(link)? ?? fail not_found("it's gone")
+                    c.set_favorite(.Server, n, false)?
+                    assert c.memory.events.len() == 1 && c.memory.events[0].name == "thing.updated" && c.memory.events[0].payload_json.contains("\"changed\":[\"favorite\"]")
+                })?
+
+                // What there was before is gone.
+                for (action, id) in [("thread.pin", chat.clone()), ("thing.pin", link.clone()), ("workspace.clear_today", ptc.clone())] {
+                    assert act(owner, action, id, "\"pinned\":true,\"favorite\":true").status == 400
+                }
+                assert seen_in(owner, "threads", chat) && seen_in(owner, "things", link) && favorite_of(owner, "things", link) == .Some(false)
+
+                // Nor does the archive say `pinned`.
+                assert act(owner, "thread.archive", chat, "").status == 200 && act(owner, "thing.delete", link, "").status == 200
+                for (list, id) in [("archived_threads", chat.clone()), ("archived_things", link)] {
+                    let it = find(snap(owner), list, "id", id)
+                    assert bool_at(it, "pinned") is .None && (int_at(it, "archived_at") ?? 0) > now_ms() - 60_000
+                }
+                let open = find(get("/api/shell/snapshot?active=${chat}", owner).json, "archived_threads", "id", chat)
+                assert bool_at(open, "pinned") is .None && bool_at(open, "favorite") == .Some(true) && (int_at(open, "archived_at") ?? 0) > now_ms() - 60_000
+            }
+        }
+    }
+}
+
+test "purging a Thing takes its data, but not what another file holds as well" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (gone, twin) = (new_named(owner, ptc, "file", "a.txt", ""), new_named(owner, ptc, "file", "b.txt", ""))
+                for (id, said) in [(gone.clone(), "only here"), (twin.clone(), "in two"), (gone.clone(), "in two")] { assert write_text(owner, id, said) }
+                let base = make(owner, ptc, "database", "Data", "")
+                assert use(owner, "database_exec", base, "{\"sql\":\"CREATE TABLE t(n INTEGER)\"}").status == 200
+                let base_file = "${tmp.path()}/data/things/${base}.sqlite"
+                assert std.sys.Fs.exists(base_file)? && std.sys.Fs.exists(blob_at(tmp.path(), "only here"))?
+                for id in [gone.clone(), base.clone()] {
+                    assert act(owner, "thing.delete", id, "").status == 200
+                    app.with_core(|mut c: Core| { c.purge_thing(id)? })?
+                    assert !seen_in(owner, "archived_things", id) && act(owner, "thing.restore", id, "").status == 404
+                }
+                assert !std.sys.Fs.exists(base_file)? && !std.sys.Fs.exists(blob_at(tmp.path(), "only here"))? && std.sys.Fs.exists(blob_at(tmp.path(), "in two"))?
+                assert use(owner, "file_read", twin, "{}").text.contains("in two")
+            }
+        }
+    }
+}
+
+test "a new file has one empty version before its first real one" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let ed = join(owner, ptc, "editor", "ed@example.com")
+                let kind = "\"toml\":${quoted("blob = \"\"\nsize = 0\nmime = \"text/plain\"\n")},\"revision\":1"
+                // As the Shell does it.
+                let doc = new_named(owner, ptc, "file", "notes.md", "")
+                assert texts_of(owner, doc) == [""]
+                assert act(owner, "thing.save", doc, kind).status == 200 && texts_of(owner, doc) == [""]
+                assert act(owner, "thing.save", doc, kind).status == 409
+                assert write_text(owner, doc, "") && texts_of(owner, doc) == [""]
+                assert write_text(owner, doc, "one") && texts_of(owner, doc) == ["one", ""]
+                // Emptying it later is a version like any other.
+                assert write_text(owner, doc, "") && write_text(owner, doc, "two") && texts_of(owner, doc) == ["two", "", "one", ""]
+                // Someone else's save stays apart from who made the file.
+                let shared = new_named(owner, ptc, "file", "notes.md", "")
+                assert act(ed, "thing.save", shared, kind).status == 200 && texts_of(owner, shared) == ["", ""]
+            }
+        }
+    }
+}

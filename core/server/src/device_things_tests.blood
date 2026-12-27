@@ -41,7 +41,7 @@ test "a device that enrolls gets a pending Thing in its person's own private wor
                 let mac = enroll_test_device(owner, "Mac", one.core.crypto.sign_keypair())
                 let t = device_thing(owner, mac)
                 assert ["${key}=${text_or(t, key, "")}" for key in ["type", "name", "workspace", "device_id", "os", "status", "role"]] == ["type=device", "name=Mac", "workspace=${home}", "device_id=${mac}", "os=linux", "status=pending", "role=admin"]
-                assert bool_at(t, "pinned") == .Some(true) && bool_at(t, "online") == .Some(false) && bool_at(t, "is_owner") == .Some(true)
+                assert bool_at(t, "favorite") == .Some(false) && bool_at(t, "online") == .Some(false) && bool_at(t, "is_owner") == .Some(true)
                 assert raw_at(t, "drivers", "") == "[]" && raw_at(t, "folders", "") == "[]"
                 let listed = find(snap(owner), "devices", "id", mac)
                 assert text_at(listed, "workspace") == .Some(home.clone()) && text_at(listed, "fingerprint") == text_at(t, "fingerprint") && text_or(t, "fingerprint", "").len() > 30
@@ -136,7 +136,7 @@ test "a device that's moved is there for its workspace and the ones below, and o
                 assert picked_in(owner, sub) == mac.id && picked_in(owner, closed) == mac.id && picked_in(owner, a) == mac.id && picked_in(sam, b) == STARTER_DEVICE
 
                 // Being an admin there isn't enough to change someone else's device, and an agent never does.
-                assert move_to(sam, mac.id, sub) == 403 && act(sam, "thing.delete", mac.id, "").status == 403 && act(sam, "thing.pin", mac.id, "\"pinned\":false").status == 403
+                assert move_to(sam, mac.id, sub) == 403 && act(sam, "thing.delete", mac.id, "").status == 403 && act(sam, "thing.favorite", mac.id, "\"favorite\":true").status == 403
                 assert send(.Patch, "/api/things/${mac.id}", sam, "{\"name\":\"Sam's now\"}").status == 403
                 let agent = agent_in(owner, new_chat(owner, b))
                 assert move_to(agent, mac.id, sub) == 403 && send(.Delete, "/api/things/${mac.id}", agent, "").status == 403
@@ -168,15 +168,10 @@ test "a device and its Thing have one name and end together" {
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
-                let home = workspace_named(owner, "Home")
                 let (mac, box, old) = (start_device(owner, "Mac")?, start_device(owner, "Box")?, start_device(owner, "Old")?)
                 assert send(.Patch, "/api/things/${mac.id}", owner, "{\"name\":\"Studio\"}").status == 200
                 assert text_at(find(snap(owner), "devices", "id", mac.id), "name") == .Some("Studio") && text_at(find(get("/api/devices", owner).json, "devices", "id", mac.id), "name") == .Some("Studio")
                 assert send(.Patch, "/api/things/${mac.id}", owner, "{\"name\":\"Box\"}").status == 409 && text_at(device_thing(owner, mac.id), "name") == .Some("Studio")
-
-                // Clearing up never revokes one.
-                assert act(owner, "thing.pin", mac.id, "\"pinned\":false").status == 200
-                assert act(owner, "workspace.clear_today", home, "").status == 200 && text_at(device_thing(owner, mac.id), "status") == .Some("active")
 
                 assert act(owner, "grant.revoke", box.id, "").status == 200
                 assert act(owner, "thing.delete", mac.id, "").status == 200

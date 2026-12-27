@@ -2,7 +2,9 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what the versions after 3 added.
-priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon;"
+priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon;"
+/// The columns that versions 4 to 7 had.
+priv const PINS: str = "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1; ALTER TABLE things ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1;"
 
 priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
@@ -280,7 +282,7 @@ test "a device has one Thing with its id, which shares its name and is archived 
         s.place_device(d.id, w.id)?
         assert (try s.place_device(d.id, w.id)) is .Err(.Conflict)
         let t = s.get_thing(d.id)?
-        assert t.thing_type == DEVICE && t.name == "Mac" && t.workspace_id == w.id && t.pinned && t.config_toml.is_empty() && t.data_json == "{}"
+        assert t.thing_type == DEVICE && t.name == "Mac" && t.workspace_id == w.id && !t.favorite && t.config_toml.is_empty() && t.data_json == "{}"
         assert s.list_history(d.id)?.len() == 1 && s.list_roles_on(.Thing, d.id)?[0].role == "admin"
         s.rename_thing(d.id, "Studio")?
         assert s.get_device(d.id)?.name == "Studio" && s.get_device(d.id)?.status == "pending"
@@ -519,7 +521,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             for i in 0..4 { let _ = old.create_connection(NewConnection { from_thing: ids[i].clone(), to_thing: ids[4].clone(), label: "x" })? }
             for (who, at) in [("kim", 0u64), ("kim", 0u64), ("kim", 1u64), ("lee", 1u64), ("", 3u64)] { old.audit(who, "thing.connect", ids[at], "{}")? }
             // As version 1 had it.
-            script(mut old, "ALTER TABLE connections DROP COLUMN created_by; DROP TABLE auth_session_devices; ${NO_PINS} UPDATE schema_version SET version = 1;")?
+            script(mut old, "ALTER TABLE connections DROP COLUMN created_by; DROP TABLE auth_session_devices; ${AS_3} UPDATE schema_version SET version = 1;")?
         }
         Store.close(move old)
         assert made is .Ok
@@ -528,7 +530,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
@@ -550,16 +552,16 @@ test "a database from version 2 has its sessions as threads" {
             // Someone's own words and another type's settings stay as they are.
             let note = old.create_thing(NewThing { workspace_id: w, thing_type: "note", name: "n", config_toml: "parent_session = \"mine\"\n", data_json: "{\"parent_session\":\"mine\"}" }, "")?
             for id in [chat, written.id.clone(), note.id.clone()] { ids.push(id.clone()) }
-            script(mut old, "${NO_PINS} UPDATE schema_version SET version = 2;")?
+            script(mut old, "${AS_3} UPDATE schema_version SET version = 2;")?
         }
         Store.close(move old)
         assert made is .Ok
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
-            assert s.get_workspace(ids[0])?.kind == "thread" && !s.get_workspace(ids[0])?.pinned
-            assert s.get_thing(ids[2])?.pinned && s.list_workspaces()?.any({ w => w.name == "w" && w.pinned && !w.favorite })
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+            assert s.get_workspace(ids[0])?.kind == "thread"
+            assert !s.get_thing(ids[2])?.favorite && s.list_workspaces()?.all({ w => !w.favorite })
             let t = s.get_thing(ids[1])?
             assert t.thing_type == "thread" && t.config_toml == "driver = \"codex\"\nparent_thread = \"p1\"\n"
             assert t.data_json == "{\"status\":\"idle\",\"parent_thread\":\"p2\"}"
@@ -572,49 +574,81 @@ test "a database from version 2 has its sessions as threads" {
     }
 }
 
-/// A Thing that was archived `days` ago.
-priv fn archived(mut s: Store, w: Workspace, days: i64, pinned: bool) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
-    let id = s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: SERVER_ENCRYPTED, name: "t", pinned }, "kim")?.id.clone()
-    write_one(mut s, "UPDATE things SET archived_at = ? WHERE id = ?", [int(now_ms() - days * 86_400_000), txt(id)])?
-    id
-}
-
-test "only what is unpinned and long archived is expired, and it goes with everything about it" {
+test "purging a Thing takes everything about it, and nothing else" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?
         defer Store.close(move s)
         let w = root(mut s, "w")?
-        let day: i64 = 86_400_000
-        let (old, young, kept) = (archived(mut s, w, 31, false)?, archived(mut s, w, 29, false)?, archived(mut s, w, 31, true)?)
-        let here = s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: "note", name: "here", pinned: false }, "kim")?.id.clone()
-        assert [t.id.clone() for t in s.list_expired_things(now_ms() - 30 * day)?] == [old.clone()]
-
+        let old = s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: SERVER_ENCRYPTED, name: "t" }, "kim")?.id.clone()
+        let here = thing(mut s, w, "note")?.id.clone()
         let _ = s.create_connection(NewConnection { from_thing: here.clone(), to_thing: old.clone(), label: "x" })?
         s.put_server_secret(one.core.crypto.random_bytes(32), old, "api-key", std.bytes.of_str("x"), [])?
         s.purge_thing(old)?
         assert (try s.get_thing(old)) is .Err(.NotFound) && s.list_history(old)?.is_empty() && s.list_connections_from(here)?.is_empty()
-        for id in [young, kept, here.clone()] { assert s.get_thing(id)?.id == id }
+        assert s.get_thing(here)?.id == here
         assert (try s.purge_thing(old)) is .Err(.NotFound)
+    }
+}
 
-        // A chat goes with its own settings in it, but not with something pinned.
-        let chat = s.create_workspace(NewWorkspace { parent_id: .Some(w.id.clone()), name: "chat", kind: "x", leaf: true, pinned: false })?
-        let settings = thing(mut s, chat, "x")?.id.clone()
-        chat.opens_with = .Some(settings.clone())
-        s.update_workspace(chat)?
-        let inside = thing(mut s, chat, "note")?.id.clone()
-        s.archive_workspace(chat.id)?
-        assert s.list_expired_workspaces(LATER)?.is_empty()
-        s.pin_thing(inside, false, false)?
-        assert s.list_expired_workspaces(now_ms() - 30 * day)?.is_empty() && [x.id.clone() for x in s.list_expired_workspaces(LATER)?] == [chat.id.clone()]
-        s.pin_workspace(chat.id, true, false)?
-        assert s.list_expired_workspaces(LATER)?.is_empty()
-        for t in s.list_all_things(chat.id)? { s.purge_thing(t.id)? }
-        s.purge_workspace(chat.id)?
-        assert (try s.get_workspace(chat.id)) is .Err(.NotFound) && s.get_workspace(w.id)?.id == w.id
+test "a favorite is one until someone takes that back, and it's no new revision" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let t = thing(mut s, w, "note")?
+        assert !w.favorite && !t.favorite
+        for favorite in [true, true, false] {
+            s.favorite_workspace(w.id, favorite)?
+            s.favorite_thing(t.id, favorite)?
+            assert s.get_workspace(w.id)?.favorite == favorite && s.get_thing(t.id)?.favorite == favorite
+        }
+        assert s.get_thing(t.id)? == t && s.list_history(t.id)?.len() == 1
+        assert (try s.favorite_workspace("nope", true)) is .Err(.NotFound) && (try s.favorite_thing("nope", true)) is .Err(.NotFound)
+        assert s.create_workspace(NewWorkspace { name: "loved", kind: "folder", favorite: true })?.favorite
+        assert s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: "note", name: "loved", favorite: true }, "kim")?.favorite
+    }
+}
 
-        // A favorite is pinned.
-        s.pin_thing(here, false, true)?
-        assert s.get_thing(here)?.pinned && s.get_thing(here)?.favorite
+test "a database from version 3 or 7 loses its pins and keeps its favorites" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        // As version 7 made them, with `pinned` between other columns.
+        let as_7 = "ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE things DROP COLUMN created_by_thread; ${PINS} ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE workspaces ADD COLUMN icon TEXT NOT NULL DEFAULT ''; ALTER TABLE things ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE things ADD COLUMN created_by_thread TEXT; UPDATE workspaces SET favorite = 1, icon = 'rocket' WHERE name = 'loved'; UPDATE workspaces SET pinned = 0 WHERE name = 'plain'; UPDATE things SET favorite = 1, created_by_thread = 'c1' WHERE name = 'loved'; UPDATE things SET pinned = 0, archived_at = 1 WHERE name = 'plain';"
+        let olds: Vec<(i64, str)> = [(3, AS_3.clone()), (7, as_7)]
+        for (version, before) in olds {
+            let tmp = std.r#test.TempDir.with_prefix("one-store")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let dir = std.path.join(tmp.path(), "data")
+            let old = Store.open(dir)?
+            let made = try {
+                for name in ["loved", "plain"] {
+                    let w = root(mut old, name)?
+                    let _ = old.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: "note", name: name.clone(), config_toml: "a = 1\n" }, "kim")?
+                }
+                script(mut old, "${before} UPDATE schema_version SET version = ${version};")?
+            }
+            Store.close(move old)
+            assert made is .Ok
+            for _ in 0..2 {
+                let s = Store.open(dir)?
+                defer Store.close(move s)
+                assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+                for table in ["workspaces", "things"] { assert (try select(mut s, "SELECT pinned FROM $table", [])) is .Err(_) }
+                let all = s.list_workspaces()?
+                assert all.len() == 2
+                for w in all {
+                    let was_loved = version == 7 && w.name == "loved"
+                    assert w.favorite == was_loved && w.icon == (if was_loved { "rocket" } else { "" })
+                    let things = things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ?", [txt(w.id)])?)
+                    assert things.len() == 1 && things[0].name == w.name && things[0].config_toml == "a = 1\n" && things[0].favorite == was_loved
+                    assert things[0].created_by_thread.is_some() == was_loved && things[0].archived_at.is_some() == (version == 7 && !was_loved)
+                }
+                // It still takes new ones.
+                assert !thing(mut s, root(mut s, "new")?, "note")?.favorite
+                let _ = write(mut s, "DELETE FROM thing_history WHERE thing_id IN (SELECT id FROM things WHERE name = 't')", [])?
+                let _ = write(mut s, "DELETE FROM things WHERE name = 't'", [])?
+                let _ = write(mut s, "DELETE FROM workspaces WHERE name = 'new'", [])?
+            }
+        }
     }
 }
 
@@ -629,7 +663,7 @@ test "a database from version 5 keeps its Things and people" {
             let w = root(mut old, "w")?
             ids.push(thing(mut old, w, "note")?.id.clone())
             ids.push(person(mut old, "kim")?.id.clone())
-            script(mut old, "ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 5;")?
+            script(mut old, "${PINS} ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 5;")?
         }
         Store.close(move old)
         assert made is .Ok
@@ -650,13 +684,13 @@ test "a database from version 6 keeps its workspaces, which have no icon yet" {
             let w = root(mut old, "w")?
             let _ = child(mut old, w, "below")?
             for one in old.list_workspaces()? { before.push(one.clone()) }
-            script(mut old, "ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 6;")?
+            script(mut old, "${PINS} ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 6;")?
         }
         Store.close(move old)
         assert made is .Ok
         let s = Store.open(dir)?
         let kept = try {
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 7
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
             assert before.len() == 2 && before.all({ w => w.icon == "" }) && s.list_workspaces()? == before
             let w = before[0].clone()
             w.icon = "rocket"

@@ -1507,7 +1507,7 @@ const FOR_OWNER: str = "Waiting for the owner"
 
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
 pub const SHORTCUTS: [(str, str); 21] = [
-    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane, or archive what's in Today"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
+    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
     ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next pane, or the last item"), ("1 to 9", "Go to a Space"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 

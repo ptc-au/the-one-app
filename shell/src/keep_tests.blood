@@ -262,7 +262,7 @@ test "the demo brings back what was deleted in it" {
     let inside: u64 = 0
     for t in w.things { if t.workspace == "claims" { inside += 1 } }
     for (action, id) in [("thing.delete", "gh"), ("workspace.delete", "claims")] { w.pretend(std.json.Value.parse("{\"action\":\"$action\",\"id\":\"$id\"}")?, NOW) }
-    assert w.things.len() == things - 1 - inside && !w.threads.any({ s => s.workspace == "claims" }) && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "one"
+    assert w.things.len() == things - 1 - inside && !w.threads.any({ s => s.workspace == "claims" }) && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "links"
     for id in ["gh", "claims"] { w.pretend(std.json.Value.parse("{\"action\":\"thing.restore\",\"id\":\"$id\"}")?, NOW) }
     assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_) && w.threads.any({ s => s.workspace == "claims" })
 }
@@ -274,7 +274,7 @@ test "Home can't be deleted, and a question counts what is really there" {
     send(mut a, .Pick { id: "root" })
     for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
     send(mut a, .DeleteWorkspace { id: "ptc" })
-    assert a.question is .Some(q) && q.body.contains("2 folders, 6 threads and ")
+    assert a.question is .Some(q) && q.body.contains("5 folders, 6 threads and ")
     a.question = .None
     a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
     send(mut a, .DeleteWorkspace { id: "bare" })

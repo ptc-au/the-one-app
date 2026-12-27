@@ -59,21 +59,10 @@ test "a commit that was pushed isn't the last word once the other side has more"
     assert a.repos[0].note.is_empty()
 }
 
-test "Clear has a row of its own, away from New thread" {
-    let a = flat_app()
-    let all = places(a, [row_id("today"), row_id("today-head"), row_id("today-head").child("clear")], draw_main)
-    assert all[0].h == ROW_H && all[1].y >= all[0].y + all[0].h && all[2].y >= all[1].y && all[2].w > 0.0
-    assert outline_of(a).contains(a.keys("N"))
-    // The rows under it are where the sidebar thinks they are.
-    let first = a.item_id(a.today()[0])
-    let y: f32 = -1.0
-    for r in a.rail_rows() { if r.id == first { y = r.y } }
-    assert place_of(a, row_id("thread-$first")) is .Some(r) && near(r.y, a.tree_top() + y)
-}
-
 test "a favorite has its name under its icon, on one line" {
     let a = flat_app()
-    let tile = tile_of(a, "builds-db")
+    send(mut a, .Favorite { id: "repo", on: true })
+    let tile = tile_of(a, "repo")
     let all = places(a, [tile, tile.child("open").child("face").child("in").child("mark"), tile.child("open").child("face").child("in").child("name")], draw_main)
     assert all[1].h > 0.0 && all[2].h > 0.0 && all[2].y >= all[1].y + all[1].h && all[2].x >= all[0].x && all[2].x + all[2].w <= all[0].x + all[0].w && all[2].y + all[2].h <= all[0].y + all[0].h
 }

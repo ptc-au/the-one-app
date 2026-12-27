@@ -47,7 +47,7 @@ test "a menu opens the sheet to rename in, and less motion opens it at once" {
         t.hold("Read me")
         t.url()
         let v = std.json.Value.parse(t.url().replace(MENU_URL, "")) ?? std.json.Value.Null
-        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":2}}")) && phone_turn(t.h) == TURN_UP
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":1}}")) && phone_turn(t.h) == TURN_UP
         t.frame()
         assert t.shows("Rename thread")
         t.tap("Cancel")

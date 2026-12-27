@@ -1,40 +1,6 @@
 namespace one.core.server
 
-// What is unpinned stays in the archive for a while, and then goes for good.
-
-priv const KEEP_ARCHIVED_MS: i64 = 30 * DAY_MS
-priv const PURGE_EVERY_MS: i64 = 3_600_000
-
-/// Deletes the unpinned Things and threads that have been in the archive for more than 30 days at `now`. One that can't be
-/// deleted is reported, and tried again next time.
-priv fn purge_archive(app: AppServer, now: i64) needs { Base, std.sys.Stdio } {
-    let before = now - KEEP_ARCHIVED_MS
-    let found = try app.with_core(|mut c: Core| -> (Vec<str>, Vec<str>) {
-        try { ([t.id.clone() for t in c.store.list_expired_things(before)?], [w.id.clone() for w in c.store.list_expired_workspaces(before)?]) } catch { e => fail store_fault(e) }
-    })
-    match found {
-        .Ok((things, threads)) => {
-            // Core's lock is free between two of them, so nobody waits for all.
-            for id in things { report_purge(id, try app.with_core(|mut c: Core| { c.purge_thing(id)? })) }
-            for id in threads { report_purge(id, try app.with_core(|mut c: Core| { c.purge_thread(id)? })) }
-        },
-        .Err(e) => std.sys.Stdio.eprintln("the archive wasn't cleaned up: ${e.message}"),
-    }
-}
-
-priv fn report_purge(id: str, done: Result<(), Fault>) needs { std.sys.Stdio } {
-    if done is .Err(e) { std.sys.Stdio.eprintln("'${id}' is still in the archive: ${e.message}") }
-}
-
-/// Deletes a thread with all that was said and made in it.
-pub fn Core.purge_thread(mut c: Core, id: str) needs { Base } fails { Fault } {
-    for t in try { c.store.list_all_things(id)? } catch { e => fail store_fault(e) } { c.purge_thing(t.id)? }
-    for table in ["transcript", "thread_messages", "thread_rewinds", "secret_requests"] { let _ = c.write("DELETE FROM ${table} WHERE thread_id = ?", [text(id)])? }
-    try { c.store.purge_workspace(id)? } catch { e => fail store_fault(e) }
-    c.audit(.Server, "thing.purge", id)?
-}
-
-/// Deletes a Thing with its data. The Thing itself goes last, so what a crash leaves behind is found again. Its row in
+/// Deletes a Thing with its data. The Thing itself goes last, so after a crash it's still there. Its row in
 /// `seeded_things` stays, or a restart could take another Thing for it.
 pub fn Core.purge_thing(mut c: Core, id: str) needs { Base } fails { Fault } {
     let blobs = [cell(r, 0) for r in c.rows("SELECT DISTINCT hash FROM thing_blobs WHERE thing_id = ?", [text(id)])?]

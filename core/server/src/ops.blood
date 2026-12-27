@@ -51,7 +51,7 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
             let config = match args.get_first_view("config") { .Some(v) => new_config(v)?, .None => new_config(empty_object())? }
             let made = c.create(caller, NewNode {
                 type_id, parent_id: .Some(need_text(args, "parent_id")?), title: need_text(args, "title")?, config,
-                is_workspace: shape.is_workspace, leaf: shape.leaf, pins: pins_in(args)?,
+                is_workspace: shape.is_workspace, leaf: shape.leaf, favorite: maybe_bool_at(args, "favorite")? ?? false,
             })?
             c.hand_over_blobs(scope, made.id, made.config())?
             for to in text_list(args, "connections") { c.connect(caller, made.id, to, "", [])? }

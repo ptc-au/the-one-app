@@ -215,11 +215,12 @@ pub enum Msg {
     /// To a workspace of the switcher.
     NthSpace { n: u64 }
     PickSpace { id: str }
-    /// Pins an item or takes the pin off. `star` also makes it a favorite, or no favorite any more.
-    Pin { id: str, on: bool, star: Option<bool> = .None }
-    /// Archives an item of Today, or closes a loose one.
+    /// Makes a thread or a Thing a favorite, or no favorite any more. A loose page is saved as one.
+    Favorite { id: str, on: bool }
+    /// Saves a loose page as a link.
+    Keep { id: str }
+    /// Closes something loose.
     CloseItem { id: str }
-    ClearToday
     OpenBeside { id: str }
     DragRow { id: str, ev: ui.DragEvent }
     /// On the screen that says there is no server.
@@ -666,12 +667,9 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false, auto: bool = false, icon: str = "" }
 
 /// Something that was just archived, or `restored`. `kind` is as in `Gone`.
-pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false, ids: Vec<str> = []
-    /// The pages and terminals that "Clear" took out of the sidebar. They only end once this is over.
-    areas: Vec<Area> = []
-}
+pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false }
 /// What the toast says happened.
-pub fn Undo.word(u: Undo) -> str { if u.kind == TODAY { "Cleared" } else if u.restored { "Restored" } else { "Archived" } }
+pub fn Undo.word(u: Undo) -> str { if u.restored { "Restored" } else { "Archived" } }
 
 /// Something in the archive.
 /// `kind` is the type of a Thing, `workspace`, or `thread`, which also has a `driver`.
@@ -699,8 +697,8 @@ pub struct App {
     trail: Vec<str> = []
     /// The row on its way to a pane.
     drag_row: str = ""
-    /// Pins that Core hasn't confirmed, each with how it was: pinned, and a favorite.
-    unpins: Vec<(str, bool, bool)> = []
+    /// What was a favorite or not, until Core has the change.
+    old_stars: Vec<(str, bool)> = []
     /// The icons that Spaces had, until Core has the new ones.
     old_icons: Vec<(str, str)> = []
     /// The loose page that becomes a link once Core made it.
@@ -1129,7 +1127,6 @@ pub fn App.tend(mut a: App) {
     a.note_trail()
     let held: Vec<ViewRef> = []
     for x in a.areas { for r in x.views() { held.push(r.clone()) } }
-    if a.undo is .Some(u) { for x in u.areas { for r in x.views() { held.push(r.clone()) } } }
     let here = a.areas[a.at].views()
     let shown = [r.1.clone() for r in a.areas[a.at].visible()]
     let gone: Vec<u64> = []
@@ -1538,7 +1535,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let asked = ui.Cmds.new<Msg>()
     // The button under the pointer can go away or move with what it does, and then its name goes too.
     let (owner, panes) = (a.areas[a.at].owner.clone(), a.areas[a.at].panes().len())
-    let moves = msg is .Pin { .. } || msg is .ClearToday || msg is .CloseItem { .. } || msg is .Unarchive { .. }
+    let moves = msg is .Favorite { .. } || msg is .Keep { .. } || msg is .CloseItem { .. } || msg is .Unarchive { .. }
     a.take(move msg, mut asked)
     a.tend()
     if moves || a.areas[a.at].owner != owner || a.areas[a.at].panes().len() != panes { a.tip = ""; a.tip_on = false }
@@ -2066,11 +2063,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .UndoLast => {
             let .Some(u) = std.mem.take(mut a.undo) else { return }
-            if u.kind == TODAY {
-                for id in u.ids { let is_thread = a.world.thread_ix(id) is .Some(_) || a.world.archived_threads.any({ s => s.id == id }); a.core(if is_thread { "thread.unarchive" } else { "thing.restore" }, id, "") }
-                for x in u.areas { if a.area_ix(x.owner) is .None { a.areas.push(x.clone()) } }
-                return
-            }
             if !u.restored { a.take(.Unarchive { id: u.id.clone() }, mut cmds); a.undo = .None; return }
             // It is only here once Core brought it back.
             if a.world.thread_ix(u.id) is .None && a.world.thing_ix(u.id) is .None && a.world.workspace_ix(u.id) is .None { a.undo = .Some(u.clone()); return }
@@ -2233,9 +2225,9 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ShowTip { text } => a.tip_on = a.tip == text
         .CloseHere => a.close_here(mut cmds)
-        .CloseItem { id } => a.close_item(id, mut cmds)
-        .ClearToday => a.clear_today()
-        .Pin { id, on, star } => a.pin(id, on, star, mut cmds)
+        .CloseItem { id } => a.close_item(id)
+        .Favorite { id, on } => a.set_favorite(id, on)
+        .Keep { id } => a.save_page(id, false)
         .TryAgain => { a.why = ""; a.todo.push(.Retry) }
         .ChangeServer => { a.menu = .None; a.picking_server = true; a.token_problem = ""; a.server_text = .None; a.wants_keys = true }
         .KeepServer => { a.picking_server = false; a.token_problem = ""; a.server_text = .None; a.token = Edit {}; a.wants_keys = true }
@@ -2297,7 +2289,7 @@ pub fn App.say_done(mut a: App, text: str) { a.toast = text.clone(); a.toast_unt
 /// Takes away what only shows for a while. Returns whether anything went.
 pub fn App.expire(mut a: App) -> bool {
     let any = false
-    if a.undo is .Some(u) && a.now >= u.until { let ends = !u.areas.is_empty(); a.undo = .None; any = true; if ends { a.tend() } }
+    if a.undo is .Some(u) && a.now >= u.until { a.undo = .None; any = true }
     if !a.toast.is_empty() && a.now >= a.toast_until { a.toast = ""; any = true }
     if a.starting_at > 0 && a.now >= a.starting_at + START_MS { a.starting_at = 0; a.start_waits = false; a.start_problem = "This computer didn't connect. Run the command below in a terminal here to see why."; any = true }
     if a.copied.starts_with("signin-") && a.now >= a.copied_at + 4000 { a.copied = ""; any = true }

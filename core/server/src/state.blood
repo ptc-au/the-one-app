@@ -68,8 +68,6 @@ priv struct Memory {
     places: Map<str, ThreadPlace>,
     /// The icons of websites that Things point to, by the address of the page.
     icons: Map<str, CachedIcon>,
-    /// When the archive was last cleaned up.
-    purged_at: i64,
     /// Counts the calls of `Core.changed`.
     changes: u64,
     /// What `notice_time` saw last: the devices that were online, and when it looked.
@@ -192,7 +190,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         let cfg = ServerConfig { dev_user_email: open_owner(mut store, cfg)?, ..cfg.clone() }
         // Those from before devices had Things, and those whose person had no workspace to put one in.
         for u in store.list_users()? { place_devices(mut store, u.id)? }
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), purged_at: 0, changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new() }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new() }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {

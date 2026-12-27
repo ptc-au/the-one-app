@@ -191,8 +191,7 @@ interface Ctx {
     path(id: string): Promise<Thing[]>;
     /** Things this one is connected to. */
     connections(id: string): Promise<Thing[]>;
-    /** Everything but a thread starts pinned. Pass `pinned: false` for one that's only needed for now. */
-    create(input: { type_id: string; parent_id: string; title: string; config: Json; connections?: string[]; pinned?: boolean; favorite?: boolean }): Promise<Thing>;
+    create(input: { type_id: string; parent_id: string; title: string; config: Json; connections?: string[]; favorite?: boolean }): Promise<Thing>;
     /** `config` is merged key by key. A null value removes the key. With `revision`, it fails when someone changed the
      * Thing since that one. */
     update(id: string, change: { title?: string; config?: Json; revision?: number }): Promise<Thing>;

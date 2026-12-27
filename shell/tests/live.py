@@ -47,7 +47,6 @@ now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
 world["archived_threads"] = []
 world["archived_things"] = []
-for t in world["things"]: t.setdefault("pinned", True)
 for s in world["threads"]:  # the demo's times say how long ago
     s["updated_at"] = now_ms() - s["updated_at"]
     if s.get("turn_started_at"): s["turn_started_at"] = now_ms() - s["turn_started_at"]
@@ -229,15 +228,7 @@ class Core(http.server.BaseHTTPRequestHandler):
             world[of].append(back)
             for key_ in ("archived_threads", "archived_things"): world[key_] = [s for s in world[key_] if s["id"] != body["id"]]
             return self.reply(200, b'{"ok":true}')
-        if what == "workspace.clear_today":
-            gone = [s for s in world["threads"] if s["workspace"] == body["id"] and not s.get("pinned") and s["status"] in ("idle", "failed")]
-            old = [t for t in world["things"] if t["workspace"] == body["id"] and not t["pinned"]]
-            for s in gone: put_by("threads", s)
-            for t in old: put_by("things", t)
-            return self.reply(200, json.dumps({"ok": True, "archived_ids": [x["id"] for x in gone + old]}).encode())
-        if what in ("thread.pin", "thing.pin"):
-            one = next(t for t in world[what.split(".")[0] + "s"] if t["id"] == body["id"])
-            one.update(pinned=body["pinned"], favorite=body["pinned"] and body.get("favorite", one.get("favorite", False)))
+        if what in ("thread.favorite", "thing.favorite"): next(t for t in world[what.split(".")[0] + "s"] if t["id"] == body["id"])["favorite"] = body["favorite"]
         if what == "thing.move": next(o for o in world["things"] + world["threads"] if o["id"] == body["id"])["workspace"] = body["workspace"]
         if what == "grant.approve": next(t for t in world["things"] if t["id"] == body["id"]).update(status="active", online=True)
         if what == "grant.revoke":
@@ -499,7 +490,7 @@ try:
     SEL, LINE = (31, 31, 31), (28, 28, 28)
     BAD, BLUE, WHITE = (242, 133, 123), (130, 180, 230), (255, 255, 255)
     BOX, TOOLS, CARD = 826, 866, 763  # the message box, the row under it, and the buttons of a card above it
-    ROW, TILE, UNDER_NEW = 30, 52, 26  # the last is the row with Today and Clear
+    ROW, TILE = 30, 52
     PAGE_Y, SITE_Y = STRIP, HEAD + 40  # where the page of a Thing starts in a split, and any other page by itself, under its address bar
 
     STOP = 1156  # always left of Send
@@ -538,7 +529,6 @@ try:
         return id == space
     def home_of(id): return next((x["workspace"] for x in world["threads"] + world["things"] if x["id"] == id), id)
     def waits(s): return bool(s.get("ask") or s.get("secret") or s["approvals"] or s.get("questions") or s["status"] in ("waiting", "needs-approval", "needs-input"))
-    def is_pinned(x_): return x_.get("pinned", "name" in x_)  # Things are, unless Core says otherwise
     def is_shut(id, now):
         """Folders are closed, but for the ones someone opened and the way to what is on screen."""
         return id not in now.get("unfolded", []) and (id == now.get("open") or not inside(now.get("workspace") or home_of(now.get("open", "s1")), id))
@@ -554,6 +544,7 @@ try:
         threads = lambda w: sorted((s for s in world["threads"] if s["workspace"] == w), key=lambda s: -s["updated_at"])
         things = lambda w: [t for t in world["things"] if t["workspace"] == w]
         here = threads(space) + things(space)
+        add("new")
         add("search")
         at += 8
         stars = [x_ for x_ in here if x_.get("favorite")]
@@ -562,8 +553,9 @@ try:
             wide = (248 - 6 * (across - 1)) // across
             for n, s in enumerate(stars): out[s["id"]] = (8 + n % across * (wide + 6) + wide // 2, at + n // across * (TILE + 6) + TILE // 2)
             at += ((len(stars) - 1) // across + 1) * (TILE + 6) - 6 + 8
-        pinned = [x_ for x_ in here if is_pinned(x_) and not x_.get("favorite")]
-        for x_ in pinned: add(x_["id"])
+        top = at
+        for x_ in here:
+            if not x_.get("favorite"): add(x_["id"])
         below = [w for w in world["workspaces"] if w["parent"] == space]
         def folder(w):
             add(w["id"])
@@ -572,13 +564,11 @@ try:
             for c in world["workspaces"]:
                 if c["parent"] == w["id"]: folder(c)
         for w in below: folder(w)
-        if stars or pinned or below: at += 15
-        add("new")
-        today = [x_["id"] for x_ in here if not is_pinned(x_)] + [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("web-", "term-", "code:")) and inside(a["workspace"], space)]
-        if today:
-            out["clear"] = (235, at + UNDER_NEW // 2)
-            at += UNDER_NEW
-        for id in today: add(id)
+        loose = [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("web-", "term-", "code:")) and inside(a["workspace"], space)]
+        if loose and (stars or at > top):
+            out["line"] = (130, at + 7)
+            at += 15
+        for id in loose: add(id)
         old = sorted([(s["updated_at"], s["id"]) for s in world["archived_threads"] if inside(s["workspace"], space) and s["title"] != "New thread"] + [(t["archived_at"], t["id"]) for t in world["archived_things"] if inside(t["workspace_id"], space)], reverse=True)
         if old:
             at += 8
@@ -611,7 +601,7 @@ try:
         time.sleep(.5)
         shot(f"row-menu-{id}-{n}")
         key(*["Down"] * (n + 1), "Return")
-    def beside(id): row_menu(id, 2 if any(s["id"] == id for s in world["threads"]) else 3)
+    def beside(id): row_menu(id, 1 if any(s["id"] == id for s in world["threads"]) else 2)
     def drop(start, end):
         """Drags, and stays over the place for a moment before letting go."""
         x("mousemove", *start, "mousedown", 1)
@@ -965,7 +955,7 @@ try:
             shot(f"tabs-{w}")
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        check("each page has a row under Today", len(loose()) == 5 and is_lit(loose()[-1]), loose())
+        check("each page has a row under the line", len(loose()) == 5 and is_lit(loose()[-1]), loose())
         first = loose()[0]
         x("mousemove", *place(first))
         time.sleep(.4)
@@ -1036,6 +1026,8 @@ try:
         x("windowsize", window, 820, 900)
         time.sleep(1)
         world["things"][:] = [t for t in world["things"] if t["id"] in ("gh", "skill")]
+        for t in world["things"]: t["workspace"] = "one"  # out of their folders, on the page of the Space
+        world["workspaces"][:] = [w for w in world["workspaces"] if w["parent"] != "one"]
         world["widgets"].clear()
         time.sleep(4)
         go("one")
@@ -1299,7 +1291,7 @@ try:
 
     if PART == "manage":
         # Rename and archive, from a thread's own menu.
-        RENAME, ARCHIVE = 3, 7  # after Favorites, Pin and Open in split; then Share and Move
+        RENAME, ARCHIVE = 2, 6  # after Favorites and Open in split; then Share and Move
         row_menu("s3", RENAME)
         type_text("Receipts", enter=True)
         got = sent("thread.rename")
@@ -2050,7 +2042,7 @@ try:
         time.sleep(3)
         away()
         shot("new-on-top")
-        first = [id for id in spots() if id in {s["id"] for s in world["threads"] if s["workspace"] == "one" and not s.get("pinned")}][0]
+        first = [id for id in spots() if id in {s["id"] for s in world["threads"] if s["workspace"] == "one"}][0]
         check("a new thread is the first of its workspace", first == "new1" and is_lit("new1"), first)
 
     if PART == "finish":
@@ -2345,7 +2337,7 @@ try:
             changed = sum(before[n:n + 3] != after[n:n + 3] for n in range(0, len(before), 3))
             check(f"a right click on a {what} opens its menu", changed > 8000, changed)
             key("Escape")
-        row_menu("s3", 3)  # Rename
+        row_menu("s3", 2)  # Rename
         time.sleep(.5)
         shot("right-click-picked")
         key("Escape")
@@ -2777,69 +2769,62 @@ try:
         check("and the first one still opens at once", until(lambda: green(150), 5))
 
     if PART == "spaces":
-        # A favorite is a tile, what is pinned is above the line, and all the rest is below it.
-        row_menu("s6", 1)
-        got = sent("thread.pin")
-        check("Pin tells Core", [(a["id"], a["pinned"], "favorite" in a) for a in got] == [("s6", True, False)], got)
-        time.sleep(1)
-        away()
-        check("and moves the thread above the line", row("s6") < row("new"), spots())
-        row_menu("skill", 0)
-        got = sent("thing.pin")
-        check("Add to Favorites makes a tile", [(a["id"], a["pinned"], a["favorite"]) for a in got] == [("skill", True, True)] and spots()["skill"][0] != 95, got)
-        row_menu("claims-app", 1)
-        time.sleep(1)
-        away()
-        shot("pinned")
-        check("Unpin puts a Thing under Today", sent("thing.pin")[-1]["pinned"] is False and row("claims-app") > row("new"), sent("thing.pin"))
-        go("skill")
-        away()
-        check("a tile opens what it stands for", is_lit("skill") and alone())
+        # Everything saved in the Space is one list, with its folders below.
+        now = spots()
+        order = ["new", "search", "s5", "s1", "s2", "s6", "s7", "repo", "term", "links", "infra", "agent-docs"]
+        check("threads and Things are one list, over the folders", [id for id in sorted(now, key=lambda id: now[id][1]) if id != "one"] == order and "line" not in now, now)
 
-        # The buttons of a row under Today.
+        # A favorite is a tile until it isn't one any more.
+        row_menu("s6", 0)
+        row_menu("repo", 0)
+        time.sleep(1)
+        away()
+        shot("favorites")
+        got = [(a["action"], a["id"], a["favorite"]) for a in actions if a["action"].endswith(".favorite")]
+        check("Add to Favorites tells Core of a thread and of a Thing", got == [("thread.favorite", "s6", True), ("thing.favorite", "repo", True)], got)
+        check("and makes both a tile", all(spots()[id][1] < row("s5") and near(pixel(spots()[id][0] - 40, spots()[id][1]), (17, 17, 17)) for id in ("s6", "repo")), spots())
+        go("s6")
+        away()
+        check("a tile opens what it stands for", is_lit("s6") and alone())
+        row_menu("repo", 0)
+        time.sleep(1)
+        away()
+        shot("favorite-removed")
+        check("Remove from Favorites gives it its row back", sent("thing.favorite")[-1] == {"action": "thing.favorite", "id": "repo", "favorite": False} and row("repo") > row("s7"), spots())
+
+        # The only button of a row is its menu.
         x("mousemove", *place("s7"))
         time.sleep(.4)
-        shot("today-hover")
-        click(219, row("s7"))
-        check("the pin in a row pins it", sent("thread.pin")[-1]["id"] == "s7", sent("thread.pin"))
-        time.sleep(1)
-        row_menu("s7", 1)
-        time.sleep(1)
+        shot("row-hover")
+        check("a row has one button under the pointer", not find((163, 163, 163), 196, row("s7") - 8, 30, 16, 30) and bool(find((163, 163, 163), 230, row("s7") - 8, 22, 16, 40)))
 
-        # Clear archives what is idle, and Undo brings all of it back.
-        x("mousemove", *spots()["clear"])
+        # A page that isn't saved is under a line of its own, and goes with its cross.
+        go("one")
+        key("ctrl+t")
+        type_text("/t/loose", enter=True)
+        time.sleep(1)
+        away()
+        shot("loose")
+        page = next((id for id in spots() if id.startswith("web-")), "")
+        check("a page that isn't saved is below everything, under a line", bool(page) and row(page) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(page), spots())
+        x("mousemove", *place(page))
         time.sleep(.4)
-        shot("clear-hover")
-        click(*spots()["clear"])
-        got = sent("workspace.clear_today")
-        check("Clear asks Core once", [a["id"] for a in got] == ["one"], got)
-        time.sleep(1.5)
+        shot("loose-hover")
+        line = spots()["line"]
+        click(241, row(page))
+        until(lambda: page not in spots(), 6)
         away()
-        shot("cleared")
-        now = spots()
-        check("what is idle is gone, and what works or waits is not", not {"s7", "claims-app"} & set(now) and {"s1", "s2", "s6", "archived"} <= set(now), now)
-        click(1393, 868)
-        time.sleep(2)
-        away()
-        shot("cleared-undone")
-        check("and Undo brings back a thread and a Thing", {"s7", "claims-app"} <= set(spots()) and not world["archived_threads"], spots())
+        shot("loose-closed")
+        check("its cross closes it, and the line goes too", page not in spots() and "line" not in spots() and not like(pixel(*line), LINE), spots())
 
-        # A new thread that nobody wrote in goes away with the rest, without a word about it.
-        go("s6")
-        key("ctrl+n")
-        until(lambda: "new1" in spots(), 5)
+        # Ctrl+W only puts a thread away.
+        go("s7")
+        key("ctrl+w")
         time.sleep(1)
-        asked = len(sent("workspace.clear_today"))
-        click(*spots()["clear"])
-        time.sleep(2)
         away()
-        shot("cleared-with-new-thread")
-        check("Clear works with an empty new thread open", len(sent("workspace.clear_today")) == asked + 1 and not {"s7", "claims-app", "new1"} & set(spots()), spots())
-        check("and shows no error", not missing and not find(BAD, 1000, 740, 430, 150), missing)
-        click(1393, 768)  # over the message box
-        time.sleep(2)
-        check("and its Undo brings back the rest", {"s7", "claims-app"} <= set(spots()) and "new1" not in spots(), spots())
-        go("skill")
+        check("Ctrl+W leaves a thread where it is", not is_lit("s7") and "s7" in spots() and not sent("thread.archive"), spots())
+        check("nothing asks Core to pin or clear", not [a for a in actions if "pin" in a["action"] or "clear" in a["action"]], actions)
+        go("s6")
         away()
 
         # Another Space waits: its place in the switcher has a dot, with no extra row at the top.
@@ -2850,7 +2835,7 @@ try:
         check("clicking the Space goes to it", remembered()["space"] == "family" and "s8" in spots())
         key("ctrl+5")
         away()
-        check("and Ctrl+5 goes back to what was open", remembered()["space"] == "one" and is_lit("skill"))
+        check("and Ctrl+5 goes back to what was open", remembered()["space"] == "one" and is_lit("s6"))
 
         # What is typed while a secret is asked for could be the secret, so it isn't sent before the card is answered.
         go("s1")
@@ -2929,6 +2914,26 @@ try:
         away()
         shot("folders-collapsed")
         check("Collapse all closes it again", remembered()["unfolded"] == [] and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)), remembered()["unfolded"])
+
+        # Folders in folders, each with a line down from its mark to its last row.
+        def guide(at, first, last):
+            """Whether there is a line at `at` from the top of one row to the bottom of another, and none beside it."""
+            top, tall = row(first) - ROW // 2, row(last) - row(first) + ROW
+            out = subprocess.run(["import", "-window", "root", "-crop", f"3x{tall}+{at - 1}+{top}", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+            return len(out) == tall * 9 and all(like(tuple(out[n * 9 + 3:n * 9 + 6]), LINE) and not like(tuple(out[n * 9:n * 9 + 3]), LINE) for n in range(tall))
+        go("agents")
+        go("linux-box")
+        away()
+        shot("folders-nested")
+        now = spots()
+        check("a folder in a folder opens on its own", {"agents", "seal-blood"} <= set(now) and not {"gh", "builds-db"} & set(now), now)
+        check("an open folder has a line down to its last row", guide(24, "s5", "seal-blood") and guide(38, "agents", "seal-blood"))
+        check("and none beside a closed one", not like(pixel(38, row("links") + 12), LINE) and not like(pixel(24, row("claims")), LINE))
+        x("mousemove", 150, row("agents") - ROW // 2 + 1, "click", 1)  # the very top of its row
+        time.sleep(1)
+        away()
+        check("the rows are where they are drawn", is_lit("agents"), remembered().get("open"))
+        click(146, HEAD // 2)
 
         # Letting a computer in, and shutting it out.
         go("mac-studio")

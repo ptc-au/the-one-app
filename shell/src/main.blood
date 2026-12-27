@@ -1077,7 +1077,6 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
         a.file_answered(id, action, "", text_at(got, "version"), rev)
         return
     }
-    if action == "workspace.clear_today" { a.cleared(words_at(v, "archived_ids")); return }
     a.answered(action, id, "", text_at(v, match action { "share.invite" => "code", "member.signin_link" => "signin_link", "auth.connect-code" => if id == TO_CONNECT { "device_command" } else { "signin_link" }, _ => "id" }))
 }
 

@@ -45,9 +45,9 @@ test "knowing the hash of a private file doesn't open it" {
                 assert one.core.plugin_host.PluginStore.blob_get(as_sam, hash)? is .None
                 // Nor through what a plugin passes on for Sam, or for another plugin, or for no Thing at all.
                 let again = one.core.plugin_host.PluginStore.core_call(as_sam, "thing.create", "{\"type_id\":\"file\",\"parent_id\":${quoted(shared)},\"title\":\"b\",\"config\":{\"blob\":${quoted(hash)}}}")?
-                // A plugin's code may say whether what it makes is pinned.
-                let for_now = one.core.plugin_host.PluginStore.core_call(as_sam, "thing.create", "{\"type_id\":\"file\",\"parent_id\":${quoted(shared)},\"title\":\"c\",\"config\":{},\"pinned\":false}")?
-                assert pins_of(owner, "things", id_of(object_of(for_now))) == (.Some(false), .Some(false)) && pins_of(owner, "things", id_of(object_of(again))) == (.Some(true), .Some(false))
+                // A plugin's code may say whether what it makes is a favorite.
+                let loved = one.core.plugin_host.PluginStore.core_call(as_sam, "thing.create", "{\"type_id\":\"file\",\"parent_id\":${quoted(shared)},\"title\":\"c\",\"config\":{},\"favorite\":true}")?
+                assert favorite_of(owner, "things", id_of(object_of(loved))) == .Some(true) && favorite_of(owner, "things", id_of(object_of(again))) == .Some(false)
                 let (made, other, nowhere, real) = (as_sam.clone(), as_sam.clone(), as_sam.clone(), as_sam.clone())
                 made.thing_id = id_of(object_of(again))
                 other.plugin_id = "database"

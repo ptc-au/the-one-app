@@ -808,9 +808,8 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This thread couldn't start. $problem"; a.chats[c].sending = ""; a.end_turn(c) } else { a.notice = problem.clone() }
         return
     }
-    if action == "thread.pin" || action == "thing.pin" { a.pin_done(id, ok); if !ok { a.notice = problem.clone() }; return }
+    if action == "thread.favorite" || action == "thing.favorite" { a.favorite_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "workspace.clear_today" { if !ok { if a.undo is .Some(u) && u.kind == TODAY { a.undo = if u.areas.is_empty() { .None } else { .Some(Undo { ids: [], title: counted(u.areas.len(), "item", "items"), ..u.clone() }) } }; a.notice = problem.clone() }; return }
     if action == "thing.new" && a.keeping is .Some(key) {
         a.keeping = .None
         if ok { if a.web_ix(key) is .Some(i) { a.web[i].thing = made.clone(); a.web[i].home = a.web[i].url.clone() } } else { a.notice = problem.clone() }
@@ -1281,12 +1280,11 @@ pub fn App.hold_rail(mut a: App, over: bool) -> bool {
     was != a.rail_threads()
 }
 
-/// The threads in the order of the sidebar: favorites, pinned, those in open folders, and then Today.
+/// The threads in the order of the sidebar: favorites, what is right in the Space, and those in open folders.
 fn App.rail_threads(a: App) -> Vec<str> {
     let out = [a.item_id(x) for x in a.favorites() if x is .Thread { .. }]
-    for x in a.pinned() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
+    for x in a.root_items() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
     for w in a.folders_in(a.space) { a.threads_below(a.world.workspaces[w].id, 1, mut out) }
-    for x in a.today() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
     out
 }
 fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {

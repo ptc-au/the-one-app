@@ -423,19 +423,22 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         let threads: Vec<u64> = []
         for group in [needs, working, rest] { for i in group { if a.world.threads[i].workspace == id { threads.push(i) } } }
         let things = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == id]
-        let over = false
-        for zone in [Zone.Favorites, Zone.Pinned, Zone.Today] {
-            let some = [i for i in threads if a.world.threads[i].zone() == zone]
-            let units = [i for i in things if a.world.things[i].zone() == zone]
-            if some.is_empty() && units.is_empty() { continue }
+        let starred = [i for i in threads if a.world.threads[i].favorite]
+        let starred_things = [i for i in things if a.world.things[i].favorite]
+        let others = [i for i in threads if !a.world.threads[i].favorite]
+        let other_things = [i for i in things if !a.world.things[i].favorite]
+        let favorites = starred.len() + starred_things.len()
+        let count = others.len() + other_things.len()
+        if favorites > 0 {
             empty = false
-            match zone {
-                .Favorites => caption(mut v, "favorites", "Favorites")
-                .Pinned => caption(mut v, "pinned", "Pinned")
-                .Today => today_head(a, mut v, id, over, !units.is_empty() || some.any({ i => !a.world.threads[i].busy() && a.world.threads[i].waiting() == 0 }))
-            }
-            over = true
-            contents(a, mut v, some, units, some.len() + units.len(), w)
+            caption(mut v, "favorites", "Favorites")
+            contents(a, mut v, starred, starred_things, favorites, w)
+        }
+        if count > 0 {
+            empty = false
+            // Without a heading, the gap shows where the favorites end.
+            v.spacer("all-gap", px(1.0), px(if favorites > 0 { GROUP_GAP } else { 8.0 }))
+            contents(a, mut v, others, other_things, count, w)
         }
         let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == id]
         if !below.is_empty() {
@@ -448,18 +451,6 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         v.spacer("more-gap", px(1.0), px(10.0))
         archive(a, mut v, id, w)
         sharing(a, mut v, x, up, w)
-    }
-}
-
-/// The words over what isn't pinned, under a line when something is. `idle` is whether there is anything to clear away.
-fn today_head(a: App, mut v: ui.View<Msg>, id: str, over: bool, idle: bool) {
-    if over { v.row("today-line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 10.0, right: SIDE, bottom: 0.0 } }) { mut v => rule(mut v, "r", RIM) } }
-    let on = a.doing("clear/$id").is_empty()
-    // The word itself ends at the margin, not the room around it that takes a finger.
-    v.row("today", ui.Box { w: .Fill, h: tall(v, TOUCH), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE - 4.0, bottom: 0.0 } }) { mut v =>
-        say(mut v, "t", "Today", T2, 13.0, ui.FACE_MEDIUM)
-        v.space()
-        if idle || !on { text_button(mut v, "clear", if on { "Clear" } else { "Clearing…" }, .ClearToday { workspace: id.clone() }, T2, if on { "Clear Today" } else { "" }, on) }
     }
 }
 

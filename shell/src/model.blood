@@ -10,8 +10,8 @@ pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str
 pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool
     /// Whether it has a screen written in Blood, which the Shell can run itself. As a web page it is at `url`.
     has_blood_ui: bool = false
-    /// Above the line in the sidebar, and as a tile at the top of it.
-    pinned: bool = true, favorite: bool = false
+    /// A tile at the top of its Space.
+    favorite: bool = false
     /// The computer that this is, when it is a device.
     machine: Option<Machine> = .None
     /// Why agents don't follow these instructions or this skill, when that is so.
@@ -135,7 +135,7 @@ pub struct Thread {
     live_text: str = "", live_thinking: str = ""
     turns: Vec<Turn> = [], approvals: Vec<Approval> = [], helpers: Vec<Helper> = [], ask: Option<Ask> = .None
     quizzes: Vec<Quiz> = [], queued: Vec<Waiting> = []
-    pinned: bool = false, favorite: bool = false
+    favorite: bool = false
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
@@ -261,7 +261,7 @@ fn read_thread(r: std.json.Value) -> Thread {
         no_send: r.get_first_view("can_send") is .Some(x) && x.as_bool() == .Some(false), no_send_why: text_at(r, "can_send_reason")
         branch: text_at(r, "branch"), active_helpers: count_at(r, "active_helpers")
         updated_at: count_at(r, "updated_at"), started_at: count_at(r, "turn_started_at"), error: text_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
-        pinned: flag_at(r, "pinned"), favorite: flag_at(r, "favorite")
+        favorite: flag_at(r, "favorite")
         closed_folder: match r.get_first_view("closed_folder") { .Some(x) => text_at(x, "folder"), .None => "" }
         live_text: text_at(live, "text"), live_thinking: text_at(live, "thinking")
         turns: move turns
@@ -353,7 +353,7 @@ pub fn World.parse(text: str) -> World fails { Failure } {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
             path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
-            pinned: r.get_first_view("pinned") is .None || flag_at(r, "pinned"), favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
+            favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
             machine: if text_at(r, "type") == DEVICE { Option.Some(Machine {
                 os: text_at(r, "os"), arch: text_at(r, "arch"), status: text_at(r, "status"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
                 drivers: words_at(r, "drivers"), folders: words_at(r, "folders"), is_owner: flag_at(r, "is_owner")
@@ -488,18 +488,8 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             if device.is_empty() && !w.devices.is_empty() { device = w.devices[0].id.clone() }
             w.threads.push(Thread { id: "new-${w.threads.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), effort: text_at(action, "effort"), cwd: text_at(action, "cwd"), mode: text_at(action, "mode"), updated_at: now })
         }
-        "thread.pin" | "thing.pin" => {
-            let on = flag_at(action, "pinned")
-            let star = if action.get_first_view("favorite") is .None { Option<bool>.None } else { Option.Some(flag_at(action, "favorite")) }
-            for s in mut w.threads { if s.id == id { s.pinned = on; s.favorite = on && (star ?? s.favorite) } }
-            for t in mut w.things { if t.id == id { t.pinned = on; t.favorite = on && (star ?? t.favorite) } }
-        }
-        "workspace.clear_today" => {
-            for s in w.threads { if s.workspace == id && s.is_idle_today() { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
-            w.threads.retain({ s => s.workspace != id || !s.is_idle_today() })
-            for t in w.things { if t.workspace == id && !t.pinned && t.kind != DEVICE { w.bin.push(t.clone()); w.archived_things.push(Gone { id: t.id.clone(), workspace: id.clone(), title: t.name.clone(), at: now, kind: t.kind.clone() }) } }
-            w.things.retain({ t => t.workspace != id || t.pinned || t.kind == DEVICE })
-        }
+        "thread.favorite" => for s in mut w.threads { if s.id == id { s.favorite = flag_at(action, "favorite") } }
+        "thing.favorite" => for t in mut w.things { if t.id == id { t.favorite = flag_at(action, "favorite") } }
         "thread.archive" => {
             for s in w.threads { if s.id == id { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
             w.threads.retain({ s => s.id != id })
@@ -543,7 +533,7 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         "thing.new" => {
             let name = text_at(action, "name")
             let kind = text_at(action, "type")
-            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(action, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, pinned: action.get_first_view("pinned") is .None || flag_at(action, "pinned"), favorite: flag_at(action, "favorite") })
+            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(action, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, favorite: flag_at(action, "favorite") })
         }
         "thing.move" => {
             let to = text_at(action, "workspace")
@@ -562,9 +552,6 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
 }
 
 fn with_folder(all: Vec<str>, path: str) -> Vec<str> { let out = all.clone(); if !out.contains(path) { out.push(path.clone()) }; out }
-
-/// Whether "Clear" takes this thread out of Today: it isn't pinned, and nothing in it goes on or waits for the person.
-pub fn Thread.is_idle_today(s: Thread) -> bool { !s.pinned && !s.is_running() && !needs_you(s) }
 
 fn Thread.pretend(mut s: Thread, action: std.json.Value, now: u64) {
     match text_at(action, "action") {

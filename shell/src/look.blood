@@ -455,7 +455,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
     out.push(("star", STAR))
     out.push(("star", FILL3))
-    for name in ["arrows-in-line-vertical", "code", "funnel-simple", "key", "push-pin", "star", "users"] { out.push((name.clone(), T2)) }
+    for name in ["arrows-in-line-vertical", "code", "funnel-simple", "key", "star", "users"] { out.push((name.clone(), T2)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }

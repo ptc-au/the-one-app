@@ -20,7 +20,7 @@
 ///   worktree.remove                           id is the thread, which goes back to the repo's own folder
 ///   workspace.rename {name}, workspace.delete   id is the workspace
 ///   thing.delete                              id is the Thing
-///   thing.new {type, name, url, path}         id is the workspace; the answer's `id` is the new Thing
+///   thing.new {type, name, url, path, favorite}  id is the workspace; the answer's `id` is the new Thing
 ///   thread.new {driver, title, model, effort, mode, cwd}
 ///                                             id is the workspace; the answer's `id` is the new thread
 ///   thread.send {text}                       id is the thread, as in all of these
@@ -30,8 +30,7 @@
 ///   thread.set {driver, model, effort, mode, cwd}
 ///   thread.rename {title}
 ///   thread.archive, thread.unarchive
-///   thread.pin, thing.pin {pinned, favorite?}  a favorite is always pinned too
-///   workspace.clear_today                     archives what is unpinned and idle in the workspace; the answer has `archived_ids`
+///   thread.favorite, thing.favorite {favorite}
 ///   thing.restore                             brings back an archived Thing or workspace
 ///   thread.stop
 ///   thread.handoff {device}

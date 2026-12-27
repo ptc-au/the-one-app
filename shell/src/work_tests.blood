@@ -46,7 +46,7 @@ test "who can only look at a workspace can't type in its documents" {
         assert file_unit(a).note.selection() == "two"
         // It opens to read.
         let b = live_app()
-        as_role(mut b, "one", role)
+        as_role(mut b, "agent-docs", role)
         send(mut b, .EditThing { id: "agents" })
         assert b.shows_preview("agents")
     }

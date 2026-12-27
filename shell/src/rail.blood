@@ -1,4 +1,4 @@
-/// The sidebar: one Space at a time, with its favorites, what is pinned, Today and the archive, and the switcher below.
+/// The sidebar: one Space at a time, with its favorites, what is in it, what is only open and the archive, and the switcher below.
 namespace one.shell
 
 const ROW_H: f32 = 30.0
@@ -96,8 +96,8 @@ fn tile(a: App, mut v: ui.View<Msg>, x: Item, w: f32) {
     }
 }
 
-fn item_row(a: App, mut v: ui.View<Msg>, x: Item, is_today: bool, inset: f32 = 0.0) {
-    match x { .Thread { i } => thread_row(a, mut v, a.world.threads[i], is_today, inset), .Thing { i } => thing_row(a, mut v, a.world.things[i], is_today, inset), .Loose { n } => loose_row(a, mut v, n) }
+fn item_row(a: App, mut v: ui.View<Msg>, x: Item, inset: f32 = 0.0) {
+    match x { .Thread { i } => thread_row(a, mut v, a.world.threads[i], inset), .Thing { i } => thing_row(a, mut v, a.world.things[i], inset), .Loose { n } => loose_row(a, mut v, n) }
 }
 
 /// A folder of the Space, with what is in it.
@@ -141,41 +141,26 @@ fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64, s: Sift) {
         guides(mut v, inset)
     }
     if folded { return }
-    for x in a.sifted(items, s) { item_row(a, mut v, x, false, inset + FOLDER_IN) }
+    for x in a.sifted(items, s) { item_row(a, mut v, x, inset + FOLDER_IN) }
     for c in below { if s.has(a.world.workspaces[c].id) { folder_rows(a, mut v, c, depth + 1, s) } }
 }
 
 /// What the button that folds a workspace does.
 pub fn fold_tip(name: str, folded: bool) -> str { "${if folded { "Expand" } else { "Collapse" }} $name" }
 
-/// The line between what is pinned and Today, with the two things people do there.
-const TODAY_GAP: f32 = 15.0
-/// `any` says whether something is under Today.
-fn today_head(a: App, mut v: ui.View<Msg>, above: bool, any: bool) {
-    if above { v.col("line", ui.Box { w: .Fill, h: px(TODAY_GAP), justify: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => rule(mut v, "l") } }
-    v.stack("today", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
-        let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: a.space.clone() }
-        press(mut v, "make", "New thread", row_look(false), ui.Box { w: .Fill, h: .Fill, gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.NewThread { workspace: a.space.clone(), driver: "" }), { mut v =>
-            icon(mut v, a, "i", "plus", 16.0)
-            say(mut v, "t", "New thread", T2)
-            v.space()
-            say(mut v, "k", a.keys("N"), EDGE, 12.0)
-        }, .None, .Some(menu.clone()))
-    }
-    if !any { return }
-    // A row of its own, so that a press for a new thread never clears anything.
-    v.row("today-head", ui.Box { w: .Fill, h: px(TODAY_H), align: .Center, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-        say(mut v, "t", "Today", EDGE, 12.0)
+/// The row that starts a thread in the Space. It stays over the list, so that it never scrolls away.
+fn new_row(a: App, mut v: ui.View<Msg>) {
+    let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: a.space.clone() }
+    press(mut v, "make", "New thread", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.NewThread { workspace: a.space.clone(), driver: "" }), { mut v =>
+        icon(mut v, a, "i", "plus", 16.0)
+        say(mut v, "t", "New thread", T2)
         v.space()
-        if !a.clearable().is_empty() || !a.clearable_loose().is_empty() {
-            let w = text_w(mut v, "Clear", 12.0) + 16.0
-            press(mut v, "clear", "Clear Today", ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(w), h: px(22.0), align: .Center, justify: .Center }, false, .Some(.ClearToday), { mut v => say(mut v, "t", "Clear", EDGE, 12.0) }, .None, .None, .Some((CLEAR_TIP, a.tip == CLEAR_TIP)))
-        }
-    }
+        say(mut v, "k", a.keys("N"), EDGE, 12.0)
+        v.spacer("end", px(FOLD_W), px(1.0))
+    }, .None, .Some(menu.clone()))
 }
-/// The row over what is under Today.
-const TODAY_H: f32 = 26.0
-const CLEAR_TIP: str = "Archive everything below that's idle"
+/// How tall the line is over what is only open, with the room around it.
+const LOOSE_GAP: f32 = 15.0
 
 /// The Things that the sidebar shows right now, from the top down.
 pub fn App.rail_in_view(a: App) -> Vec<str> {
@@ -186,7 +171,7 @@ pub fn App.rail_in_view(a: App) -> Vec<str> {
         let at = (n / tile_columns(stars.len())).to_f32() * (TILE_H + TILE_GAP)
         if stars[n] is .Thing { .. } && at + TILE_H >= top && at < top + tall { out.push(a.item_id(stars[n])) }
     }
-    for r in a.rail_rows() { if r.is_thing && r.y >= top - ROW_H && r.y < top + tall { out.push(r.id.clone()) } }
+    for r in a.rail_rows() { if r.is_thing && r.y >= top - ROW_H && r.y < top + tall && !out.contains(r.id) { out.push(r.id.clone()) } }
     out
 }
 
@@ -248,21 +233,13 @@ fn draw_pairs(a: App, mut v: ui.View<Msg>, all: Vec<ViewRef>) {
     v.row("split", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v => for n in 0..std.num.min(all.len(), PAIRS_MAX) { v.row_ix(n, ui.Box { w: .Hug, h: .Hug }) { mut v => view_mark(mut v, a, all[n]) } } }
 }
 
-/// What a row of Today can do under the pointer.
-fn today_buttons(a: App, mut v: ui.View<Msg>, id: str, name: str, can_pin: bool, closes: bool) {
-    v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-        if can_pin { icon_button(mut v, a, "pin", "push-pin", "Pin", false, .Pin { id: id.clone(), on: true }, FOLD_W, 16.0) }
-        icon_button(mut v, a, "x", "x", if closes { "Close $name" } else { "Archive $name" }, false, .CloseItem { id: id.clone() }, FOLD_W, 12.0)
-    }
-}
-
 /// How a computer is doing, in words, when that matters.
 pub fn Thing.state(t: Thing) -> Option<(str, u32)> {
     let .Some(m) = t.machine else { return .None }
     match m.status { "pending" => .Some(("Needs approval", BLUE)), "revoked" => .Some(("Revoked", EDGE)), _ => if m.online { .None } else { .Some(("Offline", EDGE)) } }
 }
 
-fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, is_today: bool, inset: f32) {
+fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, inset: f32) {
     let on = a.lit() == t.id
     let menu = Menu { kind: .Thing, group: a.areas[a.at].focused, about: t.id.clone() }
     let can = a.may_change(t.id)
@@ -274,12 +251,12 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, is_today: bool, inset: f32) 
         press(mut v, "open", "${t.name}, ${if state.is_empty() { kind_label(t.kind) } else { state }}", row_look(on, a.is_beside(t.id)), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: ROW_PAD, bottom: 0.0 } }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
             draw_thing_mark(mut v, a, "mark", t)
             let word = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
-            let end = if over { FOLD_W * (if is_today { 2.0 } else { 1.0 }) } else { pairs_w(pairs) + word + (if word > 0.0 && !pairs.is_empty() { MARK_GAP } else { 0.0 }) }
+            let end = if over { FOLD_W } else { pairs_w(pairs) + word + (if word > 0.0 && !pairs.is_empty() { MARK_GAP } else { 0.0 }) }
             line(mut v, "name", t.name, LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP * 2.0 } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
             if !over { draw_pairs(a, mut v, pairs); if word > 0.0 { line(mut v, "state", state, word, rgb, 12.0) } }
         }, .None, .Some(menu.clone()), .None, t.id)
-        if over && is_today && t.kind != DEVICE { today_buttons(a, mut v, t.id, t.name, true, false) } else if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "more", "dots-three", "Menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0) } }
+        if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "more", "dots-three", "Menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0) } }
         guides(mut v, inset)
     }
 }
@@ -296,15 +273,14 @@ fn loose_row(a: App, mut v: ui.View<Msg>, n: u64) {
     v.stack("open-${x.owner}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let over = (a.menu is .Some(m) && m.kind == .Loose && m.about == x.owner) || v.hover_within(row_id("open-${x.owner}"))
         let pairs = a.partners(x.owner)
-        let can_pin = a.can_keep(x.owner)
         press(mut v, "open", name, row_look(on, n == a.at && !on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.Pick { id: x.owner.clone() }), { mut v =>
             view_mark(mut v, a, view)
-            let end = if over { FOLD_W * (if can_pin { 2.0 } else { 1.0 }) } else { pairs_w(pairs) }
+            let end = if over { FOLD_W } else { pairs_w(pairs) }
             line(mut v, "name", name, LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP * 2.0 } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
             if !over { draw_pairs(a, mut v, pairs) }
         }, .None, .Some(menu.clone()), .None, x.owner)
-        if over { today_buttons(a, mut v, x.owner, name, can_pin, true) }
+        if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "x", "x", "Close $name", false, .CloseItem { id: x.owner.clone() }, FOLD_W, 12.0) } }
     }
 }
 /// Whether something loose can become a Thing: a page with an address, in a workspace the person can change.
@@ -333,7 +309,7 @@ pub fn App.thread_state(a: App, s: Thread) -> Option<(str, u32)> { if (a.has_no_
 const BRANCH_MOST: f32 = 84.0
 pub fn is_usual_branch(name: str) -> bool { name.is_empty() || name == "main" || name == "master" }
 
-fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, is_today: bool, inset: f32) {
+fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, inset: f32) {
     let on = a.lit() == s.id
     let menu = Menu { kind: .Row, group: a.areas[a.at].focused, thread: s.id.clone() }
     let open = a.menu is .Some(m) && m.kind == .Row && m.thread == s.id
@@ -365,15 +341,14 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, is_today: bool, inset: f32
             let end = if state.is_empty() { 0.0 } else { std.num.min(text_w(mut v, state, 12.0), BRANCH_MOST) }
             let pairs = a.partners(s.id)
             let wide = pairs_w(pairs)
-            let least = if is_today { FOLD_W * 2.0 } else { FOLD_W }
             draw_mark(mut v, a, "mark", driver_mark(s.driver))
-            line(mut v, "name", s.title, LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(least, (if state.is_empty() { 0.0 } else { end + 16.0 }) + (if wide > 0.0 { wide + 8.0 } else { 0.0 })), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+            line(mut v, "name", s.title, LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W, (if state.is_empty() { 0.0 } else { end + 16.0 }) + (if wide > 0.0 { wide + 8.0 } else { 0.0 })), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
             if !over { draw_pairs(a, mut v, pairs) }
             if !state.is_empty() && !over { line(mut v, "when", state, end, rgb, 12.0) }
             if news && !over { dot(mut v, "news") }
         }, .None, .Some(menu.clone()), .None, s.id)
-        if over && is_today && !open && a.may_change(s.id) { today_buttons(a, mut v, s.id, s.title, true, false) } else if over {
+        if over {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
                 icon_button(mut v, a, "more", "dots-three", "Thread menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0)
             }
@@ -466,18 +441,18 @@ fn rail_foot(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// Favorites, what is pinned, Today and the archive, from the top down.
+/// Favorites, what is right in the Space, its folders, what is only open and the archive, from the top down.
 fn draw_zones(a: App, mut v: ui.View<Msg>) {
     let s = a.sift()
     let stars = a.sifted(a.favorites(), s)
     if !stars.is_empty() { tiles(a, mut v, stars) }
-    let pinned = a.sifted(a.pinned(), s)
-    for x in pinned { item_row(a, mut v, x, false) }
+    let items = a.sifted(a.root_items(), s)
+    for x in items { item_row(a, mut v, x) }
     let folders = [i for i in a.folders_in(a.space) if s.has(a.world.workspaces[i].id)]
     for w in folders { folder_rows(a, mut v, w, 1, s) }
-    let today = a.sifted(a.today(), s)
-    today_head(a, mut v, !stars.is_empty() || !pinned.is_empty() || !folders.is_empty(), !today.is_empty())
-    for x in today { item_row(a, mut v, x, true) }
+    let loose = a.sifted(a.loose_items(), s)
+    if !loose.is_empty() && !(stars.is_empty() && items.is_empty() && folders.is_empty()) { v.col("loose-line", ui.Box { w: .Fill, h: px(LOOSE_GAP), justify: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => rule(mut v, "l") } }
+    for x in loose { item_row(a, mut v, x) }
     if !s.on { archived_rows(a, mut v) }
 }
 
@@ -487,6 +462,7 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
         rail_top(a, mut v)
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: ZONE_GAP } }) { mut v =>
             if a.link == .Demo || a.link == .Lost { v.row("link", ui.Box { w: .Fill, h: px(22.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => say(mut v, "t", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) } }
+            new_row(a, mut v)
             v.stack("find", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
             press(mut v, "search", "Search", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.Search { on: true })) { mut v =>
                 icon(mut v, a, "i", "magnifying-glass", 16.0)

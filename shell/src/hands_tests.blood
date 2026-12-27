@@ -131,40 +131,6 @@ test "a key pasted in the message box doesn't go out while a secret is asked for
 /// What Core is asked to do, in order.
 fn core_jobs(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for job in a.todo { if job is .Core { action, id, .. } { out.push((action.clone(), id.clone())) } }; out }
 
-test "Clear with an empty new thread open closes it, clears the rest and can be undone" {
-    for made in [false, true] {
-        let a = flat_app()
-        let ids = a.clearable()
-        assert !ids.is_empty()
-        send(mut a, .NewThread { workspace: a.space.clone(), driver: "" })
-        let draft = a.areas[a.at].owner.clone()
-        assert a.untouched.contains(draft)
-        if made {
-            // Core made it before Clear was pressed.
-            let t = a.world.threads[a.world.thread_ix(draft) ?? 0].clone()
-            a.answered("thread.new", "", "", "t-new")
-            t.id = "t-new"
-            a.world.threads.push(move t)
-            a.settle()
-            draft = a.areas[a.at].owner.clone()
-            assert draft == "t-new"
-        }
-        a.todo = []
-        send(mut a, .ClearToday)
-        assert a.world.thread_ix(draft) is .None && a.areas[a.at].owner != draft
-        let u = a.undo.clone() ?? Undo { id: "", title: "", until: 0, kind: "" }
-        assert u.kind == TODAY && u.ids == ids && u.title == counted(ids.len(), "item", "items")
-        let jobs = core_jobs(a)
-        assert jobs[jobs.len() - 1].0 == "workspace.clear_today"
-        // Core took it with the rest, so archiving it finds nothing. Nobody needs to hear of that.
-        if !made { a.answered("thread.new", "", "", "t-new") }
-        let said = ids.clone(); if !made { said.push("t-new") }
-        a.cleared(said)
-        a.answered("thread.archive", "t-new", "there is no Thing 't-new'", "")
-        assert a.notice.is_empty() && a.undo is .Some(still) && still.ids == ids
-    }
-}
-
 test "one press connects this computer, with the code that shows or the next one" {
     for waits in [false, true] {
         let a = live_app()

@@ -20,7 +20,6 @@ pub struct Node {
     config_thing: str
     /// Which version of the config this is, or 0 without one.
     revision: i64 = 0
-    pinned: bool = true
     favorite: bool = false
 }
 
@@ -29,7 +28,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
     if c.live_thing(id)? is .Some(t) {
         return .Some(Node {
             id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-            config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+            config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, favorite: t.favorite,
         })
     }
     let w = try { c.store.get_workspace(id)? } catch {
@@ -43,7 +42,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
 pub fn Core.workspace_node(mut c: Core, w: one.core.store.Workspace) -> Node needs { std.sys.Fs } fails { Fault } {
     let out = Node {
         id: w.id.clone(), type_id: w.kind.clone(), title: w.name.clone(), parent_id: w.parent_id.clone(), is_workspace: true,
-        config_toml: "", data_json: "{}", config_thing: "", pinned: w.pinned, favorite: w.favorite,
+        config_toml: "", data_json: "{}", config_thing: "", favorite: w.favorite,
     }
     if w.opens_with is .Some(id) && c.live_thing(id)? is .Some(t) && t.workspace_id == w.id && t.thing_type == w.kind {
         out.config_toml = t.config_toml.clone()
@@ -249,7 +248,7 @@ pub fn Core.nodes_of_world(mut c: Core, world: one.core.world.VisibleWorld) -> V
         open.insert(w.id.clone(), true)
         let n = Node {
             id: w.id.clone(), type_id: w.kind.clone(), title: w.name.clone(), parent_id: w.parent_id.clone(), is_workspace: true,
-            config_toml: "", data_json: "{}", config_thing: "", pinned: w.pinned, favorite: w.favorite,
+            config_toml: "", data_json: "{}", config_thing: "", favorite: w.favorite,
         }
         if w.opens_with is .Some(id) && things_by_id.get_view(id) is .Some(t) && t.workspace_id == w.id && t.thing_type == w.kind {
             n.config_toml = t.config_toml.clone()
@@ -270,7 +269,7 @@ pub fn Core.nodes_of_world(mut c: Core, world: one.core.world.VisibleWorld) -> V
                 } else { t.data_json.clone() }
                 out.push(Node {
                     id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, favorite: t.favorite,
                 })
             }
         }
@@ -288,7 +287,7 @@ pub fn Core.nodes_of_world(mut c: Core, world: one.core.world.VisibleWorld) -> V
                 } else { t.data_json.clone() }
                 out.push(Node {
                     id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+                    config_toml: t.config_toml.clone(), data_json: data, config_thing: t.id.clone(), revision: t.revision, favorite: t.favorite,
                 })
             }
         }
@@ -300,7 +299,7 @@ pub fn Core.things_in(mut c: Core, caller: one.core.world.Caller, workspace_id: 
     let things = try { one.core.world.visible_things(mut c.store, caller, workspace_id)? } catch { e => fail store_fault(e) }
     [Node {
         id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-        config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
+        config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, favorite: t.favorite,
     } for t in things if t.id != hidden]
 }
 
@@ -315,23 +314,14 @@ priv struct NewNode {
     is_private: bool = false
     /// Only for a workspace.
     icon: str = ""
-    pins: Pins = Pins {}
+    /// Only for a Thing or a thread.
+    favorite: bool = false
 }
 
-/// Whether something should be pinned and a favorite, where somebody said so.
-priv struct Pins { pinned: Option<bool> = .None, favorite: Option<bool> = .None }
-
-/// The `pinned` and `favorite` of a request.
-priv fn pins_in(body: std.json.Value) -> Pins fails { Fault } {
-    Pins { pinned: maybe_bool_at(body, "pinned")?, favorite: maybe_bool_at(body, "favorite")? }
-}
-
-/// Pins something or takes that back, for a caller who may change it. A favorite stays one until it's unpinned.
-pub fn Core.pin(mut c: Core, caller: one.core.world.Caller, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
-    let pinned = need_bool(body, "pinned")?
-    let favorite = pins_in(body)?.favorite ?? (pinned && n.favorite)
-    try { if n.is_workspace { c.store.pin_workspace(n.id, pinned, favorite)? } else { c.store.pin_thing(n.id, pinned, favorite)? } } catch { e => fail store_fault(e) }
-    c.announce(caller, "thing.updated", n.id, n.type_id, ["pinned"])
+/// Makes something a favorite or takes that back, for a caller who may change it. It's no new revision.
+pub fn Core.set_favorite(mut c: Core, caller: one.core.world.Caller, n: Node, favorite: bool) needs { Base } fails { Fault } {
+    try { if n.is_workspace { c.store.favorite_workspace(n.id, favorite)? } else { c.store.favorite_thing(n.id, favorite)? } } catch { e => fail store_fault(e) }
+    c.announce(caller, "thing.updated", n.id, n.type_id, ["favorite"])
 }
 
 /// The role it takes to put a Thing of this type in the workspace `into`. It's admin for a type that has to be signed, and
@@ -368,14 +358,11 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
     }
     let by = person_of(caller)
-    let is_thread = c.runs_agents(new.type_id)
-    // A workspace that isn't a thread is never only there for now.
-    let favorite = (is_thread || !new.is_workspace) && (new.pins.favorite ?? false)
-    let pinned = if new.is_workspace && !is_thread { true } else { new.pins.pinned ?? !is_thread }
+    let favorite = new.favorite && (!new.is_workspace || c.runs_agents(new.type_id))
     try {
         let made = if new.is_workspace {
             let w = c.store.create_workspace(one.core.store.NewWorkspace {
-                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, pinned, favorite, icon: new.icon.clone(),
+                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, favorite, icon: new.icon.clone(),
             })?
             let inherits = new.parent_id.is_some() && new.type_id == PLAIN_WORKSPACE && !new.is_private
             if by != "" && !inherits { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
@@ -391,7 +378,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         } else {
             c.store.create_thing(one.core.store.NewThing {
                 workspace_id: new.parent_id.clone() ?? "", thing_type: new.type_id.clone(), name: title.clone(),
-                config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(), pinned, favorite,
+                config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(), favorite,
                 created_by_thread: match caller { .Agent { thread_id, .. } => .Some(thread_id.clone()), _ => .None },
             }, by)?.id.clone()
         }
