@@ -1,0 +1,110 @@
+// Google Calendar: the tools, and the widget with what's next. It works with the person's main calendar.
+
+const API: str = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+
+pub fn tools() -> str {
+    r#"[
+        {"name": "list_events", "description": "The events between two times, in order.", "input_schema": {"type": "object", "required": ["from", "to"], "properties": {
+            "from": {"type": "string", "description": "A time with its offset, such as 2026-12-24T00:00:00+10:00."}, "to": {"type": "string"}, "query": {"type": "string"}}}},
+        {"name": "create_event", "description": "Add an event. Nobody is invited.", "input_schema": {"type": "object", "required": ["title", "start", "end"], "properties": {
+            "title": {"type": "string"}, "start": {"type": "string", "description": "A time with its offset, or a day such as 2026-12-24 for all day."},
+            "end": {"type": "string", "description": "The same kind as `start`. For all day it's the day after the last one."}, "location": {"type": "string"}, "notes": {"type": "string"}}}},
+        {"name": "delete_event", "description": "Delete an event. Only when the person asked for it.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+    ]"#
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "list_events" => "{\"events\":${std.json.encode<Vec<Event>>(events(mut ctx, text_in(json_at(input, "from")), text_in(json_at(input, "to")), text_in(json_at(input, "query")), 100)?)}}",
+        "create_event" => create(input, mut ctx)?,
+        "delete_event" => {
+            let id = text_in(json_at(input, "id"))
+            if id.is_empty() { fail ThingError { message: "Say which event, by its `id`." } }
+            let _ = google(mut ctx, "DELETE", "/${in_url(id)}?sendUpdates=none", "")?
+            "{\"deleted\":true}"
+        },
+        "widget" => widget(mut ctx, text_in(json_at(input, "size")), text_in(json_at(input, "now")))?,
+        _ => fail ThingError { message: "Google Calendar has no tool '$method'." },
+    }
+}
+
+/// `start` and `end` are times with an offset, or days for an event that takes all day.
+@derive(std.Json)
+struct Event { id: str, title: str, start: str, end: str, location: str, link: str }
+
+fn google(mut ctx: ThingCtx, method: str, path: str, body: str) -> str needs { One } fails { ThingError } {
+    let token = ctx.secret("GOOGLE_OAUTH") catch { _ => fail ThingError { message: "Connect your Google account in Settings to use Google Calendar." } }
+    let auth = "\"Authorization\":${json_text("Bearer $token")}"
+    let more = if body.is_empty() { "" } else { ",\"body\":${json_text(body)}" }
+    let answer = ctx.http_fetch("$API$path", "{\"method\":\"$method\",\"headers\":{$auth,\"Content-Type\":\"application/json\"}$more}")?
+    let status = std.text.parse_u64(json_at(answer, "status")) ?? 0
+    let got = text_in(json_at(answer, "body"))
+    if status >= 200 && status < 300 { return got }
+    let why = text_in(json_at(json_at(got, "error"), "message"))
+    if status == 401 || (status == 403 && std.text.ascii_lower_str(why).contains("scope")) { fail ThingError { message: "Connect your Google account again in Settings to use Google Calendar." } }
+    fail ThingError { message: "Google said $status: ${if why.is_empty() { "it couldn't answer, try again soon" } else { why }}" }
+}
+
+/// `text` for in a web address.
+fn in_url(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Component)
+    out
+}
+
+fn is_time(text: str) -> bool { (try std.time.parse_rfc3339(text)) is .Ok(_) }
+fn is_day(text: str) -> bool { text.len() == 10 && (try std.time.parse_date(text)) is .Ok(_) }
+
+fn events(mut ctx: ThingCtx, from: str, to: str, query: str, limit: u64) -> Vec<Event> needs { One } fails { ThingError } {
+    if !is_time(from) || !is_time(to) { fail ThingError { message: "`from` and `to` must be times with an offset, such as 2026-12-24T00:00:00+10:00." } }
+    let got = google(mut ctx, "GET", "?singleEvents=true&orderBy=startTime&maxResults=$limit&timeMin=${in_url(from)}&timeMax=${in_url(to)}${if query.is_empty() { "" } else { "&q=${in_url(query)}" }}", "")?
+    let list = std.json.Value.parse(json_at(got, "items")) ?? .Null
+    let out: Vec<Event> = []
+    for i in 0..list.len() {
+        let e = match list.at_view(i) { .Some(v) => v.encode(), .None => "null" }
+        out.push(Event {
+            id: text_in(json_at(e, "id")), title: text_in(json_at(e, "summary")), start: moment(json_at(e, "start")), end: moment(json_at(e, "end")),
+            location: text_in(json_at(e, "location")), link: text_in(json_at(e, "htmlLink")),
+        })
+    }
+    out
+}
+
+fn moment(json: str) -> str {
+    let time = text_in(json_at(json, "dateTime"))
+    if time.is_empty() { text_in(json_at(json, "date")) } else { time }
+}
+
+fn create(input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let title = text_in(json_at(input, "title")).trim()
+    if title.is_empty() { fail ThingError { message: "An event needs a `title`." } }
+    let start = text_in(json_at(input, "start"))
+    let end = text_in(json_at(input, "end"))
+    let key = if is_day(start) && is_day(end) { "date" } else if is_time(start) && is_time(end) { "dateTime" } else {
+        fail ThingError { message: "`start` and `end` must both be times with an offset, such as 2026-12-24T09:00:00+10:00, or both be days." }
+    }
+    let body = "{\"summary\":${json_text(title)},\"start\":{\"$key\":${json_text(start)}},\"end\":{\"$key\":${json_text(end)}},\"location\":${json_text(text_in(json_at(input, "location")))},\"description\":${json_text(text_in(json_at(input, "notes")))}}"
+    let made = google(mut ctx, "POST", "?sendUpdates=none", body)?
+    "{\"id\":${json_at(made, "id")},\"link\":${json_at(made, "htmlLink")}}"
+}
+
+/// `2026-12-24T14:05:00+10:00` as `2:05 pm`, and a day as `All day`.
+fn clock(time: str) -> str {
+    if time.len() < 16 { return "All day" }
+    let hour = std.text.parse_u64(time[11..13]) ?? 0
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${time[14..16]} ${if hour < 12 { "am" } else { "pm" }}"
+}
+
+/// `now` is the person's own time with its offset.
+fn widget(mut ctx: ThingCtx, size: str, now: str) -> str needs { One } fails { ThingError } {
+    if !is_time(now) { fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
+    let today = now[0..10].clone()
+    let left = events(mut ctx, now, "${today}T23:59:59${now[19..now.len()]}", "", if size == "small" { 3 } else { 4 })?
+    let out: Vec<str> = []
+    for e in left {
+        let line = if e.location.is_empty() { clock(e.start) } else { "${clock(e.start)}, ${e.location}" }
+        out.push("{\"type\":\"row_item\",\"title\":${json_text(if e.title.is_empty() { "Untitled event" } else { e.title })},\"subtitle\":${json_text(line)},\"action\":${json_text("open:${e.link}")}}")
+    }
+    if out.is_empty() { out.push("{\"type\":\"text\",\"text\":\"Nothing left today\",\"style\":\"caption\"}") }
+    "{\"type\":\"column\",\"gap\":8,\"children\":[${std.text.join(out, ",")}]}"
+}

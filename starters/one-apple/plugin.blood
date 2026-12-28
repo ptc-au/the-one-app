@@ -1,0 +1,42 @@
+Plugin {
+    id: "one/apple"
+    name: "Apple"
+    icon: "apple.logo"
+    // Small programs that the One App runs on a Mac. macOS asks the person about each one by itself, so allowing one to see the
+    // calendar gives it nothing else. Their code is in `helpers/macos` of the One App.
+    helpers: [
+        Helper {
+            name: "one-apple-calendar"
+            title: "Apple Calendar"
+            bundle_id: "com.theoneapp.helper.calendar"
+            platform: .MacOS
+            permissions: ["calendars"]
+            methods: ["calendars", "events", "create", "delete"]
+        }
+        Helper {
+            name: "one-apple-reminders"
+            title: "Apple Reminders"
+            bundle_id: "com.theoneapp.helper.reminders"
+            platform: .MacOS
+            permissions: ["reminders"]
+            methods: ["lists", "list", "create", "complete", "update", "delete"]
+        }
+        Helper {
+            name: "one-apple-contacts"
+            title: "Apple Contacts"
+            bundle_id: "com.theoneapp.helper.contacts"
+            platform: .MacOS
+            permissions: ["contacts"]
+            methods: ["search", "get", "create"]
+        }
+        // The only one that gets Full Disk Access, as macOS has no smaller permission to read messages.
+        Helper {
+            name: "one-imessage"
+            title: "iMessage"
+            bundle_id: "com.theoneapp.helper.imessage"
+            platform: .MacOS
+            permissions: ["full-disk-access", "automation:com.apple.MobileSMS"]
+            methods: ["chats", "messages", "search", "send"]
+        }
+    ]
+}

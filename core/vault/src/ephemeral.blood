@@ -1,0 +1,53 @@
+namespace one.core.vault
+
+/// Logins that a person allowed "Just once". Each one is for one site and one task, and is only ever in memory.
+///
+/// Nothing here can be saved or printed: these types have no `std.Json` and no `std.Show`, and the package can't write files.
+/// It's `linear`, so a program that doesn't end with `close`, which wipes what's left, doesn't compile.
+pub linear struct EphemeralVault { priv logins: Vec<Login> }
+
+priv struct Login { task_id: str, site: str, payload: Vec<u8>, expires_at: i64 }
+
+pub fn EphemeralVault.new() -> EphemeralVault { EphemeralVault { logins: [] } }
+
+/// Wipes everything.
+pub fn EphemeralVault.close(move v: EphemeralVault) {
+    let EphemeralVault { logins } = move v
+    wipe(mut logins, { _login => true })
+}
+
+/// Keeps `payload` for `ttl_ms` milliseconds from `now_ms`, or until the task ends. It replaces the task's login for the same site.
+pub fn EphemeralVault.put_once(mut v: EphemeralVault, task_id: str, site: str, payload: str, ttl_ms: i64, now_ms: i64) fails { VaultError } {
+    if task_id.is_empty() || site.is_empty() || payload.is_empty() || ttl_ms <= 0 { fail .Invalid }
+    wipe(mut v.logins, { login => login.task_id == task_id && login.site == site })
+    v.logins.push(Login { task_id: task_id.clone(), site: site.clone(), payload: std.bytes.of_str(payload), expires_at: std.i64.saturating_add(now_ms, ttl_ms) })
+}
+
+/// The task's login for `site`. A task can read it as often as it needs to.
+pub fn EphemeralVault.get_once(mut v: EphemeralVault, task_id: str, site: str, now_ms: i64) -> str fails { VaultError } {
+    std.text.from_utf8_lossy(v.logins[v.find(task_id, site, now_ms)?].payload)
+}
+
+/// Wipes all logins of a task. Call it when the task ends, however it ends.
+pub fn EphemeralVault.drop_task(mut v: EphemeralVault, task_id: str) { wipe(mut v.logins, { login => login.task_id == task_id }) }
+
+/// Wipes every login whose time is over. The other calls do this too, so this is only for when none of them come.
+pub fn EphemeralVault.drop_expired(mut v: EphemeralVault, now_ms: i64) { wipe(mut v.logins, { login => login.expires_at <= now_ms }) }
+
+/// Turns "Just once" into "Save login": seals the task's login for `site` and keeps it in `vault`. The task can go on using its
+/// own copy, which still goes when the task ends.
+pub fn EphemeralVault.promote_to_vault(mut v: EphemeralVault, task_id: str, site: str, recipient_xwing_pk: [u8], meta: SecretMeta, mut vault: Vault, now_ms: i64) -> SealedSecret needs { one.core.crypto.Sodium } fails { VaultError } {
+    let at = v.find(task_id, site, now_ms)?
+    vault.keep(seal_secret(recipient_xwing_pk, meta, v.logins[at].payload)?)
+}
+
+priv fn EphemeralVault.find(mut v: EphemeralVault, task_id: str, site: str, now_ms: i64) -> u64 fails { VaultError } {
+    v.drop_expired(now_ms)
+    v.logins.find_index({ login => login.task_id == task_id && login.site == site }) ?? fail VaultError.NotFound
+}
+
+/// Overwrites the payloads that `is_over` says yes to, and takes them out.
+priv fn wipe(mut logins: Vec<Login>, is_over: |Login| -> bool) {
+    for i in 0..logins.len() { if is_over(logins[i]) { std.mem.volatile_zero(mut logins[i].payload) } }
+    logins.retain({ login => !is_over(login) })
+}

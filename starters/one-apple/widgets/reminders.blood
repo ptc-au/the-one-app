@@ -1,0 +1,7 @@
+Widget {
+    id: "reminders"
+    name: "Apple Reminders"
+    sizes: [.Small, .Medium]
+    refresh_seconds: 300
+    entry: "widgets/reminders/worker.blood"
+}

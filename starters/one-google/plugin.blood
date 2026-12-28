@@ -1,0 +1,15 @@
+Plugin {
+    id: "one/google"
+    name: "Google"
+    icon: "envelope"
+    // What the tools may reach.
+    hosts: ["gmail.googleapis.com", "www.googleapis.com/calendar"]
+    // What a person allows when they connect their account. Each one here is used by a tool, so don't add any to have it ready.
+    connections: [
+        Connection {
+            secret: "GOOGLE_OAUTH"
+            provider: "google"
+            scopes: ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/calendar.events"]
+        }
+    ]
+}

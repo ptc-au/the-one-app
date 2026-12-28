@@ -1,0 +1,7 @@
+Widget {
+    id: "calendar"
+    name: "Apple Calendar"
+    sizes: [.Small, .Medium]
+    refresh_seconds: 300
+    entry: "widgets/calendar/worker.blood"
+}

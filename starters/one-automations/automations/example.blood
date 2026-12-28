@@ -1,0 +1,10 @@
+// Shows how an automation is written. It stays off until someone turns it on.
+Automation {
+    id: "example"
+    name: "List open tasks each weekday"
+    // Minute, hour, day of the month, month, day of the week. Or use `event`, such as "repo.pushed".
+    schedule: "0 8 * * 1-5"
+    // The Plugin and one of its tools.
+    action: "one/tasks:list"
+    enabled: false
+}

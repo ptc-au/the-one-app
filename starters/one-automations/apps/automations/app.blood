@@ -1,0 +1,9 @@
+App {
+    id: "one/automations"
+    name: "Automations"
+    icon: "clock.arrow.circlepath"
+    kind: .Blood
+    entry: "apps/automations/screen.blood"
+    worker: "apps/automations/worker.blood"
+    access: .Group
+}

@@ -1,0 +1,138 @@
+// Gmail: the tools, and the widget with the unread mail.
+
+const API: str = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+pub fn tools() -> str {
+    r#"[
+        {"name": "search", "description": "Find mail with a Gmail search, newest first.", "input_schema": {"type": "object", "required": ["query"], "properties": {
+            "query": {"type": "string", "description": "As in Gmail's own search box, such as `from:sam@example.com newer_than:7d`."}, "limit": {"type": "integer", "default": 10, "maximum": 25}}}},
+        {"name": "read", "description": "Read one message as text.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "draft", "description": "Save a message in the person's drafts. This never sends anything.", "input_schema": {"type": "object", "required": ["to", "subject", "body"], "properties": {
+            "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}}},
+        {"name": "send", "description": "Send a real email from the person's own address. Only after they saw it word for word and said yes.", "input_schema": {"type": "object", "required": ["to", "subject", "body"], "properties": {
+            "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}}}
+    ]"#
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "search" => {
+            let query = text_in(json_at(input, "query"))
+            if query.trim().is_empty() { fail ThingError { message: "Say what to look for in `query`." } }
+            "{\"messages\":${std.json.encode<Vec<Mail>>(search(mut ctx, query, std.num.clamp(std.text.parse_u64(json_at(input, "limit")) ?? 10, 1, 25))?)}}"
+        },
+        "read" => read(mut ctx, text_in(json_at(input, "id")))?,
+        "draft" => {
+            let _ = google(mut ctx, "/drafts", "{\"message\":${message(input)?}}")?
+            "{\"saved\":true}"
+        },
+        "send" => {
+            let sent = google(mut ctx, "/messages/send", message(input)?)?
+            "{\"sent\":true,\"id\":${json_at(sent, "id")}}"
+        },
+        "widget" => widget(mut ctx, text_in(json_at(input, "size")))?,
+        _ => fail ThingError { message: "Gmail has no tool '$method'." },
+    }
+}
+
+@derive(std.Json)
+struct Mail { id: str, from: str, subject: str, date: str, snippet: str }
+
+/// Asks Gmail, and posts `body` if there is one.
+fn google(mut ctx: ThingCtx, path: str, body: str = "") -> str needs { One } fails { ThingError } {
+    let token = ctx.secret("GOOGLE_OAUTH") catch { _ => fail ThingError { message: "Connect your Google account in Settings to use Gmail." } }
+    let auth = "\"Authorization\":${json_text("Bearer $token")}"
+    let options = if body.is_empty() { "{\"headers\":{$auth}}" } else { "{\"method\":\"POST\",\"headers\":{$auth,\"Content-Type\":\"application/json\"},\"body\":${json_text(body)}}" }
+    let answer = ctx.http_fetch("$API$path", options)?
+    let status = std.text.parse_u64(json_at(answer, "status")) ?? 0
+    let got = text_in(json_at(answer, "body"))
+    if status >= 200 && status < 300 { return got }
+    let why = text_in(json_at(json_at(got, "error"), "message"))
+    if status == 401 || (status == 403 && std.text.ascii_lower_str(why).contains("scope")) { fail ThingError { message: "Connect your Google account again in Settings to use Gmail." } }
+    fail ThingError { message: "Google said $status: ${if why.is_empty() { "it couldn't answer, try again soon" } else { why }}" }
+}
+
+/// `text` for in a web address.
+fn in_url(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Component)
+    out
+}
+
+fn items(json: str, key: str) -> Vec<str> {
+    let list = std.json.Value.parse(json_at(json, key)) ?? .Null
+    let out: Vec<str> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(v) { out.push(v.encode()) } }
+    out
+}
+
+fn header(part: str, name: str) -> str {
+    for h in items(part, "headers") { if std.text.ascii_lower_str(text_in(json_at(h, "name"))) == name { return text_in(json_at(h, "value")) } }
+    ""
+}
+
+fn search(mut ctx: ThingCtx, query: str, limit: u64) -> Vec<Mail> needs { One } fails { ThingError } {
+    let out: Vec<Mail> = []
+    for m in items(google(mut ctx, "/messages?maxResults=$limit&q=${in_url(query)}")?, "messages") {
+        let id = text_in(json_at(m, "id"))
+        let got = google(mut ctx, "/messages/${in_url(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date")?
+        let part = json_at(got, "payload")
+        out.push(Mail { id, from: header(part, "from"), subject: header(part, "subject"), date: header(part, "date"), snippet: text_in(json_at(got, "snippet")) })
+    }
+    out
+}
+
+fn read(mut ctx: ThingCtx, id: str) -> str needs { One } fails { ThingError } {
+    if id.is_empty() { fail ThingError { message: "Say which message, by its `id`." } }
+    let got = google(mut ctx, "/messages/${in_url(id)}?format=full")?
+    let part = json_at(got, "payload")
+    let text = plain_text(part, 0)
+    // Mail that's only HTML has no text part. Gmail's own short preview is all there is of it here.
+    let is_whole = !text.is_empty()
+    "{\"id\":${json_text(id)},\"from\":${json_text(header(part, "from"))},\"to\":${json_text(header(part, "to"))},\"subject\":${json_text(header(part, "subject"))},\"date\":${json_text(header(part, "date"))},\"text\":${json_text(if is_whole { text } else { text_in(json_at(got, "snippet")) })},\"is_whole\":$is_whole}"
+}
+
+/// The first text part of a message. Parts can have parts, and someone could send a message with thousands inside each other.
+fn plain_text(part: str, depth: u64) -> str {
+    if depth > 16 { return "" }
+    if text_in(json_at(part, "mimeType")) == "text/plain" && text_in(json_at(part, "filename")).is_empty() {
+        let data = text_in(json_at(json_at(part, "body"), "data"))
+        return std.text.from_utf8_lossy(std.enc.base64_decode_vec_with(std.bytes.of_str(data), .Url, .Lenient) ?? [])
+    }
+    for p in items(part, "parts") {
+        let found = plain_text(p, depth + 1)
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+/// A new message as Gmail wants it.
+fn message(input: str) -> str fails { ThingError } {
+    let to = text_in(json_at(input, "to")).trim()
+    let subject = text_in(json_at(input, "subject")).trim()
+    let body = text_in(json_at(input, "body"))
+    if to.is_empty() || body.trim().is_empty() { fail ThingError { message: "A message needs `to`, `subject` and `body`." } }
+    // A line break would let the text add headers of its own, such as a hidden Bcc.
+    if "$to$subject".contains("\n") || "$to$subject".contains("\r") { fail ThingError { message: "`to` and `subject` have to be on one line." } }
+    let raw = "To: $to\r\nSubject: =?UTF-8?B?${std.enc.base64_str(std.bytes.of_str(subject), .Standard)}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${std.enc.base64_str(std.bytes.of_str(body), .Standard)}"
+    "{\"raw\":${json_text(std.enc.base64_str(std.bytes.of_str(raw), .Url))}}"
+}
+
+/// `"Sam Lee" <sam@example.com>` as `Sam Lee`.
+fn sender(from: str) -> str {
+    let name = from.split("<")[0].replace("\"", "").trim()
+    if name.is_empty() { from.replace("<", "").replace(">", "") } else { name }
+}
+
+fn widget(mut ctx: ThingCtx, size: str) -> str needs { One } fails { ThingError } {
+    let unread = json_at(google(mut ctx, "/labels/INBOX")?, "messagesUnread")
+    let count = std.text.parse_u64(unread) ?? 0
+    let out: Vec<str> = ["{\"type\":\"text\",\"text\":${json_text(if count == 0 { "All read" } else { "$count unread" })},\"style\":\"title\"}"]
+    if count > 0 {
+        for m in search(mut ctx, "in:inbox is:unread", if size == "small" { 2 } else { 3 })? {
+            let about = if m.subject.is_empty() { m.snippet } else { m.subject }
+            out.push("{\"type\":\"row_item\",\"title\":${json_text(sender(m.from))},\"subtitle\":${json_text(about)},\"unread\":true,\"action\":${json_text("open:https://mail.google.com/mail/#inbox/${m.id}")}}")
+        }
+    }
+    "{\"type\":\"column\",\"gap\":8,\"children\":[${std.text.join(out, ",")}]}"
+}

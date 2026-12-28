@@ -1,0 +1,6 @@
+Database {
+    id: "tasks"
+    name: "Tasks"
+    // Never change a file that's in use. Add the next one.
+    migrations: ["data/tasks/1-start.sql"]
+}

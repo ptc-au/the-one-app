@@ -1,0 +1,13 @@
+// What a Mac needs to run the helpers. When a Mac joins, the One App writes `devices/<name>.blood` with the Mac's own public keys.
+// This example has none, so its name ends in `.example` and no Mac gets in with it.
+Device {
+    name: "My Mac"
+    signing_key: ""
+    encryption_key: ""
+    // The Mac can't see or change anything in the Group. It only does what it's asked.
+    role: .None
+    // What the Group may use on the Mac. Take out what the person doesn't want to share.
+    capabilities: ["one-apple-calendar", "one-apple-reminders", "one-apple-contacts", "one-imessage"]
+    // The helpers need no files.
+    allowed_paths: []
+}

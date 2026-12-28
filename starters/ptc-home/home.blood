@@ -1,0 +1,19 @@
+// The Home of everyone in PTC. Staff can look at it but not change it: PTC pins this repo as read only.
+Home {
+    group: "PTC"
+    // The Dock is each person's own.
+    dock: []
+    pages: [
+        Page {
+            items: [
+                Widget { id: "ptc/claims:claims", size: .Medium }
+                Widget { id: "one/tasks:today", size: .Small }
+                App { id: "ptc/claims" }
+                App { id: "ptc/directory" }
+                App { id: "ptc/finance" }
+                App { id: "ptc/board" }
+                App { id: "ptc/reports" }
+            ]
+        }
+    ]
+}

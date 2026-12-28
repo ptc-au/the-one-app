@@ -1,0 +1,9 @@
+Plugin {
+    id: "one/cloudflare"
+    name: "Cloudflare"
+    icon: "cloud"
+    // What the tools may reach.
+    hosts: ["api.cloudflare.com/client/v4"]
+    // An app with `target: "cloudflare"` in its `app.blood` is deployed by this worker.
+    deploy_targets: [DeployTarget { name: "cloudflare", worker: "targets/cloudflare/worker.blood" }]
+}

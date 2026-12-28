@@ -1,0 +1,77 @@
+// The tools of Automations. Core runs the automations and knows when, so this only asks Core, through its connection
+// `automations`. Core also checks that the caller may change one.
+
+pub fn tools() -> str {
+    r#"[
+        {"name": "list", "description": "The automations of the Group: when each one runs, what it does, whether it's on, and how it went last time.", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "pause", "description": "Stop an automation from running until someone resumes it.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "resume", "description": "Let a paused automation run again. It doesn't make up for the times it missed.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "run", "description": "Run an automation now, once. This does what it does for real, even when it's paused.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+    ]"#
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "list" => "{\"automations\":${std.json.encode<Vec<Automation>>(automations(mut ctx)?)}}",
+        "pause" | "resume" | "run" => {
+            let id = text_in(json_at(input, "id"))
+            if id.is_empty() { fail ThingError { message: "Say which automation, by its `id`." } }
+            if !automations(mut ctx)?.any({ a => a.id == id }) { fail ThingError { message: "There is no automation '$id'." } }
+            let _ = ctx.call("automations", method, "{\"id\":${json_text(id)}}")?
+            for a in automations(mut ctx)? { if a.id == id { return "{\"automation\":${std.json.encode<Automation>(a)}}" } }
+            "{\"automation\":null}"
+        },
+        _ => fail ThingError { message: "Automations has no tool '$method'." },
+    }
+}
+
+/// An automation as Core gives it. Times are Unix seconds, and 0 is never.
+@derive(std.Json)
+struct Automation {
+    id: str,
+    name: str,
+    schedule: str = "",
+    event: str = "",
+    action: str = "",
+    enabled: bool = true,
+    next_at: i64 = 0,
+    last_at: i64 = 0,
+    /// Why it didn't work last time.
+    last_error: str = "",
+    /// When it runs, in words. This one is from here.
+    when: str = "",
+}
+
+fn automations(mut ctx: ThingCtx) -> Vec<Automation> needs { One } fails { ThingError } {
+    let json = ctx.call("automations", "list")?
+    let found = std.json.decode<Vec<Automation>>(json) catch { e => fail ThingError { message: "The automations can't be read: $e" } }
+    for a in mut found { a.when = if a.event.is_empty() { in_words(a.schedule) } else { "When ${a.event} happens" } }
+    found
+}
+
+/// The usual cron expressions in words, and any other as it is.
+fn in_words(cron: str) -> str {
+    let p = [x.clone() for x in cron.split(" ") if !x.is_empty()]
+    if p.len() != 5 || p[3] != "*" { return cron.clone() }
+    if p[1] == "*" && p[2] == "*" && p[4] == "*" {
+        if p[0] == "*" { return "Every minute" }
+        if p[0].starts_with("*/") { return "Every ${p[0][2..p[0].len()]} minutes" }
+        if p[0] == "0" { return "Every hour" }
+    }
+    let hour = std.text.parse_u64(p[1]) ?? return cron.clone()
+    let minute = std.text.parse_u64(p[0]) ?? return cron.clone()
+    let at = "at ${hour}:${if minute < 10 { "0" } else { "" }}${minute}"
+    if p[2] != "*" { return if p[4] == "*" && (std.text.parse_u64(p[2]) ?? 0) > 0 { "On day ${p[2]} of the month $at" } else { cron.clone() } }
+    match p[4] {
+        "*" => "Every day $at",
+        "1-5" => "Every weekday $at",
+        "0" | "7" => "Every Sunday $at",
+        "1" => "Every Monday $at",
+        "2" => "Every Tuesday $at",
+        "3" => "Every Wednesday $at",
+        "4" => "Every Thursday $at",
+        "5" => "Every Friday $at",
+        "6" => "Every Saturday $at",
+        _ => cron.clone(),
+    }
+}

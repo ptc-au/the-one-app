@@ -1,0 +1,86 @@
+// Puts an app made with blood-web on Cloudflare Workers. Core builds the app and hands over the files: the module that Cloudflare
+// starts, `server.wasm`, and `page.wasm` with the other files that a browser gets.
+
+const API: str = "https://api.cloudflare.com/client/v4"
+
+pub fn tools() -> str {
+    r#"[
+        {"name": "deploy", "description": "Put a build of an app on Cloudflare. Without `branch` it becomes the live version. With one it only gets a preview address. Anyone who has either address can open it.",
+            "input_schema": {"type": "object", "required": ["app", "commit", "compatibility_date", "main_module", "modules"], "properties": {
+            "app": {"type": "string", "description": "Its name on Cloudflare: small letters, digits and hyphens."},
+            "branch": {"type": "string", "description": "The branch of a pull request, or empty for the live version."}, "commit": {"type": "string"},
+            "compatibility_date": {"type": "string", "description": "YYYY-MM-DD, from the build."}, "main_module": {"type": "string", "description": "The name of the module that Cloudflare starts."},
+            "modules": {"type": "array", "items": {"type": "object", "required": ["name", "content_type", "content_base64"], "properties": {
+                "name": {"type": "string"}, "content_type": {"type": "string", "description": "`application/javascript+module` or `application/wasm`, or `application/octet-stream` for a file."}, "content_base64": {"type": "string"}}}}}}},
+        {"name": "status", "description": "The latest versions of an app on Cloudflare.", "input_schema": {"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}}}}
+    ]"#
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if method != "deploy" && method != "status" { fail ThingError { message: "Cloudflare has no tool '$method'." } }
+    let app = text_in(json_at(input, "app"))
+    if !is_name(app) { fail ThingError { message: "`app` must be small letters, digits and hyphens, and at most 54 of them." } }
+    if method == "status" {
+        let account = account_id(mut ctx)?
+        return "{\"versions\":${cloudflare(mut ctx, "GET", "/accounts/$account/workers/workers/$app/versions?per_page=10", "")?}}"
+    }
+    let b = std.json.decode<Build>(input) catch { std.json.Bad { field, .. } => fail ThingError { message: "The build can't be read${if field is .Some(name) { ": look at `$name`" } else { "" }}." } }
+    deploy(b, mut ctx)?
+}
+
+@derive(std.Json)
+struct Module { name: str, content_type: str, content_base64: str }
+
+@derive(std.Json)
+struct Build { app: str, branch: str = "", commit: str, compatibility_date: str, main_module: str, modules: Vec<Module> }
+
+/// A preview address has a version in front of the name, and one part of an address has at most 63 characters.
+fn is_name(app: str) -> bool {
+    !app.is_empty() && app.len() <= 54 && !app.starts_with("-") && !app.ends_with("-") && std.bytes.of_str(app).all({ b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-' })
+}
+
+/// Asks Cloudflare, and gives the `result` of its answer. `may_miss` gives `null` for something that isn't there.
+fn cloudflare(mut ctx: ThingCtx, method: str, path: str, body: str, may_miss: bool = false) -> str needs { One } fails { ThingError } {
+    let auth = json_text("Bearer ${ctx.secret("CLOUDFLARE_API_TOKEN")?}")
+    let more = if body.is_empty() { "" } else { ",\"body\":${json_text(body)}" }
+    let answer = ctx.http_fetch("$API$path", "{\"method\":\"$method\",\"headers\":{\"Authorization\":$auth,\"Content-Type\":\"application/json\"}$more}")?
+    let status = std.text.parse_u64(json_at(answer, "status")) ?? 0
+    let got = text_in(json_at(answer, "body"))
+    if status == 404 && may_miss { return "null" }
+    if status == 401 || status == 403 { fail ThingError { message: "Cloudflare didn't accept the token. Check that `CLOUDFLARE_API_TOKEN` is right and may edit Workers scripts." } }
+    if status < 200 || status > 299 {
+        let errors = std.json.Value.parse(json_at(got, "errors")) ?? .Null
+        let why = match errors.at_view(0) { .Some(e) => text_in(json_at(e.encode(), "message")), .None => "it couldn't answer, try again soon" }
+        fail ThingError { message: "Cloudflare said $status: $why" }
+    }
+    json_at(got, "result")
+}
+
+fn account_id(mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let accounts = std.json.Value.parse(cloudflare(mut ctx, "GET", "/accounts?per_page=2", "")?) ?? .Null
+    if accounts.len() != 1 { fail ThingError { message: "The token has to be for one Cloudflare account. This one is for ${if accounts.len() == 0 { "none" } else { "more than one" }}." } }
+    match accounts.at_view(0) { .Some(a) => text_in(json_at(a.encode(), "id")), .None => "" }
+}
+
+fn deploy(b: Build, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if !b.modules.any({ m => m.name == b.main_module }) { fail ThingError { message: "`main_module` is '${b.main_module}', and `modules` has no such file." } }
+    let account = account_id(mut ctx)?
+    let workers = "/accounts/$account/workers/workers"
+    if cloudflare(mut ctx, "GET", "$workers/${b.app}", "", true)? == "null" {
+        let _ = cloudflare(mut ctx, "POST", workers, "{\"name\":${json_text(b.app)},\"subdomain\":{\"enabled\":true,\"previews_enabled\":true},\"observability\":{\"enabled\":true}}")?
+    }
+    let is_live = b.branch.is_empty()
+    let message = if is_live { "Live from ${b.commit}" } else { "Preview of ${b.branch} from ${b.commit}" }
+    let short = message[0..message.floor_char_boundary(std.num.min(message.len(), 100))]
+    let body = "{\"main_module\":${json_text(b.main_module)},\"compatibility_date\":${json_text(b.compatibility_date)},\"modules\":${std.json.encode<Vec<Module>>(b.modules)},\"annotations\":{\"workers/message\":${json_text(short)}}}"
+    let version = cloudflare(mut ctx, "POST", "$workers/${b.app}/versions${if is_live { "?deploy=true" } else { "" }}", body)?
+    let url = if is_live {
+        "https://${b.app}.${text_in(json_at(cloudflare(mut ctx, "GET", "/accounts/$account/workers/subdomain", "")?, "subdomain"))}.workers.dev"
+    } else {
+        let urls = std.json.Value.parse(json_at(version, "urls")) ?? .Null
+        match urls.at_view(0) { .Some(u) => u.as_str() ?? "", .None => "" }
+    }
+    if url.is_empty() { fail ThingError { message: "Cloudflare has the preview, but gave no address for it. Check that preview URLs are on for '${b.app}'." } }
+    ctx.log("$message is at $url")
+    "{\"version\":${json_at(version, "id")},\"url\":${json_text(url)},\"is_live\":$is_live}"
+}

@@ -1,0 +1,220 @@
+// The tools of Tasks. Its tables are in data/tasks/.
+
+pub fn tools() -> str {
+    r#"[
+        {"name": "list", "description": "The tasks that aren't done, those due first on top. `waiting` is how many other tasks have to be done before it.", "input_schema": {"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["open", "ready", "claimed", "blocked", "done", "failed", "all"], "description": "`open` is everything but done, and the default."},
+            "search": {"type": "string"}, "due_by": {"type": "string", "description": "YYYY-MM-DD"}, "limit": {"type": "integer", "default": 100}}}},
+        {"name": "add", "description": "Add a task.", "input_schema": {"type": "object", "required": ["title"], "properties": {
+            "title": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "YYYY-MM-DD"},
+            "needs": {"type": "array", "items": {"type": "string"}, "description": "The ids of tasks that have to be done first."}}}},
+        {"name": "claim", "description": "Take a task before you work on it, so nobody else does. Claim it again before the time is up to keep it.", "input_schema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string"}, "seconds": {"type": "integer", "default": 900, "minimum": 30, "maximum": 86400}}}},
+        {"name": "complete", "description": "Mark a task done.", "input_schema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string"}, "note": {"type": "string", "description": "The result, such as a link."}}}},
+        {"name": "block", "description": "Say that a task can't go on until a person does something.", "input_schema": {"type": "object", "required": ["id", "note"], "properties": {
+            "id": {"type": "string"}, "note": {"type": "string", "description": "What it waits for."}}}},
+        {"name": "fail", "description": "Say that a task didn't work.", "input_schema": {"type": "object", "required": ["id", "note"], "properties": {
+            "id": {"type": "string"}, "note": {"type": "string", "description": "What went wrong."}}}},
+        {"name": "reopen", "description": "Make a task ready again.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "undo", "description": "Take back a change, by the `undo` number that came with it. Without a number it's your last one. An undo can be undone too.", "input_schema": {"type": "object", "properties": {"change": {"type": "integer"}}}}
+    ]"#
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if method == "list" { return list(read<List>(input)?, mut ctx)? }
+    if method == "widget" { return widget(read<Look>(input)?, mut ctx)? }
+    let me = std.json.decode<Actor>(ctx.actor) catch { _ => fail ThingError { message: "Sign in to change tasks." } }
+    if me.role == "viewer" { fail ThingError { message: "You can look at these tasks, but not change them." } }
+    match method {
+        "add" => add(read<Add>(input)?, me, mut ctx)?,
+        "claim" => claim(read<Claim>(input)?, me, mut ctx)?,
+        "complete" => finish(read<Finish>(input)?, "done", me, mut ctx)?,
+        "block" => finish(read<Finish>(input)?, "blocked", me, mut ctx)?,
+        "fail" => finish(read<Finish>(input)?, "failed", me, mut ctx)?,
+        "reopen" => reopen(read<Reopen>(input)?, me, mut ctx)?,
+        "undo" => undo(read<Undo>(input)?, me, mut ctx)?,
+        "press" => {
+            // A button of the widget, such as `complete:1f0c`.
+            let action = read<Press>(input)?.action
+            if !action.starts_with("complete:") { fail ThingError { message: "This widget has no button '$action'." } }
+            finish(Finish { id: action["complete:".len()..action.len()].clone() }, "done", me, mut ctx)?
+        },
+        _ => fail ThingError { message: "Tasks has no tool '$method'." },
+    }
+}
+
+@derive(std.Json)
+struct Actor { id: str, user: str = "", name: str = "", role: str = "" }
+
+@derive(std.Json)
+struct List { status: str = "open", search: str = "", due_by: str = "", limit: i64 = 100 }
+
+@derive(std.Json)
+struct Add { title: str = "", notes: str = "", due: str = "", needs: Vec<str> = [] }
+
+@derive(std.Json)
+struct Claim { id: str = "", seconds: i64 = 900 }
+
+@derive(std.Json)
+struct Finish { id: str = "", note: str = "" }
+
+@derive(std.Json)
+struct Reopen { id: str = "" }
+
+@derive(std.Json)
+struct Undo { change: i64 = 0 }
+
+@derive(std.Json)
+struct Press { action: str = "" }
+
+/// `now` is the person's own time, such as `2026-12-24T08:30:00+10:00`.
+@derive(std.Json)
+struct Look { size: str = "small", now: str = "" }
+
+/// A row of `task_list`, and what people get. `needs` is a JSON list in the row.
+@derive(std.Json)
+struct Row { id: str, title: str, notes: str, due: str, needs: str, status: str, holder: str, holder_name: str, claimed_until: i64, note: str, waiting: i64 }
+
+@derive(std.Json)
+struct Task { id: str, title: str, notes: str, due: str, needs: Vec<str>, status: str, holder: str, holder_name: str, claimed_until: i64, note: str, waiting: i64 }
+
+@derive(std.Json)
+struct Change { id: i64, task_id: str, before: str }
+
+/// Reads the input of a tool. A field that it doesn't have is refused, so a typing mistake is never ignored.
+fn read<T: std.Json>(input: str) -> T fails { ThingError } {
+    let json = if input == "null" { "{}" } else { input }
+    let out = std.json.decode<T>(json) catch { std.json.Bad { field, expected, .. } =>
+        fail ThingError { message: if field is .Some(name) { "`${name}` must be $expected." } else { "The input must be a JSON object." } }
+    }
+    let known = std.json.Value.parse(std.json.encode<T>(out)) ?? .Null
+    if (std.json.Value.parse(json) ?? .Null) is .Object { keys, .. } {
+        for i in 0..keys.len() { if known.get_first_view(keys[i]) is .None { fail ThingError { message: "There is no field `${keys[i]}`." } } }
+    }
+    out
+}
+
+fn tasks(mut ctx: ThingCtx, where: str, params: str) -> Vec<Task> needs { One } fails { ThingError } {
+    let rows = ctx.db_query("SELECT * FROM task_list WHERE $where", params)?
+    let found = std.json.decode<Vec<Row>>(rows) catch { e => fail ThingError { message: "The tasks can't be read: $e" } }
+    [Task {
+        id: r.id.clone(), title: r.title.clone(), notes: r.notes.clone(), due: r.due.clone(), needs: std.json.decode<Vec<str>>(r.needs) ?? [], status: r.status.clone(),
+        holder: r.holder.clone(), holder_name: r.holder_name.clone(), claimed_until: r.claimed_until, note: r.note.clone(), waiting: r.waiting,
+    } for r in found]
+}
+
+fn task(mut ctx: ThingCtx, id: str) -> Task needs { One } fails { ThingError } {
+    if id.is_empty() { fail ThingError { message: "Say which task, by its `id`." } }
+    let found = tasks(mut ctx, "id = ?1", "[${json_text(id)}]")?
+    found.pop() ?? fail ThingError { message: "There is no task '$id'." }
+}
+
+/// The task after a change, and the number that undoes it.
+fn changed(mut ctx: ThingCtx, id: str) -> str needs { One } fails { ThingError } {
+    let found = tasks(mut ctx, "id = ?1", "[${json_text(id)}]")?
+    let last = std.json.decode<Vec<Change>>(ctx.db_query("SELECT id, task_id, before FROM changes WHERE task_id = ?1 ORDER BY id DESC LIMIT 1", "[${json_text(id)}]")?) ?? []
+    let task = if found.is_empty() { "null" } else { std.json.encode<Task>(found[0]) }
+    "{\"task\":$task,\"undo\":${if last.is_empty() { 0 } else { last[0].id }}}"
+}
+
+fn is_day(text: str) -> bool { text.len() == 10 && (try std.time.parse_date(text)) is .Ok(_) }
+
+fn list(q: List, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if !q.due_by.is_empty() && !is_day(q.due_by) { fail ThingError { message: "`due_by` must be a day, such as 2026-12-24." } }
+    let status = match q.status {
+        "open" => "status <> 'done'",
+        "all" => "1",
+        "ready" | "claimed" | "blocked" | "done" | "failed" => "status = '${q.status}'",
+        _ => fail ThingError { message: "`status` can be open, ready, claimed, blocked, done, failed or all." },
+    }
+    let found = tasks(mut ctx, "$status AND (?1 = '' OR instr(lower(title || ' ' || notes), lower(?1)) > 0) AND (?2 = '' OR (due <> '' AND due <= ?2)) ORDER BY status = 'done', due = '', due, created_at LIMIT ?3",
+        "[${json_text(q.search)},${json_text(q.due_by)},${std.num.clamp(q.limit, 1, 500)}]")?
+    "{\"tasks\":${std.json.encode<Vec<Task>>(found)}}"
+}
+
+fn add(a: Add, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let title = a.title.trim()
+    if title.is_empty() { fail ThingError { message: "A task needs a `title`." } }
+    if !a.due.is_empty() && !is_day(a.due) { fail ThingError { message: "`due` must be a day, such as 2026-12-24." } }
+    for id in a.needs { let _ = task(mut ctx, id)? }
+    let id = text_in(json_at(first(ctx.db_query("SELECT lower(hex(randomblob(6))) AS id")?), "id"))
+    let _ = ctx.db_exec("INSERT INTO tasks (id, title, notes, due, needs, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "[${json_text(id)},${json_text(title)},${json_text(a.notes.trim())},${json_text(a.due)},${json_text(std.json.encode<Vec<str>>(a.needs))},${json_text(me.id)}]")?
+    changed(mut ctx, id)?
+}
+
+fn claim(c: Claim, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if c.seconds < 30 || c.seconds > 86_400 { fail ThingError { message: "`seconds` must be from 30 to 86400." } }
+    let t = task(mut ctx, c.id)?
+    if t.waiting > 0 { fail ThingError { message: "'${t.title}' has to wait until these are done: ${std.text.join(t.needs, ", ")}." } }
+    let done = ctx.db_exec("UPDATE tasks SET status = 'claimed', holder = ?2, holder_name = ?3, claimed_until = unixepoch() + ?4, changed_by = ?2, changed_at = unixepoch()
+        WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE waiting = 0 AND (status = 'ready' OR holder = ?2))",
+        "[${json_text(c.id)},${json_text(me.id)},${json_text(me.name)},${c.seconds}]")?
+    if done == 0 { fail not_free(task(mut ctx, c.id)?) }
+    changed(mut ctx, c.id)?
+}
+
+/// Why nobody else may work on a task now.
+fn not_free(t: Task) -> ThingError {
+    if t.status == "claimed" { return ThingError { message: "${if t.holder_name.is_empty() { "Someone else" } else { t.holder_name }} is working on '${t.title}'." } }
+    ThingError { message: "'${t.title}' is ${t.status}. Reopen it first." }
+}
+
+fn finish(f: Finish, status: str, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if status != "done" && f.note.trim().is_empty() { fail ThingError { message: "Say why in `note`." } }
+    let _ = task(mut ctx, f.id)?
+    let done = ctx.db_exec("UPDATE tasks SET status = ?2, note = ?3, holder = '', holder_name = '', claimed_until = 0, changed_by = ?4, changed_at = unixepoch()
+        WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('ready', 'blocked') OR holder = ?4)",
+        "[${json_text(f.id)},${json_text(status)},${json_text(f.note.trim())},${json_text(me.id)}]")?
+    if done == 0 { fail not_free(task(mut ctx, f.id)?) }
+    changed(mut ctx, f.id)?
+}
+
+fn reopen(r: Reopen, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let t = task(mut ctx, r.id)?
+    let done = ctx.db_exec("UPDATE tasks SET status = 'ready', holder = '', holder_name = '', claimed_until = 0, changed_by = ?2, changed_at = unixepoch()
+        WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('done', 'blocked', 'failed') OR holder = ?2)",
+        "[${json_text(r.id)},${json_text(me.id)}]")?
+    if done == 0 { fail if t.status == "ready" { ThingError { message: "'${t.title}' is ready already." } } else { not_free(t) } }
+    changed(mut ctx, r.id)?
+}
+
+fn undo(u: Undo, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let found = if u.change == 0 {
+        ctx.db_query("SELECT id, task_id, before FROM changes WHERE changed_by = ?1 ORDER BY id DESC LIMIT 1", "[${json_text(me.id)}]")?
+    } else {
+        ctx.db_query("SELECT id, task_id, before FROM changes WHERE id = ?1", "[${u.change}]")?
+    }
+    let changes = std.json.decode<Vec<Change>>(found) ?? []
+    let c = changes.pop() ?? fail ThingError { message: "There is nothing to undo." }
+    // Only the last change to a task, or this would throw away what someone did after it.
+    let done = ctx.db_exec("UPDATE tasks SET title = json_extract(?2, '$$.title'), notes = json_extract(?2, '$$.notes'), due = json_extract(?2, '$$.due'),
+            needs = json_extract(?2, '$$.needs'), status = json_extract(?2, '$$.status'), holder = json_extract(?2, '$$.holder'),
+            holder_name = json_extract(?2, '$$.holder_name'), claimed_until = json_extract(?2, '$$.claimed_until'), note = json_extract(?2, '$$.note'),
+            removed = json_extract(?2, '$$.removed'), changed_by = ?3, changed_at = unixepoch()
+        WHERE id = ?1 AND (SELECT max(id) FROM changes WHERE task_id = ?1) = ?4",
+        "[${json_text(c.task_id)},${json_text(c.before)},${json_text(me.id)},${c.id}]")?
+    if done == 0 { fail ThingError { message: "This task changed again after that, so it can't be undone." } }
+    changed(mut ctx, c.task_id)?
+}
+
+/// The first item of a JSON list.
+fn first(json: str) -> str {
+    match std.json.Value.parse(json) ?? .Null { .List { items } => if items.len() == 0 { "null" } else { items[0].encode() }, _ => "null" }
+}
+
+fn widget(l: Look, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let today = l.now[0..l.now.floor_char_boundary(std.num.min(l.now.len(), 10))]
+    if !is_day(today) { fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
+    let rows: u64 = match l.size { "large" => 9, "medium" => 3, _ => 3 }
+    let due = tasks(mut ctx, "status IN ('ready', 'claimed') AND due <> '' AND due <= ?1 ORDER BY due, created_at", "[${json_text(today)}]")?
+    let out: Vec<str> = [text_line("${if due.is_empty() { "Nothing" } else { "${due.len()}" }} due today", "title")]
+    for t in due[0..std.num.min(due.len(), rows)] {
+        out.push("{\"type\":\"row\",\"gap\":8,\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":${json_text("complete:${t.id}")}},{\"type\":\"row_item\",\"title\":${json_text(t.title)},\"subtitle\":${json_text(if t.due < today { "Overdue" } else { t.holder_name })}}]}")
+    }
+    if due.len() > rows { out.push(text_line("${due.len() - rows} more", "caption")) }
+    "{\"type\":\"column\",\"gap\":8,\"children\":[${std.text.join(out, ",")}]}"
+}
+
+fn text_line(text: str, style: str) -> str { "{\"type\":\"text\",\"text\":${json_text(text)},\"style\":${json_text(style)}}" }

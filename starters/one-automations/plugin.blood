@@ -1,0 +1,5 @@
+Plugin {
+    id: "one/automations"
+    name: "Automations"
+    icon: "clock.arrow.circlepath"
+}
