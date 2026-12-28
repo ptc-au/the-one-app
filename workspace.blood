@@ -39,6 +39,7 @@ Workspace {
         "core/wasm_host"
         "core/repos"
         "core/federation"
+        "core/plugins"
         "core/plugin_host"
         "core/device_link"
         "core/server"

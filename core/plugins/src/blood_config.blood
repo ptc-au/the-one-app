@@ -1,0 +1,540 @@
+/// Config files written as one Blood struct literal, like `package.blood`.
+///
+/// `parse` keeps comments and blank lines, and `Document.format` puts them back. So a file that the One App edits stays readable,
+/// and its Git diff only has what changed.
+namespace one.core.plugins
+
+/// Why a file can't be used. The message never has text from the file in it that could be a secret.
+@derive(std.Eq, std.Show)
+pub struct ConfigError { pub line: u64, pub message: str }
+
+pub fn ConfigError.describe(e: ConfigError) -> str { if e.line == 0 { e.message.clone() } else { "line ${e.line}: ${e.message}" } }
+
+pub enum Value {
+    /// A choice with named fields, such as `.Git { url: ".." }`, is one too. Its `name` starts with the dot.
+    Struct { name: str, fields: Vec<Field>, end: Vec<str> },
+    /// `end` has the comments between the last item and the closing bracket.
+    List { items: Vec<Item>, end: Vec<str> },
+    Str(str),
+    Int(i64),
+    Bool(bool),
+    /// `.Medium`, or `.Groups(["PTC"])` with `args`.
+    Enum { name: str, args: Vec<Value> },
+}
+
+pub struct Field {
+    pub name: str,
+    pub value: Value,
+    /// The comments above it, each with its slashes. `""` is a blank line.
+    pub above: Vec<str> = [],
+    /// The comment after it on the same line.
+    pub beside: str = "",
+    pub line: u64 = 0,
+}
+
+pub struct Item {
+    pub value: Value,
+    pub above: Vec<str> = [],
+    pub beside: str = "",
+    pub line: u64 = 0,
+}
+
+pub struct Document {
+    pub root: Value,
+    pub above: Vec<str>,
+    pub below: Vec<str>,
+    pub line: u64,
+}
+
+const MAX_CONFIG_BYTES: u64 = 262_144
+const MAX_DEPTH: u64 = 32
+/// What fits in this many bytes stays on one line.
+const MAX_WIDTH: u64 = 120
+
+// --- Parsing ---
+
+struct Parser { text: str, at: u64 = 0, line: u64 = 1 }
+
+pub fn parse(text: str) -> Document fails { ConfigError } {
+    if text.len() > MAX_CONFIG_BYTES { fail ConfigError { line: 0, message: "this file is too large" } }
+    let p = Parser { text: text.clone() }
+    let above = p.skip()?
+    let line = p.line
+    if !is_name_start(p.peek()) { fail p.error("expected a struct, such as `Home { .. }`") }
+    let root = p.value(0)?
+    if root is .Struct { .. } { } else { fail ConfigError { line, message: "expected a struct, such as `Home { .. }`" } }
+    let below = p.skip()?
+    if p.at < p.text.len() { fail p.error("only one struct may be in a file") }
+    trim_start(mut above)
+    trim_blank(mut below)
+    Document { root, above, below, line }
+}
+
+fn Parser.error(p: Parser, message: str) -> ConfigError { ConfigError { line: p.line, message: message.clone() } }
+
+/// The next byte, or 0 at the end.
+fn Parser.peek(p: Parser) -> u8 { if p.at < p.text.len() { p.text.byte(p.at) } else { 0u8 } }
+fn Parser.peek_at(p: Parser, ahead: u64) -> u8 { if p.at + ahead < p.text.len() { p.text.byte(p.at + ahead) } else { 0u8 } }
+
+fn Parser.skip_spaces(mut p: Parser) { while p.peek() == ' ' || p.peek() == '\t' || p.peek() == '\r' { p.at += 1 } }
+
+fn Parser.comment(mut p: Parser) -> str {
+    let start = p.at
+    while p.at < p.text.len() && p.peek() != '\n' { p.at += 1 }
+    p.text[start..p.at].trim()
+}
+
+/// Skips to the next token. Gives the comments on the way, and `""` for each group of blank lines.
+fn Parser.skip(mut p: Parser) -> Vec<str> fails { ConfigError } {
+    let out: Vec<str> = []
+    // How many line ends came right after each other.
+    let ends: u64 = 0
+    loop {
+        p.skip_spaces()
+        if p.peek() == '\n' {
+            p.at += 1
+            p.line += 1
+            ends += 1
+            if ends == 2 { out.push("") }
+        } else if p.peek() == '/' && p.peek_at(1) == '/' {
+            out.push(p.comment())
+            ends = 0
+        } else if p.peek() == '/' && p.peek_at(1) == '*' {
+            fail p.error("use `//` for comments")
+        } else { break }
+    }
+    out
+}
+
+/// The same where a comment has no place to stay.
+fn Parser.skip_plain(mut p: Parser) fails { ConfigError } {
+    if p.skip()?.any({ c => !c.is_empty() }) { fail p.error("a comment can't be here. Put it above the field") }
+}
+
+fn is_name_start(b: u8) -> bool { b == '_' || std.text.is_ascii_lower(b) || std.text.is_ascii_upper(b) }
+fn is_name_byte(b: u8) -> bool { is_name_start(b) || std.text.is_ascii_digit(b) }
+
+fn Parser.name(mut p: Parser) -> str fails { ConfigError } {
+    if !is_name_start(p.peek()) { fail p.error("expected a name") }
+    let start = p.at
+    while is_name_byte(p.peek()) { p.at += 1 }
+    p.text[start..p.at].clone()
+}
+
+fn Parser.value(mut p: Parser, depth: u64) -> Value fails { ConfigError } {
+    if depth > MAX_DEPTH { fail p.error("this is nested too deeply") }
+    let b = p.peek()
+    if b == '"' { return .Str(p.string()?) }
+    if b == '[' { return p.list(depth)? }
+    if b == '-' || std.text.is_ascii_digit(b) { return .Int(p.int()?) }
+    if b == '.' {
+        p.at += 1
+        let name = p.name()?
+        let args: Vec<Value> = []
+        p.skip_spaces()
+        if p.peek() == '{' { return p.fields(".${name}", depth)? }
+        if p.peek() == '(' {
+            p.at += 1
+            p.skip_plain()?
+            while p.peek() != ')' {
+                args.push(p.value(depth + 1)?)
+                p.skip_plain()?
+                if p.peek() == ',' { p.at += 1; p.skip_plain()? } else if p.peek() != ')' { fail p.error("expected `,` or `)`") }
+            }
+            p.at += 1
+            if args.is_empty() { fail p.error("`.${name}()` has nothing in it") }
+        }
+        return .Enum { name, args }
+    }
+    if !is_name_start(b) { fail p.error("expected a value") }
+    if b == 'r' && (p.peek_at(1) == '"' || p.peek_at(1) == '#') { return .Str(p.raw_string()?) }
+    let name = p.name()?
+    if name == "true" { return .Bool(true) }
+    if name == "false" { return .Bool(false) }
+    p.skip_spaces()
+    if p.peek() != '{' { fail p.error("`${name}` isn't a value. Text needs quotes, and a choice starts with a dot") }
+    p.fields(name, depth)?
+}
+
+fn Parser.fields(mut p: Parser, name: str, depth: u64) -> Value fails { ConfigError } {
+    let start = p.line
+    p.at += 1
+    let fields: Vec<Field> = []
+    let above = p.skip()?
+    while p.peek() != '}' {
+        if p.at >= p.text.len() { fail ConfigError { line: start, message: "`${name}` has no closing `}`" } }
+        let line = p.line
+        let key = p.name()?
+        if fields.any({ f => f.name == key }) { fail p.error("`${key}` is there twice") }
+        p.skip_plain()?
+        if p.peek() != ':' { fail p.error("expected `:` after `${key}`") }
+        p.at += 1
+        p.skip_plain()?
+        let value = p.value(depth + 1)?
+        let (beside, next) = p.separator('}')?
+        if fields.is_empty() { trim_start(mut above) }
+        fields.push(Field { name: key, value, above, beside, line })
+        above = next
+    }
+    p.at += 1
+    trim_blank(mut above)
+    .Struct { name: name.clone(), fields, end: above }
+}
+
+fn Parser.list(mut p: Parser, depth: u64) -> Value fails { ConfigError } {
+    let start = p.line
+    p.at += 1
+    let items: Vec<Item> = []
+    let above = p.skip()?
+    while p.peek() != ']' {
+        if p.at >= p.text.len() { fail ConfigError { line: start, message: "this list has no closing `]`" } }
+        let line = p.line
+        let value = p.value(depth + 1)?
+        let (beside, next) = p.separator(']')?
+        if items.is_empty() { trim_start(mut above) }
+        items.push(Item { value, above, beside, line })
+        above = next
+    }
+    p.at += 1
+    trim_blank(mut above)
+    .List { items, end: above }
+}
+
+/// Goes past what ends a field or an item: a comma, a new line, or both. Gives the comment beside it, and those above the next.
+fn Parser.separator(mut p: Parser, close: u8) -> (str, Vec<str>) fails { ConfigError } {
+    let line = p.line
+    p.skip_spaces()
+    let has_comma = p.peek() == ','
+    if has_comma {
+        p.at += 1
+        p.skip_spaces()
+    }
+    let beside = if p.peek() == '/' && p.peek_at(1) == '/' { p.comment() } else { "" }
+    let next = p.skip()?
+    if p.peek() == ',' { fail p.error("there is a `,` too many, or it isn't right after its value") }
+    if !has_comma && p.line == line && p.peek() != close && p.at < p.text.len() { fail p.error("expected `,` or a new line") }
+    (beside, next)
+}
+
+fn Parser.int(mut p: Parser) -> i64 fails { ConfigError } {
+    let digits = ""
+    if p.peek() == '-' {
+        digits.push("-")
+        p.at += 1
+    }
+    if !std.text.is_ascii_digit(p.peek()) { fail p.error("expected a number") }
+    while std.text.is_ascii_digit(p.peek()) || p.peek() == '_' {
+        if p.peek() != '_' { digits.push(p.text[p.at..p.at + 1]) }
+        p.at += 1
+    }
+    if p.peek() == '.' || is_name_byte(p.peek()) { fail p.error("expected a whole number") }
+    std.num.parse_i64(digits) catch { _ => fail p.error("this number is too large") }
+}
+
+fn Parser.string(mut p: Parser) -> str fails { ConfigError } {
+    p.at += 1
+    let out = ""
+    let start = p.at
+    loop {
+        let b = p.peek()
+        if p.at >= p.text.len() || b == '\n' { fail p.error("this text has no closing quote") }
+        if b != '"' && b != '\\' && b != '$' {
+            p.at += 1
+            continue
+        }
+        out.push(p.text[start..p.at])
+        p.at += 1
+        if b == '"' { break }
+        if b == '$' {
+            // As in Blood itself: `$$` is a dollar, and `$name` would put a variable in.
+            if p.peek() == '$' { p.at += 1 } else if p.peek() == '{' || is_name_start(p.peek()) { fail p.error("write `$$$$` for a dollar sign") }
+            out.push("$$")
+        } else { p.escape(mut out)? }
+        start = p.at
+    }
+    out
+}
+
+fn Parser.escape(mut p: Parser, mut out: str) fails { ConfigError } {
+    let b = p.peek()
+    p.at += 1
+    if b == 'n' { out.push("\n") } else if b == 'r' { out.push("\r") } else if b == 't' { out.push("\t") } else if b == '0' { out.push("\0") }
+    else if b == '\\' { out.push("\\") } else if b == '"' { out.push("\"") } else if b == '\'' { out.push("'") }
+    else if b == 'u' && p.peek() == '{' {
+        p.at += 1
+        let code = p.hex(6)?
+        if p.peek() != '}' { fail p.error("this isn't a character") }
+        p.at += 1
+        let .Some(c) = std.text.Char.check(code) else { fail p.error("this isn't a character") }
+        std.text.push_char(mut out, c)
+    } else if b == 'x' {
+        let start = p.at
+        let .Some(c) = std.text.Char.check(p.hex(2)?) else { fail p.error("this isn't a character") }
+        if p.at != start + 2 || c > 127 { fail p.error("`\\x` needs two hex digits, up to 7f") }
+        std.text.push_char(mut out, c)
+    } else { fail p.error("this escape isn't known. Write `\\\\` for a backslash") }
+}
+
+/// Between one and `most` hex digits.
+fn Parser.hex(mut p: Parser, most: u64) -> u32 fails { ConfigError } {
+    let start = p.at
+    let code: u32 = 0
+    while std.text.is_ascii_hexdigit(p.peek()) && p.at < start + most {
+        let d = std.text.ascii_lower(p.peek())
+        code = code * 16 + (if d >= 'a' { d - 'a' + 10 } else { d - '0' }).to_u32()
+        p.at += 1
+    }
+    if p.at == start { fail p.error("expected hex digits") }
+    code
+}
+
+/// `r"..."` or `r#"..."#`.
+fn Parser.raw_string(mut p: Parser) -> str fails { ConfigError } {
+    p.at += 1
+    let close = "\""
+    while p.peek() == '#' {
+        close.push("#")
+        p.at += 1
+    }
+    if p.peek() != '"' { fail p.error("expected a quote") }
+    p.at += 1
+    let end = p.text.find_from(close, p.at) ?? fail p.error("this text has no closing quote")
+    let out: str = p.text[p.at..end].clone()
+    if out.contains("\n") { fail p.error("this text has no closing quote on its line") }
+    p.at = end + close.len()
+    out
+}
+
+/// `skip` never gives two blank lines in a row.
+fn trim_start(mut lines: Vec<str>) { if !lines.is_empty() && lines[0].is_empty() { lines = lines[1..lines.len()].to_vec() } }
+
+fn trim_blank(mut lines: Vec<str>) {
+    trim_start(mut lines)
+    if !lines.is_empty() && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+}
+
+// --- Formatting ---
+
+/// The file as text. The same document always gives the same text, and formatting that text again changes nothing.
+///
+/// The outer struct has one field per line. Anything inside stays on one line if it fits and has no comments, except a list whose
+/// items have lists of their own.
+pub fn Document.format(d: Document) -> str {
+    let out = ""
+    push_lines(mut out, d.above, 0)
+    push_value(mut out, d.root, 0, 0, true)
+    out.push("\n")
+    push_lines(mut out, d.below, 0)
+    out
+}
+
+/// A new file with `root` in it.
+pub fn Document.of(move root: Value) -> Document { Document { root, above: [], below: [], line: 1 } }
+
+fn push_lines(mut out: str, lines: Vec<str>, indent: u64) {
+    for l in lines {
+        if !l.is_empty() {
+            out.push(" ".repeat(indent))
+            out.push(l)
+        }
+        out.push("\n")
+    }
+}
+
+/// `used` is how much of the line is taken already.
+fn push_value(mut out: str, v: Value, indent: u64, used: u64, is_root: bool) {
+    if !is_root && !must_break(v) {
+        let line = one_line(v)
+        if used + line.len() <= MAX_WIDTH {
+            out.push(line)
+            return
+        }
+    }
+    let inner = indent + 4
+    match v {
+        .Struct { name, fields, end } => {
+            if fields.is_empty() && end.is_empty() {
+                out.push("${name} {}")
+                return
+            }
+            out.push("${name} {\n")
+            for f in fields {
+                push_lines(mut out, f.above, inner)
+                out.push(" ".repeat(inner))
+                out.push("${f.name}: ")
+                push_value(mut out, f.value, inner, inner + f.name.len() + 2, false)
+                push_beside(mut out, f.beside)
+            }
+            push_lines(mut out, end, inner)
+            out.push(" ".repeat(indent))
+            out.push("}")
+        },
+        .List { items, end } => {
+            if items.is_empty() && end.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[\n")
+            for i in items {
+                push_lines(mut out, i.above, inner)
+                out.push(" ".repeat(inner))
+                push_value(mut out, i.value, inner, inner, false)
+                push_beside(mut out, i.beside)
+            }
+            push_lines(mut out, end, inner)
+            out.push(" ".repeat(indent))
+            out.push("]")
+        },
+        .Enum { name, args } => {
+            out.push(".${name}")
+            if args.is_empty() { return }
+            out.push("(")
+            for i in 0..args.len() {
+                if i > 0 { out.push(", ") }
+                push_value(mut out, args[i], indent, used, false)
+            }
+            out.push(")")
+        },
+        .Str(_) | .Int(_) | .Bool(_) => out.push(one_line(v)),
+    }
+}
+
+fn push_beside(mut out: str, comment: str) {
+    if !comment.is_empty() { out.push(" ${comment}") }
+    out.push("\n")
+}
+
+fn must_break(v: Value) -> bool {
+    match v {
+        .Struct { fields, end, .. } => !end.is_empty() || fields.any({ f => !f.above.is_empty() || !f.beside.is_empty() || must_break(f.value) }),
+        .List { items, end } => !end.is_empty() || items.any({ i => !i.above.is_empty() || !i.beside.is_empty() || has_list(i.value) || must_break(i.value) }),
+        .Enum { args, .. } => args.any({ a => must_break(a) }),
+        .Str(_) | .Int(_) | .Bool(_) => false,
+    }
+}
+
+fn has_list(v: Value) -> bool {
+    match v {
+        .Struct { fields, .. } => fields.any({ f => has_list(f.value) }),
+        .List { items, .. } => !items.is_empty(),
+        .Enum { .. } | .Str(_) | .Int(_) | .Bool(_) => false,
+    }
+}
+
+fn one_line(v: Value) -> str {
+    match v {
+        .Struct { name, fields, .. } => if fields.is_empty() { "${name} {}" } else { "${name} { ${std.text.join(["${f.name}: ${one_line(f.value)}" for f in fields], ", ")} }" },
+        .List { items, .. } => "[${std.text.join([one_line(i.value) for i in items], ", ")}]",
+        .Str(s) => quoted(s),
+        .Int(n) => "${n}",
+        .Bool(b) => "${b}",
+        .Enum { name, args } => if args.is_empty() { ".${name}" } else { ".${name}(${std.text.join([one_line(a) for a in args], ", ")})" },
+    }
+}
+
+/// `text` as a Blood string.
+fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        if c == 34 { out.push("\\\"") } else if c == 92 { out.push("\\\\") } else if c == 36 { out.push("$$$$") }
+        else if c == 10 { out.push("\\n") } else if c == 13 { out.push("\\r") } else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 { out.push("\\u{${std.text.fmt_hex_u64_upper(c.to_u64(), 0)}}") }
+        else { out.push(std.text.from_scalar(c)) }
+    }
+    out.push("\"")
+    out
+}
+
+// --- Making values ---
+
+fn text_value(s: str) -> Value { .Str(s.clone()) }
+fn choice(name: str) -> Value { .Enum { name: name.clone(), args: [] } }
+fn new_field(name: str, move value: Value) -> Field { Field { name: name.clone(), value } }
+fn new_struct(name: str, move fields: Vec<Field>) -> Value { .Struct { name: name.clone(), fields, end: [] } }
+fn new_list(move values: Vec<Value>) -> Value { .List { items: [Item { value: v.clone() } for v in values], end: [] } }
+
+// --- Reading typed fields ---
+
+/// The fields of one struct, checked by name. Every method that reads one fails with the line it's on.
+struct Record { name: str, line: u64, fields: Vec<Field> }
+
+/// Fails unless `v` is a `name` with no other fields than `known`, so a typing mistake is never ignored.
+fn record(v: Value, line: u64, name: str, known: Vec<str>) -> Record fails { ConfigError } {
+    let .Struct { name: found, fields, .. } = v else { fail ConfigError { line, message: "expected `${name} { .. }`" } }
+    if found != name { fail ConfigError { line, message: "expected `${name}`, not `${found}`" } }
+    for f in fields {
+        if !known.contains(f.name) { fail ConfigError { line: f.line, message: "`${name}` has no field `${f.name}`. It has ${std.text.join(known, ", ")}" } }
+    }
+    Record { name: name.clone(), line, fields: fields.clone() }
+}
+
+fn root_record(text: str, name: str, known: Vec<str>) -> Record fails { ConfigError } {
+    let d = parse(text)?
+    record(d.root, d.line, name, known)?
+}
+
+fn Record.field(r: Record, name: str) -> Option<Field> {
+    for f in r.fields { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+fn Record.line_of(r: Record, name: str) -> u64 { if r.field(name) is .Some(f) { f.line } else { r.line } }
+fn Record.error(r: Record, field: str, message: str) -> ConfigError { ConfigError { line: r.line_of(field), message: message.clone() } }
+
+fn Record.maybe_text(r: Record, name: str) -> Option<str> fails { ConfigError } {
+    let .Some(f) = r.field(name) else { return .None }
+    let .Str(s) = f.value else { fail r.error(name, "`${name}` must be text") }
+    .Some(s.clone())
+}
+
+fn Record.text_or(r: Record, name: str, fallback: str) -> str fails { ConfigError } { r.maybe_text(name)? ?? fallback.clone() }
+
+/// Text that has to be there.
+fn Record.text(r: Record, name: str) -> str fails { ConfigError } {
+    let s = r.text_or(name, "")?
+    if s.trim().is_empty() { fail r.error(name, "`${r.name}` needs a `${name}`") }
+    s
+}
+
+fn Record.int_or(r: Record, name: str, fallback: i64) -> i64 fails { ConfigError } {
+    let .Some(f) = r.field(name) else { return fallback }
+    let .Int(n) = f.value else { fail r.error(name, "`${name}` must be a number") }
+    n
+}
+
+fn Record.bool_or(r: Record, name: str, fallback: bool) -> bool fails { ConfigError } {
+    let .Some(f) = r.field(name) else { return fallback }
+    let .Bool(b) = f.value else { fail r.error(name, "`${name}` must be true or false") }
+    b
+}
+
+fn Record.items(r: Record, name: str) -> Vec<Item> fails { ConfigError } {
+    let .Some(f) = r.field(name) else { return [] }
+    let .List { items, .. } = f.value else { fail r.error(name, "`${name}` must be a list") }
+    items.clone()
+}
+
+/// A list of texts, none of them empty or there twice.
+fn Record.texts(r: Record, name: str) -> Vec<str> fails { ConfigError } { texts_of(r.items(name)?, name)? }
+
+fn texts_of(items: Vec<Item>, name: str) -> Vec<str> fails { ConfigError } {
+    let out: Vec<str> = []
+    for i in items {
+        let .Str(s) = i.value else { fail ConfigError { line: i.line, message: "`${name}` must be a list of texts" } }
+        if s.trim().is_empty() { fail ConfigError { line: i.line, message: "`${name}` has an empty text" } }
+        if out.contains(s) { fail ConfigError { line: i.line, message: "`${s}` is in `${name}` twice" } }
+        out.push(s.clone())
+    }
+    out
+}
+
+/// The name of a choice such as `.Medium`, which has to be one of `known`.
+fn Record.choice_or(r: Record, name: str, known: Vec<str>, fallback: str) -> str fails { ConfigError } {
+    let .Some(f) = r.field(name) else { return fallback.clone() }
+    choice_of(f.value, f.line, name, known)?
+}
+
+fn choice_of(v: Value, line: u64, name: str, known: Vec<str>) -> str fails { ConfigError } {
+    if v is .Enum { name: found, args } && args.is_empty() && known.contains(found) { return found.clone() }
+    fail ConfigError { line, message: "`${name}` must be ${std.text.join([".${k}" for k in known], ", ")}" }
+}

@@ -1,0 +1,178 @@
+namespace one.core.plugins
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum WidgetSize { Small, Medium, Large }
+
+/// How many columns and rows it takes.
+pub fn WidgetSize.cells(s: WidgetSize) -> (u64, u64) { match s { .Small => (2, 2), .Medium => (4, 2), .Large => (4, 4) } }
+
+fn WidgetSize.name(s: WidgetSize) -> str { match s { .Small => "Small", .Medium => "Medium", .Large => "Large" } }
+fn size_names() -> Vec<str> { ["Small", "Medium", "Large"] }
+fn size_named(name: str) -> WidgetSize { match name { "Large" => .Large, "Medium" => .Medium, _ => .Small } }
+
+/// One Group's Home Screen, from its `home.blood`. A Group without that file has none.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Home {
+    pub group: str,
+    /// The ids of apps.
+    pub dock: Vec<str>,
+    pub pages: Vec<Page>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Page { pub title: str = "", pub items: Vec<HomeItem> }
+
+@derive(std.Eq, std.Show, std.Json)
+pub enum HomeItem {
+    App { id: str },
+    Widget { id: str, size: WidgetSize },
+}
+
+pub const MAX_PAGES: u64 = 12
+pub const MAX_PAGE_ITEMS: u64 = 48
+
+/// Reads the `home.blood` of `group`. A Plugin can't make the Home Screen of another Group than the one it's attached to.
+pub fn parse_home(text: str, group: str) -> Home fails { ConfigError } { home_of(parse(text)?, group)? }
+
+fn home_of(d: Document, group: str) -> Home fails { ConfigError } {
+    let r = record(d.root, d.line, "Home", ["group", "dock", "pages"])?
+    let named = r.text_or("group", group)?
+    if named != group { fail r.error("group", "this Plugin is attached to ${group}, so it can't be the Home Screen of ${named}") }
+    let pages: Vec<Page> = []
+    for i in r.items("pages")? { pages.push(page_of(i)?) }
+    if pages.len() > MAX_PAGES { fail r.error("pages", "a Home Screen has at most ${MAX_PAGES} pages") }
+    Home { group: named, dock: r.texts("dock")?, pages }
+}
+
+fn page_of(i: Item) -> Page fails { ConfigError } {
+    let r = record(i.value, i.line, "Page", ["title", "items"])?
+    let items: Vec<HomeItem> = []
+    for x in r.items("items")? {
+        if x.value is .Struct { name, .. } && name == "Widget" {
+            let w = record(x.value, x.line, "Widget", ["id", "size"])?
+            items.push(.Widget { id: w.text("id")?, size: size_named(w.choice_or("size", size_names(), "Small")?) })
+        } else if x.value is .Struct { name, .. } && name == "App" {
+            items.push(.App { id: record(x.value, x.line, "App", ["id"])?.text("id")? })
+        } else { fail ConfigError { line: x.line, message: "a page has only `App { .. }` and `Widget { .. }` in it" } }
+    }
+    if items.len() > MAX_PAGE_ITEMS { fail r.error("items", "a page has at most ${MAX_PAGE_ITEMS} items") }
+    Page { title: r.text_or("title", "")?, items }
+}
+
+/// A new `home.blood`. To change one that's there, use `edit_home`, which keeps its comments.
+pub fn format_home(home: Home) -> str {
+    Document.of(new_struct("Home", [
+        new_field("group", text_value(home.group)), new_field("dock", new_list([text_value(id) for id in home.dock])), new_field("pages", new_list([page_value(p) for p in home.pages])),
+    ])).format()
+}
+
+fn page_value(p: Page) -> Value {
+    let fields: Vec<Field> = []
+    if !p.title.is_empty() { fields.push(new_field("title", text_value(p.title))) }
+    fields.push(new_field("items", new_list([item_value(i) for i in p.items])))
+    new_struct("Page", fields)
+}
+
+fn item_value(i: HomeItem) -> Value {
+    match i {
+        .App { id } => new_struct("App", [new_field("id", text_value(id))]),
+        .Widget { id, size } => new_struct("Widget", [new_field("id", text_value(id)), new_field("size", choice(size.name()))]),
+    }
+}
+
+/// What a person changes on their Home Screen.
+@derive(std.Eq, std.Show)
+pub enum HomeEdit {
+    SetDock { ids: Vec<str> },
+    SetPage { index: u64, page: Page },
+    /// Puts a page before the one at `index`, or at the end if `index` is the number of pages.
+    AddPage { index: u64, page: Page },
+    RemovePage { index: u64 },
+}
+
+/// The new text of a `home.blood`. Apps and widgets that stay keep their comments, wherever they move on their page or in the
+/// Dock.
+pub fn edit_home(file: one.core.federation.MatchedFile, edit: HomeEdit) -> str fails { ConfigError } {
+    if file.read_only { fail ConfigError { line: 0, message: "you can only look at the Home Screen of ${file.group}" } }
+    let d = parse(file.content)?
+    let home = home_of(d, file.group)?
+    let no_page = ConfigError { line: 0, message: "there is no such page" }
+    match edit {
+        .SetDock { ids } => set_items(mut d.root, "dock", { old => arrange(old, [text_value(id) for id in ids]) }),
+        .SetPage { index, page } => {
+            if index >= home.pages.len() { fail no_page }
+            set_items(mut d.root, "pages", { old =>
+                let out = old.clone()
+                let value = old[index].value.clone()
+                set_field(mut value, "title", if page.title.is_empty() { Option.None } else { Option.Some(text_value(page.title)) })
+                set_items(mut value, "items", { had => arrange(had, [item_value(i) for i in page.items]) })
+                out[index].value = value
+                out
+            })
+        },
+        .AddPage { index, page } => {
+            if index > home.pages.len() { fail no_page }
+            set_items(mut d.root, "pages", { old =>
+                let out = old[0..index].to_vec()
+                out.push(Item { value: page_value(page) })
+                for i in old[index..old.len()] { out.push(i.clone()) }
+                out
+            })
+        },
+        .RemovePage { index } => {
+            if index >= home.pages.len() { fail no_page }
+            set_items(mut d.root, "pages", { old => [old[i].clone() for i in 0..old.len() if i != index] })
+        },
+    }
+    // Checks what the client sent, such as an app that's in the Dock twice.
+    let _ = home_of(d, file.group)?
+    d.format()
+}
+
+/// Puts `wanted` in place of `old`. What's in both keeps its comments.
+fn arrange(old: Vec<Item>, wanted: Vec<Value>) -> Vec<Item> {
+    let is_used = [false for _ in old]
+    let out: Vec<Item> = []
+    for w in wanted {
+        let item = Item { value: w.clone() }
+        for i in 0..old.len() {
+            if is_used[i] || !is_same_thing(old[i].value, w) { continue }
+            is_used[i] = true
+            item = Item { value: w.clone(), ..old[i].clone() }
+            break
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn is_same_thing(a: Value, b: Value) -> bool {
+    if a is .Struct { name, .. } && b is .Struct { name: other, .. } { return name == other && id_in(a) == id_in(b) }
+    a is .Str(x) && b is .Str(y) && x == y
+}
+
+fn id_in(v: Value) -> str {
+    if v is .Struct { fields, .. } { for f in fields { if f.name == "id" && f.value is .Str(s) { return s.clone() } } }
+    ""
+}
+
+fn set_items(mut v: Value, name: str, change: (Vec<Item>) -> Vec<Item>) {
+    let old: Vec<Item> = []
+    let after: Vec<str> = []
+    if v is .Struct { fields, .. } { for f in fields { if f.name == name && f.value is .List { items, end } { old = items.clone(); after = end.clone() } } }
+    set_field(mut v, name, .Some(.List { items: change(old), end: after }))
+}
+
+/// Changes a field, adds it, or takes it out.
+fn set_field(mut v: Value, name: str, value: Option<Value>) {
+    let .Struct { name: kind, fields, end } = v.clone() else { return }
+    let at = [f.name.clone() for f in fields].find_index({ n => n == name })
+    let out: Vec<Field> = []
+    // A new title goes first, and other new fields last.
+    if at is .None && name == "title" && value is .Some(x) { out.push(new_field(name, x.clone())) }
+    for f in fields {
+        if f.name != name { out.push(f.clone()) } else if value is .Some(x) { out.push(Field { value: x.clone(), ..f.clone() }) }
+    }
+    if at is .None && name != "title" && value is .Some(x) { out.push(new_field(name, x.clone())) }
+    v = .Struct { name: kind, fields: out, end }
+}

@@ -1,0 +1,116 @@
+namespace one.core.plugins
+
+/// An `AGENTS.md`, or a file of a skill.
+@derive(std.Eq, std.Show, std.Json)
+pub struct AgentText { pub source: Source, pub text: str }
+
+/// A folder in `.agents/skills` with a `SKILL.md`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Skill {
+    pub name: str,
+    pub description: str,
+    /// The text of `SKILL.md` below its front matter.
+    pub text: str,
+    /// The other files in its folder.
+    pub files: Vec<AgentText>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct AgentResource { pub name: str, pub url: str }
+
+/// What a person's agent knows and can use, from all their Plugins.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Agent {
+    pub instructions: Vec<AgentText>,
+    pub skills: Vec<Owned<Skill>>,
+    /// The ids of the MCP servers that are on. `mcp_servers_json` has them as a harness takes them.
+    pub mcp_servers: Vec<str>,
+    pub resources: Vec<AgentResource>,
+}
+
+/// What Blood's makers have for agents.
+pub fn blood_resources() -> Vec<AgentResource> {
+    [
+        AgentResource { name: "Blood for agents", url: "https://blood-lang.org/llms.txt" },
+        AgentResource { name: "anomalyco/blood", url: "https://github.com/anomalyco/blood" },
+        AgentResource { name: "anomalyco/blood-web", url: "https://github.com/anomalyco/blood-web" },
+    ]
+}
+
+/// One `AGENTS.md` for the folder that the agent runs in. Each part says which Plugin and Group it's from.
+pub fn Agent.agents_md(a: Agent) -> str {
+    let parts: Vec<str> = []
+    for i in a.instructions {
+        // A Plugin that's in two Groups says it once.
+        if a.instructions.find_index({ o => o.source.plugin() == i.source.plugin() && o.text == i.text }) is .Some(first) && a.instructions[first].source != i.source { continue }
+        parts.push("<!-- From ${i.source.plugin()} (${i.source.group}) -->\n${i.text.trim()}\n")
+    }
+    if !a.skills.is_empty() { parts.push("# Skills\n\n${std.text.join(["- `${s.id}`: ${s.item.description}\n" for s in a.skills], "")}") }
+    parts.push("# Blood\n\nRead these before you write Blood.\n\n${std.text.join(["- [${r.name}](${r.url})\n" for r in a.resources], "")}")
+    std.text.join(parts, "\n")
+}
+
+const SKILLS: str = ".agents/skills/"
+
+/// The folder of the skill that `path` belongs to: the nearest one above it with a `SKILL.md`, out of `folders`.
+fn skill_folder(path: str, folders: Vec<str>) -> Option<str> {
+    let best = ""
+    for f in folders { if path.starts_with("${f}/") && f.len() > best.len() { best = f.clone() } }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+/// `folder` is the path of the skill's folder.
+pub fn parse_skill(folder: str, text: str) -> Skill fails { ConfigError } {
+    let names = folder.split("/")
+    let lines = text.split("\n")
+    let fields: Vec<(str, str)> = []
+    let body = text.clone()
+    if lines[0].trim() == "---" {
+        let end: u64 = 1
+        while end < lines.len() && lines[end].trim() != "---" { end += 1 }
+        if end == lines.len() { fail ConfigError { line: 1, message: "the front matter has no closing `---`" } }
+        fields = front_matter(lines[1..end].to_vec())
+        body = std.text.join(lines[end + 1..lines.len()].to_vec(), "\n")
+    }
+    let name = value_in(fields, "name") ?? names[names.len() - 1].clone()
+    if !is_plain_name(name) { fail ConfigError { line: 1, message: "`name` of a skill can only have letters, digits, `-`, `_` and `.`" } }
+    let description = value_in(fields, "description") ?? ""
+    if description.is_empty() {
+        // The first line says what it's about if nothing else does.
+        for l in body.split("\n") { if !l.trim().is_empty() { description = l.trim(); break } }
+    }
+    if description.is_empty() { fail ConfigError { line: 1, message: "this skill is empty" } }
+    Skill { name, description, text: body.trim(), files: [] }
+}
+
+fn value_in(fields: Vec<(str, str)>, name: str) -> Option<str> {
+    for f in fields { if f.0 == name && !f.1.is_empty() { return .Some(f.1.clone()) } }
+    .None
+}
+
+/// The `name: value` lines of YAML front matter, with values that go on over indented lines. Skills need no more of YAML.
+fn front_matter(lines: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in lines {
+        if l.trim().is_empty() || l.trim().starts_with("#") { continue }
+        if l.starts_with(" ") || l.starts_with("\t") {
+            if out.is_empty() { continue }
+            let last = out.len() - 1
+            let so_far = out[last].1.clone()
+            out[last].1 = if so_far.is_empty() { l.trim() } else { "${so_far} ${l.trim()}" }
+            continue
+        }
+        let at = l.find(":") ?? continue
+        let value = l[at + 1..l.len()].trim()
+        // `>` and `|` only say that the value is on the next lines.
+        let blocks: Vec<str> = [">", "|", ">-", "|-", ">+", "|+"]
+        if blocks.contains(value) { value = "" }
+        out.push((l[0..at].trim(), value))
+    }
+    [(f.0.clone(), unquoted(f.1)) for f in out]
+}
+
+fn unquoted(s: str) -> str {
+    for q in ["\"", "'"] { if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) { return s[1..s.len() - 1].clone().replace(if q == "'" { "''" } else { "\\\"" }, q) } }
+    s.clone()
+}

@@ -1,0 +1,100 @@
+namespace one.core.plugins
+
+/// The answer to `GET /api/home`. The Dock and pages of all Groups are in one list each, and `group` says whose they are.
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomePayload {
+    /// The Groups that have a Home Screen, in order.
+    pub groups: Vec<HomeGroup>,
+    pub dock: Vec<HomeTile>,
+    pub pages: Vec<HomePage>,
+    /// Every app that this person can open.
+    pub app_library: Vec<HomeTile>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomeGroup {
+    pub name: str,
+    /// The Plugin and file to change.
+    pub owner: str,
+    pub repo: str,
+    pub path: str,
+    pub read_only: bool,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomePage {
+    pub group: str,
+    /// Which one of its Group's pages this is, for `HomeEdit`.
+    pub index: u64,
+    pub title: str,
+    pub items: Vec<HomeTile>,
+}
+
+/// An app's icon or a widget.
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomeTile {
+    /// `app` or `widget`.
+    pub kind: str,
+    pub id: str,
+    /// The Group whose Home Screen it's on.
+    pub group: str,
+    /// The Group that the app or widget is from. An app on the `You` Home Screen can be from any Group.
+    pub from_group: str,
+    pub name: str,
+    pub icon: str,
+    /// `small`, `medium` or `large` for a widget.
+    pub size: str,
+    /// Only for an app that's somewhere else.
+    pub url: str,
+    /// False if this person can't open it, it's gone, or the widget has no such size. Its place stays, with nothing in it.
+    pub available: bool,
+}
+
+pub fn EvaluatedWorkspace.home(w: EvaluatedWorkspace) -> HomePayload {
+    let out = HomePayload { groups: [], dock: [], pages: [], app_library: [] }
+    // By the order of the Groups, with `You` first.
+    for g in w.groups {
+        for h in w.homes {
+            if h.source.group != g { continue }
+            out.groups.push(HomeGroup { name: g.clone(), owner: h.source.owner.clone(), repo: h.source.repo.clone(), path: h.source.path.clone(), read_only: h.source.read_only })
+            for id in h.home.dock { out.dock.push(w.app_tile(g, id)) }
+            for i in 0..h.home.pages.len() {
+                let page = h.home.pages[i].clone()
+                let items = [match x { .App { id } => w.app_tile(g, id), .Widget { id, size } => w.widget_tile(g, id, size) } for x in page.items]
+                out.pages.push(HomePage { group: g.clone(), index: i, title: page.title.clone(), items })
+            }
+        }
+    }
+    for a in w.apps { out.app_library.push(tile_of(a, a.source.group)) }
+    out
+}
+
+/// The body of `GET /api/home`.
+pub fn EvaluatedWorkspace.home_json(w: EvaluatedWorkspace) -> str { std.json.encode<HomePayload>(w.home()) }
+
+/// The apps that anyone can open without signing in.
+pub fn EvaluatedWorkspace.public_apps(w: EvaluatedWorkspace) -> Vec<Owned<AppEntry>> { [a.clone() for a in w.apps if a.item.exposure == Exposure.Public] }
+
+fn tile_of(a: Owned<AppEntry>, group: str) -> HomeTile {
+    HomeTile { kind: "app", id: a.id.clone(), group: group.clone(), from_group: a.source.group.clone(), name: a.item.app.name.clone(), icon: a.item.app.icon.clone(), size: "", url: a.item.app.url.clone(), available: true }
+}
+
+fn nothing(kind: str, id: str, group: str, size: str) -> HomeTile {
+    HomeTile { kind: kind.clone(), id: id.clone(), group: group.clone(), from_group: "", name: "", icon: "", size: size.clone(), url: "", available: false }
+}
+
+/// The app with this id: the one of `group` itself, or else the first of another Group.
+fn EvaluatedWorkspace.app_tile(w: EvaluatedWorkspace, group: str, id: str) -> HomeTile {
+    for a in w.apps { if a.id == id && a.source.group == group { return tile_of(a, group) } }
+    for a in w.apps { if a.id == id { return tile_of(a, group) } }
+    nothing("app", id, group, "")
+}
+
+fn EvaluatedWorkspace.widget_tile(w: EvaluatedWorkspace, group: str, id: str, size: WidgetSize) -> HomeTile {
+    let found: Vec<Owned<Widget>> = [x.clone() for x in w.widgets if x.id == id && x.source.group == group]
+    if found.is_empty() { found = [x.clone() for x in w.widgets if x.id == id] }
+    let shown = std.text.ascii_lower_str(size.name())
+    if found.is_empty() { return nothing("widget", id, group, shown) }
+    let x = found[0].clone()
+    HomeTile { kind: "widget", id: x.id.clone(), group: group.clone(), from_group: x.source.group.clone(), name: x.item.name.clone(), icon: "", size: shown, url: "", available: x.item.sizes.contains(size) }
+}
