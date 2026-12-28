@@ -1,0 +1,70 @@
+/// `pane` runs a screen that only says what is on it, as in `core/blood_runtime/ui_host/protocol.blood`. The Shell draws it.
+///
+/// Both sides write one JSON object per line. The Shell sends `event` with a `UiEvent`, and this side sends `tree` with the `UiNode` to
+/// draw and with how many events it had taken by then. When the screen calls its Plugin, this side sends `call`, and the Shell
+/// answers it with `result` or `error`.
+namespace one.pane
+
+struct Pane {
+    state: one.thing.State
+    /// The calls that have no answer yet, each with the method it is for.
+    calls: Vec<(u64, str)> = []
+    next_id: u64 = 1
+    /// How many events there were.
+    seen: u64 = 0
+}
+
+fn say(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch { _ => () } }
+
+/// What a JSON object has at `key`, as JSON. Nothing when it has no such key.
+fn json_at(line: str, key: str) -> str {
+    match std.json.Cursor.new(std.bytes.of_str(line)).get_field(key) ?? Option<std.json.Cursor>.None {
+        .Some(c) => match try c.raw() { .Ok(bytes) => std.text.from_utf8_lossy(bytes), .Err(_) => "" }, .None => ""
+    }
+}
+
+fn Pane.on(mut p: Pane, event: one.thing.UiEvent) needs { std.sys.Stdio } {
+    for call in one.thing.on(mut p.state, event) {
+        p.calls.push((p.next_id, call.method.clone()))
+        say("{\"jsonrpc\":\"2.0\",\"id\":${p.next_id},\"method\":\"call\",\"params\":{\"method\":${std.json.encode<str>(call.method)},\"input\":${call.input}}}")
+        p.next_id += 1
+    }
+}
+fn Pane.show(p: Pane) needs { std.sys.Stdio } { say("{\"jsonrpc\":\"2.0\",\"method\":\"tree\",\"params\":{\"seen\":${p.seen},\"tree\":${std.json.encode<one.thing.UiNode>(one.thing.draw(p.state))}}}") }
+
+fn Pane.take(mut p: Pane, line: str) needs { std.sys.Stdio } {
+    if json_at(line, "method") == "\"event\"" {
+        p.seen += 1
+        try { p.on(std.json.decode<one.thing.UiEvent>(json_at(line, "params"))?) } catch { _ => () }
+        return
+    }
+    let id = std.num.parse_u64(json_at(line, "id")) ?? return
+    let .Some(at) = p.calls.find_index({ c => c.0 == id }) else { return }
+    let (_, name) = p.calls.remove(at) ?? return
+    let error = json_at(line, "error")
+    p.on(if error.is_empty() { one.thing.UiEvent { kind: .Result, id: name, result: json_at(line, "result") } } else {
+        one.thing.UiEvent { kind: .Failed, id: name, text: try { std.json.Value.parse(json_at(error, "message"))?.as_str() ?? "" } catch { _ => "" } }
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let p = Pane { state: one.thing.open("{}") }
+        p.on(one.thing.UiEvent { kind: .Open })
+        p.show()
+        let rx = std.bytes.Bytes.new()
+        loop {
+            // The Shell is gone.
+            if (try { std.sys.Stdio.read_in(mut rx)? } catch { _ => 0u64 }) == 0 { return 0 }
+            let took = false
+            loop {
+                let end = std.bytes.find_byte(rx.view_of(), 0, rx.len(), '\n')
+                if end >= rx.len() { break }
+                p.take(std.text.from_utf8_lossy(rx.view_of()[0..end]))
+                rx.consume(end + 1)
+                took = true
+            }
+            if took { p.show() }
+        }
+    }
+}

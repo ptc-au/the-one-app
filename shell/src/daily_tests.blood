@@ -6,31 +6,16 @@ test "a click on a link, or on anything with a page, opens the person's own brow
     send(mut a, .PickThread { id: "s1" })
     let was = views_here(a)
     for (id, url) in [("gh", "https://github.com/"), ("builds", "${a.server}/things/builds/")] {
-        for msg in [Msg.OpenThing { id: id.clone() }, .Pick { id: id.clone() }, .OpenBeside { id: id.clone() }] {
+        for msg in [Msg.OpenThing { id: id.clone() }, .OpenBeside { id: id.clone() }] {
             a.todo = []
             send(mut a, msg.clone())
-            assert outside(a) == [url.clone()] && views_here(a) == was && a.lit() == "s1"
+            assert outside(a) == [url.clone()] && views_here(a) == was
         }
     }
     // Only websites do.
     a.todo = []
     for url in ["https://example.com/0", "file:///etc/passwd", "javascript:alert(1)"] { send(mut a, .OpenOutside { url: url.clone() }) }
     assert outside(a) == ["https://example.com/0"]
-}
-
-test "New Thing makes a link from its address, and has no browser tab" {
-    let a = live_app()
-    assert NEW_THINGS.to_vec().any({ x => x.0 == "link" && x.1 == "Link" }) && !NEW_THINGS.to_vec().any({ x => x.1.contains("rowser") })
-    a.naming = .Some(Naming { kind: "link", parent: "one" })
-    // The address comes first.
-    assert a.naming_field() != name_field() && place_of(a, a.naming_field()) is .Some(field) && place_of(a, name_field()) is .Some(below) && field.y < below.y
-    send(mut a, .NameDone)
-    assert sent(a).is_empty()
-    send(mut a, .NamePlace { text: "https://example.com/docs" })
-    a.todo = []
-    send(mut a, .NameDone)
-    let out = sent(a)
-    assert out.contains("\"action\":\"thing.new\"") && out.contains("\"type\":\"link\"") && out.contains("\"config\":{\"url\":\"https://example.com/docs\"}")
 }
 
 // --- What was decided ---
@@ -217,7 +202,7 @@ test "a file goes back to an older revision" {
     assert sent(a).is_empty()
 }
 
-// --- Menus and the sidebar ---
+// --- Menus ---
 
 test "roles, links and devices are said and offered right" {
     assert [a_role(r) for r in ROLES] == ["a viewer", "a member", "an editor", "an admin"]
@@ -231,7 +216,7 @@ test "roles, links and devices are said and offered right" {
     a.world.threads[i].private = true
     let p = a.areas[a.at].panes()[0]
     let rows = [x.label.clone() for x in menu_rows(a, Menu { kind: .Row, group: p.id, thread: "s3" }, p)]
-    assert rows.contains("Run on Also mine") && !rows.contains("Run on Sam's") && rows.contains("Move to…")
+    assert rows.contains("Run on Also mine") && !rows.contains("Run on Sam's") && rows.contains("Archive")
     assert [x.label.clone() for x in menu_rows(a, Menu { kind: .Device, group: p.id, thread: "s3" }, p)] == ["Mine", "Also mine"]
 }
 

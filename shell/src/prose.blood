@@ -89,6 +89,10 @@ pub enum Kind {
     Working
     /// Something the last turn started still runs.
     Background
+    /// What an agent did for good. `can` is whether that can be taken back.
+    Done { id: str, can: bool, undone: bool }
+    /// A site that the agent needs the person to sign in to.
+    SignIn { site: str, url: str }
 }
 
 /// Something in a chat, `h` tall. `bars` counts the quotes it is in.

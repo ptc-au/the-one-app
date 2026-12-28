@@ -1,0 +1,163 @@
+/// What Home, the Agent and Settings show, beside the snapshot: each part has an address of its own at Core and is asked for only while
+/// something needs it. `main.blood` sends every `Fetch` and gives the answer to `App.heard`.
+namespace one.shell
+
+@derive(Copy, Eq) pub enum How { Get, Post, Delete }
+/// One question to Core. `key` says what the answer is for. A `slow` one never holds up the others.
+@derive(Eq) pub struct Fetch { key: str, path: str, how: How = .Get, body: str = "{}", slow: bool = false }
+
+/// The keys. Those that end in a colon go on with the id of what they are about.
+pub const HOME_FEED: str = "home"
+pub const CHANNELS: str = "channels"
+pub const PLUGINS: str = "plugins"
+pub const VAULT: str = "vault"
+/// The files of all Plugins, which have the code of apps.
+pub const FILES: str = "files"
+const CHANNEL_FEED: str = "channel:"
+const WIDGET_FEED: str = "widget:"
+const PRESS: str = "press:"
+const EDIT_HOME: str = "edit-home"
+const UNDO_DEED: str = "undo:"
+const FRESH: str = "fresh:"
+const PULLS: str = "pulls:"
+const PREVIEW: str = "preview"
+const MERGE: str = "merge"
+const PIN: str = "pin:"
+const FORGET: str = "forget"
+
+/// When something was last asked, and how that went. `news` is that it has to be asked again.
+pub struct Asked { key: str, at: u64 = 0, every: u64 = 0, out: bool = false, news: bool = true, had: bool = false, problem: str = "" }
+
+pub struct Feeds {
+    asked: Vec<Asked> = []
+    /// `before` is how Home was until the changes that Core still has to take, of which there are `edits`.
+    home: Option<one.core.plugins.HomePayload> = .None
+    before: Option<one.core.plugins.HomePayload> = .None
+    edits: u64 = 0
+    widgets: Vec<HomeCard> = []
+    files: Vec<one.core.federation.MatchedFile> = []
+    channels: Vec<Channel> = []
+    /// The Agent was asked for before its channels were here.
+    to_agent: bool = false
+    logs: Vec<Log> = []
+    /// The channel whose agent shows every step.
+    activity: str = ""
+    /// The actions that are being undone, each as `<channel>/<action>`.
+    undoing: Vec<str> = []
+    plugins: Vec<Plugin> = []
+    core: Vec<CorePlugin> = []
+    core_open: bool = false
+    core_at: str = ""
+    plug: Plug = Plug {}
+    /// The open pull requests of that Plugin.
+    pulls: Vec<Pull> = []
+    secrets: Vec<Secret> = []
+}
+
+/// An answer that never came is given up after this long.
+const LOST_MS: u64 = 60_000
+/// How soon to ask again for what didn't work.
+const AGAIN_MS: u64 = 5_000
+
+fn Feeds.ix(f: Feeds, key: str) -> Option<u64> { f.asked.find_index({ x => x.key == key }) }
+/// Whether an answer was ever there.
+pub fn Feeds.has(f: Feeds, key: str) -> bool { f.ix(key) is .Some(i) && f.asked[i].had }
+/// Why the last answer was no use.
+pub fn Feeds.problem(f: Feeds, key: str) -> str { match f.ix(key) { .Some(i) => f.asked[i].problem.clone(), .None => "" } }
+/// Asks for something again as soon as it is needed.
+pub fn Feeds.stale(mut f: Feeds, key: str) { if f.ix(key) is .Some(i) { f.asked[i].news = true } }
+pub fn Feeds.ask_again(mut f: Feeds) { for x in mut f.asked { x.news = true } }
+/// Core said that something changed. That can be a channel, but none of the others.
+pub fn Feeds.is_news(mut f: Feeds) { for x in mut f.asked { if x.key == CHANNELS || x.key.starts_with(CHANNEL_FEED) { x.news = true } } }
+/// Whether an answer is still to come.
+pub fn Feeds.is_out(f: Feeds) -> bool { f.asked.any({ x => x.out }) }
+/// How many milliseconds from now something is due again.
+pub fn Feeds.next_ms(f: Feeds, now: u64) -> u64 {
+    let out: u64 = 10_000
+    for x in f.asked { if !x.out { out = std.num.min(out, if x.news { 100 } else { std.num.max(std.u64.saturating_sub(x.at + x.pause(), now), 100) }) } }
+    out
+}
+fn Asked.pause(x: Asked) -> u64 { if x.problem.is_empty() { x.every } else { std.num.min(x.every, AGAIN_MS) } }
+
+/// Asks Core, unless the last answer is newer than `every` ms and still good.
+fn App.want_feed(mut a: App, ask: Fetch, every: u64) {
+    if a.feeds.ix(ask.key) is .None { a.feeds.asked.push(Asked { key: ask.key.clone(), every }) }
+    let i = a.feeds.ix(ask.key) ?? 0
+    let x = a.feeds.asked[i].clone()
+    if x.out && a.now < x.at + LOST_MS { return }
+    // What failed waits a little, also when there is news.
+    // The demo has nothing newer to say, so it is only asked again after a change that needs it.
+    if a.link == .Demo && x.had && (!x.news || ask.key.starts_with(CHANNEL_FEED)) { return }
+    let is_due = if x.problem.is_empty() { x.news || a.now >= x.at + every } else { a.now >= x.at + x.pause() }
+    if !is_due { return }
+    a.feeds.asked[i] = Asked { at: a.now, every, out: true, news: false, ..x }
+    a.todo.push(.Fetch { ask: ask.clone() })
+}
+fn App.get_feed(mut a: App, key: str, path: str, every: u64) { a.want_feed(Fetch { key: key.clone(), path: path.clone() }, every) }
+/// Tells Core to do something. It goes out once, whatever else is asked.
+fn App.send_feed(mut a: App, key: str, path: str, body: str, how: How = .Post, slow: bool = false) { a.todo.push(.Fetch { ask: Fetch { key: key.clone(), path: path.clone(), how, body: body.clone(), slow } }) }
+
+/// Asks for all that is needed now.
+pub fn App.feeds_due(mut a: App) {
+    if a.link != .Live && a.link != .Demo { return }
+    a.get_feed(HOME_FEED, "/api/home", 30_000)
+    a.get_feed(CHANNELS, "/api/channels", 30_000)
+    let views = [x.1.clone() for x in a.areas[a.at].visible()]
+    for view in views {
+        match view {
+            .Chat { thread } => if a.is_channel(thread) {
+                let busy = a.world.thread_ix(thread) is .Some(i) && a.world.threads[i].is_running()
+                a.get_feed("$CHANNEL_FEED$thread", "/api/channels/${path_part(thread)}${if a.feeds.activity == thread { "?include_activity=1" } else { "" }}", if busy { 3_000 } else { 30_000 })
+            }
+            .Home => a.widgets_due()
+            .Settings => match a.part {
+                .Plugins => {
+                    a.get_feed(PLUGINS, "/api/plugins", 15_000)
+                    if a.open_plugin() is .Some(p) {
+                        // Core only tells the owner.
+                        if a.world.is_owner { a.get_feed("$PULLS${p.id}", "/api/plugins/${path_part(p.owner)}/${path_part(p.repo)}/prs", 30_000) }
+                        if a.feeds.plug.look is .Some(x) { a.want_widgets([y.clone() for y in x.home.pages if y.group == p.group]) }
+                    }
+                }
+                .Accounts => a.get_feed(VAULT, "/api/vault/status", 15_000)
+                _ => ()
+            }
+            .BloodUi { .. } => if a.thing_of(view).starts_with(APP) { a.get_feed(FILES, "/api/federation", 60_000) }
+            _ => ()
+        }
+    }
+    if a.palette is .Some(_) { a.get_feed(PLUGINS, "/api/plugins", 60_000) }
+}
+
+/// Core's answer to a `Fetch`. A `status` of 0 is that it didn't answer.
+pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
+    let ok = status >= 200 && status < 300
+    let problem = if ok { "" } else { refusal(status, text) }
+    if a.feeds.ix(key) is .Some(i) { a.feeds.asked[i].out = false; a.feeds.asked[i].at = a.now; a.feeds.asked[i].problem = problem.clone(); if ok { a.feeds.asked[i].had = true } }
+    let v = if ok { try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null } } else { std.json.Value.Null }
+    match key {
+        k if k == HOME_FEED => if ok && a.feeds.edits == 0 { a.took_home(text) }
+        k if k == EDIT_HOME => a.home_edited(ok, problem, text)
+        k if k == CHANNELS => if ok { a.feeds.channels = read_channels(v); a.settle(); if std.mem.replace(mut a.feeds.to_agent, false) { a.go_agent() } }
+        k if k == PLUGINS => if ok { a.feeds.plugins = read_plugins(v); a.feeds.core = read_core_plugins(v) }
+        k if k == VAULT => if ok { a.feeds.secrets = read_secrets(v) }
+        k if k == FILES => if ok { a.took_files(text) }
+        k if k == PREVIEW => a.previewed(ok, problem, v, text)
+        k if k == MERGE => a.merged(ok, problem, v)
+        k if k == FORGET => { a.feeds.stale(VAULT); if ok { a.say_done("Forgotten") } else { a.notice = problem } }
+        _ => {
+            if key.starts_with(CHANNEL_FEED) { if ok { a.took_channel(rest_of(key, CHANNEL_FEED), v) } }
+            else if key.starts_with(PULLS) { if ok && rest_of(key, PULLS) == a.feeds.plug.id { a.feeds.pulls = each(v, "prs", |r| Pull { number: text_at(r, "number"), branch: text_at(r, "branch"), title: text_at(r, "title") }) } }
+            else if key.starts_with(WIDGET_FEED) { a.took_widget(rest_of(key, WIDGET_FEED), problem, v) }
+            else if key.starts_with(PRESS) { a.widget_pressed(rest_of(key, PRESS), problem, v) }
+            else if key.starts_with(UNDO_DEED) { a.deed_undone(rest_of(key, UNDO_DEED), problem) }
+            else if key.starts_with(FRESH) { a.is_fresh(rest_of(key, FRESH), problem, v) }
+            else if key.starts_with(PIN) { a.pinned(rest_of(key, PIN), problem) }
+        }
+    }
+    a.tend()
+}
+fn rest_of(key: str, lead: str) -> str { key[lead.len()..key.len()].clone() }
+
+/// What an answer has at `key`, whatever it is.
+fn node_at(v: std.json.Value, key: str) -> std.json.Value { match v.get_first_view(key) { .Some(x) => x.to_owned(), .None => std.json.Value.Null } }

@@ -186,7 +186,7 @@ pub fn App.sign_off(mut a: App) {
         world: World {}, link: .Connecting, signed_out: true, wants_keys: true, todo: move left
         server: a.server.clone(), token_path: a.token_path.clone(), home_dir: a.home_dir.clone(), host: a.host.clone(), here: a.here.clone()
         networks: a.networks.clone(), switching: a.switching.clone(), dir: a.dir.clone(), has_repo: a.has_repo, is_mac: a.is_mac, prefs: a.prefs.clone(), now: a.now
-        w: a.w, h: a.h, scale: a.scale, rail: a.rail, widgets_h: a.widgets_h, keys: a.keys
+        w: a.w, h: a.h, scale: a.scale, widgets_h: a.widgets_h, keys: a.keys
         widths: a.widths.clone(), cell: a.cell, cell_w: a.cell_w, icons: a.icons.clone(), rev: a.rev
         // A key is never used twice.
         next_key: a.next_key

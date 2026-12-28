@@ -1,5 +1,4 @@
-/// What a Thing needs before it works, at the top of its page: the computer that a device service runs on, and the Google
-/// account that the Google widgets share.
+/// The Google account that the Google widgets share, at the top of its page.
 namespace one.shell
 
 /// How far a Google account is, as Core says it. `redirect_uri` is what its OAuth client has to have at Google.
@@ -53,7 +52,8 @@ fn App.google_said(mut a: App, action: str, thing: str, problem: str, url: str) 
     if !is_web(url) { a.google.problem = "The server didn't say where to sign in."; return }
     a.google.waits = true
     a.google.again = a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected
-    a.todo.push(.OpenOutside { url: url.clone() })
+    // An account of nobody's page is connected from Settings, which says that it opens in Chrome.
+    a.todo.push(if thing.is_empty() { .Chrome { url: url.clone() } } else { .OpenOutside { url: url.clone() } })
 }
 
 /// Where the widgets of Google and what they need stand. Everything under the name of the page.
@@ -115,67 +115,3 @@ const GOOGLE_SAVE: str = "Save & Sign in with Google"
 const REDIRECT: str = "google-redirect"
 /// The box of the client secret in a pane, which draws its own caret.
 fn App.google_secret_id(a: App, group: u64) -> Option<ui.Id> { .Some((a.areas[a.at].view_id(group)?).child("page").child("detail").child("in").child("google").child("secret").child("field")) }
-
-/// The system that a device service needs, or empty when any will do.
-pub fn platform_of(text: str) -> str {
-    let v = try { toml.parse(text)? } catch { _ => return "" }
-    let own = v.get_str("platform") ?? ""
-    let name = if own.is_empty() && v.get("helper") is .Some(helper) { helper.get_str("platform") ?? "" } else { own }
-    if name == "darwin" || name == "mac" { "macos" } else { name }
-}
-/// A unit file with another computer in it. Everything else stays as it was.
-pub fn with_device(text: str, device: str) -> Option<str> {
-    try { .Some(toml.edit(text, [.Set { path: "device", raw_value: device.clone(), as_string: true }])?) } catch { _ => .None }
-}
-
-/// The person's own computers that a device service can run on.
-pub fn App.homes_for(a: App, t: Thing) -> Vec<Device> {
-    let wants = platform_of(t.toml)
-    [d.clone() for d in a.world.computers() if a.world.is_own_device(d.id) && (wants.is_empty() || d.os == wants) && !a.world.things.any({ x => x.id == d.id && x.machine is .Some(m) && m.status == "revoked" })]
-}
-/// Moves a device service to another computer, right away.
-fn App.run_on(mut a: App, thing: str, device: str) {
-    a.menu = .None
-    let .Some(i) = a.world.thing_ix(thing) else { return }
-    if !a.may_change(thing) || a.world.things[i].device == device || a.placing == thing { return }
-    let .Some(text) = with_device(a.world.things[i].toml, device) else { a.notice = "The config of ${a.world.things[i].name} can't be read. Fix it with Edit config first."; return }
-    if a.unit_ix(thing) is .Some(u) { a.units[u].problem = "" }
-    let rev = match a.world.things[i].rev { .Some(n) => ",\"revision\":$n", .None => "" }
-    a.todo.push(.Core { action: RUN_ON, id: thing.clone(), body: "{\"action\":\"thing.save\",\"id\":${quoted(thing)},\"toml\":${quoted(text)}$rev}" })
-    a.world.things[i].device = device.clone()
-    a.placing = thing.clone()
-}
-/// What the save of another computer is called here. For Core it is a `thing.save` like any other.
-const RUN_ON: str = "thing.run_on"
-fn App.runs_on(mut a: App, thing: str, problem: str) {
-    a.placing = ""
-    if problem.is_empty() { return }
-    if a.unit_ix(thing) is .Some(u) { a.units[u].problem = problem.clone() } else { a.notice = problem.clone() }
-}
-
-fn runner_rows(a: App, thing: str, mut out: Vec<Choice>) {
-    let .Some(i) = a.world.thing_ix(thing) else { return }
-    let t = a.world.things[i]
-    for d in a.homes_for(t) { out.push(with_mark(Mark { name: device_icon(d.os) }, Choice { label: d.name.clone(), note: if d.online { "Online" } else { "Offline" }, on: d.id == t.device, msg: .Some(.RunOn { thing: thing.clone(), device: d.id.clone() }) })) }
-}
-
-/// Which computer a device service runs on, with the others one press away.
-fn runner_card(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, w: f32) {
-    let is_mac = platform_of(t.toml) == "macos"
-    let word = if is_mac { "Mac" } else { "Device" }
-    let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } })
-    let now = a.world.devices.find_index({ d => d.id == t.device })
-    v.row("runner", ui.Box { style: st, w: .Fill, h: px(44.0), gap: 8.0, align: .Center }) { mut v =>
-        say(mut v, "k", word, T1, 13.0, SANS_MEDIUM)
-        v.space()
-        if a.homes_for(t).is_empty() && now is .None {
-            let go = if is_mac { "Connect a Mac" } else { "Connect a computer" }
-            button(mut v, "connect", go, .Plain, .Connect { on: true })
-            return
-        }
-        let online = now is .Some(n) && a.world.devices[n].online
-        if now is .Some(_) { dot(mut v, "state", if online { ONLINE } else { EDGE }); say(mut v, "s", if online { "Online" } else { "Offline" }, T2, 12.0) }
-        let name = if now is .Some(n) { a.world.devices[n].name.clone() } else if is_mac { "Choose a Mac" } else { "Choose a device" }
-        choose(mut v, a, "pick", word, name, T1, Menu { kind: .Runner, group, about: t.id.clone() }, std.num.max(w - 190.0, 60.0))
-    }
-}

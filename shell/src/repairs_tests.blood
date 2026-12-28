@@ -144,7 +144,6 @@ test "a pointer that only passes over text picks nothing" {
 }
 
 test "small words are right" {
-    assert fold_tip("Pilots", true) == "Expand Pilots" && fold_tip("Pilots", false) == "Collapse Pilots"
     assert parent_label("a.ts") == "a.ts" && parent_label("src/a.ts") == "src/a.ts" && parent_label("x/src/a.ts") == "src/a.ts"
     assert SHARE_AS == "editor" && live_app().share_role == "editor"
     // The title over it says "Read only" already.
@@ -153,38 +152,4 @@ test "small words are right" {
     assert !lower(read_only_why(unused("x", NOW))).starts_with("read only")
     assert step_verb(step("command", "bash", "ls")) == "Bash" && step_verb(step("read", "read", "a.ts")) == "Read" && step_verb(step("edit", "write", "a.ts")) == "Write" && step_verb(step("edit", "patch", "a.ts")) == "Edit"
     assert step_verb(step("read", "read", "Read a.ts")).is_empty()
-}
-
-test "a server is called after its website until someone names it" {
-    let a = live_app()
-    send(mut a, .Name { kind: "mcp-server" })
-    assert !name_of(a).can_go()
-    send(mut a, .NamePlace { text: "https://status.example.com/a" })
-    assert name_of(a).name == "status.example.com" && name_of(a).auto && name_of(a).can_go()
-    // Typing takes the place of the name, also when it lands behind it.
-    send(mut a, .NameText { text: "status.example.comS" })
-    assert name_of(a).name == "S" && !name_of(a).auto
-    send(mut a, .NamePlace { text: "https://other.example" })
-    assert name_of(a).name == "S"
-    // Create is dim until there is a name.
-    assert !Naming { kind: "workspace", parent: "" }.can_go() && Naming { kind: "workspace", parent: "", name: "Pilots" }.can_go() && !Naming { kind: "workspace", parent: "", name: "Pilots", asked: true }.can_go()
-}
-
-test "the folder that --repo names goes with the first new thread" {
-    assert whole_path("/home/a", "/x") == "/x" && whole_path("/home/a", "b/../c/.") == "/home/a/c" && whole_path("/home/a", "../..") == "/"
-    let a = live_app()
-    a.has_repo = true
-    a.dir = "/work/app"
-    a.world.threads.push(unused("n", NOW))
-    a.fill_folder("n")
-    assert sent(a).contains("\"/work/app\"")
-    // Not over one that has a folder, and not without --repo.
-    a.todo = []
-    a.world.threads[a.world.thread_ix("n") ?? 0].cwd = "/other"
-    a.fill_folder("n")
-    let b = live_app()
-    b.dir = "/work/app"
-    b.world.threads.push(unused("n", NOW))
-    b.fill_folder("n")
-    assert sent(a).is_empty() && sent(b).is_empty()
 }

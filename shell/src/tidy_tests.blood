@@ -23,8 +23,8 @@ test "many branches fit in a short menu with a search" {
 test "the branch can be picked in a narrow pane, whatever waits there" {
     for (ahead, behind) in [(0u64, 0u64), (3, 0), (3, 2)] {
         let a = code_app()
-        // The chat and the code side by side, as in a window of 900 by 700.
-        a.w = 900.0
+        // The chat and the code side by side, as in a small window.
+        a.w = CHANNELS_W + 636.0
         a.h = 700.0
         a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "a-long-name-for-a-branch", files: [], ahead, behind })
         let row = view_of(a).child("way-row")
@@ -59,19 +59,10 @@ test "a commit that was pushed isn't the last word once the other side has more"
     assert a.repos[0].note.is_empty()
 }
 
-test "a favorite has its name under its icon, on one line" {
-    let a = flat_app()
-    send(mut a, .Favorite { id: "repo", on: true })
-    let tile = tile_of(a, "repo")
-    let all = places(a, [tile, tile.child("open").child("face").child("in").child("mark"), tile.child("open").child("face").child("in").child("name")], draw_main)
-    assert all[1].h > 0.0 && all[2].h > 0.0 && all[2].y >= all[1].y + all[1].h && all[2].x >= all[0].x && all[2].x + all[2].w <= all[0].x + all[0].w && all[2].y + all[2].h <= all[0].y + all[0].h
-}
-
 test "the message box of a pane in a small split keeps the mark of the agent and its arrows" {
     let a = live_app()
     a.w = 317.0
     a.h = 700.0
-    a.rail = false
     send(mut a, .PickThread { id: "s3" })
     a.tend()
     let model = in_chat(a, ["foot", "composer", "tools"]).child("model").child("face")

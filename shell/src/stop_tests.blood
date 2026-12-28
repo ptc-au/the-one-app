@@ -19,7 +19,7 @@ test "Stop takes the card of an approval along, also while an old snapshot still
     let a = stopped_app()
     let i = thread_at(a, "s2")
     assert sent(a).contains("thread.stop") && !is_asking(a) && !needs_you(a.world.threads[i]) && !a.world.threads[i].is_running()
-    assert chat_of(a, "s2").card.is_empty() && composer_hint(a.world.threads[i], chat_of(a, "s2")) == "Message Codex"
+    assert chat_of(a, "s2").card.is_empty() && a.composer_hint(a.world.threads[i], chat_of(a, "s2")) == "Message Codex"
     assert place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .None && place_of(a, in_chat(a, ["foot", "composer", "tools", "model"])) is .Some(_)
     // Core didn't get to it yet.
     a.world = before.world.clone()
@@ -75,8 +75,8 @@ fn typed_app() -> App {
     a
 }
 
-test "Settings and another Space ask first while a file in Code isn't saved" {
-    for msg in [Msg.Show { view: .Settings }, .PickSpace { id: "family" }, .NthSpace { n: 2 }] {
+test "Settings, Home and another Group ask first while a file in Code isn't saved" {
+    for msg in [Msg.Show { view: .Settings }, .GoHome, .PickGroup { name: "Family" }] {
         let a = typed_app()
         let here = a.areas[a.at].owner.clone()
         send(mut a, msg.clone())
@@ -107,7 +107,7 @@ test "Settings and another Space ask first while a file in Code isn't saved" {
     assert d.question is .None && d.areas[d.at].owner == "settings"
 }
 
-test "an editor of a Thing asks too, and a row of the sidebar keeps what was typed" {
+test "an editor of a Thing asks too, and going somewhere else keeps what was typed" {
     let a = live_app()
     send(mut a, .OpenThing { id: "agents" })
     a.units[0].note = Edit.of("changed", true)
@@ -132,40 +132,11 @@ test "the pickers stay under the message box for every card" {
     assert rows[0] == rows[1] && rows[0].all({ x => x })
 }
 
-test "the menu of the Space on screen leaves out what has a button beside it" {
-    let a = live_app()
-    let here = Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: a.space.clone() }
-    assert a.rail && !has_choice(a, here, "New Thing") && !has_choice(a, here, "Share") && has_choice(a, here, "Rename") && has_choice(a, here, "New thread")
-    // Another one has no buttons on screen.
-    let other = Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: "claims" }
-    assert has_choice(a, other, "New Thing") && has_choice(a, other, "Share")
-    // On a Mac there is no room for Share while folders are open.
-    a.is_mac = true
-    assert a.any_open() && has_choice(a, here, "Share") && !has_choice(a, here, "New Thing")
-}
-
 test "the line of the focus is whole pixels high" {
     for scale in [1.0f32, 1.25, 1.5, 2.0] {
         let dots = focus_line(scale) * scale
         assert (dots - dots.round()).abs() < 0.001 && dots >= 1.0
     }
-}
-
-test "what goes on below fades out at its foot until the end" {
-    let a = live_app()
-    a.rail = true
-    let list = ui.key("root").child("frame").child("rail").child("list")
-    let shade = list.child("fade").child("shade")
-    assert place_of(a, shade) is .None
-    a.scrolls.push(Scrolled { id: list.child("tree"), top: 0.0, most: 300.0, view: 400.0, at_end: false })
-    assert place_of(a, shade) is .Some(_) && place_of(a, list.child("bar").child("thumb")) is .Some(_)
-    // The row of what is open stays bright where the fade would be.
-    let y: f32 = 0.0
-    for r in a.rail_rows() { if r.id == a.lit() { y = r.y } }
-    a.scrolls = [Scrolled { id: list.child("tree"), top: 0.0, most: 300.0, view: y + 20.0, at_end: false }]
-    assert y > 0.0 && place_of(a, shade) is .None
-    a.scrolls = [Scrolled { id: list.child("tree"), top: 300.0, most: 300.0, view: 400.0, at_end: false }]
-    assert place_of(a, shade) is .None && place_of(a, list.child("bar").child("thumb")) is .Some(_)
 }
 
 test "the keyboard stays where someone types while they join" {

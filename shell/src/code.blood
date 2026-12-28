@@ -222,11 +222,10 @@ fn App.remove_worktree(mut a: App, repo: str) {
     a.ask_repo(n, .RemoveWorktree)
 }
 
-/// Has a thread work in another folder from now on. New threads still start where they did.
+/// Has a thread work in another folder from now on.
 fn App.move_thread(mut a: App, thread: str, dir: str) {
     let .Some(i) = a.world.thread_ix(thread) else { return }
     a.world.threads[i].cwd = dir.clone()
-    if a.fresh is .Some(f) && f.id == thread { a.fresh = .Some(a.world.threads[i].clone()); return }
     a.core("thread.set", thread, ",\"cwd\":${quoted(dir)}")
 }
 

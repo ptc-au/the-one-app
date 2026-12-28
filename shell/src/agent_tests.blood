@@ -1,0 +1,151 @@
+/// The Agent: the list of channels, what a channel shows, Undo, Start fresh and Activity.
+namespace one.shell
+
+/// `#one-app` of the demo, with everything that Core says about it.
+fn channel_app() -> App {
+    let a = home_app()
+    send(mut a, .GoAgent)
+    a.demo_feed()
+    a.todo = []
+    a
+}
+fn row_in(channel: str) -> ui.Id { channel_rows().child("row-$channel") }
+fn kinds(a: App, id: str) -> Vec<str> { [if t.role == "user" { "user" } else { t.kind.clone() } for t in a.world.threads[thread_at(a, id)].turns] }
+fn block_of(a: App, turn: str) -> str {
+    for p in a.pages { if p.thread == a.here_thread() { for b in p.blocks { if b.of_turn(turn) { return b.key.clone() } } } }
+    ""
+}
+
+test "the bot in the Dock opens the channel that was used last, with all channels beside it" {
+    let a = channel_app()
+    assert a.here_thread() == "c-one-app" && a.channel_ids() == ["c-one-app", "c-claims", "c-general", "c-family"]
+    for id in a.channel_ids() { assert is_shown(a, row_in(id)) }
+    let said = outline_of(a)
+    for word in ["#one-app", "#claims", "#general", "#family", "New channel"] { assert said.contains(word) }
+    assert a.stage().x > CHANNELS_W && !is_shown(a, row_in("s3"))
+    send(mut a, .PickThread { id: "c-family" })
+    send(mut a, .GoHome)
+    send(mut a, .GoAgent)
+    assert a.here_thread() == "c-family"
+    // In a narrow window the list makes room for the messages.
+    a.w = 500.0
+    a.tend()
+    assert a.stage().x == 0.0 && !is_shown(a, row_in("c-one-app"))
+}
+
+test "a channel only shows what people and the agent say, what was done, and where to sign in" {
+    let a = channel_app()
+    assert kinds(a, "c-one-app") == ["user", "text", "action", "text"]
+    let said = "{\"messages\":[{\"id\":\"1\",\"role\":\"user\",\"body\":\"Hi\",\"meta\":{},\"created_at\":1},{\"id\":\"2\",\"role\":\"activity\",\"body\":\"ls\",\"meta\":{\"type\":\"tool\",\"name\":\"Bash\"},\"created_at\":2},{\"id\":\"3\",\"role\":\"signin\",\"body\":\"Sign in to Xero\",\"meta\":{\"site\":\"xero.com\",\"url\":\"https://login.xero.com/\"},\"created_at\":3},{\"id\":\"4\",\"role\":\"action\",\"body\":\"Sent an email\",\"meta\":{},\"created_at\":4,\"action\":{\"id\":\"m1\",\"undo_kind\":\"none\",\"undone\":false}}],\"has_earlier\":false,\"watches\":[]}"
+    a.heard("${CHANNEL_FEED}c-one-app", 200, said)
+    assert kinds(a, "c-one-app") == ["user", "signin", "action"]
+    let words = outline_of(a)
+    assert words.contains("Sent an email") && words.contains("Can't be undone") && !words.contains("Undo\n")
+    // The sign-in opens the real browser, where 1Password is.
+    assert words.contains("Open xero.com in Chrome")
+    send(mut a, .SignInAt { url: "https://login.xero.com/" })
+    assert a.todo.any({ x => x is .Chrome { url } && url == "https://login.xero.com/" })
+}
+
+test "Undo asks Core once and then says that it is undone" {
+    let a = channel_app()
+    assert outline_of(a).contains("Undo") && !outline_of(a).contains("Undone")
+    for _ in 0..2u64 { send(mut a, .UndoDeed { thread: "c-one-app", id: "a1" }) }
+    assert asked_core(a) == ["/api/channels/c-one-app/actions/a1/undo {}"] && outline_of(a).contains("Undoing")
+    // Core can't: the button is back, with the reason.
+    a.heard("${UNDO_DEED}c-one-app/a1", 409, "{\"error\":\"Someone pushed after it.\"}")
+    assert a.notice.contains("Someone pushed after it.") && a.feeds.undoing.is_empty()
+    a.todo = []
+    send(mut a, .UndoDeed { thread: "c-one-app", id: "a1" })
+    a.heard("${UNDO_DEED}c-one-app/a1", 200, "{\"ok\":true}")
+    assert outline_of(a).contains("Undone") && !outline_of(a).contains("Undoing")
+}
+
+test "Start fresh asks first while the agent works, and gives back what it hadn't read" {
+    let a = channel_app()
+    assert outline_of(a).contains("Start fresh")
+    send(mut a, .StartFresh { thread: "c-one-app" })
+    assert a.question is .Some(q) && q.yes == "Start fresh" && asked_core(a).is_empty()
+    send(mut a, .Confirm)
+    assert asked_core(a) == ["/api/channels/c-one-app/fresh {}"]
+    a.heard("${FRESH}c-one-app", 200, "{\"ok\":true,\"dropped\":[\"Also check the size\"]}")
+    assert chat_of(a, "c-one-app").draft.text == "Also check the size" && a.toast.contains("#one-app")
+    // One that rests needs no question.
+    send(mut a, .PickThread { id: "c-general" })
+    a.todo = []
+    send(mut a, .StartFresh { thread: "c-general" })
+    assert a.question is .None && asked_core(a) == ["/api/channels/c-general/fresh {}"]
+}
+
+test "Activity has every step of the agent, and only when it is asked for" {
+    let a = channel_app()
+    assert !outline_of(a).contains("Read apps/claims/screen.blood")
+    send(mut a, .Activity { thread: "c-one-app", on: true })
+    a.feeds_due()
+    assert a.todo.any({ x => x is .Fetch { ask } && ask.path == "/api/channels/c-one-app?include_activity=1" })
+    a.heard("${CHANNEL_FEED}c-one-app", 200, since(demo_channel("c-one-app"), a.now))
+    assert outline_of(a).contains("Read apps/claims/screen.blood")
+    // The messages stay as clean as they were.
+    assert kinds(a, "c-one-app") == ["user", "text", "action", "text"]
+    send(mut a, .Activity { thread: "c-one-app", on: false })
+    assert !outline_of(a).contains("Read apps/claims/screen.blood")
+}
+
+test "what works for a channel is over its messages, and opens from there" {
+    let a = channel_app()
+    a.w = 1600.0
+    a.tend()
+    let said = outline_of(a)
+    assert said.contains("Opus 5.6 · Camera") && said.contains("Codex · Phone tests")
+    send(mut a, .PickThread { id: "s9" })
+    assert a.here_thread() == "s9" && !a.is_channel("s9")
+    // Its terminal and its changes are one press away.
+    send(mut a, .TermHere)
+    assert a.areas[a.at].visible().any({ x => x.1 is .Terminal { .. } })
+    send(mut a, .CodeHere)
+    assert a.areas[a.at].visible().any({ x => x.1 is .Diff { .. } })
+}
+
+test "a new channel only needs a name, and starts with the usual agent" {
+    let a = channel_app()
+    a.prefs.driver = "codex"
+    send(mut a, .NewChannel)
+    assert a.naming is .Some(n) && n.kind == CHANNEL
+    send(mut a, .NameDone)
+    assert sent(a).is_empty()
+    send(mut a, .NameText { text: " #Camping trip " })
+    send(mut a, .NameDone)
+    let out = std.json.Value.parse(sent(a).trim())?
+    assert text_at(out, "action") == "channel.new" && text_at(out, "name") == "Camping trip" && text_at(out, "provider") == "codex"
+    a.answered("channel.new", "", "There is one with that name.", "")
+    assert a.naming is .Some(n) && n.problem == "There is one with that name."
+}
+
+test "the picker has all five agents, with their models" {
+    let a = channel_app()
+    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "c-one-app", y: .Some(800.0), up: true } })
+    assert [x.label.clone() for x in a.menu_choices() if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode", "Pi"]
+}
+
+test "nobody can rewind a channel, and its menu says what to do" {
+    let a = channel_app()
+    let rows = a.message_rows("c-one-app", block_of(a, "g1"))
+    let .Some(row) = rows.find({ x => x.label == "Rewind to here" }) else { assert false; return }
+    assert row.msg is .None && row.note.contains("Start fresh")
+}
+
+test "the dot of a channel says that it works, needs you or has news" {
+    let a = channel_app()
+    assert a.channel_light("c-one-app") == .Some(WORKING) && a.channel_light("c-general") is .None
+    a.world.threads[thread_at(a, "c-general")].status = "needs-approval"
+    assert a.channel_light("c-general") == .Some(BLUE)
+}
+
+test "the Agent waits for its channels when it was asked for before they were here" {
+    let a = live_app()
+    send(mut a, .GoHome)
+    a.feeds = Feeds {}
+    send(mut a, .GoAgent)
+    a.demo_feed()
+    assert a.is_channel(a.here_thread())
+}

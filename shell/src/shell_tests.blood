@@ -6,6 +6,9 @@ fn demo_app() -> App {
     world.since(NOW)
     let a = App.start(move world)
     a.now = NOW
+    // Most tests are about a thread. The Shell itself starts on Home.
+    if a.world.thread_ix("s1") is .Some(_) { send(mut a, .PickThread { id: "s1" }) }
+    a.todo = []
     a.keys = a.box_id() ?? ui.Id.none()
     a
 }
@@ -15,18 +18,19 @@ fn live_app() -> App {
     let a = demo_app()
     a.link = .Live
     a.server = "http://127.0.0.1:8780"
-    // Most tests are about what is in a folder, so all of them are open.
-    a.unfolded = [w.id.clone() for w in a.world.workspaces]
     a
 }
 
-/// The same, where "the One App" is a Space of its own instead of a folder in PTC.
+/// The same, where "the One App" is a workspace of its own instead of a folder in PTC.
 fn flat_app() -> App {
     let a = live_app()
     for w in mut a.world.workspaces { if w.id == "one" { w.parent = "" } }
     a.settle()
     a
 }
+
+/// The words of a menu, from the top down.
+fn labels(a: App, m: Menu) -> str { std.text.join([x.label.clone() for x in menu_rows(a, m, a.areas[a.at].panes()[0])], " · ") }
 
 fn send(mut a: App, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
@@ -204,35 +208,25 @@ test "the first option counts" {
     assert read_args(["--nope"]).bad == "--nope" && read_args(["--size", "big"]).bad == "--size"
 }
 
-test "opening a thread unfolds the way to it" {
-    let a = live_app()
-    send(mut a, .Fold { id: "ptc" })
-    send(mut a, .PickThread { id: "s1" })
-    assert a.workspace == "one" && a.areas[a.at].owner == "s1" && !a.is_folded("one")
-}
-
 /// The page of a workspace, and this many terminals after it, each in a row of its own.
 fn with_terms(n: u64) -> App {
     let a = live_app()
-    send(mut a, .Pick { id: "andre" })
+    send(mut a, .GoHome)
     for _ in 0..n { let v = a.fresh_term(); a.own(v); a.tend() }
     a.todo = []
     a
 }
 
 test "closing terminals" {
-    let a = with_terms(3)
-    // The cross of another row leaves what is open alone.
-    send(mut a, .CloseItem { id: "term-1" })
-    assert views_here(a) == "[term-3]" && a.area_ix("term-1") is .None
+    let a = with_terms(2)
     // Closing the open one goes back to what was open before.
     send(mut a, .CloseHere)
-    assert views_here(a) == "[term-2]"
+    assert views_here(a) == "[term-1]"
     send(mut a, .CloseHere)
-    assert views_here(a) == "[things]" && a.loose_items().is_empty()
-    // The page of a workspace has nothing behind it, so it stays.
+    assert views_here(a) == "[home]"
+    // Home has nothing behind it, so it stays.
     send(mut a, .CloseHere)
-    assert views_here(a) == "[things]"
+    assert views_here(a) == "[home]"
 }
 
 fn scene_on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -255,18 +249,6 @@ fn host_click(mut a: App, x: f32, y: f32, bits: u32) needs { ui.WindowHost } {
     }
 }
 
-test "a right click or Ctrl and a click opens a row's menu" {
-    let ctrl: u32 = 8
-    for bits in [1 << ui.engine.BUTTON_SHIFT, ctrl] {
-        let a = with_terms(2)
-        provide { ui.WindowHost } { host_press(mut a, row_id("open-term-1"), bits) }
-        assert a.menu is .Some(m) && m.kind == .Loose && m.about == "term-1" && a.lit() == "term-2"
-    }
-    let a = with_terms(2)
-    provide { ui.WindowHost } { host_press(mut a, row_id("open-term-1")) }
-    assert a.menu is .None && a.drag is .None && a.areas[a.at].current() == .Some(ViewRef.Terminal { id: "term-1" })
-}
-
 test "a press anywhere in a pane focuses it" {
     let a = demo_app()
     send(mut a, .PickThread { id: "s3" })
@@ -278,9 +260,9 @@ test "a press anywhere in a pane focuses it" {
     provide { ui.WindowHost } { host_click(mut a, r.x + 40.0, r.y + 400.0, 0) }
     assert a.areas[a.at].focused == right
     // The message box takes the press itself, and the pane still hears of it.
-    provide { ui.WindowHost } { host_click(mut a, RAIL_W + 200.0, a.h - 74.0, 0) }
+    provide { ui.WindowHost } { host_click(mut a, a.rect_of(left).x + 200.0, a.h - DOCK_SPACE - 74.0, 0) }
     assert a.areas[a.at].focused == left
-    provide { ui.WindowHost } { host_click(mut a, r.x + 200.0, a.h - 74.0, 0) }
+    provide { ui.WindowHost } { host_click(mut a, r.x + 200.0, a.h - DOCK_SPACE - 74.0, 0) }
     assert a.areas[a.at].focused == right
 }
 
@@ -305,38 +287,7 @@ test "a click on any Thing opens it" {
     }
 }
 
-/// The tile of a favorite.
-fn tile_of(a: App, id: str) -> ui.Id {
-    let all = a.favorites()
-    let c = tile_columns(all.len())
-    for n in 0..all.len() { if a.item_id(all[n]) == id { return rail_tree().child("tiles").index(n / c * c).child("tile-$id") } }
-    ui.Id.none()
-}
-
-test "the sidebar leaves out no kind of Thing" {
-    let a = live_app()
-    a.h = 6000.0
-    for w in ["global", "one", "claims", "ptc", "family"] {
-        send(mut a, .PickSpace { id: w.clone() })
-        for t in a.world.things {
-            if t.workspace != w { continue }
-            assert place_of(a, row_id("thing-${t.id}")) is .Some(_) || place_of(a, tile_of(a, t.id)) is .Some(_)
-        }
-    }
-}
-
-test "opening a workspace unfolds the way to it" {
-    let a = live_app()
-    a.unfolded = []
-    send(mut a, .Pick { id: "claims" })
-    // Its own rows stay folded: only the arrow opens them.
-    assert a.workspace == "claims" && views_here(a) == "[things]" && a.is_folded("claims")
-    // The folder of the thread that was open before stays as it was.
-    assert !a.is_folded("one")
-    assert a.world.inside("claims", "ptc") && !a.world.inside("ptc", "claims")
-}
-
-test "the window starts from the first Space, whoever's it is and whatever it is called" {
+test "the window starts from the first workspace, whoever's it is and whatever it is called" {
     let a = demo_app()
     assert a.world.home() == "global"
     a.world.workspaces.reverse()
@@ -402,8 +353,8 @@ test "a terminal that opens takes the keyboard" {
     let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
     scene.input_with(mut a, .Commit { text: "x" }, draw_main, scene_on)
     assert !typed_in_terminal(a)
-    // The next tick comes with the pointer on something that has nothing to do with it, a button in the rail.
-    scene.input_with(mut a, .Move { x: RAIL_W - 22.0, y: 22.0 }, draw_main, scene_on_and_tick)
+    // The next tick comes with the pointer on something that has nothing to do with it, a button of the Dock.
+    scene.input_with(mut a, .Move { x: a.dock_rect().x + 30.0, y: a.dock_rect().y + 30.0 }, draw_main, scene_on_and_tick)
     assert !a.wants_keys
     let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
     scene.input_with(mut a, .Commit { text: "x" }, draw_main, scene_on)
@@ -440,36 +391,6 @@ fn host_press(mut a: App, id: ui.Id, bits: u32 = 0, over: Option<ui.Id> = .None)
     host_click(mut a, r.x + r.w / 2.0, r.y + r.h / 2.0, bits)
 }
 
-test "a workspace's name opens it and never folds it" {
-    let a = live_app()
-    for _ in 0..2 {
-        send(mut a, .PickSpace { id: "ptc" })
-        provide { ui.WindowHost } { host_press(mut a, row_id("ws-one").child("open")) }
-        assert !a.is_folded("one") && a.areas[a.at].owner == "one"
-    }
-    let b = live_app()
-    send(mut b, .Pick { id: "one" })
-    send(mut b, .Fold { id: "one" })
-    send(mut b, .Pick { id: "one" })
-    assert b.is_folded("one") && b.workspace == "one"
-}
-
-test "the sidebar goes away whole, and its button stays with what matters most" {
-    let a = live_app()
-    send(mut a, .Hover { text: "Hide sidebar  Ctrl+B", rect: ui.Rect { x: 230.0, y: 8.0, w: 28.0, h: 28.0 } })
-    send(mut a, .Rail)
-    assert a.stage().x == 0.0 && a.tip.is_empty()
-    // s1 is open and says so itself, so it is about s2.
-    assert a.alarm() == .Some(("Needs you", BLUE, "s2"))
-    provide { ui.WindowHost } { host_click(mut a, 8.0 + 14.0, 22.0, 0) }
-    assert a.rail
-    send(mut a, .Rail)
-    provide { ui.WindowHost } { host_click(mut a, 8.0 + 32.0 + 30.0, 22.0, 0) }
-    assert a.areas[a.at].owner == "s2"
-    a.link = .Lost
-    assert a.alarm() == .Some(("Offline", BAD, ""))
-}
-
 test "the names under the message box share the room there is" {
     // Each one shown takes 18 more, for the button around it.
     assert chat_names(354.0, [80.0, 90.0, 40.0]) == [80.0, 90.0, 40.0]
@@ -493,22 +414,6 @@ test "drivers have a name of their own" {
     }
 }
 
-test "a thread starts with the usual driver, or one picked from the menu" {
-    let a = live_app()
-    send(mut a, .Pick { id: "one" })
-    // The + in the row of a folder asks which one.
-    send(mut a, .PickSpace { id: "ptc" })
-    let plus = row_id("ws-one").child("end").child("new")
-    provide { ui.WindowHost } { host_press(mut a, plus, 0, .Some(row_id("ws-one"))) }
-    assert a.menu is .Some(m) && m.kind == .Thread && a.todo.is_empty()
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert sent(a) == "{\"action\":\"thread.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New thread\",\"mode\":\"full-access\"}\n"
-    let b = live_app()
-    send(mut b, .Pick { id: "one" })
-    send(mut b, .NewThread { workspace: "one", driver: "antigravity" })
-    assert sent(b).contains("\"driver\":\"antigravity\"") && b.menu is .None
-}
-
 /// Something in the chat of the focused pane.
 fn in_chat(a: App, path: Vec<str>) -> ui.Id {
     let id = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("chat")
@@ -519,7 +424,7 @@ fn in_chat(a: App, path: Vec<str>) -> ui.Id {
 test "Stop shows while a thread runs, and asks Core to stop it" {
     let a = live_app()
     send(mut a, .PickThread { id: "s5" })
-    for w in [1440.0f32, RAIL_W + 1.0 + 240.0] {
+    for w in [1440.0f32, 320.0] {
         a.todo = []
         a.w = w
         a.tend()

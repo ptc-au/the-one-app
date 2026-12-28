@@ -61,6 +61,8 @@ fn people_settings(a: App, mut v: ui.View<Msg>, w: f32) {
             if !stays { quiet(mut v, "remove", "Remove", .PersonRemove { id: p.id.clone() }) }
         }
     }
+    let all = a.world.home()
+    if a.may_share(all) { v.row("invite", ui.Box { w: .Fill, h: px(40.0), align: .Center }) { mut v => quiet(mut v, "b", "Invite someone", .Share { target: all }) } }
     heading(mut v, "h-groups", "Groups")
     for g in a.world.groups {
         v.row("group-${g.id}", ui.Box { w: .Fill, h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -77,7 +79,7 @@ fn people_settings(a: App, mut v: ui.View<Msg>, w: f32) {
             }
         }
     }
-    v.row("new-group", ui.Box { w: .Fill, h: px(40.0), align: .Center }) { mut v => quiet(mut v, "b", "+ New group", .Name { kind: GROUP }) }
+    v.row("new-group", ui.Box { w: .Fill, h: px(40.0), align: .Center }) { mut v => quiet(mut v, "b", "New Group", .NewGroup) }
 }
 
 /// The groups that what is being shared isn't shared with yet, as far as they fit what is typed.
@@ -116,13 +118,13 @@ fn App.rewind(mut a: App, thread: str, message: str) {
     let .Some(i) = a.world.thread_ix(thread) else { return }
     let .Some(n) = a.world.threads[i].turns.find_index({ t => t.id == message }) else { return }
     if !a.sure {
-        a.question = .Some(Question { title: "Rewind thread here?", body: "Later messages will be removed. Files on disk won't change, and the next reply starts a fresh agent session with recent messages from above.", yes: "Rewind", msg: .Rewind { thread: thread.clone(), message: message.clone() } })
+        a.question = .Some(Question { title: "Rewind channel here?", body: "Later messages will be removed. Files on disk won't change, and the next reply starts a fresh agent session with recent messages from above.", yes: "Rewind", msg: .Rewind { thread: thread.clone(), message: message.clone() } })
         return
     }
     a.core("thread.rewind", thread, ",\"keep_count\":${n + 1}")
 }
 /// The row of a message's menu that takes the thread back to it. When it can't, it says why.
 fn App.rewind_choice(a: App, s: Thread, message: str) -> Choice {
-    let why = if s.has_earlier { "This thread is too long" } else if a.can_stop(s) { "Stop the turn first" } else { "" }
+    let why = if a.is_channel(s.id) { "Use Start fresh in a channel" } else if s.has_earlier { "This channel is too long" } else if a.can_stop(s) { "Stop the turn first" } else { "" }
     Choice { label: "Rewind to here", note: why.clone(), msg: if why.is_empty() { .Some(.Rewind { thread: s.id.clone(), message: message.clone() }) } else { .None } }
 }

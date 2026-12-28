@@ -1,43 +1,8 @@
 /// Renaming, archiving, code files, sending commits off, devices, and other things that used to surprise people.
 namespace one.shell
 
-fn in_rail(id: str) -> ui.Id { row_id(id) }
 fn runs_now(mut a: App, id: str) { for s in mut a.world.threads { if s.id == id { s.status = "running" } }; a.settle() }
 fn copied(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .CopyText { text } { out.push(text.clone()) } }; out }
-
-test "a rename is kept by a press anywhere else, and Escape only ends the rename" {
-    let a = live_app()
-    send(mut a, .PickThread { id: "s1" })
-    send(mut a, .Rename { thread: "s1" })
-    send(mut a, .Renaming { text: "Better name" })
-    // The mark of its agent stays where it was.
-    let row = in_rail("thread-s1").child("name")
-    assert place_of(a, row) is .Some(_) && a.renaming is .Some(_)
-    a.todo = []
-    // An empty part of the sidebar.
-    provide { ui.WindowHost } { host_click(mut a, 60.0, a.h - 6.0, 0) }
-    assert a.renaming is .None && sent(a).contains("\"action\":\"thread.rename\",\"id\":\"s1\",\"title\":\"Better name\"")
-    // So does going somewhere else, and a field that loses the keyboard.
-    for how in 0..3u64 {
-        let b = live_app()
-        send(mut b, .Rename { thread: "s1" })
-        send(mut b, .Renaming { text: "Better name" })
-        if how == 0 { send(mut b, .PickThread { id: "s2" }) } else if how == 1 { send(mut b, .Search { on: true }) } else { b.keys_moved(rename_field("s1")); b.keys_moved(ui.Id.none()) }
-        assert b.renaming is .None && sent(b).contains("\"title\":\"Better name\"")
-    }
-    // Escape while an agent works: the name goes back, and the agent works on. The next one stops it.
-    let c = live_app()
-    runs_now(mut c, "s1")
-    send(mut c, .PickThread { id: "s1" })
-    send(mut c, .Rename { thread: "s1" })
-    send(mut c, .Renaming { text: "Half a na" })
-    c.todo = []
-    send(mut c, .StopHere)
-    assert c.renaming is .None && sent(c).is_empty()
-    send(mut c, .Rename { thread: "s1" })
-    send(mut c, .Draft { thread: "s1", ev: on_page(.Key { key: .Escape, repeat: false }, 0.0) })
-    assert !sent(c).contains("thread.stop")
-}
 
 test "a turn that was stopped says so, and none of its tools still runs" {
     let tool = Tool { call_id: "c1", name: "Bash", kind: "command", title: "make", status: "running", input: "make" }
@@ -125,19 +90,6 @@ test "something archived opens to read, and only Restore brings it back" {
     a.world.things.retain({ t => t.id != "old-gh" })
     a.world.archived_things.push(Gone { id: "old-gh", workspace: "one", title: "Old link", at: NOW, kind: "link" })
     assert a.found("old link").any({ x => x.msg is .OpenArchived { id } && id == "old-gh" && x.note.starts_with("Archived") })
-}
-
-test "a right click on a folder has its own menu, and + the agents" {
-    let a = live_app()
-    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
-    let .Some(m) = a.menu.clone() else { assert false; return }
-    let .Some(p) = a.areas[a.at].pane(m.group) else { assert false; return }
-    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "Move to…", "Archive"]
-    a.menu = .None
-    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("end").child("new"), 0, .Some(in_rail("ws-one"))) }
-    assert a.menu is .Some(x) && x.kind == .Thread
-    let rows = menu_rows(a, a.menu ?? m, p)
-    assert rows[0].head && rows[0].label == "New thread"
 }
 
 test "commits that weren't sent off have a button, also when nothing else changed" {
@@ -264,7 +216,7 @@ test "a sign-in link signs in, only over a connection that is safe" {
 }
 
 test "small words are honest" {
-    assert ALWAYS_TIP == "For this thread"
+    assert ALWAYS_TIP == "For this channel"
     // A folded workspace has its arrow in every colour that it is drawn in.
     for rgb in [EDGE, T2] { assert icon_pairs().contains(("caret-right", rgb)) }
     let a = live_app()
@@ -281,19 +233,6 @@ test "small words are honest" {
     a.chats[c].problem = NOT_SENT.clone()
     a.is_back()
     assert a.chats[c].problem.is_empty()
-}
-
-test "a new server asks for its address first, and gets its name from that" {
-    let a = live_app()
-    send(mut a, .Name { kind: "mcp-server", workspace: "" })
-    assert a.naming_field() == ui.key("root").child("naming").child("mid").child("card").child("place").child("field") && place_of(a, a.naming_field()) is .Some(_)
-    send(mut a, .NamePlace { text: "https://www.example.com/a/b" })
-    assert a.naming is .Some(n) && n.name == "example.com"
-    send(mut a, .NameText { text: "Docs" })
-    send(mut a, .NamePlace { text: "https://other.example/" })
-    assert a.naming is .Some(n) && n.name == "Docs"
-    send(mut a, .NameDone)
-    assert sent(a).contains("\"name\":\"Docs\"") && sent(a).contains("https://other.example/")
 }
 
 test "a thread is in the search once" {

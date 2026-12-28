@@ -5,9 +5,10 @@ namespace one.shell
 /// Draws the window again and lets a tick pass, so that what waits for the keyboard gets it.
 fn after_tick(mut a: App, mut scene: ui.Scene<Msg>, mut win: ui.Window) {
     let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
-    // Over a button of the sidebar and away again, which has nothing to do with any pane.
-    for y in [22.0f32, 890.0] {
-        scene.input_with(mut a, .Move { x: RAIL_W - 22.0, y }, draw_main, scene_on_and_tick)
+    // Over two buttons of the Dock, which has nothing to do with any pane.
+    for x in [30.0f32, 86.0] {
+        let dock = a.dock_rect()
+        scene.input_with(mut a, .Move { x: dock.x + x, y: dock.y + 30.0 }, draw_main, scene_on_and_tick)
         let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
     }
     a.keys = scene.focused()
@@ -56,7 +57,7 @@ fn pane_of(a: App, is_it: |ViewRef| -> bool) -> u64 {
 }
 
 test "pressing anything but the terminal takes the keyboard away from it" {
-    for where in ["body", "tab", "chat", "thread", "workspace"] {
+    for where in ["body", "tab", "chat"] {
         let a = split_desk()
         let term = pane_of(a) { v => v is .Terminal { .. } }
         let code = pane_of(a) { v => v is .Diff { .. } }
@@ -73,7 +74,6 @@ test "pressing anything but the terminal takes the keyboard away from it" {
             let c = a.rect_of(if where == "chat" { pane_of(a) { v => v is .Chat { .. } } } else { code })
             let (x, y) = match where {
                 "tab" => (c.x + 40.0, c.y + 20.0), "chat" => (c.x + c.w / 2.0, c.y + 200.0)
-                "thread" | "workspace" => { let r = scene.rect_of(row_id(if where == "thread" { "thread-s3" } else { "ws-ptc" }).child("open")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; (r.x + 60.0, r.y + r.h / 2.0) }
                 _ => (c.x + c.w / 2.0, c.y + c.h * 0.6)
             }
             desk_press(mut a, mut scene, mut win, x, y)
@@ -100,7 +100,7 @@ test "pressing anything but the terminal takes the keyboard away from it" {
 }
 
 test "a press on any kind of page focuses its pane" {
-    for view in [ViewRef.Diff { repo: "/r" }, .Things { workspace: "one" }, .Settings, .Unit { thing: "linux-box" }, .Unit { thing: "skill" }, .Unit { thing: "repo" }] {
+    for view in [ViewRef.Diff { repo: "/r" }, .Home, .Settings, .Unit { thing: "linux-box" }, .Unit { thing: "skill" }, .Unit { thing: "repo" }] {
         let a = split_desk()
         let term = pane_of(a) { v => v is .Terminal { .. } }
         let code = pane_of(a) { v => v is .Diff { .. } }
@@ -115,26 +115,9 @@ test "a press on any kind of page focuses its pane" {
     }
 }
 
-test "Ctrl and a number goes to a Space from inside an editor too, and back to that editor" {
-    for (thing, raw) in [("skill", false), ("skill", true), ("repo", true)] {
-        let a = live_app()
-        send(mut a, .EditThing { id: thing.clone() })
-        send(mut a, .Raw { thing: thing.clone(), on: raw })
-        let before = views_here(a)
-        let field = a.box_id() ?? ui.Id.none()
-        let text = a.units[a.unit_ix(thing) ?? 0].edit.text.clone()
-        assert place_of(a, field) is .Some(_) && a.spaces()[2] == "family" && a.spaces()[3] == "ptc"
-        keys_on(mut a, field, .Char { ch: '3' }, CTRL)
-        assert a.space == "family" && views_here(a) != before
-        keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '4' }, CTRL)
-        assert a.space == "ptc" && views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
-    }
-}
-
 
 test "the answers to an approval stay in order in a narrow pane" {
     let a = live_app()
-    a.rail = false
     send(mut a, .PickThread { id: "s2" })
     for w in [900.0f32, 320.0, 293.0, 220.0, 160.0] {
         a.w = w
@@ -182,22 +165,6 @@ test "widgets that nobody set up yet are one line in the small window" {
     assert places(a, [list.child("setup")], draw_widgets)[0].w > 0.0
     a.world.widgets = []
     assert places(a, [list.child("setup")], draw_widgets)[0].w < 0.0
-}
-
-test "a new thread is on top of its workspace, in the demo too" {
-    let a = demo_app()
-    send(mut a, .PickThread { id: "s2" })
-    let body = "{\"action\":\"thread.new\",\"id\":\"one\",\"title\":\"New thread\",\"driver\":\"claude-code\"}"
-    a.now += 5000
-    a.world.pretend(node(body), a.now)
-    let made = a.world.threads[a.world.threads.len() - 1].id.clone()
-    a.settle()
-    assert a.world.threads[a.threads_in("one")[0]].id == made
-    // And before Core has it.
-    let b = live_app()
-    b.now += 5000
-    send(mut b, .NewThread { workspace: "one", driver: "" })
-    assert b.fresh is .Some(f) && b.world.threads[b.threads_in("one")[0]].id == f.id
 }
 
 test "an empty chat has a button to connect a computer" {
@@ -364,70 +331,7 @@ test "a model goes by its name, whichever id it was kept under" {
     assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
 }
 
-test "a workspace's page always has a way to make more, and doesn't repeat the sidebar" {
-    let a = live_app()
-    a.world.widgets = []
-    send(mut a, .Pick { id: "one" })
-    for things in [a.world.things.clone(), []] { for w in [1440.0f32, 720.0] {
-        a.w = w
-        a.world.things = things.clone()
-        a.settle()
-        let page = page_in(a, "things")
-        let at = if w > 1000.0 { "head" } else { "make" }
-        let r = places(a, [page.child(at).child("thread"), page.child(at).child("thing"), page.child("threads")], draw_main)
-        assert r[0].w > 0.0 && r[1].w > 0.0 && r[0].y == r[1].y && r[2].w < 0.0
-    } }
-}
-
-/// Core made the thread that was asked for, and the next snapshot has it.
-fn core_makes(mut a: App, id: str) {
-    a.answered("thread.new", "one", "", id)
-    a.todo = []
-    a.world.threads.retain({ s => a.fresh is .None || !(a.fresh is .Some(f) && f.id == s.id) })
-    a.world.threads.push(unused(id, a.now))
-    a.settle()
-}
-
-fn has_new(a: App) -> bool { a.world.threads.find_index({ s => s.title == NEW_TITLE }) is .Some(_) }
-
-test "a new thread nobody touched goes away when the person leaves it" {
-    // Core has it.
-    let a = live_app()
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    core_makes(mut a, "n1")
-    assert a.areas[a.at].owner == "n1" && has_new(a)
-    send(mut a, .PickThread { id: "s3" })
-    assert !has_new(a) && a.areas[a.at].owner == "s3" && a.undo is .None
-    assert sent(a).contains("{\"action\":\"thread.archive\",\"id\":\"n1\"}")
-    // Core is still making it.
-    let b = live_app()
-    send(mut b, .NewThread { workspace: "one", driver: "" })
-    b.todo = []
-    send(mut b, .PickThread { id: "s3" })
-    assert !has_new(b) && !sent(b).contains("thread.archive")
-    b.answered("thread.new", "one", "", "n1")
-    assert sent(b).contains("\"id\":\"n1\"") && b.want.is_empty()
-    // Something typed in it, set up, or open beside it keeps it.
-    for n in 0..3u64 {
-        let c = live_app()
-        send(mut c, .NewThread { workspace: "one", driver: "" })
-        core_makes(mut c, "n1")
-        if n == 0 { c.insert(.Draft { thread: "n1" }, "Hello") }
-        if n == 1 { send(mut c, .Config { thread: "n1", mode: "auto" }) }
-        if n == 2 { send(mut c, .CodeHere) }
-        send(mut c, .PickThread { id: "s3" })
-        assert has_new(c)
-    }
-    // One that Core made for someone else is not this window's to throw away.
-    let d = live_app()
-    d.world.threads.push(unused("n9", 5))
-    d.settle()
-    send(mut d, .PickThread { id: "n9" })
-    send(mut d, .PickThread { id: "s3" })
-    assert has_new(d)
-}
-
-test "a Thing someone else renamed has its new name in the tab and the sidebar" {
+test "a Thing someone else renamed has its new name in the tab" {
     let a = live_app()
     send(mut a, .EditThing { id: "skill" })
     let was = view_name(a, .Unit { thing: "skill" })

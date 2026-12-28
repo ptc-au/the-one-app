@@ -130,7 +130,7 @@ test "a slash offers the commands and skills of the thread's own folder" {
         a.want_paths("s1")
         assert asks(a) == [RepoWhat.Skills]
         a.repo_said(said.clone())
-        assert words(a) == ["ship-a-release", "tidy", "look", "deploy", "new", "code", "terminal", "model", "effort", "clear"]
+        assert words(a) == ["ship-a-release", "tidy", "look", "deploy", "new", "code", "terminal", "model", "effort"]
         a.keys_moved(a.box_id() ?? ui.Id.none())
         assert outline_of(a).contains("/deploy") && outline_of(a).contains("Cleans up")
         a.insert(.Draft { thread: "s1" }, "dep")
@@ -143,7 +143,7 @@ test "a slash offers the commands and skills of the thread's own folder" {
         a.chats[a.chat_ix("s1") ?? 0].draft = Edit { many: true }
         a.insert(.Draft { thread: "s1" }, "/")
         let all = words(a)
-        assert all.len() == 12 && all.contains("clear") && all.contains("s1") && all.contains("s30")
+        assert all.len() == 12 && all.contains("model") && all.contains("s1") && all.contains("s30")
     }
 }
 
@@ -200,20 +200,6 @@ test "the arrow after the ways to look at a checkout keeps off the last word" {
     assert found
 }
 
-test "a private folder has a lock in the sidebar and on the page of the folder it is in" {
-    let text = "{\"workspaces\":[{\"id\":\"top\",\"name\":\"Top\",\"parent\":\"\",\"private\":false},{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"top\",\"private\":false},{\"id\":\"mine\",\"name\":\"Mine\",\"parent\":\"home\",\"private\":true},{\"id\":\"ours\",\"name\":\"Ours\",\"parent\":\"home\",\"private\":false}],\"things\":[],\"threads\":[]}"
-    let a = App.start(World.parse(text)?)
-    a.link = .Live
-    a.now = NOW
-    assert [w.private for w in a.world.workspaces] == [false, false, true, false]
-    a.unfolded = ["home"]
-    send(mut a, .Pick { id: "home" })
-    for (id, has) in [("mine", true), ("ours", false)] {
-        for row in [row_id("ws-$id").child("open"), page_in(a, "things").child("inside").child("row-$id")] { assert place_of(a, row) is .Some(_); assert is_shown(a, row.child("face").child("private")) == has }
-    }
-    assert outline_of(a).contains("Mine, private") && outline_of(a).contains("Mine, Folder, private")
-}
-
 test "a model says which one it is, and an effort says that it is one" {
     for (name, want) in [("Default (Opus 5.6)", "Opus 5.6"), ("Default (Claude Opus 5.6)", "Claude Opus 5.6"), ("Default (recommended)", "Claude Code"), ("Default", "Claude Code"), ("Opus 5.6", "Opus 5.6"), ("Defaulter 2", "Defaulter 2")] { assert picked_name(name, "Claude Code") == want }
     let a = live_app()
@@ -258,19 +244,6 @@ test "an account that was removed leaves nothing on screen" {
     assert a.took_token(200, "{}") && !a.needs_token() && !a.ended
 }
 
-test "a folder that was open stays open when something else in the Space is opened" {
-    let a = full_app()
-    send(mut a, .OpenThing { id: "t2-3" })
-    let rows = a.rail_rows().len()
-    send(mut a, .OpenThing { id: "t0-1" })
-    assert !a.is_folded("f1") && !a.is_folded("f2") && a.rail_rows().len() == rows
-    // Its arrow still closes it.
-    send(mut a, .Fold { id: "f1" })
-    assert a.is_folded("f1")
-    send(mut a, .OpenThing { id: "t0-2" })
-    assert a.is_folded("f1")
-}
-
 test "Ctrl+K and Enter go back to the item before this one" {
     let a = live_app()
     no_secret(mut a)
@@ -298,18 +271,4 @@ test "a long match shows the words that were looked for" {
     let end = around(w, "$long needle-two", "needle-two", 200.0, 12.0)
     assert w.of(end, 12.0, SANS) <= 200.0 && w.of(end, 12.0, SANS) > 120.0 && end.ends_with("needle-two")
     assert around(w, "a needle", "needle", 200.0, 12.0) == "a needle" && around(w, long, "absent", 200.0, 12.0) == long
-}
-
-test "a new worktree is asked for with the first message, which names its branch" {
-    let a = live_app()
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert !sent(a).contains("\"prompt\"")
-    let cmds = ui.Cmds.new<Msg>()
-    a.set_worktree(a.areas[a.at].owner.clone(), true, mut cmds)
-    a.todo = []
-    let id = a.areas[a.at].owner.clone()
-    a.insert(.Draft { thread: id.clone() }, "Fix the login")
-    assert !sent(a).contains("Fix the login")
-    send(mut a, .Send { thread: id.clone() })
-    assert sent(a).contains("\"worktree\":true,\"prompt\":\"Fix the login\"")
 }

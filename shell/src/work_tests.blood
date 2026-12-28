@@ -90,12 +90,6 @@ test "the search in an editor marks every place it finds" {
     assert place_of(a, row.child("hit-0")) is .Some(_) && place_of(a, row.child("hit-1")) is .None
 }
 
-test "files are in the sidebar and in New Thing" {
-    let a = file_app(NOTES)
-    assert a.rail_in_view().contains("f")
-    assert NEW_THINGS[0].0 == "file"
-}
-
 // --- Code ---
 
 const TREE: [str; 5] = ["README.md", "src/z.ts", "src/lib/a.ts", "src/lib/b.ts", "zoo/a.ts"]
@@ -356,36 +350,6 @@ test "the message box says which model the agent runs" {
     assert a.agent_label(s) == "Claude Code · Opus 5.6" && a.agent_label(Thread { model: "sonnet", ..s.clone() }) == "Claude Code · Sonnet 5.6"
     a.world.catalog = []
     assert a.agent_label(s) == "Claude Code"
-}
-
-test "a new thread can work in a new worktree, which is made with its first message" {
-    let a = live_app()
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    core_makes(mut a, "n1")
-    send(mut a, .Config { thread: "n1", cwd: "/work/x" })
-    a.world.threads[thread_at(a, "n1")].cwd = "/work/x"
-    a.insert(.Draft { thread: "n1" }, "Fix it")
-    a.todo = []
-    send(mut a, .Worktree { thread: "n1", on: true })
-    let id = a.areas[a.at].owner.clone()
-    assert id != "n1" && a.world.thread_ix("n1") is .None && a.world.threads[thread_at(a, id)].worktree
-    assert chat_of(a, id).draft.text == "Fix it" && !sent(a).contains("thread.new")
-    send(mut a, .Send { thread: id.clone() })
-    assert sent(a).contains("\"action\":\"thread.new\"") && sent(a).contains("\"worktree\":true") && sent(a).contains("\"cwd\":\"/work/x\"")
-    core_makes(mut a, "n2")
-    assert a.areas[a.at].owner == "n2" && sent(a).contains("Fix it")
-    // It can be turned off again before that.
-    let b = live_app()
-    send(mut b, .NewThread { workspace: "one", driver: "" })
-    core_makes(mut b, "n1")
-    b.world.threads[thread_at(b, "n1")].cwd = "/work/x"
-    send(mut b, .Worktree { thread: "n1", on: true })
-    let id = b.areas[b.at].owner.clone()
-    send(mut b, .Worktree { thread: id.clone(), on: false })
-    b.insert(.Draft { thread: id.clone() }, "Hi")
-    b.todo = []
-    send(mut b, .Send { thread: id.clone() })
-    assert sent(b).contains("thread.new") && !sent(b).contains("worktree")
 }
 
 test "a split from last time can be clicked and typed in on both sides" {

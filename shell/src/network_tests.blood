@@ -29,23 +29,11 @@ test "a server is remembered once it let the person in, and forgotten when they 
     assert [x.server.clone() for x in a.networks] == ["http://127.0.0.1:8780"]
 }
 
-test "one network shows nothing about networks, and two show which one this is" {
-    let a = live_app()
-    let _ = a.add_network()
-    assert !switcher_labels(mut a).contains("Networks") && !switcher_labels(mut a).contains("This computer") && switcher_labels(mut a).contains("Add server…")
-    let b = two_networks()
-    assert switcher_labels(mut b) == ["Networks", "This computer", "one.example", "Spaces", "Global", "Andre", "Family", "PTC", "New Space", "Space settings", "App settings", "Add server…"]
-    let rows = b.menu_choices()
-    assert rows[1].on && rows[1].msg is .None && !rows[2].on && rows[2].msg is .Some(_)
-    // The demo has no server to go to.
-    assert !switcher_labels(mut demo_app()).contains("Add server…")
-}
-
 test "going to another network uses the token this computer has for it, and keeps what is on screen until it is let in" {
     let a = two_networks()
     send(mut a, .PickThread { id: "s1" })
     a.todo = []
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "one.example") }
+    send(mut a, .PickNetwork { server: ELSEWHERE })
     assert tokens_asked(a) == [(ELSEWHERE.clone(), "")] && a.menu is .None && a.token_busy && a.server == "http://127.0.0.1:8780" && a.areas[a.at].owner == "s1" && !a.needs_token()
     // A second press while it is on its way does nothing.
     send(mut a, .PickNetwork { server: ELSEWHERE })
@@ -89,22 +77,10 @@ test "after signing out, the other networks are one press away" {
 
 test "Add server asks for an address, and says what it is for" {
     let a = two_networks()
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "Add server…") }
+    send(mut a, .AddServer)
     assert a.needs_token() && a.server_text == .Some("") && outline_of(a).contains("Add server") && !outline_of(a).contains("Change server")
     send(mut a, .KeepServer)
     assert !a.needs_token() && !a.adding_server
     send(mut a, .ChangeServer)
     assert outline_of(a).contains("Change server")
-}
-
-test "Space settings and App settings are one press from the switcher" {
-    let a = live_app()
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "Space settings") }
-    assert a.menu is .Some(m) && m.kind == .Workspace && m.workspace == "ptc" && a.menu_choices().any({ x => x.label == "Change icon…" })
-    a.menu = .None
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "App settings") }
-    assert a.areas[a.at].current() is .Some(.Settings) && a.menu is .None
-    // Whoever can't change a Space has nothing to set in it.
-    for w in mut a.world.workspaces { w.role = "viewer" }
-    assert !switcher_labels(mut a).contains("Space settings") && switcher_labels(mut a).contains("App settings")
 }

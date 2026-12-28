@@ -1,4 +1,4 @@
-/// What a person does with a thread: write, answer, set it up, read back and start a new one.
+/// What a person does with a thread: write, answer, set it up and read back.
 namespace one.shell
 
 pub const DRAFT_PAD: f32 = 8.0
@@ -95,16 +95,23 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
     }
 }
 
-/// What else scrolls and has a thumb: the sidebar, the pages, and the list of changed files.
+/// What else scrolls and has a thumb: the pages, and the list of changed files.
 pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
-    let out: Vec<ui.Id> = if a.rail { [ui.key("root").child("frame").child("rail").child("list").child("tree")] } else { [] }
+    let out: Vec<ui.Id> = []
     if a.history is .Some(h) { out.push(history_rows()); out.push(history_text(h.at)) }
+    if a.shows_channels() { out.push(channel_rows()) }
     for (group, view) in a.areas[a.at].visible() {
         let .Some(id) = a.areas[a.at].view_id(group) else { continue }
         match view {
-            .Things { .. } => out.push(id.child("page").child("things"))
+            .Home => out.push(id.child("home").child("roll").child("pages"))
             .Unit { thing } => if a.is_machine(thing) { out.push(id.child("page").child("device")) } else if a.shows_detail(thing) { out.push(id.child("page").child("detail")) }
-            .Settings => out.push(id.child("page").child("settings"))
+            .Settings => {
+                let all = id.child("settings")
+                if a.part != .Plugins { out.push(all.child("roll").child("part-${a.part.icon()}")); continue }
+                // The list and the Plugin are side by side where there is room for both.
+                for x in [all.child("roll").child("list"), all.child("roll").child("plugin"), all.child("plugins").child("picks").child("roll").child("list"), all.child("plugins").child("roll").child("plugin")] { out.push(x) }
+            }
+            .BloodUi { .. } => out.push(id.child("page").child("roll").child("tree"))
             .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
             _ => ()
         }
@@ -151,115 +158,13 @@ fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if a.box_id() is .Some(id) { cmds.focus(id) }
 }
 
-// --- A new thread ---
-
-/// Whether nothing was ever said or set up in a thread, here or by an agent.
-fn App.is_unused(a: App, s: Thread) -> bool { s.title == NEW_TITLE && a.is_blank(s) }
-/// Whether nothing was said in a thread yet, whatever its name is. Core names the first one of an account after its agent.
-fn App.is_blank(a: App, s: Thread) -> bool {
-    let quiet = (s.status.is_empty() || s.status == "idle") && s.error.is_empty() && s.ask is .None && !s.has_earlier
-    if !quiet || !s.turns.is_empty() || !s.live_text.is_empty() || !s.live_thinking.is_empty() || !s.queued.is_empty() || !s.approvals.is_empty() || !s.quizzes.is_empty() || !s.helpers.is_empty() { return false }
-    match a.chat_ix(s.id) { .Some(c) => a.chats[c].draft.text.is_empty() && a.chats[c].files.is_empty() && a.chats[c].sending.is_empty() && a.chats[c].begun is .None, .None => true }
-}
-
-/// An unused thread in this workspace: the open one when it is that, else the newest. Empty when there is none.
-fn App.unused_in(a: App, workspace: str) -> str {
-    let best = ""
-    let last: u64 = 0
-    for s in a.world.threads {
-        if s.workspace != workspace || !a.is_unused(s) { continue }
-        if s.id == a.areas[a.at].owner { return s.id.clone() }
-        if best.is_empty() || s.updated_at > last { best = s.id.clone(); last = s.updated_at }
-    }
-    best
-}
-
-/// Shows a new thread at once and asks Core to make it. One that is still unused in this workspace is as good as new, so
-/// asking again only goes back to it.
-fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg>) {
-    a.menu = .None
-    if a.world.workspace_ix(workspace) is .None { return }
-    if !a.may_change(workspace) {
-        // A shared workspace that is only there to look at can't have one, so it starts at home.
-        let home = a.world.home()
-        if home != workspace && a.may_change(home) { a.new_thread(home, driver, mut cmds) } else { a.notice = "You can only look at ${a.place(workspace)}" }
-        return
-    }
-    if a.fresh is .Some(f) { let id = f.id.clone(); a.go_write(id, mut cmds); return }
-    let unused = a.unused_in(workspace)
-    if a.world.thread_ix(unused) is .Some(i) {
-        if !driver.is_empty() && driver != a.world.threads[i].driver { a.configure(unused, driver, "", "", "", "") }
-        a.fill_folder(unused)
-        a.go_write(unused, mut cmds)
-        return
-    }
-    let last = a.setup_of(workspace)
-    let usual = if driver.is_empty() { last.driver.clone() } else { driver }
-    // A model belongs to its agent.
-    if usual != last.driver { let r = a.recall(usual, a.first_device()); last.model = r.model.clone(); last.effort = r.effort.clone() }
-    let id = "fresh-${a.next_key}"
-    a.next_key += 1
-    let device = a.first_device()
-    // The folder this window was started for comes first.
-    let cwd = if a.has_repo && a.dir.starts_with("/") && (a.here.is_empty() || device == a.here) { a.dir.clone() } else if last.device == device { last.cwd.clone() } else { "" }
-    for t in a.world.things { if cwd.is_empty() && t.workspace == workspace && t.kind == "repo" { cwd = t.path.clone() } }
-    let s = Thread { id: id.clone(), workspace: workspace.clone(), title: NEW_TITLE.clone(), driver: move usual, device, model: last.model.clone(), effort: last.effort.clone(), mode: last.mode.clone(), cwd, status: "idle", updated_at: a.now }
-    a.fresh = .Some(s.clone())
-    a.untouched.push(id.clone())
-    a.world.threads.push(move s)
-    // The person just made it, so it does go to the top.
-    if a.rail_held { let rest = std.mem.take(mut a.rail_order); a.rail_order = [id.clone()]; for x in rest { a.rail_order.push(x.clone()) } }
-    a.go_write(id, mut cmds)
-    a.ask_fresh()
-}
-/// Goes to a thread with the keyboard in its message box, whatever was used last in the panes beside it.
-fn App.go_write(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
-    a.enter(thread)
-    if a.group_of_chat(thread) is .None { a.areas[a.at].show(.Chat { thread: thread.clone() }) }
-    if a.group_of_chat(thread) is .Some(g) { a.areas[a.at].focus(g) }
-    a.tend()
-    a.wants_keys = true
-    a.focus_box(mut cmds)
-}
-/// Gives a thread that has no folder yet the one this window was started for, and says whether it did.
-pub fn App.fill_folder(mut a: App, thread: str) -> bool {
-    let .Some(i) = a.world.thread_ix(thread) else { return false }
-    let s = a.world.threads[i]
-    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_blank(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return false }
-    let dir = a.dir.clone()
-    a.configure(thread, "", "", "", "", dir)
-    true
-}
-const NEW_TITLE: str = "New thread"
-
-/// How a new thread in a workspace starts: like the last one there, else as Settings says.
-fn App.setup_of(a: App, workspace: str) -> Setup {
-    let out = Setup { workspace: workspace.clone() }
-    for x in a.setups { if x.workspace == workspace { out = x.clone() } }
-    // An agent that isn't there any more is no use.
-    let offers = a.offers(a.first_device())
-    if !out.driver.is_empty() && offers.find_index({ o => o.driver == out.driver && o.ready }) is .None { out.driver = "" }
-    if out.driver.is_empty() { out.driver = a.prefs.driver.clone(); out.model = ""; out.effort = "" }
-    if out.mode.is_empty() { out.mode = a.prefs.mode.clone() }
-    out
-}
-
-/// Remembers how a thread is set up, for the next one in its workspace. `folder` is whether its folder counts too: that of a
-/// worktree is only for the thread it was made for.
-fn App.note_setup(mut a: App, thread: str, folder: bool) {
-    let .Some(i) = a.world.thread_ix(thread) else { return }
-    let s = a.world.threads[i].clone()
-    let was = Setup { workspace: s.workspace.clone() }
-    for x in a.setups { if x.workspace == s.workspace { was = x.clone() } }
-    let now = Setup { driver: s.driver.clone(), model: s.model.clone(), effort: s.effort.clone(), mode: s.mode.clone(), device: if folder { s.device.clone() } else { was.device.clone() }, cwd: if folder { s.cwd.clone() } else { was.cwd.clone() }, ..was }
-    a.setups.retain({ x => x.workspace != s.workspace })
-    a.setups.push(move now)
-    if folder && !s.cwd.is_empty() {
-        a.recent.retain({ x => !(x.0 == s.device && x.1 == s.cwd) })
-        let old = std.mem.take(mut a.recent)
-        a.recent = [(s.device.clone(), s.cwd.clone())]
-        for x in old { if a.recent.len() < RECENT_KEPT { a.recent.push(x.clone()) } }
-    }
+/// Remembers a folder that a thread was given, for the list of folders.
+fn App.note_folder(mut a: App, device: str, cwd: str) {
+    if cwd.is_empty() { return }
+    a.recent.retain({ x => !(x.0 == device && x.1 == cwd) })
+    let old = std.mem.take(mut a.recent)
+    a.recent = [(device.clone(), cwd.clone())]
+    for x in old { if a.recent.len() < RECENT_KEPT { a.recent.push(x.clone()) } }
 }
 const RECENT_KEPT: u64 = 24
 
@@ -271,119 +176,6 @@ pub fn App.recent_folders(a: App, device: str) -> Vec<str> {
     order.sort_by({ x, y => a.world.threads[y].updated_at.cmp(a.world.threads[x].updated_at) })
     for i in order { let s = a.world.threads[i]; if s.device == device && !s.cwd.is_empty() && !s.cwd.contains("/worktrees/") && !out.contains(s.cwd) { out.push(s.cwd.clone()) } }
     out
-}
-
-/// Has a new thread work in a git worktree of its own, or in the folder itself again. One that Core already made can't
-/// move, so another one takes its place. The worktree is only made with the first message, so none is made for nothing.
-fn App.set_worktree(mut a: App, thread: str, on: bool, mut cmds: ui.Cmds<Msg>) {
-    a.menu = .None
-    let .Some(i) = a.world.thread_ix(thread) else { return }
-    if a.world.threads[i].worktree == on { return }
-    if !(a.fresh is .Some(f) && f.id == thread && a.fresh_failed) {
-        if !a.is_new(a.world.threads[i]) { return }
-        let id = "fresh-${a.next_key}"
-        a.next_key += 1
-        let s = Thread { id: id.clone(), status: "idle", updated_at: a.now, ..a.world.threads[i].clone() }
-        // What was typed and attached comes along.
-        let kept: Option<Chat> = if a.chat_ix(thread) is .Some(c) { .Some(Chat { thread: id.clone(), draft: a.chats[c].draft.clone(), files: a.chats[c].files.clone() }) } else { .None }
-        if a.chat_ix(thread) is .Some(c) { a.chats[c].draft = Edit { many: true }; a.chats[c].files = [] }
-        if !a.untouched.contains(thread) { a.untouched.push(thread.clone()) }
-        a.world.threads.push(move s)
-        a.enter(id)
-        a.drop_untouched()
-        a.fresh = .Some(a.world.threads[a.world.thread_ix(id) ?? 0].clone())
-        a.fresh_failed = true
-        a.untouched.push(id.clone())
-        a.chats.retain({ c => c.thread != id })
-        if kept is .Some(c) { a.chats.push(c.clone()) }
-        i = a.world.thread_ix(id) ?? return
-    }
-    a.world.threads[i].worktree = on
-    a.fresh = .Some(a.world.threads[i].clone())
-    a.rev += 1
-    a.tend()
-    a.focus_box(mut cmds)
-}
-/// Whether nothing was said in a thread yet, though something may be typed.
-fn App.is_new(a: App, s: Thread) -> bool { s.title == NEW_TITLE && !s.is_running() && s.turns.is_empty() && s.queued.is_empty() && !s.has_earlier }
-
-/// Takes away the new threads of this window that nobody touched, once the person is somewhere else.
-fn App.drop_untouched(mut a: App) {
-    let here = a.areas[a.at].owner.clone()
-    let (keep, drop): (Vec<str>, Vec<str>) = ([], [])
-    for id in a.untouched {
-        if id != here && a.world.thread_ix(id) is .Some(_) {
-            if a.is_untouched(id) { drop.push(id.clone()) }
-        } else if id == here { keep.push(id.clone()) }
-    }
-    a.untouched = move keep
-    for id in drop {
-        if a.fresh is .Some(f) && f.id == id {
-            a.fresh = .None
-            a.asked = .None
-            let was = a.todo.len()
-            a.todo.retain({ job => !(job is .Core { action, .. } && action == "thread.new") })
-            // Core has it already, is still making it, was never asked or said no.
-            if !a.want.is_empty() { let made = std.mem.take(mut a.want); a.discard_thread(made) } else if a.todo.len() == was && !a.fresh_failed { a.unwanted += 1 }
-            a.fresh_failed = false
-        } else { a.discard_thread(id) }
-        a.world.threads.retain({ s => s.id != id })
-        let at = a.areas[a.at].owner.clone()
-        a.areas.retain({ x => x.owner != id })
-        a.at = a.area_ix(at) ?? 0
-        a.chats.retain({ c => c.thread != id })
-        a.rev += 1
-    }
-}
-
-/// Something said in a new thread, or anything opened beside its chat, makes it the person's.
-fn App.is_untouched(a: App, id: str) -> bool {
-    let alone = match a.area_ix(id) { .Some(n) => a.areas[n].views().len() == 1, .None => true }
-    alone && a.untouched.contains(id) && a.world.thread_ix(id) is .Some(i) && a.is_unused(a.world.threads[i])
-}
-fn App.discard_thread(mut a: App, id: str) {
-    a.discarded.push(id.clone())
-    a.core("thread.archive", id, "")
-}
-
-fn App.ask_fresh(mut a: App) {
-    let .Some(f) = a.fresh.clone() else { return }
-    let more = ""
-    if f.worktree {
-        more.push(",\"worktree\":true")
-        // Core names the branch after what the first message says.
-        if a.chat_ix(f.id) is .Some(c) && !a.chats[c].sending.is_empty() { more.push(",\"prompt\":${quoted(a.chats[c].sending)}") }
-    }
-    for (key, value) in [("model", f.model.clone()), ("effort", f.effort.clone()), ("mode", f.mode.clone()), ("cwd", f.cwd.clone())] { if !value.is_empty() { more.push(",\"$key\":${quoted(value)}") } }
-    a.core("thread.new", f.workspace, ",\"driver\":${quoted(f.driver)},\"title\":${quoted(f.title)}$more")
-    a.asked = .Some(move f)
-}
-
-/// What Core still has to hear: nothing when it is what it was.
-fn changed(was: str, now: str) -> str { if was == now { "" } else if now.is_empty() { AS_USUAL.clone() } else { now.clone() } }
-
-/// Hands what was typed in a new thread over to the real one once a snapshot has it. Until then the new one stays.
-fn App.adopt_fresh(mut a: App) {
-    let .Some(f) = a.fresh.clone() else { return }
-    if a.want.is_empty() || a.world.thread_ix(a.want) is .None {
-        if a.world.thread_ix(f.id) is .None && a.world.workspace_ix(f.workspace) is .Some(_) { a.world.threads.push(f.clone()) }
-        return
-    }
-    let id = std.mem.take(mut a.want)
-    a.fresh = .None
-    a.world.threads.retain({ s => s.id != f.id })
-    for x in mut a.areas { x.rename(f.id, id) }
-    for x in mut a.untouched { if x == f.id { x = id.clone() } }
-    for x in mut a.rail_order { if x == f.id { x = id.clone() } }
-    let send = false
-    for c in mut a.chats { if c.thread == f.id { c.thread = id.clone(); if !c.sending.is_empty() { c.sending = ""; send = true } } }
-    if a.renaming is .Some((r, _)) && r == f.id { a.renaming = .None }
-    // What was picked while Core was making it.
-    if std.mem.take(mut a.asked) is .Some(old) {
-        // Another agent without a model was meant to have none.
-        a.configure(id, changed(old.driver, f.driver), if old.driver != f.driver && f.model.is_empty() { AS_USUAL.clone() } else { changed(old.model, f.model) }, changed(old.effort, f.effort), changed(old.mode, f.mode), changed(old.cwd, f.cwd))
-    }
-    if send { a.post(id) }
 }
 
 // --- Writing ---
@@ -432,20 +224,11 @@ fn App.post(mut a: App, thread: str) {
     a.chats[c].sent_files = [f.key.clone() for f in a.chats[c].files]
     a.chats[c].problem = ""
     a.chats[c].sending = a.chats[c].draft.text.clone()
-    a.note_setup(thread, a.fresh is .Some(f) && f.id == thread)
-    if a.fresh is .Some(f) && f.id == thread {
-        // It goes out as soon as the thread is there.
-        let asked = false
-        for job in a.todo { if job is .Core { action, .. } && action == "thread.new" { asked = true } }
-        if a.fresh_failed && !asked { a.fresh_failed = false; a.ask_fresh() }
-        a.begin_turn(thread)
-        return
-    }
     let whole = with_files(text, a.chats[c].files)
     a.begin_turn(thread)
     // Core still has the old mode, so it hears first which one shows here.
     if a.world.thread_ix(thread) is .Some(i) && a.world.threads[i].old_mode { a.world.threads[i].old_mode = false; a.core("thread.set", thread, ",\"mode\":${quoted(a.world.threads[i].mode)}") }
-    a.core("thread.send", thread, ",\"text\":${quoted(whole)}")
+    a.core(a.send_as(thread), thread, ",\"text\":${quoted(whole)}")
 }
 
 /// Shows a message's turn as running right away, so that it can be stopped before Core has said a word about it.
@@ -490,6 +273,8 @@ fn App.keep_begun(mut a: App) {
     for c in mut a.chats {
         let .Some(b) = c.begun.clone() else { continue }
         let .Some(i) = a.world.thread_ix(c.thread) else { continue }
+        // Still the mark made here: what settles now is something else, such as the channels, and Core said nothing new.
+        if a.world.threads[i].is_running() && a.world.threads[i].started_at == b.at { continue }
         if a.now >= b.at + BEGUN_MS || a.world.threads[i].took(b) { c.begun = .None; continue }
         c.begun = .Some(Begun { status: a.world.threads[i].status.clone(), error: a.world.threads[i].error.clone(), ..b.clone() })
         a.world.threads[i].status = "running"
@@ -517,7 +302,6 @@ pub fn stopped_turn(thread: str, message: str) -> str { "$thread/turn:$message" 
 
 /// Ends the turn that runs. The tools it cuts short were stopped by the person, and didn't fail.
 fn App.stop(mut a: App, thread: str) {
-    if a.fresh is .Some(f) && f.id == thread && a.chat_ix(thread) is .Some(c) { a.chats[c].sending = ""; a.end_turn(c); return }
     if a.world.thread_ix(thread) is .Some(i) {
         for mark in stop_marks(a.world.threads[i]) { if !a.halted.contains(mark) { a.halted.push(mark.clone()) } }
         a.cut_card(i)
@@ -591,7 +375,7 @@ fn App.send_now(mut a: App, thread: str) {
     if !wait.is_empty() { a.chats[c].problem = wait; return }
     a.chats[c].problem = ""
     a.stop(thread)
-    a.chats[c].steer = !(a.fresh is .Some(f) && f.id == thread)
+    a.chats[c].steer = true
 }
 
 /// What Core itself says it took out of the queue, when it does. It knows better than what was last seen here.
@@ -624,7 +408,7 @@ fn App.take_back(mut a: App, c: u64) {
     if !steer { a.give_back(c, lost); return }
     a.post(thread)
     if a.chats[c].sending.is_empty() { a.give_back(c, lost); return }
-    for text in lost { a.core("thread.send", thread, ",\"text\":${quoted(text)}"); a.chats[c].again.push(text.clone()) }
+    for text in lost { a.core(a.send_as(thread), thread, ",\"text\":${quoted(text)}"); a.chats[c].again.push(text.clone()) }
 }
 
 /// Puts messages back in the message box, over what is written there by now, with the files that went with them.
@@ -741,14 +525,14 @@ fn App.show_found(mut a: App, thread: str) {
     } } }
 }
 
-/// Notes which threads finished out of sight, so that the sidebar can say so.
+/// Notes which threads finished out of sight, so that the list of channels can say so.
 fn App.note_finished(mut a: App) {
     let now = [s.id.clone() for s in a.world.threads if s.is_running()]
     let needs = [s.id.clone() for s in a.world.threads if needs_you(s)]
     // Only what happened since the last look is news, and only while the person looks at something else.
     if a.needing is .Some(before) && !a.front { for s in a.world.threads {
         let word = if needs.contains(s.id) && !before.contains(s.id) { "Needs you" } else if a.running.contains(s.id) && !now.contains(s.id) && !needs.contains(s.id) { "Finished" } else { continue }
-        a.todo.push(.Notify { title: s.title.clone(), body: "$word · ${a.place(s.workspace)}" })
+        a.todo.push(.Notify { title: a.thread_name(s.id), body: word })
     } }
     a.needing = .Some(move needs)
     for id in a.running { if !now.contains(id) && !a.finished.contains(id) { a.finished.push(id.clone()) } }
@@ -763,7 +547,7 @@ fn App.retry(mut a: App, thread: str) {
     if last.is_empty() { return }
     if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = "" }
     a.begin_turn(thread)
-    a.core("thread.send", thread, ",\"text\":${quoted(last)}")
+    a.core(a.send_as(thread), thread, ",\"text\":${quoted(last)}")
 }
 
 fn App.allow_folder(mut a: App, thread: str) {
@@ -795,46 +579,29 @@ pub fn App.is_back(mut a: App) { for c in mut a.chats { if c.problem == NOT_SENT
 pub const NO_SERVER: str = "There is no connection to the server."
 
 /// Core answered an action. `problem` is empty when it worked, and `made` is the id of something new.
-pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
+pub fn App.answered(mut a: App, asked: str, id: str, problem: str, made: str) {
     let ok = problem.is_empty()
-    if action == "thread.new" {
-        if a.unwanted > 0 { a.unwanted -= 1; if ok { a.discard_thread(made) }; return }
-        if ok { a.want = made.clone(); return }
-        a.fresh_failed = true
-        if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This thread couldn't start. $problem"; a.chats[c].sending = ""; a.end_turn(c) } else { a.notice = problem.clone() }
-        return
-    }
-    if action == "thread.favorite" || action == "thing.favorite" { a.favorite_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "workspace.home" { a.home_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "workspace.new" && a.move_made(id, problem, made) { return }
-    if action == "workspace.new" || action == "thing.new" {
-        if ok { a.naming = .None; a.goal = made.clone(); return }
+    // A message is a message, to a channel or to anything else.
+    let action: str = if asked == "channel.send" { "thread.send" } else { asked.clone() }
+    if a.is_channel(id) { a.demo_said(id); a.feeds.stale("$CHANNEL_FEED$id"); a.feeds.stale(CHANNELS) }
+    if action == "channel.new" {
+        if ok { a.naming = .None; a.want = made.clone(); a.feeds.stale(CHANNELS); return }
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }) } else { a.notice = problem.clone() }
         return
     }
-    if action == "workspace.rename" || action == "thing.rename" || action == "group.new" {
+    if action == "thing.rename" || action == "group.new" || (action == "thread.rename" && a.naming is .Some(_)) {
         if ok { a.naming = .None; a.wants_keys = true; return }
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }); return }
     }
-    if action == "thread.archive" && a.discarded.contains(id) { a.discarded.retain({ x => x != id }); return }
-    if !ok && (action == "thread.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
+    if !ok && (action == "thread.archive" || action == "thing.delete") { a.undo = .None }
     if !ok && (action == "thread.unarchive" || action == "thing.restore") { a.goal = ""; a.undo = .None }
     if !ok && action == "thing.delete" && a.unit_ix(id) is .Some(u) { a.units[u].let_go = false }
-    if action == "thing.move" {
-        let n = a.moving.find_index({ x => x.0 == id })
-        let to = match n { .Some(i) => a.moving[i].1.clone(), .None => "" }
-        a.moving.retain({ x => x.0 != id })
-        if ok { a.say_done("Moved to ${a.place(to)}") } else { a.notice = problem.clone() }
-        return
-    }
     if action == "grant.approve" || action == "grant.revoke" { if !ok { a.notice = problem.clone() }; return }
     if action == "device.allow_folder" { a.folder_allowed(id, problem); return }
     if action == "attach.folder" { a.folder_made(id, problem, made); return }
     if action == "file.read" { a.file_unread(id, problem); return }
     if action == "thing.revert" { a.reverted(id, problem); return }
     if a.unit_ix(id) is .Some(u) && a.units[u].file && (action == "thing.save" || action == "file.write") { a.file_answered(id, action, problem, made); return }
-    if action == RUN_ON { a.runs_on(id, problem); return }
     if action == "oauth.start" || action == "oauth.client" { a.google_said(action, id, problem, made); return }
     if action == "thing.save" && a.unit_ix(id) is .Some(u) {
         a.units[u].problem = problem.clone()
@@ -890,7 +657,6 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
             a.chats[c].files.retain({ f => !gone.contains(f.key) })
             a.chats[c].draft = Edit { text: rest.clone(), at: rest.len(), mark: rest.len(), many: true }
             a.todo.push(.Scroll { hop: .End })
-            a.name_after(id, sent)
         }
     }
     if ok { return }
@@ -906,21 +672,6 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     let visible = false
     for (_, view) in a.areas[a.at].visible() { if view is .Chat { thread } && thread == id { visible = true } }
     if visible { a.chats[c].problem = if action == "thread.send" { "Not sent. $problem" } else { problem.clone() } } else { a.notice = problem.clone() }
-}
-
-/// A thread nobody named is called after its first message.
-fn App.name_after(mut a: App, thread: str, text: str) {
-    let .Some(i) = a.world.thread_ix(thread) else { return }
-    if a.world.threads[i].title != NEW_TITLE { return }
-    let one = first_line(text)
-    let title = if one.len() <= 48 { one } else {
-        let cut = one[0..one.floor_char_boundary(48)].clone()
-        let at = try { std.text.rfind(cut, " ")? } catch { _ => cut.len() }
-        "${cut[0..if at > 20 { at } else { cut.len() }]}…"
-    }
-    if title.is_empty() { return }
-    a.world.threads[i].title = title.clone()
-    a.core("thread.rename", thread, ",\"title\":${quoted(title)}")
 }
 
 /// Which number key made this text while Alt was down, from 0. A Mac's Option key turns each into a sign.
@@ -1162,8 +913,8 @@ fn App.configure(mut a: App, thread: str, driver: str, picked: str, hard: str, m
     if !cwd.is_empty() { a.world.threads[i].cwd = cwd.clone() }
     if !driver.is_empty() || !model.is_empty() || !effort.is_empty() { a.note_recall(i) }
     if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = "" }
-    a.note_setup(thread, !cwd.is_empty())
-    if a.fresh is .Some(f) && f.id == thread { a.fresh = .Some(a.world.threads[i].clone()); return }
+    let device = a.world.threads[i].device.clone()
+    a.note_folder(device, cwd)
     a.core("thread.set", thread, rest)
 }
 
@@ -1249,42 +1000,6 @@ pub fn mode_mark(id: str) -> (str, str) {
         "approval-required" | "default" | "manual" => ("Ask", "Asks before each change")
         _ => (capital(id.replace("-", " ")), "")
     }
-}
-
-/// The threads of a workspace, the last used one first.
-fn App.threads_in(a: App, workspace: str) -> Vec<u64> {
-    let out = [i for i in 0..a.world.threads.len() if a.world.threads[i].workspace == workspace]
-    if a.rail_held {
-        // One that came since goes below the ones that were there.
-        let at = [(i, a.rail_order.find_index({ x => x == a.world.threads[i].id }) ?? std.u64.MAX) for i in out]
-        at.sort_by({ x, y => x.1.cmp(y.1).then(a.world.threads[y.0].updated_at.cmp(a.world.threads[x.0].updated_at)).then(x.0.cmp(y.0)) })
-        return [x.0 for x in at]
-    }
-    out.sort_by({ x, y => a.world.threads[y].updated_at.cmp(a.world.threads[x].updated_at).then(x.cmp(y)) })
-    out
-}
-
-/// The pointer came over the sidebar, or left it. Whether that changes anything on screen.
-pub fn App.hold_rail(mut a: App, over: bool) -> bool {
-    if over == a.rail_held { return false }
-    let was = a.rail_threads()
-    a.rail_order = []
-    if over { for w in a.world.workspaces { for i in a.threads_in(w.id) { a.rail_order.push(a.world.threads[i].id.clone()) } } }
-    a.rail_held = over
-    was != a.rail_threads()
-}
-
-/// The threads in the order of the sidebar: favorites, what is right in the Space, and those in open folders.
-fn App.rail_threads(a: App) -> Vec<str> {
-    let out = [a.item_id(x) for x in a.favorites() if x is .Thread { .. }]
-    for x in a.root_items() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
-    for w in a.folders_in(a.space) { a.threads_below(a.world.workspaces[w].id, 1, mut out) }
-    out
-}
-fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
-    if a.is_folded(workspace) || depth > DEEPEST { return }
-    for i in a.threads_in(workspace) { out.push(a.world.threads[i].id.clone()) }
-    for w in a.folders_in(workspace) { a.threads_below(a.world.workspaces[w].id, depth + 1, mut out) }
 }
 
 /// Opens the terminal, or puts it away. What runs in it goes on, and it comes back as it was.

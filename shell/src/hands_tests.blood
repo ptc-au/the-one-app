@@ -52,7 +52,7 @@ test "a notch of the wheel goes three lines, and a trackpad as far as the finger
     assert a.paced(24.0) == 24.0
 }
 
-test "a notch over a chat, the sidebar or a list moves it, whatever is under the pointer" {
+test "a notch over a chat moves it, whatever is under the pointer" {
     let a = live_app()
     a.is_mac = false
     a.h = 420.0
@@ -60,7 +60,7 @@ test "a notch over a chat, the sidebar or a list moves it, whatever is under the
     a.todo = []
     let win = ui.Window.headless(.Dark)
     let scene = open_scene(a, mut win)
-    for x in [RAIL_W / 2.0, a.w / 2.0] {
+    for x in [a.w / 2.0] {
         scene.input_with(mut a, .Move { x, y: 200.0 }, draw_main, scene_on)
         scene.input_with(mut a, .Wheel { x, y: 200.0, dy: 24.0 }, draw_main, scene_on)
         let far: f32 = 0.0
@@ -78,7 +78,7 @@ test "a notch over a chat, the sidebar or a list moves it, whatever is under the
 
 test "a notch is three lines in a terminal, and a trackpad adds up" {
     let a = live_app()
-    send(mut a, .NewTerminal)
+    send(mut a, .AddTerminal { group: a.areas[a.at].focused })
     let t = a.terms.len() - 1
     let line = a.terms[t].pane.metrics.cell_h
     assert a.terms[t].wheel_lines(24.0, false, false) == 3 && a.terms[t].wheel_lines(-48.0, false, false) == -6
@@ -209,29 +209,8 @@ test "the search bar never lies over the first line" {
     }
 }
 
-test "move finds Move and not Archive" {
-    let a = live_app()
-    send(mut a, .PickThread { id: "s1" })
-    let first = a.found("move")[0].clone()
-    assert first.title == "Move thread to…" && first.msg is .MoveOpen { id } && id == "s1"
-    let thing = a.world.things.find_index({ t => t.kind != DEVICE && a.may_change(t.id) && is_note(t.kind) }) ?? 0
-    send(mut a, .OpenThing { id: a.world.things[thing].id.clone() })
-    assert a.found("move")[0].msg is .MoveOpen { .. }
-}
-
 test "the home folder has a name of its own" {
     assert folder_label("~") == "Home" && folder_label("~/one") == "one" && folder_label("/srv/app") == "app"
-}
-
-test "a private folder and a private Space have a lock" {
-    let a = live_app()
-    send(mut a, .PickSpace { id: "ptc" })
-    let top = ui.key("root").child("frame").child("rail").child("top").child("name").child("face").child("private")
-    let folder = row_id("ws-one").child("open").child("face").child("private")
-    for private in [false, true] {
-        for w in mut a.world.workspaces { if w.id == "one" || w.id == "ptc" { w.private = private } }
-        assert (place_of(a, top) is .Some(_)) == private && (place_of(a, folder) is .Some(_)) == private
-    }
 }
 
 test "the page for a pull request, from every way to write a remote" {
@@ -305,8 +284,8 @@ fn owner_app() -> App {
 
 test "the owner sees people and groups in Settings, and nobody else does" {
     let a = owner_app()
-    send(mut a, .Show { view: .Settings })
-    let page = page_in(a, "settings")
+    send(mut a, .Section { part: .Groups })
+    let page = part_in(a)
     assert place_of(a, page.child("person-u2").child("remove")) is .Some(_) && place_of(a, page.child("person-u3")) is .None
     // Nobody takes themselves out by accident.
     assert place_of(a, page.child("person-u1")) is .Some(_) && place_of(a, page.child("person-u1").child("remove")) is .None
@@ -332,7 +311,7 @@ test "removing someone asks first, and a group gets and loses people" {
     send(mut a, .GroupTake { group: "g1", user: "u1" })
     assert core_jobs(a) == [("group.add", "g1"), ("group.take", "g1")]
     a.todo = []
-    send(mut a, .Name { kind: GROUP })
+    send(mut a, .NewGroup)
     send(mut a, .NameText { text: "Editors" })
     send(mut a, .NameDone)
     assert sent(a).contains("\"action\":\"group.new\"") && sent(a).contains("Editors")
@@ -373,7 +352,7 @@ test "a thread goes back to a message once the person is sure" {
     assert !a.message_rows("s1", said).any({ c => c.label == "Rewind to here" })
     a.todo = []
     send(mut a, .Rewind { thread: "s1", message: "m3" })
-    assert a.question is .Some(q) && q.title == "Rewind thread here?" && q.body.starts_with("Later messages will be removed.") && sent(a).is_empty()
+    assert a.question is .Some(q) && q.title == "Rewind channel here?" && q.body.starts_with("Later messages will be removed.") && sent(a).is_empty()
     send(mut a, .Confirm)
     assert core_jobs(a) == [("thread.rewind", "s1")] && sent(a).contains("\"keep_count\":3")
     a.answered("thread.rewind", "s1", "The device is offline", "")

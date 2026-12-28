@@ -28,10 +28,15 @@ test "every mark that is drawn is loaded, and the window has slots to spare" {
     for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "device-service", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "workspace", "new"] {
         for name in ["x", "GitHub", "Browser", "x.md", "x.tsx", "x.jsx", "x.py", "x.blood", "x.yml"] { let m = thing_mark(kind, name); assert has.contains((m.name.clone(), m.rgb)) }
     }
+    let pairs = icon_pairs()
+    assert pairs.contains(("lock-simple", T2)) && drawn_small("lock-simple", T2)
+    for (symbol, _, _) in APP_LOOKS { assert pairs.contains((tree_icon(symbol), T2)) }
+    for name in ["planet", "plus", "nothing"] { assert pairs.contains((tree_icon(name), T2)) }
     // Twice for the icons that are also drawn small, and room for thumbnails and pages.
     let small: u64 = 0
-    for (name, rgb) in icon_pairs() { if drawn_small(name, rgb) { small += 1 } }
-    assert icon_pairs().len() + small + has.len() + MARK_PICTURES.len() + FAVICONS <= 160
+    let large: u64 = 0
+    for (name, rgb) in icon_pairs() { if drawn_small(name, rgb) { small += 1 }; if drawn_large(name, rgb) { large += 1 } }
+    assert icon_pairs().len() + small + has.len() + MARK_PICTURES.len() + FAVICONS + large <= 190
 }
 
 test "threads act on Core by their own names" {
@@ -43,77 +48,14 @@ test "threads act on Core by their own names" {
     assert !sent(a).contains("session")
 }
 
-test "the page of a workspace is one list, threads first and then Things, each with a mark" {
-    let a = live_app()
-    a.h = 2000.0
-    send(mut a, .Pick { id: "one" })
-    let page = page_in(a, "things")
-    let ids = [a.world.threads[i].id.clone() for i in a.threads_in("one")]
-    let count = ids.len()
-    assert count >= 3
-    for t in a.world.things { if t.workspace == "one" && t.kind != "widget" { ids.push(t.id.clone()) } }
-    let rows = places(a, [page.child("here").child("row-$id") for id in ids], draw_main)
-    let marks = places(a, [thing_mark_of(page, id) for id in ids], draw_main)
-    for i in 0..ids.len() { assert rows[i].h == 36.0 && marks[i].w == MARK_W && marks[i].h == MARK_W && (i == 0 || rows[i].y == rows[i - 1].y + 36.0) }
-    for name in ["thread", "thing"] { assert place_of(a, page.child("head").child(name)) is .Some(_) }
-}
-
-test "the sidebar knows which Things are in view" {
-    let a = live_app()
-    a.h = 3000.0
-    for open in [false, true] {
-        if open { send(mut a, .ShowArchived { workspace: "one" }) }
-        let all = a.rail_in_view()
-        assert all.len() > 8
-        // Each is drawn, from the top down.
-        let last: f32 = 0.0
-        for id in all {
-            if a.favorites().any({ x => a.item_id(x) == id }) { assert place_of(a, tile_of(a, id)) is .Some(_); continue }
-            let at = place_of(a, row_id("thing-$id")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-            assert at.y > last
-            last = at.y
-        }
-    }
-}
-
-test "Archived opens for each workspace by itself, and restores" {
-    let a = flat_app()
-    a.h = 2000.0
-    a.world.archived_threads.push(Thread { id: "old-9", workspace: "claims", title: "Another", driver: "codex", device: "", updated_at: NOW })
-    a.settle()
-    let show = row_id("archived-one")
-    assert place_of(a, show) is .Some(_) && place_of(a, row_id("archived-claims")) is .None && place_of(a, row_id("gone-old-1")) is .None
-    provide { ui.WindowHost } { host_press(mut a, show) }
-    assert a.archived_open == ["one"] && place_of(a, row_id("gone-old-9")) is .None
-    for id in ["old-1", "old-2", "old-db"] { assert place_of(a, row_id("gone-$id").child("open").child("face").child("mark")) is .Some(_) && place_of(a, row_id("gone-$id").child("end")) is .None }
-    // It is still open after a restart.
-    send(mut a, .Pick { id: "one" })
-    assert again(a, { mut _w => () }).archived_open == ["one"]
-    // The button only shows under the pointer, and only restores.
-    a.todo = []
-    let here = a.areas[a.at].owner.clone()
-    provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-db").child("end").child("back"), 0, .Some(row_id("gone-old-db"))) }
-    assert sent(a) == "{\"action\":\"thing.restore\",\"id\":\"old-db\"}\n" && a.goal == "" && a.areas[a.at].owner == here
-    // A press on the row only shows it. The button in it brings it back, and that can be undone.
-    a.todo = []
-    provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-1").child("open")) }
-    assert sent(a) == "" && a.areas[a.at].current() == .Some(ViewRef.Archived { id: "old-1" }) && a.lit() == "old-1"
-    send(mut a, .Unarchive { id: "old-1" })
-    assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}\n" && a.undo is .Some(u) && u.restored && u.word() == "Restored"
-    a.world.pretend(node("{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}"), NOW)
-    a.settle()
-    assert a.areas[a.at].find(.Chat { thread: "old-1" }) is .Some(_) && place_of(a, row_id("gone-old-1")) is .None
-    provide { ui.WindowHost } { host_press(mut a, show) }
-    assert a.archived_open.is_empty() && place_of(a, row_id("gone-old-2")) is .None
-}
-
 /// A window with this many websites on one page, each with an icon that is due.
 fn sites_app(n: u64) -> App {
     let a = live_app()
     a.world.things = [thing_of("w$i", "one", "link", "Site $i", "https://site-$i.example/") for i in 0..n]
     a.settle()
-    a.rail = false
-    send(mut a, .Pick { id: "one" })
+    // The search is where their icons show.
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "Site" })
     a.todo = []
     a
 }
@@ -125,25 +67,20 @@ fn fetch_icon(mut a: App) -> str {
     thing
 }
 
-test "the window never holds more than 32 icons of websites" {
+test "the window only holds so many icons of websites" {
     let a = sites_app(40)
     let asked: u64 = 0
-    while fetch_icon(mut a) != "" { asked += 1; assert asked < 60 }
+    // Further down the list others show, so the ones that weren't used for the longest go, and their pictures with them.
+    for at in [0u64, 19, 29, 39] {
+        if a.palette is .Some(p) { a.palette = .Some(Palette { at, ..p.clone() }) }
+        while fetch_icon(mut a) != "" { asked += 1; assert asked < 60 }
+        if at == 0 { assert asked == PALETTE_ROWS && a.favicon_of("w0") is .Some(_) }
+    }
     let kept = [x.thing.clone() for x in a.favicons if !x.image.is_none()]
-    assert asked == FAVICONS && kept.len() == FAVICONS && a.favicon_of("w0") is .Some(_)
-    // Others show now, so the ones that weren't used for the longest go, and their pictures with them.
-    let old = a.world.things.clone()
-    a.world.things = [old[i].clone() for i in 35..40u64]
-    for i in 0..35u64 { a.world.things.push(old[i].clone()) }
-    a.settle()
-    a.todo = []
-    let more: u64 = 0
-    while fetch_icon(mut a) != "" { more += 1; assert more < 60 }
     let dropped: u64 = 0
     for job in a.todo { if job is .DropImage { .. } { dropped += 1 } }
-    assert more == 5 && dropped == 5 && a.favicon_of("w39") is .Some(_) && a.favicon_of("w0") is .Some(_) && a.favicon_of("w31") is .None
-    let now = [x.thing.clone() for x in a.favicons if !x.image.is_none()]
-    assert now.len() == FAVICONS
+    assert asked > FAVICONS && kept.len() == FAVICONS && dropped == asked - FAVICONS
+    assert a.favicon_of("w39") is .Some(_) && a.favicon_of("w0") is .None
 }
 
 test "a website without an icon is asked for once, and a server that is away again later" {

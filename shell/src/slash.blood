@@ -1,7 +1,7 @@
-/// What a / at the start of a message offers: the skills of the Space, and a few things to do.
+/// What a / at the start of a message offers: the person's skills, and a few things to do.
 namespace one.shell
 
-/// A row of the list. A skill of the Space has the Thing it is as its `skill`. What comes from the thread's own folder has its file
+/// A row of the list. A skill has the Thing it is as its `skill`. What comes from the thread's own folder has its file
 /// as its `path`. Anything else does what its `word` says.
 @derive(Eq) pub struct Slash { word: str, note: str = "", skill: str = "", path: str = "" }
 pub fn Slash.is_skill(s: Slash) -> bool { !s.skill.is_empty() || s.path.ends_with("/SKILL.md") }
@@ -82,18 +82,18 @@ pub fn App.slashes(a: App, thread: str) -> Vec<Slash> {
     let .Some(typed) = slash_at(a.chats[c].draft) else { return [] }
     if a.chats[c].slash_off || a.types_secret(thread) { return [] }
     let .Some(i) = a.world.thread_ix(thread) else { return [] }
-    let space = a.space_of(a.world.threads[i].workspace)
+    let home = a.world.threads[i].workspace.clone()
     let q = lower(typed)
     let rows: Vec<(u64, Slash)> = []
-    for t in a.world.things { if t.kind == "agent-skill" && a.shows(a.thing_home(t), space) { rows.push((slash_fit(t.name, q), Slash { word: t.name.clone(), note: a.place(a.thing_home(t)), skill: t.id.clone() })) } }
+    for t in a.world.things { if t.kind == "agent-skill" && a.world.are_near(home, a.thing_home(t)) { rows.push((slash_fit(t.name, q), Slash { word: t.name.clone(), skill: t.id.clone() })) } }
     let folder = a.folder_of(thread)
     for x in a.listings { if x.repo == folder { for s in x.slashes {
-        // A skill of the Space with that name is the same one, synced to this folder.
-        if s.is_skill() && a.world.things.any({ t => t.kind == "agent-skill" && t.name == s.word && a.shows(a.thing_home(t), space) }) { continue }
+        // A skill with that name is the same one, synced to this folder.
+        if s.is_skill() && a.world.things.any({ t => t.kind == "agent-skill" && t.name == s.word && a.world.are_near(home, a.thing_home(t)) }) { continue }
         rows.push((slash_fit(s.word, q), s.clone()))
     } } }
-    for (word, note) in [("new", "New thread"), ("code", "Open Code"), ("terminal", "Open a terminal"), ("model", "Pick a model"), ("effort", "Pick how hard it thinks"), ("clear", "Start over in a new thread")] {
-        if word == "effort" && !a.has_efforts(thread) { continue }
+    for (word, note) in [("new", "New channel"), ("code", "Open Code"), ("terminal", "Open a terminal"), ("model", "Pick a model"), ("effort", "Pick how hard it thinks"), ("clear", "Start fresh. The agent forgets, and your messages stay")] {
+        if (word == "effort" && !a.has_efforts(thread)) || (word == "clear" && !a.is_channel(thread)) { continue }
         rows.push((slash_fit(word, q), Slash { word: word.clone(), note: note.clone() }))
     }
     rows.retain({ x => x.0 > 0 })
@@ -138,13 +138,14 @@ fn App.pick_slash(mut a: App, thread: str, i: u64, mut cmds: ui.Cmds<Msg>) {
     a.chats[c].at_row = 0
     a.chats[c].draft.pick(0, end)
     a.wants_keys = true
-    // Every agent has the skills of its Space by name, so it is told in words. A / of its own would mean something else.
+    // Every agent has the skills by name, so it is told in words. A / of its own would mean something else.
     if x.is_skill() { a.chats[c].draft.insert("Use the ${x.word} skill. "); return }
     if !x.path.is_empty() { a.chats[c].draft.insert("Run the command in ${x.path}. "); return }
     a.chats[c].draft.insert("")
     a.take(match x.word {
         "code" => .CodeHere, "terminal" => .TermHere, "model" => .OpenPicker { thread: thread.clone(), kind: .Model }, "effort" => .OpenPicker { thread: thread.clone(), kind: .Effort }
-        _ => .NewThread { workspace: "", driver: "" }
+        "clear" => .StartFresh { thread: thread.clone() }
+        _ => .NewChannel
     }, mut cmds)
 }
 

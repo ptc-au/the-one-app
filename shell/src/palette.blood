@@ -1,4 +1,4 @@
-/// The search box over everything: threads, Spaces, Things and what the Shell can do.
+/// The search box over everything: channels, apps, Plugins, Groups, Settings and what the Shell can do. Its last row asks the agent.
 namespace one.shell
 
 /// `also` are other words for it, which don't show. A `last` one comes after everything else that fits.
@@ -16,27 +16,29 @@ const PALETTE_ROW: f32 = 38.0
 const PALETTE_ROWS: u64 = 10
 /// The name over each group of what was found.
 const PALETTE_HEAD: f32 = 26.0
-/// How many threads and Things show before anything is typed, so that the actions under them do too.
+/// How many of a group show before anything is typed, so that the ones under it do too.
 const PALETTE_FEW: u64 = 4
+
+/// The groups of what is found, in the order that they show.
+const FOUND_IN: [str; 9] = ["Channels", "Apps", "Plugins", "Groups", "Settings", "Items", "Actions", "Archived", "Agent"]
 
 /// The group that a row is in.
 pub fn Found.group(x: Found) -> str {
     match x.msg {
-        .PickThread { .. } | .PickMessage { .. } => "Threads", .OpenThing { .. } => "Things"
-        .Pick { .. } => "Spaces and folders", .OpenArchived { .. } => ARCHIVED.clone(), _ => "Actions"
+        .PickThread { .. } | .PickMessage { .. } => "Channels", .OpenTile { .. } => "Apps", .OpenPlugin { .. } => "Plugins", .PickGroup { .. } => "Groups"
+        .Section { .. } => "Settings", .OpenThing { .. } => "Items", .OpenArchived { .. } => ARCHIVED.clone(), .AskAgent { .. } => ASK.clone(), _ => "Actions"
     }
 }
 const ARCHIVED: str = "Archived"
+const ASK: str = "Agent"
 /// The rows by group. The group with the best match is first, and inside of a group nothing moves.
 fn grouped(all: Vec<Found>, few: bool) -> Vec<Found> {
-    let order: Vec<str> = if !few { [] } else if !all.is_empty() && all[0].group() == "Things" { ["Things", "Threads", "Actions"] } else { ["Threads", "Things", "Actions"] }
-    for x in all { let g = x.group(); if g != ARCHIVED && !order.contains(g) { order.push(g) } }
-    // What was put away comes after everything else, however well it fits.
-    order.push(ARCHIVED.clone())
+    let order: Vec<str> = if all.is_empty() { [] } else { [all[0].group()] }
+    if few { for g in FOUND_IN { if !order.contains(g) { order.push(g.clone()) } } } else { for x in all { let g = x.group(); if g != ARCHIVED && g != ASK && !order.contains(g) { order.push(g) } }; if !order.contains(ARCHIVED) { order.push(ARCHIVED.clone()) }; if !order.contains(ASK) { order.push(ASK.clone()) } }
     let out: Vec<Found> = []
     for g in order {
         let n: u64 = 0
-        for x in all { if x.group() == g { n += 1; if !few || n <= PALETTE_FEW || (g != "Threads" && g != "Things") { out.push(x.clone()) } } }
+        for x in all { if x.group() == g { n += 1; if !few || n <= PALETTE_FEW || g == "Actions" { out.push(x.clone()) } } }
     }
     out
 }
@@ -53,8 +55,8 @@ pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").c
 
 /// Where a file to attach is typed.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
-/// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
-pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.by_address() { "place" } else { "name" }).child("field") }
+/// The field that a dialog for a new name starts in.
+pub fn App.naming_field(a: App) -> ui.Id { name_field() }
 
 /// Where something new gets its name.
 pub fn name_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
@@ -114,49 +116,37 @@ fn is_typo(a: Vec<u8>, b: Vec<u8>) -> bool {
     x + y <= 1 || (x == 1 && y == 1) || (x == 2 && y == 2 && a[i] == b[i + 1] && a[i + 1] == b[i])
 }
 
-/// Everything there is to find, best first. Without a query, the threads come first, the last used one on top, and then
-/// the actions.
+/// Everything there is to find, best first. Without a query, the channels come first, the last used one on top.
+/// Whatever was typed can always go to the agent, so that is the last row.
 pub fn App.found(a: App, query: str) -> Vec<Found> {
     let all: Vec<Found> = []
     let order = [i for i in 0..a.world.threads.len()]
     order.sort_by({ x, y => a.world.threads[y].updated_at.cmp(a.world.threads[x].updated_at) })
     for i in order {
         let s = a.world.threads[i]
-        all.push(Found { title: s.title.clone(), note: a.place(s.workspace), msg: .PickThread { id: s.id.clone() } })
+        all.push(Found { title: a.thread_name(s.id), note: a.agent_label(s), msg: .PickThread { id: s.id.clone() } })
     }
     for (title, keys, msg) in [
-        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New Space", "", Msg.Name { kind: SPACE }), ("New folder", "", Msg.Name { kind: FOLDER }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere)
-        ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
-        ("Connect a computer", "", Msg.Connect { on: true }), ("Settings", ",", Msg.Show { view: .Settings })
+        ("New channel", "N", Msg.NewChannel), ("Home", "", Msg.GoHome), ("App Library", "", Msg.Library { on: true }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere)
+        ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Settings", ",", Msg.Show { view: .Settings }), ("Connect a computer", "", Msg.Connect { on: true })
     ] {
-        if msg is .Name { kind, .. } && kind == FOLDER && !a.may_change(a.workspace) { continue }
-        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
+        all.push(Found { title: title.clone(), keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
     }
+    for x in a.found_feeds() { all.push(x.clone()) }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
     if a.world.thread_ix(a.areas[a.at].owner) is .Some(i) {
         let s = a.world.threads[i]
-        if a.may_change(s.id) { all.push(Found { title: "Rename thread", note: s.title.clone(), msg: .Rename { thread: s.id.clone() } }) }
-        if a.may_change(s.id) { all.push(Found { title: "Move thread to…", note: s.title.clone(), msg: .MoveOpen { id: s.id.clone() } }) }
-        all.push(Found { title: "Archive thread", note: s.title.clone(), also: "delete remove", msg: .Archive { thread: s.id.clone() } })
-    }
-    if a.world.workspace_ix(a.workspace) is .Some(i) && a.may_change(a.workspace) {
-        let w = a.world.workspaces[i]
-        all.push(Found { title: "Rename ${a.place_word(w.id)}", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
-        // In a thread, that one is what is meant.
-        if a.place_word(w.id) == "folder" { all.push(Found { title: "Move folder to…", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .MoveOpen { id: w.id.clone() } }) }
-        all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } })
+        if a.may_change(s.id) { all.push(Found { title: "Rename channel", note: s.title.clone(), msg: .Rename { thread: s.id.clone() } }) }
+        all.push(Found { title: "Archive channel", note: s.title.clone(), also: "delete remove", msg: .Archive { thread: s.id.clone() } })
     }
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
-    if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Move ${a.world.things[i].name} to…", note: kind_label(a.world.things[i].kind), msg: .MoveOpen { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) && a.world.things[i].kind != DEVICE && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
-    if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${if label == "MCP server" { label.clone() } else { lower(label) }}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
-    // What can be used comes before the workspace around it, which often has the same name. Pages come first.
-    for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) } } }
-    for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: if a.is_space(w) { "Space" } else { "Folder in ${a.place(w.parent)}" }, msg: .Pick { id: w.id.clone() } }) }
+    // Pages come first.
+    for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: kind_label(t.kind), msg: .OpenThing { id: t.id.clone() } }) } } }
     // What was put away is still found by its name, after everything else.
-    if !query.trim().is_empty() { for w in a.world.workspaces { for x in a.put_away(w.id) { all.push(Found { title: x.title.clone(), note: "Archived · ${w.name}", last: true, msg: .OpenArchived { id: x.id.clone() } }) } } }
+    if !query.trim().is_empty() { for w in a.world.workspaces { for x in a.put_away(w.id) { all.push(Found { title: x.title.clone(), note: "Archived", last: true, msg: .OpenArchived { id: x.id.clone() } }) } } }
     let out: Vec<Found> = []
     // Better matches first, and equal ones in the order above.
     let scores = [std.num.min(fit_of(query, x.title, "${x.note} ${x.also}"), if x.last && !query.trim().is_empty() { 2u64 } else { std.u64.MAX }) for x in all]
@@ -177,6 +167,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
             .Some(n) => if msg is .PickMessage { .. } && out[n].msg is .PickThread { .. } && !lower(out[n].title).contains(lower(query.trim())) { out[n].note = m.snippet.clone(); out[n].msg = msg }
         }
     }
+    out.push(Found { title: "Ask Agent \"${query.trim()}\"", msg: .AskAgent { text: query.trim() } })
     grouped(out, false)
 }
 
@@ -291,7 +282,7 @@ fn App.look_again(mut a: App) {
 }
 
 /// Whether this goes to the thread or Thing `id`.
-fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickThread { id: x } | .OpenThing { id: x } => x == id, _ => false } }
+fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickThread { id: x } | .OpenThing { id: x } | .OpenTile { id: x, .. } => x == id, _ => false } }
 
 /// How long the person stops typing before Core looks inside everything, in milliseconds.
 const SEARCH_WAIT: u64 = 160
@@ -411,9 +402,11 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { space_mark(a.icon_of(id)) }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .SplitHere => Mark { name: "square-split-horizontal" }
-        .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "plus" } }
-        .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .MoveOpen { .. } => Mark { name: "arrow-right" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
+        .OpenTile { id, .. } => { draw_glyph(mut v, a, "mark", id, MARK_W); return }
+        .OpenPlugin { .. } => Mark { name: "git-branch" }, .PickGroup { .. } => Mark { name: "users-three-fill" }, .Section { part } => Mark { name: part.icon() }, .AskAgent { .. } => Mark { name: "robot" }
+        .GoHome => Mark { name: "home" }, .Library { .. } => Mark { name: "squares-four" }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .SplitHere => Mark { name: "square-split-horizontal" }
+        .CloseHere => Mark { name: "x" }
+        .Archive { .. } | .DeleteThing { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }
     }
     draw_mark(mut v, a, "mark", mark)
@@ -536,30 +529,20 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
     }
 }
 
-/// Whether its address is what it is made of. Without a name it is called after its website.
-fn Naming.by_address(n: Naming) -> bool { n.kind == "mcp-server" || n.kind == "link" }
 /// Whether there is enough to go ahead with.
-pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.by_address() { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
+pub fn Naming.can_go(n: Naming) -> bool { !n.asked && !n.name.trim().is_empty() }
 
-/// Names a new Space, folder or Thing.
+/// Names a new channel, Group or branch, or renames something.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
-    let what = if n.kind == SPACE { "Space" } else if n.kind == FOLDER || n.kind == BRANCH || n.kind == WORKTREE || n.kind == GROUP { n.kind.clone() } else {
-        let found = "Thing"
-        for (kind, label) in NEW_THINGS { if kind == n.kind { found = if label == "MCP server" { label.clone() } else { lower(label) } } }
-        found
-    }
-    let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => a.place(n.parent) } }
-    let again = n.kind == RENAME || n.kind == RENAME_THING || n.kind == HOME_PAGE
+    let again = n.kind == RENAME_THING || n.kind == RENAME_CHANNEL
+    let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else if n.kind == RENAME_CHANNEL { a.thread_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => "" } }
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
-        prose(mut v, "t", if n.kind == HOME_PAGE { "Name this page" } else if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
-        if n.by_address() { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New ${n.kind}" } else { "New ${n.kind} in $above" }, w, 15.0, SANS_SEMIBOLD)
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
-        if n.kind == SPACE { icon_grid(mut v, a, "", n.icon, 8, ((w - 7.0 * ICON_GAP) / 8.0).floor(), 34.0) }
-        if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .NameStop)
-            let yes = if n.kind == HOME_PAGE { "Save" } else if again { "Rename" } else if n.asked { "Creating" } else { "Create" }
+            let yes = if again { "Rename" } else if n.asked { "Creating" } else { "Create" }
             // Nothing can be made without a name, and the button shows that.
             if n.can_go() { button(mut v, "yes", yes, .Main, .NameDone) } else { dim_button(mut v, "yes", yes) }
         }

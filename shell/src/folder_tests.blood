@@ -1,90 +1,9 @@
-/// Spaces with folders in them, computers as Things, and what depends on both.
+/// Workspaces with folders in them, computers as Things, and what depends on both.
 namespace one.shell
 
 fn choices(a: App, m: Menu) -> Vec<Choice> { menu_rows(a, m, a.areas[a.at].panes()[0]) }
 fn has_choice(a: App, m: Menu, label: str) -> bool { choices(a, m).any({ x => x.label == label }) }
 fn at_y(a: App, id: ui.Id) -> f32 { (place_of(a, id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y }
-
-test "only Spaces are in the switcher, and folders fold inside of them as deep as they go" {
-    let a = live_app()
-    a.h = 1600.0
-    a.world.workspaces.push(Workspace { id: "deep", name: "Deep", parent: "one", private: false })
-    a.unfolded.push("deep")
-    a.world.threads.push(Thread { workspace: "deep", status: "needs-approval", ..unused("asks", NOW) })
-    a.settle()
-    assert !a.spaces().contains("one") && !a.spaces().contains("deep") && a.space_of("deep") == "ptc"
-    assert !switcher_labels(mut a).contains("the One App") && switcher_labels(mut a).contains("PTC")
-    a.menu = .None
-    // Each level is a step further in.
-    let marks = places(a, [row_id("ws-one").child("open").child("face").child("mark"), row_id("ws-deep").child("open").child("face").child("mark")], draw_main)
-    assert marks[0].x > 0.0 && marks[1].x > marks[0].x
-    // Closed it says that something in it waits, also for a folder in a folder.
-    send(mut a, .Fold { id: "deep" })
-    assert place_of(a, row_id("thread-asks")) is .None && place_of(a, row_id("ws-deep").child("open").child("face").child("dot")) is .Some(_)
-    send(mut a, .Fold { id: "one" })
-    assert place_of(a, row_id("ws-deep")) is .None && place_of(a, row_id("thread-s6")) is .None && place_of(a, row_id("ws-one").child("open").child("face").child("dot")) is .Some(_)
-    send(mut a, .Fold { id: "one" })
-    assert place_of(a, row_id("ws-deep")) is .Some(_) && place_of(a, row_id("ws-one").child("open").child("face").child("dot")) is .None
-}
-
-test "a new Space only takes a name, and a new folder goes in the place it was made from" {
-    let a = live_app()
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "New Space") }
-    assert a.naming is .Some(n) && n.kind == SPACE
-    send(mut a, .NameText { text: "Travel" })
-    send(mut a, .NameDone)
-    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Travel\"}\n"
-    let b = live_app()
-    assert has_choice(b, Menu { kind: .NewThing, group: 1, workspace: "claims" }, "Folder")
-    send(mut b, .Name { kind: FOLDER, workspace: "claims" })
-    send(mut b, .NameText { text: "Receipts" })
-    send(mut b, .NameDone)
-    assert sent(b) == "{\"action\":\"workspace.new\",\"id\":\"claims\",\"name\":\"Receipts\"}\n"
-}
-
-test "everything can be moved to another Space or folder, but no folder into itself" {
-    for (kind, id) in [(MenuKind.Row, "s1"), (.Thing, "gh"), (.Thing, "linux-box"), (.Workspace, "claims")] {
-        let a = live_app()
-        let m = Menu { kind, group: a.areas[a.at].focused, about: id.clone(), thread: id.clone(), workspace: id.clone() }
-        assert has_choice(a, m, "Move to…")
-        send(mut a, .MoveOpen { id: id.clone() })
-        let places = a.places_for(id, "")
-        assert places.any({ x => x.id == "family" && x.can }) && !places.any({ x => x.id == id })
-        send(mut a, .MoveText { text: "famly" })
-        send(mut a, .MoveGo)
-        assert sent(a) == "{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}\n"
-        a.world.pretend(node("{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}"), NOW)
-        a.settle()
-        a.answered("thing.move", id, "", "")
-        assert a.toast == "Moved to Family" && a.space_of(match a.world.thing_ix(id) { .Some(i) => a.world.things[i].workspace.clone(), .None => match a.world.thread_ix(id) { .Some(i) => a.world.threads[i].workspace.clone(), .None => id.clone() } }) == "family"
-    }
-    let a = live_app()
-    assert !has_choice(a, Menu { kind: .Workspace, group: 1, workspace: "ptc" }, "Move to…")
-    send(mut a, .Move { id: "gh", to: "claims" })
-    a.answered("thing.move", "gh", "You can't do that here.", "")
-    assert a.notice == "You can't do that here." && a.toast.is_empty()
-}
-
-test "a computer is a Thing in its Space, and one that waits says so everywhere" {
-    let a = live_app()
-    let (word, look) = a.world.things[a.world.thing_ix("mac-studio") ?? 0].state() ?? ("", 0)
-    assert word == "Needs approval" && look == BLUE && a.world.things[a.world.thing_ix("linux-box") ?? 0].state() is .None
-    assert a.world.things[a.world.thing_ix("linux-box") ?? 0].mark().rgb == ONLINE && a.world.things[a.world.thing_ix("mac-studio") ?? 0].mark().rgb == BLUE
-    assert at_y(a, row_id("thing-linux-box")) > 0.0 && at_y(a, row_id("thing-mac-studio").child("open").child("face").child("state")) > 0.0
-    // Its Space has the dot in the switcher, and no extra banner at the top.
-    send(mut a, .PickSpace { id: "andre" })
-    for s in mut a.world.threads { if s.workspace == "one" { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None } }
-    a.settle()
-    assert a.space_waits("ptc") && has_dot(mut a, "PTC") && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")) is .None
-    provide { ui.WindowHost } { pick_in_switcher(mut a, "PTC") }
-    assert a.space == "ptc" && at_y(a, row_id("thing-mac-studio")) > 0.0
-    // Only the owner can let it in, so nobody else is asked.
-    a.world.is_owner = false
-    assert !a.space_waits("ptc")
-    a.world.is_owner = true
-    for t in mut a.world.things { let was = t.machine.clone(); if t.id == "linux-box" && was is .Some(m) { t.machine = .Some(Machine { online: false, ..m.clone() }) } }
-    assert a.world.things[a.world.thing_ix("linux-box") ?? 0].state() == .Some(("Offline", EDGE)) && a.world.things[a.world.thing_ix("linux-box") ?? 0].mark().rgb == EDGE
-}
 
 test "the page of a computer lets it in, right under its fingerprint" {
     let a = live_app()
@@ -115,8 +34,6 @@ test "revoking a computer asks first, says that it is for good, and has no undo"
     let a = live_app()
     send(mut a, .DeleteThing { id: "linux-box" })
     assert sent(a).is_empty() && a.question is .Some(q) && q.yes == "Revoke"
-    let menu = Menu { kind: .Thing, group: 1, about: "linux-box" }
-    assert has_choice(a, menu, "Revoke") && !has_choice(a, menu, "Archive")
 }
 
 test "a folder of a computer is added on its page, and only taken away on that computer itself" {
@@ -146,7 +63,6 @@ test "a folder of a computer is added on its page, and only taken away on that c
 
 test "a computer is connected with a command, and its page opens once it asks" {
     let a = live_app()
-    for m in [Menu { kind: .NewThing, group: a.areas[a.at].focused, workspace: "ptc" }] { assert has_choice(a, m, "Connect a computer") && !has_choice(a, m, "Device") }
     assert a.found("connect a computer")[0].msg is .Connect { on } && on
     send(mut a, .Connect { on: true })
     assert a.connecting && a.covered()
@@ -174,15 +90,6 @@ test "while the only computer waits, an empty chat goes to it" {
     assert a.areas[a.at].owner == "mac-studio"
     no_computers(mut a)
     assert a.to_connect() is .Some((label, _)) && label == "Connect a computer"
-}
-
-test "a thread whose computer is offline waits, and doesn't work" {
-    let a = live_app()
-    runs_now(mut a, "s5")
-    let s = a.world.threads[thread_at(a, "s5")].clone()
-    assert a.thread_state(s) is .Some((word, _)) && word == "Working"
-    for d in mut a.world.devices { if d.id == s.device { d.online = false } }
-    assert a.thread_state(s) == .Some(("Waiting", EDGE)) && a.is_working()
 }
 
 test "why instructions weren't saved stays until something is done about it" {
@@ -324,69 +231,4 @@ test "a checkout on another computer changes branches through Core" {
     assert has_choice(a, menu, "main") && has_choice(a, menu, "Remove worktree") && !has_choice(a, menu, "New worktree…")
     a.repo_said(said)
     assert a.world.threads[thread_at(a, "s1")].cwd == "~/w" && a.areas[a.at].find(.Diff { repo: far_repo("s1") }) is .Some(_)
-}
-
-test "the first thread of a window gets the folder of --repo by itself" {
-    let a = live_app()
-    a.has_repo = true
-    a.dir = "/work/app"
-    // As Core makes it: with the name of its agent.
-    a.world.threads = [Thread { workspace: "one", title: "Claude Code", ..unused("starter", NOW) }]
-    a.areas = []
-    a.at = 0
-    a.todo = []
-    a.settle()
-    send(mut a, .PickThread { id: "starter" })
-    a.settle()
-    assert sent(a).contains("\"id\":\"starter\"") && sent(a).contains("\"cwd\":\"/work/app\"")
-    // Once is enough.
-    a.todo = []
-    a.settle()
-    assert !sent(a).contains("cwd")
-}
-
-test "no words of the old kinds are left" {
-    let a = live_app()
-    for x in a.found("") { assert !lower(x.title).contains("workspace") && x.title != "Devices" }
-    for id in ["ptc", "one"] { for x in choices(a, Menu { kind: .Workspace, group: 1, workspace: id.clone() }) { assert !lower(x.label).contains("workspace") } }
-    a.world.workspaces.retain({ w => w.id != "claims" })
-    a.deleted = [Gone { id: "claims", workspace: "ptc", title: "Claims", at: NOW }, Gone { id: "old-space", workspace: "", title: "Old", at: NOW }]
-    assert gone_word(a.deleted[0]) == "Folder" && gone_word(a.deleted[1]) == "Space"
-}
-
-test "a Space called Home is a Space like any other" {
-    let a = live_app()
-    a.world.workspaces.insert(0, Workspace { id: "root", name: "Home", parent: "", private: false })?
-    a.world.widgets.push(Widget { id: "home:w", workspace: "root", title: "W", layout: node("{\"type\":\"text\",\"text\":\"W\"}") })
-    a.settle()
-    // Folders are made in it, from the menu, the palette and the window that moves something.
-    assert has_choice(a, Menu { kind: .NewThing, group: 1, workspace: "root" }, "Folder")
-    send(mut a, .Pick { id: "root" })
-    assert a.found("new folder").any({ x => x.msg is .Name { kind, .. } && kind == FOLDER && x.note == "In Home" })
-    assert a.new_folder_in(MoveTo { id: "s1", list: Palette { at: a.places_for("s1", "").find_index({ x => x.id == "root" }) ?? 99 } }) == "root"
-    // A folder, a thread and a Thing go in it, but no Space does.
-    for id in ["claims", "s1", "gh"] { assert a.can_go_in(id, "root") }
-    assert !a.can_go_in("family", "root") && !a.found("move").any({ x => x.msg is .MoveOpen { id } && id == "root" })
-    // It can be archived from everywhere, and brought back as a Space.
-    assert has_choice(a, Menu { kind: .Workspace, group: 1, workspace: "root" }, "Archive") && has_choice(a, Menu { kind: .Tab, group: a.areas[a.at].focused, tab: a.areas[a.at].panes()[0].active }, "Archive Space")
-    assert a.found("archive").any({ x => x.msg is .DeleteWorkspace { id } && id == "root" })
-    a.todo = []
-    send(mut a, .DeleteWorkspace { id: "root" })
-    assert a.question is .Some(_) && a.notice.is_empty()
-    send(mut a, .Confirm)
-    assert sent(a) == "{\"action\":\"workspace.delete\",\"id\":\"root\"}\n"
-    a.world.workspaces.retain({ w => w.id != "root" })
-    a.settle()
-    let .Some(x) = a.gone("root") else { assert false; return }
-    assert gone_word(x) == "Space" && [y.id.clone() for y in a.put_away(a.world.home())] == ["root"] && a.put_away("ptc").is_empty()
-    assert has_choice(a, Menu { kind: .Archived, group: 1, about: "root" }, "Restore")
-}
-
-test "a folder archived from the first Space is still a folder" {
-    let a = live_app()
-    a.world.workspaces.push(Workspace { id: "plans", name: "Plans", parent: "global", private: false })
-    a.settle()
-    send(mut a, .DeleteWorkspace { id: "plans" })
-    send(mut a, .Confirm)
-    assert a.deleted[0].workspace == a.world.home() && gone_word(a.deleted[0]) == "Folder"
 }

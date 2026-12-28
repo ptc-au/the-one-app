@@ -1,350 +1,218 @@
-/// The Home of a Space: what is on it, how its pages stand, and changing it.
+/// Home: the Groups at the top, the pages under them, the Dock, and the search.
 namespace one.shell
 
-fn ptc_home(a: App) -> Vec<HomePage> { a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].home.clone() }
-fn give_home(mut a: App, id: str, pages: Vec<HomePage>) { for w in mut a.world.workspaces { if w.id == id { w.home = pages.clone() } } }
-/// A page with these Things on it, each on a small tile.
-fn page_of(title: str, ids: Vec<str>) -> HomePage { HomePage { title: title.clone(), items: [HomeItem { id: id.clone(), kind: "thing", size: "tile" } for id in ids] } }
-fn ids_on(p: HomePage) -> Vec<str> { [x.id.clone() for x in p.items] }
-/// The item `i` of page `n`, wherever its row is.
-fn item_box(a: App, n: u64, i: u64) -> ui.Id {
-    for line in 0..12u64 { for row in 0..12u64 {
-        let id = page_in(a, "things").child("pages-$line").child("page-$n").child("row-$row").child("item-$i")
-        if place_of(a, id) is .Some(_) { return id }
-    } }
-    ui.Id.none()
-}
-fn page_box(a: App, n: u64) -> Option<ui.Rect> { for line in 0..12u64 { if place_of(a, page_in(a, "things").child("pages-$line").child("page-$n")) is .Some(r) { return .Some(r) } }; .None }
-fn ask_home(mut a: App, move ask: HomeAsk) { send(mut a, .Home { space: "ptc", ask }) }
-/// The Home of PTC with three pages, being looked at.
-fn three_pages() -> App {
+/// The Shell as it starts, with all that Core says about Home, channels and Plugins.
+fn home_app() -> App {
     let a = live_app()
-    give_home(mut a, "ptc", [page_of("One", ["gh", "mail"]), page_of("Two", ["repo"]), page_of("Three", ["trips"])])
-    send(mut a, .Pick { id: "ptc" })
+    send(mut a, .GoHome)
+    a.demo_feed()
+    a.todo = []
     a
 }
+/// Everything that goes to Core over HTTP, as "path body".
+fn asked_core(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .Fetch { ask } && ask.how != .Get { out.push("${ask.path} ${ask.body}") } }; out }
+fn home_view_id(a: App) -> ui.Id { view_of(a).child("home") }
+fn group_id(a: App, name: str) -> ui.Id { home_view_id(a).child("bar").child("mid").child("groups").child("group-$name") }
+fn dock_id(slot: str) -> ui.Id { ui.key("root").child("dock").child("at").child("slots").child(slot).child("at").child("b") }
 
-// --- Reading it ---
-
-test "the pages of a Home are read as Core sends them, and written the same way" {
-    let text = "[{\"title\":\"Work\",\"items\":[{\"id\":\"checks\",\"kind\":\"widget\",\"size\":\"wide\"},{\"id\":\"s1\",\"kind\":\"thread\",\"size\":\"tall\"}]},{\"title\":\"\",\"items\":[]}]"
-    let w = World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"A\",\"home\":$text}],\"threads\":[],\"things\":[]}")?
-    let pages = w.workspaces[0].home.clone()
-    assert pages.len() == 2 && pages[0].title == "Work" && pages[0].items[1] == HomeItem { id: "s1", kind: "thread", size: "tall" } && pages[1].items.is_empty()
-    assert home_json(pages) == text
+test "the Shell starts on Home, without a sidebar" {
+    let a = App.start(World.parse(DEMO)?)
+    assert a.areas[a.at].current() == .Some(ViewRef.Home) && a.stage().x == 0.0 && a.stage().w == a.w
+    assert a.stage().h == a.h - DOCK_SPACE
 }
 
-test "a Home that is missing, empty or half there is no trouble" {
-    let w = World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"A\"},{\"id\":\"b\",\"name\":\"B\",\"home\":[]},{\"id\":\"c\",\"name\":\"C\",\"home\":null},{\"id\":\"d\",\"name\":\"D\",\"home\":\"x\"},{\"id\":\"e\",\"name\":\"E\",\"home\":[{},{\"items\":[{\"kind\":\"thing\"},{\"id\":\"gh\"},7]}]}],\"threads\":[],\"things\":[]}")?
-    for i in 0..4 { assert w.workspaces[i].home.is_empty() }
-    assert w.workspaces[4].home.len() == 2 && w.workspaces[4].home[0].items.is_empty() && ids_on(w.workspaces[4].home[1]) == ["gh"]
+test "the switcher has You, Family and PTC, and a lock on the one that is read only" {
+    let a = home_app()
+    assert [g.name.clone() for g in a.home_groups()] == ["You", "Family", "PTC"]
+    for (name, locked) in [("You", false), ("Family", false), ("PTC", true)] {
+        assert is_shown(a, group_id(a, name))
+        assert is_shown(a, group_id(a, name).child("face").child("lock")) == locked
+    }
+    assert outline_of(a).contains("PTC, read only")
+    let bar = place_of(a, home_view_id(a).child("bar").child("mid").child("groups")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert (bar.x + bar.w / 2.0 - a.w / 2.0).abs() < 1.0
+    // A Group whose Plugins have no Home isn't in it.
+    if a.feeds.home is .Some(h) { let less = h.clone(); less.groups.retain({ g => g.name != "Family" }); a.feeds.home = .Some(less) }
+    assert !is_shown(a, group_id(a, "Family")) && is_shown(a, group_id(a, "PTC"))
 }
 
-fn tile_for(a: App, kind: str, id: str) -> Option<Tile> { a.home_tile("ptc", HomeItem { id: id.clone(), kind: kind.clone() }) }
-
-test "what is on a Home is found by its kind, and what is gone is left out" {
-    let a = live_app()
-    assert tile_for(a, "widget", "checks") is .Some(.Widget { .. }) && tile_for(a, "thing", "gh") is .Some(.Thing { .. }) && tile_for(a, "thread", "s1") is .Some(.Thread { .. })
-    // This Thing is a widget, so it shows as one. Without a kind it is found too.
-    assert tile_for(a, "thing", "checks") is .Some(.Widget { .. }) && tile_for(a, "", "s1") is .Some(.Thread { .. }) && tile_for(a, "link", "gh") is .Some(.Thing { .. })
-    assert tile_for(a, "thing", "nope") is .None && tile_for(a, "thread", "gh") is .None
-    // It is in another Space.
-    assert tile_for(a, "thing", "groceries") is .None && tile_for(a, "thread", "s8") is .None
+test "each Group has pages of its own, side by side in a wide window and under each other in a narrow one" {
+    let a = home_app()
+    a.w = 1440.0
+    let n = a.home_pages(YOU).len()
+    assert n >= 2 && pages_across(a.w) >= 2 && pages_across(500.0) == 1
+    let said = outline_of(a)
+    for word in ["Today", "Gmail", "Tasks"] { assert said.contains(word) }
+    provide { ui.WindowHost } { host_press(mut a, group_id(a, "PTC")) }
+    assert a.shown_group() == "PTC" && a.home_pages("PTC").all({ p => p.group == "PTC" }) && !a.home_pages("PTC").is_empty()
+    a.demo_feed()
+    assert outline_of(a).contains("Directory") && !outline_of(a).contains("Gmail, ")
 }
 
-// --- The usual one ---
-
-test "a Home that nobody arranged has the widgets and favorites of the Space" {
-    let a = live_app()
-    give_home(mut a, "ptc", [])
-    for t in mut a.world.things { t.favorite = t.id == "gh" || t.id == "groceries" }
-    for s in mut a.world.threads { s.favorite = s.id == "s6" }
-    let pages = a.home_pages("ptc")
-    assert pages.len() == 1 && ids_on(pages[0]) == ["checks", "waiting", "s6", "gh"]
-    assert [x.size.clone() for x in pages[0].items] == ["tall", "tall", "tall", "tile"]
-    // Nothing is sent for it: it is only how an empty one looks.
-    send(mut a, .Pick { id: "ptc" })
-    assert sent(a).is_empty() && place_of(a, item_box(a, 0, 3)) is .Some(_)
+test "an app that nobody has any more keeps its place, and nothing opens" {
+    let a = home_app()
+    send(mut a, .OpenTile { id: "gone/app" })
+    assert a.notice.contains("isn't in any of your Plugins") && a.areas[a.at].current() == .Some(ViewRef.Home)
 }
 
-test "without favorites a Home has what is right in the Space, and a new Space says that it is empty" {
-    let a = live_app()
-    assert ids_on(a.home_pages("andre")[0]) == ["notes", "reminders", "imessage", "shell-svc", "macbook-air"]
-    // The threads used last come first, and there are never too many.
-    let one = flat_app()
-    let has = one.home_pages("one")[0].items.clone()
-    assert has[2].kind == "thread" && [x.id.clone() for x in has if x.kind == "thread"].len() == 4 && has.len() <= 2 + HOME_USUAL
-    a.world.workspaces.push(Workspace { id: "new", name: "New", parent: "", private: false })
-    a.settle()
-    send(mut a, .Pick { id: "new" })
-    assert a.home_pages("new").is_empty() && says_none(mut a, "new")
-    for name in ["thread", "thing"] { assert place_of(a, page_in(a, "things").child("inside").child("make").child(name)) is .Some(_) }
-    // Someone who may only look gets no way to make anything.
-    for w in mut a.world.workspaces { if w.id == "new" { w.role = "viewer" } }
-    assert place_of(a, page_in(a, "things").child("inside").child("make")) is .None && outline_of(a).contains("Read only")
-}
-
-test "the copy of a widget at the top isn't on Home twice" {
-    let a = live_app()
-    give_home(mut a, "ptc", [])
-    let copy = a.world.widgets[0].clone()
-    a.world.widgets.push(Widget { id: "home:checks", workspace: "ptc", ..copy })
-    assert ids_on(a.home_pages("ptc")[0]).len() == ids_on(live_usual(a)).len() && !ids_on(a.home_pages("ptc")[0]).contains("home:checks")
-}
-fn live_usual(a: App) -> HomePage { let b = App.start(a.world.clone()); b.world.widgets.retain({ w => !w.id.starts_with(COPY) }); b.usual_home("ptc")[0].clone() }
-
-// --- How it stands ---
-
-test "as many pages stand side by side as have room" {
-    assert home_across(1176.0, 3).0 == 3 && home_across(800.0, 3).0 == 2 && home_across(600.0, 3).0 == 1 && home_across(3000.0, 2).0 == 2 && home_across(100.0, 3).0 == 1
-    assert home_across(2000.0, 1) == (1, PAGE_ALONE) && home_across(400.0, 1) == (1, 360.0)
-    for room in 200..2400 { for n in 1..13u64 {
-        let (across, w) = home_across(room.to_f32(), n)
-        assert across >= 1 && across <= n && w * across.to_f32() + PAGE_GAP * (across - 1).to_f32() <= std.num.max(room.to_f32() - 40.0, 120.0) && (across == 1 || w >= PAGE_MIN)
-    } }
-}
-
-test "pages stand beside each other in a wide window, and under each other in a narrow one" {
-    let a = three_pages()
-    let at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
-    assert at[0].y == at[1].y && at[1].y == at[2].y && at[0].x + at[0].w < at[1].x && at[1].x + at[1].w < at[2].x && at[2].x + at[2].w <= a.w
-    // They end together, however much is on each.
-    assert at[0].h == at[1].h && at[1].h == at[2].h
-    a.w = 860.0
-    a.h = 1600.0
-    at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
-    assert at[0].x == at[1].x && at[1].x == at[2].x && at[0].y + at[0].h < at[1].y && at[1].y + at[1].h < at[2].y && at[0].x >= RAIL_W && at[0].x + at[0].w <= a.w
-    // In between, two stand beside each other and the third goes under them.
-    a.w = 1100.0
-    at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
-    assert at[0].y == at[1].y && at[2].y > at[0].y + at[0].h && at[2].x == at[0].x
-}
-
-test "items fill a row before the next one starts, and keep their order" {
-    assert home_rows([1, 1, 1, 1, 1], 4) == [(0u64, 4u64), (4, 5)] && home_rows([2, 2, 4, 1, 2, 2], 4) == [(0u64, 2u64), (2, 3), (3, 5), (5, 6)] && home_rows([], 4).is_empty()
-    let (widget, thing) = (Tile.Widget { i: 0 }, Tile.Thing { i: 0 })
-    assert home_span(thing, "tile", 4) == 1 && home_span(thing, "tall", 6) == 3 && home_span(thing, "wide", 6) == 6
-    // A widget needs room, and a size from a newer version is a small one.
-    assert home_span(widget, "tile", 4) == 2 && home_span(widget, "wide", 4) == 4 && home_span(thing, "medium", 4) == 1 && home_span(widget, "medium", 6) == 3
-}
-
-test "nothing on a Home lies over anything else, at any width" {
-    let a = demo_app()
-    a.h = 3000.0
-    send(mut a, .Pick { id: "ptc" })
-    for w in [640.0f32, 860.0, 1100.0, 1440.0, 2200.0] {
-        a.w = w
-        let all: Vec<ui.Rect> = []
-        for n in 0..3u64 { for i in 0..ptc_home(a)[n].items.len() { let r = place_of(a, item_box(a, n, i)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; assert r.w > 0.0 && r.x + r.w <= w; all.push(r) } }
-        for i in 0..all.len() { for j in 0..i { assert all[i].x >= all[j].x + all[j].w || all[j].x >= all[i].x + all[i].w || all[i].y >= all[j].y + all[j].h || all[j].y >= all[i].y + all[i].h } }
+test "the Dock stays where it is, whatever is open and whichever Group shows" {
+    let a = home_app()
+    let slots = ["agent", "settings", "app-ptc/claims", "app-one/tasks"]
+    let ids = [dock_id(s) for s in slots]
+    let first = places(a, ids, draw_main)
+    for r in first { assert r.w == 44.0 && r.y > a.h - DOCK_SPACE }
+    let tray = a.dock_rect()
+    assert (tray.x + tray.w / 2.0 - a.w / 2.0).abs() <= 1.0 && DOCK == 0x141414 && DOCK_RIM == 0x262626
+    for msg in [Msg.PickGroup { name: "Family" }, .PickGroup { name: "PTC" }, .Library { on: true }, .GoAgent, .Show { view: .Settings }, .PickThread { id: "s3" }, .SplitHere] {
+        send(mut a, msg.clone())
+        a.demo_feed()
+        assert a.dock_rect() == tray
+        let now = places(a, ids, draw_main)
+        for i in 0..ids.len() { assert now[i].x == first[i].x && now[i].y == first[i].y }
+        // Nothing else is drawn under it.
+        for r in a.rects() { assert r.1.y + r.1.h <= a.h - DOCK_SPACE }
     }
 }
 
-// --- Getting there and going on ---
+test "the bot in the Dock has a green dot while an agent works" {
+    let a = home_app()
+    let ring = ui.key("root").child("dock").child("at").child("slots").child("ring")
+    assert a.agents_work() && is_shown(a, ring)
+    for s in mut a.world.threads { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None }
+    for c in mut a.feeds.channels { c.status = "idle"; c.items = [] }
+    a.feeds.logs = []
+    assert !a.agents_work() && !is_shown(a, ring)
+}
 
-test "Home is one press away in the sidebar, and a press on a tile opens what it is" {
-    let a = three_pages()
-    send(mut a, .PickThread { id: "s1" })
-    let row = ui.key("root").child("frame").child("rail").child("start").child("home")
-    assert a.lit() == "s1" && place_of(a, row) is .Some(r) && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("make")) is .Some(m) && r.y < m.y
-    provide { ui.WindowHost } { host_press(mut a, row) }
-    assert a.areas[a.at].owner == "ptc" && a.lit() == "ptc"
-    for (n, i, id) in [(1u64, 0u64, "repo"), (2, 0, "trips")] {
-        send(mut a, .Pick { id: "ptc" })
-        provide { ui.WindowHost } { host_press(mut a, item_box(a, n, i).child("open")) }
-        assert a.areas[a.at].owner == id
+test "a change of the Dock is on screen at once and goes to Core as one edit of the person's own Home" {
+    let a = home_app()
+    let was = dock_ids(a.dock_tiles())
+    assert was.len() >= 3 && moved(["a", "b", "c"], 0, 2) == ["b", "c", "a"] && moved(["a", "b", "c"], 2, 0) == ["c", "a", "b"]
+    // The first app is dragged one place to the right.
+    send(mut a, .DragDock { id: was[0].clone(), ev: drag(.Start, 0.0, 0.0) })
+    send(mut a, .DragDock { id: was[0].clone(), ev: drag(.Move, SLOT, 0.0) })
+    assert asked_core(a).is_empty()
+    send(mut a, .DragDock { id: was[0].clone(), ev: drag(.End, SLOT, 0.0) })
+    let now = dock_ids(a.dock_tiles())
+    assert now[0] == was[1] && now[1] == was[0] && now.len() == was.len()
+    let out = asked_core(a)
+    assert out.len() == 1 && out[0].starts_with("/api/home/edit {\"group\":\"You\",\"edit\":") && out[0].contains(was[1])
+    // Core says no: it goes back to how it was, and says why.
+    a.heard(EDIT_HOME, 409, "{\"error\":\"Somebody else changed it.\"}")
+    assert dock_ids(a.dock_tiles()) == was && a.notice.contains("Somebody else changed it.")
+}
+
+test "a press on an app in the Dock opens it, also when the pointer moved a little, and a drag back to its place doesn't" {
+    let a = home_app()
+    let id = dock_ids(a.dock_tiles())[0].clone()
+    provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("dock").child("at").child("slots").child("app-$id").child("at").child("b")) }
+    assert a.areas[a.at].owner == "$APP$id" && a.dock_drag is .None
+    let a = home_app()
+    for (kind, dx) in [(ui.DragKind.Start, 0.0f32), (.Move, 3.0), (.End, 3.0)] { send(mut a, .DragDock { id: id.clone(), ev: drag(kind, dx, 0.0) }) }
+    assert a.areas[a.at].owner == "$APP$id"
+    let a = home_app()
+    for (kind, dx) in [(ui.DragKind.Start, 0.0f32), (.Move, SLOT), (.Move, 2.0), (.End, 2.0)] { send(mut a, .DragDock { id: id.clone(), ev: drag(kind, dx, 0.0) }) }
+    assert asked_core(a).is_empty() && a.dock_drag is .None && a.areas[a.at].owner == HOME
+}
+
+fn head_home(a: App) -> ui.Id { ui.key("root").child("area-${a.areas[a.at].key}").child("pane-${a.areas[a.at].focused}").child("at").child("all").child("band").child("in").child("home") }
+test "the way Home is at the top left of everything else" {
+    let a = home_app()
+    let over = ui.key("root").child("channels").child("at").child("head").child("home")
+    assert !is_shown(a, head_home(a))
+    send(mut a, .GoAgent)
+    provide { ui.WindowHost } { host_press(mut a, over) }
+    assert a.areas[a.at].owner == HOME
+    send(mut a, .Show { view: .Settings })
+    provide { ui.WindowHost } { host_press(mut a, head_home(a)) }
+    assert a.areas[a.at].owner == HOME
+}
+
+test "an app goes in the Dock and out of it from its menu" {
+    let a = home_app()
+    let m = Menu { kind: .App, group: a.areas[a.at].focused, workspace: YOU, about: "one/google:calendar" }
+    let .Some(add) = menu_rows(a, m, a.areas[a.at].panes()[0]).find({ x => x.label == "Add to Dock" }) else { assert false; return }
+    let .Some(msg) = add.msg.clone() else { assert false; return }
+    send(mut a, msg)
+    assert dock_ids(a.dock_tiles()).contains("one/google:calendar") && asked_core(a).len() == 1
+    let out = Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: "one/google:calendar" }
+    assert labels(a, out).contains("Remove from Dock") && labels(a, out).contains("Move left") && !labels(a, out).contains("Move right")
+}
+
+test "the Home of a Group that is read only can't be changed" {
+    let a = home_app()
+    send(mut a, .PickGroup { name: "PTC" })
+    assert a.may_arrange("Family") && !a.may_arrange("PTC")
+    let before = a.home_pages("PTC")[0].items.len()
+    send(mut a, .EditHome { group: "PTC", edit: .RemovePage { index: 0 } })
+    assert asked_core(a).is_empty() && a.home_pages("PTC")[0].items.len() == before && a.notice.contains("only look")
+    let m = Menu { kind: .App, group: a.areas[a.at].focused, workspace: "PTC", about: "ptc/claims", tab: spot_number(0, 2) }
+    assert labels(a, m).contains("PTC is read only") && !labels(a, m).contains("Remove from Home")
+}
+
+test "a widget is moved, resized and taken away as one edit each" {
+    let a = home_app()
+    let p = a.home_pages(YOU)[0].clone()
+    let n = p.items.find_index({ t => t.kind == "widget" }) ?? 99
+    assert n != 99
+    let m = Menu { kind: .Widget, group: a.areas[a.at].focused, workspace: YOU, about: p.items[n].id.clone(), tab: spot_number(p.index, n) }
+    for word in ["Small", "Medium", "Large", "Move forward", "Remove from Home"] { assert labels(a, m).contains(word) }
+    let .Some(row) = menu_rows(a, m, a.areas[a.at].panes()[0]).find({ x => x.label == "Large" }) else { assert false; return }
+    let .Some(msg) = row.msg.clone() else { assert false; return }
+    send(mut a, msg)
+    assert a.home_pages(YOU)[0].items[n].size == "large" && asked_core(a).len() == 1
+}
+
+test "the App Library has the apps of every Group" {
+    let a = home_app()
+    send(mut a, .Library { on: true })
+    let said = outline_of(a)
+    for word in ["Tasks", "Meals", "Finance", "This week"] { assert said.contains(word) }
+    send(mut a, .PickGroup { name: YOU })
+    assert !a.library
+}
+
+test "a page that is somewhere else opens in the person's own browser" {
+    let a = home_app()
+    if a.feeds.home is .Some(h) { let more = h.clone(); more.app_library.push(one.core.plugins.HomeTile { kind: "app", id: "ptc/wiki", group: "PTC", from_group: "PTC", name: "Wiki", icon: "book", size: "", url: "https://wiki.example/", available: true }); a.feeds.home = .Some(more) }
+    let was = views_here(a)
+    for beside in [false, true] {
+        a.todo = []
+        send(mut a, .OpenTile { id: "ptc/wiki", beside })
+        assert outside(a) == ["https://wiki.example/"] && views_here(a) == was
     }
-    // A link opens in their own browser, and Home stays.
-    send(mut a, .Pick { id: "ptc" })
-    a.todo = []
-    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 1).child("open")) }
-    assert outside(a) == ["https://mail.google.com/"] && a.areas[a.at].owner == "ptc"
-    // A thread opens as a chat.
-    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "s6", kind: "thread", size: "wide" }] }])
-    send(mut a, .Pick { id: "ptc" })
-    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("open")) }
-    assert a.areas[a.at].current() == .Some(ViewRef.Chat { thread: "s6" })
 }
 
-test "what waits says so on its tile" {
-    let a = live_app()
-    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "s2", kind: "thread", size: "tile" }, HomeItem { id: "s1", kind: "thread", size: "wide" }, HomeItem { id: "gh", kind: "thing", size: "tile" }] }])
-    send(mut a, .Pick { id: "ptc" })
-    let face = [item_box(a, 0, i).child("open").child("face") for i in 0..3u64]
-    assert place_of(a, face[0].child("in").child("chip").child("says")) is .Some(_) && place_of(a, face[1].child("state")) is .Some(_) && place_of(a, face[2].child("in").child("chip").child("says")) is .None
-    assert outline_of(a).contains("Cut memory on Windows, Needs you")
+test "the search finds apps, channels, Plugins, Groups and Settings, and ends with the agent" {
+    let a = home_app()
+    send(mut a, .Search { on: true })
+    a.demo_feed()
+    assert a.found("finance").any({ x => x.msg is .OpenTile { id, .. } && id == "ptc/finance" })
+    assert a.found("general").any({ x => x.msg is .PickThread { id } && id == "c-general" })
+    assert a.found("ptc/claims").any({ x => x.msg is .OpenPlugin { .. } })
+    assert a.found("family").any({ x => x.msg is .PickGroup { name } && name == "Family" })
+    for (query, part) in [("devices", Part.Devices), ("secrets", .Accounts), ("groups", .Groups)] { assert a.found(query).any({ x => x.msg is .Section { part: p } && p == part }) }
+    for query in ["finance", "claims", "book me a van"] {
+        let all = a.found(query)
+        assert all[all.len() - 1].title == "Ask Agent \"$query\"" && all[all.len() - 1].msg is .AskAgent { .. }
+    }
+    // Before anything is typed there is nothing to ask.
+    assert !a.found("").any({ x => x.msg is .AskAgent { .. } })
 }
 
-// --- Changing it ---
-
-test "Edit Home shows how, and every change goes to Core at once" {
-    let a = three_pages()
-    let head = page_in(a, "things").child("head")
-    assert place_of(a, head.child("done")) is .None
-    provide { ui.WindowHost } { host_press(mut a, head.child("edit")) }
-    assert a.home_edit == "ptc" && place_of(a, head.child("edit")) is .None && place_of(a, head.child("done")) is .Some(_) && place_of(a, head.child("undo")) is .None
-    a.todo = []
-    // The × takes it off, and doesn't open it.
-    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("corner").child("x")) }
-    assert a.areas[a.at].owner == "ptc" && ids_on(ptc_home(a)[0]) == ["mail"]
-    assert sent(a) == "{\"action\":\"workspace.home\",\"id\":\"ptc\",\"pages\":${home_json(ptc_home(a))}}\n"
-    // A press on an item is its menu now.
-    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("change")) }
-    assert a.menu is .Some(m) && m.kind == .HomeItem && m.about == "thing:mail" && m.tab == 0
-    a.menu = .None
-    provide { ui.WindowHost } { host_press(mut a, head.child("done")) }
-    assert a.home_edit.is_empty() && place_of(a, head.child("edit")) is .Some(_)
+test "what the search can't find goes to the agent as a message" {
+    let a = home_app()
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "book me a van" })
+    send(mut a, .Run { i: a.found("book me a van").len() - 1 })
+    a.demo_feed()
+    assert a.palette is .None && a.is_channel(a.here_thread())
+    assert sent(a).contains("book me a van") || chat_of(a, a.here_thread()).draft.text == "book me a van"
 }
 
-test "anything in the Space that isn't on Home can be added to a page" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    let menu = Menu { kind: .HomeAdd, group: a.areas[a.at].focused, tab: 1, workspace: "ptc" }
-    let labels = [x.label.clone() for x in menu_rows(a, menu, a.areas[a.at].panes()[0])]
-    for x in ["Widgets", "Checks", "Agent Board", "Things", "Linux Box", "Threads", "Fix DeviceLink grants"] { assert labels.contains(x) }
-    // What is on it already, or is in another Space, isn't there.
-    for x in ["GitHub", "Gmail", "Groceries", "Plan the camping trip"] { assert !labels.contains(x) }
-    send(mut a, .OpenMenu { menu })
-    send(mut a, .MenuText { text: "devicelink" })
-    send(mut a, .MenuRun)
-    assert a.menu is .None && ptc_home(a)[1].items == [HomeItem { id: "repo", kind: "thing", size: "tile" }, HomeItem { id: "s1", kind: "thread", size: "tall" }]
-    assert sent(a).contains("\"workspace.home\"")
-}
-
-test "an item can go earlier or later, get another size, and go to another page or a new one" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    ask_home(mut a, .Shift { page: 0, key: "thing:mail", later: false })
-    assert ids_on(ptc_home(a)[0]) == ["mail", "gh"]
-    // It is the first one now, so its menu only has the other way.
-    let rows = menu_rows(a, Menu { kind: .HomeItem, group: 1, tab: 0, workspace: "ptc", about: "thing:mail" }, a.areas[a.at].panes()[0])
-    let has = [x.label.clone() for x in rows]
-    assert !has.contains("Earlier") && has.contains("Later") && has.contains("To Two") && has.contains("To Three") && !has.contains("To One") && has.contains("To a new page") && rows.any({ x => x.label == "Small" && x.on })
-    ask_home(mut a, .Size { page: 0, key: "thing:mail", size: "wide" })
-    assert ptc_home(a)[0].items[0].size == "wide"
-    ask_home(mut a, .Move { page: 0, key: "thing:mail", to: 2 })
-    assert ids_on(ptc_home(a)[0]) == ["gh"] && ids_on(ptc_home(a)[2]) == ["trips", "mail"] && ptc_home(a)[2].items[1].size == "wide"
-    ask_home(mut a, .Move { page: 2, key: "thing:mail", to: 3 })
-    assert ptc_home(a).len() == 4 && ids_on(ptc_home(a)[3]) == ["mail"]
-    // Nothing happens when it isn't there any more.
-    let was = ptc_home(a)
-    ask_home(mut a, .Remove { page: 0, key: "thing:mail" })
-    ask_home(mut a, .Move { page: 9, key: "thing:mail", to: 0 })
-    assert ptc_home(a) == was
-}
-
-test "pages can be added, named and removed, and an empty one goes when editing ends" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    ask_home(mut a, .NewPage)
-    assert ptc_home(a).len() == 4 && page_box(a, 3) is .Some(_)
-    ask_home(mut a, .NamePage { page: 1 })
-    assert a.naming is .Some(n) && n.kind == HOME_PAGE && n.name == "Two" && outline_of(a).contains("Name this page")
-    send(mut a, .NameText { text: "  Code " })
-    send(mut a, .NameDone)
-    assert a.naming is .None && ptc_home(a)[1].title == "Code" && outline_of(a).contains("Code")
-    ask_home(mut a, .RemovePage { page: 0 })
-    assert [p.title.clone() for p in ptc_home(a)] == ["Code", "Three", ""]
-    ask_home(mut a, .Edit { on: false })
-    assert [p.title.clone() for p in ptc_home(a)] == ["Code", "Three"] && a.home_edit.is_empty()
-}
-
-test "Undo takes back every change, one at a time, and Reset goes back to the usual Home" {
-    let a = three_pages()
-    let first = ptc_home(a)
-    ask_home(mut a, .Edit { on: true })
-    ask_home(mut a, .RemovePage { page: 0 })
-    let second = ptc_home(a)
-    ask_home(mut a, .Reset)
-    assert ptc_home(a).is_empty() && a.home_pages("ptc") == a.usual_home("ptc") && sent(a).ends_with("\"pages\":[]}\n")
-    let undo = page_in(a, "things").child("head").child("undo")
-    provide { ui.WindowHost } { host_press(mut a, undo) }
-    assert ptc_home(a) == second
-    provide { ui.WindowHost } { host_press(mut a, undo) }
-    assert ptc_home(a) == first && place_of(a, undo) is .None
-}
-
-test "a change to another Home while one is edited is not in its Undo" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    let first = ptc_home(a)
-    send(mut a, .Home { space: "andre", ask: .NewPage })
-    assert a.home_past.is_empty()
-    ask_home(mut a, .RemovePage { page: 0 })
-    ask_home(mut a, .Undo)
-    assert ptc_home(a) == first && a.home_past.is_empty()
-}
-
-test "the first change to the usual Home keeps the rest of it" {
-    let a = live_app()
-    give_home(mut a, "andre", [])
-    send(mut a, .Pick { id: "andre" })
-    send(mut a, .Home { space: "andre", ask: .Remove { page: 0, key: "thing:imessage" } })
-    assert ids_on(a.world.workspaces[a.world.workspace_ix("andre") ?? 0].home[0]) == ["notes", "reminders", "shell-svc", "macbook-air"]
-}
-
-test "the menu of a thread or a Thing puts it on Home, or takes it off" {
-    let a = three_pages()
-    let pane = a.areas[a.at].panes()[0].clone()
-    let row = Menu { kind: .Row, group: 1, thread: "s6" }
-    let choice = menu_rows(a, row, pane).find_index({ x => x.label == "Add to Home" }) ?? 0
-    if menu_rows(a, row, pane)[choice].msg is .Some(msg) { send(mut a, msg.clone()) }
-    assert ids_on(ptc_home(a)[0]) == ["gh", "mail", "s6"] && menu_rows(a, row, pane).any({ x => x.label == "Remove from Home" })
-    let thing = Menu { kind: .Thing, group: 1, about: "trips" }
-    choice = menu_rows(a, thing, pane).find_index({ x => x.label == "Remove from Home" }) ?? 0
-    if menu_rows(a, thing, pane)[choice].msg is .Some(msg) { send(mut a, msg.clone()) }
-    assert ptc_home(a)[2].items.is_empty()
-    // The page that is left empty doesn't show.
-    assert page_box(a, 2) is .None && page_box(a, 1) is .Some(_)
-    // Whoever can only look can't do either.
-    for w in mut a.world.workspaces { w.role = "viewer" }
-    assert !menu_rows(a, row, pane).any({ x => x.label.contains("Home") }) && place_of(a, page_in(a, "things").child("head").child("edit")) is .None
-    a.todo = []
-    ask_home(mut a, .NewPage)
-    assert sent(a).is_empty()
-}
-
-test "a Home that Core refuses goes back to how it was, also after two changes in a row" {
-    let a = three_pages()
-    let was = ptc_home(a)
-    ask_home(mut a, .Remove { page: 0, key: "thing:gh" })
-    ask_home(mut a, .Remove { page: 0, key: "thing:mail" })
-    a.answered("workspace.home", "ptc", "You can't do that here.", "")
-    assert a.notice == "You can't do that here." && ptc_home(a) != was
-    a.answered("workspace.home", "ptc", "You can't do that here.", "")
-    assert ptc_home(a) == was && a.old_homes.is_empty()
-    ask_home(mut a, .Remove { page: 0, key: "thing:gh" })
-    a.answered("workspace.home", "ptc", "", "")
-    assert ids_on(ptc_home(a)[0]) == ["mail"] && a.old_homes.is_empty()
-}
-
-test "a Home never gets more than Core takes" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    for _ in 0..20 { ask_home(mut a, .NewPage) }
-    assert ptc_home(a).len() == HOME_PAGES && a.notice.contains("12 pages")
-    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "x$i", kind: "thing" } for i in 0..HOME_ITEMS] }])
-    ask_home(mut a, .Add { page: 0, kind: "thing", id: "gh" })
-    assert ptc_home(a)[0].items.len() == HOME_ITEMS && a.notice.contains("48 items")
-}
-
-test "editing ends when Home is left, and what is gone stays saved until it is removed" {
-    let a = three_pages()
-    ask_home(mut a, .Edit { on: true })
-    send(mut a, .PickThread { id: "s1" })
-    a.tend()
-    assert a.home_edit.is_empty()
-    a.world.things.retain({ t => t.id != "gh" })
-    a.settle()
-    ask_home(mut a, .Size { page: 0, key: "thing:mail", size: "wide" })
-    assert ids_on(ptc_home(a)[0]) == ["gh", "mail"]
-}
-
-test "the demo has a Home with pages side by side, and changing it works without a server" {
-    let a = demo_app()
-    send(mut a, .Pick { id: "ptc" })
-    assert ptc_home(a).len() == 3 && page_box(a, 0) is .Some(x) && page_box(a, 2) is .Some(y) && x.y == y.y
-    for p in ptc_home(a) { for x in p.items { assert a.home_tile("ptc", x) is .Some(_) && " tile wide tall ".contains(" ${x.size} ") } }
-    a.world.pretend(node("{\"action\":\"workspace.home\",\"id\":\"ptc\",\"pages\":[{\"title\":\"A\",\"items\":[{\"id\":\"gh\",\"kind\":\"thing\",\"size\":\"tile\"}]}]}"), NOW)
-    assert ptc_home(a) == [page_of("A", ["gh"])]
+test "Escape closes the App Library" {
+    let a = home_app()
+    send(mut a, .Library { on: true })
+    send(mut a, .StopHere)
+    assert !a.library && a.areas[a.at].current() == .Some(ViewRef.Home)
 }

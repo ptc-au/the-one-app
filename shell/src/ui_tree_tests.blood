@@ -1,0 +1,77 @@
+/// The screens of apps that the Shell draws itself, from the `UiNode` that they return.
+namespace one.shell
+
+/// The Claims app of the demo, open and drawn.
+fn screen_app() -> (App, u64) {
+    let a = home_app()
+    a.link = .Demo
+    send(mut a, .OpenTile { id: "ptc/claims" })
+    let key = a.blood[0].key
+    a.blood[0].stage = .Running
+    a.blood[0].tree = .Some(demo_screen("ptc/claims"))
+    a.tend()
+    (move a, key)
+}
+
+test "a screen that returns a UiNode is drawn here, and one with pixels of its own isn't" {
+    assert is_drawn_here("pub fn view(m: Model) -> UiNode {") && !is_drawn_here("pub fn open()")
+}
+
+test "an app opens in a pane, and its screen is drawn from what it returns" {
+    let (a, key) = screen_app()
+    assert a.areas[a.at].current() == .Some(ViewRef.BloodUi { key })
+    let said = outline_of(a)
+    for word in ["Claims", "Suva Taxi Co", "$18.40", "Add receipt", "Send claim", "Pay from my MFB"] { assert said.contains(word) }
+    // Opening it again goes to the same one.
+    send(mut a, .GoHome)
+    send(mut a, .OpenTile { id: "ptc/claims" })
+    assert a.blood.len() == 1 && a.areas[a.at].current() == .Some(ViewRef.BloodUi { key })
+}
+
+test "a press, a switch and what is typed go to the program of the screen" {
+    let (a, key) = screen_app()
+    a.link = .Live
+    a.todo = []
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    send(mut a, .TreeEvent { key, kind: "Toggle", id: "mfb", on: false })
+    send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Say \"hi\"" })
+    let out = told(a)
+    assert out.contains("event {\"kind\":\"Press\",\"id\":\"send\",\"text\":\"\",\"on\":false}")
+    assert out.contains("\"kind\":\"Toggle\",\"id\":\"mfb\"") && out.contains("\"text\":\"Say \\\"hi\\\"\"")
+    // What was typed stays on screen until the program has it.
+    assert a.blood[0].typed == [("note", "Say \"hi\"")] && a.blood[0].sent == 3
+}
+
+test "every kind of node is drawn inside its room, however narrow" {
+    let (a, _) = screen_app()
+    for w in [1440.0f32, 620.0, 300.0] {
+        a.w = w
+        a.tend()
+        let room = a.stage()
+        let id = view_of(a).child("page").child("roll").child("tree")
+        assert place_of(a, id) is .Some(r) && r.w <= room.w + 0.5 && outline_of(a).contains("Send claim")
+    }
+}
+
+test "a tree that is too deep or no tree at all doesn't take the Shell down" {
+    let (a, _) = screen_app()
+    let deep = "{\"Text\":{\"text\":\"end\"}}"
+    for _ in 0..40u64 { deep = "{\"Col\":{\"children\":[$deep]}}" }
+    for text in [deep, "null", "7", "{\"Nope\":{}}", "{\"Row\":{}}"] {
+        a.blood[0].tree = .Some(std.json.Value.parse(text)?)
+        assert !outline_of(a).is_empty()
+    }
+}
+
+fn claims_file(path: str, content: str) -> one.core.federation.MatchedFile { one.core.federation.MatchedFile { owner: "ptc", repo: "claims", group: "PTC", path: path.clone(), item_id: "ptc/claims:$path", plugin_id: "apps", content: content.clone(), read_only: true } }
+
+test "the code of an app comes from the Plugin that has it, by its full id" {
+    let files: Vec<one.core.federation.MatchedFile> = [
+        claims_file("apps/claims.blood", "App { id: \"claims\", name: \"Claims\", icon: \"receipt\", entry: \"apps/claims/page.blood\" }"), claims_file("apps/claims/page.blood", "pub fn view() -> UiNode { .Spacer }")
+        claims_file("apps/more/app.blood", "App { id: \"more\", name: \"More\", icon: \"\", entry: \"apps/more/page.blood\" }"), claims_file("apps/site.blood", "App { id: \"site\", name: \"Site\", kind: .Url, url: \"https://a.example/\" }")
+    ]
+    assert app_code(files, "ptc/claims") is .Ok(code) && is_drawn_here(code)
+    assert app_code(files, "ptc/claims:more") is .Err(why) && why.contains("has no apps/more/page.blood")
+    assert app_code(files, "ptc/claims:site") is .Err(web) && web.contains("only opens on the web")
+    assert app_code(files, "claims") is .Err(_) && app_code([], "ptc/claims") is .Err(gone) && gone.contains("isn't in any of your Plugins")
+}

@@ -1,0 +1,6 @@
+/// The screen's own code, with the protocol it speaks. It gets no caps, so all it can do is say what to draw and ask its Plugin.
+Package {
+    name: "one.thing"
+    src: "src"
+    caps: []
+}

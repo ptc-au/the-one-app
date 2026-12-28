@@ -88,6 +88,9 @@ pub fn ago(now: u64, at: u64) -> str {
     if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else { "${s / 86_400}d" }
 }
 
+/// The same in a sentence: "2d ago", "just now".
+pub fn ago_words(now: u64, at: u64) -> str { match ago(now, at) { "" => "", "now" => "just now", s => "$s ago" } }
+
 /// What the page needs beside the thread itself. `halted` are the tools that ran when the person pressed Stop.
 pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths, halted: Vec<str> = []
     /// There is no computer that could do the work.
@@ -138,7 +141,7 @@ pub fn lay_again(mut prose: Prose, s: Thread, w: f32, rev: u64, r: Reading) -> P
         // It is over, so what it did between two things it said is one row. What it said always stays in sight.
         while i < last {
             let end = i
-            while end < last && s.turns[end].kind != "text" { end += 1 }
+            while end < last && !stays(s.turns[end]) { end += 1 }
             if pieces_in(s, i, end) >= 2 {
                 let key = "turn:${s.turns[i].id}"
                 let open = r.open.contains(key)
@@ -191,11 +194,14 @@ fn Thread.is_told(s: Thread, i: u64) -> bool {
 
 fn is_said(t: Turn) -> bool { t.role == "user" && t.kind != "tool" && t.kind != "error" && t.kind != "notice" && t.kind != "approval" }
 
+/// Whether something is never folded away: what an agent said, what it did for good, and where to sign in.
+fn stays(t: Turn) -> bool { t.kind == "text" || t.kind == "action" || t.kind == "signin" }
+
 /// Where the final answer of a turn starts, which is its last text. `a` when it has none.
 fn answer_at(s: Thread, a: u64, b: u64) -> u64 {
     let at = a
     for i in a..b {
-        if s.turns[i].kind == "text" { at = i }
+        if stays(s.turns[i]) { at = i }
         // What went wrong before the answer stays in sight.
         if s.turns[i].kind == "error" { return a }
     }
@@ -230,6 +236,7 @@ fn Sheet.turns(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading, flat: bo
             "notice" => if !(says_stopped(t) && s.is_told(i - 1)) { sheet.text(r.widths, t.id, t.text, 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0) }
             // The answer to one is on the tool it was about.
             "approval" => ()
+            "action" | "signin" => if t.deed is .Some(d) { sheet.deed(r.widths, t, d) }
             _ => sheet.answer(r.widths, t.id, t.text, true)
         }
         if !flat { sheet.settled(s, i - 1, i, r) }
@@ -375,6 +382,27 @@ fn Sheet.alert(mut s: Sheet, widths: Widths, id: str, text: str, retry: bool, ca
     let w = s.page.w
     s.add(id, .Alert { retry, allow, raw }, 0.0, w, std.num.max(f.y + 24.0, 44.0) + (if below { 34.0 } else { 0.0 }), f.lines, 14.0)
 }
+
+/// What the button at the end of a card takes, and below which width it goes under the words.
+pub const DEED_END: f32 = 128.0
+pub const DEED_BELOW: f32 = 380.0
+fn Sheet.deed(mut s: Sheet, widths: Widths, t: Turn, d: Deed) {
+    let w = s.page.w
+    let below = w < DEED_BELOW
+    let sign_in = t.kind == "signin"
+    let f = Flow.new(40.0, std.num.max(w - 54.0 - (if below { 0.0 } else { DEED_END }), 60.0), 19.0)
+    if sign_in {
+        f.words(mut s.page.plain, widths, [Piece { text: "Connect ${site_name(d)} in Chrome", size: 13.5, face: SANS_SEMIBOLD }])
+        s.page.plain.push("\n")
+        f.words(mut s.page.plain, widths, [Piece { text: if t.text.trim().is_empty() { "Opens in your own Chrome, with 1Password" } else { t.text.trim() }, size: 12.5, rgb: T2 }])
+    } else { f.words(mut s.page.plain, widths, [Piece { text: t.text.trim(), size: 13.5 }]) }
+    s.page.plain.push("\n\n")
+    for l in mut f.lines { l.y += 13.0 }
+    let kind: Kind = if sign_in { .SignIn { site: site_name(d), url: d.url.clone() } } else { .Done { id: d.id.clone(), can: d.undo != "none" && !d.undo.is_empty() && !d.id.is_empty(), undone: d.undone } }
+    s.add(t.id, kind, 0.0, w, std.num.max(f.y + 26.0, 46.0) + (if below { 34.0 } else { 0.0 }), f.lines, 14.0)
+}
+/// What people call a site: its name, or else where it is.
+pub fn site_name(d: Deed) -> str { if !d.site.trim().is_empty() { d.site.trim() } else if d.url.is_empty() { "the site" } else { host_of(d.url) } }
 
 fn Sheet.fold(mut s: Sheet, from: Thread, a: u64, b: u64, key: str, open: bool, r: Reading) {
     let tools: Vec<Tool> = []

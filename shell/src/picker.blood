@@ -107,6 +107,9 @@ fn model_rows(a: App, s: Thread, mut out: Vec<Choice>) {
     }
 }
 
+/// How much further in a row is that belongs to the one above it.
+const FOLDER_IN: f32 = 14.0
+
 /// A model with the star at its end. It shows on the row under the pointer or the arrow keys, and on a favorite.
 fn star_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
     let inset = c.depth.to_f32() * FOLDER_IN
