@@ -135,8 +135,8 @@ interface Surface {
   title: string;
   icon: string;
   placement: "sidebar" | "tab";
-  /** "layout" draws what `render` returns. "web" is the built-in browser view. */
-  view: "layout" | "web";
+  /** "layout" draws what `render` returns. */
+  view: "layout";
   opens?: { schemes: string[]; handler: Handler };
   badge?: Handler<null, number>;
   render?: Handler<null, LayoutTree>;
@@ -172,13 +172,6 @@ interface CodeRun {
   snapshot?: string;
   /** When Core should wake a suspended run. Null means it waits for an event. */
   wake_at?: number | null;
-}
-
-interface BrowserTab {
-  id: string;
-  profile_id: string;
-  url: string;
-  title: string;
 }
 
 interface Ctx {
@@ -302,22 +295,6 @@ interface Ctx {
       /** Core drops nothing: a frame that fails its signature check makes this fail. */
       read(thread_id: string, options: { after: number; limit: number }): Promise<{ seq: number; role: string; content: Json; device: string }[]>;
     };
-  };
-  browser: {
-    tabs(): Promise<BrowserTab[]>;
-    open(input: { profile_id: string; url: string; focus: boolean }): Promise<BrowserTab>;
-    navigate(tab: string, url: string): Promise<BrowserTab>;
-    close(tab: string): Promise<void>;
-    /** The page as an accessibility tree. Each element has a `ref` to act on. */
-    snapshot(tab: string): Promise<{ url: string; title: string; tree: string }>;
-    click(tab: string, ref: string): Promise<void>;
-    fill(tab: string, ref: string, text: string): Promise<void>;
-    screenshot(tab: string): Promise<{ hash: string; size: number }>;
-    console(tab: string, limit: number): Promise<{ level: string; text: string }[]>;
-    network(tab: string, limit: number): Promise<{ method: string; url: string; status: number }[]>;
-    configure(profile_id: string, settings: { extensions: string[]; native_messaging: string[]; sync_cookies: boolean }): Promise<void>;
-    /** Core seals the cookies to the owner's devices. The plugin never sees them. */
-    sync_cookies(profile_id: string): Promise<{ synced_at: number }>;
   };
   notify: {
     /** Shows a notification on someone's devices. Core runs `notify.before` first. */

@@ -405,7 +405,7 @@ priv fn Registry.add_all(mut r: Registry, m: Manifest, regs: Registrations) fail
     for s in regs.surfaces {
         if !is_name(s.id, "_-") { fail HostError.invalid("'${s.id}' is not a surface id") }
         if !one_of(["sidebar", "tab"], s.placement) { fail HostError.invalid("surface '${s.id}' can't go in '${s.placement}'") }
-        if !one_of(["layout", "web"], s.view) { fail HostError.invalid("surface '${s.id}' has the unknown view '${s.view}'") }
+        if s.view != "layout" { fail HostError.invalid("surface '${s.id}' has the unknown view '${s.view}'") }
         if s.view == "layout" && s.render == "" { fail HostError.invalid("surface '${s.id}' needs render") }
         for o in r.surfaces {
             if o.plugin_id == id && o.surface_id == s.id { fail HostError.invalid("surface '${s.id}' is registered twice") }

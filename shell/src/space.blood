@@ -2,9 +2,9 @@
 /// workspace that the sidebar shows, and here is what is in it and how to get around.
 namespace one.shell
 
-/// Something that is open without being a thread or a Thing: a loose page, a scratch terminal, the changes of a folder.
+/// Something that is open without being a thread or a Thing: a scratch terminal, the changes of a folder.
 /// These names can't be ids that Core gives.
-fn is_loose(owner: str) -> bool { for x in ["web-", "term-", "code:", "old:"] { if owner.starts_with(x) { return true } }; is_visit(owner) }
+fn is_loose(owner: str) -> bool { for x in ["blood-", "term-", "code:", "old:"] { if owner.starts_with(x) { return true } }; is_visit(owner) }
 /// What is only looked at. It has no row, and is gone once the person goes elsewhere.
 fn is_visit(owner: str) -> bool { owner == "settings" || owner.starts_with("old:") }
 
@@ -15,8 +15,7 @@ pub fn App.item_of(a: App, view: ViewRef) -> str {
         .Unit { thing } => thing.clone()
         .Things { workspace } => workspace.clone()
         .Terminal { id } => id.clone()
-        .Web { key } => if a.web_ix(key) is .Some(i) && a.world.thing_ix(a.web[i].thing) is .Some(_) { a.web[i].thing.clone() } else { "web-$key" }
-        .BloodUi { key } => if a.blood_ix(key) is .Some(i) { a.blood[i].thing.clone() } else { "web-$key" }
+        .BloodUi { key } => if a.blood_ix(key) is .Some(i) { a.blood[i].thing.clone() } else { "blood-$key" }
         .Diff { repo } => { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } }; code_key(repo) }
         .Archived { id } => "old:$id"
         .Settings => "settings"
@@ -97,28 +96,36 @@ fn App.own(mut a: App, view: ViewRef) {
 /// The same without going there.
 fn App.own_quietly(mut a: App, view: ViewRef, workspace: str) {
     let id = a.item_of(view)
-    if a.area_ix(id) is .Some(_) { if view is .Web { key } { id = "web-$key" } else if view is .BloodUi { key } { id = "web-$key" } else { return } }
+    if a.area_ix(id) is .Some(_) { if view is .BloodUi { key } { id = "blood-$key" } else { return } }
     let is_thread = view is .Chat { .. }
     a.areas.push(Area { workspace: workspace.clone(), ..Area.new(id, is_thread, view.clone()) })
 }
 
-/// What a Thing shows when it is opened. Its page opens in the browser of its workspace.
+/// The address of a Thing that opens in the person's own browser: a link, or anything else with a page. A screen in Blood
+/// runs in the Shell itself, and the demo has no server to give its code.
+pub fn App.outside_url(a: App, id: str) -> Option<str> {
+    let t = a.world.things[a.world.thing_ix(id)?]
+    if !t.has_page() || (t.has_blood_ui && a.link != .Demo) { .None } else { .Some(address_of(t.url, a.server)) }
+}
+fn App.open_outside(mut a: App, url: str) {
+    if a.link == .Demo && is_own(a, url) { a.notice = "This page is only in the real app." } else if is_web(url) { a.todo.push(.OpenOutside { url: url.clone() }) }
+}
+
+/// Goes to an item because the person picked it. One with a page opens in their own browser, and nothing changes here.
+fn App.visit(mut a: App, id: str) { if a.outside_url(id) is .Some(url) { a.open_outside(url) } else { a.enter(id) } }
+
+/// What a Thing shows in a pane.
 fn App.thing_view(mut a: App, t: Thing) -> ViewRef {
     if t.kind == "repo" { return .Diff { repo: repo_of(a, t) } }
     if t.kind == "terminal" { return .Terminal { id: t.id.clone() } }
-    if !t.has_page() { return .Unit { thing: t.id.clone() } }
-    // The demo has no server to give its code.
-    if t.has_blood_ui && a.link != .Demo { return .BloodUi { key: a.make_blood(t.id) } }
-    let was = a.workspace.clone()
-    a.workspace = a.thing_home(t)
-    let key = a.make_web(t.id, t.name, address_of(t.url, a.server))
-    a.workspace = was
-    .Web { key }
+    if a.outside_url(t.id) is .None && t.has_page() { return .BloodUi { key: a.make_blood(t.id) } }
+    .Unit { thing: t.id.clone() }
 }
 
 /// Puts an item beside what is on screen, or where it was dropped. It leaves the place where it was.
 fn App.beside(mut a: App, id: str, drop: Option<Drop>) {
     a.menu = .None
+    if a.group_in(a.at, id) is .None && a.outside_url(id) is .Some(url) { a.open_outside(url); return }
     let group = match drop { .Some(d) => d.group, .None => a.areas[a.at].focused }
     let axis: Axis = match drop { .Some(d) => d.axis ?? .Horizontal, .None => if a.can_split(group, .Horizontal) { .Horizontal } else { .Vertical } }
     let before = match drop { .Some(d) => d.before, .None => false }
@@ -192,7 +199,6 @@ fn App.untab(mut a: App) {
 }
 fn App.is_worth(a: App, view: ViewRef) -> bool {
     match view {
-        .Web { key } => a.web_ix(key) is .Some(i) && !a.web[i].url.is_empty()
         .Terminal { .. } | .BloodUi { .. } => true
         .Unit { thing } => a.unit_ix(thing) is .Some(u) && a.units[u].is_dirty()
         .Diff { repo } => a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty()
@@ -243,14 +249,10 @@ fn App.close_here(mut a: App, mut cmds: ui.Cmds<Msg>) {
     a.focus_box(mut cmds)
 }
 
-/// The × of something loose. A page may ask to stay, and a shell just ends.
+/// The × of something loose. A shell just ends.
 fn App.close_item(mut a: App, id: str) {
     a.menu = .None
     let .Some(n) = a.area_ix(id) else { return }
-    for (_, view) in a.areas[n].visible() { if view is .Web { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
-        if !a.web[i].closing { a.web[i].closing = true; a.todo.push(.WebClose { tab: a.web[i].tab.clone(), force: false }) }
-        return
-    } }
     let g = a.areas[n].focused
     if a.areas[n].pane(g) is .Some(p) { a.areas[n].take(g, p.active) }
 }
@@ -337,7 +339,7 @@ pub fn App.root_items(a: App) -> Vec<Item> {
     for i in a.things_in(a.space) { if !a.world.things[i].favorite { out.push(.Thing { i }) } }
     out
 }
-/// The pages, terminals and changes that are open in the Space without being saved in it.
+/// The terminals and changes that are open in the Space without being saved in it.
 pub fn App.loose_items(a: App) -> Vec<Item> { [.Loose { n } for n in 0..a.areas.len() if a.is_loose_row(n) && a.shows(a.areas[n].workspace, a.space)] }
 fn App.is_loose_row(a: App, n: u64) -> bool { is_loose(a.areas[n].owner) && !is_visit(a.areas[n].owner) && a.world.thing_ix(a.areas[n].owner) is .None }
 
@@ -364,7 +366,7 @@ fn App.set_favorite(mut a: App, id: str, on: bool) {
         a.old_stars.push((id.clone(), a.world.things[i].favorite))
         a.world.things[i].favorite = on
         a.core("thing.favorite", id, ",\"favorite\":$on")
-    } else if on { a.save_page(id, true) }
+    }
 }
 
 /// Core has the favorite, or not. When not, it goes back to how it was.
@@ -376,17 +378,6 @@ fn App.favorite_done(mut a: App, id: str, ok: bool) {
     if a.old_stars.find_index({ x => x.0 == id }) is .Some(next) { a.old_stars[next].1 = was; return }
     if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].favorite = was }
     if a.world.thing_ix(id) is .Some(i) { a.world.things[i].favorite = was }
-}
-
-/// Saves a loose page as a link in its workspace.
-fn App.save_page(mut a: App, id: str, favorite: bool) {
-    a.menu = .None
-    let .Some(n) = a.area_ix(id) else { return }
-    for (_, view) in a.areas[n].visible() { if view is .Web { key } && "web-$key" == id && a.web_ix(key) is .Some(i) && is_web(a.web[i].url) {
-        let name = if a.web[i].title.trim().is_empty() || a.web[i].title == "New Tab" { host_of(a.web[i].url) } else { a.web[i].title.clone() }
-        a.make_link(i, a.areas[n].workspace.clone(), name, favorite)
-        return
-    } }
 }
 
 // --- What was said before Stop ---

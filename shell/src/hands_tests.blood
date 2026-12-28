@@ -156,24 +156,6 @@ test "one press connects this computer, with the code that shows or the next one
     }
 }
 
-test "the address bar never sends a file or a script to a search engine" {
-    let a = live_app()
-    a.open_web("", "Example", "https://example.com/")
-    let key = a.web[a.web.len() - 1].key
-    for typed in ["file:///etc/passwd", " FILE:///home/me/key.pem", "javascript:alert(1)", "data:text/html,<b>x</b>"] {
-        a.notice = ""
-        a.todo = []
-        send(mut a, .Address { key, text: typed.clone() })
-        send(mut a, .Go { key })
-        assert !a.notice.is_empty() && a.web[a.web_ix(key) ?? 0].url == "https://example.com/"
-        for job in a.todo { assert !(job is .WebCall { .. } || job is .WebOpen { .. }) }
-        assert address_of(typed, a.server).is_empty()
-    }
-    assert refused_address("file:///x") == "Local file addresses aren't opened in the browser"
-    // These are only words.
-    assert refused_address("data: what is it").is_empty() && refused_address("file formats").is_empty()
-}
-
 test "a path in backticks opens the file, and other code is only code" {
     for path in ["src/server.ts:30", "shell/src/app.blood", "./a/b.test.ts", ".github/workflows/ci.yml", "/home/me/a.py"] { assert names_file(path) }
     for text in ["math.max", "a/b", "example.com/a.html", "https://x.com/a.ts", "1.5/2.0", "rm -rf a/b.ts", "src/*.ts", "~/a.txt", "x"] { assert !names_file(text) }

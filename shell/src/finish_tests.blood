@@ -69,7 +69,7 @@ test "Agent Board in the search opens the board and not its workspace" {
     send(mut a, .Search { on: true })
     send(mut a, .Query { text: "agent board" })
     send(mut a, .Run { i: 0 })
-    assert a.areas[a.at].current() is .Some(view) && view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == "ab-app"
+    assert outside(a) == ["${a.server}/s/ab-app/"]
 }
 
 // --- Files ---
@@ -406,69 +406,7 @@ test "a folder that isn't there says so" {
     assert place_of(a, id.child("clean").child("at")) is .Some(_)
 }
 
-test "only pages of others have a bar with their address" {
-    let a = live_app()
-    a.w = 1440.0
-    send(mut a, .Pick { id: "one" })
-    send(mut a, .OpenThing { id: "builds" })
-    let g = a.areas[a.at].focused
-    let id = a.areas[a.at].view_id(g) ?? ui.Id.none()
-    let i = a.web.len() - 1
-    a.web[i].tab = "t1"
-    a.web[i].can_back = true
-    let own = a.pages()[0].2
-    assert place_of(a, id.child("tools")) is .None && own == a.h - a.band()
-    // What the bar had is in the tab's menu.
-    let tab = match a.areas[a.at].pane(g) { .Some(p) => p.active, .None => 0u64 }
-    send(mut a, .OpenMenu { menu: Menu { kind: .Tab, group: g, tab } })
-    let labels = [c.label.clone() for c in a.menu_choices()]
-    assert labels.contains("Reload") && labels.contains("Back")
-    // Ctrl+L still asks for an address, and it goes again when that is over.
-    send(mut a, .CloseMenu)
-    send(mut a, .AddressHere)
-    assert place_of(a, id.child("tools")) is .Some(_) && a.pages()[0].2 == own - TOOL_H
-    a.web[i].typing = false
-    a.web[i].problem = "It crashed"
-    assert place_of(a, id.child("tools").child("reload")) is .Some(_)
-    a.web[i].problem = ""
-    a.web[i].url = "https://example.com/"
-    assert place_of(a, id.child("tools")) is .Some(_) && a.pages()[0].2 == own - TOOL_H
-}
-
 // --- Before the first deploy ---
-
-test "only a tab of a Thing goes without its address" {
-    let a = live_app()
-    send(mut a, .OpenThing { id: "builds" })
-    assert !a.has_bar(0)
-    a.open_web("", "New Tab", "https://example.com/")
-    assert a.has_bar(1)
-    for url in ["${a.server}/health", a.server.clone(), "${a.server}/things/builds/"] { a.web[1].url = url.clone(); assert a.has_bar(1) }
-    a.web[0].url = "https://example.com/"
-    assert a.has_bar(0)
-    // A second look at a Thing is still that Thing's.
-    let b = live_app()
-    send(mut b, .PickThread { id: "s1" })
-    send(mut b, .OpenThing { id: "builds" })
-    send(mut b, .SplitHere)
-    assert b.web.len() == 2 && b.web[1].thing == "builds" && b.web[1].home == b.web[0].home && !b.has_bar(1)
-}
-
-fn ticket_page(c: str) -> str { "/s/builds/~${std.text.join([c.clone() for _ in 0..64], "")}/" }
-
-test "a Thing that is open in a tab gets no second one" {
-    let a = live_app()
-    let i = a.world.thing_ix("builds") ?? 0
-    a.world.things[i].url = ticket_page("a")
-    send(mut a, .OpenThing { id: "builds" })
-    let key = a.web[0].key
-    // Every snapshot may bring a new ticket, and the page may be deeper in.
-    a.world.things[i].url = ticket_page("b")
-    a.web[0].url = "${a.web[0].url}inbox"
-    send(mut a, .Show { view: .Settings })
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.web.len() == 1 && a.areas[a.at].current() is .Some(view) && view is .Web { key: shown } && shown == key && a.lit() == "builds"
-}
 
 test "the widgets' window says when it is offline or signed out" {
     let a = locked_app()

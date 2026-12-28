@@ -70,10 +70,8 @@ test "typed addresses" {
     assert address_of("example.com", core) == "https://example.com"
     assert address_of("localhost:3000", core) == "http://localhost:3000"
     assert address_of("/things/builds/", core) == "http://127.0.0.1:8780/things/builds/"
-    assert address_of("two words&x", core) == "https://duckduckgo.com/?q=two%20words%26x"
+    assert address_of(" http://example.com/a ", core) == "http://example.com/a"
     assert address_of("  ", core) == ""
-    // Not web addresses, so they become searches instead of opening.
-    assert address_of("javascript:alert(1)", core) == ""
 }
 
 test "secrets only travel over https or inside this computer" {
@@ -206,18 +204,6 @@ test "the first option counts" {
     assert read_args(["--nope"]).bad == "--nope" && read_args(["--size", "big"]).bad == "--size"
 }
 
-test "a click lands where it was made" {
-    let a = live_app()
-    a.open_web("", "", "")
-    a.web[0].tab = "t1"
-    // Blood reports x and y inside the pane already; `rect` is only where the pane is.
-    let at = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 5.0, precise: true }, x: 200.0, y: 130.0, rect: ui.Rect { x: 239.0, y: 80.0, w: 800.0, h: 600.0 }, time_ns: 0, mods: ui.Mods {} }
-    send(mut a, .PageIn { key: 1, ev: at })
-    let right = false
-    for job in a.todo { if job is .WebCall { params, .. } { if params.contains("\"x\":200") && params.contains("\"y\":130") { right = true } } }
-    assert right
-}
-
 test "opening a thread unfolds the way to it" {
     let a = live_app()
     send(mut a, .Fold { id: "ptc" })
@@ -225,47 +211,25 @@ test "opening a thread unfolds the way to it" {
     assert a.workspace == "one" && a.areas[a.at].owner == "s1" && !a.is_folded("one")
 }
 
-fn with_tabs(n: u64) -> App {
+/// The page of a workspace, and this many terminals after it, each in a row of its own.
+fn with_terms(n: u64) -> App {
     let a = live_app()
-    // The page of a workspace, and these pages after it, each in a row of its own.
     send(mut a, .Pick { id: "andre" })
-    for i in 0..n { a.open_web("", "Tab $i", "https://example.com/$i"); a.tend() }
-    for t in mut a.web { t.tab = "t${t.key}"; t.asked = true }
-    a.tend()
+    for _ in 0..n { let v = a.fresh_term(); a.own(v); a.tend() }
     a.todo = []
     a
 }
 
-fn closes(a: App) -> u64 { let n: u64 = 0; for job in a.todo { if job is .WebClose { .. } { n += 1 } }; n }
-
-/// The browser closes every page it was asked to.
-fn close_pages(mut a: App) {
-    let shots: Vec<Shot> = []
-    for job in std.mem.take(mut a.todo) {
-        let tab = match job { .WebClose { tab, .. } => tab.clone(), .WebLeave { tab } => tab.clone(), _ => "" }
-        if !tab.is_empty() { let _ = take_answer(mut a, .Close { tab }, answer("{\"closed\":true}"), mut shots) }
-    }
-}
-
-/// The pane and tab of the page `key`.
-fn at_web(a: App, key: u64) -> (u64, u64) { a.areas[a.at].find(.Web { key }) ?? (0, 0) }
-
-test "closing pages" {
-    let a = with_tabs(3)
+test "closing terminals" {
+    let a = with_terms(3)
     // The cross of another row leaves what is open alone.
-    send(mut a, .CloseItem { id: "web-1" })
-    // Its page may have something to ask, so it stays until the browser says it is gone. Pressed again it isn't asked twice.
-    send(mut a, .CloseItem { id: "web-1" })
-    assert views_here(a) == "[web3]" && closes(a) == 1 && a.is_closing() && a.area_ix("web-1") is .Some(_)
-    close_pages(mut a)
-    assert views_here(a) == "[web3]" && !a.is_closing() && a.area_ix("web-1") is .None && a.web.len() == 2
+    send(mut a, .CloseItem { id: "term-1" })
+    assert views_here(a) == "[term-3]" && a.area_ix("term-1") is .None
     // Closing the open one goes back to what was open before.
     send(mut a, .CloseHere)
-    close_pages(mut a)
-    assert views_here(a) == "[web2]" && a.web.len() == 1
+    assert views_here(a) == "[term-2]"
     send(mut a, .CloseHere)
-    close_pages(mut a)
-    assert a.web.is_empty() && views_here(a) == "[things]"
+    assert views_here(a) == "[things]" && a.loose_items().is_empty()
     // The page of a workspace has nothing behind it, so it stays.
     send(mut a, .CloseHere)
     assert views_here(a) == "[things]"
@@ -294,13 +258,13 @@ fn host_click(mut a: App, x: f32, y: f32, bits: u32) needs { ui.WindowHost } {
 test "a right click or Ctrl and a click opens a row's menu" {
     let ctrl: u32 = 8
     for bits in [1 << ui.engine.BUTTON_SHIFT, ctrl] {
-        let a = with_tabs(2)
-        provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1"), bits) }
-        assert a.menu is .Some(m) && m.kind == .Loose && m.about == "web-1" && a.lit() == "web-2"
+        let a = with_terms(2)
+        provide { ui.WindowHost } { host_press(mut a, row_id("open-term-1"), bits) }
+        assert a.menu is .Some(m) && m.kind == .Loose && m.about == "term-1" && a.lit() == "term-2"
     }
-    let a = with_tabs(2)
-    provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1")) }
-    assert a.menu is .None && a.drag is .None && a.areas[a.at].current() == .Some(ViewRef.Web { key: 1 })
+    let a = with_terms(2)
+    provide { ui.WindowHost } { host_press(mut a, row_id("open-term-1")) }
+    assert a.menu is .None && a.drag is .None && a.areas[a.at].current() == .Some(ViewRef.Terminal { id: "term-1" })
 }
 
 test "a press anywhere in a pane focuses it" {
@@ -320,59 +284,19 @@ test "a press anywhere in a pane focuses it" {
     assert a.areas[a.at].focused == right
 }
 
-test "a closed tab doesn't come back" {
-    let a = with_tabs(2)
-    let shots: Vec<Shot> = []
-    // The list was on its way when the tab closed.
-    send(mut a, .CloseItem { id: "web-1" })
-    close_pages(mut a)
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/0\"},{\"tab\":\"t2\"}]"), mut shots)
-    assert a.web.len() == 1
-    // It closed before the browser said it was open.
-    a.todo = []
-    let _ = take_answer(mut a, .Open { key: 99 }, answer("{\"tab\":\"t9\"}"), mut shots)
-    assert closes(a) == 1
-    // A page's own popup still opens.
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\"},{\"tab\":\"t7\",\"url\":\"https://example.com/popup\"}]"), mut shots)
-    assert a.web.len() == 2 && a.areas[a.at].current() == .Some(ViewRef.Web { key: a.web[1].key })
-}
-
 fn answer(result: str) -> std.json.Value { try { std.json.Value.parse("{\"result\":$result}")? } catch { std.json.Bad { .. } => std.json.Value.Null } }
-
-test "signing in closes the profile's pages, and done opens them again" {
-    let a = with_tabs(2)
-    let shots: Vec<Shot> = []
-    let top = a.profile()
-    send(mut a, .SignIn { key: 2 })
-    let right = false
-    for job in a.todo { if job is .SignIn { profile, url } { right = profile == top && url == "https://example.com/1" } }
-    assert right && a.is_signing_in(1)
-    let _ = take_answer(mut a, .SignIn { profile: top.clone() }, answer("{\"signing_in\":true}"), mut shots)
-    for t in a.web { assert t.tab.is_empty() && !t.asked }
-    a.todo = []
-    send(mut a, .SignInDone { key: 2 })
-    assert !a.is_signing_in(1) && a.todo.len() == 1 && a.todo[0] is .SignInDone { .. }
-
-    // Closing the window by hand counts, and a failure says why.
-    send(mut a, .SignIn { key: 2 })
-    let _ = take_answer(mut a, .Profiles, answer("[{\"profile\":${quoted(top)},\"signing_in\":false,\"one_password\":true}]"), mut shots)
-    assert !a.is_signing_in(1) && a.one_password
-    send(mut a, .SignIn { key: 2 })
-    let bad = try { std.json.Value.parse("{\"error\":{\"message\":\"Chrome closed\"}}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
-    let _ = take_answer(mut a, .SignIn { profile: top }, bad, mut shots)
-    assert !a.is_signing_in(1) && a.notice == "Chrome closed"
-}
 
 test "a click on any Thing opens it" {
     let a = live_app()
     for i in 0..a.world.things.len() {
         let t = a.world.things[i].clone()
         send(mut a, .Show { view: .Settings })
+        a.todo = []
         send(mut a, .OpenThing { id: t.id.clone() })
         let .Some(view) = a.areas[a.at].current() else { assert false; return }
         assert match t.kind {
             "server-service" if t.has_blood_ui => view is .BloodUi { .. }
-            "link" | "server-service" => view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == t.id
+            "link" | "server-service" => view is .Settings && outside(a) == [address_of(t.url, a.server)]
             "repo" => view is .Diff { .. }
             "terminal" => view is .Terminal { id } && id == t.id
             "file" => view is .Unit { thing } && thing == t.id && (a.units[a.unit_ix(thing) ?? 0].ready || a.units[a.unit_ix(thing) ?? 0].asked)
@@ -420,47 +344,6 @@ test "the window starts from the first Space, whoever's it is and whatever it is
     // Someone who only sees a folder starts there.
     a.world.workspaces.retain({ w => w.id == "claims" })
     assert a.world.home() == "claims" && World {}.home() == ""
-}
-
-test "a screenshot shows once it is unpacked, unless its page is gone" {
-    let a = with_tabs(2)
-    let h = WebHost.new()
-    let pic = Picture { key: 1, tab: "t1", frame: "f1", pixels: [0, 0, 0, 255], w: 200, h: 100 }
-    let shots: Vec<Shot> = []
-    let _ = take_answer(mut a, .Shot { key: 1 }, answer("{\"frame\":\"f1\",\"data\":\"AAAA\"}"), mut shots)
-    assert shots.len() == 1 && shots[0].tab == "t1" && a.web[0].seen.is_empty()
-    h.unpacking = [1, 2]
-    send(mut a, .Pick { id: "web-1" })
-    assert h.unpacked(mut a, pic) == .Some(0u64) && a.web[0].seen == "f1" && a.web[0].w == 100.0 && h.unpacking == [2]
-    // A picture still on its way when its thread went out of sight isn't put up, and one that was up comes down.
-    a.web[0].frame = ui.ImageId { raw: 7 }
-    a.todo = []
-    send(mut a, .PickThread { id: "s1" })
-    assert a.web[0].frame.is_none() && a.web[0].seen.is_empty() && a.todo.len() == 1 && a.todo[0] is .DropImage { .. }
-    assert h.unpacked(mut a, pic) is .None
-    send(mut a, .Pick { id: "web-1" })
-    assert h.unpacked(mut a, pic) is .Some(_)
-    a.drop_pages(a.profile())
-    assert h.unpacked(mut a, pic) is .None && a.web[0].seen.is_empty()
-    send(mut a, .CloseItem { id: "web-1" })
-    assert h.unpacked(mut a, pic) is .None
-    provide { std.sys.SystemProcess } { h.stop() }
-}
-
-test "a picture that can't be read comes back without pixels" {
-    let shots = std.sync.Channel.unbounded<Shot>()
-    let pictures = std.sync.Channel.unbounded<Picture>()
-    for (key, data) in [(1u64, "not base64!"), (2u64, "AAAA"), (3u64, ICON_ATLAS)] {
-        match shots.try_send(Shot { key, tab: "t", frame: "f", data: data.clone() }) { _ => () }
-    }
-    shots.close()
-    provide { std.os.Libc } { picture_loop(shots, pictures, Bell {}) }
-    let got: Vec<Picture> = []
-    let _ = pictures.drain(mut got)
-    assert got.len() == 3 && got[0].pixels.is_empty() && got[1].pixels.is_empty()
-    assert got[2].key == 3 && got[2].w == ICON_COLS * ICON_CELL && got[2].pixels.len() == got[2].w * got[2].h * 4
-    std.sync.Channel.release(move shots)
-    std.sync.Channel.release(move pictures)
 }
 
 /// What the terminal sends to the program in it for one key.
@@ -527,39 +410,9 @@ test "a terminal that opens takes the keyboard" {
     assert typed_in_terminal(a)
 }
 
-test "an address never shows the ticket in it" {
-    let ticket = "~0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    let core = "http://127.0.0.1:8780"
-    assert display_url("$core/s/board/$ticket/") == "$core/s/board/"
-    assert display_url("/s/board/$ticket/a/b?q=1#c") == "/s/board/a/b?q=1#c"
-    assert display_url("$core/s/board/$ticket") == "$core/s/board/"
-    assert display_url("No page at $core/s/board/$ticket/") == "No page at $core/s/board/"
-    // Not a ticket: too short, not hex, or not on a Thing's page.
-    for same in ["", "https://example.com/~kim/", "$core/s/board/~abc/", "$core/s/board/~${ticket[2..ticket.len()]}g/", "https://example.com/$ticket/", "$core/s/$ticket/"] { assert display_url(same) == same }
-    // Typing under the same Thing keeps the ticket it needs to open.
-    let open = "$core/s/board/$ticket/"
-    assert with_ticket("$core/s/board/", open) == open && with_ticket("$core/s/board", open) == open
-    assert with_ticket("$core/s/board/?q=x", open) == "$core/s/board/$ticket/?q=x"
-    assert with_ticket("$core/s/board2/", open) == "$core/s/board2/" && with_ticket("https://example.com/", open) == "https://example.com/"
-}
-
-test "the address bar hides the ticket and the page keeps it" {
-    let ticket = "~0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    let a = live_app()
-    let url = "${a.server}/s/board/$ticket/"
-    a.open_web("board", "Board", url)
-    assert a.web[0].url == url && a.web[0].address == "${a.server}/s/board/"
-    a.web[0].tab = "t1"
-    send(mut a, .Go { key: 1 })
-    assert a.web[0].url == url && a.web[0].address == "${a.server}/s/board/"
-    let went = false
-    for job in a.todo { if job is .WebCall { params, .. } { if params.contains(ticket) { went = true } } }
-    assert went
-}
-
 test "Escape gives up a dragged tab" {
-    let a = with_tabs(2)
-    let (group, tab) = at_web(a, 2)
+    let a = with_terms(2)
+    let (group, tab) = a.areas[a.at].find(.Terminal { id: "term-2" }) ?? (0, 0)
     let before = views_here(a)
     a.drag = .Some(TabDrag { group, tab, x: 900.0, y: 500.0, moving: true })
     assert a.covered()
@@ -628,27 +481,7 @@ test "the names under the message box share the room there is" {
 }
 
 
-test "Reload opens a page again after its browser crashed" {
-    let a = live_app()
-    a.open_web("", "Site", "https://example.com/")
-    a.web[0].tab = "t1"
-    a.web[0].asked = true
-    a.todo = []
-    let shots: Vec<Shot> = []
-    // A slow page keeps its tab.
-    assert !take_answer(mut a, .Shot { key: 1 }, broke("The page did not answer in time"), mut shots) && a.web[0].tab == "t1"
-    let crash = "The browser closed unexpectedly. Reload to reopen."
-    assert take_answer(mut a, .Shot { key: 1 }, broke(crash), mut shots)
-    assert a.web[0].tab.is_empty() && !a.web[0].asked && a.web[0].problem == crash && a.closed.contains("t1") && opens(a) == 0
-    // Back and Forward have nowhere to go.
-    send(mut a, .Nav { key: 1, what: "back" })
-    assert opens(a) == 0
-    send(mut a, .Nav { key: 1, what: "reload" })
-    send(mut a, .Nav { key: 1, what: "reload" })
-    assert opens(a) == 1 && a.web[0].problem.is_empty() && a.web[0].loading && a.web[0].url == "https://example.com/"
-}
 fn broke(why: str) -> std.json.Value { try { std.json.Value.parse("{\"error\":{\"message\":${quoted(why)}}}")? } catch { std.json.Bad { .. } => std.json.Value.Null } }
-fn opens(a: App) -> u64 { let n: u64 = 0; for job in a.todo { if job is .WebOpen { .. } { n += 1 } }; n }
 
 test "drivers have a name of their own" {
     for (id, name) in [("claude-code", "Claude Code"), ("antigravity", "Antigravity"), ("codex", "Codex"), ("opencode", "OpenCode"), ("acp", "ACP"), ("someone-elses", "someone-elses")] { assert driver_label(id) == name }

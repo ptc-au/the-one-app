@@ -31,7 +31,7 @@ test "a snapshot says what is a favorite, and what it leaves out is not" {
 
 test "every type of Thing is listed, found and opens" {
     provide { ui.WindowHost } {
-        for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "link", "server-service", "device-service", "terminal", "database", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "browser-profile", "made-up"] {
+        for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "link", "server-service", "device-service", "terminal", "database", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "made-up"] {
             let secret = kind == "server-encrypted" || kind == "e2e-encrypted"
             let json = "{\"workspaces\":[{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\"}],\"things\":[{\"id\":\"x\",\"workspace\":\"home\",\"type\":\"$kind\",\"name\":\"Zed\",\"private\":$secret}]}"
             let t = Host.open("")

@@ -27,7 +27,7 @@ pub fn App.lit(a: App) -> str {
     if view is .Archived { id } { return id.clone() }
     let id = a.item_of(view)
     if id == area.owner || is_visit(id) { return id }
-    // The changes of a thread's folder, and a page or a terminal that was only opened beside something.
+    // The changes of a thread's folder, and a terminal that was only opened beside something.
     if (view is .Diff { .. } && area.is_thread) || (a.world.thread_ix(id) is .None && a.world.thing_ix(id) is .None && a.world.workspace_ix(id) is .None) { return area.owner.clone() }
     id
 }
@@ -261,7 +261,7 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, inset: f32) {
     }
 }
 
-/// Something open that is no Thing: a page, a terminal or changes.
+/// Something open that is no Thing: a terminal or changes.
 fn loose_row(a: App, mut v: ui.View<Msg>, n: u64) {
     let x = a.areas[n]
     let seen = x.visible()
@@ -282,11 +282,6 @@ fn loose_row(a: App, mut v: ui.View<Msg>, n: u64) {
         }, .None, .Some(menu.clone()), .None, x.owner)
         if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "x", "x", "Close $name", false, .CloseItem { id: x.owner.clone() }, FOLD_W, 12.0) } }
     }
-}
-/// Whether something loose can become a Thing: a page with an address, in a workspace the person can change.
-pub fn App.can_keep(a: App, id: str) -> bool {
-    let .Some(n) = a.area_ix(id) else { return false }
-    a.may_change(a.areas[n].workspace) && a.areas[n].visible().any({ x => x.1 is .Web { key } && "web-$key" == id && a.web_ix(key) is .Some(i) && is_web(a.web[i].url) })
 }
 
 /// Whether nothing can run this thread: there is no computer at all, or its own was taken away.

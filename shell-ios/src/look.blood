@@ -195,7 +195,7 @@ pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
         "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4ADE80), "file" => file_look(name), "folder" => ("folder", 0x60A5FA)
         "agents-md" => ("book", 0xA78BFA), "agent-skill" => ("bolt", 0x818CF8), "terminal" => ("terminal", 0x4ADE80)
         "database" => ("cylinder.split.1x2", 0x2DD4BF), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
-        "server-encrypted" | "e2e-encrypted" => ("lock", 0xF472B6), "schedule" => ("clock", 0x818CF8), "browser-profile" => ("safari", 0x38BDF8)
+        "server-encrypted" | "e2e-encrypted" => ("lock", 0xF472B6), "schedule" => ("clock", 0x818CF8)
         "workspace" => (space_symbol(""), T2)
         // One in the archive. `device_look` knows how a computer that is here does.
         "device" => ("desktopcomputer", EDGE)
@@ -350,7 +350,7 @@ pub fn kind_label(kind: str) -> str {
         "link" => "Link", "repo" => "Code repository", "terminal" => "Terminal", "server-service" => "App", "device-service" => "App on a device"
         "database" => "Database", "widget" => "Widget", "server-encrypted" => "Saved key", "e2e-encrypted" => "Private secret", "file" => "File"
         "folder" => "Folder", "agents-md" => "Agent instructions", "agent-skill" => "Agent skill", "mcp-server" => "Agent tools"
-        "browser-profile" => "Browser profile", "schedule" => "Schedule", _ => plain_words(kind)
+        "schedule" => "Schedule", _ => plain_words(kind)
     }
 }
 
@@ -358,7 +358,7 @@ pub fn kind_label(kind: str) -> str {
 pub fn kind_word(kind: str) -> str {
     match kind {
         "repo" => "Repo", "device-service" => "App", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agents-md" => "Instructions"
-        "agent-skill" => "Skill", "mcp-server" => "Tools", "browser-profile" => "Browser", _ => kind_label(kind)
+        "agent-skill" => "Skill", "mcp-server" => "Tools", _ => kind_label(kind)
     }
 }
 

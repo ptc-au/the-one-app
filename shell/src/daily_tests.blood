@@ -1,81 +1,36 @@
-/// What people run into every day: files for a page, links to files, what was decided, older revisions and pulling.
+/// What people run into every day: links, files in a chat, what was decided, older revisions and pulling.
 namespace one.shell
 
-fn page_row(more: str) -> str { "[{\"tab\":\"t0\",\"url\":\"https://example.com/0\",\"title\":\"One\"$more}]" }
-fn list_says(mut a: App, more: str) { let shots: Vec<Shot> = []; let _ = take_answer(mut a, .List, answer(page_row(more)), mut shots) }
-fn wants_files(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .PickUpload { key, at } { out.push("$key $at") } }; out }
-/// A web tab that is open, with the sidecar's id t0.
-fn page_app() -> App { let a = with_tabs(1); a.web[0].tab = "t0"; a.web[0].url = "https://example.com/0"; a.todo = []; a }
-const ASKS_FILE: str = ",\"notice\":\"This page asks for a file. Choose it with upload and ref e12g3.\""
-
-test "a page that asks for a file opens the window to pick one, once for each time it is pressed" {
-    assert wanted_ref("This page asks for a file. Choose it with upload and ref e12g3.") == .Some("e12g3")
-    assert wanted_ref("This page asks for a file in a way that doesn't work here") is .None && wanted_ref("") is .None
-    let a = page_app()
-    let key = a.web[0].key
-    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 100.0) })
-    a.todo = []
-    list_says(mut a, ASKS_FILE)
-    assert wants_files(a) == ["$key e12g3"]
-    list_says(mut a, ASKS_FILE)
-    assert wants_files(a).len() == 1
-    // Somewhere else on the page is no reason to ask again. The same button is.
-    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 400.0) })
-    list_says(mut a, ASKS_FILE)
-    assert wants_files(a).len() == 1
-    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 104.0) })
-    list_says(mut a, ASKS_FILE)
-    assert wants_files(a).len() == 2 && a.notice.is_empty()
-    // It can say no, and says why.
-    let shots: Vec<Shot> = []
-    assert take_answer(mut a, .Upload { key }, broke("Only one file fits"), mut shots) && a.notice.contains("Only one file fits")
-}
-
-test "a download that the browser turns away is said once" {
-    let a = page_app()
-    let more = ",\"notice\":\"Downloads are turned off here, so report.pdf was not saved\""
-    list_says(mut a, more)
-    assert a.toast == "report.pdf wasn't downloaded. Downloads are off in this browser." && a.notice.is_empty()
-    a.toast = ""
-    list_says(mut a, more)
-    assert a.toast.is_empty()
-}
-
-test "the icon of a page is there again after Back" {
-    let a = page_app()
-    list_says(mut a, ",\"favicon\":\"https://example.com/i.png\"")
-    assert a.web[0].icon == "https://example.com/i.png"
-    let shots: Vec<Shot> = []
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t0\",\"url\":\"https://other.org/\",\"loading\":true}]"), mut shots)
-    assert a.web[0].icon == "https://example.com/i.png"
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t0\",\"url\":\"https://other.org/\"}]"), mut shots)
-    assert a.web[0].icon.is_empty()
-    list_says(mut a, "")
-    assert a.web[0].icon == "https://example.com/i.png"
-}
-
-test "a page goes back with the keys of every browser, and its tab has a menu" {
-    let a = page_app()
-    let key = a.web[0].key
-    for (mac, back, mods) in [(false, ui.KeyIn.Left, ui.Mods { opt: true }), (true, ui.KeyIn.Char { ch: '[' }, ui.Mods { cmd: true })] {
-        a.is_mac = mac
-        a.todo = []
-        send(mut a, .PageIn { key, ev: on_page(.Key { key: back, repeat: false }, 0.0, mods) })
-        assert calls(a).len() == 1 && calls(a)[0].0 == "back"
-        assert a.page_step(back, ui.Mods {}) is .None
+test "a click on a link, or on anything with a page, opens the person's own browser and changes nothing here" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s1" })
+    let was = views_here(a)
+    for (id, url) in [("gh", "https://github.com/"), ("builds", "${a.server}/things/builds/")] {
+        for msg in [Msg.OpenThing { id: id.clone() }, .Pick { id: id.clone() }, .OpenBeside { id: id.clone() }] {
+            a.todo = []
+            send(mut a, msg.clone())
+            assert outside(a) == [url.clone()] && views_here(a) == was && a.lit() == "s1"
+        }
     }
-    a.is_mac = false
-    assert a.page_step(.Right, ui.Mods { opt: true }) == .Some("forward") && a.page_step(.Left, ui.Mods { opt: true, shift: true }) is .None
-    a.web[0].can_back = true
-    a.web[0].can_forward = true
-    let (g, _) = at_web(a, key)
-    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
-    let rows = [x.label.clone() for x in menu_rows(a, Menu { kind: .Tab, group: g, tab: at_web(a, key).1 }, p)]
-    for want in ["Back", "Forward", "Reload", "Copy link", "Open in external browser"] { assert rows.contains(want) }
+    // Only websites do.
     a.todo = []
-    send(mut a, .OpenOutside { url: "https://example.com/0" })
-    send(mut a, .OpenOutside { url: "file:///etc/passwd" })
-    assert a.todo.len() == 1 && a.todo[0] is .OpenOutside { url } && url == "https://example.com/0"
+    for url in ["https://example.com/0", "file:///etc/passwd", "javascript:alert(1)"] { send(mut a, .OpenOutside { url: url.clone() }) }
+    assert outside(a) == ["https://example.com/0"]
+}
+
+test "New Thing makes a link from its address, and has no browser tab" {
+    let a = live_app()
+    assert NEW_THINGS.to_vec().any({ x => x.0 == "link" && x.1 == "Link" }) && !NEW_THINGS.to_vec().any({ x => x.1.contains("rowser") })
+    a.naming = .Some(Naming { kind: "link", parent: "one" })
+    // The address comes first.
+    assert a.naming_field() != name_field() && place_of(a, a.naming_field()) is .Some(field) && place_of(a, name_field()) is .Some(below) && field.y < below.y
+    send(mut a, .NameDone)
+    assert sent(a).is_empty()
+    send(mut a, .NamePlace { text: "https://example.com/docs" })
+    a.todo = []
+    send(mut a, .NameDone)
+    let out = sent(a)
+    assert out.contains("\"action\":\"thing.new\"") && out.contains("\"type\":\"link\"") && out.contains("\"config\":{\"url\":\"https://example.com/docs\"}")
 }
 
 // --- What was decided ---
@@ -167,13 +122,13 @@ test "a click on a file in a chat opens it in the Code tab at its line" {
     send(mut a, .PickThread { id: "s3" })
     send(mut a, .OpenLink { url: "file:///r/src/z.ts#L3" })
     assert a.repos[0].code.selection() == "three" && a.notice.is_empty()
-    // Nothing outside of the folder opens, and a web page still opens as one.
+    // Nothing outside of the folder opens, and a web page opens in their own browser.
     send(mut a, .PickThread { id: "s3" })
     send(mut a, .OpenLink { url: "/etc/passwd" })
     a.repo_said(RepoSaid { repo: "/r", what: .Files, paths: TREE.to_vec() })
     assert a.repos[0].file == "src/z.ts" && !a.notice.is_empty()
     send(mut a, .OpenLink { url: "https://example.com" })
-    assert a.areas[a.at].current() is .Some(view) && view is .Web { .. }
+    assert outside(a) == ["https://example.com"]
 }
 
 // --- Code ---
@@ -263,16 +218,6 @@ test "a file goes back to an older revision" {
 }
 
 // --- Menus and the sidebar ---
-
-test "a Thing stays marked while its page is on another website" {
-    let a = live_app()
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.lit() == "builds"
-    a.web[0].url = "https://accounts.google.com/signin"
-    assert a.lit() == "builds"
-    send(mut a, .OpenThing { id: "linux-box" })
-    assert a.lit() == "linux-box" && !a.shows_view(.Settings)
-}
 
 test "roles, links and devices are said and offered right" {
     assert [a_role(r) for r in ROLES] == ["a viewer", "a member", "an editor", "an admin"]

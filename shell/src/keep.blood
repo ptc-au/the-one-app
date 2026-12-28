@@ -20,8 +20,6 @@ pub fn App.keep(a: App) -> str {
     for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw},\"version\":${quoted(u.version)},\"file\":${u.file},\"name\":${quoted(a.unit_name(u.thing))}}") } }
     // Neither is lost when the window closes: the text, and what the file was when it was opened.
     let codes = ["{\"dir\":${quoted(d.dir)},\"file\":${quoted(d.file)},\"text\":${quoted(d.code.text)},\"base\":${quoted(d.base)},\"at\":${d.code.at}}" for d in a.repos if d.is_dirty()]
-    // Without the tickets, which are secret and don't last.
-    let web = ["{\"key\":${t.key},\"workspace\":${quoted(t.workspace)},\"thing\":${quoted(t.thing)},\"title\":${quoted(t.title)},\"url\":${quoted(display_url(t.url))}}" for t in a.web if !t.closing]
     let blood = ["{\"key\":${t.key},\"thing\":${quoted(t.thing)}}" for t in a.blood]
     let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)},\"device\":${quoted(t.far.device)}}" for t in a.terms]
     let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
@@ -39,7 +37,7 @@ pub fn App.keep(a: App) -> str {
     }
     let areas = ["{\"owner\":${quoted(x.owner)},\"workspace\":${quoted(x.workspace)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
     let cuts = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"text\":${quoted(x.text)}}" for x in a.cuts]
-    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"space\":${quoted(a.space)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"rail\":${a.rail},\"unfolded\":${list_of([quoted(x) for x in a.unfolded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"recalls\":${list_of(recalls)},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"codes\":${list_of(codes)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"space\":${quoted(a.space)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"rail\":${a.rail},\"unfolded\":${list_of([quoted(x) for x in a.unfolded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"recalls\":${list_of(recalls)},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"codes\":${list_of(codes)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
 }
 
 fn PaneNode.keep(n: PaneNode) -> str {
@@ -51,7 +49,7 @@ fn PaneNode.keep(n: PaneNode) -> str {
 
 fn ViewRef.keep(r: ViewRef) -> str {
     let (kind, at) = match r {
-        .Chat { thread } => ("chat", thread.clone()), .Web { key } => ("web", "$key"), .BloodUi { key } => ("blood", "$key"), .Diff { repo } => ("code", repo.clone()), .Terminal { id } => ("terminal", id.clone())
+        .Chat { thread } => ("chat", thread.clone()), .BloodUi { key } => ("blood", "$key"), .Diff { repo } => ("code", repo.clone()), .Terminal { id } => ("terminal", id.clone())
         .Things { workspace } => ("things", workspace.clone()), .Unit { thing } => ("unit", thing.clone()), .Settings => ("settings", ""), .Archived { id } => ("archived", id.clone())
     }
     "\"view\":${quoted(kind)},\"at\":${quoted(at)}"
@@ -60,7 +58,7 @@ fn ViewRef.keep(r: ViewRef) -> str {
 fn read_view(v: std.json.Value) -> Option<ViewRef> {
     let at = text_at(v, "at")
     match text_at(v, "view") {
-        "chat" => .Some(.Chat { thread: at }), "web" => .Some(.Web { key: std.num.parse_u64(at) ?? 0 }), "blood" => .Some(.BloodUi { key: std.num.parse_u64(at) ?? 0 }), "code" => .Some(.Diff { repo: at }), "terminal" => .Some(.Terminal { id: at })
+        "chat" => .Some(.Chat { thread: at }), "blood" => .Some(.BloodUi { key: std.num.parse_u64(at) ?? 0 }), "code" => .Some(.Diff { repo: at }), "terminal" => .Some(.Terminal { id: at })
         "things" => .Some(.Things { workspace: at }), "unit" => .Some(.Unit { thing: at }), "settings" => .Some(.Settings), "archived" => .Some(.Archived { id: at }), _ => .None
     }
 }
@@ -141,21 +139,13 @@ pub fn App.restore(mut a: App, text: str) {
         a.repos.push(d.clone())
         a.unfold_to(a.repos.len() - 1, d.file)
     }
-    for t in each(v, "web", |x| WebTab { key: count_at(x, "key"), workspace: text_at(x, "workspace"), thing: text_at(x, "thing"), title: text_at(x, "title"), url: text_at(x, "url"), address: "" }) {
-        // The page of a Thing needs a new ticket, and is gone with the Thing.
-        let home = match a.world.thing_ix(t.thing) { .Some(i) => address_of(a.world.things[i].url, a.server), .None => "" }
-        if (!t.thing.is_empty() && home.is_empty()) || a.web_ix(t.key) is .Some(_) { continue }
-        let url = with_ticket(t.url, home)
-        a.web.push(WebTab { address: display_url(url), typing: url.is_empty(), url, ..t.clone() })
-    }
     for (id, dir, device) in each(v, "terms", |x| (text_at(x, "id"), text_at(x, "dir"), text_at(x, "device"))) { a.make_term(id, dir, device) }
     for (key, thing) in each(v, "blood", |x| (count_at(x, "key"), text_at(x, "thing"))) {
         if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].has_blood_ui && a.blood_ix(key) is .None { a.blood.push(BloodTab { key, thing: thing.clone() }) }
     }
-    let pages = [t.key for t in a.web]
     let screens = [t.key for t in a.blood]
     let shells = [t.id.clone() for t in a.terms]
-    for x in mut areas { x.prune({ r => match r { .Web { key } => pages.contains(key), .BloodUi { key } => screens.contains(key), .Terminal { id } => shells.contains(id), _ => true } }) }
+    for x in mut areas { x.prune({ r => match r { .BloodUi { key } => screens.contains(key), .Terminal { id } => shells.contains(id), _ => true } }) }
     a.areas = move areas
     if a.areas.is_empty() { return }
     let open = text_at(v, "open")

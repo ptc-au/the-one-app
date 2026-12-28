@@ -12,9 +12,6 @@ priv fn passed_on(op: str) -> Option<str> {
         "code.fetch" => .Some("code.run"),
         "device.process.read" | "device.process.write" | "device.process.kill" => .Some("device.process"),
         "device.pty.spawn" | "device.pty.write" | "device.pty.resize" | "device.pty.read" | "device.pty.close" => .Some("device.pty"),
-        "browser.tabs" | "browser.open" | "browser.navigate" | "browser.close" | "browser.snapshot" | "browser.click" |
-        "browser.fill" | "browser.screenshot" | "browser.console" | "browser.network" | "browser.configure" |
-        "browser.sync_cookies" => .Some("browser"),
         _ => .None,
     }
 }

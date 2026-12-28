@@ -675,25 +675,6 @@ test "a diff only marks what really changed" {
     assert change_of("", "", "a\nb").diff == "+a\n+b" && change_of("", "a", "a").diff == " a"
 }
 
-test "a page follows its link to a new address" {
-    let a = live_app()
-    send(mut a, .OpenThing { id: "gh" })
-    let i = a.web.len() - 1
-    a.web[i].tab = "t"
-    a.todo = []
-    a.settle()
-    assert calls(a).is_empty()
-    for t in mut a.world.things { if t.id == "gh" { t.url = "https://example.org/new" } }
-    a.settle()
-    assert calls(a).len() == 1 && calls(a)[0].0 == "navigate" && calls(a)[0].1.contains("\"url\":\"https://example.org/new\"") && a.web[i].address == "https://example.org/new"
-    // Once, and not from a page the person went to by themselves.
-    a.settle()
-    a.web[i].url = "https://elsewhere.example/"
-    for t in mut a.world.things { if t.id == "gh" { t.url = "https://third.example/" } }
-    a.settle()
-    assert calls(a).len() == 1
-}
-
 test "what scrolls has a thumb, and the open change says its whole path" {
     let (a, id) = code_page(700.0, 1, 0)
     let n = a.repo_ix("/r") ?? 0

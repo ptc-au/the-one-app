@@ -1,43 +1,6 @@
-/// What someone who used the Shell for the first time ran into: the address bar, the demo, fast answers, connecting this computer,
+/// What someone who used the Shell for the first time ran into: the demo, fast answers, connecting this computer,
 /// the commands of a folder, and what a narrow pane or a revoked account shows.
 namespace one.shell
-
-fn marks_all(a: App, id: ui.Id) -> bool { a.todo.any({ x => x is .SelectAll { id: at } && at == id }) }
-
-test "the address is marked whole when it gets the keyboard, by a press and by Ctrl+L" {
-    let a = live_app()
-    let key = a.make_web("", "Example", "https://example.com/docs")
-    a.own(.Web { key })
-    a.tend()
-    let g = a.areas[a.at].focused
-    let .Some(field) = a.address_id(g) else { assert false; return }
-    let i = a.web_ix(key) ?? 0
-    // A press on the address. The field is only there after it.
-    a.keys = a.box_id() ?? ui.Id.none()
-    a.todo = []
-    send(mut a, .AddressOn { key })
-    assert a.web[i].typing && a.web[i].address == display_url("https://example.com/docs") && a.wants_keys
-    a.todo = []
-    a.keys_moved(field)
-    assert marks_all(a, field)
-    // Ctrl+L while it has the keyboard, with something half typed in it.
-    a.web[i].address = "wikip"
-    a.todo = []
-    send(mut a, .AddressHere)
-    assert marks_all(a, field) && a.web[i].address == "wikip" && a.web[i].typing
-    // Nothing is marked again while someone types.
-    a.todo = []
-    a.keys_moved(field)
-    send(mut a, .Address { key, text: "wikipedia.org" })
-    assert !marks_all(a, field)
-    // Elsewhere it shows the page's own address again, and Ctrl+L marks that.
-    a.keys_moved(ui.Id.none())
-    assert !a.web[i].typing && a.web[i].address == display_url("https://example.com/docs")
-    send(mut a, .AddressHere)
-    a.todo = []
-    a.keys_moved(field)
-    assert marks_all(a, field)
-}
 
 test "the demo without a folder never points at a real one, and changes nothing" {
     let a = demo_app()

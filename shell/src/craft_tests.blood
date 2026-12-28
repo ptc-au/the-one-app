@@ -1,10 +1,8 @@
-/// Answering an agent, closing what isn't saved, driving a page, sharing, and the menus by key.
+/// Answering an agent, closing what isn't saved, sharing, and the menus by key.
 namespace one.shell
 
 fn chat_of(a: App, thread: str) -> Chat { a.chats[a.chat_ix(thread) ?? 0].clone() }
 fn thread_at(a: App, thread: str) -> u64 { a.world.thread_ix(thread) ?? 0 }
-/// Every call to a page that is waiting to go out.
-fn calls(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for job in a.todo { if job is .WebCall { method, params } { out.push((method.clone(), params.clone())) } }; out }
 fn on_page(move kind: ui.InputKind, x: f32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { ui.InputEvent { kind, x, y: 20.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, time_ns: 0, mods } }
 
 test "a double click never answers two approvals" {
@@ -204,84 +202,6 @@ test "Code and terminals open in the folder of the Thing or the thread" {
     assert b.terms.len() == 1 && b.terms[0].dir == "/srv/site"
     b.world.threads[s].cwd = ""
     assert b.work_dir() == "/checkout"
-}
-
-test "the mouse reaches a page as it is: down, moves and up" {
-    let a = with_tabs(1)
-    send(mut a, .PageIn { key: 1, ev: on_page(move .Down { button: .Left, clicks: 1 }, 10.0, ui.Mods { shift: true }) })
-    for x in [20.0f32, 30.0, 40.0] { send(mut a, .PageIn { key: 1, ev: on_page(move .Move, x) }) }
-    send(mut a, .PageIn { key: 1, ev: on_page(move .Up { button: .Left }, 40.0) })
-    let got = calls(a)
-    // Moves that wait behind each other are one move, to the last place.
-    assert got.len() == 3
-    for c in got { assert c.0 == "mouse" && c.1.contains("\"tab\":\"t1\"") }
-    assert got[0].1.contains("\"type\":\"down\"") && got[0].1.contains("\"clicks\":1") && got[0].1.contains("\"modifiers\":\"Shift\"")
-    assert got[1].1.contains("\"type\":\"move\"") && got[1].1.contains("\"x\":40")
-    assert got[2].1.contains("\"type\":\"up\"") && got[2].1.contains("\"button\":\"left\"")
-    // Hovering counts too, without a button.
-    a.todo = []
-    send(mut a, .PageIn { key: 1, ev: on_page(move .Move, 5.0) })
-    assert calls(a).len() == 1
-    // Copy and paste go through the window's clipboard.
-    a.todo = []
-    for ch in [99u32, 120u32, 118u32] { send(mut a, .PageIn { key: 1, ev: on_page(move .Key { key: .Char { ch }, repeat: false }, 5.0, CTRL) }) }
-    assert a.todo.len() == 3 && a.todo[0] is .WebCopy { cut, .. } && !cut && a.todo[1] is .WebCopy { cut: also, .. } && also && a.todo[2] is .WebPaste { .. }
-}
-
-test "a page's own question is answered in the Shell" {
-    let a = with_tabs(1)
-    let shots: Vec<Shot> = []
-    let asks = "[{\"tab\":\"t1\",\"url\":\"https://example.com/0\",\"can_back\":true,\"dialog\":{\"type\":\"prompt\",\"message\":\"Your name?\",\"default\":\"Sam\"}}]"
-    assert take_answer(mut a, .List, answer(asks), mut shots)
-    assert a.page_dialog() == .Some(1u64) && a.covered() && a.web[0].can_back && !a.web[0].can_forward
-    send(mut a, .DialogText { key: 1, text: "Kim" })
-    // Asked about again it is still the same one, with what was typed.
-    let _ = take_answer(mut a, .List, answer(asks), mut shots)
-    assert a.web[0].dialog is .Some(d) && d.text == "Kim"
-    provide { ui.WindowHost } { host_click(mut a, a.w - 20.0, a.h - 20.0, 0) }
-    a.todo = []
-    if a.web[0].dialog is .None { let _ = take_answer(mut a, .List, answer(asks), mut shots) }
-    a.web[0].dialog = .Some(PageDialog { kind: "prompt", message: "Your name?", text: "Kim" })
-    send(mut a, .Dialog { key: 1, accept: true })
-    assert calls(a) == [("dialog", "{\"tab\":\"t1\",\"accept\":true,\"text\":\"Kim\"}")] && a.page_dialog() is .None
-    // A list that was already on its way doesn't bring it back.
-    let _ = take_answer(mut a, .List, answer(asks), mut shots)
-    assert a.page_dialog() is .None
-    a.now += 1000
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"dialog\":{\"type\":\"confirm\",\"message\":\"Leave?\"}}]"), mut shots)
-    a.todo = []
-    send(mut a, .Dialog { key: 1, accept: false })
-    assert calls(a) == [("dialog", "{\"tab\":\"t1\",\"accept\":false}")]
-}
-
-test "Find, Stop and the address bar of a page" {
-    let a = with_tabs(1)
-    type_keys(mut a, [(.Char { ch: 'f' }, CTRL)], "")
-    assert a.web[0].find == .Some("")
-    a.todo = []
-    send(mut a, .FindText { key: 1, text: "cat" })
-    send(mut a, .FindStep { key: 1, back: true })
-    assert a.todo.len() == 2 && a.todo[0] is .WebFind { next, .. } && !next && a.todo[1] is .WebFind { back, .. } && back
-    let shots: Vec<Shot> = []
-    let _ = take_answer(mut a, .Find { key: 1 }, answer("{\"matches\":3}"), mut shots)
-    assert a.web[0].matches == .Some(3u64)
-    send(mut a, .FindOff { key: 1 })
-    assert a.web[0].find is .None
-    a.todo = []
-    a.web[0].loading = true
-    send(mut a, .Nav { key: 1, what: "stop" })
-    assert !a.web[0].loading && calls(a)[0].0 == "stop"
-    type_keys(mut a, [(.Char { ch: 'l' }, CTRL)], "")
-    assert a.web[0].typing
-    let n = a.web.len()
-    type_keys(mut a, [(.Char { ch: 't' }, CTRL)], "")
-    assert a.web.len() == n + 1
-    // The One App's own pages go by their name, others by a short address.
-    let b = live_app()
-    b.open_web("builds", "x", "${b.server}/things/builds/")
-    b.open_web("", "x", "https://www.example.com/")
-    b.open_web("", "x", "https://example.com/a/")
-    assert page_name(b, b.web[0]) == "Build Status" && page_name(b, b.web[1]) == "example.com" && page_name(b, b.web[2]) == "example.com/a/"
 }
 
 test "Share asks before it lets in everyone, makes an admin, or changes you" {

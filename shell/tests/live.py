@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Drives the built Shell in a real window against a stand-in Core, with a real mouse and keyboard.
 
-usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
+usage: live.py SHELL_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
-needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
+needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, and Mesa's software Vulkan driver (lvp)
 """
 import base64, fcntl, hashlib, http.server, json, os, pathlib, pty, re, signal, struct, subprocess, sys, tempfile, termios, threading, time, tomllib, urllib.parse, zlib
 
-SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
+SHELL = os.path.abspath(sys.argv[1])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
     parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders", "review", "setup")]
     sys.exit(max([p.wait() for p in parts]))
-SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
+SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
 LVP = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
@@ -23,10 +23,9 @@ if PART != "folders":  # here "the One App" is a Space of its own, and no comput
     next(w for w in world["workspaces"] if w["id"] == "one")["parent"] = ""
     world["things"] = [t for t in world["things"] if t["id"] != "mac-studio"]
     world["devices"] = [d for d in world["devices"] if d["id"] != "mac-studio"]
-actions, hits, deny = [], [], threading.Event()
+actions, deny = [], threading.Event()
 missing = []  # what was asked of a thread that is gone
 searches = []  # what was looked for inside messages and documents
-pages = []  # the pages that were asked for
 icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
 def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -54,11 +53,6 @@ for s in world["threads"]:  # the demo's times say how long ago
         m["at"] = now_ms() - m["at"]
         if m.get("tool", {}).get("ended_at"): m["tool"]["ended_at"] = now_ms() - m["tool"]["ended_at"]
 
-# What the part "daily" adds to a page: a field for a file, a download, and a link to another page.
-DAILY = """<input type=file style="position:absolute;left:100px;top:540px;width:300px;height:40px" onchange="hit('file-'+this.files[0].name)">
-<a href="/plan.zip" style="position:absolute;left:100px;top:600px;width:200px;height:40px;background:#ddd">Get it</a>
-<a href="/t/other" style="position:absolute;left:400px;top:600px;width:200px;height:40px;background:#ddd">Go on</a>
-<script>onpageshow=()=>hit('shown')</script>"""
 revisions = []  # what Core kept of a file, the newest one first
 calls = []  # what a Blood screen asked its Thing
 def screen(green):
@@ -95,15 +89,6 @@ if PART == "blood":
 
 archived = {}
 whole = {}  # messages in full, by thread and message
-PAGE = """<title>%s</title><body style="margin:0">
-<button style="position:absolute;left:100px;top:100px;width:200px;height:60px" onclick="hit('click')">Run</button>
-<input style="position:absolute;left:100px;top:200px;width:300px;height:40px" oninput="hit(encodeURIComponent(this.value))">
-<div id="d" style="position:absolute;left:100px;top:300px;width:200px;height:60px;background:#ddd">Drag</div>
-<button style="position:absolute;left:100px;top:400px;width:200px;height:60px" onclick="hit('name-'+prompt('Your name?','Sam'))">Ask</button>
-<p style="position:absolute;left:100px;top:480px">A cat, another cat and a dog.</p>
-<script>let sent=Promise.resolve();function hit(what){sent=sent.then(()=>fetch('/hit?'+what)).catch(()=>{})}  // one after the other, so they arrive in order
-let from=null,moves=0;d.onmousedown=e=>{from=e.clientX;moves=0};onmousemove=()=>{moves++};onmouseup=e=>{if(from!==null)hit(moves>1&&Math.abs(e.clientX-from)>40?'dragged':'not-dragged');from=null};
-d.onmouseenter=()=>{d.style.background='rgb(0,120,255)'}</script>"""
 
 
 class Shell:
@@ -196,18 +181,7 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/oauth/google/start?thing_id=google":
             actions.append({"action": "START"})
             return self.reply(200, b'{"ok":true,"url":"https://accounts.example.com/signin"}')
-        if self.path == "/plan.zip":
-            self.send_response(200)
-            for k, v in (("Content-Type", "application/zip"), ("Content-Disposition", "attachment; filename=plan.zip"), ("Content-Length", "2")): self.send_header(k, v)
-            self.end_headers()
-            return self.wfile.write(b"PK")
-        if self.path.startswith("/hit?"):
-            hits.append(self.path[5:])
-            return self.reply(200, b"{}")
-        pages.append(self.path.split("?")[0])
-        name = self.path.strip("/").split("/")[-1].replace("-", " ").capitalize()
-        asks = "<script>onbeforeunload=e=>e.preventDefault()</script>" if name == "Unsaved" else ""
-        self.reply(200, (PAGE % name + asks + (DAILY if name == "Daily" else "")).encode(), "text/html")
+        self.reply(404, b"{}")
 
     def rpc(self, body):
         """What plugins/file does, with the version of a file as its blob."""
@@ -374,9 +348,16 @@ for _ in range(5):  # two that start at once can pick the same number, and then 
     time.sleep(1)
 # Opening the Code tab fetches, and that must never reach the real remote of the repo these tests are in.
 env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
-       "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash", "ONE_SOURCE_DIR": str(REPO)}
+       "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash", "ONE_SOURCE_DIR": str(REPO)}
 env.pop("WAYLAND_DISPLAY", None)
 env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
+# In place of the person's browser: it writes down which page it is asked to open.
+WEB = pathlib.Path(TMP, "web")
+BIN = pathlib.Path(TMP, "path")
+BIN.mkdir()
+(BIN / "xdg-open").write_text(f'#!/bin/sh\necho "$1" >> {WEB}\n'); (BIN / "xdg-open").chmod(0o755)
+env["PATH"] = f"{BIN}:{env['PATH']}"
+def opened(): return [u.removeprefix(env["ONE_SERVER_URL"]) for u in WEB.read_text().split()] if WEB.exists() else []
 if PART == "signin": del env["ONE_SERVER_TOKEN"]
 quiet = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 FOLDER = REPO
@@ -426,16 +407,9 @@ if PART == "review":  # two commits, the newer one not pushed, and a system that
     (FOLDER / "plan.ts").write_text("one()\nthree()\nfour()\n"); git("commit", "-qam", "Plan two more steps")
     for th in world["threads"]: th["cwd"] = str(FOLDER)
     TOLD = pathlib.Path(TMP, "told")
-    (pathlib.Path(TMP) / "path").mkdir()
-    teller = pathlib.Path(TMP, "path/notify-send")
+    teller = BIN / "notify-send"
     teller.write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s|" "$a"; done >> {TOLD}\necho >> {TOLD}\n'); teller.chmod(0o755)
-    env["PATH"] = f"{teller.parent}:{env['PATH']}"
-if PART == "setup":  # a browser that writes down which page it is asked to open
-    WEB = pathlib.Path(TMP, "web")
-    (pathlib.Path(TMP) / "path").mkdir()
-    opener = pathlib.Path(TMP, "path/xdg-open")
-    opener.write_text(f'#!/bin/sh\necho "$1" >> {WEB}\n'); opener.chmod(0o755)
-    env["PATH"] = f"{opener.parent}:{env['PATH']}"
+if PART == "setup":
     world["devices"].append({"id": "mac-mini", "name": "Mac mini", "os": "macos", "online": False})
     world["things"].append({"id": "google", "workspace": "andre", "type": "server-service", "name": "Google account", "device": "", "url": "", "private": False, "toml": '[unit]\ntype = "server-service"\nname = "Google account"\n',
                             "oauth": {"subtype": "google", "configured": False, "connected": False, "email": "", "redirect_uri": "https://one.example.com/api/oauth/google/callback"}})
@@ -510,13 +484,6 @@ def drag(start, end):
     time.sleep(1)
 
 
-def chrome(headed):
-    """Browsers on this test's profiles: the hidden one has a debugging pipe, the sign-in window doesn't."""
-    out = subprocess.run(["pgrep", "-af", TMP], capture_output=True, text=True).stdout
-    rows = [r for r in out.splitlines() if "--user-data-dir" in r and "--type=" not in r and "crashpad" not in r]
-    return [r for r in rows if ("--remote-debugging" not in r) == headed]
-
-
 def until(ask, seconds=15):
     for _ in range(int(seconds * 5)):
         if ask(): return True
@@ -565,8 +532,6 @@ try:
     BAD, BLUE, WHITE = (242, 133, 123), (130, 180, 230), (255, 255, 255)
     BOX, TOOLS, CARD = 826, 866, 763  # the message box, the row under it, and the buttons of a card above it
     ROW, TILE = 30, 52
-    PAGE_Y, SITE_Y = STRIP, HEAD + 40  # where the page of a Thing starts in a split, and any other page by itself, under its address bar
-
     STOP = 1156  # always left of Send
     COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 191)  # in a chat, once it is scrolled to its end
     THING_AT = (411, 320)  # ship-a-release on Home, on its icon
@@ -584,9 +549,6 @@ try:
         x("key", *names)
         time.sleep(.4)
     def away(): x("mousemove", 270, 898); time.sleep(.2)
-    def dimmed(start): return 100 < pixel(start + 20, 700)[0] < 200  # a white page behind a question
-    def white(start): return near(pixel(start + 20, 700), WHITE)
-
     def remembered():
         """What the Shell remembers, which it writes down right after each press."""
         time.sleep(.5)
@@ -639,7 +601,7 @@ try:
             for c in world["workspaces"]:
                 if c["parent"] == w["id"]: folder(c)
         for w in below: folder(w)
-        loose = [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("web-", "term-", "code:")) and inside(a["workspace"], space)]
+        loose = [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("blood-", "term-", "code:")) and inside(a["workspace"], space)]
         if loose and (stars or at > top):
             out["line"] = (130, at + 7)
             at += 15
@@ -705,20 +667,20 @@ try:
         shot(f"menu-{right}-{top}-{n}")
         key(*["Down"] * (n + 1), "Return")
     def new_pane(n, right=1440):
-        """Row `n` of the menu of Split, in the header of a single pane: Code, Terminal, Browser, Same again."""
+        """Row `n` of the menu of Split, in the header of a single pane: Code, Terminal, Same again."""
         click(right - 58, HEAD // 2)
         shot(f"split-menu-{n}")
         key(*["Down"] * (n + 1), "Return")
 
-    def open_page():
-        """s1 with Build Status, a page Core serves, beside its chat."""
-        go("s1")
-        beside("builds")
-        time.sleep(3)
-        away()
-        shot("thread-and-page")
-        check("a page opens beside the chat", line_at(HALF - 1) and is_dim(START) and is_focused(HALF))
-        check("and is drawn", until(lambda: white(HALF)))
+    def new_thing(n):
+        """Row `n` of the menu of New Thing: Terminal, File, Link and on."""
+        click(219, HEAD // 2)
+        key(*["Down"] * (n + 1), "Return")
+    def close_row(id):
+        """The cross of something loose in the sidebar."""
+        x("mousemove", *place(id))
+        time.sleep(.4)
+        click(241, row(id))
 
     def dark(a, b): return max(pixel(a, b)) < 12  # behind a dialog
     def no_computers():
@@ -742,32 +704,18 @@ try:
         got = sent("thread.send")
         check("a message reaches Core", [(a["id"], a["text"]) for a in got] == [("s1", "hello there")], got)
 
-        # The thread's own panes: a page goes beside the chat, and gets the mouse as it is.
-        open_page()
-        click(HALF + 200, PAGE_Y + 130)
-        click(HALF + 200, PAGE_Y + 220)
-        type_text("a b")
-        x("key", "BackSpace")
-        time.sleep(.8)
-        check("clicks and keys reach the page", hits == ["click", "a", "a%20", "a%20b", "a%20"], hits)
-        x("key", "ctrl+a", "ctrl+c", "End", "ctrl+v")
-        check("copy and paste work in it", until(lambda: hits[-1] == "a%20a%20", 4), hits)
-        x("mousemove", HALF + 200, PAGE_Y + 335)
-        check("so does hovering", until(lambda: near(pixel(HALF + 290, PAGE_Y + 350), (0, 120, 255)), 4), pixel(HALF + 290, PAGE_Y + 350))
-        drag((HALF + 150, PAGE_Y + 330), (HALF + 280, PAGE_Y + 335))
-        check("and dragging", until(lambda: hits[-1] == "dragged", 4), hits)
-        click(HALF + 200, PAGE_Y + 430)
-        time.sleep(1)
-        shot("page-asks")
-        x("key", "ctrl+a")
-        type_text("Kim", enter=True)
-        check("a page's question is answered in the Shell", until(lambda: hits[-1] == "name-Kim", 6), hits)
-        click(HALF + 400, PAGE_Y + 200)
-        key("ctrl+f")
-        type_text("cat")
-        time.sleep(1)
-        shot("find")
-        key("Escape")
+        # Anything with a page opens in the person's own browser, and the panes stay as they are.
+        go("builds")
+        check("a page opens in the person's own browser", until(lambda: opened() == ["/things/builds/"], 5), opened())
+        away()
+        check("and nothing opens here", alone() and is_lit("s1"))
+
+        # The thread's own panes: a terminal goes beside the chat.
+        new_pane(1)
+        time.sleep(1.5)
+        away()
+        shot("thread-and-terminal")
+        check("a terminal opens beside the chat", line_at(HALF - 1) and is_dim(START) and is_focused(HALF))
 
         # Sharing the thread, from its own menu.
         pane_menu(HALF - 1, 1)
@@ -788,24 +736,24 @@ try:
         check("Enter says yes", [a["private"] for a in sent("share.private")] == [True, False], sent("share.private"))
         key("Escape")
 
-        # A second page in a pane of its own, both live.
+        # A second terminal in a pane of its own, both live.
         pane_menu(1440, 0)
-        time.sleep(3)
+        time.sleep(1.5)
         away()
-        shot("two-pages")
+        shot("two-terminals")
         third = HALF + 293 + 1
-        check("Split right puts a page beside it", is_dim(HALF) and is_focused(third))
-        check("both pages are drawn", until(lambda: white(HALF) and white(third)))
-        before = len(hits)
-        click(HALF + 150, PAGE_Y + 130)
-        click(third + 150, PAGE_Y + 130)
-        check("and both can be pressed", until(lambda: hits[before:] == ["click", "click"], 5), hits[before:])
+        check("Split right puts another one beside it", is_dim(HALF) and is_focused(third))
+        out = pathlib.Path(TMP, "both.txt")
+        for at in (HALF, third):
+            click(at + 150, 400)
+            type_text(f"echo $$ >> {out}", enter=True)
+        check("and both can be typed in", until(lambda: out.exists() and len(set(out.read_text().split())) == 2, 5), out.exists() and out.read_text())
 
         # The line between the panes.
         drag((HALF - 1, 500), (HALF - 121, 500))
         away()
         shot("resized")
-        check("dragging the line resizes the panes", until(lambda: white(HALF - 80), 4) and not line_at(HALF - 1))
+        check("dragging the line resizes the panes", until(lambda: line_at(HALF - 122), 4) and not line_at(HALF - 1))
         drag((HALF - 121, 500), (HALF - 1, 500))
 
         # Back in a workspace, everything is as it was.
@@ -817,23 +765,11 @@ try:
         time.sleep(2)
         away()
         shot("split-again")
-        check("and the thread has its split again", is_focused(START) and is_dim(HALF) and is_dim(third) and until(lambda: white(third)))
-        pane_menu(1440, 5)  # Close pane, after both splits, Reload, Copy link and Open in external browser
+        check("and the thread has its split again", is_focused(START) and is_dim(HALF) and is_dim(third))
+        pane_menu(1440, 2)  # Close pane, after both splits
         time.sleep(.5)
         away()
         check("a pane can be closed from its menu", is_split(HALF) and not line_at(third - 1))
-
-        # Chrome crashes: the page says so, and Reload opens it again.
-        for at in chrome(False): os.kill(int(at.split()[0]), signal.SIGKILL)
-        time.sleep(2)
-        shot("crashed")
-        check("a crashed page is gone", not white(HALF))
-        click(HALF + 86, STRIP + 20)
-        check("and Reload brings it back", until(lambda: white(HALF)), pixel(HALF + 20, 700))
-        before = len(hits)
-        time.sleep(1)
-        click(HALF + 200, PAGE_Y + 130)
-        check("and it can be pressed", until(lambda: hits[before:] == ["click"], 5), hits[before:])
 
     if PART == "work":
         # A skill, found by its name. It has the keyboard as soon as it opens.
@@ -862,78 +798,7 @@ try:
         away()
         check("and Discard goes back to the thread", is_lit("s1") and len(sent("thing.save")) == 1)
 
-        # A page with unsaved changes asks before it closes, where it is.
-        key("ctrl+t")
-        type_text("/t/unsaved", enter=True)
-        check("a page opens to type in", until(lambda: white(START)))
-        click(START + 200, SITE_Y + 220)
-        type_text("draft")
-        check("and takes what is typed", until(lambda: hits[-1:] == ["draft"], 5), hits)
-        key("ctrl+w")
-        time.sleep(1)
-        shot("page-unsaved")
-        check("closing it asks first, with the page still there", dimmed(START) and bool(find((237, 237, 237), 520, 350, 400, 250, 2)))
-        key("Escape")
-        time.sleep(1)
-        shot("page-stays")
-        check("Stay keeps it", until(lambda: white(START), 5) and bool(chrome(False)))
-        type_text("s")
-        check("with what was typed", until(lambda: hits[-1:] == ["drafts"], 5), hits)
-        # Going somewhere else from it asks as well.
-        key("ctrl+l")
-        type_text("/t/elsewhere", enter=True)
-        time.sleep(1.5)
-        shot("page-leaving")
-        check("so does going to another page", dimmed(START))
-        key("Escape")
-        check("and Escape stays there too", until(lambda: white(START), 5))
-        click(START + 250, SITE_Y + 220)
-        type_text("t")
-        check("on the same page", until(lambda: hits[-1:] == ["draftst"], 5), hits)
-        key("ctrl+w")
-        time.sleep(1)
-        key("Return")
-        check("Enter stays, as the main button does", until(lambda: white(START), 5) and bool(chrome(False)))
-        key("ctrl+w")
-        time.sleep(1)
-        click(818, 480)
-        check("and Leave closes it", until(lambda: not white(START) and not chrome(False), 8))
-
-        # Sign in, in a Chrome window of its own. The page isn't one of the One App's.
-        key("ctrl+t")
-        type_text(f"http://localhost:{core.server_port}/t/site", enter=True)
-        check("Ctrl+T opens a page to type an address in", until(lambda: white(START)))
-        time.sleep(1)
-        shot("site")
-        before = len(hits)
-        click(1395, HEAD + 20)
-        check("Sign in opens a plain Chrome", until(lambda: chrome(True)), chrome(False))
-        check("and closes the hidden one", until(lambda: not chrome(False)))
-        time.sleep(2)
-        x("windowraise", window)
-        x("windowfocus", window)
-        time.sleep(.5)
-        shot("signing-in")
-        click(1402, HEAD + 62)
-        check("Done closes it", until(lambda: not chrome(True)))
-        check("and the page comes back", until(lambda: white(START)))
-        time.sleep(1)
-        click(START + 200, SITE_Y + 130)
-        check("and works", until(lambda: len(hits) > before, 5), hits)
-
-        # What is typed takes the place of the address, after a press on it and after Ctrl+L, also when it has the keyboard already.
-        address = lambda: click(START + 300, HEAD + 20)
-        for n, (name, how) in enumerate((("a press on the address", address), ("Ctrl+L", lambda: key("ctrl+l")), ("Ctrl+L in the address", lambda: (address(), key("End"), key("ctrl+l"))))):
-            how()
-            time.sleep(.3)
-            shot(f"address-{n}")
-            type_text(f"http://localhost:{core.server_port}/t/over-{n}", enter=True)
-            check(f"{name} marks all of it, so typing replaces it", until(lambda: f"/t/over-{n}" in pages, 8), pages[-2:])
-            until(lambda: white(START))
-            time.sleep(.5)
-
         # A terminal goes beside the chat.
-        key("ctrl+w")
         go("s1")
         new_pane(1)
         time.sleep(1.5)
@@ -1030,39 +895,35 @@ try:
         away()
         check("Escape closes Share", is_lit("one"))
 
-        def new_tab(name):
-            key("ctrl+t")
-            type_text(f"/t/{name}", enter=True)
-        def tabs(): return [a["owner"] for a in remembered().get("areas", []) if a["owner"].startswith(("web-", "link-"))]
+        def loose(): return [id for id in spots() if id.startswith("term-")]
 
-        for n, name in enumerate(["builds", "quarterly-report", "agent-board", "google-calendar", "google-drive"]): new_tab(name)
-        time.sleep(2)
+        for _ in range(3):
+            new_thing(0)
+            time.sleep(1)
         for w in (1440, 720, 820):
             x("windowsize", window, w, 900)
             time.sleep(1)
-            shot(f"tabs-{w}")
+            shot(f"loose-{w}")
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        links = [f"link-{n + 1}" for n in range(5)]
-        check("each page is saved as a link, once", tabs() == links and is_lit(links[-1]) and "line" not in spots() and [a["config"]["url"].rsplit("/", 1)[1] for a in sent("thing.new")] == ["builds", "quarterly-report", "agent-board", "google-calendar", "google-drive"], (tabs(), sent("thing.new")))
-        while tabs():
-            was = len(tabs())
-            key("ctrl+w")
-            if not until(lambda: len(tabs()) < was, 6): break
+        check("each new terminal has a row of its own, under a line", len(loose()) == 3 and is_lit(loose()[-1]) and "line" in spots(), spots())
+        while loose():
+            was = len(loose())
+            close_row(loose()[-1])
+            if not until(lambda: len(loose()) < was, 6): break
         away()
         shot("last-closed")
-        check("Ctrl+W closes them, and then the browser", until(lambda: not chrome(False)) and is_lit("one"), tabs())
-        check("and the links stay", all(id in spots() for id in links) and not sent("thing.delete"), spots())
+        check("their crosses close them, and the last one goes back to the Space", not loose() and "line" not in spots() and is_lit("one"), spots())
 
         # Split down, and drag panes around.
-        new_tab("drive")
-        check("pages open again", until(lambda: white(START)))
-        pane_menu(1440, 1, split=False)  # Split down
+        new_thing(0)
+        time.sleep(1)
+        pane_menu(1440, 1, split=False)  # Split down, after Split right
         time.sleep(2)
         away()
         shot("split-down")
         low = 450
-        check("Split down puts a page below", is_focused(START, low) and line_at(1300, low - 1), pixel(1300, low - 1))
+        check("Split down puts another terminal below", is_focused(START, low) and line_at(1300, low - 1), pixel(1300, low - 1))
         x("mousemove", START + 60, low + STRIP // 2, "mousedown", 1)
         for at in ((900, 460), (1000, 300), (1420, 200)):
             x("mousemove", *at)
@@ -1079,9 +940,9 @@ try:
         away()
         shot("dropped")
         check("a pane dropped at a side goes there", line_at(HALF - 1) and is_focused(HALF) and not line_at(600, low - 1))
-        key("ctrl+w")
+        pane_menu(1440, 2)
         away()
-        check("Ctrl+W closes it", until(alone, 6))
+        check("Close pane closes it", until(alone, 6))
 
         # A row of the sidebar, dropped at the side of a pane. It keeps its place in the list.
         go("s1")
@@ -1098,8 +959,9 @@ try:
         go("s1")
         away()
         check("and going back brings the split", line_at(HALF - 1) and is_focused(START))
-        key("ctrl+w", "ctrl+Tab")
+        key("ctrl+Tab", "ctrl+w")
         away()
+        check("Ctrl+W closes a pane", until(alone, 6))
         go("s2")
         drop(place("s7"), (850, 480))
         away()
@@ -1311,7 +1173,7 @@ try:
         check("a failed thread says so in red, and why", says("new1", BAD) and bool(find(BAD, 480, 60, 740, 740, 40)))
 
     if PART == "long":
-        def link(n): return f"[line {n}](http://127.0.0.1:{core.server_port}/hit?line{n})"
+        def link(n): return f"[line {n}](http://127.0.0.1:{core.server_port}/line{n})"
         text = "\n".join(f"This is line {n} of a long reply." for n in range(1, 500)) + "\n" + link(500)
         thread_of("s3")["messages"] = [{"id": "1", "role": "user", "kind": "text", "text": "Count to 500.", "at": now_ms()}, {"id": "2", "role": "assistant", "kind": "text", "text": text, "at": now_ms()}]
         time.sleep(3)
@@ -1323,11 +1185,9 @@ try:
             time.sleep(1.5)
             shot(f"long-{w}")
             at = last(w=w - START - 5)
-            hits.clear()
+            WEB.unlink(missing_ok=True)
             if at: click(at[0] + 2, at[1])
-            check(f"line 500 shows and can be pressed at {w}", bool(at) and until(lambda: "line500" in hits, 8), (at, hits))
-            key("ctrl+w")
-            until(lambda: not chrome(False), 10)  # a page closes when Chrome says so
+            check(f"line 500 shows and can be pressed at {w}", bool(at) and until(lambda: opened() == ["/line500"], 8), (at, opened()))
             time.sleep(1)
         # A narrow split.
         key("ctrl+backslash")
@@ -1795,8 +1655,7 @@ try:
         check("and after the window changes", fits(got, (1100 - START) // 2, 640), got)
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        click(219, HEAD // 2)  # New Thing
-        key("Down", "Down", "Return")  # a terminal, below a browser tab
+        new_thing(0)
         time.sleep(1.5)
         shot("terminal-alone")
         out = pathlib.Path(TMP, "vim")
@@ -1896,12 +1755,11 @@ try:
         check("Share makes an invite", [(a["workspace"], a["role"], a["days"]) for a in got] == [("one", "editor", 7)], got)
         key("Escape")
 
-        # A page follows its link.
-        go("builds")
-        check("a page opens", until(lambda: white(START), 8))
+        # The browser gets the address that a Thing has now.
         next(t for t in world["things"] if t["id"] == "builds")["url"] = "/t/moved"
-        check("and goes to the new address of its Thing", until(lambda: "/t/moved" in pages, 8), pages)
-        shot("link-moved")
+        time.sleep(2)
+        go("builds")
+        check("a Thing with a page opens in the browser, at its new address", until(lambda: opened() == ["/t/moved"], 8), opened())
 
     if PART == "finding":
         def thumb_at(right, top, h): return find((42, 42, 42), right - 7, top, 4, h, 4)
@@ -2226,19 +2084,7 @@ try:
         type_text("Agent Board")
         shot("search-agent-board")
         key("Return")
-        check("Ctrl+K, Agent Board and Enter open the board", until(lambda: "/s/agent-board/" in pages, 8), pages)
-        check("and it has all the room under the tabs", until(lambda: near(pixel(START + 20, HEAD + 4), WHITE), 8), pixel(START + 20, HEAD + 4))
-        away()
-        shot("agent-board-no-address")
-        key("ctrl+l")
-        time.sleep(.6)
-        check("Ctrl+L still asks for an address", not near(pixel(START + 20, HEAD + 20), WHITE))
-        shot("agent-board-ctrl-l")
-        type_text(f"http://localhost:{core.server_port}/t/site", enter=True)
-        time.sleep(3)
-        away()
-        shot("other-site-address")
-        check("a page of someone else has its address", not near(pixel(START + 20, HEAD + 20), WHITE) and until(lambda: near(pixel(START + 20, SITE_Y + 4), WHITE), 5))
+        check("Ctrl+K, Agent Board and Enter open the board in the browser", until(lambda: opened() == ["/s/agent-board/"], 8), opened())
 
         # Files.
         def open_named(name):
@@ -2353,7 +2199,7 @@ try:
         shell = start()
         window = find_window()
         check("the next start needs no token", until(lambda: is_lit("s1"), 6))
-        beside("builds")
+        beside("skill")
         key("ctrl+comma")
         time.sleep(1)
         settings = title()
@@ -2873,60 +2719,6 @@ try:
         key("Return")
         check("the search in the models finds one", until(lambda: [a.get("model") for a in sent("thread.set")] == ["m13"], 4), sent("thread.set"))
 
-        # A page asks for a file, offers a download, and goes back with a key.
-        outside = tempfile.TemporaryDirectory(prefix="one-receipt-")  # the browser gives no page what is in the app's own folder
-        pathlib.Path(outside.name, "receipt.txt").write_text("4.50")
-        key("ctrl+t")
-        type_text("/t/daily", enter=True)
-        check("the page is there", until(lambda: "shown" in hits, 15), hits)
-        time.sleep(1.5)
-        click(START + 150, SITE_Y + 560)
-        time.sleep(2.5)
-        shot("page-asks-for-file")
-        type_text(f"{outside.name}/receipt.txt", enter=True)
-        time.sleep(.5)
-        shot("page-file-typed")
-        check("a page gets the file it asked for", until(lambda: "file-receipt.txt" in hits, 8), hits)
-        click(START + 200, SITE_Y + 620)
-        time.sleep(1.5)
-        away()
-        shot("download")
-        click(START + 500, SITE_Y + 620)
-        check("a link goes on", until(lambda: "/t/other" in pages, 6), pages)
-        time.sleep(1.5)
-        before = hits.count("shown")
-        key("alt+Left")
-        check("Alt+Left goes back", until(lambda: hits.count("shown") > before, 6), hits)
-        time.sleep(1)
-
-        # Away from its saved address, the tab of a link can go back or keep the new one.
-        def stray():
-            click(START + 500, SITE_Y + 620)
-            time.sleep(1.5)
-        stray()
-        away()
-        shot("link-strayed")
-        before = hits.count("shown")
-        click(1310, HEAD + 20)
-        check("Reset goes back to the saved address", until(lambda: hits.count("shown") > before, 6) and not sent("thing.save"), (hits, sent("thing.save")))
-        time.sleep(1.5)
-        away()
-        shot("link-reset")
-        stray()
-        click(1390, HEAD + 20)
-        check("Update saves the new one", until(lambda: [tomllib.loads(a["toml"])["url"].rsplit("/", 1)[1] for a in sent("thing.save")] == ["other"], 5), sent("thing.save"))
-        time.sleep(1.5)
-        away()
-        shot("link-updated")
-        key("ctrl+l")
-        type_text("/t/daily", enter=True)
-        check("and so does an address typed in the bar", until(lambda: [tomllib.loads(a["toml"])["url"].rsplit("/", 1)[1] for a in sent("thing.save")] == ["other", "daily"], 5) and len(sent("thing.new")) == 1, (sent("thing.save"), sent("thing.new")))
-        time.sleep(1.5)
-        click(1420, HEAD // 2)
-        time.sleep(.5)
-        shot("page-menu")
-        key("Escape")
-
         # An older revision of a file comes back.
         revisions[:] = [{"revision": 3, "updated_at": now_ms() - 60000, "actor": "Andre", "size": 39, "text": files["notes"]}, {"revision": 2, "updated_at": now_ms() - 7200000, "actor": "Claude", "size": 24, "text": "# Leave ideas\n\n- Byron Bay"}]
         put(next(t for t in world["things"] if t["id"] == "notes"), files["notes"])
@@ -2952,14 +2744,14 @@ try:
     if PART == "blood":
         def programs(): return subprocess.run(["pgrep", "-f", f"^{TMP}/blood-ui-cache/.*/pane "], capture_output=True, text=True).stdout.split()
         def green(n): return near(pixel(START + 30, 700), (0, n, 0))
-        def as_page(id): return f"/things/{id}/blood-ui/~ticket/" in pages
+        def as_page(id): return f"/things/{id}/blood-ui/~ticket/" in opened()
         go("builds")
         time.sleep(1.2)
         shot("blood-building")
         check("a Blood screen is built and drawn", until(lambda: green(90), 60), pixel(START + 30, 700))
         away()
         shot("blood-native")
-        check("as a program of its own and not as a page", len(programs()) == 1 and not as_page("builds") and not chrome(False), (programs(), pages))
+        check("as a program of its own and not as a page", len(programs()) == 1 and not opened(), (programs(), opened()))
         blue = find((0, 0, 255), START, HEAD, 500, 400)
         blue and click(blue[0] + 10, blue[1] - 5)
         check("a press in it reaches the Thing, signed in", until(lambda: calls == [("builds", "Bearer for-core-only", "add", [1, 2])], 4), calls)
@@ -2992,12 +2784,9 @@ try:
 
         # What can't run here opens as a page.
         go("claims-app")
-        check("a screen by someone else opens as a web page", until(lambda: as_page("claims-app"), 15) and until(lambda: white(START), 10) and not programs(), pages)
-        shot("blood-page")
-        x("key", "ctrl+w")
-        time.sleep(1)
+        check("a screen by someone else opens as a web page", until(lambda: as_page("claims-app"), 15) and not programs(), opened())
         go("gh")
-        check("so does one that can't be built", until(lambda: as_page("gh"), 40) and not programs(), pages)
+        check("so does one that can't be built", until(lambda: as_page("gh"), 40) and not programs(), opened())
         time.sleep(2)
         away()
         shot("blood-broken")
@@ -3035,31 +2824,38 @@ try:
         shot("row-hover")
         check("a row has one button under the pointer", not find((163, 163, 163), 196, row("s7") - 8, 30, 16, 30) and bool(find((163, 163, 163), 230, row("s7") - 8, 22, 16, 40)))
 
-        # A blank tab is under a line of its own, and goes with its cross.
+        # A scratch terminal is under a line of its own, and goes with its cross.
         go("one")
-        key("ctrl+t")
+        new_thing(0)
         time.sleep(1)
         away()
         shot("loose")
-        page = next((id for id in spots() if id.startswith("web-")), "")
-        check("a blank tab is below everything, under a line", bool(page) and row(page) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(page), spots())
-        x("mousemove", *place(page))
-        time.sleep(.4)
-        shot("loose-hover")
+        term = next((id for id in spots() if id.startswith("term-")), "")
+        check("a scratch terminal is below everything, under a line", bool(term) and row(term) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(term), spots())
         line = spots()["line"]
-        click(241, row(page))
-        until(lambda: page not in spots(), 6)
+        close_row(term)
+        until(lambda: term not in spots(), 6)
         away()
         shot("loose-closed")
-        check("its cross closes it, and the line goes too", page not in spots() and "line" not in spots() and not like(pixel(*line), LINE), spots())
+        check("its cross closes it, and the line goes too", term not in spots() and "line" not in spots() and not like(pixel(*line), LINE), spots())
         check("and leaves nothing behind", not sent("thing.new"), sent("thing.new"))
 
-        # One that goes somewhere is a link from then on, in the same row as any other Thing.
-        key("ctrl+t")
-        type_text("/t/kept", enter=True)
-        check("a new tab is saved as a link once it goes somewhere", until(lambda: "link-1" in spots() and is_lit("link-1"), 6) and "line" not in spots() and [(a["id"], a["type"]) for a in sent("thing.new")] == [("one", "link")], (spots(), sent("thing.new")))
+        # A link is made from its address, in the same row as any other Thing.
+        go("one")
+        new_thing(2)
+        time.sleep(.5)
+        type_text("example.com/docs")
+        key("Tab")
+        type_text("Docs")
+        shot("new-link")
+        key("Return")
+        check("a link is made from its address", until(lambda: "link-1" in spots(), 6) and "line" not in spots() and [(a["id"], a["type"], a["name"], a["config"]["url"]) for a in sent("thing.new")] == [("one", "link", "Docs", "https://example.com/docs")], (spots(), sent("thing.new")))
+        time.sleep(1)
         away()
-        shot("kept")
+        shot("link-made")
+        go("s7")
+        go("link-1")
+        check("and a press on it opens the browser", until(lambda: opened() == ["https://example.com/docs"], 5) and is_lit("s7"), opened())
 
         # Ctrl+W only puts a thread away.
         go("s7")
@@ -3386,7 +3182,7 @@ try:
         away(); shot("setup-google-filled")
         click(640, 376)
         check("the client goes to Core", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
-        check("and the browser opens to sign in", until(lambda: WEB.exists(), 4) and WEB.read_text().split() == ["https://accounts.example.com/signin"], WEB.exists() and WEB.read_text())
+        check("and the browser opens to sign in", until(lambda: opened() == ["https://accounts.example.com/signin"], 4), opened())
         time.sleep(3)
         away(); shot("setup-google-signin")
         google.update(connected=True, email="sam@example.com")
@@ -3402,7 +3198,7 @@ try:
     check("it closes cleanly", close(), shell.returncode)
     time.sleep(.5)
     left = subprocess.run(["pgrep", "-f", TMP], capture_output=True, text=True).stdout.split()
-    check("no browser is left behind", not left, left)
+    check("nothing is left behind", not left, left)
 finally:
     for p in (shell, wm, x11):
         if p and p.poll() is None: p.terminate()

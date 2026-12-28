@@ -132,17 +132,6 @@ pub fn demo_file(id: str) -> str {
 }
 pub const DEMO_NOTES: str = "# Leave ideas\n\n- Two weeks in Tasmania, by campervan\n- A long weekend in the Blue Mountains\n- One week at home, with no plans at all\n\nAsk Sam which dates suit before `15 January`."
 
-/// A page of the demo, which has no server to get one from: its name and its rows.
-pub fn demo_page(url: str) -> (str, Vec<(str, str)>) {
-    let rows: Vec<(str, str)> = []
-    if url.contains("/builds/") { rows.push(("Linux", "Passed 2 minutes ago")); rows.push(("macOS", "Passed 6 minutes ago")); rows.push(("Windows", "Building")); return ("Build Status", rows) }
-    if url.contains("/groceries/") { for x in ["Milk", "Bread", "Apples"] { rows.push((x.clone(), "")) }; return ("Groceries", rows) }
-    rows.push(("This page is only in the real app.", ""))
-    ("Demo", rows)
-}
-/// Whether a tab shows a page of the demo. The Shell draws those itself, without a browser.
-pub fn App.is_demo_page(a: App, i: u64) -> bool { a.link == .Demo && is_own(a, a.web[i].url) }
-
 /// Whether the demo wasn't given a folder. It then shows samples, and nothing in it reads or changes a real checkout.
 pub fn App.is_sample(a: App) -> bool { a.link == .Demo && !a.has_repo }
 /// The home of the demo. Its folders are in there, so none of them is ever a real one of the person who looks at it.

@@ -25,7 +25,7 @@ test "each agent has its own mark" {
 
 test "every mark that is drawn is loaded, and the window has slots to spare" {
     let has = mark_pairs()
-    for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "device-service", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "browser-profile", "workspace", "new"] {
+    for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "device-service", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "workspace", "new"] {
         for name in ["x", "GitHub", "Browser", "x.md", "x.tsx", "x.jsx", "x.py", "x.blood", "x.yml"] { let m = thing_mark(kind, name); assert has.contains((m.name.clone(), m.rgb)) }
     }
     // Twice for the icons that are also drawn small, and room for thumbnails and pages.

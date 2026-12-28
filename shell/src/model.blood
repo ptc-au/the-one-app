@@ -420,17 +420,6 @@ pub fn World.home(w: World) -> str {
 /// How the id of a widget's copy in the top workspace starts.
 pub const COPY: str = "home:"
 
-/// The browser profile of a workspace is the one of its top parent, so everything under PTC shares a sign-in.
-pub fn World.top_of(w: World, id: str) -> str {
-    let at = id.clone()
-    for _ in 0..w.workspaces.len() {
-        let .Some(i) = w.workspace_ix(at) else { break }
-        if w.workspaces[i].parent.is_empty() { break }
-        at = w.workspaces[i].parent.clone()
-    }
-    at
-}
-
 /// Demo only: its times say how long ago. This turns them into real ones.
 pub fn World.since(mut w: World, now: u64) {
     for s in mut w.archived_threads { s.updated_at = now - s.updated_at }

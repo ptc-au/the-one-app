@@ -91,7 +91,6 @@ pub fn App.find_field(a: App) -> Option<ui.Id> {
     let id = a.areas[a.at].lay_id(group)?.child("over")
     let open = match a.view_in(group)? {
         .Chat { thread } => { a.chats[a.chat_ix(thread)?].find is .Some(_) }
-        .Web { key } => a.web[a.web_ix(key)?].find is .Some(_)
         .Unit { thing } => a.units[a.unit_ix(thing)?].find is .Some(_)
         .Diff { repo } => a.repos[a.shown_ix(repo)?].find is .Some(_)
         _ => false

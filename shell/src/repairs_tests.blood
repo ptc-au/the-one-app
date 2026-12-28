@@ -7,42 +7,6 @@ fn notice(text: str) -> Turn { Turn { id: "n$text", role: "system", kind: "notic
 fn step(kind: str, name: str, title: str) -> Tool { Tool { kind: kind.clone(), name: name.clone(), title: title.clone() } }
 fn name_of(a: App) -> Naming { a.naming.clone() ?? Naming { kind: "", parent: "" } }
 
-test "a popup that closed itself takes its tab with it" {
-    let a = with_tabs(2)
-    let shots: Vec<Shot> = []
-    a.web[1].popup = true
-    assert take_answer(mut a, .Shot { key: a.web[1].key }, broke("No open tab called t2"), mut shots)
-    assert a.web.len() == 1
-    // The list says it too, when no picture was asked for. A page that isn't a popup stays.
-    let b = with_tabs(2)
-    let gone = b.web[1].tab.clone()
-    b.web[1].popup = true
-    assert take_answer(mut b, .List, answer("[{\"tab\":${quoted(b.web[0].tab)},\"url\":\"https://example.com/0\"}]"), mut shots)
-    assert b.web.len() == 1 && !b.web.any({ t => t.tab == gone })
-    // An empty list means that the browser went, and Reload brings the pages back.
-    b.web[0].popup = true
-    let _ = take_answer(mut b, .List, answer("[]"), mut shots)
-    assert b.web.len() == 1
-}
-
-test "any other page that lost its tab opens again by itself, but only once in a row" {
-    let a = with_tabs(1)
-    let shots: Vec<Shot> = []
-    let key = a.web[0].key
-    a.now = NOW
-    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots)
-    assert a.web[0].tab.is_empty() && a.web[0].problem.is_empty() && a.web[0].loading
-    a.web[0].tab = "again"
-    a.now = NOW + 1000
-    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots)
-    assert a.web[0].problem == "This page closed itself"
-    // Much later it is a new matter.
-    a.web[0].tab = "later"
-    a.web[0].problem = ""
-    a.now = NOW + 60_000
-    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots) && a.web[0].problem.is_empty()
-}
-
 test "a draft of an archived file says that Restore saves it, and Restore is there" {
     let a = file_app(NOTES)
     a.file_read("f", "one", "v1")

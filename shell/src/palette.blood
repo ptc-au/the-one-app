@@ -54,7 +54,7 @@ pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").c
 /// Where a file to attach is typed.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
 /// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
-pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.kind == "mcp-server" { "place" } else { "name" }).child("field") }
+pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.by_address() { "place" } else { "name" }).child("field") }
 
 /// Where something new gets its name.
 pub fn name_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
@@ -124,14 +124,13 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         let s = a.world.threads[i]
         all.push(Found { title: s.title.clone(), note: a.place(s.workspace), msg: .PickThread { id: s.id.clone() } })
     }
-    let g = a.areas[a.at].focused
     for (title, keys, msg) in [
-        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New Space", "", Msg.Name { kind: SPACE }), ("New folder", "", Msg.Name { kind: FOLDER }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
+        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New Space", "", Msg.Name { kind: SPACE }), ("New folder", "", Msg.Name { kind: FOLDER }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere)
         ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
         ("Connect a computer", "", Msg.Connect { on: true }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
         if msg is .Name { kind, .. } && kind == FOLDER && !a.may_change(a.workspace) { continue }
-        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .AddBrowser { .. } { "new link web page" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
+        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
     }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
@@ -148,7 +147,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         if a.place_word(w.id) == "folder" { all.push(Found { title: "Move folder to…", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .MoveOpen { id: w.id.clone() } }) }
         all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } })
     }
-    let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { .. } | .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
+    let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Move ${a.world.things[i].name} to…", note: kind_label(a.world.things[i].kind), msg: .MoveOpen { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) && a.world.things[i].kind != DEVICE && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
@@ -412,7 +411,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { space_mark(a.icon_of(id)) }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
+        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { space_mark(a.icon_of(id)) }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "plus" } }
         .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .MoveOpen { .. } => Mark { name: "arrow-right" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }
@@ -537,8 +536,10 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
     }
 }
 
-/// Whether there is enough to go ahead with. A server without a name is called after its website.
-pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "mcp-server" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
+/// Whether its address is what it is made of. Without a name it is called after its website.
+fn Naming.by_address(n: Naming) -> bool { n.kind == "mcp-server" || n.kind == "link" }
+/// Whether there is enough to go ahead with.
+pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.by_address() { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
 
 /// Names a new Space, folder or Thing.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
@@ -551,7 +552,7 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let again = n.kind == RENAME || n.kind == RENAME_THING || n.kind == HOME_PAGE
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
         prose(mut v, "t", if n.kind == HOME_PAGE { "Name this page" } else if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
-        if n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        if n.by_address() { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == SPACE { icon_grid(mut v, a, "", n.icon, 8, ((w - 7.0 * ICON_GAP) / 8.0).floor(), 34.0) }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }

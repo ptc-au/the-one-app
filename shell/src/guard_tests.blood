@@ -99,7 +99,7 @@ test "shortcuts in the search are never cut" {
     let a = live_app()
     send(mut a, .Search { on: true })
     let seen: u64 = 0
-    for query in ["new thread", "open terminal", "open browser", "split right", "close tab", "toggle sidebar"] {
+    for query in ["new thread", "open terminal", "split right", "close tab", "toggle sidebar"] {
         send(mut a, .Query { text: query.clone() })
         let first = a.found(query)[0]
         assert !first.keys.is_empty()
@@ -115,7 +115,7 @@ test "shortcuts in the search are never cut" {
         if scene.rect_of(row.child("t")) is .Some(t) { assert t.x + t.w <= k.x }
         seen += 1
     }
-    assert seen == 6
+    assert seen == 5
 }
 
 test "the search has the last used thread on top, and can rename and delete" {
@@ -176,31 +176,6 @@ test "Stop stays in reach while something is written" {
     for s in mut a.world.threads { if s.id == "s5" { s.status = "idle" } }
     a.settle()
     assert !a.tip_on && a.tip.is_empty() && place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .None
-}
-
-/// A page that asks whether it may be left.
-fn leaving_app() -> App {
-    let a = live_app()
-    a.open_web("", "Form", "https://example.com/form")
-    a.web[0].tab = "t1"
-    a.web[0].dialog = .Some(PageDialog { kind: "beforeunload", message: "" })
-    a.todo = []
-    a.tend()
-    a
-}
-
-test "Escape and Enter stay on a page with unsaved changes" {
-    for key in [ui.KeyIn.Escape, ui.KeyIn.Enter] {
-        let a = leaving_app()
-        keys_on(mut a, ui.Id.none(), key)
-        assert a.web[0].dialog is .None && a.todo.len() == 1 && a.todo[0] is .WebCall { method, params } && method == "dialog" && params.contains("\"accept\":false")
-    }
-    // Stay is on the right, where the main button is.
-    let a = leaving_app()
-    let go = ui.key("root").child("page-dialog").child("mid").child("card").child("go")
-    let .Some(stay) = place_of(a, go.child("no")) else { assert false; return }
-    let .Some(leave) = place_of(a, go.child("yes")) else { assert false; return }
-    assert stay.x > leave.x
 }
 
 test "a closing editor can save first, and Escape goes back to it" {
@@ -281,18 +256,6 @@ test "a terminal leaves the search to the Shell, and keeps what programs use" {
     assert a.palette is .Some(_)
 }
 
-test "a page that left its Thing goes by its own address" {
-    let a = live_app()
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.thing_here(a.web[0]) == "builds"
-    a.web[0].url = "https://www.example.com/news"
-    assert a.thing_here(a.web[0]).is_empty() && page_name(a, a.web[0]) == "example.com/news"
-    // Its row still goes back to it.
-    send(mut a, .PickThread { id: "s1" })
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.web.len() == 1 && a.lit() == "builds"
-}
-
 test "a change with long lines goes on to the right" {
     let a = live_app()
     send(mut a, .Show { view: .Diff { repo: "/r" } })
@@ -325,18 +288,6 @@ test "each language has its own colours" {
     assert ink_of("git log --oneline", "bash", "git") == BLUE && ink_of("git log --oneline", "bash", "--oneline") == 0x8fc5c2
     assert ink_of("curl https://a.b/c", "bash", "https") != 0x858585
     assert lang_name("bash") == "Bash" && lang_name("text").is_empty() && lang_of("src/a.ts") == "ts"
-}
-
-test "an empty tab that Chrome starts with is not a page" {
-    let a = live_app()
-    a.open_web("", "Site", "https://example.com/")
-    a.web[0].tab = "t1"
-    let shots: Vec<Shot> = []
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\",\"url\":\"about:blank\"}]"), mut shots)
-    assert a.web.len() == 1
-    // One that a page opened is, and so is the first once it has an address.
-    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\",\"url\":\"https://example.com/new\"},{\"tab\":\"t3\",\"url\":\"about:blank\",\"opener\":\"t1\"}]"), mut shots)
-    assert a.web.len() == 3
 }
 
 test "Undo covers no button" {

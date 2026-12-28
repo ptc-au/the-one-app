@@ -2,7 +2,7 @@
 /// where nobody sees it and gives its pictures to the Shell. `shell/blood_pane` has the other side of this.
 ///
 /// Only code by an owner of the network runs like that. Any other screen, and any screen on a computer that can't build
-/// it, opens as a web page, where the same code is WebAssembly.
+/// it, opens in the person's own browser, where the same code is WebAssembly.
 namespace one.shell
 
 @derive(Copy, Eq, Show) pub enum BloodStage {
@@ -82,15 +82,14 @@ pub fn App.blood_said(mut a: App, key: u64, status: u64, text: str, can_build: b
     true
 }
 
-/// Opens the same screen as a web page, in the tab that it has.
+/// Opens the same screen as a web page in the person's own browser, and closes its tab here.
 pub fn App.blood_to_web(mut a: App, key: u64) {
     let .Some(i) = a.blood_ix(key) else { return }
-    let thing = a.blood[i].thing.clone()
-    let .Some(n) = a.world.thing_ix(thing) else { return }
+    let .Some(n) = a.world.thing_ix(a.blood[i].thing) else { return }
     // Core's own address has a ticket in it, which the browser needs to get in.
-    let url = if a.world.things[n].url.is_empty() { a.blood[i].url.clone() } else { a.world.things[n].url.clone() }
-    let to = ViewRef.Web { key: a.make_web(thing, a.world.things[n].name.clone(), address_of(url, a.server)) }
-    for x in mut a.areas { x.swap(.BloodUi { key }, to) }
+    let url = address_of(if a.world.things[n].url.is_empty() { a.blood[i].url } else { a.world.things[n].url }, a.server)
+    for x in mut a.areas { x.prune({ r => match r { .BloodUi { key: k } => k != key, _ => true } }) }
+    a.open_outside(url)
     a.tend()
     a.wants_keys = true
 }

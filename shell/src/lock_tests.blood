@@ -141,9 +141,10 @@ test "the file of the demo has text to ask for, and a search result shows no mar
     a.file_read("notes", DEMO_NOTES, "demo")
     assert a.units[a.unit_ix("notes") ?? 0].note.text.contains("Tasmania")
     assert bare("…false; ``` The `relay-staging` test") == "…false; The relay-staging test"
-    // Its own pages need no server and no browser.
+    // Its own pages have no server, so no browser opens for them.
+    a.todo = []
     send(mut a, .OpenThing { id: "builds" })
-    assert a.is_demo_page(a.web.len() - 1) && demo_page(a.web[a.web.len() - 1].url).0 == "Build Status"
+    assert outside(a).is_empty() && a.notice == "This page is only in the real app."
     a.notice = "It didn't work."
     send(mut a, .Search { on: true })
     assert a.notice.is_empty()

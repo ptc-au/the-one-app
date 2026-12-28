@@ -129,16 +129,3 @@ test "a streaming message reuses its earlier blocks and matches a fresh layout" 
         for l in 0..x.lines.len() { for r in 0..x.lines[l].runs.len() { assert x.lines[l].runs[r].at == y.lines[l].runs[r].at && x.lines[l].runs[r].text == y.lines[l].runs[r].text } }
     }
 }
-
-test "a page that moves comes as a quick picture, and as a sharp one once it stands still" {
-    let a = live_app()
-    let key = a.make_web("https://example.com", "Example", "")
-    let i = a.web_ix(key) ?? 0
-    assert a.web[i].look().contains("png")
-    for _ in 0..MOVING { a.web[i].took_shot(true) }
-    assert a.web[i].look().contains("jpeg") && a.web[i].look().contains("82")
-    a.web[i].is_quick = true
-    a.web[i].shot_at = T0
-    a.web[i].took_shot(false)
-    assert a.web[i].look().contains("png") && a.web[i].shot_at == 0
-}

@@ -1,14 +1,13 @@
-/// `one-shell`: the One App's window. It draws the tree, threads and devices natively and shows web pages
-/// from the browser sidecar in the same frame.
+/// `one-shell`: the One App's window. It draws the tree, threads and devices natively.
 namespace one.shell
 
 struct Args {
-    shot: str = "", view: str = "", url: str = "", repo: str = ""
+    shot: str = "", view: str = "", repo: str = ""
     w: f32 = 1440.0, h: f32 = 900.0
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|thread|web|code|device|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--view home|things|unit|share|thread|code|device|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -25,7 +24,6 @@ fn read_args(words: Vec<str>) -> Args {
         match w {
             "--screenshot" => a.shot = move next
             "--view" => a.view = move next
-            "--url" => a.url = move next
             "--repo" => a.repo = move next
             "--size" => {
                 let sides = next.split("x")
@@ -61,10 +59,6 @@ fn App.look_at(mut a: App, args: Args) {
         "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
-    }
-    if !args.url.is_empty() || args.view == "web" {
-        let url = address_of(if args.url.is_empty() { "https://example.com/" } else { args.url.clone() }, a.server)
-        a.open_web("", "New Tab", url)
     }
     a.tend()
 }
@@ -133,8 +127,6 @@ fn run(args: Args) -> u8
     let changes = std.sync.Channel.new<RepoSaid>(64)
     let picks = std.sync.Channel.new<PickAsk>(8)
     let picked = std.sync.Channel.new<Picked>(8)
-    let shots = std.sync.Channel.unbounded<Shot>()
-    let pictures = std.sync.Channel.unbounded<Picture>()
     let big = std.sync.Channel.unbounded<(str, u64)>()
     let small = std.sync.Channel.unbounded<Small>()
     let pty_asks = std.sync.Channel.unbounded<PtyAsk>()
@@ -153,11 +145,10 @@ fn run(args: Args) -> u8
         let reader = fork { repo_loop(repos, changes, bell) }
         let fetcher = fork { repo_loop(fetches, changes, bell) }
         let picker = fork { pick_loop(picks, picked, bell) }
-        let painter = fork { picture_loop(shots, pictures, bell) }
         let shrinker = fork { thumb_loop(big, small, bell) }
         let typist = fork { pty_loop(server, token, pty_asks, pty_starts, jobs, pty_said, bell) }
         let listeners = fork { pty_readers(pty_starts, pty_said, bell) }
-        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, shots, pictures, big, small, pty_asks, pty_said)
+        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, big, small, pty_asks, pty_said)
         jobs.close()
         far_jobs.close()
         icon_jobs.close()
@@ -165,7 +156,6 @@ fn run(args: Args) -> u8
         repos.close()
         fetches.close()
         picks.close()
-        shots.close()
         big.close()
         pty_asks.close()
         // The shells on other computers are told to end before nobody listens to them any more.
@@ -178,7 +168,6 @@ fn run(args: Args) -> u8
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move fetcher)
-        std.tasks.Task.join_ok(move painter)
         std.tasks.Task.join_ok(move shrinker)
         std.tasks.Task.join_ok(move picker)
     }
@@ -192,8 +181,6 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move changes)
     std.sync.Channel.release(move picks)
     std.sync.Channel.release(move picked)
-    std.sync.Channel.release(move shots)
-    std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move big)
     std.sync.Channel.release(move small)
     std.sync.Channel.release(move pty_asks)
@@ -214,14 +201,13 @@ const HOST_NAP_MS: u64 = 1_900
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>, pty_asks: std.sync.Channel<PtyAsk>, pty_said: std.sync.Channel<PtySaid>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>, pty_asks: std.sync.Channel<PtyAsk>, pty_said: std.sync.Channel<PtySaid>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
     let win: Win = if args.widgets { .Widgets } else { .Main }
     let r = if shooting { ui.app.Runner.open_headless<Win, Msg>(.Retina2x) } else { ui.app.Runner.open<Win, Msg>() }
     defer r.close()
-    let web = WebHost.new()
     let blood = BloodHost.new(prefs_path().0)
     let ptys = Vec.new_linear<Pty>()
     // What Core is asked about, and the fields to mark all the text of.
@@ -436,7 +422,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
                             "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
-                            "thing.new" | "link.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
+                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
                             "auth.connect-code" => if id == TO_CONNECT { "one-v2 device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()
@@ -463,22 +449,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 .ShowRow { y, h } => row = .Some((y, h))
                 .SelectAll { id } => marks.push(id)
                 .SavePrefs => if !args.demo && !save_prefs(app.prefs) { app.notice = "Your settings could not be saved on this computer" }
-                .WebOpen { key } => web.open(mut app, key)
-                .WebClose { tab, force } => web.close(tab, force)
-                .WebLeave { tab } => web.leave(tab)
-                .WebCall { method, params } => { web.call(method, params) }
-                .WebFind { key, back, next } => web.find(app, key, back, next)
-                .WebCopy { key, cut } => web.take_text(app, key, cut)
-                .WebPaste { key } => if web.waiting(.Copy) {
-                    // What was just copied in a page isn't in the clipboard yet.
-                    app.todo.push(.WebPaste { key })
-                } else { let text = clipboard(mut r, win); if !text.is_empty() { app.web_call(key, "paste", ",\"text\":${quoted(text)}") } }
                 .BloodSend { key, method, params } => blood.send(key, method, params)
                 .BloodCopy { key } => blood.copying(key, now)
                 // What was just copied in it isn't in the clipboard yet.
                 .BloodPaste { key } => if blood.is_copying(key, now) { app.todo.push(.BloodPaste { key }) } else { let text = clipboard(mut r, win); if !text.is_empty() { blood.send(key, "text", "{\"text\":${quoted(text)}}") } }
-                .SignIn { profile, url } => web.sign_in(mut app, profile, url)
-                .SignInDone { profile } => web.sign_in_done(profile)
                 .Thumb { path } => match big.try_send((path, ((SENT_PIC - 8.0) * app.scale).round().to_u64())) { _ => () }
                 .LookInvite { server, code } => match jobs.try_send(.LookInvite { server, code }) { _ => () }
                 .Exchange { server, code } => match jobs.try_send(.Exchange { server: server.clone(), code }) { .Ok(_) => (), .Err(_) => app.exchanged(server, 0, "") }
@@ -510,10 +484,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach a file"), prompt: .Some("Attach"), allows_multiple: true })? } catch { _ => .None }
                     if got is .Some(paths) { app.attach(thread, paths) }
                 } else { match picks.try_send(.File { thread }) { _ => () } }
-                .PickUpload { key, at } => if app.is_mac {
-                    let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a file"), prompt: .Some("Choose"), allows_multiple: true })? } catch { _ => .None }
-                    if got is .Some(paths) { web.upload(app, key, at, paths) }
-                } else { match picks.try_send(.Page { key, at }) { _ => () } }
                 .OpenOutside { url } => if !(if app.is_mac { try { ui.desktop.open_url(url)?; true } catch { _ => false } } else { start_away("/usr/bin/env", ["xdg-open", url]) }) { app.notice = "Your browser could not be opened" }
                 .Notify { title, body } => { let _ = if app.is_mac {
                     // The words go in beside the script, so nothing in them is ever run.
@@ -521,7 +491,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 } else { start_away("/usr/bin/env", ["notify-send", "--app-name=the One App", "--", title, body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")]) } }
                 .History { thing } => if app.link == .Demo { app.history_here(thing, 200, demo_history(app.now)) } else { match jobs.try_send(.History { thing: thing.clone() }) { .Ok(_) => (), .Err(_) => app.history_here(thing, 0, "") } }
                 .AttachPath { thread, path } => if is_file(path) {
-                    if std.mem.take(mut app.attaching) is .Some(x) && x.page is .Some((key, at)) { web.upload(app, key, at, [path]); app.wants_keys = true } else { app.attach(thread, [path]) }
+                    app.attaching = .None
+                    app.attach(thread, [path])
                 } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
                 .Upload { key, path, name, folder } => {
                     let bytes = try { Option<std.bytes.Bytes>.Some(std.sys.Fs.read_regular_bounded(path, ATTACH_MAX)?) } catch { std.sys.IoError { .. } => Option<std.bytes.Bytes>.None }
@@ -538,17 +509,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         if !marks.is_empty() && !app.wants_keys && mark_all(mut r, win, mut marks) { changed = true }
         if (changed || app.stirred || ui_woke || nap < 10_000 || !hops.is_empty() || row is .Some(_) || app.hold > 0) && follow_chats(mut app, mut r, win, hops, row, now) { changed = true }
 
-        // Browser.
-        web.wake(mut app)
-        loop {
-            match pictures.try_recv() {
-                .Ok(pic) => if web.unpacked(mut app, pic) is .Some(i) {
-                    let _ = r.with_window(win) { mut w => app.web[i].frame = w.replace_image(app.web[i].frame, pic.pixels.view_of(), pic.w, pic.h) }
-                    changed = true
-                }
-                .Err(_) => break
-            }
-        }
         loop {
             match small.try_recv() {
                 .Ok(pic) => if app.thumbs.find_index({ t => t.path == pic.path }) is .Some(i) && !pic.pixels.is_empty() && app.thumbs[i].image.is_none() {
@@ -558,7 +518,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 .Err(_) => break
             }
         }
-        if web.pump(mut app, now, shots) { changed = true }
 
         // Blood screens. Their code may take Core a while, so nothing else waits for it.
         if app.link == .Live { for due in app.blood_due() { match far_jobs.try_send(.BloodUi { key: due.0, thing: due.1.clone() }) { .Ok(_) => (), .Err(_) => app.blood_unasked(due.0) } } }
@@ -628,7 +587,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         loop {
             match picked.try_recv() {
                 .Ok(got) => {
-                    if got.page is .Some((key, at)) && !got.none { web.upload(app, key, at, got.paths) } else if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone(), page: got.page.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
+                    if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
                     changed = true
                 }
                 .Err(_) => break
@@ -704,9 +663,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             nap = if ui_woke { 30 } else { 10_000 }
             if ear < 0 { nap = std.num.min(nap, 50) }
             // Nothing says when another program wrote something, so for as long as one has to, it is looked at often.
-            if web.is_asked() { nap = std.num.min(nap, 8) } else if blood.is_asked(app) { nap = std.num.min(nap, 16) } else if !app.pages().is_empty() || !app.signing_in.is_empty() { nap = std.num.min(nap, 33) } else if blood.is_building() { nap = std.num.min(nap, 200) }
+            if blood.is_asked(app) { nap = std.num.min(nap, 16) } else if blood.is_building() { nap = std.num.min(nap, 200) }
             if shooting || !app.todo.is_empty() || !marks.is_empty() { nap = std.num.min(nap, 33) }
-            if cooling || app.opening() || app.is_closing() || app.is_searching() || app.undo is .Some(_) || !app.toast.is_empty() || !app.copied.is_empty() || app.chats.any({ c => c.begun is .Some(_) || c.cut is .Some(_) }) { nap = std.num.min(nap, 60) }
+            if cooling || app.is_searching() || app.undo is .Some(_) || !app.toast.is_empty() || !app.copied.is_empty() || app.chats.any({ c => c.begun is .Some(_) || c.cut is .Some(_) }) { nap = std.num.min(nap, 60) }
             if keeps && app.touched { nap = std.num.min(nap, 300) }
             if app.is_live() { nap = std.num.min(nap, 501 - app.now % 500) } else { nap = std.num.min(nap, 60_001 - app.now % 60_000) }
             if due { nap = std.num.min(nap, 16) } else if app.has_term() { nap = std.num.min(nap, 500) }
@@ -720,9 +679,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         if shooting {
             let old = now - begun
             let page_ready = true
-            for page in app.pages() {
-                if app.web_ix(page.0) is .Some(i) && !app.web[i].url.is_empty() && app.web[i].problem.is_empty() && (app.web[i].loading || app.web[i].frame.is_none()) { page_ready = false }
-            }
             for page in app.blood_pages() { if app.blood_ix(page.0) is .Some(i) && app.blood[i].stage != .Stopped && app.blood[i].frame.is_none() { page_ready = false } }
             let term_ready = !reading && (app.terms.is_empty() || old > 1_500_000_000)
             if (looked && page_ready && term_ready && !app.awaits_favicon() && quiet >= 12) || old > SHOT_LIMIT_NS {
@@ -736,7 +692,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
     if keeps && app.link != .Connecting { keep_state(app, mut kept) }
     Vec.drain_with(move ptys) { move p => end_pty(move p) }
     for pty in app.far_ptys() { let _ = pty_asks.try_send(.Close { pty: pty.clone() }) }
-    web.stop()
     blood.stop()
     result
 }
@@ -1113,7 +1068,7 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
     let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
     if action == "thread.stop" { a.returned(id, v) }
     let target = address_of(text_at(v, "open"), a.server)
-    if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
+    if !target.is_empty() { a.open_outside(target) }
     if is_file_tool(action) {
         let got = match v.get_first_view("result") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         let rev = number_at(got, "revision")

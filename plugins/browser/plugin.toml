@@ -1,9 +1,0 @@
-id = "browser"
-name = "Browser"
-version = "0.1.0"
-description = "Tabs, sign-in profiles, and safe browser tools for agents."
-entry = "index.ts"
-requires = []
-caps = [
-  { kind = "browser" },
-]

@@ -1,8 +1,8 @@
 namespace one.core.plugin_host
 
 /// Every capability a manifest may ask for.
-pub const CAP_KINDS: [str; 13] = [
-    "http.fetch", "http.serve", "jobs", "db", "blobs", "browser", "device.pty", "device.process",
+pub const CAP_KINDS: [str; 12] = [
+    "http.fetch", "http.serve", "jobs", "db", "blobs", "device.pty", "device.process",
     "device.files", "device.native", "code.run", "hooks", "notify",
 ]
 

@@ -780,7 +780,6 @@ export function setup(ctx) {
       () => ctx.device.files.read("mac", "/work/.agents/skills/../../.env"),
       () => ctx.device.files.read("mac", "/work/.agents/skills/a/SKILL.md"),
       () => ctx.jobs.schedule({ name: "other.job", key: "a", at: 1, payload: null }),
-      () => ctx.browser.tabs(),
       () => ctx.notify.send({ user_id: "a", title: "b", body: "c" }),
       () => ctx.hook.run("tool.before", {}),
     ]) { try { await f(); out.push("ok") } catch (e) { out.push(e.message) } }
@@ -794,7 +793,7 @@ export function setup(ctx) {
         let out = std.json.decode<Vec<str>>(use_tool(mut host, "tries", "{}"))?
         let wanted = [
             "may not run 'sh'", "doesn't offer ctx.device.process.run", "may not read /work/.env", "'..'", "doesn't offer ctx.device.files.read",
-            "'narrow.", "no browser cap", "no notify cap", "'narrow.",
+            "'narrow.", "no notify cap", "'narrow.",
         ]
         for i in 0..wanted.len() {
             if !out[i].contains(wanted[i]) { let _ = dbg(out[i].clone()); assert false }

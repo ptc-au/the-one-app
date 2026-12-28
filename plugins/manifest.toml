@@ -37,11 +37,6 @@ path = "widget"
 enabled = true
 
 [[plugin]]
-id = "browser"
-path = "browser"
-enabled = true
-
-[[plugin]]
 id = "notifications"
 path = "notifications"
 enabled = true

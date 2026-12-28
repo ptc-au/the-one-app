@@ -1,5 +1,5 @@
-/// The Shell's state and what each message does to it. Nothing here touches the outside: work for the
-/// browser, the terminal or Core goes on `todo`, and `main.blood` does it between frames.
+/// The Shell's state and what each message does to it. Nothing here touches the outside: work for
+/// the terminal or Core goes on `todo`, and `main.blood` does it between frames.
 namespace one.shell
 
 @derive(Copy, Eq, Show) pub enum Win { Main, Widgets }
@@ -23,7 +23,6 @@ pub enum Msg {
     Show { view: ViewRef }
     /// From a pane's + menu.
     Add { group: u64, view: ViewRef }
-    AddBrowser { group: u64 }
     AddTerminal { group: u64 }
     /// Picks the computer that a device service runs on.
     RunOn { thing: str, device: str }
@@ -62,15 +61,6 @@ pub enum Msg {
     /// Someone else changed a Thing while it was being edited: take their text, or save over it.
     UseTheirs { thing: str }
     KeepMine { thing: str }
-    Address { key: u64, text: str }
-    Go { key: u64 }
-    Nav { key: u64, what: str }
-    /// Turns the name in the address bar into the address, to type in.
-    AddressOn { key: u64 }
-    /// Searches in the page. An empty `key` search closes with `FindOff`.
-    FindText { key: u64, text: str }
-    FindStep { key: u64, back: bool }
-    FindOff { key: u64 }
     /// Searches in a chat. The step goes to an older or a newer place.
     ChatFind { thread: str, text: str }
     ChatFindStep { thread: str, older: bool }
@@ -79,19 +69,8 @@ pub enum Msg {
     LookFor { view: ViewRef, text: str }
     LookStep { view: ViewRef, back: bool }
     LookOff { view: ViewRef }
-    /// Answers the alert, question or prompt of a page.
-    Dialog { key: u64, accept: bool }
-    DialogText { key: u64, text: str }
-    /// Ctrl+T, Ctrl+L and Ctrl+F.
-    BrowserHere
-    /// Takes the tab of a link back to its saved address, or saves the page it shows as that address.
-    LinkReset { key: u64 }
-    LinkUpdate { key: u64 }
-    AddressHere
+    /// Ctrl+F.
     FindHere
-    SignIn { key: u64 }
-    SignInDone { key: u64 }
-    PageIn { key: u64, ev: ui.InputEvent }
     BloodIn { key: u64, ev: ui.InputEvent }
     BloodReload { key: u64 }
     /// Picks a file to go with the next message, takes one away again, and puts one in that an @ names.
@@ -102,7 +81,7 @@ pub enum Msg {
     AttachStop
     PickMention { thread: str, i: u64 }
     PickSlash { thread: str, i: u64 }
-    /// The unit file of a Thing that has a page, or that page.
+    /// The unit file of a Thing, or its details.
     EditConfig { thing: str, on: bool }
     RevokeInvite { id: str }
     /// Starts over in a git worktree of its own, or in the folder itself again.
@@ -233,10 +212,8 @@ pub enum Msg {
     /// To a workspace of the switcher.
     NthSpace { n: u64 }
     PickSpace { id: str }
-    /// Makes a thread or a Thing a favorite, or no favorite any more. A loose page is saved as one.
+    /// Makes a thread or a Thing a favorite, or no favorite any more.
     Favorite { id: str, on: bool }
-    /// Saves a loose page as a link.
-    Keep { id: str }
     /// Closes something loose.
     CloseItem { id: str }
     OpenBeside { id: str }
@@ -422,8 +399,6 @@ pub enum Do {
     /// Asks the person for files to attach, or takes one from the place they typed.
     PickFile { thread: str }
     AttachPath { thread: str, path: str }
-    /// Asks the person for the files that a page wants in the field `at`.
-    PickUpload { key: u64, at: str }
     /// Asks the server for its picture again, now.
     Retry
     /// Reads the revisions of a file.
@@ -444,24 +419,11 @@ pub enum Do {
     /// Brings a row of the open menu into view.
     ShowRow { y: f32, h: f32 }
     SavePrefs
-    WebOpen { key: u64 }
-    /// A page may have unsaved changes to ask about first. `force` closes it whatever it says.
-    WebClose { tab: str, force: bool }
-    /// Yes to leaving a page that is being closed.
-    WebLeave { tab: str }
-    WebCall { method: str, params: str }
-    WebFind { key: u64, back: bool, next: bool }
-    /// Copies or cuts what is picked in a page, and puts the clipboard in it.
-    WebCopy { key: u64, cut: bool }
-    WebPaste { key: u64 }
     /// Tells the program of a Blood screen something.
     BloodSend { key: u64, method: str, params: str }
     /// A copy was asked of the program of a tab, whose text comes back a moment later.
     BloodCopy { key: u64 }
     BloodPaste { key: u64 }
-    /// A plain Chrome window on the profile, where 1Password and passkeys work.
-    SignIn { profile: str, url: str }
-    SignInDone { profile: str }
     DropImage { image: ui.ImageId }
     /// Makes a small picture of a file on this computer.
     Thumb { path: str }
@@ -482,60 +444,6 @@ pub enum Do {
     /// Moves what scrolls under the pointer.
     Roll { dy: f32 }
 }
-
-/// A place in a page.
-@derive(Copy) pub struct Spot { x: f32 = 0.0, y: f32 = 0.0 }
-pub struct WebTab {
-    key: u64
-    /// Whose browser profile it uses.
-    workspace: str
-    thing: str
-    title: str
-    url: str
-    /// What the address bar says, which may be half typed.
-    address: str
-    /// Where its Thing was when Core was last heard.
-    home: str = ""
-    /// The address it is being saved as a link with, until Core answers.
-    saving: str = ""
-    /// The sidecar's id, empty until the page exists.
-    tab: str = ""
-    /// The last screenshot, its size in points, and the sidecar's name for it.
-    frame: ui.ImageId = ui.ImageId.none()
-    w: f32 = 0.0
-    h: f32 = 0.0
-    seen: str = ""
-    shot_at: u64 = 0
-    /// How many screenshots in a row were new, and whether the one on screen, and the one that was asked for, is a quick one.
-    moves: u64 = 0
-    is_quick: bool = false
-    asks_quick: bool = false
-    asked: bool = false
-    /// What the browser last said about the page, where the last press in the page was, and where it was when it said so.
-    said: str = "", pressed: Spot = Spot {}, said_at: Spot = Spot {}
-    loading: bool = true
-    problem: str = ""
-    can_back: bool = false
-    can_forward: bool = false
-    /// Where the icon of the page is, and whether a page opened this one and may close it by itself.
-    icon: str = ""
-    popup: bool = false
-    /// When it was last opened again because its tab was gone.
-    back_at: u64 = 0
-    /// The address bar is a field right now, and not the name of the page.
-    typing: bool = false
-    /// The search in the page, and how many places it found.
-    find: Option<str> = .None
-    matches: Option<u64> = .None
-    dialog: Option<PageDialog> = .None
-    /// Lists from before an answer may still name the dialog, so they don't count until then.
-    dialog_after: u64 = 0
-    /// It was told to close. Its tab stays until the page is really gone, because it may ask about unsaved changes.
-    closing: bool = false
-}
-
-/// An alert, question or prompt of a page. `kind` is `alert`, `confirm`, `prompt` or `beforeunload`.
-@derive(Eq) pub struct PageDialog { kind: str, message: str, text: str = "" }
 
 /// A shell in a pane. `w` and `h` are the size it was last told to have.
 pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool = false, w: f32 = 0.0, h: f32 = 0.0
@@ -615,8 +523,7 @@ pub struct Chat {
 }
 
 /// A file that is attached by typing where it is.
-/// With a `page`, it is for the web tab and the field in it that asked, and not for a message.
-pub struct Attaching { thread: str, path: str = "", problem: str = "", page: Option<(u64, str)> = .None }
+pub struct Attaching { thread: str, path: str = "", problem: str = "" }
 
 /// A turn that shows as running because its message just went off: since when, after which message of the person, and
 /// what Core says about the thread meanwhile.
@@ -730,8 +637,6 @@ pub struct App {
     /// The Space whose Home is being edited, and how that was before each change, for Undo.
     home_edit: str = ""
     home_past: Vec<Vec<HomePage>> = []
-    /// The new addresses of links that are on their way to Core.
-    link_saves: Vec<LinkSave> = []
     /// When Escape was last pressed while an agent worked.
     esc_at: u64 = 0
     /// What agents had written when they were stopped.
@@ -765,14 +670,8 @@ pub struct App {
     w: f32 = 1440.0
     h: f32 = 900.0
     scale: f32 = 2.0
-    web: Vec<WebTab> = []
     blood: Vec<BloodTab> = []
     next_key: u64 = 1
-    /// The sidecar's ids of closed tabs, which a list already on its way may still name.
-    closed: Vec<str> = []
-    one_password: bool = false
-    /// Profiles with a sign-in window open. Their pages are closed until it is done.
-    signing_in: Vec<str> = []
     terms: Vec<Term> = []
     /// Terminals that Ctrl+J put away, each with the thread or workspace it was in. Their shells go on.
     tucked: Vec<(str, str)> = []
@@ -891,8 +790,6 @@ pub struct App {
     finished: Vec<str> = []
     /// Tools that ran when the person pressed Stop, as thread/message.
     halted: Vec<str> = []
-    /// The last icon of each website that was open.
-    site_icons: Vec<(str, str)> = []
     /// What is typed in the field over the models.
     menu_query: str = ""
     /// The older revisions of a file, while they show.
@@ -1025,7 +922,6 @@ pub fn App.settle(mut a: App) {
         u.waits = false
         a.leaving = .None
     }
-    a.follow_links()
     if a.renaming is .Some((id, _)) && a.world.thread_ix(id) is .None { a.renaming = .None }
     if a.moving_to is .Some(m) && a.world.thread_ix(m.id) is .None && a.world.thing_ix(m.id) is .None && a.world.workspace_ix(m.id) is .None { a.moving_to = .None }
     if a.world.thread_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
@@ -1166,17 +1062,7 @@ pub fn App.tend(mut a: App) {
     for x in a.areas { for r in x.views() { held.push(r.clone()) } }
     let here = a.areas[a.at].views()
     let shown = [r.1.clone() for r in a.areas[a.at].visible()]
-    let gone: Vec<u64> = []
-    for t in mut a.web {
-        let r = ViewRef.Web { key: t.key }
-        if !held.contains(r) {
-            gone.push(t.key)
-            if !t.tab.is_empty() { let tab = t.tab.clone(); a.closed.push(tab.clone()); a.todo.push(.WebClose { tab, force: false }) }
-        }
-        // Pictures are big, so only the open thread or workspace has them.
-        if !here.contains(r) && !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none(); t.seen = "" }
-    }
-    a.web.retain({ t => !gone.contains(t.key) })
+    // Pictures are big, so only the open thread or workspace has them.
     for t in mut a.blood {
         if !here.contains(ViewRef.BloodUi { key: t.key }) && !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none() }
     }
@@ -1229,7 +1115,6 @@ pub fn App.tend(mut a: App) {
     a.tend_thumbs()
 }
 
-pub fn App.web_ix(a: App, key: u64) -> Option<u64> { a.web.find_index({ t => t.key == key }) }
 pub fn App.term_ix(a: App, id: str) -> Option<u64> { a.terms.find_index({ t => t.id == id }) }
 pub fn App.unit_ix(a: App, thing: str) -> Option<u64> { a.units.find_index({ u => u.thing == thing }) }
 pub fn App.chat_ix(a: App, thread: str) -> Option<u64> { a.chats.find_index({ c => c.thread == thread }) }
@@ -1329,87 +1214,19 @@ pub fn whole_path(from: str, path: str) -> str {
     "/${std.text.join(parts, "/")}"
 }
 
-/// The browser profile of the open workspace.
-pub fn App.profile(a: App) -> str { a.world.top_of(a.workspace) }
-pub fn App.is_signing_in(a: App, i: u64) -> bool { a.signing_in.contains(a.world.top_of(a.web[i].workspace)) }
-
-/// Forgets the pages of a profile whose browser closed. Each opens again when it is next looked at.
-pub fn App.drop_pages(mut a: App, profile: str) {
-    for t in mut a.web {
-        if a.world.top_of(t.workspace) != profile { continue }
-        t.tab = ""
-        t.seen = ""
-        t.asked = false
-        t.closing = false
-        t.loading = true
-        t.problem = ""
-        if !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none() }
-    }
-}
-
-/// Closes what a pane shows. A page is asked first, and `page_gone` takes its tab away.
+/// Closes what a pane shows.
 fn App.close_tab(mut a: App, group: u64, tab: u64) {
     let .Some(p) = a.areas[a.at].pane(group) else { return }
     for t in p.tabs {
         if (t.pinned && a.areas[a.at].panes().len() == 1) || t.id != tab { continue }
-        if t.view is .Web { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
-            if !a.web[i].closing { a.web[i].closing = true; a.todo.push(.WebClose { tab: a.web[i].tab.clone(), force: false }) }
-            continue
-        }
         a.areas[a.at].take(group, t.id)
     }
     // The button under the pointer went with it, and so does its name.
     a.tip = ""
 }
 
-/// The browser closed this page, so its tab goes as well.
-fn App.page_gone(mut a: App, tab: str) {
-    a.closed.push(tab.clone())
-    let .Some(i) = a.web.find_index({ t => t.tab == tab }) else { return }
-    let key = a.web[i].key
-    a.web[i].tab = ""
-    a.tip = ""
-    let was = a.box_id()
-    for x in mut a.areas { x.prune({ r => match r { .Web { key: k } => k != key, _ => true } }) }
-    a.tend()
-    if a.box_id() != was { a.wants_keys = true }
-}
-
-/// A page that was told to close is still there, to ask about unsaved changes. It comes to the front to do so, and gets
-/// a new tab when the one it had is gone, such as after its thread was archived.
-fn App.page_stays(mut a: App, row: std.json.Value) {
-    let tab = text_at(row, "tab")
-    if a.web.find_index({ t => t.tab == tab }) is .None {
-        a.closed.retain({ t => t != tab })
-        a.adopt(text_at(row, "profile"), display_url(text_at(row, "title")), text_at(row, "url"), tab)
-    }
-    let .Some(i) = a.web.find_index({ t => t.tab == tab }) else { return }
-    let _ = take_dialog(mut a.web[i], row.get_first_view("dialog"))
-    a.web[i].closing = a.web[i].dialog is .Some(_)
-    if !a.web[i].closing { return }
-    let view = ViewRef.Web { key: a.web[i].key }
-    // It comes to the front to ask.
-    for x in mut a.areas { if x.find(view) is .Some(_) { x.open(view) } }
-    a.enter(a.item_of(view))
-    a.wants_keys = true
-    a.tend()
-}
-
-/// Whether a page still has to say if it may close.
-pub fn App.is_closing(a: App) -> bool { for t in a.web { if t.closing && t.dialog is .None { return true } }; false }
-
-/// Forgets the tab behind a page, and closes it in case it is still there. It must not come back as a new page.
-fn App.lose_tab(mut a: App, i: u64) {
-    let tab = std.mem.take(mut a.web[i].tab)
-    a.closed.push(tab.clone())
-    a.todo.push(.WebClose { tab, force: true })
-    a.web[i].asked = false
-    a.web[i].seen = ""
-    if !a.web[i].frame.is_none() { a.todo.push(.DropImage { image: a.web[i].frame }); a.web[i].frame = ui.ImageId.none() }
-}
-
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || a.moving_to is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || a.moving_to is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// How tall the header over a pane is.
 pub fn App.band(a: App) -> f32 { if a.areas[a.at].panes().len() > 1 { STRIP_H } else { HEAD_H } }
@@ -1424,18 +1241,6 @@ pub fn App.rects(a: App) -> Vec<(u64, Rect)> { a.areas[a.at].layout_rects(a.stag
 fn App.rect_of(a: App, group: u64) -> Rect {
     for r in a.rects() { if r.0 == group { return r.1 } }
     a.stage()
-}
-
-/// Every page on screen, with the size it has there.
-pub fn App.pages(a: App) -> Vec<(u64, f32, f32)> {
-    let out: Vec<(u64, f32, f32)> = []
-    for seen in a.areas[a.at].visible() {
-        if seen.1 is .Web { key } {
-            let r = a.rect_of(seen.0)
-            out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - a.band() - (if a.web_ix(key) is .Some(i) && !a.has_bar(i) { 0.0 } else { TOOL_H }), 50.0)))
-        }
-    }
-    out
 }
 
 /// Whether there is room to split a pane this way.
@@ -1465,33 +1270,12 @@ pub fn App.drop_at(a: App, d: TabDrag) -> Option<Drop> {
     .None
 }
 
-/// Why an address isn't opened, and empty for every other one. What is behind these is on this computer or runs in the page
-/// that is open, so they are no words to search for either: that would send them to a stranger.
-pub fn refused_address(typed: str) -> str {
-    let t = lower(typed.trim())
-    for kind in ["file:", "javascript:", "data:"] {
-        // "data: what is it" is a question.
-        if t.starts_with(kind) && t.len() > kind.len() && t.byte(kind.len()) != ' ' { return if kind == "file:" { "Local file addresses aren't opened in the browser" } else { "Addresses that start with $kind aren't opened in the browser" } }
-    }
-    ""
-}
-
-/// Turns what a person typed into an address: a bare word is a search. Empty when it is nothing to open.
+/// The whole address of something that Core or a person wrote: a path is on the server, and a bare name is a website.
 pub fn address_of(typed: str, server: str) -> str {
     let t = typed.trim()
-    if t.is_empty() || !refused_address(t).is_empty() { return "" }
-    if t.starts_with("http://") || t.starts_with("https://") || t == "about:blank" { return t }
+    if t.is_empty() || is_web(t) { return t }
     if t.starts_with("/") { return "$server$t" }
-    if !t.contains(" ") && (t.contains(".") || t.starts_with("localhost")) {
-        return if t.starts_with("localhost") || t.starts_with("127.0.0.1") { "http://$t" } else { "https://$t" }
-    }
-    let out = std.bytes.Bytes.new()
-    out.push_str("https://duckduckgo.com/?q=")
-    for i in 0..t.len() {
-        let c = t.byte(i)
-        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push_byte(c) } else { out.push_str(percent(c)) }
-    }
-    out.to_str() ?? ""
+    if t.starts_with("localhost") || t.starts_with("127.0.0.1") { "http://$t" } else { "https://$t" }
 }
 /// A byte as it is written in an address, such as `%2F`.
 pub fn percent(c: u8) -> str {
@@ -1503,62 +1287,10 @@ pub fn percent(c: u8) -> str {
     out.to_str() ?? ""
 }
 
-/// Makes a web tab. It still has to be put in a pane.
-fn App.make_web(mut a: App, thing: str, title: str, url: str) -> u64 {
-    let key = a.next_key
-    a.next_key += 1
-    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone(), address: display_url(url), home: if thing.is_empty() { "" } else { url.clone() }, typing: url.is_empty() })
-    if !url.is_empty() { a.todo.push(.WebOpen { key }) }
-    key
-}
-
-/// The address the browser opens for a tab. A tab of a Thing shows the One App's own pages without their header. A link is a
-/// plain browser tab, wherever it goes.
-fn App.page_url(a: App, i: u64) -> str { if !a.web[i].thing.is_empty() && !a.is_link(a.web[i].thing) && is_own(a, a.web[i].url) { embedded(a.web[i].url) } else { a.web[i].url.clone() } }
-
-/// Sends a tab to another address.
-fn App.go_to(mut a: App, i: u64, url: str) {
-    let key = a.web[i].key
-    a.web[i].address = display_url(url)
-    a.web[i].typing = false
-    a.web[i].url = url.clone()
-    a.web[i].loading = true
-    a.web[i].problem = ""
-    if a.is_demo_page(i) { a.web[i].loading = false; return }
-    if a.web[i].tab.is_empty() { a.todo.push(.WebOpen { key }) } else { a.web_call(key, "navigate", ",\"wait\":false,\"url\":${quoted(a.page_url(i))}") }
-}
-
-/// A tab follows its Thing to a new address, unless the person went somewhere else in it. A new ticket is no new address.
-fn App.follow_links(mut a: App) {
-    for i in 0..a.web.len() {
-        let .Some(n) = a.world.thing_ix(a.web[i].thing) else { continue }
-        if a.is_saving_link(a.web[i].thing) { continue }
-        let home = address_of(a.world.things[n].url, a.server)
-        let was = a.web[i].home.clone()
-        a.web[i].home = home.clone()
-        if was.is_empty() || home.is_empty() || a.web[i].closing || display_url(was) == display_url(home) || !a.is_at(a.web[i].url, was) { continue }
-        a.go_to(i, home)
-    }
-}
-
-fn App.open_web(mut a: App, thing: str, title: str, url: str) {
-    let key = a.make_web(thing, title, url)
-    // A thread keeps its chat in sight. Anywhere else a page gets a place of its own.
-    if a.here_thread().is_empty() { a.own(.Web { key }) } else { a.areas[a.at].show(.Web { key }) }
-}
-
 fn App.fresh_term(mut a: App) -> ViewRef { let n = a.next_key; a.next_key += 1; .Terminal { id: "term-$n" } }
 
 fn App.core(mut a: App, action: str, id: str, rest: str) {
     a.todo.push(.Core { action: action.clone(), id: id.clone(), body: "{\"action\":\"$action\",\"id\":${quoted(id)}$rest}" })
-}
-
-fn App.web_call(mut a: App, key: u64, method: str, rest: str) {
-    let .Some(i) = a.web_ix(key) else { return }
-    if a.web[i].tab.is_empty() { return }
-    let tab = a.web[i].tab.clone()
-    a.web[i].shot_at = 0
-    a.todo.push(.WebCall { method: method.clone(), params: "{\"tab\":${quoted(tab)}$rest}" })
 }
 
 pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -1568,7 +1300,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if finding && !a.covered() && a.find_field() is .Some(field) { a.wants_keys = false; cmds.focus(field); return }
         if a.wants_keys {
             a.wants_keys = false
-            if a.page_dialog() is .Some(_) { cmds.focus(page_dialog_field()) } else if a.attaching is .Some(_) { cmds.focus(attach_field()) } else if !a.covered() && a.renaming is .None { a.focus_box(mut cmds) }
+            if a.attaching is .Some(_) { cmds.focus(attach_field()) } else if !a.covered() && a.renaming is .None { a.focus_box(mut cmds) }
         }
         return
     }
@@ -1580,7 +1312,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let asked = ui.Cmds.new<Msg>()
     // The button under the pointer can go away or move with what it does, and then its name goes too.
     let (owner, panes) = (a.areas[a.at].owner.clone(), a.areas[a.at].panes().len())
-    let moves = msg is .Favorite { .. } || msg is .Keep { .. } || msg is .LinkReset { .. } || msg is .LinkUpdate { .. } || msg is .CloseItem { .. } || msg is .Unarchive { .. }
+    let moves = msg is .Favorite { .. } || msg is .CloseItem { .. } || msg is .Unarchive { .. }
     a.take(move msg, mut asked)
     a.tend()
     if moves || a.areas[a.at].owner != owner || a.areas[a.at].panes().len() != panes { a.tip = ""; a.tip_on = false }
@@ -1598,7 +1330,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// not the focused one before, and it keeps it.
 fn is_field_text(msg: Msg) -> bool {
     match msg {
-        .CommitText { .. } | .Address { .. } | .FindText { .. } | .ChatFind { .. } | .LookFor { .. } | .DialogText { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
         _ => false
     }
 }
@@ -1653,7 +1385,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FoldAll => a.fold_all()
         .Filter { on } => { a.tip = ""; if on { a.filter = .Some(""); cmds.focus(filter_field()) } else { a.filter = .None; a.wants_keys = true } }
         .FilterText { text } => a.filter = .Some(move text)
-        .FilterGo => { let id = a.first_sifted(); if !id.is_empty() { a.filter = .None; a.enter(id); a.focus_box(mut cmds) } }
+        .FilterGo => { let id = a.first_sifted(); if !id.is_empty() { a.filter = .None; a.visit(id); a.focus_box(mut cmds) } }
         .MoveOpen { id } => {
             a.menu = .None
             if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then move it"; return }
@@ -1676,7 +1408,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .MoveGo => a.move_go()
         .MoveOff => { a.moving_to = .None; a.wants_keys = true }
-        .Pick { id } => { a.menu = .None; a.enter(id); if a.world.workspace_ix(id) is .Some(_) { a.space = a.space_of(id) } }
+        .Pick { id } => { a.menu = .None; a.visit(id); if a.world.workspace_ix(id) is .Some(_) { a.space = a.space_of(id) } }
         .PickThread { id } => {
             if a.world.thread_ix(id) is .None { return }
             a.enter(id)
@@ -1706,12 +1438,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if view is .Settings { a.go_way(.Settings) } else { a.areas[a.at].show(view) }
         }
         .Add { group, view } => { a.menu = .None; a.areas[a.at].focus(group); a.areas[a.at].show(view, true) }
-        .AddBrowser { group } => {
-            a.menu = .None
-            a.areas[a.at].focus(group)
-            let key = a.make_web("", "New Tab", "")
-            a.areas[a.at].show(.Web { key }, true)
-        }
         .AddTerminal { group } => {
             a.menu = .None
             a.areas[a.at].focus(group)
@@ -1754,7 +1480,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let folder = match done { .Some(d) => a.drop_folder(d), .None => "" }
                 a.drag_row = ""
                 if !folder.is_empty() { a.move_item(id, folder); return }
-                if done is .Some(d) && d.moving && a.drop_at(d) is .Some(to) { if to.axis is .Some(_) { a.beside(id, .Some(to)) } else { a.enter(id) }; a.focus_box(mut cmds) }
+                if done is .Some(d) && d.moving && a.drop_at(d) is .Some(to) { if to.axis is .Some(_) { a.beside(id, .Some(to)) } else { a.visit(id) }; a.focus_box(mut cmds) }
             }
             .Cancel => { a.drag = .None; a.drag_row = "" }
         }
@@ -1808,7 +1534,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DropTab => { a.drag = .None; a.drag_row = "" }
         // Its row took the keyboard when it was pressed. What it opened is there to be typed in, also when it was open before.
-        .OpenThing { id } => { if a.world.thing_ix(id) is .Some(_) { a.enter(id) }; a.focus_box(mut cmds) }
+        .OpenThing { id } => { a.menu = .None; if a.world.thing_ix(id) is .Some(_) { a.visit(id) }; a.focus_box(mut cmds) }
         .EditThing { id } => {
             a.menu = .None
             let .Some(i) = a.world.thing_ix(id) else { return }
@@ -1831,63 +1557,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.units[u].rev = rev
             a.save_thing(thing)
         }
-        .Address { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].address = move text }
-        .Go { key } => {
-            let .Some(i) = a.web_ix(key) else { return }
-            let why = refused_address(a.web[i].address)
-            if !why.is_empty() { a.notice = why; return }
-            let url = with_ticket(address_of(a.web[i].address, a.server), a.web[i].url)
-            if url.is_empty() { return }
-            // Enter on the address that was there only loads it again.
-            let is_new = a.web[i].address != display_url(a.web[i].url)
-            a.go_to(i, url)
-            if is_new { a.address_typed(i, url) }
-        }
-        .Nav { key, what } => {
-            a.menu = .None
-            let .Some(i) = a.web_ix(key) else { return }
-            let t = a.web[i]
-            if what != "reload" || !t.tab.is_empty() {
-                if what == "stop" { a.web[i].loading = false }
-                a.web_call(key, what, ",\"wait\":false")
-                return
-            }
-            // Its tab is gone, for example because the browser crashed. One that is still opening is left to it.
-            if t.url.is_empty() || t.problem.is_empty() || a.is_signing_in(i) { return }
-            a.web[i].problem = ""
-            a.web[i].loading = true
-            a.todo.push(.WebOpen { key })
-        }
-        // The field may only be drawn with the next frame. `keys_moved` marks its text once it has the keyboard.
-        .AddressOn { key } => if a.web_ix(key) is .Some(i) { if !a.web[i].typing { a.web[i].address = display_url(a.web[i].url); a.web[i].typing = true }; a.wants_keys = true; if a.box_id() is .Some(id) { a.todo.push(.SelectAll { id }) } }
-        .FindText { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].find = .Some(move text); a.web[i].matches = .None; a.todo.push(.WebFind { key, back: false, next: false }) }
-        .FindStep { key, back } => a.todo.push(.WebFind { key, back, next: !back })
-        .FindOff { key } => if a.web_ix(key) is .Some(i) { a.web[i].find = .Some(""); a.todo.push(.WebFind { key, back: false, next: false }); a.web[i].find = .None; a.focus_box(mut cmds) }
-        .Dialog { key, accept } => if a.web_ix(key) is .Some(i) && a.web[i].dialog.clone() is .Some(d) {
-            a.web[i].dialog = .None
-            a.web[i].dialog_after = a.now + 700
-            let closes = a.web[i].closing && d.kind == "beforeunload"
-            if closes && accept { a.todo.push(.WebLeave { tab: a.web[i].tab.clone() }); return }
-            if closes { a.web[i].closing = false }
-            a.web_call(key, "dialog", ",\"accept\":$accept${if accept && d.kind == "prompt" { ",\"text\":${quoted(d.text)}" } else { "" }}")
-            a.focus_box(mut cmds)
-        }
-        .DialogText { key, text } => if a.web_ix(key) is .Some(i) && a.web[i].dialog is .Some(d) { a.web[i].dialog = .Some(PageDialog { text: move text, ..d.clone() }) }
-        .BrowserHere => { a.menu = .None; let key = a.make_web("", "New Tab", ""); a.own(.Web { key }); a.wants_keys = true }
-        .LinkReset { key } => { a.menu = .None; if a.web_ix(key) is .Some(i) && a.has_strayed(i) { let home = a.web[i].home.clone(); a.go_to(i, home) } }
-        .LinkUpdate { key } => {
-            a.menu = .None
-            let .Some(i) = a.web_ix(key) else { return }
-            if !a.has_strayed(i) || !is_web(a.web[i].url) { return }
-            if !a.may_change(a.web[i].thing) { a.notice = "You can't change this link"; return }
-            a.save_link(a.web[i].thing.clone(), a.web[i].url.clone())
-        }
-        .AddressHere => if a.areas[a.at].current() is .Some(view) && view is .Web { key } { a.take(.AddressOn { key }, mut cmds) }
         .FindHere => {
             a.hold_find()
             let .Some(view) = a.areas[a.at].current() else { return }
             if view is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .None { a.chats[c].find = .Some("") }
-            if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].find is .None { a.web[i].find = .Some(""); a.web[i].matches = .None }
             if view is .Unit { .. } || view is .Diff { .. } { a.look_here(view) }
             // The bar may only be drawn with the next frame, so its field is asked for again then.
             if a.find_field() is .Some(field) { cmds.focus(field); a.todo.push(.SelectAll { id: field }); a.wants_find = true }
@@ -1904,25 +1577,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.show_found(thread)
         }
         .ChatFindOff { thread } => if a.chat_ix(thread) is .Some(c) { a.chats[c].find = .None; a.chats[c].pick = .None; a.chats[c].spot = ""; a.focus_box(mut cmds) }
-        .SignIn { key } => {
-            let .Some(i) = a.web_ix(key) else { return }
-            if a.is_signing_in(i) { return }
-            let profile = a.world.top_of(a.web[i].workspace)
-            let url = if a.web[i].url.starts_with("https://") || a.web[i].url.starts_with("http://") { a.web[i].url.clone() } else { "about:blank" }
-            a.signing_in.push(profile.clone())
-            a.notice = ""
-            // The button goes away with the click, and so does its name.
-            a.tip = ""
-            a.todo.push(.SignIn { profile, url })
-        }
-        .SignInDone { key } => {
-            let .Some(i) = a.web_ix(key) else { return }
-            if !a.is_signing_in(i) { return }
-            let profile = a.world.top_of(a.web[i].workspace)
-            a.signing_in.retain({ x => x != profile })
-            a.todo.push(.SignInDone { profile })
-        }
-        .PageIn { key, ev } => a.page_input(key, move ev)
         .BloodIn { key, ev } => a.blood_input(key, move ev)
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
         .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0; a.repos[n].lines = .None } }
@@ -2298,7 +1952,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseHere => a.close_here(mut cmds)
         .CloseItem { id } => a.close_item(id)
         .Favorite { id, on } => a.set_favorite(id, on)
-        .Keep { id } => a.save_page(id, false)
         .TryAgain => { a.why = ""; a.todo.push(.Retry) }
         .PickNetwork { server } => a.pick_network(server)
         .AddServer => { a.take(.ChangeServer, mut cmds); a.adding_server = true; a.server_text = .Some("") }
@@ -2531,13 +2184,7 @@ pub fn World.keep_turns(mut w: World, old: World) {
 /// Which archived thread this is.
 pub fn App.old_thread(a: App, id: str) -> Option<u64> { a.world.archived_threads.find_index({ s => s.id == id }) }
 
-/// The page on screen that shows an alert, question or prompt.
-pub fn App.page_dialog(a: App) -> Option<u64> {
-    for (_, view) in a.areas[a.at].visible() { if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].dialog is .Some(_) { return .Some(key) } }
-    .None
-}
-
-/// Says what has the keyboard now. An address bar that lost it goes back to the page's own address.
+/// Says what has the keyboard now.
 pub fn App.keys_moved(mut a: App, id: ui.Id) {
     let was = a.keys
     a.keys = id
@@ -2550,12 +2197,6 @@ pub fn App.keys_moved(mut a: App, id: ui.Id) {
             let foot = shown.child("chat").child("foot")
             if id == foot.child("ask").child("field") || id == foot.child("composer").child("say") { a.chats[c].to_secret = false }
         }
-        // An address that gets the keyboard is there to be typed over, as in any browser.
-        if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && id != was && a.address_id(group) == .Some(id) && !a.web[i].address.is_empty() { a.todo.push(.SelectAll { id }) }
-        if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && a.address_id(group) is .Some(field) && field == was && id != was && !a.web[i].url.is_empty() {
-            a.web[i].typing = false
-            a.web[i].address = display_url(a.web[i].url)
-        }
     }
 }
 
@@ -2563,7 +2204,7 @@ fn App.name_done(mut a: App) {
     let .Some(n) = a.naming.clone() else { return }
     let name = n.name.trim()
     let place = n.place.trim()
-    let by_address = n.kind == "mcp-server"
+    let by_address = n.by_address()
     if by_address && name.is_empty() { name = host_of(place) }
     if (name.is_empty() && !by_address) || n.asked { return }
     let missing = if by_address && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
@@ -2578,7 +2219,7 @@ fn App.name_done(mut a: App) {
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == GROUP { a.core("group.new", "", ",\"name\":${quoted(name)}"); return }
     if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}${if n.icon.is_empty() { "" } else { ",\"icon\":${quoted(n.icon)}" }}"); return }
-    let more = match n.kind { "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
+    let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
 }
 
@@ -2606,14 +2247,7 @@ fn App.split(mut a: App, group: u64, tab: u64, axis: Axis) {
     if !a.can_split(group, axis) { a.notice = NO_ROOM.clone(); return }
     if p.tabs.len() > 1 { a.areas[a.at].move_tab(group, tab, group, .Some(axis)); return }
     let view = t.view.clone()
-    // A page and a shell can only be one size at a time, so the second one is new.
-    if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
-        let title = a.web[i].title.clone()
-        let url = a.web[i].url.clone()
-        let (thing, home) = (a.web[i].thing.clone(), a.web[i].home.clone())
-        view = .Web { key: a.make_web(thing, title, url) }
-        a.web[a.web.len() - 1].home = home
-    }
+    // A screen and a shell can only be one size at a time, so the second one is new.
     if t.view is .BloodUi { key } && a.blood_ix(key) is .Some(i) { let thing = a.blood[i].thing.clone(); view = .BloodUi { key: a.make_blood(thing) } }
     if t.view is .Terminal { id } {
         view = a.fresh_term()
@@ -2627,21 +2261,6 @@ fn App.split(mut a: App, group: u64, tab: u64, axis: Axis) {
 pub fn App.end_term(mut a: App, id: str) {
     for x in mut a.areas { x.prune({ r => match r { .Terminal { id: t } => t != id, _ => true } }) }
     a.tucked.retain({ x => x.1 != id })
-    a.tend()
-}
-
-/// A page opened another one, for example a link to a new tab.
-fn App.adopt(mut a: App, profile: str, title: str, url: str, tab: str) {
-    let key = a.make_web("", title, "")
-    let i = a.web.len() - 1
-    if !profile.is_empty() && profile != a.profile() { a.web[i].workspace = profile.clone() }
-    a.web[i].url = url.clone()
-    a.web[i].address = display_url(url)
-    a.web[i].tab = tab.clone()
-    a.web[i].typing = false
-    a.web[i].asked = true
-    a.web[i].popup = true
-    if a.here_thread().is_empty() { a.own(.Web { key }) } else { a.areas[a.at].show(.Web { key }) }
     a.tend()
 }
 
@@ -2889,74 +2508,6 @@ fn type_in(mut e: Edit, ev: ui.InputEvent, cell_w: f32) -> EditAsk {
     .Nothing
 }
 
-fn combo(key: ui.KeyIn, mods: ui.Mods) -> str {
-    let name = match key {
-        .Tab => "Tab", .Enter => "Enter", .Escape => "Escape", .Backspace => "Backspace", .Delete => "Delete"
-        .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown"
-        .Left => "ArrowLeft", .Right => "ArrowRight", .Up => "ArrowUp", .Down => "ArrowDown"
-        // Shift may still be down from the capital before it.
-        .Space => { if !mods.ctrl && !mods.cmd && !mods.opt { return "Space" }; "Space" }
-        .Char { ch } => { if (!mods.ctrl && !mods.cmd) || ch < 33 || ch > 126 { return "" }; let b = std.bytes.Bytes.new(); b.push_byte(ch.to_u8()); b.to_str() ?? "" }
-        _ => return ""
-    }
-    "${if mods.ctrl || mods.cmd { "Control+" } else { "" }}${if mods.opt { "Alt+" } else { "" }}${if mods.shift { "Shift+" } else { "" }}$name"
-}
-
-fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
-    let x = std.num.max(ev.x, 0.0)
-    let y = std.num.max(ev.y, 0.0)
-    match ev.kind {
-        .Down { button, clicks, .. } => {
-            if a.web_ix(web) is .Some(i) {
-                let t = a.web[i]
-                // The same button again means the same question again, for example after the person closed the window to pick a file.
-                if !t.said.is_empty() && (t.said_at.x - x).abs() < SAME_SPOT && (t.said_at.y - y).abs() < SAME_SPOT { a.web[i].said = "" }
-                a.web[i].pressed = Spot { x, y }
-            }
-            a.mouse(web, "down", x, y, ",\"button\":\"${mouse_button(button)}\",\"clicks\":$clicks", ev.mods)
-        }
-        .Up { button, .. } => a.mouse(web, "up", x, y, ",\"button\":\"${mouse_button(button)}\"", ev.mods)
-        .Move => a.mouse(web, "move", x, y, "", ev.mods)
-        .Wheel { dx, dy, precise } => {
-            if a.web_ix(web) is .Some(i) { a.web[i].moves = MOVING }
-            let far = a.paced(dy, precise)
-            a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$far")
-        }
-        .Text { text } => a.web_call(web, "fill", ",\"text\":${quoted(text)}")
-        .Key { key, .. } => {
-            // The page has no clipboard of its own, so the window's goes in and out.
-            if key is .Char { ch } && ev.mods.cmd && !ev.mods.opt && !ev.mods.shift {
-                if ch == 'c' || ch == 'x' { a.todo.push(.WebCopy { key: web, cut: ch == 'x' }); return }
-                if ch == 'v' { a.todo.push(.WebPaste { key: web }); return }
-            }
-            if a.page_step(key, ev.mods) is .Some(what) { a.web_call(web, what, ",\"wait\":false"); return }
-            let c = combo(key, ev.mods)
-            if !c.is_empty() { a.web_call(web, "press", ",\"wait\":false,\"key\":${quoted(c)}") }
-        }
-        _ => ()
-    }
-}
-/// The keys that go back and forward in every browser: Alt and an arrow, or Cmd and a bracket on a Mac.
-pub fn App.page_step(a: App, key: ui.KeyIn, mods: ui.Mods) -> Option<str> {
-    if mods.shift || mods.ctrl || mods.cmd != a.is_mac || mods.opt == a.is_mac { return .None }
-    if a.is_mac { return if key is .Char { ch } { if ch == '[' { .Some("back") } else if ch == ']' { .Some("forward") } else { .None } } else { .None } }
-    if key is .Left { .Some("back") } else if key is .Right { .Some("forward") } else { .None }
-}
-fn mouse_button(b: ui.Button) -> str { match b { .Right => "right", .Middle => "middle", _ => "left" } }
-
-/// Moves that follow each other go to the page as one.
-fn App.mouse(mut a: App, web: u64, kind: str, x: f32, y: f32, rest: str, mods: ui.Mods) {
-    let .Some(i) = a.web_ix(web) else { return }
-    if a.web[i].tab.is_empty() { return }
-    let held = std.text.join([m.1.clone() for m in [(mods.ctrl || (mods.cmd && !a.is_mac), "Control"), (mods.opt, "Alt"), (mods.shift, "Shift"), (mods.cmd && a.is_mac, "Meta")] if m.0], "+")
-    let start = "{\"tab\":${quoted(a.web[i].tab)},\"type\":\"$kind\""
-    if kind == "move" {
-        let last = a.todo.len()
-        if last > 0 && a.todo[last - 1] is .WebCall { params, .. } && params.starts_with(start) { let _ = a.todo.pop() ?? Do.SavePrefs }
-    } else { a.web[i].shot_at = 0 }
-    a.todo.push(.WebCall { method: "mouse", params: "$start,\"wait\":false,\"x\":$x,\"y\":$y$rest${if held.is_empty() { "" } else { ",\"modifiers\":\"$held\"" }}}" })
-}
-
 /// The keys that are for the Shell wherever the pointer or the keyboard is. A terminal keeps the ones that programs
 /// use, except on a Mac, where programs never see Cmd.
 pub fn is_shell_key(key: ui.KeyIn, mods: ui.Mods, terminal: bool = false) -> bool {
@@ -2965,7 +2516,7 @@ pub fn is_shell_key(key: ui.KeyIn, mods: ui.Mods, terminal: bool = false) -> boo
     if !mods.cmd || mods.opt { return false }
     if mods.shift && key is .Char { ch } && (ch == 'g' || ch == 'G') { return true }
     match key {
-        .Char { ch } => (ch >= '1' && ch <= '9') || ch == ',' || ch == '.' || ch == 'j' || ch == 'k' || (!terminal && (ch == 'n' || ch == 'b' || ch == 'w' || ch == 't' || ch == 'l' || ch == 'f' || ch == 's' || ch == '\\'))
+        .Char { ch } => (ch >= '1' && ch <= '9') || ch == ',' || ch == '.' || ch == 'j' || ch == 'k' || (!terminal && (ch == 'n' || ch == 'b' || ch == 'w' || ch == 'f' || ch == 's' || ch == '\\'))
         _ => false
     }
 }
