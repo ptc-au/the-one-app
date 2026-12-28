@@ -1,0 +1,114 @@
+/// Every page and sheet on every size of iPhone and text: what can be tapped is big enough and on the screen, and no word is one that the
+/// One App doesn't use.
+namespace one.shell_ios
+
+/// Everything that can be opened, by a name for it.
+fn pages() -> Vec<str> {
+    ["home", "home-2", "library", "family", "locked", "edit", "edit-new", "add", "add-dock", "search", "found", "agent", "steps", "channels", "new-channel", "rename", "setup", "models", "approval", "question", "secret"
+     "settings", "plugins", "plugin", "preview", "devices", "device", "secrets", "defaults", "groups", "connect", "networks", "server", "app", "welcome", "connecting", "offline"]
+}
+/// The phone with `page` open, `w` wide and with text of this size.
+fn Host.at(page: str, w: i32, scale: str) -> Host needs { ui.WindowHost } {
+    let t = match page {
+        "agent" | "steps" | "channels" | "new-channel" | "rename" | "setup" | "models" => Host.agent()
+        "approval" => Host.agent(both(rows_of(30))), "question" => Host.agent(asking())
+        "secret" => Host.agent(waits("\"secret\":{\"id\":\"k1\",\"label\":\"Stripe key\",\"allow\":\"api.stripe.com\"}", "running"))
+        "welcome" | "connecting" | "offline" => Host.open(), _ => Host.ready()
+    }
+    if page != "welcome" && page != "connecting" && page != "offline" { assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS) }
+    assert t.world("{\"host\":{\"text_scale\":$scale,\"full_h\":760,\"home_h\":34}}")
+    t.sized(w, 760)
+    let steps: Vec<Msg> = match page {
+        "home-2" => [.TurnPage { on: true }], "library" => [.TurnPage { on: true }, .TurnPage { on: true }], "family" => [.Roll { on: true }], "locked" => [.Roll { on: false }]
+        "edit" => [.EditHome], "edit-new" => [.EditHome, .TurnPage { on: true }, .TurnPage { on: true }], "add" => [.EditHome, .AddTo { dock: false }], "add-dock" => [.EditHome, .AddTo { dock: true }]
+        "search" | "found" => [.Search], "steps" => [.Activity], "channels" => [.Open { sheet: .Channels }], "new-channel" => [.Open { sheet: .NewChannel }], "rename" => [.Open { sheet: .Rename }]
+        "setup" => [.Open { sheet: .Setup }], "models" => [.Pick { slot: .Model }]
+        "settings" | "networks" => [.Go { place: .Settings, id: "" }], "server" => [.Go { place: .Settings, id: "" }, .Open { sheet: .Server }], "plugins" => [.Go { place: .Plugins, id: "" }, .Fold { key: CORE_KEY }]
+        "plugin" => [.Go { place: .Plugin, id: "PTC/ptc/claims" }], "preview" => [.Go { place: .Plugin, id: "You/sam/personal" }]
+        "devices" => [.Go { place: .Devices, id: "" }], "device" => [.Go { place: .Device, id: "mac" }], "secrets" => [.Go { place: .Secrets, id: "" }], "defaults" => [.Go { place: .Defaults, id: "" }]
+        "groups" => [.Go { place: .Groups, id: "" }], "connect" => [.Go { place: .Connect, id: "" }], "app" => [.OpenApp { id: MAIL }], _ => []
+    }
+    for m in steps { t.update(m.clone()); t.frame() }
+    if page == "found" { t.write("cl"); t.frame() }
+    if page == "networks" { assert t.world("{\"host\":{\"networks\":[{\"server\":\"$SERVER\",\"name\":\"Home base\",\"active\":true},{\"server\":\"https://two.example.com\",\"name\":\"Work\",\"active\":false}]}}") }
+    if page == "app" { t.answers(t.called().0, "{\"result\":{}}"); t.answers(t.called().0, "{\"result\":$AT_MAIL}") }
+    if page == "preview" {
+        t.update(.Type { field: .Branch })
+        t.frame()
+        t.write("new-home")
+        t.update(.Preview)
+        t.answers("preview/You/sam/personal", "{\"branch\":\"new-home\",\"commit\":\"4444444dddd\",\"home\":$AT_HOME}")
+    }
+    if page == "connecting" || page == "offline" { assert t.world("{\"host\":{\"server\":\"$SERVER\",\"signed_in\":true,\"link\":\"$page\"}}") }
+    t.wait(500)
+    t
+}
+
+/// What takes a tap: its name and where it is.
+fn Host.taps(t: Host) -> Vec<(str, (f32, f32, f32, f32))> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let out = [(std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]), (n.x, n.y, n.w, n.h)) for n in p.surface.shell.a11y_nodes if n.label_len > 0 && ui.engine.Role.Button.raw() == n.role]
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+
+/// The buttons that are too small or not all on the screen with text of this size, on every page at every width.
+fn small(scale: str) -> Vec<str> needs { ui.WindowHost } {
+    let bad: Vec<str> = []
+    for page in pages() { for w in [320i32, 375, 390, 430] {
+        let t = Host.at(page, w, scale)
+        let (all, areas) = (t.taps(), t.scrolls())
+        // Before the first answer there is nothing to press.
+        assert !all.is_empty() || page == "connecting"
+        for (name, at) in all {
+            let (x, y, bw, bh) = at
+            // One that is scrolled partly out of sight is cut there.
+            let cut = areas.any({ r => y <= r.y + 0.5 || std.f32.abs(y + bh - r.y - r.h) < 0.5 })
+            if x < -0.5 || x + bw > w.to_f32() + 0.5 || (!cut && bh < TOUCH - 0.1) || bw < TOUCH - 0.1 { bad.push("$page at $w, $scale: '$name' $x $y $bw $bh") }
+        }
+    } }
+    for line in bad { dbg(line.clone()) }
+    bad
+}
+
+test "every button is at least 44 points and on the screen, at every width" { provide { ui.WindowHost } { assert small("1.0").is_empty() } }
+
+test "every button is at least 44 points and on the screen with larger text" { provide { ui.WindowHost } { assert small("1.5").is_empty() } }
+
+test "every button is at least 44 points and on the screen with the largest text" { provide { ui.WindowHost } { assert small("2.0").is_empty() } }
+
+test "nothing on Home or in the Dock lies on something else, and the Dock is as high as ever" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for page in ["home", "home-2", "family", "locked", "library"] {
+            let t = Host.at(page, w, scale)
+            let dock = [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings"]]
+            for i in 0..dock.len() { for k in 0..i { assert apart(dock[i], dock[k]) } }
+            assert dock[0].3 == DOCK_H && std.f32.abs(dock[0].1 + DOCK_H + 34.0 - 760.0) < 0.6
+            let top = if t.group() == "You" { t.first("You") } else { t.first(t.group()) }
+            for s in ["Mail", "Calendar", "Staff site", "Cloudflare"] { if t.shows(s) { assert apart(t.place(s), top) } }
+            if page == "home" { assert apart(t.place("Mail"), t.place("Calendar")) && apart(t.place("Calendar"), t.place("Staff site")) }
+        } } }
+    }
+}
+
+test "nothing says a word that the One App doesn't use, or has a long dash" {
+    provide { ui.WindowHost } {
+        for page in pages() {
+            let t = Host.at(page, 390, "1.0")
+            let says = t.drawn()
+            for word in ["Space", "Runner", "Assistant", "Build", "workspace", "The One App", "—", "–"] { if says.contains(word) { dbg("$page says '$word'"); assert false } }
+        }
+    }
+}
+
+test "every page says when the server is away" {
+    provide { ui.WindowHost } {
+        for page in ["home", "agent", "settings", "plugins", "devices", "secrets", "groups"] {
+            let t = Host.at(page, 390, "1.0")
+            assert !t.says(link_name(.Offline))
+            assert t.world("{\"host\":{\"link\":\"offline\"}}")
+            if !t.says(link_name(.Offline)) { dbg(page.clone()); assert false }
+        }
+    }
+}

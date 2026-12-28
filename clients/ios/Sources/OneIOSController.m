@@ -16,7 +16,7 @@
 #import "DevConfig.h"
 #endif
 
-/// While a thread works, its words should seem to be typed. Otherwise there is little to hear.
+/// While an agent works, its words should seem to be typed. Otherwise there is little to hear.
 static const NSTimeInterval kBusySeconds = 0.6, kQuietSeconds = 2.5;
 /// The slot `rich.blood` draws italics with, and the system's own italic. This is the one name CoreText finds it by:
 /// asked for by its PostScript name it answers with Times New Roman.
@@ -63,27 +63,20 @@ static NSString *const kUnsafe = @"Use https:// for remote servers";
 static const CGFloat kEdge = 24;
 /// Goes before text for the clipboard; see `COPY_URL` in `app.blood`.
 static NSString *const kCopy = @"one-ios:copy:";
-/// The same for a question and for a message in full, both with JSON behind them.
-static NSString *const kConfirm = @"one-ios:confirm:", *const kMessage = @"one-ios:message:";
+/// The same for a question, with JSON behind it.
+static NSString *const kConfirm = @"one-ios:confirm:";
 /// The same for a menu and for text to hand to another app; see `MENU_URL` and `SHARE_URL` there.
 static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share:";
 /// The same for the page of an app, with what `openApp:` reads. A web address without any of these opens in Safari.
 static NSString *const kPage = @"one-ios:page:";
-/// The same for what to sign in with, for notifications to go on or off, for text to pick some words from, and for a file to read.
-/// How many icons of websites stay on disk, and how wide or high the picture of one may be.
-static const NSUInteger kIconsMost = 64;
-static const CGFloat kIconSide = 1024;
-static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:", *const kFile = @"one-ios:file:", *const kFavicon = @"one-ios:favicon:";
-/// The same for messages from before the ones in a snapshot.
-static NSString *const kEarlier = @"one-ios:earlier:";
+/// The same for what to sign in with, for notifications to go on or off, and for text to pick some words from.
+static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:";
 /// The same for what an invite is for, and for who takes it.
 static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:join:";
 /// The same for a saved network to switch to, to remove or to rename; see `network:`.
 static NSString *const kNetwork = @"one-ios:network:";
-/// The same for a Google account to connect; see `google:`.
-static NSString *const kGoogle = @"one-ios:google:";
-/// Before `{"id":"..","record":{..}}`, a `SealedSecret` of `core/vault` that is sealed to this phone.
-static NSString *const kUnseal = @"one-ios:unseal:";
+/// What `App.reads` asks for that is kept for the next cold start. The first also says whether the server takes the token.
+static NSString *const kSnapshot = @"/api/shell/snapshot", *const kHome = @"/api/home", *const kChannels = @"/api/channels";
 /// Where the saved networks are in the defaults.
 static NSString *const kNetworks = @"one.networks";
 
@@ -253,49 +246,6 @@ static NSString *serverFrom(NSString *typed) {
 /// What a server is called until someone names it: `host:port` of what `serverFrom` made.
 static NSString *hostOf(NSString *server) { return [server componentsSeparatedByString:@"://"].lastObject; }
 
-/// Where `metal_mac.m` looks for the icons of websites, each under the id of its link.
-static NSURL *iconFolder(void) {
-    return [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"one-favicons" isDirectory:YES];
-}
-
-/// The files are only written and removed on this.
-static dispatch_queue_t iconQueue(void) {
-    static dispatch_queue_t queue;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ queue = dispatch_queue_create("one.icons", DISPATCH_QUEUE_SERIAL); });
-    return queue;
-}
-
-/// The ids of the links whose icon is here, the oldest first.
-static NSArray<NSString *> *keptIcons(void) {
-    NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:iconFolder() includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil] ?: @[];
-    files = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
-        NSDate *first = nil, *second = nil;
-        [a getResourceValue:&first forKey:NSURLContentModificationDateKey error:nil];
-        [b getResourceValue:&second forKey:NSURLContentModificationDateKey error:nil];
-        return [first ?: NSDate.distantPast compare:second ?: NSDate.distantPast];
-    }];
-    NSMutableArray *ids = [NSMutableArray array];
-    for (NSURL *file in files) if ([file.pathExtension isEqual:@"png"]) [ids addObject:file.lastPathComponent.stringByDeletingPathExtension];
-    return ids;
-}
-
-/// Writes one as a PNG, and lets the oldest go when there are too many. NO when it is no picture.
-static BOOL keepIcon(NSData *data, NSString *thing) {
-    UIImage *image = [UIImage imageWithData:data];
-    // A small file can still be a picture that takes all of the memory.
-    if (!image || image.size.width > kIconSide || image.size.height > kIconSide) return NO;
-    NSData *png = UIImagePNGRepresentation(image);
-    NSFileManager *disk = NSFileManager.defaultManager;
-    NSURL *folder = iconFolder();
-    [disk createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
-    NSURL *(^file)(NSString *) = ^(NSString *name) { return [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]]; };
-    if (![png writeToURL:file(thing) options:NSDataWritingAtomic error:nil]) return NO;
-    NSArray<NSString *> *kept = keptIcons();
-    for (NSUInteger i = 0; i + kIconsMost < kept.count; i++) [disk removeItemAtURL:file(kept[i]) error:nil];
-    return YES;
-}
-
 @interface OneIOSController () <NSURLSessionTaskDelegate, UITextViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate>
 @end
 
@@ -307,37 +257,36 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     BOOL _untried;
     /// What makes this phone a device of `_server`, once someone is signed in there; see `keys`.
     DeviceKeys *_keys;
-    /// The server was asked about this phone since the app was last opened.
-    BOOL _enrolled;
+    /// The server is being asked about this phone, and it was asked since the app was last opened; see `enroll`.
+    BOOL _enrolling, _enrolled;
     /// Someone typed a token since. Only then does a phone that was revoked ask to be let in again.
     BOOL _newcomer;
     NSURLSession *_session;
-    /// Gets the icons of websites. A site that is slow to answer must not hold up `_session`.
-    NSURLSession *_iconSession;
     NSTimer *_timer;
     CFRunLoopObserverRef _observer;
-    NSMutableArray<NSData *> *_outbox;
-    NSURLSessionTask *_reading, *_posting;
-    /// What `_posting` sends.
-    NSData *_sending;
-    /// Stops on their way, which never wait for `_posting`.
-    NSMutableSet<NSURLSessionTask *> *_stops;
-    BOOL _introduced, _readAgain, _live;
-    /// Google's page is open in Safari, so the first snapshot after that must come in full.
+    /// What Blood wants to read now, what is on its way of that, what Blood last heard of each, and what the server called that, so it can
+    /// answer that nothing changed. All by path.
+    NSArray<NSString *> *_reads;
+    NSMutableDictionary<NSString *, NSURLSessionTask *> *_reading;
+    NSMutableDictionary<NSString *, NSData *> *_told;
+    NSMutableDictionary<NSString *, NSString *> *_etags;
+    /// What isn't on disk yet of what is kept there, by path without the query.
+    NSMutableDictionary<NSString *, NSData *> *_unsaved;
+    /// Requests as `App.request` writes them, the one that `_posting` sends, and those on their way that never wait for it.
+    NSMutableArray<NSDictionary *> *_outbox;
+    NSURLSessionTask *_posting;
+    NSDictionary *_sending;
+    NSMutableSet<NSURLSessionTask *> *_apart;
+    BOOL _introduced, _live;
+    /// Google's page is open in Safari, so the first look after that must come in full.
     BOOL _atGoogle;
-    /// Goes up when what the icons were asked for is forgotten.
-    NSUInteger _iconsFor;
     NSString *_problem;
-    /// What the server called the snapshot on screen, so it can answer that nothing changed.
-    NSString *_etag;
-    /// The snapshot on screen when it isn't on disk yet.
-    NSData *_unsaved;
     /// `_drag` only watches how fast a page moves when the finger lets go. Blood's own view scrolls it.
     /// `_edge` slides a page away to the right, and `_lower` a sheet down.
     UIPanGestureRecognizer *_edge, *_lower, *_slide, *_drag;
     /// Takes the tap that stops a page, so it presses nothing.
     UITapGestureRecognizer *_halt;
-    /// Opens the menu of a message or of a thread's row.
+    /// Opens the menu of what the finger stays on, such as a message or an icon.
     UILongPressGestureRecognizer *_hold;
     AnchorButton *_anchor;
     /// What the open menu is about, a little larger and lighter than the page.
@@ -378,8 +327,6 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     ShieldView *_shield;
     /// Where in a page this is, at the right edge while it scrolls.
     UIView *_thumb;
-    /// The conversation the last snapshot was asked for with.
-    NSString *_active;
     DraftView *_draft;
     LineField *_line;
     /// For a secret, and there only while one is typed. iOS goes on offering passwords in a field that once held one, so `_line` never does.
@@ -396,7 +343,11 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     if (!(self = [super initWithSnapshotURL:url])) return nil;
     _stateURL = url;
     _outbox = [NSMutableArray array];
-    _stops = [NSMutableSet set];
+    _apart = [NSMutableSet set];
+    _reading = [NSMutableDictionary dictionary];
+    _told = [NSMutableDictionary dictionary];
+    _etags = [NSMutableDictionary dictionary];
+    _unsaved = [NSMutableDictionary dictionary];
     // Blood keeps the address, so there is one copy of it.
     _server = textIn(jsonOf([NSData dataWithContentsOfURL:url]), @"server") ?: @"";
 #if defined(ONE_DEV_SERVER) && defined(ONE_DEV_TOKEN)
@@ -471,9 +422,6 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     config.HTTPShouldSetCookies = NO;
     config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
-    config.HTTPMaximumConnectionsPerHost = 2;
-    // Its answers are read and written off the main thread, one at a time.
-    _iconSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification])
@@ -495,11 +443,11 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     Alerts.shared.changed = ^(NSString *state) {
         OneIOSController *me = weak;
         if (!me) return;
-        // The next snapshot must come in full, so its badge is right at once.
-        me->_etag = nil;
+        // The next list of channels counts as new, so the badge is right at once.
+        [me->_told removeAllObjects];
         [me news:@{@"notify": state}];
     };
-    Alerts.shared.opened = ^(NSString *thread) { [weak openThread:thread]; };
+    Alerts.shared.opened = ^(NSString *channel) { [weak openChannel:channel]; };
     [Alerts.shared follow:_server];
     [self start];
 }
@@ -603,7 +551,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     [self poll:kQuietSeconds];
     _enrolled = NO;
     // Blood counts on from here, but its clock stands still while the phone sleeps.
-    if (_introduced) [self news:@{@"now": [self now]}];
+    if (_introduced) [self news:[self clock]];
     if (_atGoogle) { _atGoogle = NO; [self readAnew]; } else [self read];
 }
 
@@ -614,7 +562,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     // A finger still on a row gets no more say in it.
     if (_slide.state == UIGestureRecognizerStateBegan || _slide.state == UIGestureRecognizerStateChanged) { _slide.enabled = NO; _slide.enabled = YES; }
     [self dropQuickReads];
-    [self saveSnapshot];
+    [self keep];
 }
 
 /// Nobody can press Undo any more, so what waited for that goes out now.
@@ -629,18 +577,19 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     _timer = [NSTimer scheduledTimerWithTimeInterval:seconds repeats:YES block:^(NSTimer *timer) {
         (void)timer;
         OneIOSController *me = weak;
-        if (me && !me->_reading) [me read];
+        [me read];
     }];
 }
 
-/// Asks more often while a thread works.
+/// Asks more often while an agent works.
 - (void)pace {
     if (!_timer || !_surface.handle) return;
     NSTimeInterval seconds = blood_ios_busy(_surface.handle) ? kBusySeconds : kQuietSeconds;
     if (_timer.timeInterval != seconds) [self poll:seconds];
 }
 
-- (NSNumber *)now { return @((long long)(NSDate.date.timeIntervalSince1970 * 1000)); }
+/// The time here, and how far that is ahead of UTC.
+- (NSDictionary *)clock { return @{@"now": @((long long)(NSDate.date.timeIntervalSince1970 * 1000)), @"zone": @(NSTimeZone.localTimeZone.secondsFromGMT)}; }
 
 /// An agent often answers a moment after an action, so this looks again before the next poll is due.
 - (void)readSoon {
@@ -654,17 +603,14 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
 
 - (void)wake { if (_timer) _surface.link.paused = NO; }
 
-/// Hands JSON to Blood and asks for a frame. NO when it is not a snapshot or host news.
+/// Hands JSON to Blood and asks for a frame. NO when Blood can't read it.
 - (BOOL)tell:(NSData *)json {
     if (!_surface.handle || !blood_ios_set_world(_surface.handle, json.bytes, json.length)) return NO;
     [self wake];
     return YES;
 }
 
-- (void)news:(NSDictionary *)host {
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"host": host} options:0 error:nil];
-    [self tell:json];
-}
+- (BOOL)news:(NSDictionary *)host { return [self tell:[NSJSONSerialization dataWithJSONObject:@{@"host": host} options:0 error:nil]]; }
 
 - (void)collect {
     uint64_t handle = _surface.handle;
@@ -676,24 +622,25 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
         ui_metal_register_face(_surface.renderer, kBoldItalicFace, (const uint8_t *)both, strlen(both), 0);
         NSDictionary *info = NSBundle.mainBundle.infoDictionary;
         NSMutableDictionary *host = [@{
-            @"server": _server, @"now": [self now], @"signed_in": @([self hasToken]), @"notify": Alerts.shared.state,
+            @"server": _server, @"signed_in": @([self hasToken]), @"notify": Alerts.shared.state,
             @"version": [NSString stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]],
         } mutableCopy];
-        [host addEntriesFromDictionary:[self textLook]];
-        [host addEntriesFromDictionary:[self heights]];
-        host[@"cached"] = [self savedSnapshot];
-        host[@"favicons"] = keptIcons();
+        for (NSDictionary *more in @[[self clock], [self textLook], [self heights], [self device]]) [host addEntriesFromDictionary:more];
         host[@"networks"] = [self networks];
-        [host addEntriesFromDictionary:[self device]];
+        if (_server.length) host[@"link"] = [self hasToken] ? @"connecting" : @"sign_in";
         [self news:host];
+        NSDictionary *kept = [self kept];
+        for (NSString *path in kept) [self news:@{@"cached": @{@"path": path, @"json": kept[path]}}];
         [self read];
     }
     BOOL asked = NO;
-    for (NSData *body; (body = take(handle, blood_ios_take_action));) {
-        [self feel:body];
+    for (NSData *data; (data = take(handle, blood_ios_take_action));) {
+        NSDictionary *request = jsonOf(data);
+        if (![request isKindOfClass:NSDictionary.class]) continue;
+        [self feel:request];
         asked = YES;
-        // A stop is of no use behind something slow.
-        if ([textIn(jsonOf(body), @"action") isEqual:@"thread.stop"]) [self postStop:body]; else [_outbox addObject:body];
+        // Such as a stop, which is of no use behind something slow.
+        if ([request[@"apart"] isEqual:@YES]) [self postApart:request]; else [_outbox addObject:request];
     }
     if (asked) { [self post]; [self pace]; }
     uint32_t way = blood_ios_turn(handle);
@@ -702,15 +649,8 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     else if (!_leaving && !_turning && blood_ios_sheets(handle) != _sheets) [self setSheets:blood_ios_sheets(handle) over:nil];
     [self showThumb];
     [self placeDraft];
-    // Only the open conversation comes in full, so another one has to be asked for. Its first read can't wait for a poll.
-    // Nor can it wait for an answer about the one before, which may be long.
-    if (_active && ![_active isEqual:[self activeThread]]) {
-        [_reading cancel];
-        _reading = nil;
-        _readAgain = NO;
-        _active = nil;
-        [self read];
-    }
+    // Another page or channel needs something else, and its first read can't wait for a poll.
+    if (_reads && ![_reads isEqual:[self wanted]]) [self read];
     for (NSData *data; (data = take(handle, blood_ios_take_url));) {
         NSString *url = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -720,18 +660,14 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             else if ([url hasPrefix:kInvite]) [self seeInvite:jsonAfter(url, kInvite)];
             else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
             else if ([url hasPrefix:kNetwork]) [self network:jsonAfter(url, kNetwork)];
-            else if ([url hasPrefix:kUnseal]) [self unseal:jsonAfter(url, kUnseal)];
-            else if ([url hasPrefix:kGoogle]) [self google:jsonAfter(url, kGoogle)];
+            else if ([url isEqual:@"one-ios:google"]) [self signInAtGoogle];
+            else if ([url isEqual:@"one-ios:reread"]) [self readAnew];
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
-            else if ([url hasPrefix:kFile]) [self readFile:jsonAfter(url, kFile)];
-            else if ([url hasPrefix:kFavicon]) [self getIcon:[url substringFromIndex:kFavicon.length]];
             else if ([url hasPrefix:kConfirm]) [self confirm:jsonAfter(url, kConfirm)];
             else if ([url hasPrefix:kMenu]) [self choose:jsonAfter(url, kMenu)];
             else if ([url hasPrefix:kShare]) [self share:[url substringFromIndex:kShare.length]];
             else if ([url isEqual:@"one-ios:halt"]) [self stopCoasting];
-            else if ([url hasPrefix:kMessage]) [self getMessage:jsonAfter(url, kMessage)];
-            else if ([url hasPrefix:kEarlier]) [self getEarlier:jsonAfter(url, kEarlier)];
             else if ([url hasPrefix:kPage]) [self openApp:jsonAfter(url, kPage)];
             else if ([url isEqual:@"one-ios:bump"]) [self->_bump impactOccurred];
             else if ([url hasPrefix:kCopy]) { UIPasteboard.generalPasteboard.string = [url substringFromIndex:kCopy.length]; [self->_bump impactOccurred]; UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied"); }
@@ -740,10 +676,10 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     }
 }
 
-/// A light tap under the finger for what a person sends, stops or allows.
-- (void)feel:(NSData *)body {
-    NSArray *felt = @[@"thread.new", @"thread.send", @"thread.answer", @"thread.approve", @"thread.stop", @"grant.approve", @"secret.submit"];
-    if ([felt containsObject:textIn(jsonOf(body), @"action") ?: @""]) [_bump impactOccurred];
+/// A light tap under the finger for what a person sends, stops, allows or takes back. The first part of a `key` says what it is.
+- (void)feel:(NSDictionary *)request {
+    NSString *what = [textIn(request, @"key") componentsSeparatedByString:@"/"].firstObject;
+    if ([@[@"channel", @"send", @"answer", @"approve", @"stop", @"grant", @"secret", @"undo"] containsObject:what ?: @""]) [_bump impactOccurred];
 }
 
 /// Slides from the page on screen to the one Blood hasn't drawn yet. An opened page comes in from the right over the
@@ -1206,56 +1142,47 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
 - (void)textFieldDidEndEditing:(UITextField *)field { [self ended:field]; }
 - (void)ended:(UIView *)view { if (_draftID && view == _typing) [self sendKey:UI_KEY_ESCAPE]; }
 
-#pragma mark The last snapshot
+#pragma mark What was on screen last time
 
-- (NSURL *)snapshotURL {
+- (NSURL *)keptURL {
     NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     return [folder URLByAppendingPathComponent:@"snapshot.json"];
 }
 
-/// What was on screen last time, if it came from this server.
-- (NSDictionary *)savedSnapshot {
-    id saved = jsonOf([NSData dataWithContentsOfURL:[self snapshotURL]]);
-    if (![textIn(saved, @"server") isEqual:_server]) return nil;
-    id snapshot = saved[@"snapshot"];
-    return [snapshot isKindOfClass:NSDictionary.class] ? snapshot : nil;
+/// What this server last gave, by path.
+- (NSDictionary *)kept {
+    id saved = jsonOf([NSData dataWithContentsOfURL:[self keptURL]]);
+    if (![textIn(saved, @"server") isEqual:_server]) return @{};
+    id reads = saved[@"reads"];
+    return [reads isKindOfClass:NSDictionary.class] ? reads : @{};
 }
 
-/// Keeps the snapshot for the next cold start, without requests for secrets or what is in encrypted Things.
-- (void)saveSnapshot {
-    if (!_unsaved) return;
-    NSMutableDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:_unsaved options:NSJSONReadingMutableContainers error:nil];
-    _unsaved = nil;
-    if (![snapshot isKindOfClass:NSMutableDictionary.class]) return;
-    for (NSMutableDictionary *thread in [self rows:@"threads" of:snapshot]) {
-        // Only that there was one, so its row still says what it waits for.
-        if ([thread[@"secret"] isKindOfClass:NSDictionary.class]) thread[@"asked_secret"] = @YES;
-        [thread removeObjectForKey:@"secret"];
-    }
-    for (NSMutableDictionary *thing in [self rows:@"things" of:snapshot]) {
-        if ([textIn(thing, @"type") hasSuffix:@"-encrypted"]) [thing removeObjectForKey:@"toml"];
-    }
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"server": _server, @"snapshot": snapshot} options:0 error:nil];
+/// Keeps Home and the list of channels for the next cold start, without what the server was asked to keep secret or what is in any Thing. No
+/// messages are kept.
+- (void)keep {
+    if (!_unsaved.count) return;
+    NSMutableDictionary *reads = [[self kept] mutableCopy];
+    for (NSString *path in _unsaved) reads[path] = [NSJSONSerialization JSONObjectWithData:_unsaved[path] options:NSJSONReadingMutableContainers error:nil];
+    [_unsaved removeAllObjects];
+    for (NSMutableDictionary *row in [self rows:@"threads" of:reads[kSnapshot]]) [row removeObjectForKey:@"secret"];
+    for (NSMutableDictionary *row in [self rows:@"things" of:reads[kSnapshot]]) [row removeObjectForKey:@"toml"];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"server": _server, @"reads": reads} options:0 error:nil];
     NSError *error = nil;
-    if (![data writeToURL:[self snapshotURL] options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:&error])
-        NSLog(@"Cannot keep the snapshot: %@", error);
+    if (![data writeToURL:[self keptURL] options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:&error])
+        NSLog(@"Cannot keep what was on screen: %@", error);
 }
 
-- (NSArray<NSMutableDictionary *> *)rows:(NSString *)key of:(NSDictionary *)snapshot {
+- (NSArray<NSMutableDictionary *> *)rows:(NSString *)key of:(id)json {
     NSMutableArray *rows = [NSMutableArray array];
-    id found = snapshot[key];
+    id found = [json isKindOfClass:NSDictionary.class] ? json[key] : nil;
     if ([found isKindOfClass:NSArray.class]) for (id row in found) if ([row isKindOfClass:NSMutableDictionary.class]) [rows addObject:row];
     return rows;
 }
 
-- (void)forgetSnapshot {
-    _etag = nil;
-    _unsaved = nil;
-    [NSFileManager.defaultManager removeItemAtURL:[self snapshotURL] error:nil];
-    // One on its way is for whoever was signed in before.
-    _iconsFor++;
-    dispatch_sync(iconQueue(), ^{ [NSFileManager.defaultManager removeItemAtURL:iconFolder() error:nil]; });
-    [self news:@{@"favicons": @[]}];
+- (void)forgetKept {
+    [self forgetReads];
+    [_unsaved removeAllObjects];
+    [NSFileManager.defaultManager removeItemAtURL:[self keptURL] error:nil];
 }
 
 #pragma mark The server
@@ -1267,16 +1194,10 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     return requestTo(_server, path, keychainToken(_server));
 }
 
-/// The conversation on screen, or "".
-- (NSString *)activeThread {
-    NSData *found = _surface.handle ? take(_surface.handle, blood_ios_thread) : nil;
-    return found ? [[NSString alloc] initWithData:found encoding:NSUTF8StringEncoding] : @"";
-}
-
-/// `text` as one part of a path or a query.
-- (NSString *)escaped:(NSString *)text {
-    NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
-    return [text stringByAddingPercentEncodingWithAllowedCharacters:plain];
+/// What the page on screen needs to know from the server; see `App.reads`.
+- (NSArray<NSString *> *)wanted {
+    id paths = _surface.handle ? jsonOf(take(_surface.handle, blood_ios_reads)) : nil;
+    return [paths isKindOfClass:NSArray.class] ? paths : @[];
 }
 
 /// The server never redirects these, and following one could take the token to another host.
@@ -1286,53 +1207,103 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     follow(nil);
 }
 
+/// Asks for everything that isn't on its way yet. Each comes in by itself, so a slow one holds nothing up.
 - (void)read {
     if (!_introduced || !_timer) return;
-    if (_reading) { _readAgain = YES; return; }
+    _reads = [self wanted];
+    for (NSString *path in _reading.allKeys) if (![_reads containsObject:path]) { [_reading[path] cancel]; [_reading removeObjectForKey:path]; }
+    // A page that opens again later hears it in full.
+    for (NSMutableDictionary *each in @[_told, _etags]) for (NSString *path in each.allKeys) if (![_reads containsObject:path]) [each removeObjectForKey:path];
     if (_server.length && !isSafe(_server)) { [self offline:kUnsafe]; return; }
-    NSString *active = [self activeThread];
-    // Without a thread the parameter is still there, so that none comes in full.
-    NSMutableURLRequest *request = [self request:[@"/api/shell/snapshot?active=" stringByAppendingString:[self escaped:active]]];
+    for (NSString *path in _reads) if (!_reading[path]) [self get:path];
+}
+
+- (void)get:(NSString *)path {
+    NSMutableURLRequest *request = [self request:path];
     if (!request) return;
-    _active = active;
     request.timeoutInterval = 15;
-    if (_etag) [request setValue:_etag forHTTPHeaderField:@"If-None-Match"];
+    if (_etags[path]) [request setValue:_etags[path] forHTTPHeaderField:@"If-None-Match"];
     __weak OneIOSController *weak = self;
     __block NSURLSessionTask *task = nil;
     task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         OneIOSController *me = weak;
-        // An answer from the server before this one is of no use.
-        if (!me || me->_reading != task) return;
-        me->_reading = nil;
-        NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
-        if (status == 304) {
-            if (!me->_live) [me news:@{@"link": @"live"}];
-            // Seconds on screen still count up.
-            else if (blood_ios_busy(me->_surface.handle)) [me wake];
-            me->_live = YES;
-            me->_problem = nil;
-        } else if (status == 200 && [me tell:data]) {
-            me->_untried = NO;
-            [Alerts.shared heard:data];
-            me->_etag = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"ETag"];
-            BOOL first = !me->_live;
-            me->_live = YES;
-            me->_problem = nil;
-            me->_unsaved = data;
-            // The rest are kept when the app goes to the background.
-            if (first) [me saveSnapshot];
-        } else if (status == 401 || status == 403) {
-            [me news:@{@"link": @"sign_in"}];
-            me->_live = NO;
-            me->_problem = nil;
-        // The page says that it is offline, and why is for the server's own log.
-        } else [me offline:status == 200 ? @"Couldn't read the server's answer" : @""];
-        if (me->_live) [me enroll];
-        [me pace];
-        if (me->_readAgain) { me->_readAgain = NO; [me read]; }
+        // An answer from the server before this one, or from before a change, is of no use.
+        if (!me || me->_reading[path] != task) return;
+        [me->_reading removeObjectForKey:path];
+        NSHTTPURLResponse *answer = error ? nil : (NSHTTPURLResponse *)response;
+        [me got:data of:path status:answer.statusCode etag:[answer valueForHTTPHeaderField:@"ETag"]];
     }];
-    _reading = task;
+    _reading[path] = task;
     [task resume];
+}
+
+/// `status` is 0 when no answer came.
+- (void)got:(NSData *)data of:(NSString *)path status:(NSInteger)status etag:(NSString *)etag {
+    NSString *wrong = status == 200 || status == 304 ? nil : textIn(jsonOf(data), @"error") ?: @"";
+    if (status == 200 && ![data isEqual:_told[path]]) {
+        if ([self tell:data of:path]) {
+            _told[path] = data;
+            _etags[path] = etag;
+            NSString *bare = [path componentsSeparatedByString:@"?"].firstObject;
+            if ([@[kSnapshot, kHome, kChannels] containsObject:bare]) _unsaved[bare] = data;
+            if ([bare isEqual:kChannels]) [Alerts.shared heard:data];
+        } else wrong = @"Couldn't read the server's answer";
+    // Seconds on screen still count up.
+    } else if (!wrong && blood_ios_busy(_surface.handle)) [self wake];
+
+    if (![path hasPrefix:kSnapshot]) {
+        if (wrong) [self missed:path because:wrong];
+        return;
+    }
+    if (status == 401 || status == 403) {
+        [self news:@{@"link": @"sign_in"}];
+        _live = NO;
+        _problem = nil;
+    // The page says that it is offline, and why is for the server's own log.
+    } else if (wrong) [self offline:status == 200 ? wrong : @""];
+    else {
+        if (!_live) [self news:@{@"link": @"live"}];
+        _live = YES;
+        _untried = NO;
+        _problem = nil;
+        [self enroll];
+    }
+    [self pace];
+}
+
+/// Passes on what the server gave as it is. NO when Blood can't read it.
+- (BOOL)tell:(NSData *)data of:(NSString *)path {
+    // Only whole JSON goes inside other JSON.
+    if (!jsonOf(data)) return NO;
+    NSData *name = [NSJSONSerialization dataWithJSONObject:path options:NSJSONWritingFragmentsAllowed error:nil];
+    NSMutableData *news = [[@"{\"host\":{\"read\":{\"path\":" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    [news appendData:name];
+    [news appendData:[@",\"json\":" dataUsingEncoding:NSUTF8StringEncoding]];
+    [news appendData:data];
+    [news appendData:[@"}}}" dataUsingEncoding:NSUTF8StringEncoding]];
+    return [self tell:news];
+}
+
+/// Says once why something couldn't be read, until it can be.
+- (void)missed:(NSString *)path because:(NSString *)why {
+    NSData *said = [why dataUsingEncoding:NSUTF8StringEncoding];
+    if ([_told[path] isEqual:said]) return;
+    _told[path] = said;
+    [_etags removeObjectForKey:path];
+    [self news:@{@"read": @{@"path": path, @"error": why}}];
+}
+
+/// The next reads come in full, and what is on its way doesn't count: it may be from before a change.
+- (void)forgetReads {
+    for (NSURLSessionTask *task in _reading.allValues) [task cancel];
+    [_reading removeAllObjects];
+    [_told removeAllObjects];
+    [_etags removeAllObjects];
+}
+
+- (void)readAnew {
+    [self forgetReads];
+    [self read];
 }
 
 /// Says each problem once, not on every poll.
@@ -1344,27 +1315,18 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
 
 /// One at a time, so messages arrive in the order they were sent.
 - (void)post {
-    if (_posting || !_outbox.count) return;
-    NSMutableURLRequest *request = [self request:@"/api/shell/action"];
-    if (!request && _server.length) {
-        // It can't go there, and must not wait for another server either.
-        NSArray<NSData *> *stuck = [_outbox copy];
-        [_outbox removeAllObjects];
-        for (NSData *each in stuck) [self failed:each notice:kUnsafe unknown:NO];
+    while (!_posting && _outbox.count) {
+        NSDictionary *asked = _outbox.firstObject;
+        [_outbox removeObjectAtIndex:0];
+        _posting = [self send:asked];
+        _sending = _posting ? asked : nil;
+        [_posting resume];
     }
-    if (!request) return;
-    NSData *body = _outbox.firstObject;
-    [_outbox removeObjectAtIndex:0];
-    _sending = body;
-    _posting = [self send:body with:request];
-    [_posting resume];
 }
 
-- (void)postStop:(NSData *)body {
-    NSMutableURLRequest *request = [self request:@"/api/shell/action"];
-    if (!request) { [self failed:body notice:kUnsafe unknown:NO]; return; }
-    NSURLSessionTask *task = [self send:body with:request];
-    [_stops addObject:task];
+- (void)postApart:(NSDictionary *)asked {
+    NSURLSessionTask *task = [self send:asked];
+    if (task) [_apart addObject:task];
     [task resume];
 }
 
@@ -1381,11 +1343,16 @@ static void (^moreTime(void))(void) {
     return end;
 }
 
-- (NSURLSessionTask *)send:(NSData *)body with:(NSMutableURLRequest *)request {
-    request.HTTPMethod = @"POST";
-    request.HTTPBody = body;
+/// The request that Blood asked for, or nil when it can't go to this server, which Blood hears at once.
+- (NSURLSessionTask *)send:(NSDictionary *)asked {
+    NSMutableURLRequest *request = [self request:textIn(asked, @"path") ?: @""];
+    if (!request) { [self answer:asked json:nil wrong:_server.length ? kUnsafe : @"Sign in first" unknown:NO]; return nil; }
+    request.HTTPMethod = textIn(asked, @"method") ?: @"POST";
+    if (asked[@"body"]) {
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:asked[@"body"] options:0 error:nil];
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    }
     request.timeoutInterval = 60;
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [[self keys] signRequest:request];
     // Someone who taps Allow and locks the phone still allowed it.
     void (^done)(void) = moreTime();
@@ -1393,173 +1360,55 @@ static void (^moreTime(void))(void) {
     __block __weak NSURLSessionTask *sent = nil;
     NSURLSessionTask *task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         // The next in line asks for its own time before this one's ends.
-        [weak answered:sent body:body data:data status:error ? 0 : ((NSHTTPURLResponse *)response).statusCode];
+        [weak answered:sent asked:asked data:data status:error ? 0 : ((NSHTTPURLResponse *)response).statusCode];
         done();
     }];
     sent = task;
     return task;
 }
 
-- (void)answered:(NSURLSessionTask *)task body:(NSData *)body data:(NSData *)data status:(NSInteger)status {
+- (void)answered:(NSURLSessionTask *)task asked:(NSDictionary *)asked data:(NSData *)data status:(NSInteger)status {
     if (task && task == _posting) { _posting = nil; _sending = nil; }
-    else if (task && [_stops containsObject:task]) [_stops removeObject:task];
+    else if (task && [_apart containsObject:task]) [_apart removeObject:task];
     else return;
-    // Blood may have shown a change that the server didn't make, so the next snapshot must come in full.
-    _etag = nil;
-    // One that was asked for before this can't say what came of it.
-    [_reading cancel];
-    _reading = nil;
+    // Whatever an app does by itself changes nothing of what is read here. Anything else may have, also when it failed: Blood can show a change that
+    // the server didn't make.
+    BOOL changes = ![self isCall:asked];
+    if (changes) [self forgetReads];
     id answer = jsonOf(data);
-    if (status >= 200 && status < 300) {
-        NSString *page = textIn(answer, @"open"), *openThing = textIn(answer, @"open_thing"), *action = textIn(jsonOf(body), @"action"), *made = textIn(answer, @"id");
-        // Blood knows which Thing the page is of, and so what to call it.
-        if (page.length) [self news:@{@"page": page}];
-        if (openThing.length) [self news:@{@"open_thing": openThing}];
-        if (made.length && [action isEqual:@"thread.new"]) [self news:@{@"created": made}];
-        NSMutableDictionary *news = [@{@"done": [self sent:body]} mutableCopy];
-        if ([action isEqual:@"workspace.new"]) news[@"made"] = made;
-        [self news:news];
-        if (_timer) [self readSoon];
-    } else {
-        NSString *notice = status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server";
-        [self failed:body notice:notice unknown:status == 0];
-        if (status == 401) [self news:@{@"link": @"sign_in"}];
+    BOOL took = status >= 200 && status < 300;
+    [self answer:asked json:answer wrong:took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server" unknown:status == 0];
+    if (status == 401) [self news:@{@"link": @"sign_in"}];
+    // That may be about this phone, if someone revoked it meanwhile.
+    if (status == 401 || status == 403) _enrolled = NO;
+    if (changes) {
+        if (took && _timer) [self readSoon];
+        [self read];
     }
-    [self read];
     [self post];
 }
 
-/// An action as Blood gave it, without the secret in it: Blood still has that, and it goes nowhere else.
-- (NSDictionary *)sent:(NSData *)body {
-    NSMutableDictionary *sent = [jsonOf(body) mutableCopy] ?: [NSMutableDictionary dictionary];
-    [sent removeObjectForKey:@"value"];
-    return sent;
-}
+/// Whether this only asks an app of a Plugin something.
+- (BOOL)isCall:(NSDictionary *)asked { return [textIn(asked, @"path") hasSuffix:@"/call"]; }
 
-/// Gives an action back to Blood, so nothing typed is lost. `unknown` says the server may have it all the same.
-- (void)failed:(NSData *)body notice:(NSString *)notice unknown:(BOOL)unknown {
-    if (notice) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
-    NSMutableDictionary *news = [@{@"unknown": @(unknown)} mutableCopy];
-    news[@"failed"] = [self sent:body];
-    news[@"notice"] = notice;
-    [self news:news];
-}
-
-/// Gets one message with nothing cut, such as the output of a long build.
-- (void)getMessage:(NSDictionary *)which {
-    NSString *thread = textIn(which, @"thread"), *message = textIn(which, @"id");
-    if (!thread || !message) return;
-    NSString *path = [NSString stringWithFormat:@"/api/shell/thread/%@/message/%@", [self escaped:thread], [self escaped:message]];
-    NSMutableURLRequest *request = [self request:path];
-    NSString *server = _server;
-    __weak OneIOSController *weak = self;
-    void (^say)(NSDictionary *) = ^(NSDictionary *found) {
-        NSMutableDictionary *got = [@{@"thread": thread, @"id": message} mutableCopy];
-        got[@"message"] = found;
-        [weak news:@{@"message": got}];
-    };
-    if (!request) { say(nil); return; }
-    request.timeoutInterval = 30;
-    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        OneIOSController *me = weak;
-        if (!me || ![me->_server isEqual:server]) return;
-        id found = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
-        say([found isKindOfClass:NSDictionary.class] ? found : nil);
-    }] resume];
-}
-
-/// Gets a part of a transcript, for someone who goes back in a conversation.
-- (void)getEarlier:(NSDictionary *)which {
-    NSString *thread = textIn(which, @"thread"), *server = _server;
-    if (!thread) return;
-    NSMutableURLRequest *request = [self request:@"/api/rpc"];
-    __weak OneIOSController *weak = self;
-    void (^say)(NSArray *) = ^(NSArray *frames) {
-        NSMutableDictionary *got = [which mutableCopy];
-        got[@"frames"] = frames;
-        [weak news:@{@"earlier": got}];
-    };
-    if (!request) { say(nil); return; }
-    request.HTTPMethod = @"POST";
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"thread_read", @"thing_id": thread, @"input": @{@"after": which[@"after"] ?: @0, @"limit": which[@"limit"] ?: @100}} options:0 error:nil];
-    request.timeoutInterval = 30;
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [[self keys] signRequest:request];
-    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        OneIOSController *me = weak;
-        if (!me || ![me->_server isEqual:server]) return;
-        id answer = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
-        id result = [answer isKindOfClass:NSDictionary.class] ? answer[@"result"] : nil;
-        id frames = [result isKindOfClass:NSDictionary.class] ? result[@"frames"] : nil;
-        say([frames isKindOfClass:NSArray.class] ? frames : nil);
-    }] resume];
-}
-
-/// Gets the words of a text file, whose Thing only says which contents it has.
-- (void)readFile:(NSDictionary *)which {
-    NSString *thing = textIn(which, @"id"), *contents = textIn(which, @"contents"), *server = _server;
-    if (!thing || !contents) return;
-    NSMutableURLRequest *request = [self request:@"/api/rpc"];
-    __weak OneIOSController *weak = self;
-    void (^say)(NSString *) = ^(NSString *text) {
-        NSMutableDictionary *got = [@{@"id": thing, @"contents": contents} mutableCopy];
-        got[@"text"] = text;
-        [weak news:@{@"file": got}];
-    };
-    if (!request) { say(nil); return; }
-    request.HTTPMethod = @"POST";
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"file_read", @"thing_id": thing, @"input": @{}} options:0 error:nil];
-    request.timeoutInterval = 30;
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [[self keys] signRequest:request];
-    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        OneIOSController *me = weak;
-        if (!me || ![me->_server isEqual:server]) return;
-        id answer = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
-        say(textIn([answer isKindOfClass:NSDictionary.class] ? answer[@"result"] : nil, @"text"));
-    }] resume];
-}
-
-#pragma mark The icons of websites
-
-/// Gets the icon of a link's website. A site without one is never asked again until the app starts anew.
-- (void)getIcon:(NSString *)thing {
-    // The id is the name of a file here.
-    NSCharacterSet *odd = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"].invertedSet;
-    if (!thing.length || [thing rangeOfCharacterFromSet:odd].location != NSNotFound) return;
-    NSMutableURLRequest *request = [self request:[@"/api/shell/favicon?thing=" stringByAppendingString:thing]];
-    if (!request) return;
-    request.timeoutInterval = 30;
-    NSUInteger asked = _iconsFor;
-    __weak OneIOSController *weak = self;
-    [[_iconSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
-        if (status == 404) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            OneIOSController *me = weak;
-            if (!me || me->_iconsFor != asked) return;
-            if (status != 200) { [me news:@{@"no_answer": thing}]; return; }
-            dispatch_async(iconQueue(), ^{
-                if (!keepIcon(data, thing)) return;
-                NSArray *kept = keptIcons();
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    OneIOSController *still = weak;
-                    if (still && still->_iconsFor == asked) [still news:@{@"favicons": kept}];
-                });
-            });
-        });
-    }] resume];
+/// Tells Blood what came of a request, by its `key`. `wrong` is nil when it went well, and `unknown` says the server may have it all the same.
+/// Nothing that was sent goes along: it can have a secret in it, which Blood still has.
+- (void)answer:(NSDictionary *)asked json:(id)json wrong:(NSString *)wrong unknown:(BOOL)unknown {
+    NSString *key = textIn(asked, @"key") ?: @"";
+    if (!wrong && [self news:@{@"answer": @{@"key": key, @"ok": @YES, @"json": json ?: @{}}}]) return;
+    if (![self isCall:asked]) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
+    [self news:@{@"answer": @{@"key": key, @"ok": @NO, @"error": wrong ?: @"Couldn't read the server's answer", @"unknown": @(unknown)}}];
 }
 
 #pragma mark Pages and settings
 
-/// A notification about this thread was tapped.
-- (void)openThread:(NSString *)thread {
+/// A notification about this channel was tapped.
+- (void)openChannel:(NSString *)channel {
     [self dismissViewControllerAnimated:NO completion:nil];
     [self.navigationController popToViewController:self animated:NO];
     // Blood is there once the first page is.
-    if (!_introduced) { dispatch_async(dispatch_get_main_queue(), ^{ [self openThread:thread]; }); return; }
-    [self news:@{@"open": thread}];
+    if (!_introduced) { dispatch_async(dispatch_get_main_queue(), ^{ [self openChannel:channel]; }); return; }
+    [self news:@{@"open": channel}];
     [self read];
 }
 
@@ -1678,19 +1527,12 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 }
 
-/// Opens the page of an app: its `url`, its `name` and the `space` it is in.
+/// Opens the website of an app: its `url`, its `name` and the `group` it is from. The same Group name on another network is another Group.
 - (void)openApp:(NSDictionary *)page {
     NSURL *url = [self webAddress:textIn(page, @"url")];
     if (!url || self.presentedViewController || self.navigationController.topViewController != self) return;
-    WebAppHost *app = [[WebAppHost alloc] initWithURL:url name:textIn(page, @"name") space:textIn(page, @"space")];
-    // A page of the server itself is a Thing's: "/s/<id>/~<ticket>/". The ticket lets the web view in, so the token stays here.
-    NSArray<NSString *> *parts = url.pathComponents;
-    if (parts.count > 2 && [url.absoluteString hasPrefix:[_server stringByAppendingString:@"/s/"]]) {
-        NSString *thing = parts[2], *server = _server;
-        __weak OneIOSController *weak = self;
-        app.renew = ^(void (^found)(NSURL *)) { [weak pageOf:thing on:server found:found]; };
-    }
-    [self.navigationController pushViewController:app animated:YES];
+    NSString *group = [NSString stringWithFormat:@"%@ %@", _server, textIn(page, @"group") ?: @""];
+    [self.navigationController pushViewController:[[WebAppHost alloc] initWithURL:url name:textIn(page, @"name") group:group] animated:YES];
 }
 
 /// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong, and the HTTP
@@ -1715,77 +1557,32 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     }] resume];
 }
 
-/// `{"op":"start","thing":".."}` opens Google's page to sign in. `{"op":"setup","thing":"..","client_id":"..","client_secret":".."}` gives the
-/// server that OAuth client first. The secret goes nowhere else.
-- (void)google:(NSDictionary *)asked {
-    NSString *op = textIn(asked, @"op"), *thing = textIn(asked, @"thing"), *server = _server;
-    if (!thing.length) return;
-    if ([op isEqual:@"start"]) { [self signInAtGoogle:thing]; return; }
-    if (![op isEqual:@"setup"]) return;
-    NSDictionary *client = @{@"client_id": textIn(asked, @"client_id") ?: @"", @"client_secret": textIn(asked, @"client_secret") ?: @""};
-    __weak OneIOSController *weak = self;
-    [self ask:@"/api/oauth/google/client" with:client then:^(id answer, NSString *wrong, NSInteger status) {
-        (void)answer; (void)status;
-        OneIOSController *me = weak;
-        if (!me || ![me->_server isEqual:server]) return;
-        if (wrong) { [me leftGoogle:thing wrong:wrong]; return; }
-        // The server has it now, so the form can go.
-        [me readAnew];
-        [me signInAtGoogle:thing];
-    }];
-}
-
-/// Google refuses to sign anyone in inside a web view, so this goes to Safari. What came of it is in the snapshot that `start` asks for.
-- (void)signInAtGoogle:(NSString *)thing {
+/// Google refuses to sign anyone in inside a web view, so this goes to Safari. What came of it is in what `start` asks for.
+- (void)signInAtGoogle {
     NSString *server = _server;
     __weak OneIOSController *weak = self;
-    [self ask:[@"/api/oauth/google/start?thing_id=" stringByAppendingString:[self escaped:thing]] with:nil then:^(id answer, NSString *wrong, NSInteger status) {
+    [self ask:@"/api/oauth/google/start" with:nil then:^(id answer, NSString *wrong, NSInteger status) {
         (void)status;
         OneIOSController *me = weak;
         if (!me || ![me->_server isEqual:server]) return;
         NSURL *url = [NSURL URLWithString:textIn(answer, @"url") ?: @""];
-        if (wrong || ![url.scheme.lowercaseString isEqual:@"https"]) { [me leftGoogle:thing wrong:wrong ?: @"Couldn't open Google"]; return; }
+        if (wrong || ![url.scheme.lowercaseString isEqual:@"https"]) { [me leftForGoogle:wrong ?: @"Couldn't open Google"]; return; }
         me->_atGoogle = YES;
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
             OneIOSController *still = weak;
             if (!still) return;
             if (!opened) still->_atGoogle = NO;
-            [still leftGoogle:thing wrong:opened ? nil : @"Couldn't open Safari"];
+            [still leftForGoogle:opened ? nil : @"Couldn't open Safari"];
         }];
     }];
 }
 
 /// Tells Blood that Google's page is open, or why it isn't.
-- (void)leftGoogle:(NSString *)thing wrong:(NSString *)wrong {
+- (void)leftForGoogle:(NSString *)wrong {
     if (wrong) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
-    NSMutableDictionary *news = [@{@"google": thing} mutableCopy];
+    NSMutableDictionary *news = [@{@"google": @YES} mutableCopy];
     news[@"notice"] = wrong;
     [self news:news];
-}
-
-/// Gets the snapshot again in full. One that was asked for before a change doesn't have it.
-- (void)readAnew {
-    _etag = nil;
-    [_reading cancel];
-    _reading = nil;
-    [self read];
-}
-
-/// Where a Thing's page is now by a new snapshot, or nil. The ticket in the address ends with the server that gave it.
-- (void)pageOf:(NSString *)thing on:(NSString *)server found:(void (^)(NSURL *))found {
-    NSMutableURLRequest *request = [_server isEqual:server] ? [self request:@"/api/shell/snapshot?active="] : nil;
-    if (!request) { found(nil); return; }
-    request.timeoutInterval = 15;
-    // What is in the last snapshot is as old as what was here.
-    _etag = nil;
-    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        id snapshot = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
-        id rows = [snapshot isKindOfClass:NSDictionary.class] ? snapshot[@"things"] : nil;
-        NSURL *now = nil;
-        if ([rows isKindOfClass:NSArray.class]) for (id row in rows)
-            if ([textIn(row, @"id") isEqual:thing]) now = [NSURL URLWithString:textIn(row, @"url") ?: @"" relativeToURL:[NSURL URLWithString:server]].absoluteURL;
-        found([now.absoluteString hasPrefix:[server stringByAppendingString:@"/s/"]] ? now : nil);
-    }] resume];
 }
 
 /// Tries what was typed. Blood hears why it can't be used, or how the connection is once the server has answered.
@@ -1845,10 +1642,10 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     NSString *token = [typedToken stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (token.length && !keychainSetToken(server, token)) return @"The Keychain didn't save the token";
     BOOL moves = ![server isEqual:_server];
-    if (token.length || moves) [self forgetSnapshot];
-    NSData *cut = moves ? nil : _sending;
+    if (token.length || moves) [self forgetKept];
+    NSDictionary *cut = moves ? nil : _sending;
     // What was sent already has the address and token of its own server, so it may still get there. Nobody waits for the answer.
-    if (moves) { _posting = nil; [_stops removeAllObjects]; }
+    if (moves) { _posting = nil; [_apart removeAllObjects]; }
     [self dropRequests];
     if (moves) {
         [self dropActions];
@@ -1858,14 +1655,14 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     }
     _server = server;
     _keys = nil;
-    _enrolled = NO;
+    _enrolling = _enrolled = NO;
     _newcomer = token.length > 0;
     [Alerts.shared follow:server];
-    NSMutableDictionary *news = [@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken]), @"networks": [self networks]} mutableCopy];
+    NSMutableDictionary *news = [@{@"server": server, @"link": [self hasToken] ? @"connecting" : @"sign_in", @"signed_in": @([self hasToken]), @"networks": [self networks]} mutableCopy];
     [news addEntriesFromDictionary:[self device]];
     [self news:news];
-    // It was on its way to this same server, so the next snapshot says whether it got there.
-    if (cut) [self failed:cut notice:nil unknown:YES];
+    // It was on its way to this same server, so the next read says whether it got there.
+    if (cut) [self answer:cut json:nil wrong:@"Couldn't reach the server" unknown:YES];
     [self read];
     [self post];
     return nil;
@@ -1879,28 +1676,33 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     return _keys;
 }
 
-/// Which device this phone is, for Blood. The id is "" until the server knows it.
+/// Which device this phone is, for Blood. The id is "" until the server knows it, and the status until the server said it.
 - (NSDictionary *)device {
     DeviceKeys *keys = [self keys];
-    return @{@"device_id": keys.deviceID ?: @"", @"fingerprint": keys.fingerprint ?: @""};
+    return @{@"device_id": keys.deviceID ?: @"", @"fingerprint": keys.fingerprint ?: @"", @"device_status": keys.status ?: @""};
 }
 
-/// Finds this phone among the devices on the server, or adds it. It can sign from then on, and the network's owner approves it
-/// like any other device.
+/// Finds this phone among the devices on the server, or adds it. The network's owner approves it like any other device, and it signs nothing
+/// before that. So while it waits, this looks again with each poll.
 - (void)enroll {
-    DeviceKeys *keys = _enrolled ? nil : [self keys];
-    if (!keys) return;
-    _enrolled = YES;
+    if (_enrolling) return;
+    DeviceKeys *keys = [self keys];
+    if (!keys || (_enrolled && ![keys.status isEqual:@"pending"])) return;
+    _enrolling = YES;
     __weak OneIOSController *weak = self;
     [self ask:@"/api/devices" with:nil then:^(id answer, NSString *wrong, NSInteger status) {
         OneIOSController *me = weak;
-        id rows = [answer isKindOfClass:NSDictionary.class] ? answer[@"devices"] : nil;
         if (!me || me->_keys != keys) return;
+        me->_enrolling = NO;
+        id rows = [answer isKindOfClass:NSDictionary.class] ? answer[@"devices"] : nil;
+        // The next poll tries again.
         if (![rows isKindOfClass:NSArray.class]) { NSLog(@"Cannot look for this phone: %ld %@", (long)status, wrong); return; }
+        me->_enrolled = YES;
         for (id row in rows) {
             if (![textIn(row, @"pub_sign_key") isEqual:keys.publicSignKeyHex]) continue;
-            if (![textIn(row, @"status") isEqual:@"revoked"]) { me->_newcomer = NO; [me became:textIn(row, @"id")]; return; }
-            [me became:@""];
+            NSString *now = textIn(row, @"status") ?: @"";
+            if (![now isEqual:@"revoked"]) { me->_newcomer = NO; [me became:textIn(row, @"id") status:now]; return; }
+            [me became:@"" status:now];
             if (!me->_newcomer) return;
             // The server never takes a revoked key again.
             [me renewKeys];
@@ -1924,7 +1726,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         OneIOSController *me = weak;
         if (!me || me->_keys != keys) return;
         NSString *made = textIn(answer, @"id");
-        if (made.length) { me->_newcomer = NO; [me became:made]; [me readAnew]; return; }
+        if (made.length) { me->_newcomer = NO; [me became:made status:textIn(answer, @"status") ?: @"pending"]; [me readAnew]; return; }
         NSLog(@"Cannot enroll this phone: %ld %@", (long)status, wrong);
         if (status != 409 || !again) return;
         // iOS calls most phones just "iPhone". Or these keys are of someone who used this phone before, whose device it stays.
@@ -1938,17 +1740,12 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     _keys = nil;
 }
 
-- (void)became:(NSString *)deviceID {
-    [self keys].deviceID = deviceID;
+- (void)became:(NSString *)deviceID status:(NSString *)status {
+    DeviceKeys *keys = [self keys];
+    if ([deviceID isEqual:keys.deviceID] && [status isEqual:keys.status]) return;
+    keys.deviceID = deviceID;
+    keys.status = status;
     [self news:[self device]];
-}
-
-/// Opens a secret here, so that the server never sees it. Blood hears it as `unsealed`, without a `text` when it can't be opened.
-- (void)unseal:(NSDictionary *)asked {
-    id record = [asked isKindOfClass:NSDictionary.class] ? asked[@"record"] : nil;
-    NSMutableDictionary *got = [@{@"id": textIn(asked, @"id") ?: @""} mutableCopy];
-    got[@"text"] = [record isKindOfClass:NSDictionary.class] ? [[self keys] openSecret:record] : nil;
-    [self news:@{@"unsealed": got}];
 }
 
 #pragma mark Networks
@@ -2013,10 +1810,11 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     for (NSDictionary *each in [self savedNetworks]) if (![self useServer:each[@"server"] token:@""]) return;
     [self dropRequests];
     [self dropActions];
-    [self forgetSnapshot];
+    [self forgetKept];
     [Alerts.shared forget];
     _server = @"";
     _keys = nil;
+    _enrolling = _enrolled = NO;
     _untried = NO;
     [self news:@{@"server": @"", @"signed_out": @YES, @"networks": [self networks]}];
 }
@@ -2026,30 +1824,27 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
 /// Whatever is under way belongs to the server and token of before.
 - (void)dropRequests {
     [self dropQuickReads];
-    [_reading cancel];
+    [self forgetReads];
     [_posting cancel];
-    _reading = _posting = nil;
+    _posting = nil;
     _sending = nil;
-    _readAgain = _live = NO;
+    _live = NO;
     _problem = nil;
 }
 
 /// The server they were for is not this one any more.
 - (void)dropActions {
     [_outbox removeAllObjects];
-    NSSet<NSURLSessionTask *> *stops = [_stops copy];
-    [_stops removeAllObjects];
-    for (NSURLSessionTask *stop in stops) [stop cancel];
+    NSSet<NSURLSessionTask *> *apart = [_apart copy];
+    [_apart removeAllObjects];
+    for (NSURLSessionTask *each in apart) [each cancel];
 }
 
 - (void)reconnect {
-    [_reading cancel];
-    _reading = nil;
-    _readAgain = _live = NO;
-    _etag = nil;
+    _live = NO;
     // The same problem is worth saying again to someone who asked.
     _problem = nil;
-    [self read];
+    [self readAnew];
     [self post];
 }
 
@@ -2067,12 +1862,12 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         // Whoever signs in next may be someone else, so this phone is a new device then.
         [DeviceKeys forget:me->_server];
         me->_keys = nil;
+        me->_enrolling = me->_enrolled = NO;
         [me dropRequests];
         [me dropActions];
-        [me forgetSnapshot];
+        [me forgetKept];
         [Alerts.shared forget];
         [me news:@{@"signed_out": @YES}];
-        [me read];
     }]];
     [self presentViewController:sure animated:YES completion:nil];
 }

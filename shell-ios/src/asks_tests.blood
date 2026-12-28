@@ -1,0 +1,361 @@
+/// The cards that ask something of a person: what they show, and that no answer goes out by accident.
+namespace one.shell_ios
+
+/// The channel general, which waits for what is in `asks`.
+fn waits(asks: str, status: str = "needs-approval") -> str { channel(message("m1", "user", "Ship it"), "$asks,", status) }
+fn command(id: str, line: str) -> str { "{\"id\":\"$id\",\"tool\":\"Bash\",\"title\":\"Run a command\",\"command\":${quoted(line)},\"detail\":\"\"}" }
+fn both(line: str = "rm -rf build") -> str { waits("\"approvals\":[${command("41:7", line)},${command("41:8", "make ship")}]") }
+fn rows_of(n: u64) -> str { std.text.join(["line $i" for i in 0..n], "\n") }
+const DB: str = "{\"question\":\"Which \\\"db\\\"?\",\"header\":\"DB\",\"options\":[{\"label\":\"Postgres\",\"description\":\"The usual one\"},{\"label\":\"SQLite\",\"description\":\"One file\"}],\"multi_select\":false}"
+const EXTRAS: str = "{\"question\":\"Extras?\",\"header\":\"\",\"options\":[{\"label\":\"Logs\",\"description\":\"\"},{\"label\":\"Backups\",\"description\":\"\"}],\"multi_select\":true}"
+fn asking(id: str = "0:q1", questions: str = "") -> str { let all = if questions.is_empty() { "$DB,$EXTRAS" } else { questions.clone() }; waits("\"questions\":[{\"id\":\"$id\",\"questions\":[$all]}]", "needs-input") }
+fn Host.reply(mut t: Host) -> str { let v = t.asks(); if v.get_first_view("body") is .Some(b) { b.encode() } else { "" } }
+
+test "an approval shows its command, counts, and answers with Allow or Deny" {
+    provide { ui.WindowHost } {
+        for (label, allow) in [("Allow", true), ("Deny", false)] {
+            let t = Host.agent(both())
+            assert t.says("rm -rf build") && t.says("1 of 2")
+            t.wait(500)
+            t.tap(label)
+            assert t.asked() == "approve/general/41:7 POST /api/shell/action {\"action\":\"thread.approve\",\"id\":\"general\",\"request\":\"41:7\",\"allow\":$allow,\"always\":false}"
+            t.wait(800)
+            assert t.says("make ship") && t.says("2 of 2") && !t.says("rm -rf build")
+            // The server didn't take it, so it is asked again.
+            t.refuses("approve/general/41:7", "Couldn't reach the server")
+            t.wait(20)
+            assert t.says("rm -rf build") && t.says("1 of 2")
+        }
+    }
+}
+
+test "a second tap on Allow never answers the next request" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(both())
+        // One that only just came up can't be answered.
+        assert t.disabled("Allow") && t.disabled("Deny")
+        t.tap("Allow")
+        assert t.is_quiet()
+        t.wait(500)
+        let (x, y) = t.find("Allow") ?? (0.0, 0.0)
+        t.press(x, y)
+        assert t.reply().contains("\"request\":\"41:7\"") && t.says("Allowed") && !t.says("make ship")
+        // The same spot, again and again, also after a read without the first request.
+        for _ in 0..5 { t.press(x, y); t.wait(40) }
+        assert t.reads(GENERAL, waits("\"approvals\":[${command("41:8", "make ship")}]"))
+        for _ in 0..2 { t.press(x, y); t.wait(20) }
+        assert t.is_quiet() && !t.says("make ship")
+        t.wait(900)
+        assert t.says("make ship") && t.says("2 of 2") && t.disabled("Allow")
+        t.press(x, y)
+        assert t.is_quiet()
+        t.wait(500)
+        t.press(x, y)
+        assert t.reply().contains("\"request\":\"41:8\"")
+    }
+}
+
+test "a card takes the place of the composer, and Stop stays" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(both())
+        assert t.shows("Allow") && !t.shows("Message #general") && !t.says("Waiting for approval") && phone_busy(t.h)
+        for label in ["Allow", "Deny"] { assert t.place(label).3 >= BUTTON_H && t.place(label).2 >= TOUCH }
+        t.tap("Stop")
+        assert t.reply() == "{\"action\":\"thread.stop\",\"id\":\"general\"}"
+    }
+}
+
+test "a long command can be read in full before it is allowed" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(both(rows_of(15)))
+        t.wait(500)
+        // Not while some of it is out of sight, but it can always be turned down.
+        assert t.value("Allow") == READ_FIRST && !t.disabled("Deny") && t.written(READ_FIRST) == 1
+        // A tap on it says what to do, and moves no button.
+        let was = t.place("Allow")
+        t.tap("Allow")
+        assert t.written(READ_FIRST) == 2 && t.place("Allow") == was
+        t.update(.Answer { request: "41:7", allow: true })
+        assert t.is_quiet()
+        let more = [k for k in 1u64..15 if t.shows("Show $k more lines")]
+        assert more.len() == 1
+        t.tap("Show ${more[0]} more lines")
+        assert t.shows("Show less") && t.value("Allow").is_empty() && !t.says(READ_FIRST) && t.place("Show less").3 == TOUCH
+        t.tap("Show less")
+        assert t.value("Allow") == READ_FIRST
+        t.tap("Show ${more[0]} more lines")
+        t.tap("Allow")
+        assert t.reply().contains("\"request\":\"41:7\",\"allow\":true")
+    }
+}
+
+test "on every phone, also on its side, a long command leaves room for every button" {
+    provide { ui.WindowHost } {
+        for (w, h) in [(320i32, 548i32), (375, 647), (430, 850), (667, 350), (844, 370)] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                let t = Host.agent(both(rows_of(40)))
+                assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                t.sized(w, h)
+                t.wait(500)
+                for open in [false, true] {
+                    if open { t.update(.Fold { key: "ask-41:7" }); t.wait(20) }
+                    for label in ["Deny", "Allow"] {
+                        let (x, y, bw, bh) = t.place(label)
+                        if !(x >= 0.0 && x + bw <= w.to_f32() && y >= 0.0 && y + bh <= h.to_f32() + 0.5 && bh >= TOUCH) { dbg("$label at $w x $h, $scale, $open: $x $y $bw $bh"); assert false }
+                    }
+                    assert (t.value("Allow") == READ_FIRST) == !open
+                }
+            }
+        }
+    }
+}
+
+test "an edit says the same on its card and once it was answered, and shows as a diff" {
+    provide { ui.WindowHost } {
+        let edit = "{\"id\":\"9\",\"tool\":\"Edit\",\"title\":\"deploy.toml\",\"command\":\"deploy.toml\",\"detail\":{\"file_path\":\"deploy.toml\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
+        let t = Host.agent(waits("\"approvals\":[$edit]"))
+        assert t.says("Edit deploy.toml") && t.shows("-a\n+b") && !t.says("Allow Edit?")
+        t.wait(500)
+        t.tap("Allow")
+        assert t.says("Edit deploy.toml") && t.says("Allowed")
+    }
+}
+
+test "an approval waits for the server to be there" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(both())
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.wait(500)
+        t.tap("Allow")
+        assert t.is_quiet() && t.shows("Allow") && t.says("Offline")
+        assert t.reads("$SNAPSHOT?active=general", AT_SNAPSHOT)
+        t.tap("Allow")
+        assert t.reply().contains("\"allow\":true")
+    }
+}
+
+test "a question is answered one step at a time, with a suggestion or the person's own words" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(asking())
+        assert t.says("Which \"db\"?") && t.says("1 of 2") && !t.says("Waiting for an answer") && t.value("SQLite") == "One file"
+        t.wait(500)
+        assert t.disabled("Next")
+        t.tap("SQLite")
+        // Their own words take its place.
+        t.tap("Your own answer")
+        assert t.field().contains("\"kind\":\"line\"") && !t.shows("Message #general")
+        t.write("DuckDB")
+        t.tap("Next")
+        assert t.is_quiet() && t.says("Extras?") && t.says("2 of 2") && t.field().is_empty() && t.disabled("Answer")
+        t.wait(500)
+        t.tap("Logs")
+        t.tap("Backups")
+        t.tap("Answer")
+        let body = "{\"action\":\"thread.answer\",\"id\":\"general\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"DuckDB\",\"Extras?\":[\"Logs\",\"Backups\"]}}"
+        assert t.reply() == body && t.says("Answered")
+        t.wait(800)
+        assert !t.says("Extras?")
+        // The server didn't take it, so it is still there as it was answered.
+        t.refuses("answer/general/0:q1", "No")
+        t.wait(500)
+        t.tap("Answer")
+        assert t.reply() == body
+    }
+}
+
+test "a question only takes a tap once it has been read, and can be skipped" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(asking())
+        t.tap("Skip")
+        t.tap("SQLite")
+        assert t.is_quiet() && t.disabled("Next")
+        t.wait(500)
+        t.tap("SQLite")
+        t.tap("Next")
+        t.tap("Skip")
+        assert t.is_quiet() && t.says("Extras?")
+        t.wait(500)
+        // Only this one is skipped, and the answer to the first still counts.
+        t.tap("Skip")
+        assert t.reply().ends_with("\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\"}}")
+        let t = Host.agent(asking("0:q3", DB))
+        t.wait(500)
+        t.tap("Dismiss question")
+        assert t.reply().ends_with("\"answers\":null}")
+    }
+}
+
+test "Back in a question goes to the one before, with its answer as it was" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(asking())
+        t.wait(500)
+        assert t.says("DB") && t.shows("Skip") && !t.shows("Back to question 1")
+        t.tap("SQLite")
+        t.tap("Next")
+        // Its buttons sleep for a moment.
+        assert !t.says("DB") && t.disabled("Back to question 1")
+        t.wait(500)
+        t.tap("Logs")
+        t.tap("Back to question 1")
+        assert t.says("Which \"db\"?") && t.says("1 of 2") && t.disabled("Next")
+        t.wait(500)
+        t.tap("Postgres")
+        t.tap("Next")
+        t.wait(500)
+        t.tap("Answer")
+        assert t.reply().contains("\"answers\":{\"Which \\\"db\\\"?\":\"Postgres\",\"Extras?\":\"Logs\"}")
+    }
+}
+
+test "a question that is taken back closes the keyboard, and one half answered is there after a restart" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(asking())
+        t.wait(500)
+        t.tap("SQLite")
+        t.tap("Next")
+        t.wait(500)
+        t.tap("Logs")
+        let saved = t.saved()
+        t.tap("Your own answer")
+        t.write("half")
+        assert t.reads(GENERAL, asking("0:q2")) && t.field().is_empty()
+        t.wait(20)
+        t.tap("Your own answer")
+        assert t.draft().is_empty()
+        let t = Host.ready(saved)
+        assert t.reads(GENERAL, asking())
+        t.wait(500)
+        assert t.says("Extras?") && t.says("2 of 2") && t.chosen("Logs")
+    }
+}
+
+test "a question and its buttons fit on every phone at every text size" {
+    provide { ui.WindowHost } {
+        for (w, h) in [(320i32, 548i32), (375, 647), (430, 850)] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                let t = Host.agent(asking())
+                assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                t.sized(w, h)
+                t.wait(500)
+                for label in ["Skip", "Next", "Your own answer"] {
+                    let (x, y, bw, bh) = t.place(label)
+                    if !(x >= 0.0 && x + bw <= w.to_f32() && y >= 0.0 && y + bh <= h.to_f32() + 0.5 && bh >= TOUCH) { dbg("$label at $w x $h, $scale: $x $y $bw $bh"); assert false }
+                }
+            }
+        }
+    }
+}
+
+test "a secret goes to the server and nowhere else, and only as dots on screen" {
+    provide { ui.WindowHost } {
+        let ask = "\"secret\":{\"id\":\"k1\",\"label\":\"Stripe key\",\"allow\":\"api.stripe.com\"}"
+        let t = Host.agent(waits(ask, "running"))
+        assert t.says("Stripe key") && t.says("Only goes to api.stripe.com") && t.disabled("Save")
+        t.tap("Secret value")
+        assert t.field().contains("\"kind\":\"secret\"") || t.field().contains("\"secret\":true")
+        t.write("sk_live_1")
+        assert !t.says("sk_live_1") && !t.saved().contains("sk_live_1")
+        t.tap("Save")
+        assert t.reply() == "{\"action\":\"secret.submit\",\"id\":\"general\",\"secret\":\"k1\",\"value\":\"sk_live_1\"}"
+        t.frame()
+        assert t.disabled("Saving…") && !t.saved().contains("sk_live_1")
+        // It is still there when the server didn't take it, and gone when the agent has it.
+        t.refuses("secret/general", "Try again")
+        assert !t.disabled("Save")
+        assert t.reads(GENERAL, channel(posts(0, 1))) && t.shows("Message #general")
+        assert t.reads(GENERAL, waits(ask.replace("k1", "k2"), "running"))
+        t.frame()
+        assert t.disabled("Save")
+        t.tap("Decline")
+        assert t.reply() == "{\"action\":\"secret.decline\",\"id\":\"general\",\"secret\":\"k2\"}"
+    }
+}
+
+test "a card on a small iPhone on its side keeps its field and buttons over the keyboard" {
+    provide { ui.WindowHost } {
+        for (json, field, labels) in [(asking(), "Your own answer", ["Skip", "Next"]), (waits("\"secret\":{\"id\":\"k1\",\"label\":\"Stripe key\",\"allow\":\"\"}", "running"), "Secret value", ["Decline", "Save"])] {
+            let t = Host.agent(json)
+            t.sized(667, 350)
+            t.wait(500)
+            t.tap(field)
+            t.sized(667, 150)
+            for label in labels { let (x, y, w, h) = t.place(label); assert x >= 0.0 && x + w <= 667.0 && y >= 0.0 && y + h <= 150.0 && h >= TOUCH }
+            assert t.place(field).1 >= 0.0
+        }
+    }
+}
+
+test "the buttons of a card are dim until they take taps" {
+    let a = App { card: "s/1", card_at: 1000, ms: 1000 }
+    assert a.lit() == DIM && !a.ready()
+    a.ms = 1000 + SETTLE_MS - LIGHT_MS / 2
+    assert a.lit() > DIM && a.lit() < 1.0 && !a.ready()
+    a.ms = 1000 + SETTLE_MS
+    assert a.lit() == 1.0 && a.ready()
+}
+
+test "a command over many lines has a name on one" {
+    let x = Approval { id: "1", tool: "Bash", title: "", command: "docker run \\\n  -v a:b\t--rm\r\n\n  image ", detail: "", change: "" }
+    assert x.name() == "docker run -v a:b --rm image"
+    assert Approval { command: "", ..x }.name() == "Bash"
+}
+
+test "an edit never says the server's path or a hunk line, and says where the file is when that isn't clear" {
+    let x = Approval { id: "1", tool: "Edit", title: "/w/app/etc/deploy.toml", command: "/w/app/etc/deploy.toml", detail: "", change: "@@ /w/app/etc/deploy.toml, every match\n@@ -1,2 +1,2 @@ [a]\n-a\n+b\n@@ -9 +9 @@\n-c\n+d" }
+    assert x.about() == "Edit deploy.toml" && x.shown_change("/w/app") == "-a\n+b\n\n-c\n+d"
+    // Where it is, when that isn't clear.
+    assert x.place("/w/app") == "etc/deploy.toml · Every match" && x.place("/home") == "/w/app/etc/deploy.toml · Every match"
+    let two = Approval { change: "@@ /w/a.ts\n-a\n+b\n@@ /w/b/c.ts\n+d", ..x.clone() }
+    assert two.about() == "Edit 2 files" && two.shown_change("/w") == "a.ts\n-a\n+b\n\nb/c.ts\n+d" && two.place("/w").is_empty()
+    let git = Approval { change: "diff --git a/x.py b/x.py\nindex 1..2\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n--- gone\n+++ here", ..x.clone() }
+    // What only looks like the name of a file is part of the change, and stays.
+    assert git.about() == "Edit x.py" && git.shown_change("") == "--- gone\n+++ here"
+    // No diff, but still a file.
+    assert Approval { change: "", ..x.clone() }.about() == "Edit deploy.toml"
+    assert Approval { tool: "Bash", title: "", command: "cat /w/a.txt", change: "", ..x }.about() == "cat /w/a.txt"
+}
+
+/// An approval of an edit, from what its tool was given.
+fn edit_of(detail: str) -> Approval { Approval { id: "1", tool: "Edit", title: "/srv/app/deploy.toml", command: "", detail: detail.clone(), change: change_in(std.json.Value.parse(detail) ?? std.json.Value.Null, 0) } }
+
+test "a file that a tool and its diff both name is one file" {
+    let one = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/srv/app/deploy.toml\\n+++ b/srv/app/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\"}")
+    assert one.files() == ["/srv/app/deploy.toml"] && one.about() == "Edit deploy.toml"
+    assert one.shown_change("/srv/app") == "-a\n+b" && one.place("/srv/app").is_empty() && one.place("/home") == "/srv/app/deploy.toml"
+    // The whole path is the better one, whichever came first.
+    let late = Approval { change: "--- a/w/a.ts\n+++ b/w/a.ts\n@@ -1 +1 @@\n-a\n+b\n@@ /w/a.ts\n+c", ..one.clone() }
+    assert late.files() == ["/w/a.ts"] && late.about() == "Edit a.ts"
+    // With a second file in the diff each says its name once.
+    let two = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/srv/app/deploy.toml\\n+++ b/srv/app/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\\n--- a/srv/app/etc/env.toml\\n+++ b/srv/app/etc/env.toml\\n@@ -1 +1 @@\\n-c\\n+d\"}")
+    assert two.files() == ["/srv/app/deploy.toml", "srv/app/etc/env.toml"] && two.about() == "Edit 2 files"
+    assert two.shown_change("/srv/app") == "deploy.toml\n-a\n+b\n\nsrv/app/etc/env.toml\n-c\n+d"
+    // The same name in two folders is two files.
+    let far = Approval { change: "--- a/x/a.ts\n+++ b/x/a.ts\n@@ -1 +1 @@\n+b\n--- a/y/a.ts\n+++ b/y/a.ts\n@@ -1 +1 @@\n+c", ..one.clone() }
+    assert far.about() == "Edit 2 files" && far.shown_change("") == "x/a.ts\n+b\n\ny/a.ts\n+c"
+    let every = Approval { change: "@@ /w/a.ts, every match\n--- a/w/a.ts\n+++ b/w/a.ts\n@@ -1 +1 @@\n+b\n@@ /w/c.ts\n+d", ..one }
+    assert every.about() == "Edit 2 files" && every.shown_change("/w") == "a.ts, every match\n+b\n\nc.ts\n+d"
+}
+
+/// The diff of a file that Git calls `name`.
+fn diff_of(name: str) -> str { "--- a/$name\n+++ b/$name\n@@ -1 +1 @@\n-a\n+b" }
+
+test "a diff that names a file from the repo's folder is about the same file" {
+    for name in ["deploy.toml", "app/deploy.toml", "srv/app/deploy.toml"] {
+        let x = Approval { id: "1", tool: "Edit", title: "/srv/app/deploy.toml", command: "", detail: "", change: "@@ /srv/app/deploy.toml\n${diff_of(name)}" }
+        assert x.files() == ["/srv/app/deploy.toml"] && x.about() == "Edit deploy.toml" && x.shown_change("/srv/app") == "-a\n+b"
+        // The other way around too.
+        let late = Approval { change: "${diff_of(name)}\n@@ /srv/app/deploy.toml\n+c", ..x }
+        assert late.files() == ["/srv/app/deploy.toml"] && late.shown_change("/srv/app") == "-a\n+b\n+c"
+    }
+    let given = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/deploy.toml\\n+++ b/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\"}")
+    assert given.about() == "Edit deploy.toml" && given.shown_change("/srv/app") == "-a\n+b"
+    // Part of a name is no match, and neither are two relative paths.
+    assert same_file("/w/deploy.toml", "deploy.toml") && !same_file("/w/my-deploy.toml", "deploy.toml") && !same_file("a/deploy.toml", "deploy.toml")
+    let two = Approval { change: "${diff_of("a/deploy.toml")}\n${diff_of("b/deploy.toml")}", ..given.clone() }
+    assert two.files() == ["a/deploy.toml", "b/deploy.toml"] && two.about() == "Edit 2 files"
+    // Where it isn't clear which file is meant, each still counts.
+    let near = Approval { change: "@@ /w/etc/deploy.toml\n${diff_of("deploy.toml")}\n${diff_of("etc/deploy.toml")}", ..given.clone() }
+    assert near.files() == ["/w/etc/deploy.toml", "deploy.toml"] && near.about() == "Edit 2 files"
+    let far = Approval { change: "@@ /w/a/deploy.toml\n+c\n@@ /w/b/deploy.toml\n+d\n${diff_of("deploy.toml")}", ..given }
+    assert far.files() == ["/w/a/deploy.toml", "/w/b/deploy.toml", "deploy.toml"]
+}

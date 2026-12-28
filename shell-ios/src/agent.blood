@@ -1,0 +1,413 @@
+/// Agent: the open channel with its messages, what works on it now and what it waits for, and the sheets to go to another channel, to
+/// make one and to set one.
+namespace one.shell_ios
+
+const BUBBLE_PAD: f32 = 14.0
+const CARD: f32 = 14.0
+/// The narrowest a bubble leaves beside it.
+const BESIDE: f32 = 48.0
+/// Under this only the open card has room, and under `LOW` a phone lies on its side.
+const TIGHT: f32 = 300.0
+const LOW: f32 = 420.0
+
+// --- Line breaking ---
+
+struct Want { key: str, source: str, manner: Manner, room: f32 }
+
+fn chat_room(a: App) -> f32 { a.w - SIDE * 2.0 }
+
+/// Everything the open conversation shows, and how wide it may be.
+fn App.wants(a: App) -> Vec<Want> {
+    let out: Vec<Want> = []
+    let .Some(at) = a.current() else { return out }
+    let s = a.world.channels[at]
+    let w = chat_room(a)
+    for m in s.messages {
+        match m.kind {
+            .Said => out.push(Want { key: m.id.clone(), source: m.text.clone(), manner: .Said, room: w - BUBBLE_PAD * 2.0 - BESIDE })
+            .Post => out.push(Want { key: m.id.clone(), source: m.text.clone(), manner: .Reply, room: w })
+            .Error => out.push(Want { key: m.id.clone(), source: m.text.clone(), manner: .Alert, room: w - CARD * 2.0 })
+            .Action | .SignIn | .Step => ()
+        }
+    }
+    let way = a.on_way(s.id)
+    for i in 0..way.len() { out.push(Want { key: "pending-$i", source: way[i].clone(), manner: .Said, room: w - BUBBLE_PAD * 2.0 - BESIDE }) }
+    for x in s.approvals { out.push(Want { key: "ask-${x.id}", source: wanted(x), manner: if x.change.is_empty() { .Command } else { .Change }, room: ask_room(a) - 24.0 }) }
+    out
+}
+
+/// The messages to a channel that it doesn't have yet.
+fn App.on_way(a: App, id: str) -> Vec<str> { [p.text.clone() for p in a.pending if p.channel == id] }
+
+/// Breaks what is on screen into lines before drawing, keeping what has not changed. True when that needs a redraw.
+pub fn App.lay_pages(mut a: App, host: u64) -> bool needs { ui.WindowHost } {
+    if a.pages_w != a.w || a.pages_scale != a.text_scale || a.pages_bold != a.bold { a.pages = Map.new<str, Page>(); a.pages_w = a.w; a.pages_scale = a.text_scale; a.pages_bold = a.bold; a.unlaid = true }
+    if !a.unlaid { return false }
+    a.unlaid = false
+    let next = Map.new<str, Page>()
+    let reach = Map.new<u32, f32>()
+    let (z, bold) = (a.text_scale, a.bold)
+    let changed = false
+    for x in a.wants() {
+        let old = match a.pages.get_view(x.key) { .Some(p) => p.source == x.source && p.manner == x.manner, .None => false }
+        let page = if old { a.pages.remove(x.key) } else { Option<Page>.None }
+        if !old { changed = true }
+        let laid = match move page {
+            .Some(p) => move p
+            .None => lay(x.source, x.manner, x.room, |s, size, face| ui.WindowHost.measure_text(host, s, size, (if bold { heavier(face) } else { face }).to_u64(), ""), z)
+        }
+        for p in laid.pieces { if p.over > 0.0 { reach.insert(slide_slot(x.key, p.first), p.over) } }
+        next.insert(x.key.clone(), move laid)
+    }
+    if a.pages.len() > 0 { changed = true }
+    a.pages = move next
+    a.reach = move reach
+    changed
+}
+
+// --- The conversation ---
+
+/// What a channel says about itself in a list, and the colour of that.
+fn channel_word(s: Channel) -> (str, u32) {
+    if s.waiting() > 0 { ("Needs you", BLUE) } else if s.works() { ("Working", GOOD) } else if s.status == "failed" { ("Failed", BAD) } else { ("", T2) }
+}
+
+/// Agent, whichever channel is open in it.
+fn agent(a: App, mut v: ui.View<Msg>, id: str) {
+    if a.world.channel_ix(id) is .Some(i) { chat(a, mut v, a.world.channels[i]); return }
+    nav_bar(a, mut v, "Agent", "", a.link != .Live, TOUCH) { mut v => if a.has(CHANNELS) { icon_button(mut v, "new", "plus", "New channel", .Open { sheet: .NewChannel }) } }
+    if !a.has(CHANNELS) { waiting(a, mut v, CHANNELS); return }
+    v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(SIDE, 60.0) }) { mut v => { say(mut v, "t", "No channels yet", T2); button(mut v, "new", "New channel", .Main, .Open { sheet: .NewChannel }) } }
+}
+
+/// The top of a channel. Its name opens the others.
+fn channel_bar(a: App, mut v: ui.View<Msg>, s: Channel) {
+    v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back", .Back)
+        v.stack("name", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+            press(mut v, shown_name(s.name), ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .Open { sheet: .Channels })
+            v.describe(0, "Channel${if a.link == .Offline { ", ${link_name(.Offline)}" } else { "" }}")
+            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.row("t", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    line(mut v, "n", shown_name(s.name), a.w - 8.0 - TOUCH * 2.0 - 20.0, T1, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)
+                    icon(mut v, "c", "chevron.down", 11.0, T2)
+                }
+                if a.link == .Offline { say(mut v, "u", link_name(.Offline), BAD, up_to(v, 12.0, BAR_MOST)) }
+            }
+        }
+        icon_button(mut v, "set", "slider.horizontal.3", "Channel settings", .Open { sheet: .Setup })
+    }
+    rule(mut v, "under")
+    banners(a, mut v, false)
+    works(a, mut v, s)
+}
+
+/// Who works on what in a channel, such as "Codex · Phone tests" with a green dot.
+fn App.work_rows(a: App, mut v: ui.View<Msg>, s: Channel) -> Vec<Vec<(str, u32, f32)>> {
+    let out: Vec<Vec<(str, u32, f32)>> = []
+    if a.h < LOW || a.typing == .Reply || a.typing == .Secret { return out }
+    let used: f32 = 0.0
+    let room = a.w - SIDE * 2.0
+    let f = font(v, up_to(v, 13.0, BAR_MOST), ui.FACE_MEDIUM)
+    let all = [y.clone() for y in s.items]
+    for y in s.watches { if y.state != "completed" || s.busy() { all.push(y.clone()) } }
+    for x in all {
+        let word = std.text.join([p.clone() for p in [if x.provider.is_empty() { "" } else { driver_label(x.provider) }, x.label.clone()] if !p.is_empty()], " · ")
+        let w = std.num.min(v.measure_text(word, f) + 1.0 + WORK_AROUND, room)
+        let dot = match x.state.lower() { "working" | "running" | "queued" => GOOD, "failed" => BAD, "question" | "needs-approval" | "needs-input" => BLUE, _ => EDGE }
+        if out.is_empty() || used + 6.0 + w > room { if out.len() == WORK_LINES { break }; out.push([]); used = w } else { used += 6.0 + w }
+        out[out.len() - 1].push((word, dot, w))
+    }
+    out
+}
+const WORK_AROUND: f32 = 37.0
+const WORK_LINES: u64 = 2
+fn works_h(a: App, mut v: ui.View<Msg>, s: Channel) -> f32 { let n = a.work_rows(mut v, s).len(); if n == 0 { 0.0 } else { n.to_f32() * (30.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST) + 6.0) + 7.0 } }
+fn works(a: App, mut v: ui.View<Msg>, s: Channel) {
+    let rows = a.work_rows(mut v, s)
+    if rows.is_empty() { return }
+    v.col("works", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: SIDE, top: 6.0, right: SIDE, bottom: 6.0 } }) { mut v =>
+        for r in 0..rows.len() { v.row_at("line", r, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => for i in 0..rows[r].len() {
+            let (word, dot, w) = rows[r][i]
+            let st = v.style(ui.Style { radius: 15.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST), bg: .Some(tone(SEL)) })
+            v.row_at("work", i, ui.Box { style: st, w: px(w), h: px(30.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)), gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v => { line(mut v, "t", word, w - WORK_AROUND + 1.0, T1, up_to(v, 13.0, BAR_MOST), ui.FACE_MEDIUM); blue_dot(mut v, dot) } }
+        } } }
+    }
+    rule(mut v, "under-works")
+}
+
+/// Whether a card is all there is room for: on a phone that lies on its side, the keyboard leaves less than half the screen.
+fn App.tight(a: App) -> bool {
+    if a.h >= TIGHT || a.peek || a.sheet != .Closed { return false }
+    let .Some(i) = a.current() else { return false }
+    (a.typing == .Reply && a.inquiry() is .Some(_)) || (a.typing == .Secret && a.world.channels[i].ask is .Some(_))
+}
+
+fn chat(a: App, mut v: ui.View<Msg>, s: Channel) {
+    if a.tight() { tight_card(a, mut v, s); return }
+    channel_bar(a, mut v, s)
+    let w = chat_room(a)
+    // Part of a line is worse than none, so a card on a low screen can have all of the room.
+    let bare = a.h < LOW && a.card_leaves(mut v, s) < SIDE + BODY * 1.25 * zoom(v)
+    v.stack("talk", ui.Box { w: .Fill, h: .Fill, min_h: a.talk_least() }) { mut v =>
+        // Tapping anywhere in the conversation puts the keyboard away.
+        if a.typing != .Nothing { press(mut v, "Close keyboard", ui.Style { pressed_bg: .Some(tone(0, 0.0)) }, 0, .Type { field: .Nothing }) }
+        // Without any height it still is the first box that scrolls; see `Phone.talk`.
+        let page = if bare { ui.Box { w: .Fill, h: px(0.0) } } else { a.stretched(ui.Insets { left: SIDE, top: SIDE, right: SIDE, bottom: SIDE }) }
+        v.scroll("turns-${s.id}", page) { mut v => v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v => transcript(a, mut v, s, w) } }
+        // In the middle, where it covers no Copy button of a block of code.
+        if a.away {
+            v.col("latest", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                v.stack("round", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+                    press(mut v, "Jump to latest", ui.Style { radius: 22.0, bg: .Some(tone(POP)), pressed_bg: .Some(tone(FILL2)), border_w: 1.0, border: .Some(tone(RIM)) }, 0, .Latest)
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "arrow.down", 18.0, T1) } }
+                }
+            }
+        }
+        floats(a, mut v, 0.0)
+    }
+    v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: FOOT_SIDE, top: 8.0, right: FOOT_SIDE, bottom: std.num.max(a.home_room(), 8.0) } }) { mut v =>
+        let open = a.open_approvals(s)
+        let asks = a.asks(s)
+        if a.answering is .Some(x) && x.channel == s.id { answering_card(mut v, x, ask_room(a)) }
+        else if a.typing == .Draft { if asks > 0 && a.h >= TIGHT { ask_note(mut v, asks) } }
+        else if !open.is_empty() { approval_card(a, mut v, s, open) }
+        else if a.inquiry() is .Some((_, k)) { question_card(a, mut v, s, s.inquiries[k]) }
+        else if s.ask is .Some(ask) { ask_card(mut v, a, s, ask) }
+        if a.typing == .Secret || a.typing == .Reply { return }
+        if !a.has_card(s) { composer(a, mut v, s); return }
+        // The card takes the place of the composer, and with it of its button that stops the turn. On a low screen that is only in
+        // the settings of the channel.
+        if s.busy() && a.h >= LOW { v.row("halt", ui.Box { w: .Fill, h: px(TOUCH), justify: .Center }) { mut v => let on = !a.stops(s.id); text_button(mut v, "stop", if on { "Stop" } else { "Stopping…" }, .Stop, T2, "", on) } }
+    }
+}
+
+/// One word in a pill.
+fn toast(mut v: ui.View<Msg>, word: str, shade: f32) {
+    let st = v.style(ui.Style { radius: 18.0, bg: .Some(tone(POP)), border_w: 1.0, border: .Some(tone(RIM)), opacity: shade })
+    v.row("toast", ui.Box { style: st, w: .Hug, h: tall(v, 36.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => say(mut v, "t", word, T1, 14.0, ui.FACE_MEDIUM) }
+}
+
+/// Whether a card that asks something is open under the conversation. While a message is typed it folds into a line.
+fn App.has_card(a: App, s: Channel) -> bool { a.typing != .Draft && (a.asks(s) > 0 || (a.answering is .Some(x) && x.channel == s.id)) }
+
+fn transcript(a: App, mut v: ui.View<Msg>, s: Channel, w: f32) {
+    if !s.whole {
+        let why = a.why_not("$CHANNELS/${s.id}")
+        v.row("wait", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 40.0) }) { mut v => say(mut v, "t", if !why.is_empty() { why } else if a.link == .Live { "Loading…" } else { link_name(a.link) }, T2, 15.0) }
+    }
+    let rows = s.messages
+    if s.has_earlier && rows.len() < MAX_MESSAGES {
+        v.row("earlier", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            let on = (a.depth.get_cloned(s.id) ?? SOME_MESSAGES) <= rows.len()
+            text_button(mut v, "get", if on { "Load earlier messages" } else { "Loading…" }, .Older, T2, "", on)
+        }
+    }
+    let way = a.on_way(s.id)
+    if s.whole && rows.is_empty() && way.is_empty() { v.row("first", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 40.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2, 15.0) } }
+    for i in 0..rows.len() {
+        let m = rows[i]
+        match m.kind {
+            .Said => bubble(a, mut v, m.id)
+            .Post => if a.pages.get_view(m.id) is .Some(p) { v.stack("reply-${m.id}", ui.Box { w: .Fill, h: .Hug }) { mut v => { v.surface("hold", hold_slot(m.id), .Fill, .Fill); rich(a, mut v, m.id, p, w) } } }
+            // Only the newest error is worth another try.
+            .Error => alert(a, mut v, m.id, m.text, i + 1 == rows.len() && !s.busy())
+            .Action => action(a, mut v, s, m, w)
+            .SignIn => sign_in_card(a, mut v, m, w)
+            .Step => ()
+        }
+    }
+    for k in 0..way.len() {
+        bubble(a, mut v, "pending-$k")
+        v.row_at("sending", k, ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => say(mut v, "t", "Sending…", EDGE, 12.0) }
+    }
+    // A card under the conversation says what it waits for.
+    if (s.busy() || !s.waiting_for.is_empty()) && a.asks(s) == 0 && a.answering is .None {
+        let word = if a.stops(s.id) { "Stopping…" } else if !s.waiting_for.is_empty() { s.waiting_for.clone() } else { match s.status { "running" => "Working", "needs-approval" => "Waiting for approval", "needs-input" => "Waiting for an answer", _ => "Waiting to start" } }
+        v.col("working", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", word, w, if s.waiting() > 0 { T1 } else { T2 }, 14.0) }
+    }
+    if s.whole && !rows.is_empty() { activity(a, mut v, s, w) }
+}
+
+/// Something the agent did, and the way to take it back.
+fn action(a: App, mut v: ui.View<Msg>, s: Channel, m: Message, w: f32) {
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets { left: CARD, top: 0.0, right: 10.0, bottom: 0.0 } })
+    let (word, msg): (str, Option<Msg>) = match m.done {
+        .Some(d) => if d.undone { ("Undone", .None) } else if !d.can { (NOT_UNDOABLE.clone(), .None) } else if a.doing("undo/${s.id}/${d.id}") { ("Undoing…", .None) } else { ("Undo", .Some(.Undo { action: d.id.clone() })) }
+        .None => ("", .None)
+    }
+    let end = if word.is_empty() { 0.0 } else { v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)) + 10.0 }
+    // A long word goes under what was done, so both can be read.
+    let under = end > w * 0.36
+    v.col("action-${m.id}", ui.Box { style: st, w: .Fill, h: .Hug, min_h: 48.0, justify: .Center }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            icon(mut v, "i", "checkmark.circle", 17.0, GOOD)
+            v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: if under { 0.0 } else { 12.0 } } }) { mut v => prose(mut v, "t", m.text, w - CARD - 10.0 - 27.0 - (if under { 0.0 } else { end + 10.0 }), T1, 15.0) }
+            if !under { undo_word(mut v, word, msg, m.text) }
+        }
+        if under { v.row("end", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 23.0, top: 0.0, right: 0.0, bottom: if msg is .None { 12.0 } else { 0.0 } } }) { mut v => undo_word(mut v, word, msg, m.text) } }
+    }
+}
+fn undo_word(mut v: ui.View<Msg>, word: str, msg: Option<Msg>, about: str) {
+    if word.is_empty() { return }
+    match msg { .Some(m) => text_button(mut v, "undo", word, m.clone(), T1, "$word: $about"), .None => v.row("undo", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => say(mut v, "t", word, EDGE, 14.0) } }
+}
+const NOT_UNDOABLE: str = "Can't be undone"
+
+/// A site that the agent needs this person to sign in to, in their own browser, where their password manager is.
+fn sign_in_card(a: App, mut v: ui.View<Msg>, m: Message, w: f32) {
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+    v.col("sign-${m.id}", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            icon(mut v, "i", "safari", 22.0, BLUE)
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                prose(mut v, "n", "Sign in to ${m.site}", w - CARD * 2.0 - 34.0, T1, BODY, ui.FACE_SEMIBOLD)
+                if !m.text.is_empty() { prose(mut v, "u", m.text, w - CARD * 2.0 - 34.0, T2, 14.0) }
+            }
+        }
+        if m.url.starts_with("https://") { v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Open in Safari", .Main, .Link { url: m.url.clone() }) } }
+    }
+}
+
+/// What the agent does step by step, for whoever wants to know. The messages stay as they are.
+fn activity(a: App, mut v: ui.View<Msg>, s: Channel, w: f32) {
+    v.stack("activity", ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
+        press(mut v, "Activity", ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, if a.tracing { ui.EXPANDED } else { 0u8 }, .Activity)
+        v.row("face", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Activity", T2, 13.0, ui.FACE_MEDIUM); icon(mut v, "c", if a.tracing { "chevron.down" } else { "chevron.right" }, 11.0, EDGE) } }
+    }
+    if !a.tracing { return }
+    let t = a.trace
+    let from = t.steps.len() - std.num.min(t.steps.len(), STEPS)
+    v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        if t.channel != s.id { say(mut v, "wait", "Loading…", EDGE, 13.0); return }
+        if t.steps.is_empty() && t.text.is_empty() && t.thinking.is_empty() { say(mut v, "none", "Nothing yet", EDGE, 13.0) }
+        for i in from..t.steps.len() {
+            let x = t.steps[i]
+            v.row("step-${x.id}", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(tone(FILL2)), radius: 1.0 })
+                v.rect("bar", ui.Box { style: bar, w: px(2.0), h: .Fill })
+                v.col("t", ui.Box { w: px(w - 12.0), h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "k", plain_words(x.step), w - 12.0, EDGE, 12.0, ui.FACE_MEDIUM); if !x.text.trim().is_empty() { few_lines(mut v, "t", x.text.trim(), w - 12.0, 3, T2, 13.0, ui.FACE_REGULAR) } } }
+            }
+        }
+        if !t.thinking.is_empty() { few_lines(mut v, "thinking", tail_of(t.thinking), w, 3, EDGE, 13.0, ui.FACE_REGULAR) }
+        if !t.text.is_empty() { few_lines(mut v, "live", tail_of(t.text), w, 6, T2, 13.0, ui.FACE_REGULAR) }
+    }
+}
+/// How many steps show. Someone who wants to know more looks at the computer it runs on.
+const STEPS: u64 = 40
+/// Where the agent is now, in something that grows.
+fn tail_of(s: str) -> str { if s.len() <= 300 { s.trim() } else { "…${s[s.floor_char_boundary(s.len() - 300)..s.len()]}" } }
+
+/// Where a finger that stays down opens the menu of a message; see `Phone.held`.
+fn hold_slot(message: str) -> u32 { slide_slot("hold/$message", 0) }
+
+/// Something you said. As with a reply, a finger that stays on it opens its menu.
+fn bubble(a: App, mut v: ui.View<Msg>, key: str) {
+    let .Some(p) = a.pages.get_view(key) else { return }
+    let wide: f32 = 0.0
+    for r in p.pieces[0].runs { wide = std.num.max(wide, r.w) }
+    v.row("said-$key", ui.Box { w: .Fill, h: .Hug, justify: .End, align: .End }) { mut v =>
+        let st = v.style(ui.Style { radius: 18.0, bg: .Some(tone(BUBBLE)) })
+        v.stack("b", ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
+            v.surface("hold", hold_slot(key), .Fill, .Fill)
+            v.col("in", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(BUBBLE_PAD, 10.0) }) { mut v => sheet_of(a, mut v, "t", key, p, wide + 1.0) }
+        }
+    }
+}
+
+fn alert(a: App, mut v: ui.View<Msg>, id: str, text: str, retry: bool) {
+    let st = v.style(ui.Style { radius: 14.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+    v.col("alert-$id", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v => { say(mut v, "t", "Something went wrong", BAD, 15.0, ui.FACE_SEMIBOLD) } }
+        if a.pages.get_view(id) is .Some(p) { sheet_of(a, mut v, "t", id, p, chat_room(a) - CARD * 2.0) } else { spoken(mut v, text) }
+        v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if retry && !a.last_said().is_empty() { button(mut v, "retry", "Retry", .Plain, .Retry) }
+            button(mut v, "copy", "Copy", .Plain, .Copy { page: id.clone(), piece: .None })
+        }
+    }
+}
+
+/// Words that can be pressed, for what matters less than a button.
+fn text_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u32 = T1, spoken: str = "", on: bool = true) {
+    v.stack(key, ui.Box { w: .Hug, h: px(TOUCH), min_w: TOUCH }) { mut v =>
+        press(mut v, if spoken.is_empty() { label.clone() } else { spoken }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Hug, h: .Fill, min_w: TOUCH, align: .Center, justify: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", label, rgb, 14.0, ui.FACE_MEDIUM) } }
+    }
+}
+
+// --- Its sheets ---
+
+/// Every channel, to go to one or to make another.
+fn channels_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    sheet_head(a, mut v, "Channels", "", Act { word: "Done", msg: .Back })
+    v.scroll("channels", list_box(a)) { mut v =>
+        v.spacer("top", px(1.0), px(4.0))
+        for s in a.world.channels {
+            let (word, rgb) = channel_word(s)
+            let on = s.id == a.channel
+            list_row(mut v, "channel-${s.id}", shown_name(s.name), word, 52.0, .OpenChannel { id: s.id.clone() }, if on { ui.SELECTED } else { 0u8 }) { mut v =>
+                lead(mut v) { mut v => provider_icon(mut v, "i", s.driver) }
+                line(mut v, "n", shown_name(s.name), w - ROW_LEAD - 35.0 - v.measure_text(word, font(v, 14.0)), T1, BODY, ui.FACE_MEDIUM)
+                v.space()
+                if !word.is_empty() { say(mut v, "s", word, rgb, 14.0) }
+                end_check(mut v, on)
+            }
+        }
+        v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
+        list_row(mut v, "new", "New channel", "", 52.0, .Open { sheet: .NewChannel }) { mut v => { lead_icon(mut v, "plus", T2); say(mut v, "n", "New channel", T1, BODY, ui.FACE_MEDIUM) } }
+    }
+}
+
+fn new_channel_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let making = a.doing("channel")
+    sheet_head(a, mut v, "New channel", "Cancel", Act { word: if making { "Creating…" } else { "Create" }, msg: .MakeChannel, on: !making && !plain_name(a.name).is_empty() })
+    v.scroll("new-channel", page(a)) { mut v =>
+        section(mut v, "name-cap", "Name", w)
+        field(a, mut v, "name", "Channel name", a.name, w, .Name)
+        v.spacer("gap", px(1.0), px(16.0))
+        channel_picks(a, mut v, w)
+    }
+}
+
+/// What a channel, or new ones, run on and may do by themselves.
+fn channel_picks(a: App, mut v: ui.View<Msg>, w: f32, rgb: u32 = FILL) {
+    let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(rgb)), pad: ui.Insets.xy(CARD, 0.0) })
+    v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+        runs_row(a, mut v, a.set_to(), w - CARD * 2.0)
+        rule(mut v, "r1", FILL3)
+        choice(a, mut v, .Mode, "Access", w - CARD * 2.0)
+    }
+}
+
+fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Channel) {
+    let w = a.w - SIDE * 2.0
+    sheet_head(a, mut v, "Channel settings", "", Act { word: "Done", msg: .Back })
+    v.scroll("setup", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(FILL)), pad: ui.Insets.xy(CARD, 0.0) })
+        v.spacer("top", px(1.0), px(8.0))
+        // The card of a request takes the place of the composer, and on a low screen there is no other way to stop.
+        if s.busy() && a.has_card(s) {
+            let on = !a.stops(s.id)
+            v.col("halt", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "stop", if on { "Stop" } else { "Stopping…" }, .Stop, if on { T1 } else { T2 }) }
+            v.spacer("gap0", px(1.0), px(16.0))
+        }
+        channel_picks(a, mut v, w)
+        if !s.device.is_empty() { v.spacer("gap1", px(1.0), px(16.0)); v.col("where", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => detail(mut v, "Device", a.world.device_name(s.device), w - CARD * 2.0) } }
+        v.spacer("gap2", px(1.0), px(16.0))
+        v.col("does", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            if a.doing("fresh/${s.id}") { detail(mut v, "Starting fresh…", "", w - CARD * 2.0) } else { card_row(mut v, "fresh", "Start fresh", .Fresh) }
+            rule(mut v, "r1", FILL3)
+            card_row(mut v, "rename", "Rename", .Open { sheet: .Rename }, T1, true)
+            rule(mut v, "r2", FILL3)
+            card_row(mut v, "archive", "Archive channel", .Archive, BAD)
+        }
+    }
+}
+
+fn rename_sheet(a: App, mut v: ui.View<Msg>) {
+    sheet_head(a, mut v, "Rename channel", "Cancel", Act { word: "Save", msg: .Rename, on: !plain_name(a.name).is_empty() })
+    v.scroll("rename", page(a)) { mut v => { v.spacer("top", px(1.0), px(8.0)); field(a, mut v, "name", "Channel name", a.name, a.w - SIDE * 2.0, .Name) } }
+}

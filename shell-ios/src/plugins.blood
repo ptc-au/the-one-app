@@ -1,0 +1,116 @@
+/// Settings, Plugins: the ones that are git repos, with what a branch of one would change, and the parts of the core under them.
+namespace one.shell_ios
+
+/// What to say about how a Plugin stands, and its colour. One that runs as it was signed goes without saying.
+fn pin_word(p: Plugin) -> (str, u32) {
+    if !p.faults.is_empty() { return (if p.faults.len() == 1 { "1 problem" } else { "${p.faults.len()} problems" }, BAD) }
+    match p.pin { "signed" => ("Signed", GOOD), "update_ready" => ("Update ready", BLUE), "unsigned" => ("Not signed", STAR), _ => (plain_words(p.pin), T2) }
+}
+fn host_word(host: str) -> str { match host { "github" => "GitHub", "artifacts" => "Artifacts", "local" => "Local", _ => plain_words(host) } }
+fn short(commit: str) -> str { commit[0..commit.floor_char_boundary(std.num.min(commit.len(), 7))].clone() }
+
+fn badge(mut v: ui.View<Msg>, key: str, word: str, rgb: u32 = T2) {
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(tone(FILL)) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: tall(v, 22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v => say(mut v, "t", word, rgb, 12.0, ui.FACE_MEDIUM) }
+}
+
+fn plugins(a: App, mut v: ui.View<Msg>) {
+    nav_bar(a, mut v, "Plugins", "", !a.has(PLUGINS), TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("plugins", list_box(a)) { mut v =>
+        if !a.has(PLUGINS) { waiting(a, mut v, PLUGINS); return }
+        for g in a.group_names() {
+            let own = [p.clone() for p in a.world.plugins if p.group == g]
+            if own.is_empty() { continue }
+            caption(mut v, "group-$g", g)
+            for p in own {
+                let (word, rgb) = pin_word(p)
+                let under = "${host_word(p.host)} · ${p.branch}"
+                list_row(mut v, "plugin-${p.key()}", p.name, "$under, $word${if p.read_only { ", Read only" } else { "" }}", 62.0, .Go { place: .Plugin, id: p.key() }) { mut v =>
+                    lead_icon(mut v, "puzzlepiece.extension", T2)
+                    let end = v.measure_text(word, font(v, 13.0, ui.FACE_MEDIUM)) + 24.0
+                    named(mut v, p.name, under, w - ROW_LEAD - end, T2, p.read_only)
+                    say(mut v, "s", word, rgb, 13.0, ui.FACE_MEDIUM)
+                    v.spacer("gap", px(6.0), px(1.0))
+                    icon(mut v, "c", "chevron.right", 11.0, EDGE)
+                }
+            }
+        }
+        if a.world.plugins.is_empty() { none_yet(mut v, "No Plugins yet") }
+        v.spacer("gap", px(1.0), px(16.0))
+        if !folder(a, mut v, CORE_KEY, "Core plugins (${a.world.core.len()})", "cube") { return }
+        for c in a.world.core {
+            v.row("core-${c.id}", ui.Box { w: .Fill, h: .Hug, min_h: 52.0, align: .Center, pad: ui.Insets { left: SIDE + ROW_LEAD, top: 8.0, right: SIDE, bottom: 8.0 } }) { mut v =>
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", c.name, w - ROW_LEAD, T1, BODY, ui.FACE_MEDIUM); if !c.about.is_empty() { prose(mut v, "u", c.about, w - ROW_LEAD, T2, 14.0) } } }
+            }
+        }
+    }
+}
+const CORE_KEY: str = "core"
+
+/// Every Group this person is in, by where it is known from. The ones with a Home go first.
+fn App.group_names(a: App) -> Vec<str> {
+    let out = [g.name.clone() for g in a.world.groups]
+    for p in a.world.plugins { if !out.contains(p.group) { out.push(p.group.clone()) } }
+    out
+}
+
+fn plugin(a: App, mut v: ui.View<Msg>) {
+    let .Some(i) = a.plugin_ix() else { nav_bar(a, mut v, "Plugin", "", true, TOUCH) { mut _v => () }; waiting(a, mut v, PLUGINS); return }
+    let p = a.world.plugins[i]
+    nav_bar(a, mut v, p.name, p.group, false, TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("plugin-${p.key()}", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let (word, rgb) = pin_word(p)
+        v.spacer("top", px(1.0), px(12.0))
+        v.row("badges", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => { badge(mut v, "host", host_word(p.host)); badge(mut v, "pin", word, rgb); if p.read_only { badge(mut v, "lock", "Read only") } } }
+        v.spacer("gap0", px(1.0), px(12.0))
+        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            let w = w - CARD * 2.0
+            detail(mut v, "Repo", "${p.owner}/${p.repo}", w)
+            for (name, value) in [("Branch", p.branch.clone()), ("Newest", short(p.commit)), ("Running", if p.running.is_empty() { "Nothing yet" } else { short(p.running) }), ("Signed by", p.signed_by.clone())] { if !value.is_empty() { rule(mut v, "r-$name", FILL); detail(mut v, name, value, w) } }
+        }
+        if !p.faults.is_empty() {
+            section(mut v, "faults", "Problems", w)
+            v.col("wrong", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for k in 0..p.faults.len() { if k > 0 { rule(mut v, "r$k", FILL) }; v.col("fault-$k", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => prose(mut v, "t", p.faults[k], w - CARD * 2.0, BAD, 14.0) } } }
+        }
+        if a.world.is_owner && !p.read_only { pull_request(a, mut v, p, w) }
+        if p.logs.is_empty() { return }
+        v.spacer("gap2", px(1.0), px(12.0))
+        if folder(a, mut v, "logs-${p.key()}", "Log") {
+            let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+            v.col("log", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", std.text.join(p.logs, "\n"), w - CARD * 2.0, T2, 12.0, ui.FACE_MONO) }
+        }
+    }
+}
+
+/// Looks at the branch of a pull request, and merges just the commit that was looked at.
+fn pull_request(a: App, mut v: ui.View<Msg>, p: Plugin, w: f32) {
+    let (looks, merges) = (a.doing("preview/${p.key()}"), a.doing("merge/${p.key()}"))
+    let found = match a.look { .Some(k) => k.plugin == p.key() && k.branch == a.branch.trim(), .None => false }
+    section(mut v, "pr", "Pull request", w)
+    field(a, mut v, "branch", "Branch", a.branch, w, .Branch)
+    v.spacer("gap-pr", px(1.0), px(10.0))
+    v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
+        wide_button(mut v, if looks { "Loading…" } else { "Preview" }, if found { .Plain } else { .Main }, .Preview, !looks && !merges && !a.branch.trim().is_empty())
+        wide_button(mut v, if merges { "Merging…" } else { "Merge PR" }, if found { .Main } else { .Plain }, .Merge, found && !merges && !looks)
+    }
+    let .Some(k) = a.look else { return }
+    if !found { return }
+    section(mut v, "look", "Home at ${short(k.commit)}", w)
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BG)), border_w: 1.0, border: .Some(shade(v, RIM)), pad: ui.Insets.all(CARD) })
+    v.col("preview", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        let mine = [x.clone() for x in k.home.pages if x.group == p.group]
+        for x in k.home.faults { if x.0 == p.group { v.col("fault-${x.1}", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", x.1, w - CARD * 2.0, BAD, 14.0) } } }
+        if mine.is_empty() { say(mut v, "none", "This Group has no Home on that branch", T2, 15.0) }
+        for n in 0..mine.len() {
+            if n > 0 { v.col_at("line", n, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
+            v.col_at("page", n, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                if mine.len() > 1 { say(mut v, "n", if mine[n].title.is_empty() { "Page ${n + 1}" } else { mine[n].title.clone() }, T2, 13.0, ui.FACE_MEDIUM) }
+                if mine[n].items.is_empty() { say(mut v, "none", "Nothing on this page yet", T2, 15.0) }
+                for t in 0..mine[n].items.len() { let x = mine[n].items[t]; v.row_at("item", t, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v => { app_icon(mut v, "i", x, 28.0); line(mut v, "n", tile_name(x), w - CARD * 2.0 - 110.0, T1, 15.0); v.space(); if x.is_widget { say(mut v, "s", plain_words(x.size), EDGE, 13.0) } } } }
+            }
+        }
+    }
+}

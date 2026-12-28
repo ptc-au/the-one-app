@@ -1,0 +1,202 @@
+/// What someone types in: the fields, and the composer with what the channel runs on.
+namespace one.shell_ios
+
+pub const FIELD_SLOT: u32 = 1
+
+// --- Typing ---
+
+const FIELD_LINES: u64 = 5
+const DRAFT_MAX_H: f32 = 160.0
+
+/// How high a message gets while it is typed. More of it scrolls, so the line that is typed stays in sight over the keyboard.
+fn App.draft_most(a: App) -> f32 { std.num.min(DRAFT_MAX_H, a.h - bar_h(a.text_scale) - (if a.h < TIGHT { 0.0 } else { TOUCH }) - 24.0) }
+
+/// One line in the host's text view: its text, and 12 points over and under it.
+fn one_line_h(v: ui.View<Msg>) -> f32 { 24.0 + 20.0 * std.num.max(zoom(v), 1.0) }
+
+/// Whether what is typed only shows as dots.
+fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token }
+/// Whether it looks for something in a list, and stands still over it.
+fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
+
+/// Something to type in. While it's typed in, the host lays its own text view over the slot, so the caret, pasting and
+/// autocorrect are the phone's own. Otherwise it shows how `text` starts.
+fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, which: Field, least: f32 = TOUCH, hint: str = "") {
+    let on = a.typing == which
+    // As high as the host's own text view needs for one line, so the words stay where they are when it opens.
+    let one = if which == .Draft { px(one_line_h(v)) } else if which == .Search { px(TOUCH * std.num.clamp(zoom(v), 1.0, BAR_MOST)) } else { tall(v, TOUCH) }
+    let least = match one { .Fixed { pt } => std.num.max(least, pt), _ => least }
+    let f = font(v, BODY)
+    let hint = if hint.is_empty() { label.clone() } else { hint }
+    // A search has its sign before the words.
+    let glass = 18.0 * std.num.max(zoom(v), 1.0)
+    let lead = if which.seeks() { glass + 6.0 } else { 0.0 }
+    // And a way to clear it at its end.
+    let tail = if which.seeks() && (on || !text.is_empty()) { TOUCH } else { 0.0 }
+    // Only whole dots, so none is cut at the edge.
+    let text = if which.hides() { dots_in(text, w - 26.0, v.measure_text("••••••••", f) / 8.0) } else { text.clone() }
+    let start = text[0..text.floor_char_boundary(std.num.min(text.len(), 600))].clone()
+    let long = which == .Draft
+    let shown = if long && !on { first_lines(wrap(start, w - 30.0, |t| v.measure_text(t, f)), FIELD_LINES) } else { "" }
+    // On a card it is a hole in it. The composer draws its own box.
+    let hole = which == .Secret || which == .Reply
+    let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
+    v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
+        press(mut v, label, look, 0, .Type { field: which })
+        // Blood draws it as a button, so VoiceOver has to be told that this takes text. The host's own text view says so itself.
+        let holds = if text.is_empty() { "" } else if which.hides() { "Filled in" } else { start.clone() }
+        let says = if on { holds } else if holds.is_empty() { TEXT_FIELD.clone() } else { "$holds, $TEXT_FIELD" }
+        if !says.is_empty() { v.describe(0, says) }
+        if lead > 0.0 { v.row("glass", ui.Box { w: .Fill, h: one, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => { v.decorative(); icon(mut v, "i", "magnifyingglass", glass, T2) } } }
+        if tail > 0.0 { v.row("clear", ui.Box { w: .Fill, h: one, align: .Center, justify: .End }) { mut v => icon_button(mut v, "x", "xmark.circle.fill", "Clear search", .ClearSearch, T2, 17.0) } }
+        if on {
+            v.row("room", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: lead, top: 0.0, right: tail, bottom: 0.0 } }) { mut v => v.surface("slot", FIELD_SLOT, .Fill, px(std.num.clamp(if long { a.draft_h } else { least }, least, std.num.max(a.draft_most(), least)))) }
+            // The host's text view is clear, so this shows through until something is typed.
+            if text.is_empty() { v.row("hint", ui.Box { w: .Fill, h: px(least), align: .Center, pad: ui.Insets { left: 12.0 + lead, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v => { v.decorative(); if long { say(mut v, "t", hint, EDGE) } else { line(mut v, "t", hint, w - 26.0 - lead - tail, EDGE) } } } }
+            return
+        }
+        v.col("face", ui.Box { w: .Fill, h: .Hug, min_h: least, justify: .Center, pad: ui.Insets { left: 12.0 + lead, top: if long { 12.0 } else { 10.0 }, right: 12.0, bottom: if long { 12.0 } else { 10.0 } } }) { mut v =>
+            v.decorative()
+            if text.trim().is_empty() { if long { say(mut v, "hint", hint, EDGE) } else { line(mut v, "hint", hint, w - 26.0 - lead - tail, EDGE) }; return }
+            if long { say(mut v, "t", shown) } else { line(mut v, "t", text, w - 26.0 - lead - tail) }
+        }
+    }
+}
+
+const TEXT_FIELD: str = "Text field"
+
+/// The first `most` lines that have something on them.
+pub fn first_lines(s: str, most: u64) -> str {
+    let lines = [x.clone() for x in s.split("\n") if !x.trim().is_empty()]
+    if lines.len() <= most { return std.text.join(lines, "\n") }
+    let out = std.text.join([lines[i].clone() for i in 0..most], "\n")
+    out.push("…")
+    out
+}
+
+/// What is typed, and under it what the channel is set to, with a round button at the end. The button stops the turn, until there is
+/// something to send.
+fn composer(a: App, mut v: ui.View<Msg>, s: Channel) {
+    let text = a.draft_of(s.id)
+    let go = !text.trim().is_empty()
+    // With the keyboard on a phone that lies on its side there is one row for all of it.
+    let low = a.h < TIGHT
+    let w = a.w - FOOT_SIDE * 2.0 - 2.0
+    let box = dock_box(v, 18.0)
+    box.pad = ui.Insets { left: 2.0, top: 1.0, right: 2.0, bottom: if low { 0.0 } else { 2.0 } }
+    let st = v.style(box)
+    let count: f32 = if s.busy() && go { 2.0 } else { 1.0 }
+    if low {
+        v.row("say", ui.Box { style: st, w: .Fill, h: .Hug, align: .End }) { mut v =>
+            field(a, mut v, "draft", "Message ${shown_name(s.name)}", text, w - 4.0 - TOUCH * count, .Draft)
+            composer_buttons(a, mut v, s, go)
+        }
+        return
+    }
+    v.col("say", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        field(a, mut v, "draft", "Message ${shown_name(s.name)}", text, w - 4.0, .Draft)
+        v.row("tools", ui.Box { w: .Fill, h: px(TOUCH), align: .Center, pad: ui.Insets { left: PILL_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            // The room for both buttons is kept, so the pills stay as they are while a turn runs and something is typed.
+            pills(a, mut v, a.set_to(), w - 4.0 - PILL_GAP - TOUCH * 2.0, TOUCH * (2.0 - count))
+            v.space()
+            composer_buttons(a, mut v, s, go)
+        }
+    }
+}
+
+/// Send, and the one that stops the turn. While there is something to send there are both, because a message can wait for its turn.
+fn composer_buttons(a: App, mut v: ui.View<Msg>, s: Channel, go: bool) {
+    if s.busy() { let on = !a.stops(s.id); round_button(mut v, "stop", "stop.fill", if on { "Stop" } else { "Stopping…" }, if !go && on { .Some(T1) } else { .None }, on, .Stop) }
+    if go || !s.busy() { round_button(mut v, "up", "arrow.up", "Send", if go { .Some(BLUE) } else { .None }, go, .Send) }
+}
+
+/// A circle in the middle of what a finger needs. `lit` is the colour of the one to press now.
+fn round_button(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: Option<u32>, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+        press(mut v, label, ui.Style { radius: 22.0 }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { radius: 16.0, bg: .Some(tone(lit ?? FILL)) })
+            v.row("c", ui.Box { style: st, w: px(32.0), h: px(32.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", name, if name == "stop.fill" { 12.0 } else { 16.0 }, if lit is .Some(_) { BG } else if on { T2 } else { EDGE }) }
+        }
+    }
+}
+
+/// One setting in the composer. `said` is all of it for VoiceOver, `word` what there is room for. `mark` is the agent whose sign goes
+/// before that, `effort` what goes after it, and `opens` whether it has the arrow of a menu.
+struct Pill { slot: Slot, name: str, word: str, said: str, mark: str = "", effort: str = "", opens: bool = true }
+const PILL_GAP: f32 = 4.0
+const PILL_PAD: f32 = 9.0
+const PILL_H: f32 = 30.0
+const PILL_MARK: f32 = 15.0
+/// What an arrow and what is before it take.
+const PILL_ARROW: f32 = 13.0
+
+fn pill_font(v: ui.View<Msg>) -> f32 { up_to(v, 13.0, BAR_MOST) }
+fn pill_extra(mut v: ui.View<Msg>, x: Pill) -> f32 {
+    let mark = if x.mark.is_empty() { 0.0 } else { PILL_MARK * std.num.clamp(zoom(v), 1.0, BAR_MOST) + 5.0 }
+    let effort = if x.effort.is_empty() { 0.0 } else { v.measure_text(after_model(x.effort), font(v, pill_font(v), ui.FACE_MEDIUM)) + 1.0 }
+    PILL_PAD * 2.0 + mark + effort + (if x.opens { PILL_ARROW } else { 0.0 })
+}
+fn pill_w(mut v: ui.View<Msg>, x: Pill) -> f32 { std.num.max(v.measure_text(x.word, font(v, pill_font(v), ui.FACE_MEDIUM)) + 2.0 + pill_extra(mut v, x), TOUCH) }
+
+/// What a channel runs on, in the same words wherever it shows. `effort` is empty when there is none to pick.
+struct Runs { model: str, effort: str, said: str }
+fn App.runs(a: App, s: SetTo) -> Runs {
+    let choices = model_choices(a, s.driver, s.device)
+    let full = match choices.find_index({ c => c.id == s.model }) { .Some(i) => choices[i].name.clone(), .None => s.model.clone() }
+    let word = if s.model.is_empty() { usual_model(a, s.driver, s.device) } else { full.clone() }
+    // While its computer hasn't said which models it has, an effort that is set still shows.
+    let thinks = !a.efforts(s.driver, s.device, s.model).is_empty() || (!s.effort.is_empty() && a.models(s.driver, s.device).is_empty())
+    Runs {
+        model: if word.is_empty() { driver_label(s.driver) } else { brief_model(s.driver, word) }
+        effort: if thinks { effort_word(s.effort) } else { "" }
+        said: "$full, ${driver_label(s.driver)}${if thinks { ", ${effort_label(s.effort)} effort" } else { "" }}"
+    }
+}
+fn after_model(effort: str) -> str { " · $effort" }
+
+/// The two settings that people change most, in `room`, or in `spare` more when nothing else helps: what it runs on, and what it
+/// may do by itself. An effort that was picked always shows. When there is no room, first the arrow goes, then what it may do gets a
+/// shorter word, then the agent's mark goes, and only then the name of the model is cut.
+fn pills(a: App, mut v: ui.View<Msg>, s: SetTo, room: f32, spare: f32) {
+    let (mode, modes) = a.picks(.Mode)
+    let note = match modes.find_index({ c => c.id == mode }) { .Some(i) => modes[i].note.clone(), .None => "" }
+    let access = Pill { slot: .Mode, name: "Access", word: mode_word(mode), said: if note.is_empty() { mode_label(mode) } else { "${mode_label(mode)}, $note" }, opens: false }
+    let runs = a.runs(s)
+    let which = Pill { slot: .Model, name: "Model", word: runs.model.clone(), said: runs.said.clone(), mark: s.driver.clone(), effort: runs.effort.clone() }
+    let left = room - pill_w(mut v, access) - PILL_GAP
+    if s.effort.is_empty() && pill_w(mut v, which) > left { which.effort = "" }
+    if pill_w(mut v, which) > left { which.opens = false }
+    if pill_w(mut v, which) > left { left += spare }
+    if pill_w(mut v, which) > left { left += pill_w(mut v, access); access.word = mode_brief(mode); left -= pill_w(mut v, access) }
+    if pill_w(mut v, which) > left { which.mark = "" }
+    let wide = std.num.min(pill_w(mut v, which), left)
+    pill(mut v, which, wide)
+    v.spacer("gap", px(PILL_GAP), px(1.0))
+    pill(mut v, access, pill_w(mut v, access))
+}
+
+fn pill(mut v: ui.View<Msg>, x: Pill, w: f32) {
+    let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
+    v.stack("pill-${x.name}", ui.Box { w: px(w), h: px(TOUCH) }) { mut v =>
+        v.surface("at", pick_slot(x.slot), .Fill, .Fill)
+        press(mut v, x.name, ui.Style {}, 0, .Pick { slot: x.slot })
+        v.describe(0, x.said)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { radius: PILL_H * z / 2.0, bg: .Some(tone(SEL)), border_w: if is_sharp(v) { 1.0 } else { 0.0 }, border: .Some(shade(v, RIM)) })
+            v.row("in", ui.Box { style: st, w: .Fill, h: px(PILL_H * z), align: .Center, justify: .Center }) { mut v =>
+                if !x.mark.is_empty() { provider_icon(mut v, "p", x.mark, PILL_MARK * z); v.spacer("a", px(5.0), px(1.0)) }
+                line(mut v, "t", x.word, std.num.max(w - pill_extra(mut v, x), 0.0), T1, pill_font(v), ui.FACE_MEDIUM)
+                if !x.effort.is_empty() { say(mut v, "e", after_model(x.effort), T2, pill_font(v), ui.FACE_MEDIUM) }
+                if x.opens { v.spacer("b", px(4.0), px(1.0)); icon(mut v, "c", "chevron.down", 9.0, EDGE) }
+            }
+        }
+    }
+}
+
+/// The shortest words for these that still say what they do.
+fn mode_word(mode: str) -> str { match mode { "auto-accept-edits" => "Accept edits", "approval-required" => "Ask", "" => mode_label(DEFAULT_MODE), _ => mode_label(mode) } }
+fn mode_brief(mode: str) -> str { match mode { "full-access" => "Full", "auto-accept-edits" => "Edits", _ => mode_word(mode) } }
+fn effort_word(effort: str) -> str { match effort { "medium" => "Med", "xhigh" => "Extra", _ => effort_label(effort) } }

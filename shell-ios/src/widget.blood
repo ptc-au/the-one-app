@@ -11,7 +11,7 @@ pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room
     let gap = match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 }
     let action = text_at(node, "action")
     // Asked, and not answered yet.
-    let on = a.doing("widget/$widget/$action").is_empty()
+    let on = !a.doing("tap/$widget//$action")
     match text_at(node, "type") {
         "column" | "col" | "list" => {
             let .Some(rows) = node.get_first_view("children") else { return }
@@ -92,12 +92,15 @@ fn shares(mut v: ui.View<Msg>, rows: std.json.Value, room: f32, gap: f32) -> Vec
     [if w > room * 0.5 { std.num.max(free / open.to_f32(), 40.0) } else { w } for w in wants]
 }
 
-pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(16.0), ..dock_box(v, 16.0) })
-    let x = a.world.widgets[i]
-    v.col_at("widget", i, ui.Box { style: st, w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
-        line(mut v, "title", x.title, w - 32.0, T1, 14.0, ui.FACE_SEMIBOLD)
+/// A widget in its place on Home, with what it showed last. What doesn't fit is cut off, as on the iPhone's own.
+pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(HOME_PAD), clip_children: true, ..dock_box(v, HOME_ROUND) })
+    let room = w - HOME_PAD * 2.0
+    v.col("card", ui.Box { style: st, w: px(w), h: px(h) }) { mut v =>
+        if !t.available { prose(mut v, "gone", "Not available", room, EDGE, 14.0); return }
+        let .Some(f) = a.faces.get_view(face_key(t)) else { say(mut v, "wait", "Loading…", EDGE, 14.0); return }
+        let .Some(tree) = f.tree else { few_lines(mut v, "trouble", f.trouble, room, 4, T2, 14.0, ui.FACE_REGULAR); return }
         let left = PARTS_MAX
-        part(mut v, a, x.id, x.layout, w - 32.0, 0, mut left)
+        part(mut v, a, t.id, tree, room, 0, mut left)
     }
 }

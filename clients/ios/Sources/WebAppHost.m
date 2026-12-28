@@ -18,17 +18,12 @@
 /// What is watched of the web view.
 static NSArray<NSString *> *watched(void) { return @[@"canGoBack", @"estimatedProgress", @"loading"]; }
 
-/// Where the cookies and sign-ins of a Space are kept. Its id is a UUID, and any other text makes one that is always the same.
-static WKWebsiteDataStore *storeOf(NSString *space) {
-    if (!space.length) return WKWebsiteDataStore.defaultDataStore;
-    NSUUID *key = [[NSUUID alloc] initWithUUIDString:space];
-    if (!key) {
-        NSData *text = [space dataUsingEncoding:NSUTF8StringEncoding];
-        unsigned char hash[CC_SHA256_DIGEST_LENGTH];
-        CC_SHA256(text.bytes, (CC_LONG)text.length, hash);
-        key = [[NSUUID alloc] initWithUUIDBytes:hash];
-    }
-    return [WKWebsiteDataStore dataStoreForIdentifier:key];
+/// Where the cookies and sign-ins of a Group are kept: the same text always makes the same id.
+static WKWebsiteDataStore *storeOf(NSString *group) {
+    NSData *text = [group dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(text.bytes, (CC_LONG)text.length, hash);
+    return [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDBytes:hash]];
 }
 
 static BOOL isWeb(NSURL *url) { return url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]; }
@@ -48,7 +43,7 @@ static BOOL sameOrigin(NSURL *a, NSURL *b) {
 @implementation WebAppHost {
     /// The app's first page.
     NSURL *_url;
-    NSString *_name, *_space;
+    NSString *_name, *_group;
     WKWebView *_web;
     /// The bar at the top, as `nav_bar` in `screens.blood` draws it.
     UIView *_head;
@@ -60,30 +55,20 @@ static BOOL sameOrigin(NSURL *a, NSURL *b) {
     UILabel *_why;
     /// What Retry gets again.
     NSURL *_wanted;
-    /// The page on its way already has a new ticket, so it doesn't get another.
-    BOOL _renewed;
-    /// The answer was turned down here, so WebKit's word about that means nothing.
-    BOOL _refused;
     /// Decides about iOS's own swipe back from the edge, while this page shows.
     PopSwipe *_swipe;
 }
 
-- (instancetype)initWithURL:(NSURL *)url name:(NSString *)name space:(NSString *)space {
-    if ((self = [super initWithNibName:nil bundle:nil])) { _url = url; _name = [name copy]; _space = [space copy]; }
+- (instancetype)initWithURL:(NSURL *)url name:(NSString *)name group:(NSString *)group {
+    if ((self = [super initWithNibName:nil bundle:nil])) { _url = url; _name = [name copy]; _group = [group copy]; }
     return self;
-}
-
-/// Whether `url` is in the Thing this was opened for: "/s/<id>/" on the person's own server.
-- (BOOL)isOurs:(NSURL *)url {
-    NSArray<NSString *> *here = url.pathComponents, *first = _url.pathComponents;
-    return self.renew && sameOrigin(url, _url) && here.count > 2 && first.count > 2 && [here[1] isEqual:first[1]] && [here[2] isEqual:first[2]];
 }
 
 #pragma mark What is on screen
 
 - (void)loadView {
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
-    config.websiteDataStore = storeOf(_space);
+    config.websiteDataStore = storeOf(_group);
     _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     _web.navigationDelegate = self;
     _web.UIDelegate = self;
@@ -276,45 +261,12 @@ static BOOL sameOrigin(NSURL *a, NSURL *b) {
     [self load:_url];
 }
 
-/// A page of the person's own server is told that it's in the app, which has its name at the top already.
-- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:[self isOurs:url] ? [self say:YES in:url] : url]]; }
-
-- (void)retry {
-    _renewed = NO;
-    [self load:_wanted ?: _url];
-}
-
-- (NSURL *)say:(BOOL)embedded in:(NSURL *)url {
-    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
-    NSMutableArray<NSURLQueryItem *> *query = [NSMutableArray array];
-    for (NSURLQueryItem *each in parts.percentEncodedQueryItems) if (![each.name isEqual:@"embedded"]) [query addObject:each];
-    if (embedded) [query addObject:[NSURLQueryItem queryItemWithName:@"embedded" value:@"1"]];
-    parts.percentEncodedQueryItems = query.count ? query : nil;
-    return parts.URL ?: url;
-}
-
-/// Gets the page a new ticket, and opens the same place in it with that.
-- (void)renewAt:(NSURL *)old {
-    __weak WebAppHost *weak = self;
-    self.renew(^(NSURL *found) {
-        WebAppHost *me = weak;
-        if (!me) return;
-        if (!found) { [me failedAt:old because:@"This page has expired"]; return; }
-        me->_url = found;
-        // "/s/<id>/~<ticket>/" is how every address of the page starts.
-        NSString *was = old.absoluteString;
-        NSRange start = [was rangeOfString:@"/s/[^/]+/~[^/?#]+/?" options:NSRegularExpressionSearch];
-        NSString *rest = start.location == NSNotFound ? @"" : [was substringFromIndex:NSMaxRange(start)];
-        NSString *now = found.absoluteString;
-        // The pattern took the slash after the old ticket, and the new address may end without one.
-        if (rest.length && ![now hasSuffix:@"/"]) now = [now stringByAppendingString:@"/"];
-        [me load:[NSURL URLWithString:[now stringByAppendingString:rest]] ?: found];
-    });
-}
+- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:url]]; }
+- (void)retry { [self load:_wanted ?: _url]; }
 
 /// Opens in Safari what isn't for this page.
 - (void)leaveFor:(NSURL *)url {
-    [UIApplication.sharedApplication openURL:[self isOurs:url] ? [self say:NO in:url] : url options:@{} completionHandler:nil];
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
@@ -342,25 +294,8 @@ static BOOL sameOrigin(NSURL *a, NSURL *b) {
     return nil;
 }
 
-/// The server says what went wrong in JSON, which is not for people. An old ticket is one it doesn't know, and it can have a new one.
-- (void)webView:(WKWebView *)web decidePolicyForNavigationResponse:(WKNavigationResponse *)answer decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
-    (void)web;
-    NSURL *url = answer.response.URL;
-    NSInteger status = [answer.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)answer.response).statusCode : 200;
-    BOOL old = status == 401 && !_renewed, json = [answer.response.MIMEType isEqual:@"application/json"];
-    if (!answer.forMainFrame || status < 400 || ![self isOurs:url] || !(old || json)) {
-        decide(answer.canShowMIMEType ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
-        return;
-    }
-    _refused = YES;
-    decide(WKNavigationResponsePolicyCancel);
-    if (old) { _renewed = YES; [self renewAt:url]; }
-    else [self failedAt:url because:status == 401 ? @"This page has expired" : @"Couldn't open this page"];
-}
-
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
     (void)navigation;
-    _renewed = NO;
     _wanted = nil;
     _failed.hidden = YES;
     web.opaque = NO;
@@ -372,7 +307,6 @@ static BOOL sameOrigin(NSURL *a, NSURL *b) {
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     (void)navigation;
-    if (_refused) { _refused = NO; return; }
     // Going somewhere else before a page finished is not a problem worth showing.
     if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
     // Nor is a page that went to Safari or a download that was turned down (102), while there is a page or a message to stay on.

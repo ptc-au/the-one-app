@@ -1,78 +1,65 @@
-/// What stays at the end of the first screen: the button that makes something, and the way from Home to the Tree and back. And
-/// the sheet with all Spaces, and the networks when there are more.
+/// What stays at the end of Home while Groups and pages change over it: the dots of the pages, the search, and the Dock, which is this
+/// person's own and the same for every Group.
 namespace one.shell_ios
 
-/// Left and right of the bar, inside of it, and between its parts.
+/// Left and right of the Dock, inside of it, and how high it is.
 const DOCK_SIDE: f32 = 12.0
-const DOCK_PAD: f32 = 4.0
-const DOCK_GAP: f32 = 4.0
-const DOCK_APART: f32 = 8.0
-const DOCK_H: f32 = 56.0
-const DOCK_ROUND: f32 = 18.0
+const DOCK_PAD: f32 = 8.0
+const DOCK_H: f32 = 76.0
+const DOCK_ROUND: f32 = 26.0
 /// The least room under it, on a phone without a home indicator.
 const DOCK_UP: f32 = 8.0
-/// How far over it the list starts to run out.
+/// How far over it a page starts to run out.
 const DOCK_FADE: f32 = 24.0
-/// Where all of this is, so that a finger on it is not one on the page, and where the two tabs are in it.
+/// How many apps fit next to Agent and Settings on the narrowest iPhone.
+const DOCK_APPS: u64 = 4
+/// Where all of this is, so that a finger on it is not one on the page.
 const DOCK_SLOT: u32 = 3
-const TABS_SLOT: u32 = 4
+fn dock_slot(k: u64) -> u32 { slide_slot("dock/$k", 0) }
 
-/// Whether it is there: only on the first screen, also when a finger slides away what lies over that. A search has the page to itself.
+/// Whether it is there: only on Home, also when a finger slides away what lies over that. A search has the page to itself.
 fn App.footed(a: App) -> bool {
-    if a.space_ix() is .None || a.seeking() { return false }
+    if a.group_ix() is .None || a.searching { return false }
     if a.sheet != .Closed { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }
-fn App.dock_h(a: App) -> f32 { DOCK_H * std.num.clamp(a.text_scale, 1.0, BAR_MOST) }
-/// How high the dots of the pages are. One page has none.
-fn App.pager_h(a: App) -> f32 { if a.home_pages() > 1 { TOUCH } else { 0.0 } }
 /// What it takes of the page besides what the home indicator lies over.
-fn App.dock_room(a: App) -> f32 { if a.footed() { a.pager_h() + a.dock_h() + std.num.max(DOCK_UP - a.home_room(), 0.0) } else { 0.0 } }
+fn App.dock_room(a: App) -> f32 { if a.footed() { TOUCH + DOCK_H + std.num.max(DOCK_UP - a.home_room(), 0.0) } else { 0.0 } }
 
-/// Whether something waits for this person in a Space that isn't open.
-fn App.waits_elsewhere(a: App) -> bool {
-    let here = a.space_ix()
-    let tallies = a.tallies()
-    a.world.spaces().any({ i => here != .Some(i) && tallies[i].waits })
-}
-
-/// To the next Space, or the one before it.
-fn App.next_space(mut a: App, on: bool) {
-    let all = a.world.spaces()
-    let .Some(now) = a.space_ix() else { return }
-    let at = all.find_index({ i => i == now }) ?? 0
-    if if on { at + 1 >= all.len() } else { at == 0 } { return }
-    let id = a.world.workspaces[all[if on { at + 1 } else { at - 1 }]].id.clone()
-    a.bump()
-    a.go(.Workspace, id)
-}
+fn App.dock_apps(a: App) -> Vec<Tile> { match a.editing { .Some(e) => e.dock.clone(), .None => a.world.dock.clone() } }
 
 fn dock(a: App, mut v: ui.View<Msg>) {
-    let .Some(here) = a.space_ix() else { return }
     let under = std.num.max(a.home_room(), DOCK_UP)
-    let high = a.dock_h()
+    let edits = a.editing is .Some(_)
+    let apps = a.dock_apps()
+    let shown = std.num.min(apps.len(), DOCK_APPS)
+    let adds = edits && apps.len() < DOCK_APPS
     v.col("dock", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        // The rows of the list run out over it, and can't be touched from there down.
+        // The page runs out over it, and can't be touched from there down.
         v.stack("fade", ui.Box { w: .Fill, h: px(DOCK_FADE) }) { mut v => { v.decorative(); run_out(mut v, ui.Rect.new(0.0, 0.0, a.w, DOCK_FADE), BG, .Down) } }
         let floor = v.style(ui.Style { bg: .Some(tone(BG)), overlay: true })
-        v.stack("floor", ui.Box { style: floor, w: .Fill, h: px(a.pager_h() + high + under) }) { mut v =>
+        v.stack("floor", ui.Box { style: floor, w: .Fill, h: px(TOUCH + DOCK_H + under) }) { mut v =>
             v.surface("at", DOCK_SLOT, .Fill, .Fill)
             v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                if a.pager_h() > 0.0 { pager(a, mut v) }
-                v.row("place", ui.Box { w: .Fill, h: px(high), gap: DOCK_APART, pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
-                    let box = v.style(dock_box(v, DOCK_ROUND))
-                    v.stack("tabs", ui.Box { style: box, w: .Fill, h: .Fill }) { mut v =>
-                        v.surface("at", TABS_SLOT, .Fill, .Fill)
-                        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: DOCK_GAP, align: .Center, pad: ui.Insets.all(DOCK_PAD) }) { mut v =>
-                            tab_button(mut v, "home", "Home", "square.grid.2x2", a.tab == .Home, false, .Show { tab: .Home })
-                            // Home only has what someone put there, so it can't be counted on to show what waits.
-                            tab_button(mut v, "tree", "Everything", "list.bullet.indent", a.tab == .Tree, a.tab == .Home && a.tallies()[here].waits, .Show { tab: .Tree })
+                pager(a, mut v)
+                v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
+                    let tray = v.style(ui.Style { pad: ui.Insets.xy(DOCK_PAD, 0.0), ..dock_box(v, DOCK_ROUND) })
+                    v.row("tray", ui.Box { style: tray, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                        let slots = shown + (if adds { 3 } else { 2 })
+                        let w = (a.w - DOCK_SIDE * 2.0 - DOCK_PAD * 2.0) / slots.to_f32()
+                        let size = std.num.min(54.0, w - 8.0)
+                        dock_item(mut v, "agent", "Agent", w, .OpenChannel { id: "" }, edits, a.agent_word()) { mut v =>
+                            pinned_icon(mut v, AGENT_ICON, 0x5A6BE0, size, a.agent_dot())
                         }
-                    }
-                    v.stack("new", ui.Box { w: px(high), h: px(high) }) { mut v =>
-                        v.surface("at", pick_slot(.Create), .Fill, .Fill)
-                        press(mut v, "Create", ui.Style { pressed_bg: .Some(tone(FILL2)), ..dock_box(v, DOCK_ROUND) }, 0, .Pick { slot: .Create })
-                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "plus", 22.0, T1) } }
+                        for k in 0..shown {
+                            v.stack("slot-$k", ui.Box { w: px(w), h: .Fill }) { mut v =>
+                                v.surface("at", dock_slot(k), .Fill, .Fill)
+                                dock_item(mut v, "app", tile_name(apps[k]), w, if edits { .DockMenu { at: k } } else { .OpenApp { id: apps[k].id.clone() } }, !apps[k].available && !edits, "") { mut v => app_icon(mut v, "i", apps[k], size) }
+                                if edits { minus(mut v) }
+                            }
+                        }
+                        if adds { dock_item(mut v, "add", "Add to Dock", w, .AddTo { dock: true }, false, "") { mut v => empty_place(mut v, size) } }
+                        dock_item(mut v, "settings", "Settings", w, .Go { place: .Settings, id: "" }, edits, "") { mut v => pinned_icon(mut v, "gearshape.fill", 0x5A6472, size, 0) }
                     }
                 }
             }
@@ -80,107 +67,111 @@ fn dock(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-fn tab_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, on: bool, waits: bool, move msg: Msg) {
-    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let flags = if on { ui.SELECTED } else { 0u8 }
-        press(mut v, name, ui.Style { radius: 14.0, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
-        if waits { v.describe(flags, "Needs you") }
-        let size = up_to(v, 11.0, BAR_MOST)
-        let ink = if on { T1 } else { T2 }
-        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            v.stack("mark", ui.Box { w: px(32.0), h: px(22.0) }) { mut v =>
-                v.row("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", symbol, 19.0, ink) }
-                if waits { v.row("waits", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => blue_dot(mut v) } }
-            }
-            say(mut v, "t", name, ink, size, ui.FACE_MEDIUM)
+fn dock_item(mut v: ui.View<Msg>, key: str, name: str, w: f32, move msg: Msg, off: bool, word: str, face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: px(w), h: .Fill }) { mut v =>
+        let flags = if off { ui.DISABLED } else { 0u8 }
+        press(mut v, name, ui.Style { radius: 18.0, pressed_bg: .Some(tone(SEL)) }, flags, move msg)
+        if !word.is_empty() { v.describe(flags, word) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); face(mut v) } }
+    }
+}
+
+/// Where one more app fits.
+fn empty_place(mut v: ui.View<Msg>, size: f32) {
+    let st = v.style(ui.Style { radius: size * 0.225, border_w: 1.0, border: .Some(shade(v, FILL3)) })
+    v.row("i", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, "p", "plus", size * 0.4, T2) }
+}
+
+/// The robot's head in the app's own assets.
+const AGENT_ICON: str = "one-agent"
+
+/// The icon of Agent or Settings, which are always in the Dock, with a dot of a colour on its corner, or 0 for none.
+fn pinned_icon(mut v: ui.View<Msg>, symbol: str, rgb: u32, size: f32, dot: u32) {
+    let st = v.style(ui.Style { radius: size * 0.225, bg: .Some(tone(rgb)) })
+    v.stack("i", ui.Box { w: px(size), h: px(size) }) { mut v =>
+        v.row("box", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if symbol == AGENT_ICON { v.system_symbol("s", symbol, size * 0.58, size * 0.58, ui.FACE_REGULAR, .Native {}) } else { icon(mut v, "s", symbol, size * 0.5, 0xffffff) } }
+        if dot != 0 {
+            let ring = v.style(ui.Style { radius: 8.0, bg: .Some(tone(DOCK)) })
+            let lit = v.style(ui.Style { radius: 5.0, bg: .Some(shade(v, dot)) })
+            v.row("dot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.row("ring", ui.Box { style: ring, w: px(16.0), h: px(16.0), align: .Center, justify: .Center }) { mut v => v.rect("lit", ui.Box { style: lit, w: px(10.0), h: px(10.0) }) } }
         }
     }
 }
 
-/// A dot for each page of Home. The left half goes back, the right half on.
+/// Whether an agent is at work in any channel, or on something that a channel watches.
+pub fn World.works(w: World) -> bool { w.channels.any({ s => s.works() }) }
+fn App.agent_dot(a: App) -> u32 { if a.world.channels.any({ s => s.waiting() > 0 }) { BLUE } else if a.world.works() { GOOD } else { 0 } }
+fn App.agent_word(a: App) -> str { match a.agent_dot() { BLUE => "Needs you", GOOD => "Working", _ => "" } }
+
+/// A dot for each page of Home, and the search next to them. The left half goes back, the right half on.
 fn pager(a: App, mut v: ui.View<Msg>) {
     let count = a.home_pages()
     let now = a.page_of(count)
-    v.stack("pager", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
-        v.surface("at", PAGER_SLOT, .Fill, .Fill)
-        v.row("halves", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
-            for on in [false, true] {
-                let flags = if if on { now + 1 < count } else { now > 0 } { 0u8 } else { ui.DISABLED }
-                v.stack(if on { "on" } else { "back" }, ui.Box { w: px(PAGER_HALF), h: .Fill }) { mut v =>
-                    press(mut v, if on { "Next page" } else { "Previous page" }, ui.Style {}, flags, .TurnPage { on })
-                    v.describe(flags, "Page ${now + 1} of $count")
+    v.row("pager", ui.Box { w: .Fill, h: px(TOUCH), justify: .Center }) { mut v =>
+        v.spacer("even", px(TOUCH), px(1.0))
+        v.stack("pages", ui.Box { w: px(PAGER_HALF * 2.0), h: .Fill }) { mut v =>
+            v.surface("at", PAGER_SLOT, .Fill, .Fill)
+            v.row("halves", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for on in [false, true] {
+                    let flags = if if on { now + 1 < count } else { now > 0 } { 0u8 } else { ui.DISABLED }
+                    v.stack(if on { "on" } else { "back" }, ui.Box { w: px(PAGER_HALF), h: .Fill }) { mut v =>
+                        press(mut v, if on { "Next page" } else { "Previous page" }, ui.Style {}, flags, .TurnPage { on })
+                        v.describe(flags, "Page ${now + 1} of $count")
+                    }
+                }
+            }
+            v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: PAGER_GAP, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                for i in 0..count {
+                    let st = v.style(ui.Style { radius: PAGER_DOT / 2.0, bg: .Some(shade(v, if i == now { T1 } else { FILL3 })) })
+                    v.rect("dot-$i", ui.Box { style: st, w: px(PAGER_DOT), h: px(PAGER_DOT) })
                 }
             }
         }
-        v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            for i in 0..count {
-                let st = v.style(ui.Style { radius: PAGER_DOT / 2.0, bg: .Some(shade(v, if i == now { T1 } else { FILL3 })) })
-                v.rect("dot-$i", ui.Box { style: st, w: px(PAGER_DOT), h: px(PAGER_DOT) })
-            }
-        }
+        if a.editing is .None { icon_button(mut v, "search", "magnifyingglass", "Search", .Search, T2, 16.0) } else { v.spacer("search", px(TOUCH), px(1.0)) }
     }
 }
-const PAGER_HALF: f32 = 100.0
+const PAGER_HALF: f32 = 60.0
 const PAGER_DOT: f32 = 6.0
+const PAGER_GAP: f32 = 7.0
 
-// --- The networks and their Spaces ---
+// --- The networks ---
 
 /// One network is all that most people have, and then nothing says that there could be more.
 fn App.many_networks(a: App) -> bool { a.networks.len() > 1 }
+
 fn App.network_name(a: App, server: str) -> str {
     for n in a.networks { if n.server == server { return n.name.clone() } }
     plain_address(server)
 }
+
 /// The name of a network, over its address when that is another word.
 fn network_words(mut v: ui.View<Msg>, n: Network, w: f32) {
     let under = plain_address(n.server)
     v.col("t", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", n.name, w, T1, BODY, ui.FACE_MEDIUM); if under != n.name { line(mut v, "u", under, w, T2, 14.0) } } }
 }
 
-/// Every Space, to go to one or to make another, under the networks when there are more.
-fn spaces_sheet(a: App, mut v: ui.View<Msg>) {
+/// Every network this phone is signed in to, to go to another one or to add one.
+fn networks_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
-    let here = a.space_ix()
-    let tallies = a.tallies()
-    let many = a.many_networks()
-    sheet_head(a, mut v, "Spaces", "", Act { word: "Done", msg: .Back })
-    v.scroll("spaces", list_box(a)) { mut v =>
+    sheet_head(a, mut v, "Networks", "", Act { word: "Done", msg: .Back })
+    v.scroll("networks", list_box(a)) { mut v =>
         v.spacer("top", px(1.0), px(4.0))
-        if many {
-            caption(mut v, "networks", "Networks")
-            for n in a.networks {
-                let state = if n.active && a.link != .Live { link_name(a.link) } else { "" }
-                list_row(mut v, "network-${n.server}", n.name, state, if plain_address(n.server) == n.name { 52.0 } else { 62.0 }, .SwitchNetwork { server: n.server.clone() }, if n.active { ui.SELECTED } else { 0u8 }) { mut v =>
-                    lead(mut v) { mut v => icon(mut v, "i", "server.rack", ROW_ICON, if n.active { T1 } else { T2 }) }
-                    network_words(mut v, n, w - ROW_LEAD - 35.0 - v.measure_text(state, font(v, 14.0)))
-                    v.space()
-                    if !state.is_empty() { say(mut v, "s", state, link_tone(a.link), 14.0) }
-                    end_check(mut v, n.active)
-                }
+        for n in a.networks {
+            let state = if n.active && a.link != .Live { link_name(a.link) } else { "" }
+            list_row(mut v, "network-${n.server}", n.name, state, if plain_address(n.server) == n.name { 52.0 } else { 62.0 }, .SwitchNetwork { server: n.server.clone() }, if n.active { ui.SELECTED } else { 0u8 }) { mut v =>
+                lead_icon(mut v, "server.rack", if n.active { T1 } else { T2 })
+                network_words(mut v, n, w - ROW_LEAD - 35.0 - v.measure_text(state, font(v, 14.0)))
+                v.space()
+                if !state.is_empty() { say(mut v, "s", state, link_tone(a.link), 14.0) }
+                end_check(mut v, n.active)
             }
-            caption(mut v, "own", "Spaces in ${a.network_name(a.server)}")
         }
-        for i in a.world.spaces() { space_row(mut v, a.world.workspaces[i], here == .Some(i), if tallies[i].waits { "Needs you" } else { "" }, w) }
         v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
-        for (key, name, symbol) in [("new", "New Space", "plus"), ("server", "Add server", "externaldrive.badge.plus"), ("settings", "App settings", "gearshape")] {
-            if (key == "server" && !many) || (key == "new" && a.link == .SignIn) { continue }
-            let msg: Msg = match key { "new" => .NewSpace, "server" => .AddServer, _ => .Go { place: .Settings, id: "" } }
-            list_row(mut v, key, name, "", 52.0, move msg) { mut v => { lead(mut v) { mut v => icon(mut v, "i", symbol, ROW_ICON, T2) }; say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM) } }
-        }
+        list_row(mut v, "server", "Add server", "", 52.0, .AddServer) { mut v => { lead_icon(mut v, "plus", T2); say(mut v, "n", "Add server", T1, BODY, ui.FACE_MEDIUM) } }
     }
 }
-fn space_row(mut v: ui.View<Msg>, x: Workspace, on: bool, word: str, w: f32) {
-    let flags = if on { ui.SELECTED } else { 0u8 }
-    list_row(mut v, "space-${x.id}", x.name, word, 52.0, .Go { place: .Workspace, id: x.id.clone() }, flags) { mut v =>
-        lead(mut v) { mut v => icon(mut v, "i", space_symbol(x.icon), ROW_ICON, if on { T1 } else { T2 }) }
-        line(mut v, "n", x.name, w - ROW_LEAD - 35.0 - v.measure_text(word, font(v, 14.0)), T1, BODY, ui.FACE_MEDIUM)
-        v.space()
-        if !word.is_empty() { say(mut v, "s", word, BLUE, 14.0) }
-        end_check(mut v, on)
-    }
-}
+
 /// Says at the end of a row that this is the one that is open. The others keep its room.
 fn end_check(mut v: ui.View<Msg>, on: bool) {
     v.spacer("gap", px(10.0), px(1.0))

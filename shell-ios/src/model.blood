@@ -1,77 +1,73 @@
-/// What the phone draws: one snapshot of the tree, the same JSON the desktop Shell reads from
-/// `GET /api/shell/snapshot`.
+/// What the phone draws, read from the server's own JSON: `GET /api/home`, `/api/channels`, `/api/channels/{id}`, `/api/plugins` and
+/// `/api/vault/status`, and from `/api/shell/snapshot` who is signed in, the devices, and what each agent can be set to.
 namespace one.shell_ios
 
 pub struct Failure { pub message: str }
 
-/// `kind` is "workspace" for a Space, which is at the top, and "folder" for a folder in one. `icon` is one of `SPACE_ICONS`, or
-/// empty for the usual one. Only a Space has one.
-pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace", icon: str = "", home: Vec<HomePage> = [] }
-/// One page of a Space's Home, and what is on it. `kind` is "widget", "thing" or "thread", and `size` "tile", "wide" or "tall".
-@derive(Eq) pub struct HomePage { title: str = "", items: Vec<HomeItem> = [] }
-@derive(Eq) pub struct HomeItem { id: str, kind: str, size: str = "tile" }
-pub fn Workspace.is_folder(w: Workspace) -> bool { w.kind == FOLDER }
-const FOLDER: str = "folder"
-/// What people call it, in the middle of a sentence.
-pub fn space_word(is_folder: bool) -> str { if is_folder { "folder" } else { "Space" } }
-/// `path` is the folder or file it is about, and `revision` says which of its changes this is. Only one of the kind
-/// "device" has a `computer`. `signature_note` is what the server says is wrong with the signature of instructions or a skill, or empty.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = ""
-    /// How the account in it signs in, such as "oauth2", or empty for any other Thing. `oauth_configured` is whether the server has
-    /// an OAuth client, `oauth_connected` whether someone signed in, and `oauth_redirect_uri` what the client must allow.
-    oauth_subtype: str = "", oauth_configured: bool = false, oauth_connected: bool = false, oauth_email: str = "", oauth_redirect_uri: str = ""
-}
-/// The computer behind a device Thing. `status` is "pending" until the network's owner approves it, then "active". `folders` are
-/// where agents may work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
-pub struct Device { id: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
-pub const DEVICE_KIND: str = "device"
-/// Whether it keeps a Google account, which is the only kind that a server signs in to.
-pub fn Thing.is_google(t: Thing) -> bool { t.oauth_subtype == "oauth2" }
+/// A computer or phone. `status` is "pending" until the network's owner approves it, then "active". `folders` are where agents may
+/// work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
+pub struct Device { id: str, name: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
 pub fn Device.waits(d: Device) -> bool { d.status == "pending" }
 /// Whether it's a phone, which only signs what its person asks for and opens what is sealed to it. Nothing ever runs on one, so it
 /// isn't online or offline either.
 pub fn Device.only_signs(d: Device) -> bool { d.os == PHONE_OS }
 const PHONE_OS: str = "ios"
 /// This very phone as a device on the network that is open. The host says it, since the keys are in its Keychain. `id` is empty until
-/// the server knows the phone, and `fingerprint` until someone is signed in.
-@derive(Eq) pub struct OwnDevice { id: str = "", fingerprint: str = "" }
-@derive(Copy, Eq, Show) pub enum Enrolled { No, Waits, Yes }
-pub struct Helper { name: str, driver: str, status: str }
-/// A secret a thread asked for. The value never comes back here.
+/// the server knows the phone, and `fingerprint` until someone is signed in. `status` is the server's word for how it stands.
+@derive(Eq) pub struct OwnDevice { id: str = "", fingerprint: str = "", status: str = "" }
+
+/// A secret an agent asked for. The value never comes back here.
 pub struct Ask { id: str, label: str, allow: str }
-pub struct FileChange { path: str, added: u64, removed: u64, diff: str }
-@derive(Copy, Eq, Show) pub enum ToolState { Unknown, Running, Ok, Failed, Denied, Stopped }
-pub struct Tool { state: ToolState, title: str, ended_at: i64, exit_code: Option<i64>, input: str, output: str, omitted: bool, files: Vec<FileChange> }
-@derive(Copy, Eq, Show) pub enum Kind { Text, Thinking, Tool, Approval, Notice, Error }
-/// `id` stays the same between snapshots. Times are milliseconds since 1970, 0 when the server sent none.
-pub struct Message { id: str, role: str, kind: Kind, text: str, at: i64, tool: Option<Tool> }
+/// What a message in a channel is. `Step` is a line of the agent's own activity, which only shows when someone asks for it.
+@derive(Copy, Eq, Show) pub enum Kind { Said, Post, Error, Action, SignIn, Step }
+/// Something an agent did. `can` says whether it can be taken back, and `undone` whether it was.
+pub struct Done { id: str, can: bool, undone: bool }
+/// `id` stays the same between reads. `at` is in milliseconds since 1970, 0 when the server sent none. `url` and `site` say where to sign in.
+pub struct Message { id: str, kind: Kind, text: str, at: i64, done: Option<Done> = Option.None, site: str = "", url: str = "", step: str = "" }
 /// Something an agent waits to be allowed to do. `change` is a diff of what it would edit, or empty.
 pub struct Approval { id: str, tool: str, title: str, command: str, detail: str, change: str }
 pub struct Suggestion { label: str, note: str }
 pub struct Question { text: str, header: str, options: Vec<Suggestion>, many: bool }
 /// What an agent asked, which can be a few questions at once.
 pub struct Inquiry { id: str, questions: Vec<Question> }
-/// A message that waits for its turn. `note` says why, when it isn't only for the turn before it.
-pub struct Queued { id: str, text: str, at: i64, note: str }
-pub struct Thread {
-    id: str, workspace: str, title: str, driver: str, device: str, cwd: str, model: str, effort: str, mode: str
-    status: str, updated_at: i64, turn_started_at: i64, error: str, has_earlier: bool
-    live_text: str, live_thinking: str
-    messages: Vec<Message>, approvals: Vec<Approval>, inquiries: Vec<Inquiry>, queued: Vec<Queued>, helpers: Vec<Helper>, ask: Option<Ask>
-    /// Last time's snapshot only knows that it asked for a secret, not which.
-    asked_secret: bool
-    favorite: bool = false
+/// One part of the strip under a channel's name: who works on what, and how that goes.
+@derive(Eq) pub struct Work { label: str, provider: str, state: str }
+/// A channel: one agent to talk with. A head from the list has no messages; `whole` says that they came at least once.
+pub struct Channel {
+    id: str, name: str, driver: str, model: str, effort: str, device: str, mode: str = ""
+    status: str, updated_at: i64
+    items: Vec<Work> = [], watches: Vec<Work> = []
+    messages: Vec<Message> = [], has_earlier: bool = false, whole: bool = false
+    approvals: Vec<Approval> = [], inquiries: Vec<Inquiry> = [], ask: Option<Ask> = Option.None
+    /// Why a message hasn't gone out yet, or empty.
+    waiting_for: str = ""
 }
+/// The agent's activity in the open channel, and what it writes right now.
+pub struct Trace { channel: str = "", steps: Vec<Message> = [], text: str = "", thinking: str = "" }
+
 pub struct Model { id: str, title: str, efforts: Vec<str> }
 /// One agent on one device, and what it can be set to. `usual` is the model it takes when nobody picks one, or empty when
 /// only the agent knows.
 pub struct Agent { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model>, usual: str }
-/// Someone with a role in a workspace. An `inherited` role comes from a workspace above it.
-pub struct Member { workspace: str, name: str, role: str, inherited: bool }
-/// A thread or a Thing that can be brought back. `kind` is "thread" for the first, which has a `driver`.
-pub struct Archived { id: str, workspace: str, title: str, kind: str, driver: str = "", at: i64 = 0 }
-pub const THREAD_KIND: str = "thread"
-pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
+
+/// A Group with a Home. Nobody can change the Home of one that is `read_only` from here.
+@derive(Eq) pub struct Group { name: str, read_only: bool }
+/// An app's icon or a widget. `size` is "small", "medium" or "large" for a widget. `url` is only set for an app that is somewhere else.
+@derive(Eq) pub struct Tile { is_widget: bool = false, id: str, from: str = "", name: str = "", icon: str = "", size: str = "", url: str = "", available: bool = true }
+/// A page of a Group's Home. `index` is its place there, for the server.
+@derive(Eq) pub struct HomePage { group: str, index: u64, title: str, items: Vec<Tile> }
+/// A widget someone can put on a Home, and how large that can be. `every` is how many seconds what it shows holds.
+@derive(Eq) pub struct WidgetKind { id: str, from: str, name: str, sizes: Vec<str>, every: i64 }
+
+/// A Git-backed Plugin in a Group. `pin` is "signed", "update_ready" or "unsigned".
+pub struct Plugin { group: str, owner: str, repo: str, name: str, icon: str, host: str, branch: str, commit: str, running: str, pin: str, signed_by: str, read_only: bool, has_home: bool, faults: Vec<str>, logs: Vec<str> }
+pub fn Plugin.key(p: Plugin) -> str { "${p.group}/${p.owner}/${p.repo}" }
+pub struct CorePlugin { id: str, name: str, about: str, paths: Vec<str> }
+/// Whether a secret is there. What is in it never comes here.
+pub struct Saved { group: str, plugin: str, name: str, kind: str, there: bool, account: str, updated_at: i64 }
+pub fn Saved.key(s: Saved) -> str { "${s.group}/${s.plugin}/${s.name}" }
+/// Someone in a Group.
+pub struct Member { group: str, name: str, role: str }
 
 pub struct World {
     user: str = ""
@@ -79,14 +75,25 @@ pub struct World {
     is_owner: bool = true
     /// The command that connects a computer, for its terminal.
     connect_hint: str = ""
-    workspaces: Vec<Workspace> = []
-    things: Vec<Thing> = []
+    devices: Vec<Device> = []
     members: Vec<Member> = []
-    threads: Vec<Thread> = []
-    archived: Vec<Archived> = []
-    widgets: Vec<Widget> = []
     catalog: Vec<Agent> = []
+    /// What each channel's agent may do by itself, by the channel's id.
+    modes: Map<str, str> = Map.new<str, str>()
+    channels: Vec<Channel> = []
+    groups: Vec<Group> = []
+    dock: Vec<Tile> = []
+    pages: Vec<HomePage> = []
+    library: Vec<Tile> = []
+    widgets: Vec<WidgetKind> = []
+    /// What is wrong with a Group's Home, each with the name of the Group.
+    faults: Vec<(str, str)> = []
+    plugins: Vec<Plugin> = []
+    core: Vec<CorePlugin> = []
+    secrets: Vec<Saved> = []
 }
+/// The Group that is only this person. The Dock is on its Home.
+pub const YOU: str = "You"
 
 pub fn text_at(v: std.json.Value, key: str) -> str {
     let .Some(found) = v.get_first_view(key) else { return "" }
@@ -121,6 +128,7 @@ pub fn quoted(s: str) -> str {
     std.json.push_str(mut out, s)
     std.text.from_utf8_lossy(out.view_of())
 }
+fn list_of(items: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in items], ",")}]" }
 
 pub fn each<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
     let out: Vec<T> = []
@@ -129,113 +137,133 @@ pub fn each<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<
     }
     out
 }
-
-pub fn World.read(v: std.json.Value) -> World fails { Failure } {
-    if v.get_first_view("workspaces") is .None { fail Failure { message: "The server sent no workspaces" } }
-    let archived = each(v, "archived_threads", |r| Archived {
-        id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), kind: THREAD_KIND.clone(), driver: text_at(r, "driver"), at: number_at(r, "updated_at") ?? 0
-    })
-    for x in each(v, "archived_things", |r| Archived {
-        id: text_at(r, "id"), workspace: text_at(r, "workspace_id"), title: text_at(r, "title"), kind: text_at(r, "type_id"), at: number_at(r, "archived_at") ?? 0
-    }) { archived.push(x.clone()) }
-    // The last archived first, whichever it is.
-    archived.sort_by(|a, b| b.at.cmp(a.at))
-    let user = match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
-    let things = each(v, "things", |r| read_thing(r))
-    place_computers(v, user, mut things)
-    World {
-        user, things, connect_hint: text_at(v, "connect_hint")
-        is_owner: match v.get_first_view("user") { .Some(u) => flag_or(u, "is_owner", true), .None => true }
-        workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), kind: kind_of(r), icon: text_at(r, "icon")
-            home: each(r, "home", |p| HomePage { title: text_at(p, "title"), items: each(p, "items", |x| HomeItem { id: text_at(x, "id"), kind: text_at(x, "kind"), size: text_at(x, "size") }) })
-        })
-        members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
-        threads: each(v, "threads", |r| read_thread(r))
-        archived
-        widgets: each(v, "widgets", |r| Widget {
-            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
-            layout: match r.get_first_view("layout") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
-        })
-        catalog: each(v, "catalog", |r| Agent {
-            device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
-            // One that says nothing about it can be tried.
-            ready: r.get_first_view("ready") is .None || flag_at(r, "ready")
-            modes: [m.clone() for m in texts_at(r, "modes") if m != OLD_PLAN], usual: text_at(r, "default_model")
-            models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: texts_at(m, "efforts") })
-        })
-    }
-}
-
-fn kind_of(r: std.json.Value) -> str {
-    match text_at(r, "kind") { "folder" => FOLDER.clone(), "workspace" => "workspace", _ => if text_at(r, "parent").is_empty() { "workspace" } else { FOLDER.clone() } }
-}
-
-fn read_thing(r: std.json.Value) -> Thing {
-    let oauth = match r.get_first_view("oauth") { .Some(o) => o.to_owned(), .None => std.json.Value.Null }
-    Thing {
-        id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
-        url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
-        path: text_at(r, "path"), revision: number_at(r, "revision")
-        runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
-        favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
-        computer: if text_at(r, "type") == DEVICE_KIND { Option.Some(read_device(r)) } else { Option.None }
-        oauth_subtype: text_at(oauth, "subtype"), oauth_configured: flag_at(oauth, "configured"), oauth_connected: flag_at(oauth, "connected")
-        oauth_email: text_at(oauth, "email"), oauth_redirect_uri: text_at(oauth, "redirect_uri")
-    }
-}
-
-/// What a row says of a computer. Only "active" lets it be online, and one without a status is in already.
-fn read_device(r: std.json.Value) -> Device {
-    let (id, status) = (text_at(r, "device_id"), text_at(r, "status"))
-    if status.is_empty() { status = "active" }
-    let online = status == "active" && flag_at(r, "online")
-    Device {
-        id: if id.is_empty() { text_at(r, "id") } else { id }, os: text_at(r, "os"), arch: text_at(r, "arch"), status
-        online, fingerprint: text_at(r, "fingerprint")
-        drivers: texts_at(r, "drivers"), folders: texts_at(r, "folders"), is_owner: flag_at(r, "is_owner"), owner: ""
-    }
-}
-
-/// Says whose each computer is. One that this person has a say over, but whose Thing is in a Space they can't open, becomes a Thing
-/// without a place, so they can still approve or revoke it.
-fn place_computers(v: std.json.Value, user: str, mut things: Vec<Thing>) {
-    let grants = each(v, "grants", |g| (text_at(g, "device"), text_at(g, "subject"), text_at(g, "status")))
-    for (name, found) in each(v, "devices", |r| (text_at(r, "name"), read_device(r))) {
-        let d = found.clone()
-        d.is_owner = true
-        for g in grants { if g.0 == d.id { d.owner = g.1.clone(); d.is_owner = g.1 == user; if !g.2.is_empty() { d.status = g.2.clone() }; d.online = d.online && d.status == "active" } }
-        let known = false
-        for t in mut things { if t.computer is .Some(c) && c.id == d.id { known = true; let own = c.clone(); own.owner = d.owner.clone(); t.computer = .Some(own); break } }
-        if !known { things.push(Thing { id: d.id.clone(), workspace: "", kind: DEVICE_KIND.clone(), name: name.clone(), url: "", toml: "", device: "", private: false, computer: .Some(d) }) }
-    }
-}
-
 fn texts_at(v: std.json.Value, key: str) -> Vec<str> { each(v, key, |x| x.as_str() ?? "") }
 fn texts_in(v: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") } }
     out
 }
+fn first_text(v: std.json.Value, keys: [str]) -> str {
+    for i in 0..keys.len { let s = text_at(v, keys[i]); if !s.is_empty() { return s } }
+    ""
+}
+
+// --- Reading ---
+
+/// Who is signed in, the devices, and what each agent can be set to.
+pub fn World.take_snapshot(mut w: World, v: std.json.Value) fails { Failure } {
+    let .Some(user) = v.get_first_view("user") else { fail Failure { message: "The server sent no user" } }
+    w.user = text_at(user, "name")
+    w.is_owner = flag_or(user, "is_owner", true)
+    w.connect_hint = text_at(v, "connect_hint")
+    w.devices = read_devices(v, w.user)
+    // Nothing lists who is in a Group. The members of the shared place with its name are the closest the server says.
+    let places = each(v, "workspaces", |r| (text_at(r, "id"), text_at(r, "name"), text_at(r, "parent")))
+    let members: Vec<Member> = []
+    for (place, m) in each(v, "members", |r| (text_at(r, "workspace"), Member { group: "", name: text_at(r, "name"), role: text_at(r, "role") })) {
+        for p in places { if p.0 == place && p.2.is_empty() { members.push(Member { group: p.1.clone(), ..m.clone() }) } }
+    }
+    w.members = move members
+    w.catalog = each(v, "catalog", |r| Agent {
+        device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
+        // One that says nothing about it can be tried.
+        ready: flag_or(r, "ready", true)
+        modes: [m.clone() for m in texts_at(r, "modes") if m != OLD_PLAN], usual: text_at(r, "default_model")
+        models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: texts_at(m, "efforts") })
+    })
+    let modes = Map.new<str, str>()
+    for x in each(v, "threads", |r| (text_at(r, "id"), mode_of(text_at(r, "mode")))) { if !x.1.is_empty() { modes.insert(x.0.clone(), x.1.clone()) } }
+    w.modes = move modes
+}
+
+/// Every device, with whose it is. What an agent may do on one is in its own row of `things`.
+fn read_devices(v: std.json.Value, user: str) -> Vec<Device> {
+    let own = [r.1.clone() for r in each(v, "things", |r| (text_at(r, "type") == "device", read_device(r))) if r.0]
+    let grants = each(v, "grants", |g| (text_at(g, "device"), text_at(g, "subject"), text_at(g, "status")))
+    let out: Vec<Device> = []
+    for found in each(v, "devices", |r| read_device(r)) {
+        let d = found.clone()
+        d.is_owner = true
+        for x in own { if x.id == d.id { d.arch = x.arch.clone(); d.drivers = x.drivers.clone(); d.folders = x.folders.clone(); if d.fingerprint.is_empty() { d.fingerprint = x.fingerprint.clone() } } }
+        for g in grants { if g.0 == d.id { d.owner = g.1.clone(); d.is_owner = g.1 == user; if !g.2.is_empty() { d.status = g.2.clone() } } }
+        d.online = d.online && d.status == "active"
+        // One that was shut out can't come back, so nobody needs to see it.
+        if d.status != "revoked" { out.push(d) }
+    }
+    out
+}
+/// One without a status is in already.
+fn read_device(r: std.json.Value) -> Device {
+    let (id, status) = (text_at(r, "device_id"), text_at(r, "status"))
+    Device {
+        id: if id.is_empty() { text_at(r, "id") } else { id }, name: text_at(r, "name"), os: text_at(r, "os"), arch: text_at(r, "arch"), status: if status.is_empty() { "active" } else { status }
+        online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint"), drivers: texts_at(r, "drivers"), folders: texts_at(r, "folders"), is_owner: flag_at(r, "is_owner"), owner: ""
+    }
+}
+
+pub fn World.take_home(mut w: World, v: std.json.Value) fails { Failure } {
+    if v.get_first_view("groups") is .None { fail Failure { message: "The server sent no Home" } }
+    w.groups = each(v, "groups", |g| Group { name: text_at(g, "name"), read_only: flag_at(g, "read_only") })
+    w.dock = [t.1.clone() for t in each(v, "dock", |t| (text_at(t, "group"), read_tile(t))) if t.0 == YOU]
+    w.pages = each(v, "pages", |p| HomePage { group: text_at(p, "group"), index: count_at(p, "index"), title: text_at(p, "title"), items: each(p, "items", |t| read_tile(t)) })
+    w.library = each(v, "app_library", |t| read_tile(t))
+    w.widgets = each(v, "widgets", |x| WidgetKind { id: text_at(x, "id"), from: text_at(x, "group"), name: text_at(x, "name"), sizes: texts_at(x, "sizes"), every: number_at(x, "refresh_seconds") ?? 0 })
+    w.faults = each(v, "faults", |f| (text_at(f, "group"), "${text_at(f, "path")}: ${text_at(f, "error")}"))
+}
+fn read_tile(t: std.json.Value) -> Tile {
+    Tile { is_widget: text_at(t, "kind") == "widget", id: text_at(t, "id"), from: text_at(t, "from_group"), name: text_at(t, "name"), icon: text_at(t, "icon"), size: text_at(t, "size"), url: text_at(t, "url"), available: flag_or(t, "available", true) }
+}
+
+/// The list of channels. What was read of one before stays, with its new head.
+pub fn World.take_channels(mut w: World, v: std.json.Value) fails { Failure } {
+    if v.get_first_view("channels") is .None { fail Failure { message: "The server sent no channels" } }
+    let old = std.mem.replace(mut w.channels, [])
+    let next: Vec<Channel> = []
+    for head in each(v, "channels", |r| read_channel(r)) {
+        let one = head.clone()
+        for x in old {
+            if x.id != one.id || !x.whole { continue }
+            one = Channel { status: head.status.clone(), name: head.name.clone(), driver: head.driver.clone(), model: head.model.clone(), effort: head.effort.clone(), device: head.device.clone(), updated_at: head.updated_at, items: head.items.clone(), ..x.clone() }
+        }
+        next.push(one)
+    }
+    w.channels = move next
+}
+/// One channel with its messages.
+pub fn World.take_channel(mut w: World, v: std.json.Value) fails { Failure } {
+    if v.get_first_view("messages") is .None { fail Failure { message: "The server sent no messages" } }
+    let one = read_channel(v)
+    one.whole = true
+    if w.channel_ix(one.id) is .Some(i) { w.channels[i] = move one } else { w.channels.push(move one) }
+}
+
+pub fn World.take_plugins(mut w: World, v: std.json.Value) {
+    w.plugins = each(v, "git", |p| Plugin {
+        group: text_at(p, "group"), owner: text_at(p, "owner"), repo: text_at(p, "repo"), name: text_at(p, "name"), icon: text_at(p, "icon"), host: text_at(p, "host"), branch: text_at(p, "branch")
+        commit: text_at(p, "commit"), running: text_at(p, "running_commit"), pin: text_at(p, "pin"), signed_by: text_at(p, "signed_by"), read_only: flag_at(p, "read_only"), has_home: flag_at(p, "has_home")
+        faults: read_faults(p), logs: texts_at(p, "logs")
+    })
+    w.core = each(v, "core", |p| CorePlugin { id: text_at(p, "id"), name: text_at(p, "name"), about: text_at(p, "description"), paths: texts_at(p, "paths") })
+}
+/// What is wrong with a Plugin's files, each with the file it is in.
+fn read_faults(v: std.json.Value) -> Vec<str> { each(v, "faults", |f| { let path = text_at(f, "path"); if path.is_empty() { text_at(f, "error") } else { "$path: ${text_at(f, "error")}" } }) }
+
+pub fn World.take_secrets(mut w: World, v: std.json.Value) {
+    w.secrets = each(v, "secrets", |s| Saved { group: text_at(s, "group"), plugin: text_at(s, "plugin"), name: text_at(s, "name"), kind: text_at(s, "kind"), there: flag_at(s, "configured"), account: text_at(s, "account_label"), updated_at: number_at(s, "updated_at") ?? 0 })
+}
 
 /// A mode this app no longer offers. Servers and saved settings may still name it, and asking first is the closest to it.
 const OLD_PLAN: str = "plan"
 pub fn mode_of(mode: str) -> str { if mode == OLD_PLAN { "approval-required" } else { mode.clone() } }
 
-fn read_thread(r: std.json.Value) -> Thread {
-    let live = r.get_first_view("live")
-    let messages: Vec<Message> = []
-    if r.get_first_view("messages") is .Some(rows) {
-        for i in 0..rows.len() { if rows.at_view(i) is .Some(m) { messages.push(read_message(m, i)) } }
-    }
-    Thread {
-        id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), driver: text_at(r, "driver")
-        device: text_at(r, "device"), cwd: text_at(r, "cwd"), model: text_at(r, "model"), effort: text_at(r, "effort"), mode: mode_of(text_at(r, "mode"))
-        status: text_at(r, "status"), updated_at: number_at(r, "updated_at") ?? 0, turn_started_at: number_at(r, "turn_started_at") ?? 0
-        error: shown_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
-        live_text: match live { .Some(l) => text_at(l, "text"), .None => "" }
-        live_thinking: match live { .Some(l) => text_at(l, "thinking"), .None => "" }
-        messages
+fn read_channel(r: std.json.Value) -> Channel {
+    Channel {
+        id: text_at(r, "id"), name: text_at(r, "name"), driver: text_at(r, "provider"), model: text_at(r, "model"), effort: text_at(r, "effort"), device: text_at(r, "device")
+        status: text_at(r, "status"), updated_at: number_at(r, "updated_at") ?? 0
+        items: each(r, "status_items", |x| Work { label: text_at(x, "label"), provider: text_at(x, "provider"), state: text_at(x, "state") })
+        watches: each(r, "watches", |x| Work { label: first_text(x, ["label", "reason"]), provider: text_at(x, "provider"), state: text_at(x, "status") })
+        // Its activity is only read apart, for whoever wants to see it.
+        messages: [m.clone() for m in each(r, "messages", |m| read_message(m)) if m.kind != .Step], has_earlier: flag_at(r, "has_earlier")
         approvals: each(r, "approvals", |a| Approval {
             id: shown_at(a, "id"), tool: text_at(a, "tool"), title: text_at(a, "title"), command: shown_at(a, "command"), detail: shown_at(a, "detail")
             change: match a.get_first_view("detail") { .Some(d) => change_in(d, 0), .None => "" }
@@ -244,131 +272,30 @@ fn read_thread(r: std.json.Value) -> Thread {
             text: text_at(x, "question"), header: text_at(x, "header"), many: flag_at(x, "multi_select")
             options: each(x, "options", |o| Suggestion { label: text_at(o, "label"), note: text_at(o, "description") })
         }) })
-        queued: each(r, "queued", |q| Queued { id: shown_at(q, "id"), text: text_at(q, "text"), at: number_at(q, "at") ?? 0, note: text_at(q, "note") })
-        helpers: each(r, "subagents", |m| Helper { name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
         ask: match r.get_first_view("secret") {
             .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
             .None => Option.None
         }
-        asked_secret: flag_at(r, "asked_secret"), favorite: flag_at(r, "favorite")
+        waiting_for: text_at(r, "waiting_for")
     }
 }
 
-pub fn read_message(m: std.json.Value, i: u64) -> Message {
-    let id = shown_at(m, "id")
-    let role = text_at(m, "role")
-    let kind = match text_at(m, "kind") {
-        "text" => Kind.Text, "thinking" => Kind.Thinking, "tool" => Kind.Tool, "approval" => Kind.Approval, "notice" => Kind.Notice, "error" => Kind.Error
-        // An older server only sends roles.
-        _ => match role { "thinking" => Kind.Thinking, "tool" => Kind.Tool, "user" | "assistant" => Kind.Text, _ => Kind.Notice }
+pub fn read_message(m: std.json.Value) -> Message {
+    let meta = match m.get_first_view("meta") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    let kind = match text_at(m, "role") {
+        "user" => Kind.Said, "action" => Kind.Action, "signin" => Kind.SignIn, "activity" => Kind.Step
+        _ => if flag_at(meta, "error") { Kind.Error } else { Kind.Post }
     }
-    let text = text_at(m, "text")
-    let tool: Option<Tool> = .None
-    if kind == .Tool {
-        tool = .Some(match m.get_first_view("tool") {
-            .Some(t) => read_tool(t, text)
-            .None => Tool { state: .Unknown, title: text.clone(), ended_at: 0, exit_code: .None, input: "", output: "", omitted: false, files: [] }
-        })
-    }
-    Message { id: if id.is_empty() { "at-$i" } else { id }, role, kind, text, at: number_at(m, "at") ?? 0, tool }
-}
-
-fn read_tool(t: std.json.Value, text: str) -> Tool {
-    let title = text_at(t, "title")
-    if title.is_empty() { title = if text.is_empty() { text_at(t, "name") } else { text.clone() } }
-    Tool {
-        // Only "ok" is success. A word this app doesn't know must not look like it.
-        state: match text_at(t, "status") { "running" => .Running, "ok" => .Ok, "failed" => .Failed, "denied" => .Denied, "stopped" => .Stopped, _ => .Unknown }
-        title, ended_at: number_at(t, "ended_at") ?? 0, exit_code: number_at(t, "exit_code"), input: input_of(t)
-        output: shown_at(t, "output"), omitted: flag_at(t, "omitted")
-        files: files_of(t)
+    Message {
+        id: text_at(m, "id"), kind, text: text_at(m, "body"), at: number_at(m, "created_at") ?? 0
+        done: match m.get_first_view("action") { .Some(x) => Option.Some(Done { id: text_at(x, "id"), can: text_at(x, "undo_kind") != "none", undone: flag_at(x, "undone") }), .None => Option.None }
+        site: text_at(meta, "site"), url: text_at(meta, "url"), step: text_at(meta, "type")
     }
 }
 
-/// What went into a tool. A command reads better without the JSON around it.
-fn input_of(t: std.json.Value) -> str {
-    let input = match t.get_first_view("input") {
-        .Some(v) => match v.get_first_view("command") { .Some(c) => c.as_str() ?? shown_at(t, "input"), .None => shown_at(t, "input") }
-        .None => ""
-    }
-    if input == "{}" { "" } else { input }
-}
-
-fn files_of(t: std.json.Value) -> Vec<FileChange> {
-    each(t, "files", |f| FileChange { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
-}
-
-/// Takes away the last message and its error when the same words come again and no agent did anything with the first ones. That
-/// is what Retry sends, and people should see what they said once.
-fn drop_failed_try(mut out: Vec<Message>, said: str) {
-    let n = out.len()
-    let failed = false
-    while n > 0 && out[n - 1].kind is .Error | .Notice {
-        if out[n - 1].kind is .Error { failed = true }
-        n -= 1
-    }
-    if failed && n > 0 && out[n - 1].role == "user" && out[n - 1].text == said { out.truncate(n - 1) }
-}
-
-/// Makes messages of the frames of a transcript, as the server does for a snapshot. The frames from `before` on are on screen
-/// already, and here only say how the tools before them ended.
-pub fn read_frames(got: std.json.Value, before: i64) -> Vec<Message> {
-    let out: Vec<Message> = []
-    // The tools that still run, by their call. An approval names its request, and only that names the call.
-    let open: Vec<(str, u64)> = []
-    let asked: Vec<(str, str)> = []
-    let denied: Vec<str> = []
-    let .Some(rows) = got.get_first_view("frames") else { return out }
-    for i in 0..rows.len() {
-        let .Some(f) = rows.at_view(i) else { continue }
-        let (seq, role) = (number_at(f, "seq") ?? 0, text_at(f, "role"))
-        let .Some(c) = f.get_first_view("content") else { continue }
-        let (type_, id, at) = (text_at(c, "type"), text_at(c, "id"), number_at(c, "at") ?? 0)
-        if role == "tool" && type_ == "tool_end" {
-            let k = open.len()
-            // An agent can use an id again, so the last one is meant.
-            while k > 0 && open[k - 1].0 != id { k -= 1 }
-            if k == 0 { continue }
-            let place = open[k - 1].1
-            let no = denied.contains(id)
-            let title = match out[place].tool { .Some(t) => t.title.clone(), .None => "" }
-            let input = match out[place].tool { .Some(t) => t.input.clone(), .None => "" }
-            out[place].tool = .Some(Tool { state: if flag_at(c, "ok") { .Ok } else if no { .Denied } else { .Failed }, title, ended_at: at, exit_code: number_at(c, "exit_code"), input, output: shown_at(c, "output"), omitted: false, files: files_of(c) })
-            open = [open[n].clone() for n in 0..open.len() if n != k - 1]
-            denied.retain(|x| x != id)
-            continue
-        }
-        if role == "tool" {
-            if seq >= before { continue }
-            let title = first_text(c, ["title", "text", "name"])
-            if title.is_empty() { title = "tool" }
-            let runs = type_ == "tool_start"
-            if runs { open.push((id, out.len())) }
-            out.push(Message { id: "$seq", role, kind: .Tool, text: title.clone(), at, tool: .Some(Tool { state: if runs { .Unknown } else { .Ok }, title, ended_at: 0, exit_code: .None, input: input_of(c), output: "", omitted: false, files: [] }) })
-            continue
-        }
-        match type_ {
-            "approval_request" => { asked.push((id, text_at(c, "tool_id"))); continue }
-            "approval_answer" => { if !flag_at(c, "allow") { for x in asked { if x.0 == id { denied.push(x.1.clone()) } } }; continue }
-            "approval_closed" | "question_request" | "question_answer" => continue
-            _ => ()
-        }
-        // Nothing runs on after its turn.
-        if role == "user" || type_ == "done" || type_ == "error" {
-            for x in open { if out[x.1].tool is .Some(t) { let over = t.clone(); over.state = if denied.contains(x.0) { .Denied } else { .Stopped }; over.ended_at = at; out[x.1].tool = .Some(over) } }
-            open = []
-            asked = []
-            denied = []
-        }
-        if seq >= before { continue }
-        let why = text_at(c, "error")
-        let text = if why.is_empty() { first_text(c, ["text", "name"]) } else { why.clone() }
-        if text.is_empty() { continue }
-        let kind = if !why.is_empty() { Kind.Error } else { match role { "user" | "assistant" => Kind.Text, "thinking" => Kind.Thinking, _ => Kind.Notice } }
-        if role == "user" { drop_failed_try(mut out, text) }
-        out.push(Message { id: "$seq", role, kind, text, at, tool: .None })
-    }
-    out
+pub fn read_trace(channel: str, v: std.json.Value) -> Trace {
+    let live = match v.get_first_view("live") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
+    Trace { channel: channel.clone(), steps: [m.clone() for m in each(v, "messages", |m| read_message(m)) if m.kind == .Step], text: text_at(live, "text"), thinking: text_at(live, "thinking") }
 }
 
 fn count_at(v: std.json.Value, key: str) -> u64 { std.num.max(number_at(v, key) ?? 0, 0).to_u64() }
@@ -376,11 +303,6 @@ fn count_at(v: std.json.Value, key: str) -> u64 { std.num.max(number_at(v, key) 
 // --- What an edit would change ---
 
 const EDITS_DEEP: u64 = 4
-
-fn first_text(v: std.json.Value, keys: [str]) -> str {
-    for i in 0..keys.len { let s = text_at(v, keys[i]); if !s.is_empty() { return s } }
-    ""
-}
 
 /// The edits in a tool's input as one diff, whichever agent wrote it, or empty when it isn't about files.
 pub fn change_in(v: std.json.Value, deep: u64) -> str {
@@ -426,12 +348,6 @@ pub fn line_diff(old: str, new: str) -> str {
     for i in head..b.len() - tail { out.push("+${b[i]}") }
     for i in a.len() - tail..a.len() { out.push(" ${a[i]}") }
     std.text.join(out, "\n")
-}
-
-/// Whether the server can give this message by its id. Only what is in the transcript has a number.
-pub fn Message.numbered(m: Message) -> bool { 
-    for i in 0..m.id.len() { if m.id.byte(i) < 48 || m.id.byte(i) > 57 { return false } }
-    !m.id.is_empty()
 }
 
 /// `s` as one line, with a single space between its words.
@@ -575,192 +491,18 @@ const LABEL: str = "@@ "
 const EVERY: str = ", every match"
 const PATH_KEYS: [str; 4] = ["file_path", "path", "filePath", "notebook_path"]
 
-/// The text of a Thing that is mostly text, such as instructions for agents, or empty. A signed one has it in what
-/// was signed.
-pub fn Thing.note(t: Thing) -> str {
-    if t.kind != "agents-md" && t.kind != "agent-skill" && t.kind != "file" { return "" }
-    let v = try { toml.parse(t.toml)? } catch { _ => return "" }
-    if v.get("signed") is .Some(signed) && signed.get("payload") is .Some(payload) && payload.get_str("text") is .Some(s) { return s }
-    if t.kind == "file" { v.get_str("text") ?? v.get_str("content") ?? "" } else { v.get_str("text") ?? "" }
-}
+// --- Looking things up ---
 
-/// What stands over the Markdown of a skill between two lines of "---", for agents, and the Markdown itself. Of the first only the
-/// `description` is for people. A text without that is all Markdown.
-pub fn split_front(text: str) -> (str, str) {
-    let whole = text.replace("\r\n", "\n")
-    let rows = whole.split("\n")
-    if rows[0].trim() != "---" || rows.len() < 3 || !is_yaml_key(rows[1]) { return ("", text.clone()) }
-    let end: u64 = 1
-    while end < rows.len() && rows[end].trim() != "---" { end += 1 }
-    if end == rows.len() { return ("", text.clone()) }
-    let said: Vec<str> = []
-    let inside = false
-    for i in 1..end {
-        // A long one goes on over the next lines, which stand in.
-        if inside && !rows[i].trim().is_empty() && !rows[i].starts_with(" ") && !rows[i].starts_with("\t") { inside = false }
-        if inside { said.push(rows[i].trim()) }
-        if rows[i].starts_with("description:") {
-            inside = true
-            let first = rows[i]["description:".len()..rows[i].len()].trim()
-            if !["|", ">", "|-", ">-", "|+", ">+"].any({ x => x == first }) { said.push(first) }
-        }
-    }
-    let about = one_line(std.text.join(said, " "))
-    if about.len() > 1 && about.starts_with("\"") && about.ends_with("\"") { let inside: str = about[1..about.len() - 1].clone(); about = inside.replace("\\\"", "\"") }
-    else if about.len() > 1 && about.starts_with("'") && about.ends_with("'") { let inside: str = about[1..about.len() - 1].clone(); about = inside.replace("''", "'") }
-    (about, std.text.join([rows[i].clone() for i in end + 1..rows.len()], "\n").trim())
-}
-/// Whether a line starts with a name and a colon, as every setting in YAML does. A rule in Markdown can be followed by anything.
-fn is_yaml_key(row: str) -> bool {
-    let at = row.find(":") ?? return false
-    for i in 0..at { let c = row.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
-    at > 0
-}
-
-/// Which contents a text file has now, or empty for anything else. Its words themselves aren't in a snapshot.
-pub fn Thing.contents(t: Thing) -> str {
-    if t.kind != "file" { return "" }
-    let mime = t.setting("mime")
-    let is_text = mime.starts_with("text/") || mime == "image/svg+xml" || ["json", "toml", "yaml", "xml"].any({ x => mime == "application/$x" })
-    if is_text { t.setting("blob") } else { "" }
-}
-
-/// Whether the words of a Thing are to be read as they are, with every line whole, such as a script. Anything without a
-/// name for what it is, or that is called Markdown or text, is for people.
-pub fn Thing.is_code(t: Thing) -> bool {
-    if t.kind != "file" { return false }
-    let mime = t.setting("mime")
-    if !mime.is_empty() && mime != "text/plain" { return mime != "text/markdown" }
-    let name = t.file_name().lower()
-    let steps = name.split("/")
-    let parts = steps[steps.len() - 1].split(".")
-    if parts.len() < 2 { return false }
-    let last = parts[parts.len() - 1].clone()
-    !(last == "md" || last == "markdown" || last == "txt" || last == "text")
-}
-
-/// What a file is called where it lies, which has its ending.
-pub fn Thing.file_name(t: Thing) -> str { if t.path.is_empty() { t.name.clone() } else { t.path.clone() } }
-
-/// One of the words in a Thing's settings, or empty. They can also stand in a table that is called what the Thing is.
-fn Thing.setting(t: Thing, key: str) -> str {
-    let v = try { toml.parse(t.toml)? } catch { _ => return "" }
-    if v.get_str(key) is .Some(s) { return s }
-    for table in ["config", t.kind.clone(), "unit"] { if v.get(table) is .Some(x) && x.get_str(key) is .Some(s) { return s } }
-    ""
-}
-
-/// The system a Thing's device must have, such as "macos", or empty when any will do.
-pub fn Thing.system(t: Thing) -> str {
-    let v = try { toml.parse(t.toml)? } catch { _ => return "" }
-    if v.get("helper") is .Some(x) { x.get_str("platform") ?? "" } else { "" }
-}
-
-/// What there is to say about a Thing, each with its name. Its settings as they are written are not for people, so only
-/// the ones that mean something to them are here.
-pub fn Thing.facts(t: Thing) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    if t.private { return out }
-    let path = if t.path.is_empty() { t.setting("path") } else { t.path.clone() }
-    if !path.is_empty() { out.push(("Path", path)) }
-    // The address of a page of the server itself lets anyone in who has it.
-    let url = if t.url.starts_with("https://") || t.url.starts_with("http://") { t.url.clone() } else { t.setting("url") }
-    if url.starts_with("https://") || url.starts_with("http://") { out.push(("Address", url)) }
-    for (key, name) in [("engine", "Engine"), ("remote", "Remote"), ("branch", "Branch"), ("host", "Host"), ("command", "Command"), ("cwd", "Runs in"), ("cron", "Repeats"), ("timezone", "Time zone"), ("prompt", "Prompt"), ("driver", "Agent")] {
-        let s = t.setting(key)
-        if !s.is_empty() { out.push((name.clone(), match key { "driver" => driver_label(s), "engine" => engine_name(s), _ => s })) }
-    }
-    out
-}
-
-fn engine_name(engine: str) -> str { match engine.lower() { "sqlite" => "SQLite", "postgres" | "postgresql" => "PostgreSQL", "mysql" => "MySQL", _ => plain_words(engine) } }
-
-/// The folder that a repo is in on its device, or empty.
-pub fn Thing.folder(t: Thing) -> str { if t.kind != "repo" { "" } else if t.path.is_empty() { t.setting("path") } else { t.path.clone() } }
-
-/// How many things in a thread wait for a person.
-pub fn Thread.waiting(s: Thread) -> u64 {
-    let n = s.approvals.len() + s.inquiries.len() + (if s.ask is .Some(_) || s.asked_secret { 1u64 } else { 0u64 })
+/// How many things in a channel wait for a person.
+pub fn Channel.waiting(s: Channel) -> u64 {
+    let n = s.approvals.len() + s.inquiries.len() + (if s.ask is .Some(_) { 1u64 } else { 0u64 })
     if n == 0 && (s.status == "needs-approval" || s.status == "needs-input") { 1 } else { n }
 }
 /// Whether its turn is still open. One that waits for a person is: it can be stopped, and it goes on by itself.
-pub fn Thread.busy(s: Thread) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
-
-/// Thread indexes for the list: those that need a person, those at work, then the rest. The ones that failed come after the ones
-/// that wait for an answer. The newest is first in each, and threads without a time keep the server's order.
-pub fn World.ranked(w: World) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
-    let (needs, working, rest): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
-    let failed: Vec<u64> = []
-    let order = [i for i in 0..w.threads.len()]
-    order.sort_by(|a, b| w.threads[b].updated_at.cmp(w.threads[a].updated_at))
-    for i in order {
-        if w.threads[i].waiting() > 0 { needs.push(i) } else if w.threads[i].status == "failed" { failed.push(i) } else if w.threads[i].busy() { working.push(i) } else { rest.push(i) }
-    }
-    for i in failed { needs.push(i) }
-    (needs, working, rest)
-}
-
-/// Every workspace under its parent, with how deep it sits. One whose parent isn't here counts as a top one.
-pub fn World.tree(w: World) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    for i in 0..w.workspaces.len() {
-        if w.workspace_ix(w.workspaces[i].parent) is .None { w.branch(i, 0, mut out) }
-    }
-    out
-}
-fn World.branch(w: World, i: u64, depth: u64, mut out: Vec<(u64, u64)>) {
-    if depth > 12 { return }
-    out.push((i, depth))
-    for k in 0..w.workspaces.len() { if k != i && w.workspaces[k].parent == w.workspaces[i].id { w.branch(k, depth + 1, mut out) } }
-}
-
-/// The Spaces: every workspace at the top. One whose parent isn't here counts as one too, whatever its kind.
-pub fn World.spaces(w: World) -> Vec<u64> { [i for i in 0..w.workspaces.len() if w.workspace_ix(w.workspaces[i].parent) is .None] }
-/// The Space that a workspace is in, which is itself for one at the top.
-pub fn World.space_of(w: World, id: str) -> Option<u64> {
-    let at = w.workspace_ix(id)?
-    for _ in 0..13 {
-        let .Some(up) = w.workspace_ix(w.workspaces[at].parent) else { return .Some(at) }
-        at = up
-    }
-    .None
-}
-pub fn World.is_space(w: World, id: str) -> bool { w.workspace_ix(id) is .Some(i) && w.workspace_ix(w.workspaces[i].parent) is .None }
-
-/// The workspace that lists something: the one it is in, or the one of the thread it is in. What waits for this person must be
-/// somewhere they can see it, so without a workspace they can open it is in the first Space.
-pub fn World.home_of(w: World, workspace: str, waits: bool) -> str {
-    if w.workspace_ix(workspace) is .Some(_) { return workspace.clone() }
-    if w.thread_ix(workspace) is .Some(i) { return w.threads[i].workspace.clone() }
-    let spaces = w.spaces()
-    if waits && !spaces.is_empty() { w.workspaces[spaces[0]].id.clone() } else { workspace.clone() }
-}
-pub fn World.thread_home(w: World, s: Thread) -> str { w.home_of(s.workspace, s.waiting() > 0) }
-pub fn World.thing_home(w: World, t: Thing) -> str { w.home_of(t.workspace, w.asks(t)) }
-
-/// Whether `id` is the workspace `top` or somewhere in it.
-pub fn World.inside(w: World, id: str, top: str) -> bool {
-    let at = id.clone()
-    for _ in 0..13 {
-        if at == top { return true }
-        let .Some(i) = w.workspace_ix(at) else { return false }
-        at = w.workspaces[i].parent.clone()
-    }
-    false
-}
-
-/// "ptc / Claims"
-pub fn World.path(w: World, id: str) -> str {
-    let names: Vec<str> = []
-    let at = id.clone()
-    while w.workspace_ix(at) is .Some(i) {
-        names.push(w.workspaces[i].name.clone())
-        if names.len() > 12 { break }
-        at = w.workspaces[i].parent.clone()
-    }
-    names.reverse()
-    std.text.join(names, " / ")
-}
+pub fn Channel.busy(s: Channel) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
+/// Whether anything of it is at work now: its own agent, or one that it gave work to.
+pub fn Channel.works(s: Channel) -> bool { s.status == "running" || s.status == "queued" || s.items.any({ x => x.works() }) || s.watches.any({ x => x.works() }) }
+pub fn Work.works(x: Work) -> bool { ["working", "running", "queued"].any({ s => s == x.state.lower() }) }
 
 /// What a driver can be set to on a device, or on any device when that one said nothing.
 pub fn World.agent(w: World, driver: str, device: str) -> Option<u64> {
@@ -773,38 +515,22 @@ pub fn World.agent(w: World, driver: str, device: str) -> Option<u64> {
     other
 }
 
-pub fn World.workspace_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.workspaces.len() { if w.workspaces[i].id == id { return .Some(i) } }
+pub fn World.channel_ix(w: World, id: str) -> Option<u64> { w.channels.find_index({ x => x.id == id }) }
+pub fn World.device_ix(w: World, id: str) -> Option<u64> { w.devices.find_index({ x => x.id == id }) }
+pub fn World.device_name(w: World, id: str) -> str { match w.device_ix(id) { .Some(i) => w.devices[i].name.clone(), .None => id.clone() } }
+/// An app that this person can open.
+pub fn World.app(w: World, id: str) -> Option<Tile> {
+    for t in w.library { if t.id == id { return .Some(t.clone()) } }
+    for t in w.dock { if t.id == id && t.available { return .Some(t.clone()) } }
+    for p in w.pages { for t in p.items { if t.id == id && !t.is_widget && t.available { return .Some(t.clone()) } } }
     .None
 }
-pub fn World.thing_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.things.len() { if w.things[i].id == id { return .Some(i) } }
-    .None
-}
-pub fn World.thread_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.threads.len() { if w.threads[i].id == id { return .Some(i) } }
-    .None
-}
-/// The Thing of a computer, by the computer's id.
-pub fn World.device_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.things.len() { if w.things[i].computer is .Some(d) && d.id == id { return .Some(i) } }
-    .None
-}
-pub fn World.device_name(w: World, id: str) -> str { match w.device_ix(id) { .Some(i) => w.things[i].name.clone(), .None => id.clone() } }
 
-/// Whether this person may shut a computer out: it is their own, or they own the network. A role where it is doesn't give that.
+/// Whether this person may shut a device out: it is their own, or they own the network.
 pub fn World.has_say(w: World, d: Device) -> bool { d.is_owner || w.is_owner }
-/// Whether a computer waits for this very person to approve it, which only the network's owner can.
-pub fn World.asks(w: World, t: Thing) -> bool { w.is_owner && t.computer is .Some(d) && d.waits() }
-/// The computers that do.
-pub fn World.asking(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.asks(w.things[i])] }
-
-/// The computers that threads and apps can be set to run on, as indexes of their Things.
-pub fn World.computers(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.things[i].computer is .Some(d) && d.status == "active" && !d.only_signs() && w.has_say(d)] }
-/// Whether this phone is a device here. Each one waits for the network's owner at first, also while no snapshot has it yet.
-pub fn World.enrolled(w: World, own: OwnDevice) -> Enrolled {
-    if own.id.is_empty() { return .No }
-    if w.device_ix(own.id) is .Some(i) && w.things[i].computer is .Some(d) && d.status == "active" { .Yes } else { .Waits }
-}
+/// Whether a device waits for this very person to approve it, which only the network's owner can.
+pub fn World.asks(w: World, d: Device) -> bool { w.is_owner && d.waits() }
+/// The computers that agents can run on, as indexes of the devices.
+pub fn World.computers(w: World) -> Vec<u64> { [i for i in 0..w.devices.len() if w.devices[i].status == "active" && !w.devices[i].only_signs() && w.has_say(w.devices[i])] }
 /// Whether the computer with this id is there now.
-pub fn World.is_online(w: World, id: str) -> bool { w.device_ix(id) is .Some(i) && w.things[i].computer is .Some(d) && d.online }
+pub fn World.is_online(w: World, id: str) -> bool { w.device_ix(id) is .Some(i) && w.devices[i].online }

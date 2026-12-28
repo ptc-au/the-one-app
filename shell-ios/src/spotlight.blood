@@ -1,0 +1,53 @@
+/// The search over Home, for apps, channels, Plugins and Groups. The last row asks the agent.
+namespace one.shell_ios
+
+/// How many of each kind show.
+const FOUND: u64 = 5
+
+fn spotlight(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let word = up_to(v, 15.0, BAR_MOST)
+    let out = v.measure_text("Cancel", font(v, word)) + 20.0
+    v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: SIDE, top: 6.0, right: SIDE - 10.0, bottom: 6.0 } }) { mut v =>
+        field(a, mut v, "search", "Search", a.search, w - out + 10.0, .Search)
+        v.stack("leave", ui.Box { w: px(out), h: px(TOUCH) }) { mut v =>
+            press(mut v, "Cancel", ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .LeaveSearch)
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Cancel", T1, word) } }
+        }
+    }
+    banners(a, mut v, false)
+    v.scroll("found", list_box(a)) { mut v =>
+        let want = a.search.trim()
+        if want.is_empty() {
+            let some = [a.world.library[i].clone() for i in 0..std.num.min(a.world.library.len(), COLUMNS * 2)]
+            v.spacer("up", px(1.0), px(8.0))
+            grid(a, mut v, some, false)
+            return
+        }
+        let apps = best([((match_of(want, t.name, t.from)), t.clone()) for t in a.world.library])
+        if !apps.is_empty() { caption(mut v, "apps", "Apps") }
+        for t in apps { found_row(mut v, "app-${t.id}", t.name, t.from, w, .OpenApp { id: t.id.clone() }) { mut v => app_icon(mut v, "i", t, 24.0) } }
+        let channels = best([(match_of(want, s.name, ""), s.clone()) for s in a.world.channels])
+        if !channels.is_empty() { caption(mut v, "channels", "Channels") }
+        for s in channels { found_row(mut v, "channel-${s.id}", shown_name(s.name), channel_word(s).0, w, .OpenChannel { id: s.id.clone() }) { mut v => provider_icon(mut v, "i", s.driver) } }
+        let plugins = best([(match_of(want, p.name, "${p.owner}/${p.repo}"), p.clone()) for p in a.world.plugins])
+        if !plugins.is_empty() { caption(mut v, "plugins", "Plugins") }
+        for p in plugins { found_row(mut v, "plugin-${p.key()}", p.name, p.group, w, .Go { place: .Plugin, id: p.key() }) { mut v => icon(mut v, "i", "puzzlepiece.extension", ROW_ICON, T2) } }
+        let groups = best([(match_of(want, g.name, ""), g.clone()) for g in a.world.groups])
+        if !groups.is_empty() { caption(mut v, "groups", "Groups") }
+        for g in groups { found_row(mut v, "group-${g.name}", g.name, "", w, .ToGroup { name: g.name.clone() }) { mut v => icon(mut v, "i", if g.read_only { "lock" } else { "square.grid.2x2" }, ROW_ICON, T2) } }
+        v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
+        let ask = "Ask Agent \"$want\""
+        list_row(mut v, "ask", ask, "", 52.0, .AskAgent { text: want.clone() }) { mut v =>
+            lead_icon(mut v, "arrow.up.circle", BLUE)
+            line(mut v, "n", ask, w - ROW_LEAD, T1, BODY, ui.FACE_MEDIUM)
+        }
+    }
+}
+
+/// The ones that match, the best first.
+fn best<T: std.Clone>(found: Vec<(Option<u64>, T)>) -> Vec<T> {
+    let out: Vec<T> = []
+    for n in 0..5u64 { for x in found { if x.0 == .Some(n) && out.len() < FOUND { out.push(x.1.clone()) } } }
+    out
+}

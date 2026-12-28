@@ -1,7 +1,6 @@
 #import "DeviceKeys.h"
 #import "OnePQ.h"
 #import <Security/Security.h>
-#import <ctype.h>
 
 /// How the Keychain has them: both signing keys, both box keys, and then the device id as text.
 enum {
@@ -23,20 +22,6 @@ static NSString *hexOf(const uint8_t *bytes, size_t length) {
     NSMutableString *hex = [NSMutableString stringWithCapacity:length * 2];
     for (size_t i = 0; i < length; i++) [hex appendFormat:@"%02x", bytes[i]];
     return hex;
-}
-
-/// Nil when it isn't hex.
-static NSMutableData *bytesOf(NSString *hex) {
-    NSData *text = [hex dataUsingEncoding:NSASCIIStringEncoding];
-    if (!text || text.length % 2) return nil;
-    NSMutableData *out = [NSMutableData dataWithLength:text.length / 2];
-    const char *from = text.bytes;
-    uint8_t *to = out.mutableBytes;
-    for (NSUInteger i = 0; i < text.length; i++) {
-        if (!isxdigit(from[i])) return nil;
-        to[i / 2] = (uint8_t)(to[i / 2] << 4 | digittoint(from[i]));
-    }
-    return out;
 }
 
 static NSString *hashOf(NSData *data) {
@@ -81,6 +66,7 @@ static NSString *hashOf(NSData *data) {
 - (instancetype)initWithKept:(NSData *)kept server:(NSString *)server {
     if (!(self = [super init])) return nil;
     _server = [server copy];
+    _status = @"";
     _keys = [kept subdataWithRange:NSMakeRange(0, kKeysLength)];
     _deviceID = [[NSString alloc] initWithData:[kept subdataWithRange:NSMakeRange(kKeysLength, kept.length - kKeysLength)] encoding:NSUTF8StringEncoding] ?: @"";
     const uint8_t *at = _keys.bytes;
@@ -108,32 +94,8 @@ static NSString *hashOf(NSData *data) {
     return one_pq_hybrid_sign(secret, message.bytes, message.length, signature.mutableBytes) == ONE_PQ_OK ? signature : nil;
 }
 
-- (NSData *)openVaultSealedHex:(NSString *)hex {
-    NSData *sealed = bytesOf(hex);
-    if (sealed.length < ONE_PQ_SEAL_OVERHEAD) return nil;
-    NSMutableData *opened = [NSMutableData dataWithLength:sealed.length - ONE_PQ_SEAL_OVERHEAD];
-    const uint8_t *secret = (const uint8_t *)_keys.bytes + kBoxSecret;
-    int32_t done = one_pq_xwing_open(secret, ONE_PQ_BOX_SECRET_LEN, sealed.bytes, sealed.length, opened.mutableBytes, opened.length, NULL);
-    return done == ONE_PQ_OK ? opened : nil;
-}
-
-/// `purpose` in `core/vault/src/lib.blood` writes the first line.
-- (NSString *)openSecret:(NSDictionary *)record {
-    id hex = record[@"sealed_hex"];
-    NSData *opened = [hex isKindOfClass:NSString.class] ? [self openVaultSealedHex:hex] : nil;
-    NSString *text = opened ? [[NSString alloc] initWithData:opened encoding:NSUTF8StringEncoding] : nil;
-    NSString *start = @"one.core.vault.v1 ";
-    NSRange end = text ? [text rangeOfString:@"\n" options:NSLiteralSearch] : NSMakeRange(NSNotFound, 0);
-    if (end.location == NSNotFound || ![text hasPrefix:start]) return nil;
-    NSString *line = [text substringWithRange:NSMakeRange(start.length, end.location - start.length)];
-    id purpose = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    NSMutableArray *said = [NSMutableArray array];
-    for (NSString *key in @[@"owner_key_id", @"group_id", @"plugin_key", @"name", @"kind"]) [said addObject:record[key] ?: NSNull.null];
-    return [purpose isEqual:said] ? [text substringFromIndex:NSMaxRange(end)] : nil;
-}
-
 - (void)signRequest:(NSMutableURLRequest *)request {
-    if (!_deviceID.length) return;
+    if (!_deviceID.length || ![_status isEqual:@"active"]) return;
     NSURLComponents *url = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:YES];
     NSString *path = url.percentEncodedQuery ? [NSString stringWithFormat:@"%@?%@", url.percentEncodedPath, url.percentEncodedQuery] : url.percentEncodedPath;
     NSString *now = [NSString stringWithFormat:@"%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];

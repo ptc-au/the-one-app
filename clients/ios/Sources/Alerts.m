@@ -138,37 +138,37 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
     [UNUserNotificationCenter.currentNotificationCenter setBadgeCount:n withCompletionHandler:nil];
 }
 
-- (void)heard:(NSData *)snapshot {
+- (void)heard:(NSData *)channels {
     if (!self.isOn) { [kept() removeObjectForKey:kLast]; return; }
     NSData *was = [kept() dataForKey:kLast] ?: NSData.data;
-    uint64_t n = blood_ios_alerts(was.bytes, was.length, snapshot.bytes, snapshot.length, NULL, 0);
+    uint64_t n = blood_ios_alerts(was.bytes, was.length, channels.bytes, channels.length, NULL, 0);
     if (!n) return;
     NSMutableData *now = [NSMutableData dataWithLength:n];
-    if (blood_ios_alerts(was.bytes, was.length, snapshot.bytes, snapshot.length, now.mutableBytes, now.length) != n || [now isEqual:was]) return;
+    if (blood_ios_alerts(was.bytes, was.length, channels.bytes, channels.length, now.mutableBytes, now.length) != n || [now isEqual:was]) return;
     [kept() setObject:now forKey:kLast];
     [self showBadge];
     // Someone who looks at the app sees it there.
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) return;
     id news = [self last][@"news"];
     if ([news isKindOfClass:NSArray.class]) for (id each in news) {
-        NSString *thread = textIn(each, @"thread");
-        if (!thread) continue;
+        NSString *channel = textIn(each, @"channel");
+        if (!channel) continue;
         UNMutableNotificationContent *said = [[UNMutableNotificationContent alloc] init];
         said.title = textIn(each, @"title") ?: @"";
         said.body = textIn(each, @"body") ?: @"";
         said.sound = UNNotificationSound.defaultSound;
-        said.threadIdentifier = thread;
-        said.userInfo = @{@"thread": thread};
-        // The newest word about a thread takes the place of the one before.
-        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:thread content:said trigger:nil];
+        said.threadIdentifier = channel;
+        said.userInfo = @{@"channel": channel};
+        // The newest word about a channel takes the place of the one before.
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:channel content:said trigger:nil];
         [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
     }
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response withCompletionHandler:(void (^)(void))done {
     (void)center;
-    NSString *thread = textIn(response.notification.request.content.userInfo, @"thread");
-    if (thread && self.opened) self.opened(thread); else _waiting = thread;
+    NSString *channel = textIn(response.notification.request.content.userInfo, @"channel");
+    if (channel && self.opened) self.opened(channel); else _waiting = channel;
     done();
 }
 
@@ -191,7 +191,7 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
     [self linger];
 }
 
-/// Looks again until iOS wants the app to stop, or until no thread works any more.
+/// Looks again until iOS wants the app to stop, or until no channel works any more.
 - (void)linger {
     if (_more == UIBackgroundTaskInvalid) return;
     [self fetch:_token then:^(BOOL found) {
@@ -233,7 +233,7 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
 
 - (NSURLSessionTask *)fetch:(NSString *)token then:(void (^)(BOOL))then {
     NSString *server = [kept() stringForKey:kServer];
-    NSMutableURLRequest *request = server ? requestTo(server, @"/api/shell/snapshot?active=", token) : nil;
+    NSMutableURLRequest *request = server ? requestTo(server, @"/api/channels", token) : nil;
     if (!request) { then(NO); return nil; }
     NSURLSessionTask *task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         BOOL found = !error && ((NSHTTPURLResponse *)response).statusCode == 200 && [server isEqual:[kept() stringForKey:kServer]];

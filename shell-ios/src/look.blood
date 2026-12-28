@@ -17,7 +17,7 @@ pub const FILL3: u32 = 0x3a3a3a
 pub const LINE: u32 = 0x1c1c1c
 /// Around what floats or takes input, and nothing else.
 pub const RIM: u32 = 0x292929
-/// The bar at the end of the first screen and what is on Home, and the edge around those.
+/// The Dock and what is on Home, and the edge around those.
 pub const DOCK: u32 = 0x141414
 pub const DOCK_RIM: u32 = 0x262626
 pub const T1: u32 = 0xededed
@@ -25,7 +25,7 @@ pub const T2: u32 = 0xa0a0a0
 /// The third ink. Too faint on `FILL`.
 pub const EDGE: u32 = 0x858585
 pub const BAD: u32 = 0xf2857b
-/// Lines added, and an account that is connected. Nothing else says "all good".
+/// Something that is at work, that is saved or that is let in.
 pub const GOOD: u32 = 0x7cc596
 /// Links, and the status words that say something waits for a person.
 pub const BLUE: u32 = 0x60a5fa
@@ -166,61 +166,16 @@ pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32
 
 /// The name of a driver's own mark in the app's assets, or the SF Symbol of any other agent.
 pub fn provider_symbol(driver: str) -> str {
-    match driver { "claude-code" => "one-provider-claude", "antigravity" => "one-provider-antigravity", "codex" => "one-provider-codex", "opencode" => "one-provider-opencode", _ => "cpu" }
+    match driver { "claude-code" => "one-provider-claude", "antigravity" => "one-provider-antigravity", "codex" => "one-provider-codex", "opencode" => "one-provider-opencode", "pi" => "one-provider-pi", _ => "cpu" }
 }
 pub fn provider_icon(mut v: ui.View<Msg>, key: str, driver: str, size: f32 = ROW_ICON) {
     let name = provider_symbol(driver)
     if name == "cpu" { icon(mut v, key, name, size, 0xA78BFA) } else { v.system_symbol(key, name, size, size, ui.FACE_REGULAR, .Native {}) }
 }
 
-/// The icons a Space can have: the name the server knows, the SF Symbol, and what people call it.
-pub const SPACE_ICONS: [(str, str, str); 16] = [
-    ("home", "house", "Home"), ("briefcase", "briefcase", "Work"), ("users", "person.2", "Team"), ("heart", "heart", "Personal")
-    ("globe", "globe", "Web"), ("code", "chevron.left.forwardslash.chevron.right", "Code"), ("terminal", "terminal", "Terminal"), ("rocket", "paperplane", "Launch")
-    ("star", "star", "Favorites"), ("zap", "bolt", "Automation"), ("book-open", "book", "Docs"), ("flame", "flame", "Focus")
-    ("compass", "safari", "Explore"), ("coffee", "cup.and.saucer", "Lounge"), ("sparkles", "sparkles", "AI"), ("shield", "checkmark.shield", "Security")
-]
-/// The SF Symbol of a Space with this icon. Empty for one without an icon, or with one this app doesn't know.
-pub fn space_mark(icon: str) -> str {
-    for x in SPACE_ICONS { if x.0 == icon { return x.1.clone() } }
-    ""
-}
-/// The same, with the usual one for those.
-pub fn space_symbol(icon: str) -> str { let mark = space_mark(icon); if mark.is_empty() { "square.stack" } else { mark } }
-
-/// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says whether a file is code or prose.
-pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
-    if runtime == "blood" { return ("bolt.fill", 0xE06C75) }
-    match kind {
-        "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4ADE80), "file" => file_look(name), "folder" => ("folder", 0x60A5FA)
-        "agents-md" => ("book", 0xA78BFA), "agent-skill" => ("bolt", 0x818CF8), "terminal" => ("terminal", 0x4ADE80)
-        "database" => ("cylinder.split.1x2", 0x2DD4BF), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
-        "server-encrypted" | "e2e-encrypted" => ("lock", 0xF472B6), "schedule" => ("clock", 0x818CF8)
-        "workspace" => (space_symbol(""), T2)
-        // One in the archive. `device_look` knows how a computer that is here does.
-        "device" => ("desktopcomputer", EDGE)
-        // An app, also one of a type that a plugin brought.
-        _ => ("app.badge", 0x818CF8)
-    }
-}
-fn file_look(name: str) -> (str, u32) {
-    let parts = name.lower().split(".")
-    let code = "chevron.left.forwardslash.chevron.right"
-    match parts[parts.len() - 1] {
-        "ts" | "tsx" | "js" | "jsx" | "py" | "rs" | "blood" | "json" | "toml" | "yaml" | "yml" | "go" | "c" | "h" | "cpp" | "swift" | "css" | "html" | "sh" => (code, 0xCBD5E1)
-        _ => ("doc.text", 0xCBD5E1)
-    }
-}
-/// A link has the icon of its website, once the host has it, and a Space the one it was given.
-pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, name: str, runtime: str = "", size: f32 = ROW_ICON) {
-    if kind == "link" && a.favicons.contains(id) { v.system_symbol(key, "one-favicon:$id", size, size, ui.FACE_REGULAR, .Native {}); return }
-    if kind == "workspace" && a.world.workspace_ix(id) is .Some(i) { icon(mut v, key, space_symbol(a.world.workspaces[i].icon), size, T2); return }
-    let (symbol, rgb) = if kind == DEVICE_KIND && a.world.thing_ix(id) is .Some(i) && a.world.things[i].computer is .Some(d) { device_look(name, d) } else { kind_look(kind, name, runtime) }
-    icon(mut v, key, symbol, size, rgb)
-}
 /// The SF Symbol of a computer or phone and the colour of how it does. Nothing but its name says that one is a laptop.
-pub fn device_look(name: str, d: Device) -> (str, u32) {
-    let low = name.lower()
+pub fn device_look(d: Device) -> (str, u32) {
+    let low = d.name.lower()
     let symbol = if d.only_signs() { "iphone" } else if ["book", "laptop", "thinkpad", "surface"].any({ x => low.contains(x) }) { "laptopcomputer" } else { "desktopcomputer" }
     (symbol, if d.waits() { BLUE } else if d.online { ONLINE } else { EDGE })
 }
@@ -344,24 +299,6 @@ pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Ms
     }
 }
 
-/// What people call a type of Thing. One this app doesn't know keeps its own words.
-pub fn kind_label(kind: str) -> str {
-    match kind {
-        "link" => "Link", "repo" => "Code repository", "terminal" => "Terminal", "server-service" => "App", "device-service" => "App on a device"
-        "database" => "Database", "widget" => "Widget", "server-encrypted" => "Saved key", "e2e-encrypted" => "Private secret", "file" => "File"
-        "folder" => "Folder", "agents-md" => "Agent instructions", "agent-skill" => "Agent skill", "mcp-server" => "Agent tools"
-        "schedule" => "Schedule", _ => plain_words(kind)
-    }
-}
-
-/// The same in one short word, for the end of a row.
-pub fn kind_word(kind: str) -> str {
-    match kind {
-        "repo" => "Repo", "device-service" => "App", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agents-md" => "Instructions"
-        "agent-skill" => "Skill", "mcp-server" => "Tools", _ => kind_label(kind)
-    }
-}
-
 /// "agent-board" as "Agent board".
 pub fn plain_words(id: str) -> str { capital(id.replace("-", " ").replace("_", " ").replace(".", " ").trim()) }
 fn capital(s: str) -> str {
@@ -377,4 +314,85 @@ fn capital(s: str) -> str {
 /// What people call a driver. The server only sends its id. One it doesn't know keeps its own name.
 pub fn driver_label(driver: str) -> str {
     match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "pi" => "Pi", "acp" => "ACP", _ => driver.clone() }
+}
+
+// --- Lists ---
+
+/// Left and right of what a list holds, whose rows add their own `ROW_PAD`. So a pressed row stands out a little past
+/// its words. The list itself goes from edge to edge, so a swiped row leaves at the edge of the screen.
+const LIST_PAD: f32 = 8.0
+const ROW_PAD: f32 = 8.0
+/// How many models of an agent show before the rest fold away. A single one more shows as well,
+/// because the row that hides it would be as high.
+const SHOWN: u64 = 8
+fn folds(n: u64) -> bool { n > SHOWN + 1 }
+
+/// A row of a list that can be pressed. `value` is what a screen reader adds to `label`.
+fn list_row(mut v: ui.View<Msg>, key: str, label: str, value: str, h: f32, move msg: Msg, flags: u8 = 0, inside: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: tall(v, h), pad: ui.Insets.xy(LIST_PAD, 0.0) }) { mut v =>
+        press(mut v, label, ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, flags, move msg)
+        if !value.is_empty() { v.describe(flags, value) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => { v.decorative(); inside(mut v) } }
+    }
+}
+
+fn list_box(a: App) -> ui.Box { a.stretched(ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 32.0 + a.home_room() }) }
+
+/// The words over a group of rows.
+fn caption(mut v: ui.View<Msg>, key: str, name: str, rgb: u32 = T2) {
+    v.row(key, ui.Box { w: .Fill, h: tall(v, 38.0), align: .End, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 6.0 } }) { mut v => say(mut v, "t", name, rgb, 13.0, ui.FACE_MEDIUM) }
+}
+
+/// The icon at the start of a row, in a box that keeps the words of all rows in one line.
+fn lead(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) { v.row("lead", ui.Box { w: px(ROW_LEAD), h: .Hug }) { mut v => inside(mut v) } }
+/// A name over what there is to say about it.
+fn named(mut v: ui.View<Msg>, name: str, under: str, w: f32, rgb: u32, locked: bool = false) {
+    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v => { line(mut v, "n", name, if locked { w - 18.0 } else { w }, T1, BODY, ui.FACE_MEDIUM); if locked { icon(mut v, "l", "lock.fill", 11.0, EDGE) } } }
+        line(mut v, "u", under, w, rgb, 14.0)
+    }
+}
+fn lead_icon(mut v: ui.View<Msg>, symbol: str, rgb: u32) { v.row("lead", ui.Box { w: px(ROW_LEAD), h: .Hug }) { mut v => icon(mut v, "i", symbol, ROW_ICON, rgb) } }
+
+/// How well `name` answers a search: 0 when it is just that, 1 when it starts with it, 2 when each word starts one of its
+/// words, 3 when it only has them somewhere. 4 is for a match in `rest`, such as the Group something is in, and `.None` for no match.
+fn match_of(search: str, name: str, rest: str) -> Option<u64> {
+    let (low, want) = (name.trim().lower(), search.trim().lower())
+    if low == want { return .Some(0) }
+    if low.starts_with(want) { return .Some(1) }
+    let words = [x.clone() for x in want.split(" ") if !x.is_empty()]
+    let starts = low.replace("-", " ").replace("_", " ").replace("/", " ").replace(".", " ").split(" ")
+    if !words.any({ x => !starts.any({ s => s.starts_with(x) }) }) { return .Some(2) }
+    if !words.any({ x => !low.contains(x) }) { return .Some(3) }
+    let all = "$low ${rest.lower()}"
+    if words.any({ x => !all.contains(x) }) { .None } else { .Some(4) }
+}
+
+/// Something that a search found, and what it is.
+fn found_row(mut v: ui.View<Msg>, key: str, name: str, kind: str, w: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
+    list_row(mut v, key, name, kind, 52.0, move msg) { mut v =>
+        lead(mut v, mark)
+        line(mut v, "n", name, w - ROW_LEAD - 14.0 - v.measure_text(kind, font(v, 13.0)), T1, BODY, ui.FACE_MEDIUM)
+        v.space()
+        say(mut v, "k", kind, EDGE, 13.0)
+    }
+}
+
+/// Says that something waits for a person, where a word would be too much.
+fn blue_dot(mut v: ui.View<Msg>, rgb: u32 = BLUE) {
+    let st = v.style(ui.Style { radius: DOT / 2.0, bg: .Some(shade(v, rgb)) })
+    v.rect("dot", ui.Box { style: st, w: px(DOT), h: px(DOT) })
+}
+const DOT: f32 = 7.0
+
+/// A quiet row that shows what is under it after a tap. Answers whether it does now.
+fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str, symbol: str = "") -> bool {
+    let open = a.unfolded.contains(key)
+    list_row(mut v, key, name, if open { "Expanded" } else { "Collapsed" }, TOUCH, .Fold { key: key.clone() }) { mut v =>
+        if !symbol.is_empty() { lead(mut v) { mut v => icon(mut v, "i", symbol, ROW_ICON, EDGE) } }
+        say(mut v, "n", name, T2, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 11.0, EDGE)
+    }
+    open
 }

@@ -35,8 +35,8 @@ pub fn blood_ios_busy(handle: u64) -> bool { phone_busy(handle) }
 @export("blood_ios_deep")
 pub fn blood_ios_deep(handle: u64) -> bool { phone_deep(handle) }
 
-@export("blood_ios_thread")
-pub fn blood_ios_thread(handle: u64, mut out: [u8]) -> u64 { phone_thread(handle, mut out) }
+@export("blood_ios_reads")
+pub fn blood_ios_reads(handle: u64, mut out: [u8]) -> u64 { phone_reads(handle, mut out) }
 
 @export("blood_ios_slides")
 pub fn blood_ios_slides(handle: u64) -> bool { phone_slides(handle) }
@@ -63,4 +63,4 @@ pub fn blood_ios_safe(server: [u8]) -> bool { safe_for_secrets(std.text.from_utf
 pub fn blood_ios_sheets(handle: u64) -> u32 { phone_sheets(handle) }
 
 @export("blood_ios_alerts")
-pub fn blood_ios_alerts(was: [u8], snapshot: [u8], mut out: [u8]) -> u64 { give(alerts(std.text.from_utf8_lossy(was), std.text.from_utf8_lossy(snapshot)), mut out) }
+pub fn blood_ios_alerts(was: [u8], channels: [u8], mut out: [u8]) -> u64 { give(alerts(std.text.from_utf8_lossy(was), std.text.from_utf8_lossy(channels)), mut out) }

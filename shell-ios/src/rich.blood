@@ -139,10 +139,8 @@ fn read_parts(source: str) -> Vec<Part> {
 /// before. Of a run `b` is bold, `i` italic, `c` code, `s` struck out and `u` where it goes.
 pub fn picked_text(source: str, manner: Manner) -> str {
     if manner != .Reply && manner != .Thought { return "{\"lines\":[${picked_line("", [Ink { text: source.clone(), code: manner == .Mono }])}]}" }
-    let (about, body) = split_front(source)
     let lines: Vec<str> = []
-    if !about.is_empty() { lines.push(picked_line(",\"quiet\":true", [Ink { text: about }])) }
-    for p in read_parts(body) {
+    for p in read_parts(source) {
         let look = ",\"level\":${p.level},\"depth\":${p.depth},\"quotes\":${p.quotes},\"tight\":${p.tight},\"mark\":${quoted(p.mark)}"
         match p.shape {
             .Rule => ()

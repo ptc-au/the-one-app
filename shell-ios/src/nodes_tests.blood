@@ -1,0 +1,126 @@
+/// The screen of an app, as its own code says it is.
+namespace one.shell_ios
+
+const MAIL: str = "one/google:mail"
+/// A screen with one of each thing that an app can put on it.
+const AT_MAIL: str = r#"{"Col":{"gap":12,"children":[{"Text":{"text":"Inbox","size":"Title"}},"Divider",
+ {"Row":{"children":[{"Badge":{"text":"3 new","tone":"Accent"}},"Spacer",{"Icon":{"name":"envelope"}}]}},
+ {"Input":{"id":"find","value":"","placeholder":"Search mail"}},{"Toggle":{"id":"unread","label":"Only unread","on":true}},
+ {"Card":{"children":[{"Text":{"text":"Lunch on Friday?","tone":"Muted"}},{"Button":{"id":"reply:1","label":"Reply","kind":"Primary"}},{"Button":{"id":"drop:1","label":"Delete","kind":"Destructive","disabled":true}}]}},
+ {"List":{"children":[{"Text":{"text":"One"}},{"Text":{"text":"Two"}}]}}, {"Later":{"what":"this version doesn't know"}}]}}"#
+
+/// The method and input of the next call of the open screen, with its key kept in `key`.
+fn Host.called(t: Host) -> (str, str, str) {
+    let v = t.asks()
+    let body = match v.get_first_view("body") { .Some(b) => b.to_owned(), .None => std.json.Value.Null }
+    if !(v is .Null) { assert text_at(v, "path") == "/api/plugins/one/google/call" && text_at(v, "method") == "POST" && flag_at(v, "apart") && text_at(body, "app") == MAIL }
+    (text_at(v, "key"), text_at(body, "method"), match body.get_first_view("input") { .Some(x) => x.encode(), .None => "" })
+}
+/// Mail with its screen drawn. What it calls by itself when it opens is `list`.
+fn Host.mail(tree: str = AT_MAIL) -> Host needs { ui.WindowHost } {
+    let t = Host.ready()
+    t.tap("Mail")
+    assert t.says("Loading…") && t.shows("Back")
+    let (key, method, input) = t.called()
+    assert method == "ui_open" && input == "{}" && t.is_quiet()
+    t.answers(key, "{\"result\":{\"n\":0}}")
+    let (key, method, input) = t.called()
+    assert method == "ui_draw" && input == "{\"n\":0}"
+    t.answers(key, "{\"result\":$tree}")
+    let (key, method, input) = t.called()
+    assert method == "ui_on" && input == "{\"state\":{\"n\":0},\"msg\":{\"kind\":\"Open\",\"id\":\"\",\"text\":\"\",\"on\":false,\"result\":null}}"
+    t.answers(key, "{\"result\":{\"state\":{\"n\":1},\"calls\":[]}}")
+    let (key, method, _) = t.called()
+    assert method == "ui_draw"
+    t.answers(key, "{\"result\":$tree}")
+    assert t.is_quiet()
+    t
+}
+
+test "an app opens, draws what its code says, and hears what is done on it" {
+    provide { ui.WindowHost } {
+        let t = Host.mail()
+        for s in ["Inbox", "3 new", "Search mail", "Only unread", "Lunch on Friday?", "Reply", "Delete", "One", "Two"] { assert t.says(s) }
+        assert !t.says("this version") && t.disabled("Delete") && !t.disabled("Reply") && t.place("Reply").3 >= TOUCH
+        t.tap("Reply")
+        let (key, method, input) = t.called()
+        assert method == "ui_on" && input == "{\"state\":{\"n\":1},\"msg\":{\"kind\":\"Press\",\"id\":\"reply:1\",\"text\":\"\",\"on\":false,\"result\":null}}"
+        // What it wants called goes out, and what comes of that goes to it.
+        t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[{\"method\":\"send\",\"input\":{\"to\":\"Lee\"}}]}}")
+        let (send, method, input) = t.called()
+        assert method == "send" && input == "{\"to\":\"Lee\"}"
+        let (draw, method, _) = t.called()
+        assert method == "ui_draw"
+        t.answers(draw, "{\"result\":{\"Text\":{\"text\":\"Sending\"}}}")
+        assert t.says("Sending") && !t.says("Inbox")
+        t.answers(send, "{\"result\":{\"id\":7}}")
+        let (key, method, input) = t.called()
+        assert method == "ui_on" && input == "{\"state\":{\"n\":2},\"msg\":{\"kind\":\"Result\",\"id\":\"send\",\"text\":\"\",\"on\":false,\"result\":{\"id\":7}}}"
+        t.answers(key, "{\"result\":{\"state\":{\"n\":3},\"calls\":[{\"method\":\"send\"}]}}")
+        let (send, _, input) = t.called()
+        assert input == "{}"
+        let (draw, _, _) = t.called()
+        t.answers(draw, "{\"result\":\"Divider\"}")
+        t.refuses(send, "No network")
+        assert t.called().2.contains("\"msg\":{\"kind\":\"Failed\",\"id\":\"send\",\"text\":\"No network\",\"on\":false,\"result\":null}")
+    }
+}
+
+test "a switch says what it is now, and a field sends all of its text, the last of it only while the app is busy" {
+    provide { ui.WindowHost } {
+        let t = Host.mail()
+        t.tap("Only unread")
+        let (key, _, input) = t.called()
+        assert input.contains("\"kind\":\"Toggle\",\"id\":\"unread\",\"text\":\"\",\"on\":false")
+        t.tap("Search mail")
+        assert t.field().contains("\"kind\":\"line\"") && t.field().contains("\"label\":\"Search mail\"")
+        for s in ["l", "lu", "lunch"] { t.write(s) }
+        // Nothing more goes out until the app answered.
+        assert t.is_quiet() && t.draft() == "lunch"
+        t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":$AT_MAIL}")
+        let (key, _, input) = t.called()
+        assert input.contains("\"kind\":\"Input\",\"id\":\"find\",\"text\":\"lunch\"") && t.draft() == "lunch"
+        t.answers(key, "{\"result\":{\"state\":{\"n\":3},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":${AT_MAIL.replace("\"value\":\"\"", "\"value\":\"lunch\"")}}")
+        assert t.is_quiet() && t.draft() == "lunch"
+    }
+}
+
+test "an app that doesn't answer says why, with a way to try again, and one that was left isn't drawn" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Mail")
+        let (key, _, _) = t.called()
+        t.refuses(key, "This Plugin isn't running")
+        assert t.says("Couldn't open Mail") && t.says("This Plugin isn't running") && t.is_quiet()
+        t.tap("Try again")
+        let (key, method, _) = t.called()
+        assert method == "ui_open" && t.says("Loading…")
+        t.tap("Back")
+        t.answers(key, "{\"result\":{}}")
+        assert t.is_quiet() && t.shows("Calendar")
+        // The answer for the screen before doesn't reach the one that opened since.
+        t.tap("Mail")
+        t.answers(key, "{\"result\":{\"old\":true}}")
+        assert t.called().1 == "ui_open" && t.is_quiet()
+    }
+}
+
+test "a screen is as wide as the phone, whatever is in it, and one without an end is cut" {
+    provide { ui.WindowHost } {
+        let long = "word ".repeat(40)
+        let t = Host.mail("{\"Row\":{\"align\":\"Start\",\"children\":[{\"Text\":{\"text\":\"$long\"}},{\"Button\":{\"id\":\"a\",\"label\":\"$long\"}},{\"Button\":{\"id\":\"b\",\"label\":\"Go\"}}]}}")
+        for (w, scale) in [(320i32, "2.0"), (430, "1.0")] {
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            let (x, _, bw, _) = t.place("Go")
+            assert x > 0.0 && x + bw <= w.to_f32() - SIDE + 0.5
+        }
+        let deep = "{\"Card\":{\"children\":[".repeat(30)
+        let t = Host.mail("$deep{\"Text\":{\"text\":\"bottom\"}}${"]}}".repeat(30)}")
+        assert !t.says("bottom")
+        let many = Host.mail("{\"Col\":{\"children\":[${std.text.join(["{\"Text\":{\"text\":\"Row $i\"}}" for i in 0..3000], ",")}]}}")
+        assert many.says("Row 0") && !many.says("Row 2999")
+    }
+}

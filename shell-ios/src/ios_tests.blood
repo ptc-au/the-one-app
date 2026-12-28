@@ -1,55 +1,101 @@
-/// Drives the phone through the functions `ffi.blood` exports. Blood can't call an `@export` itself.
+/// Drives the phone through the functions `ffi.blood` exports, and plays the part of the host and the server. Blood can't call an
+/// `@export` itself.
 namespace one.shell_ios
 
-const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
-"workspaces":[{"id":"home","name":"Home","parent":"","private":false},{"id":"andre","name":"andre","parent":"","private":true},
- {"id":"ptc","name":"ptc","parent":"","private":false},{"id":"claims","name":"Claims","parent":"ptc","private":false}],
-"things":[
- {"id":"board","workspace":"home","type":"agent-board","name":"Agent Board","url":"/s/abc/board/","toml":"[unit]\ntype = \"agent-board\"\n","device":"","private":false},
- {"id":"gh","workspace":"home","type":"link","name":"GitHub","url":"https://github.com/","toml":"[unit]\ntype = \"link\"\n","device":"","private":false},
- {"id":"key","workspace":"home","type":"server-encrypted","name":"Relay token","url":"https://api.example.com","toml":"[unit]\ntype = \"server-encrypted\"\n","device":"","private":true},
- {"id":"db","workspace":"claims","type":"database","name":"claims.db","url":"","toml":"[unit]\ntype = \"database\"\n","device":"","private":false}],
-"members":[{"workspace":"claims","name":"Andre","role":"admin","inherited":true},{"workspace":"claims","name":"Priya","role":"member","inherited":false}],
+/// What the server gives, in the shapes that `core/server` writes.
+const AT_SNAPSHOT: str = r#"{"user":{"id":"u1","name":"Sam","is_owner":true},"connect_hint":"one device --server https://one.example.com",
+"workspaces":[{"id":"w1","name":"PTC","parent":""},{"id":"w2","name":"Family","parent":""}],
+"members":[{"workspace":"w1","name":"Sam","role":"admin","inherited":false},{"workspace":"w1","name":"Priya","role":"member","inherited":false}],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
- {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
-"grants":[{"id":"mac","device":"mac","subject":"Priya","scope":"enroll","status":"pending"},
- {"id":"linux","device":"linux","subject":"Andre","scope":"enroll","status":"active"}],
-"threads":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"claude-code","device":"linux","status":"waiting",
-  "messages":[{"role":"system","text":"Started"},{"role":"user","text":"Check the grants"},{"role":"assistant","text":"Each device now checks the owner's signature."}],
-  "subagents":[{"name":"Review","driver":"codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
- {"id":"s2","workspace":"ptc","title":"Match receipts","driver":"codex","device":"mac","status":"done","messages":[],"subagents":[],"secret":null}],
-"widgets":[{"id":"w1","workspace":"home","title":"Checks","layout":{"type":"column","children":[
-  {"type":"row","children":[{"type":"text","text":"v2","style":"title"},{"type":"spacer"},{"type":"badge","text":"3"}]},
-  {"type":"progress","value":0.7},{"type":"divider"},
-  {"type":"row_item","title":"December claim","subtitle":"Claims","unread":true,"action":"open:2"},
-  {"type":"button","title":"Run again","action":"rerun"}]}}]}"#
+ {"id":"mac","name":"MacBook Air","os":"macos","online":false,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"},
+ {"id":"phone","name":"Sam's iPhone","os":"ios","online":true,"fingerprint":"AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111"}],
+"things":[{"id":"linux","type":"device","name":"Linux Box","os":"linux","arch":"x86_64","online":true,"drivers":["claude-code","codex","antigravity","opencode","pi"],"folders":["/srv/code"]}],
+"grants":[{"id":"mac","device":"mac","subject":"Sam","scope":"enroll","status":"pending"},{"id":"linux","device":"linux","subject":"Sam","scope":"enroll","status":"active"}],
+"catalog":[{"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"modes":["full-access","approval-required"],"default_model":"claude-opus-5-6","models":[{"id":"claude-opus-5-6","title":"Claude Opus 5.6","efforts":["low","high","max"]},{"id":"claude-sonnet-5-6","title":"Claude Sonnet 5.6","efforts":["low","high"]}]},
+ {"device":"linux","driver":"codex","title":"Codex","ready":true,"modes":["full-access"],"models":[{"id":"gpt-5.6","title":"GPT-5.6","efforts":["medium","xhigh"]}]},
+ {"device":"linux","driver":"antigravity","title":"Antigravity","ready":true,"modes":["full-access"],"models":[{"id":"gemini-4","title":"Gemini 4","efforts":[]}]},
+ {"device":"linux","driver":"opencode","title":"OpenCode","ready":true,"modes":["full-access"],"models":[{"id":"glm-6","title":"GLM 6","efforts":[]}]},
+ {"device":"linux","driver":"pi","title":"Pi","ready":false,"problem":"Pi isn't signed in on Linux Box","modes":["full-access"],"models":[{"id":"pi-1","title":"Pi 1","efforts":[]}]}],
+"threads":[{"id":"general","mode":"full-access"},{"id":"claims","mode":"approval-required"}]}"#
+
+const AT_HOME: str = r#"{"groups":[{"name":"You","owner":"sam","repo":"personal","path":"home.blood","read_only":false},{"name":"Family","owner":"sam","repo":"family","path":"home.blood","read_only":false},{"name":"PTC","owner":"ptc","repo":"home","path":"home.blood","read_only":true}],
+"dock":[{"kind":"app","id":"ptc/claims","group":"You","from_group":"PTC","name":"Claims","icon":"receipt","size":"","url":"","available":true},{"kind":"app","id":"one/tasks","group":"You","from_group":"You","name":"Tasks","icon":"checklist","size":"","url":"","available":true}],
+"pages":[{"group":"You","index":0,"title":"Today","items":[
+  {"kind":"widget","id":"ptc/claims:claims","group":"You","from_group":"PTC","name":"Claims to approve","icon":"","size":"small","url":"","available":true},
+  {"kind":"app","id":"one/google:mail","group":"You","from_group":"You","name":"Mail","icon":"envelope","size":"","url":"","available":true},
+  {"kind":"app","id":"one/google:calendar","group":"You","from_group":"You","name":"Calendar","icon":"calendar","size":"","url":"","available":true},
+  {"kind":"app","id":"ptc/site","group":"You","from_group":"PTC","name":"Staff site","icon":"","size":"","url":"https://staff.example.com/","available":true},
+  {"kind":"app","id":"sam/old","group":"You","from_group":"You","name":"","icon":"","size":"","url":"","available":false},
+  {"kind":"widget","id":"one/tasks:today","group":"You","from_group":"You","name":"Today","icon":"","size":"medium","url":"","available":true}]},
+ {"group":"You","index":1,"title":"","items":[{"kind":"app","id":"one/cloudflare","group":"You","from_group":"You","name":"Cloudflare","icon":"cloud","size":"","url":"","available":true}]},
+ {"group":"Family","index":0,"title":"","items":[{"kind":"app","id":"sam/meals","group":"Family","from_group":"Family","name":"Meals","icon":"house","size":"","url":"","available":true}]},
+ {"group":"PTC","index":0,"title":"","items":[{"kind":"app","id":"ptc/claims","group":"PTC","from_group":"PTC","name":"Claims","icon":"receipt","size":"","url":"","available":true}]}],
+"app_library":[{"kind":"app","id":"ptc/claims","group":"","from_group":"PTC","name":"Claims","icon":"receipt","size":"","url":"","available":true},{"kind":"app","id":"one/tasks","group":"","from_group":"You","name":"Tasks","icon":"checklist","size":"","url":"","available":true},{"kind":"app","id":"one/google:mail","group":"","from_group":"You","name":"Mail","icon":"envelope","size":"","url":"","available":true},{"kind":"app","id":"one/google:calendar","group":"","from_group":"You","name":"Calendar","icon":"calendar","size":"","url":"","available":true},{"kind":"app","id":"ptc/site","group":"","from_group":"PTC","name":"Staff site","icon":"","size":"","url":"https://staff.example.com/","available":true},{"kind":"app","id":"one/cloudflare","group":"","from_group":"You","name":"Cloudflare","icon":"cloud","size":"","url":"","available":true},{"kind":"app","id":"sam/meals","group":"","from_group":"Family","name":"Meals","icon":"house","size":"","url":"","available":true}],
+"widgets":[{"id":"ptc/claims:claims","group":"PTC","name":"Claims to approve","sizes":["small","medium"],"refresh_seconds":300},{"id":"one/tasks:today","group":"You","name":"Today","sizes":["medium","large"],"refresh_seconds":60}],
+"faults":[],"revision":"r1"}"#
+
+const AT_CHANNELS: str = r#"{"channels":[
+ {"id":"general","name":"general","provider":"claude-code","model":"claude-opus-5-6","effort":"high","device":"linux","workspace":"w0","parent_channel_id":"","status":"running","status_items":[{"label":"Camera","provider":"claude-code","state":"working"}],"created_at":1766660000000,"updated_at":1766664900000},
+ {"id":"one-app","name":"one-app","provider":"codex","model":"gpt-5.6","effort":"","device":"linux","workspace":"w0","parent_channel_id":"","status":"idle","status_items":[],"created_at":1766660000000,"updated_at":1766664800000},
+ {"id":"claims","name":"claims","provider":"claude-code","model":"","effort":"","device":"linux","workspace":"w1","parent_channel_id":"","status":"idle","status_items":[],"created_at":1766660000000,"updated_at":1766664700000}]}"#
+
+/// The channel that `Host.agent` opens: what someone said, a post, something that can be undone and something that can't, and a sign-in.
+const AT_GENERAL: str = r#"{"id":"general","name":"general","provider":"claude-code","model":"claude-opus-5-6","effort":"high","device":"linux","workspace":"w0","parent_channel_id":"","status":"running","status_items":[{"label":"Camera","provider":"claude-code","state":"working"}],"created_at":1766660000000,"updated_at":1766664900000,
+"messages":[
+ {"id":"m1","role":"user","body":"Book the hall for Friday","meta":{},"created_at":1766664000000},
+ {"id":"m2","role":"post","body":"Booked **Hall B** from 6 to 9.","meta":{},"created_at":1766664100000},
+ {"id":"m3","role":"action","body":"Added the booking to your calendar","meta":{"action_id":"a1"},"created_at":1766664110000,"action":{"id":"a1","undo_kind":"mcp","undone":false}},
+ {"id":"m4","role":"action","body":"Sent the invite to 12 people","meta":{"action_id":"a2"},"created_at":1766664120000,"action":{"id":"a2","undo_kind":"none","undone":false}},
+ {"id":"m5","role":"signin","body":"To pay the deposit","meta":{"site":"bank.example.com","url":"https://bank.example.com/login"},"created_at":1766664130000}],
+"has_earlier":false,"watches":[{"child_id":"c1","device_id":"linux","label":"Phone tests","reason":"Runs the tests","provider":"codex","status":"working","updated_at":1766664900000}],"approvals":[],"questions":[],"secret":null,"waiting_for":""}"#
+
+const AT_PLUGINS: str = r#"{"plugins":[],"problems":[],"git":[
+ {"group":"You","owner":"sam","repo":"personal","name":"Personal","icon":"house","host":"artifacts","branch":"main","commit":"1111111aaaa","running_commit":"1111111aaaa","pin":"signed","signed_by":"Sam","read_only":false,"has_home":true,"faults":[],"logs":[]},
+ {"group":"PTC","owner":"ptc","repo":"claims","name":"Claims","icon":"receipt","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"3333333cccc","pin":"update_ready","signed_by":"","read_only":true,"has_home":false,"faults":[{"path":"plugin.toml","error":"no name"}],"logs":["ready"]}],
+"core":[{"id":"files","name":"Files","description":"Reads and writes files","paths":["core/files"]},{"id":"shell","name":"Shell","description":"","paths":[]},{"id":"c3","name":"Core 3","description":"","paths":[]},{"id":"c4","name":"Core 4","description":"","paths":[]},{"id":"c5","name":"Core 5","description":"","paths":[]},{"id":"c6","name":"Core 6","description":"","paths":[]},{"id":"c7","name":"Core 7","description":"","paths":[]},{"id":"c8","name":"Core 8","description":"","paths":[]},{"id":"c9","name":"Core 9","description":"","paths":[]},{"id":"c10","name":"Core 10","description":"","paths":[]}]}"#
 
 const WANTS_SAVE: u32 = 4
+const NOW: str = "{\"host\":{\"now\":1766665000000}}"
+const SERVER: str = "https://one.example.com"
 
 /// Plays the part of `BloodSurface`: 390 by 760 points.
-struct Host { h: u64, now: u64 = 1_000_000_000, last: u32 = 0 }
+struct Host { h: u64, now: u64 = 1_000_000_000, last: u32 = 0, w: i32 = 390, tall: i32 = 760, still: bool = true }
 
-/// Most of what is tested is a tap away on the Tree. `home_tests.blood` starts on Home, as a phone does the first time.
-const ON_TREE: str = "{\"tab\":\"tree\"}"
-fn Host.open(saved: str) -> Host needs { ui.WindowHost } {
-    let t = Host { h: phone_open(std.bytes.of_str(if saved.is_empty() { ON_TREE.clone() } else { saved.clone() })) }
+fn Host.open(saved: str = "") -> Host needs { ui.WindowHost } {
+    let t = Host { h: phone_open(std.bytes.of_str(saved)) }
     t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
     t
 }
-
-/// Connected, with the snapshot on screen. The icon of GitHub's website is here from last time.
-fn Host.ready() -> Host needs { ui.WindowHost } {
-    let t = Host.open("")
-    assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}")
-    assert t.world(SNAPSHOT)
+/// What a read of `path` gave.
+fn Host.reads(mut t: Host, path: str, json: str) -> bool needs { ui.WindowHost } { t.world("{\"host\":{\"read\":{\"path\":${quoted(path)},\"json\":$json}}}") }
+/// Signed in, with everything read that a phone reads at first.
+fn Host.ready(saved: str = "", home: str = AT_HOME) -> Host needs { ui.WindowHost } {
+    let t = Host.open(saved)
+    assert t.world("{\"host\":{\"server\":\"$SERVER\",\"signed_in\":true,\"device_id\":\"phone\",\"fingerprint\":\"AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111\",\"device_status\":\"active\",\"version\":\"2.0\"}}")
+    assert t.world(NOW)
+    assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT) && t.reads(HOME, home) && t.reads(CHANNELS, AT_CHANNELS)
     t
 }
+/// The same with the channel general open.
+fn Host.agent(json: str = AT_GENERAL) -> Host needs { ui.WindowHost } {
+    let t = Host.ready()
+    t.update(.OpenChannel { id: "general" })
+    t.frame()
+    assert t.reads("$CHANNELS/general?limit=100", json)
+    t.frame()
+    t
+}
+/// What came of the request with this key.
+fn Host.answers(mut t: Host, key: str, json: str = "{\"ok\":true}") needs { ui.WindowHost } { assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"ok\":true,\"json\":$json}}}") }
+fn Host.refuses(mut t: Host, key: str, why: str) needs { ui.WindowHost } { assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":${quoted(why)}}}}") }
 
 fn Host.send(mut t: Host, kind: u32, a: i32, b: i32, text: str) needs { ui.WindowHost } {
+    if kind == ui.engine.EV_RESIZE { t.w = a / 16; t.tall = b / 16 }
     t.now += 16_666_667
-    t.last = phone_event(t.h, kind, 0, a, b, t.now, true, std.bytes.of_str(text))
+    t.last = phone_event(t.h, kind, 0, a, b, t.now, t.still, std.bytes.of_str(text))
 }
-fn Host.frame(mut t: Host) needs { ui.WindowHost } { t.send(ui.engine.EV_TICK, 390 * 16, 760 * 16, "") }
+fn Host.sized(mut t: Host, w: i32, h: i32) needs { ui.WindowHost } { t.send(ui.engine.EV_RESIZE, w * 16, h * 16, ""); t.frame() }
+fn Host.frame(mut t: Host) needs { ui.WindowHost } { let (w, h) = (t.w, t.tall); t.send(ui.engine.EV_TICK, w * 16, h * 16, "") }
 fn Host.world(mut t: Host, json: str) -> bool needs { ui.WindowHost } { let ok = phone_set_world(t.h, std.bytes.of_str(json)); t.frame(); ok }
 
 /// The middle of what a screen reader calls `label`, or `.None` when it is not on screen.
@@ -75,29 +121,24 @@ fn Host.tap(mut t: Host, label: str) needs { ui.WindowHost } {
     t.frame()
 }
 
-/// Goes to the Space `name` as a person does: by the name of the one that is open.
-fn Host.visit(mut t: Host, name: str) needs { ui.WindowHost } {
-    let space = t.open_space()
-    let (x, y, w, h) = t.first(space)
-    t.press(x + w / 2.0, y + h / 2.0)
-    assert t.shows("App settings")
-    t.tap(name)
-}
-fn Host.app_settings(mut t: Host) needs { ui.WindowHost } { let space = t.open_space(); if space.is_empty() { t.tap("App settings") } else { t.visit("App settings") } }
-
-/// Goes to the Space or folder `place`, and taps `label` there.
-fn Host.tap_in(mut t: Host, place: str, label: str) needs { ui.WindowHost } {
-    t.update(.Go { place: .Workspace, id: place.clone() })
-    t.frame()
-    t.tap(label)
-}
-
 fn took(n: u64, out: Vec<u8>) -> str { std.text.from_utf8_lossy(out.view_of()[0..n]) }
-fn Host.action(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_action(t.h, mut out); took(n, out) }
+fn Host.action(t: Host) -> str { let out = Vec.filled(8192, 0u8); let n = phone_take_action(t.h, mut out); took(n, out) }
+/// The next request, without the calls for widgets, which go out by themselves.
+fn Host.asks(t: Host) -> std.json.Value {
+    while true {
+        let next = t.action()
+        if !next.contains("\"key\":\"face/") { return std.json.Value.parse(next) ?? std.json.Value.Null }
+    }
+    std.json.Value.Null
+}
+fn Host.is_quiet(t: Host) -> bool { let next = t.asks(); if next is .Null { true } else { dbg(next.encode()); false } }
+/// The next request as "key method path body".
+fn Host.asked(t: Host) -> str { let v = t.asks(); if v is .Null { "" } else { "${text_at(v, "key")} ${text_at(v, "method")} ${text_at(v, "path")} ${match v.get_first_view("body") { .Some(b) => b.encode(), .None => "" }}" } }
 fn Host.url(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_url(t.h, mut out); took(n, out) }
 fn Host.saved(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_snapshot(t.h, mut out); took(n, out) }
 fn Host.field(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_field(t.h, mut out); took(n, out) }
 fn Host.draft(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_draft(t.h, mut out); took(n, out) }
+fn Host.wants(t: Host) -> Vec<str> { let out = Vec.filled(4096, 0u8); let n = phone_reads(t.h, mut out); texts_in(std.json.Value.parse(took(n, out)) ?? std.json.Value.Null) }
 /// Types into the native text view, which sends all of its text and the height it wants.
 fn Host.write(mut t: Host, text: str) needs { ui.WindowHost } {
     let v = std.json.Value.parse(t.field()) ?? std.json.Value.Null
@@ -115,436 +156,95 @@ fn Host.wait(mut t: Host, ms: u64) needs { ui.WindowHost } { t.now += ms * 1_000
 /// Takes the question the app asks the host, checks its title and button, and says yes.
 fn Host.yes(mut t: Host, title: str, button: str) needs { ui.WindowHost } {
     let url = t.url()
+    while url == BUMP_URL { url = t.url() }
     assert url.starts_with(CONFIRM_URL)
     let v = std.json.Value.parse(url[CONFIRM_URL.len()..url.len()].clone()) ?? std.json.Value.Null
     if text_at(v, "title") != title || text_at(v, "button") != button { dbg(url); assert false }
-    assert t.action().is_empty()
     assert t.world("{\"host\":{\"confirmed\":${number_at(v, "n") ?? -1}}}")
 }
-
-test "a window opens, draws, saves once and closes" {
-    provide { ui.WindowHost } {
-        // Nothing was saved, which is how a phone starts.
-        let t = Host { h: phone_open([]) }
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
-        assert t.h != 0
-        assert (t.last & WANTS_SAVE) != 0
-        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"tab\":\"home\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"fresh\":{\"workspace\":\"\",\"driver\":\"\",\"device\":\"\",\"mode\":\"\",\"model\":\"\",\"effort\":\"\",\"cwd\":\"\"},\"drafts\":[],\"pending\":[],\"replies\":[],\"preferences\":[],\"favorite_models\":[],\"open_folders\":[]}"
-        t.frame()
-        assert (t.last & WANTS_SAVE) == 0
-        assert t.shows("Sign in to the One App")
-        assert phone_close(t.h)
-        assert !phone_close(t.h)
-        assert phone_event(t.h, ui.engine.EV_TICK, 0, 0, 0, 1, false, []) == 0
-    }
-}
-
-test "the server and the open page come back after a restart" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap_in("claims", "claims.db")
-        t.update(.OpenThing { id: "linux" })
-        t.frame()
-        let saved = t.saved()
-        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"workspace\",\"id\":\"claims\"},{\"place\":\"thing\",\"id\":\"db\"},{\"place\":\"thing\",\"id\":\"linux\"}]")
-        let again = Host.open(saved)
-        assert again.world(SNAPSHOT) && again.shows("Revoke")
-        assert again.saved() == saved
-        // A page that no longer exists falls back to the one before it.
-        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Revoke") && again.shows("Database")
-        assert Host.open("not json").h != 0
-        assert phone_close(t.h) && phone_close(again.h)
-    }
-}
-
-test "a short buffer keeps what it was asked for" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("GitHub")
-        let small = Vec.filled(4, 0u8)
-        let page = "https://github.com/"
-        assert phone_take_url(t.h, mut small) == page.len()
-        assert t.url() == page
-        assert t.url().is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-test "only a snapshot or host news is taken" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        for bad in ["", "<html>", "{}", "[]"] { assert !t.world(bad) }
-        assert t.find("Agent Board") is .Some(_)
-        assert phone_close(t.h)
-    }
-}
-
-test "the Tree is all of one Space: its threads, Things and folders, and no widgets" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        for s in ["Create", "Space settings", "Search", "Everything"] { assert t.shows(s) }
-        // Its name is at the top, right over its threads and every Thing, whatever it is. A computer that waits goes before the others.
-        assert t.first("Home").1 < 60.0 && t.place("Home").1 > 600.0 && t.count("Home") == 2 && t.place("Fix grants").1 < 80.0
-        assert t.top("Fix grants") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Agent Board") && t.top("Agent Board") < t.top("Relay token")
-        assert t.value("Fix grants") == "Needs you" && t.value("MacBook Air") == "Needs approval"
-        // What another Space has is one tap away.
-        for gone in ["Match receipts", "Claims", "claims.db", "Things", "Threads", "Devices", "Back", "the One App", "Checks", "Run again"] { assert !t.shows(gone) }
-        t.visit("ptc")
-        assert t.shows("Match receipts") && !t.shows("Folders") && t.value("Claims") == "1 item" && t.open_space() == "ptc" && t.count("Home") == 1
-        for gone in ["Checks", "Fix grants", "Agent Board", "MacBook Air", "Back"] { assert !t.shows(gone) }
-        assert phone_close(t.h)
-    }
-}
-
-test "everything opens over the Space, and Back goes the way it came" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Agent Board")
-        assert t.url() == "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/s/abc/board/\",\"name\":\"Agent Board\",\"space\":\"home\"}" && t.shows("Agent Board")
-        t.tap("Relay token")
-        assert t.url().is_empty() && t.shows("Saved key") && !t.shows("[unit]\ntype = \"server-encrypted\"\n")
-        t.tap("Back")
-        assert t.shows("Relay token") && t.shows("Agent Board")
-        t.tap("Fix grants")
-        assert t.shows("Secret value")
-        t.tap("Back")
-        assert t.shows("Agent Board") && !phone_deep(t.h)
-        t.visit("ptc")
-        assert !phone_deep(t.h)
-        t.tap("Claims")
-        assert t.shows("claims.db") && !t.shows("GitHub") && phone_deep(t.h)
-        t.tap("Back")
-        assert t.shows("Match receipts") && t.open_space() == "ptc" && !phone_deep(t.h)
-        assert phone_close(t.h)
-    }
-}
-
-test "a swipe back shows the page before while the finger is down, and changes nothing until it lets go" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent Board")
-        t.tap("Fix grants")
-        let saved = t.saved()
-        assert phone_deep(t.h) && t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent Board") && !t.shows("Secret value") && t.saved() == saved
-        assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Secret value")
-        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Agent Board")
-        t.creates(0)
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent Board") && !t.shows("Message")
-        assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Message")
-        // A sheet goes away on its own first.
-        t.tap("Thread settings")
-        assert t.world("{\"host\":{\"back\":true}}") && t.shows("Message") && !t.shows("Done")
-        assert t.world("{\"host\":{\"back\":true}}") && t.shows("Agent Board")
-        assert phone_close(t.h)
-    }
-}
-
-test "the host hears which conversation is open" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        let out = Vec.filled(64, 0u8)
-        assert phone_thread(t.h, mut out) == 0
-        t.tap("Fix grants")
-        assert phone_thread(t.h, mut out) == 2 && took(2, out) == "s1"
-        t.tap("Back")
-        assert phone_thread(t.h, mut out) == 0
-        assert phone_close(t.h)
-    }
-}
-
-test "a long folder folds, and a search looks past the fold" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        let skills = ""
-        for i in 0..10 { skills.push("{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},") }
-        // Without what is in Home, whose rows would push the last ones off the screen, which is high for the same reason.
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 1000 * 16, "")
-        assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\"")
-            .replace("\"name\":\"andre\",\"parent\":\"\"", "\"name\":\"Skills\",\"parent\":\"home\""))
-        t.tap("Expand Skills")
-        assert t.shows("skill 7") && !t.shows("skill 8")
-        t.tap("2 more")
-        assert t.shows("skill 9") && t.shows("Show less")
-        t.tap("Show less")
-        t.tap("Search")
-        t.write("skill 9")
-        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("ptc") && !t.shows("Linux Box")
-        assert phone_close(t.h)
-    }
-}
-
-test "only web addresses open" {
-    let t = Thing { id: "x", workspace: "", kind: "link", name: "", url: "javascript:alert(1)", toml: "", device: "", private: false }
-    assert page_of(t, "http://core").is_empty()
-    for url in ["${SIGN_IN_URL}{}", "file:///etc/passwd", "//evil.example.com/", "api.github.com"] { t.url = url.clone(); assert page_of(t, "http://core").is_empty() }
-    t.url = "/s/1/"
-    assert page_of(t, "http://core") == "http://core/s/1/" && page_of(t, "").is_empty()
-}
-
-test "widgets act at once, and sharing asks first" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Home")
-        t.tap("Run again")
-        assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
-        t.tap("Everything")
-        t.tap_in("ptc", "Claims")
-        assert !t.shows("Private folder")
-        t.choose(1)
-        t.tap("Private folder")
-        t.yes("Make 'Claims' private?", "Make private")
-        assert t.action() == "{\"action\":\"share.private\",\"id\":\"claims\",\"private\":true}"
-        // The same yes counts once.
-        assert t.world("{\"host\":{\"confirmed\":1}}") && t.action().is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-test "a folder is shared from its settings" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap_in("ptc", "Claims")
-        // Its page says nothing about it.
-        assert !t.shows("Priya") && !t.shows("Add a person or group") && !t.shows("Shared with (2)")
-        t.choose(1)
-        assert t.shows("Shared with (2)") && t.value("Priya") == "Member"
-        t.update(.Role { name: "Priya", role: "editor" })
-        let body = t.action()
-        assert body == "{\"action\":\"share.set\",\"id\":\"claims\",\"name\":\"Priya\",\"role\":\"editor\"}" && t.done(body) && t.world(SNAPSHOT)
-        t.tap("Priya")
-        t.tap("Remove")
-        t.yes("Remove 'Priya'?", "Remove")
-        assert t.action() == "{\"action\":\"share.remove\",\"id\":\"claims\",\"name\":\"Priya\"}"
-        t.tap("Priya")
-        // A role from above can only be changed there.
-        t.tap("Andre")
-        assert t.shows("From ptc") && !t.shows("Remove")
-        t.tap("Andre")
-        t.tap("Add a person or group")
-        t.write("Sam")
-        t.tap("Add")
-        let body = t.action()
-        assert body == "{\"action\":\"share.add\",\"id\":\"claims\",\"name\":\"Sam\",\"role\":\"member\"}" && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"There is nobody called 'Sam'\",\"failed\":$body}}") && t.typed("Add a person or group") == "Sam"
-        assert phone_close(t.h)
-    }
-}
-
-test "a secret goes to the server once and is never saved" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Fix grants")
-        t.tap("Secret value")
-        assert t.field().contains("\"kind\":\"secret\"")
-        t.write("hunter2")
-        assert t.draft() == "hunter2" && !t.saved().contains("hunter2") && !t.shows("hunter2")
-        t.tap("Save")
-        assert t.action() == "{\"action\":\"secret.submit\",\"id\":\"s1\",\"secret\":\"k1\",\"value\":\"hunter2\"}"
-        assert t.field().is_empty() && t.shows("Saving…")
-        t.tap("Saving…")
-        assert t.action().is_empty()
-        t.tap("Decline")
-        assert t.action() == "{\"action\":\"secret.decline\",\"id\":\"s1\",\"secret\":\"k1\"}"
-        assert phone_close(t.h)
-    }
-}
-
-test "a secret that didn't arrive is still there to send again" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Fix grants")
-        t.tap("Secret value")
-        t.write("hunter2")
-        t.tap("Save")
-        let body = t.action()
-        // What the host sends back never holds the value.
-        assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server (503)\",\"failed\":${body.replace("hunter2", "")}}}")
-        assert t.shows("Couldn't reach the server (503)") && t.shows("Save")
-        t.tap("Save")
-        assert t.action() == body
-        // The server has it, so it goes.
-        assert t.world(SNAPSHOT.replace("\"secret\":{\"id\":\"k1\",\"label\":\"Relay token\",\"allow\":\"relay.example.com\"}", "\"secret\":null"))
-        let p = std.hot.box_take<Phone>(t.h)
-        assert p.app.secret.is_empty() && !p.app.saving
-        std.hot.box_put<Phone>(t.h, move p)
-        assert phone_close(t.h)
-    }
-}
-
-test "a half typed secret is dropped when the request changes or the person leaves" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Fix grants")
-        t.tap("Secret value")
-        t.write("hunter2")
-        assert t.world(SNAPSHOT.replace("\"id\":\"k1\"", "\"id\":\"k2\""))
-        assert t.field().is_empty()
-        // Late text from the keyboard has nowhere to go.
-        t.send(ui.engine.EV_COMMIT, 1, 0, "hunter2")
-        t.tap("Save")
-        assert t.action().is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-test "the token and secrets only travel over https, or to this phone itself" {
-    for ok in ["https://one.example.com", "http://127.0.0.1:8780", "http://localhost", "http://[::1]:80/"] { assert safe_for_secrets(ok) }
-    for bad in ["http://one.example.com", "http://100.71.215.84:8780", "http://192.168.1.2", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "http://127.0.0.1:x@evil.com", ""] { assert !safe_for_secrets(bad) }
-}
-
-test "an empty Space says so" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.visit("andre")
-        assert t.shows("Nothing in this Space yet")
-        t.visit("Home")
-        assert !t.shows("Nothing in this Space yet")
-        assert phone_close(t.h)
-    }
-}
-
-test "Settings: status, version, reconnect, server and sign out" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"version\":\"0.1.0 (7)\"}}")
-        t.app_settings()
-        // A connection that works goes without saying.
-        assert !t.shows("Live") && !t.shows("Reconnect") && t.shows("0.1.0 (7)") && t.shows("Andre") && t.shows("Sign out")
-        t.tap("Change server")
-        assert t.field().contains("\"kind\":\"url\"") && t.draft() == "100.71.215.84:8780" && t.typed("Saved") == ""
-        t.tap("Cancel")
-        assert t.world("{\"host\":{\"link\":\"offline\"}}") && t.shows("Offline")
-        t.tap("Reconnect")
-        assert t.url() == RECONNECT_URL && t.shows("Connecting")
-        t.update(.SignOut)
-        assert t.url() == SIGN_OUT_URL
-        assert t.world("{\"host\":{\"signed_out\":true}}")
-        assert !t.shows("Sign out") && !t.shows("GitHub") && t.shows("Sign in") && !t.shows("Sign in required")
-        assert phone_close(t.h)
-    }
-}
-
-test "a refused token asks to sign in, which is not the same as offline" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
-        assert t.shows("Sign in required") && !t.shows("Offline")
-        t.tap("Sign in")
-        assert t.field().contains("\"kind\":\"secret\"")
-        t.tap("Cancel")
-        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
-        assert !t.shows("Sign in required") && t.shows("Offline") && t.shows("Couldn't reach the server")
-        assert phone_close(t.h)
-    }
-}
-
-test "news from the server clears what was said about the connection, and nothing else" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}") && t.shows("Couldn't reach the server")
-        // The same snapshot as before, which is what a 304 comes to.
-        assert t.world(SNAPSHOT) && !t.shows("Couldn't reach the server") && !t.shows("Offline")
-        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
-        assert t.world("{\"host\":{\"link\":\"live\"}}") && !t.shows("Couldn't reach the server")
-        // One about a thread goes when that thread is left.
-        t.tap("Fix grants")
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":{\"action\":\"thread.stop\",\"id\":\"s1\"}}}")
-        assert t.world(SNAPSHOT) && t.shows("No")
-        t.tap("Back")
-        assert !t.shows("No")
-        assert phone_close(t.h)
-    }
-}
-
-test "text grows with the phone's text size, within limits" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Fix grants")
-        let high = page_h(t)
-        assert t.world("{\"host\":{\"text_scale\":1.3}}") && page_h(t) > high * 1.25
-        assert t.world("{\"host\":{\"text_scale\":9}}")
-        let p = std.hot.box_take<Phone>(t.h)
-        assert p.app.text_scale == 2.0
-        std.hot.box_put<Phone>(t.h, move p)
-        assert t.world("{\"host\":{\"text_scale\":0.1}}") && page_h(t) < high
-        assert phone_close(t.h)
-    }
-}
-fn page_h(t: Host) -> f32 {
+/// What a screen reader says `label` holds.
+fn Host.value(t: Host, label: str) -> str {
     let p = std.hot.box_take<Phone>(t.h)
-    let h = match p.app.pages.get_view("at-1") { .Some(x) => x.pieces[0].h, .None => 0.0 }
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let out = ""
+    for n in p.surface.shell.a11y_nodes {
+        if std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label { out = std.text.from_utf8_lossy(bytes[n.value_at.to_u64()..n.value_at.to_u64() + n.value_len.to_u64()]) }
+    }
     std.hot.box_put<Phone>(t.h, move p)
-    h
+    out
 }
-
-test "instructions open as text to read" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world(SNAPSHOT.replace("\"type\":\"database\",\"name\":\"claims.db\",\"url\":\"\",\"toml\":\"[unit]\\ntype = \\\"database\\\"\\n\"", "\"type\":\"agents-md\",\"name\":\"House rules\",\"url\":\"\",\"toml\":\"text = \\\"Be **kind**\\\"\\n\""))
-        t.tap_in("claims", "House rules")
-        assert t.shows("Be kind")
-        assert t.shows("Agent instructions")
-        t.tap("More")
-        let _ = t.picks("", ["Copy", "Select text", "Share text", "Share", "Move to…", "Delete!"], 0)
-        assert t.url() == "${COPY_URL}Be **kind**" && t.shows("Copied")
-        assert phone_close(t.h)
+/// The text a field holds. One that isn't typed in says that it is a field, because Blood draws it as a button.
+fn Host.typed(t: Host, label: str) -> str {
+    let says = t.value(label)
+    if says == TEXT_FIELD { return "" }
+    let end = ", $TEXT_FIELD"
+    if says.ends_with(end) { says[0..says.len() - end.len()].clone() } else { says }
+}
+fn Host.disabled(t: Host, label: str) -> bool {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let off = false
+    for n in p.surface.shell.a11y_nodes { if std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label { off = (n.flags & ui.DISABLED) != 0 } }
+    std.hot.box_put<Phone>(t.h, move p)
+    off
+}
+fn Host.press(mut t: Host, x: f32, y: f32) needs { ui.WindowHost } {
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    t.send(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    t.frame()
+}
+/// How far the block that moved the most was slid.
+fn Host.slid(t: Host) -> f32 {
+    let p = std.hot.box_take<Phone>(t.h)
+    let n: f32 = 0.0
+    p.app.slid.for_each(|_, x| { n = std.num.max(n, x) })
+    std.hot.box_put<Phone>(t.h, move p)
+    n
+}
+/// Every icon on screen: its name, and its colour, or "native" for one that keeps its own.
+fn Host.icons(t: Host) -> Vec<(str, str)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let found: Vec<(str, str)> = []
+    for x in fb.icons {
+        let name = std.text.from_utf8_lossy(text[x.byte_off.to_u64()..(x.byte_off + x.byte_len).to_u64()])
+        let native = (x.weight & ui.engine.ICON_MULTICOLOR) != 0u8
+        let rgb = x.rgba[0].to_u32() * 65536 + x.rgba[1].to_u32() * 256 + x.rgba[2].to_u32()
+        found.push((name, if native { "native" } else { "$rgb" }))
     }
+    std.hot.box_put<Phone>(t.h, move p)
+    found
 }
-
-test "a new server clears the old one's Things" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"notice\":\"Sign in again\"}}")
-        assert t.world("{\"host\":{\"server\":\"https://other.example.com\",\"link\":\"connecting\"}}")
-        assert !t.shows("Sign in again") && !t.shows("GitHub")
-        assert phone_close(t.h)
-    }
+fn Host.has_icon(t: Host, name: str, look: str) -> bool { t.icons().any({ x => x.0 == name && x.1 == look }) }
+/// A finger that stays down on `label`.
+fn Host.hold(mut t: Host, label: str) needs { ui.WindowHost } {
+    let (x, y) = t.find(label) ?? (0.0, 0.0)
+    t.send(EV_HOLD, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
 }
-
-test "the defaults for new threads are kept" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.update(.Choose { slot: .Driver, id: "codex" })
-        t.update(.Choose { slot: .Mode, id: "auto" })
-        assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"auto\"")
-        t.creates(0)
-        t.write("Check the grants")
-        t.tap("Send")
-        assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
-        assert phone_close(t.h)
-    }
+fn Host.thumb(t: Host) -> str { let out = Vec.filled(256, 0u8); let n = phone_thumb(t.h, mut out); took(n, out) }
+/// The words of the menu that a tap on a handle or a finger that stays opens, "*" after what is on.
+fn Host.lines(t: Host) -> (Vec<str>, i64) {
+    let url = t.url()
+    while url == BUMP_URL { url = t.url() }
+    assert url.starts_with(MENU_URL)
+    let v = std.json.Value.parse(url.replace(MENU_URL, "")) ?? std.json.Value.Null
+    (each(v, "choices", |c| "${text_at(c, "label")}${if flag_at(c, "on") { "*" } else { "" }}"), number_at(v, "n") ?? -1)
 }
-
-test "text wraps by width and loses nothing" {
-    assert wrap("one two three", 7.0, |s| s.len().to_f32()) == "one two\nthree"
-    assert wrap("abcdefgh", 3.0, |s| s.len().to_f32()) == "abc\ndef\ngh"
-    assert wrap("a\n\n  b", 9.0, |s| s.len().to_f32()) == "a\n\n  b"
+/// Picks the line `word` of the menu that is open.
+fn Host.menu_pick(mut t: Host, word: str) needs { ui.WindowHost } {
+    let (lines, n) = t.lines()
+    let .Some(at) = lines.find_index({ x => x == word }) else { dbg("$lines"); assert false; return }
+    assert t.world("{\"host\":{\"chosen\":$n,\"choice\":$at}}")
 }
-
-test "drivers and Things go by names, never by the server's ids" {
-    for (id, name) in [("claude-code", "Claude Code"), ("antigravity", "Antigravity"), ("codex", "Codex"), ("opencode", "OpenCode"), ("acp", "ACP"), ("someone-elses", "someone-elses")] {
-        assert driver_label(id) == name
-    }
-    assert kind_label("server-service") == "App" && kind_label("server-encrypted") == "Saved key" && kind_label("agent-board") == "Agent board" && kind_label("") == ""
-    for (id, word) in [("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("database", "Database"), ("server-encrypted", "Encrypted"), ("e2e-encrypted", "Encrypted"), ("agent-board", "Agent board")] { assert kind_word(id) == word }
-    assert mode_label("full-access") == "Full access" && mode_label("something-new") == "Something new"
+fn apart(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool { a.0 + a.2 <= b.0 + 0.1 || b.0 + b.2 <= a.0 + 0.1 || a.1 + a.3 <= b.1 + 0.1 || b.1 + b.3 <= a.1 + 0.1 }
+/// The page and what scrolls on the card under it, as they show.
+fn Host.scrolls(t: Host) -> Vec<ui.Rect> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let out = [h.at for h in p.surface.window.slab.out.hits if h.kind is .Scroll]
+    std.hot.box_put<Phone>(t.h, move p)
+    out
 }
-
-test "the palette is greys, one blue, and red and green for what failed and what was added" {
-    assert [BG, BAND, POP, SEL, LINE, RIM] == [0x000000u32, 0x111111, 0x191919, 0x1f1f1f, 0x1c1c1c, 0x292929]
-    assert [T1, T2, EDGE, BAD, GOOD, BLUE] == [0xededed, 0xa0a0a0, 0x858585, 0xf2857b, 0x7cc596, 0x60a5fa]
-    let (fill, _, words) = colours(.Main)
-    assert fill == T1 && words == BG
-    // A main button that can't be pressed looks like neither a main one nor a plain one that can.
-    assert colours(.Main, false) == (BUBBLE, BUBBLE, EDGE) && colours(.Main, false).0 != colours(.Plain).0 && colours(.Main, false).2 != colours(.Plain).2
-    // Gold is red and green well above blue. Only a red may have more red than blue, and then little green.
-    for c in [BG, BAND, POP, SEL, BUBBLE, FILL, FILL2, FILL3, LINE, RIM, T1, T2, EDGE, BAD, GOOD, BLUE] {
-        let (r, g, b) = ((c / 65536).to_i64(), (c / 256 % 256).to_i64(), (c % 256).to_i64())
-        assert !(r - b > 40 && g - b > 20)
-    }
-}
-
-/// Where what a screen reader calls `label` is: left, top, width and height.
 fn Host.place(t: Host, label: str) -> (f32, f32, f32, f32) {
     let p = std.hot.box_take<Phone>(t.h)
     let bytes = p.surface.window.a11y.curr.name_bytes()
@@ -553,7 +253,6 @@ fn Host.place(t: Host, label: str) -> (f32, f32, f32, f32) {
     std.hot.box_put<Phone>(t.h, move p)
     found
 }
-/// The same for the first of them. The name of a Space is at the top and again in the bar at the bottom.
 fn Host.first(t: Host, label: str) -> (f32, f32, f32, f32) {
     let p = std.hot.box_take<Phone>(t.h)
     let bytes = p.surface.window.a11y.curr.name_bytes()
@@ -569,103 +268,39 @@ fn Host.count(t: Host, label: str) -> u64 {
     std.hot.box_put<Phone>(t.h, move p)
     n
 }
-
-test "a secret that is asked for still shows while a message is typed" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{"))
-        t.tap("Fix grants")
-        t.tap("Message")
-        assert t.world(SNAPSHOT)
-        assert t.shows("1 request waiting") && !t.shows("Secret value")
-        t.tap("1 request waiting")
-        assert t.shows("Secret value") && t.field().is_empty()
-        assert phone_close(t.h)
-    }
+fn Host.chosen(t: Host, label: str) -> bool {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let on = false
+    for n in p.surface.shell.a11y_nodes { if std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label { on = (n.flags & ui.SELECTED) != 0 } }
+    std.hot.box_put<Phone>(t.h, move p)
+    on
+}
+/// Everything that is written on the page.
+fn Host.drawn(t: Host) -> str {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let out = std.text.from_utf8_lossy(text)
+    std.hot.box_put<Phone>(t.h, move p)
+    out
 }
 
-test "the page says once that the server is away or wants a sign-in" {
-    provide { ui.WindowHost } {
-        let t = Host.open("")
-        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"signed_in\":true}}")
-        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
-        assert t.count("Offline") == 1 && !t.shows("Couldn't reach the server") && t.shows("Try again")
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
-        // The button says it all.
-        assert !t.shows("Sign in required") && t.count("Sign in") == 1 && !t.shows("Offline")
-        assert phone_close(t.h)
-    }
-}
+/// Whether `words` are on the page, over however many lines.
+fn Host.says(t: Host, words: str) -> bool { t.drawn().replace("\n", " ").contains(words) }
 
-test "a banner is under the name of the page, not over it" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("Space settings") < t.top("Sign in required") && t.top("Sign in required") < t.top("Fix grants")
-        t.tap_in("ptc", "Claims")
-        assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("claims.db")
-        t.creates(0)
-        assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Back") < t.top("No") && t.top("No") < t.top("Message")
-        assert phone_close(t.h)
-    }
-}
+/// How often they are written, also in what only a screen reader says.
+fn Host.written(t: Host, words: str) -> u64 { t.drawn().replace("\n", " ").split(words).len() - 1 }
 
-test "a page opened again before the server answers has a way back and says what is wrong" {
+test "a window opens, draws, saves once and closes" {
     provide { ui.WindowHost } {
-        let t = Host.open("{\"server\":\"https://100.71.215.84:8780\",\"trail\":[{\"place\":\"workspace\",\"id\":\"claims\"}]}")
-        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.shows("Back") && t.count("Sign in") == 1 && !t.shows("Sign in required")
-        assert t.world(SNAPSHOT) && t.shows("claims.db") && t.shows("Back")
-        assert phone_close(t.h)
-    }
-}
-
-test "the first header fits at the largest text" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.world("{\"host\":{\"link\":\"connecting\"}}") && t.shows("Connecting")
-        assert t.world("{\"host\":{\"text_scale\":2}}")
-        let (x, _, w, _) = t.first("Home")
-        let (find, _, _, _) = t.place("Search")
-        let (more, _, more_w, _) = t.place("Space settings")
-        assert x >= SIDE && x + w <= find && find + TOUCH <= more && more + more_w <= 390.0
-        assert phone_close(t.h)
-    }
-}
-
-fn ink(s: str) -> u32 { words_of(std.json.Value.parse(s) ?? std.json.Value.Null).0 }
-
-test "a widget shows red where it asks for it, and wraps what is long" {
-    assert ink("{\"type\":\"text\",\"text\":\"2 overdue\",\"style\":\"caption\",\"color\":\"danger\"}") == BAD
-    assert ink("{\"type\":\"text\",\"text\":\"2 due\",\"style\":\"caption\"}") == T2 && ink("{\"type\":\"text\",\"text\":\"x\",\"color\":\"gold\"}") == T1
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        let long = "Couldn't read your reminders because the Mac that keeps them has been asleep since yesterday evening"
-        let rows = "{\"type\":\"text\",\"text\":\"$long\",\"style\":\"caption\",\"color\":\"danger\"},{\"type\":\"row\",\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":\"d\"},{\"type\":\"row_item\",\"title\":\"Ring $long\",\"subtitle\":\"Today\"}]},"
-        t.tap("Home")
-        assert t.world(SNAPSHOT.replace("\"layout\":{\"type\":\"column\",\"children\":[", "\"layout\":{\"type\":\"column\",\"children\":[$rows"))
-        for s in [long.clone(), "Ring $long"] {
-            let (x, _, w, h) = t.place(s)
-            assert x >= SIDE + 16.0 && x + w <= 390.0 - SIDE - 16.0 + 1.0 && h > 30.0
-        }
-        assert phone_close(t.h)
-    }
-}
-
-test "a Blood UI Thing parses its fields and opens its web page" {
-    let raw = "{\"workspaces\":[{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\",\"private\":false}],\"things\":[{\"id\":\"b1\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Habit Tracker\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false,\"runtime\":\"blood\",\"has_blood_ui\":true,\"blood_ui_url\":\"/things/b1/blood-ui/\"},{\"id\":\"b2\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Plain App\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false}]}"
-    let w = World.read(std.json.Value.parse(raw)?)?
-    assert w.things.len() == 2
-    assert w.things[0].runtime == "blood" && w.things[0].has_blood_ui && w.things[0].blood_ui_url == "/things/b1/blood-ui/"
-    assert w.things[1].runtime.is_empty() && !w.things[1].has_blood_ui && w.things[1].blood_ui_url.is_empty()
-    assert page_of(w.things[0], "https://one.example") == "https://one.example/things/b1/blood-ui/"
-    assert page_of(w.things[0], "").is_empty()
-    assert page_of(w.things[1], "https://one.example").is_empty()
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        let blood_thing = "{\"id\":\"b1\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Habit Tracker\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false,\"runtime\":\"blood\",\"has_blood_ui\":true,\"blood_ui_url\":\"/things/b1/blood-ui/\"},"
-        assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$blood_thing"))
-        assert t.shows("Habit Tracker") && t.has_icon("bolt.fill", "${0xE06C75u32}")
-        t.tap("Habit Tracker")
-        assert t.url() == "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/things/b1/blood-ui/\",\"name\":\"Habit Tracker\",\"space\":\"home\"}"
-        assert phone_close(t.h)
+        let t = Host { h: phone_open([]) }
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
+        assert t.h != 0 && (t.last & WANTS_SAVE) != 0
+        assert t.saved() == "{\"server\":\"\",\"group\":\"\",\"channel\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"drafts\":[],\"pending\":[],\"replies\":[],\"preferences\":[],\"favorite_models\":[]}"
+        t.frame()
+        assert (t.last & WANTS_SAVE) == 0 && t.shows("Sign in to the One App")
+        assert phone_close(t.h) && !phone_close(t.h)
+        assert phone_event(t.h, ui.engine.EV_TICK, 0, 0, 0, 1, false, []) == 0
     }
 }

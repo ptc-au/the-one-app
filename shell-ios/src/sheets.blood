@@ -1,0 +1,354 @@
+/// What the sheets and pages with settings are made of: a row for each choice, the top of a sheet, the list of models, and the fields to
+/// sign in with.
+namespace one.shell_ios
+
+/// How long ago, as short as Messages puts it.
+pub fn ago(now: i64, at: i64) -> str {
+    if now <= 0 || at <= 0 { return "" }
+    let s = std.num.max((now - at) / 1000, 0)
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else if s < 604_800 { "${s / 86_400}d" } else { "${s / 604_800}w" }
+}
+
+pub fn lasted(ms: i64) -> str {
+    let s = std.num.max(ms / 1000, 0)
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m ${s % 60}s" } else { "${s / 3600}h ${s / 60 % 60}m" }
+}
+
+pub fn mode_label(mode: str) -> str {
+    match mode {
+        "full-access" => "Full access", "auto-accept-edits" => "Auto-accept edits", "auto" => "Auto", "approval-required" => "Ask first"
+        "" => "Default", _ => plain_words(mode)
+    }
+}
+
+fn mode_note(mode: str) -> str {
+    match mode {
+        "full-access" => "Never asks", "auto-accept-edits" => "Asks before commands", "auto" => "Asks about risky steps"
+        "approval-required" => "Asks before acting", _ => ""
+    }
+}
+
+fn effort_label(effort: str) -> str { match effort { "" => "Default", "xhigh" => "Extra high", _ => plain_words(effort) } }
+
+struct Choice { id: str, name: str, note: str, symbol: str = "" }
+
+/// What people call a choice that is not in the list any more, such as an agent that its device lost.
+fn App.word_for(a: App, slot: Slot, id: str) -> str {
+    if id.is_empty() { return "Default" }
+    match slot { .Driver => driver_label(id), .Mode => mode_label(id), _ => id.clone() }
+}
+
+/// Where a setting stands, for the menu of its choices.
+fn pick_slot(slot: Slot) -> u32 { slide_slot("pick/$slot", 0) }
+
+/// One setting: its name and what it is now, and its choices in a menu after a tap.
+fn choice(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, w: f32, on: bool = true, else_: str = "") {
+    let (now, choices) = a.picks(slot)
+    let shown = ""
+    for c in choices { if c.id == now { shown = c.name.clone() } }
+    if shown.is_empty() { shown = if now.is_empty() && !else_.is_empty() { else_ } else { a.word_for(slot, now) } }
+    v.stack("set-$name", ui.Box { w: .Fill, h: tall(v, 54.0) }) { mut v =>
+        v.surface("at", pick_slot(slot), .Fill, .Fill)
+        press(mut v, name, ui.Style { pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, .Pick { slot })
+        v.describe(if on { 0u8 } else { ui.DISABLED }, shown)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM)
+            v.space()
+            if slot == .Driver { provider_icon(mut v, "p", now) }
+            line(mut v, "v", shown, w - 40.0 - (if slot == .Driver { ROW_ICON + 8.0 } else { 0.0 }) - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)), T2, BODY)
+            arrows(mut v)
+        }
+    }
+}
+
+/// What a channel runs on, which opens the sheet for models. The value goes under its name when there is no room next to it.
+fn runs_row(a: App, mut v: ui.View<Msg>, s: SetTo, w: f32) {
+    let runs = a.runs(s)
+    let effort = if runs.effort.is_empty() { "" } else { after_model(runs.effort) }
+    let after = v.measure_text(effort, font(v, BODY)) + 1.0
+    let around = ROW_ICON + 8.0 + after + 8.0 + 12.0
+    let beside = w - v.measure_text("Model", font(v, BODY, ui.FACE_MEDIUM)) - 16.0
+    let fits = around + v.measure_text(runs.model, font(v, BODY)) + 1.0 <= beside
+    v.stack("set-Model", ui.Box { w: .Fill, h: tall(v, if fits { 54.0 } else { 76.0 }) }) { mut v =>
+        press(mut v, "Model", ui.Style { pressed_bg: .Some(tone(SEL)) }, 0, .Pick { slot: .Model })
+        v.describe(0, runs.said)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, justify: .Center }) { mut v =>
+            v.decorative()
+            if !fits { say(mut v, "n", "Model", T1, BODY, ui.FACE_MEDIUM) }
+            v.row("in", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                if fits { say(mut v, "n", "Model", T1, BODY, ui.FACE_MEDIUM); v.space() }
+                provider_icon(mut v, "p", s.driver)
+                v.spacer("a", px(8.0), px(1.0))
+                line(mut v, "v", runs.model, std.num.max((if fits { beside } else { w }) - around, 0.0), T2)
+                if !effort.is_empty() { say(mut v, "e", effort, T2) }
+                if !fits { v.space() }
+                v.spacer("b", px(8.0), px(1.0))
+                icon(mut v, "c", "chevron.right", 12.0, EDGE)
+            }
+        }
+    }
+}
+
+fn driver_choices(a: App, device: str) -> Vec<Choice> {
+    [Choice { id: d.clone(), name: driver_label(d), note: a.problem(d, device), symbol: provider_symbol(d) } for d in a.drivers(device)]
+}
+fn mode_choices(modes: Vec<str>) -> Vec<Choice> { [Choice { id: m.clone(), name: mode_label(m), note: mode_note(m) } for m in modes] }
+
+fn model_choices(a: App, driver: str, device: str) -> Vec<Choice> {
+    let usual = usual_model(a, driver, device)
+    let out: Vec<Choice> = [Choice { id: "", name: if usual.is_empty() { "Default" } else { "Default ($usual)" }, note: "" }]
+    for m in a.models(driver, device) {
+        let name = if m.title.is_empty() { m.id.clone() } else { m.title.clone() }
+        out.push(Choice { id: m.id.clone(), name, note: "" })
+    }
+    out
+}
+/// The mark next to it already says whose it is, so a pill leaves "Claude" out of the model's name.
+fn brief_model(driver: str, name: str) -> str { if driver == "claude-code" && name.starts_with("Claude ") { name["Claude ".len()..name.len()].clone() } else { name.clone() } }
+/// The model an agent takes by itself, or empty when the server doesn't know it.
+fn usual_model(a: App, driver: str, device: str) -> str {
+    let .Some(i) = a.world.agent(driver, device) else { return "" }
+    let name = a.world.catalog[i].usual.trim()
+    for m in a.world.catalog[i].models { if m.id == name && !m.title.is_empty() { name = m.title.clone() } }
+    if name.is_empty() || name.lower().starts_with("default") { "" } else { name }
+}
+fn effort_choices(a: App, driver: str, device: str, model: str) -> Vec<Choice> {
+    let out: Vec<Choice> = [Choice { id: "", name: "Default", note: "" }]
+    for e in a.efforts(driver, device, model) { out.push(Choice { id: e.clone(), name: effort_label(e), note: "" }) }
+    out
+}
+
+/// The button at the end of a sheet's top, which does what the sheet is for. `spoken` is what VoiceOver reads.
+struct Act { word: str, spoken: str = "", msg: Msg, on: bool = true }
+
+/// The mark that says a sheet can be pulled down, then its name between the way out and what it is for. Both stay in
+/// sight over the keyboard. `leave` is the word for the way out, or empty when `act` is that already.
+fn sheet_head(a: App, mut v: ui.View<Msg>, name: str, leave: str, act: Act) {
+    v.row("grab", ui.Box { w: .Fill, h: px(GRAB_H), align: .End, justify: .Center }) { mut v =>
+        let st = v.style(ui.Style { radius: 2.5, bg: .Some(shade(v, GRABBER)) })
+        v.rect("pill", ui.Box { style: st, w: px(36.0), h: px(5.0) })
+    }
+    v.stack("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))) }) { mut v =>
+        let size = up_to(v, BODY, BAR_MOST)
+        let sides = std.num.max(v.measure_text(act.word, font(v, size, ui.FACE_SEMIBOLD)) + 44.0, v.measure_text(leave, font(v, size)) + 28.0)
+        v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => line(mut v, "n", name, a.w - sides * 2.0, T1, size, ui.FACE_SEMIBOLD) }
+        v.row("ends", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            if !leave.is_empty() {
+                v.stack("leave", ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
+                    press(mut v, leave, ui.Style { radius: 10.0, pressed_bg: .Some(tone(FILL)) }, 0, .Back)
+                    v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", leave, T1, size) } }
+                }
+            }
+            v.space()
+            v.stack("act", ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
+                press(mut v, if act.spoken.is_empty() { act.word.clone() } else { act.spoken.clone() }, ui.Style {}, if act.on { 0u8 } else { ui.DISABLED }, act.msg.clone())
+                v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    let main = !leave.is_empty()
+                    let (fill, edge, ink) = act_look(act.on, is_sharp(v))
+                    let look = v.style(ui.Style { radius: 17.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST), border_w: if main && edge is .Some(_) { 1.0 } else { 0.0 }, border: match edge { .Some(rgb) => .Some(tone(rgb)), .None => .None }, bg: .Some(if main && fill is .Some(rgb) { tone(rgb) } else { tone(0, 0.0) }), pad: ui.Insets.xy(if main { 15.0 } else { 0.0 }, 0.0) })
+                    v.row("pill", ui.Box { style: look, w: .Hug, h: px(34.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)), align: .Center }) { mut v =>
+                        let st = v.style(ui.Style { color: .Some(if main { tone(ink) } else { shade(v, if act.on { T1 } else { T2 }) }), font: font(v, size, ui.FACE_SEMIBOLD) })
+                        v.text("t", act.word, st)
+                    }
+                }
+            }
+        }
+    }
+    banners(a, mut v, a.sheet == .Server)
+}
+const GRAB_H: f32 = 11.0
+const GRABBER: u32 = 0x5a5a5a
+
+struct ModelRow { driver: str, id: str, name: str }
+/// The favorites, which have no `driver`, or the models of one agent.
+struct ModelGroup { driver: str, name: str, note: str, rows: Vec<ModelRow> }
+
+/// The models of every agent on the device that answer the search, the best first in each group. A favorite is only in the first.
+fn App.model_groups(a: App) -> Vec<ModelGroup> {
+    let device = a.set_to().device
+    let starred: Vec<(u64, ModelRow)> = []
+    let groups: Vec<ModelGroup> = []
+    // The order the desktop has them in, and then any other.
+    let there = a.drivers(device)
+    let order = [d.clone() for d in ["claude-code", "codex", "antigravity", "opencode", "pi"] if there.contains(d)]
+    for d in there { if !order.contains(d) { order.push(d.clone()) } }
+    for d in order {
+        let found: Vec<(u64, ModelRow)> = []
+        for c in model_choices(a, d, device) {
+            let .Some(n) = match_of(a.find, c.name, "${c.id} ${driver_label(d)}") else { continue }
+            let row = ModelRow { driver: d.clone(), id: c.id.clone(), name: c.name.clone() }
+            if !c.id.is_empty() && a.is_starred(d, c.id) { starred.push((n, move row)) } else { found.push((n, move row)) }
+        }
+        if !found.is_empty() { groups.push(ModelGroup { driver: d.clone(), name: driver_label(d), note: a.problem(d, device), rows: best_first(found) }) }
+    }
+    let out: Vec<ModelGroup> = []
+    if !starred.is_empty() { out.push(ModelGroup { driver: "", name: "Favorites", note: "", rows: best_first(starred) }) }
+    for g in groups { out.push(g.clone()) }
+    out
+}
+fn best_first(found: Vec<(u64, ModelRow)>) -> Vec<ModelRow> {
+    let out: Vec<ModelRow> = []
+    for n in 0..5u64 { for x in found { if x.0 == n { out.push(x.1.clone()) } } }
+    out
+}
+
+/// How hard the model thinks that is set now, over the list of them. A tap counts at once and leaves the sheet open, so that a
+/// model can follow. It has as many lines as its words need.
+fn effort_strip(a: App, mut v: ui.View<Msg>, w: f32) {
+    let (now, choices) = a.picks(.Effort)
+    if choices.len() < 2 { return }
+    let size = up_to(v, 13.0, BAR_MOST)
+    let need = [std.num.max(v.measure_text(effort_word(c.id), font(v, size, ui.FACE_SEMIBOLD)) + 14.0, TOUCH) for c in choices]
+    let n = choices.len()
+    let lines: u64 = 1
+    while lines < n && !rows_fit(need, (n + lines - 1) / lines, w) { lines += 1 }
+    let each = (n + lines - 1) / lines
+    v.col("effort", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: SIDE, top: 2.0, right: SIDE, bottom: 6.0 } }) { mut v =>
+        say(mut v, "cap", "Effort", T2, up_to(v, 13.0, BAR_MOST), ui.FACE_MEDIUM)
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(FILL)) })
+        v.col("strip", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+            for l in 0..lines { v.row_ix(l, ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+                let (from, end) = (l * each, std.num.min((l + 1) * each, n))
+                let taken: f32 = 0.0
+                for i in from..end { taken += need[i] }
+                let more = (w - taken) / (end - from).to_f32()
+                for i in from..end { effort_cell(mut v, choices[i], choices[i].id == now, need[i] + more, size) }
+            } }
+        }
+    }
+}
+fn rows_fit(need: Vec<f32>, each: u64, w: f32) -> bool {
+    let used: f32 = 0.0
+    for i in 0..need.len() {
+        if i % each == 0 { used = 0.0 }
+        used += need[i]
+        if used > w { return false }
+    }
+    true
+}
+fn effort_cell(mut v: ui.View<Msg>, c: Choice, on: bool, w: f32, size: f32) {
+    v.stack("effort-${c.id}", ui.Box { w: px(w), h: .Fill, pad: ui.Insets.zero() }) { mut v =>
+        press(mut v, "${c.name} effort", ui.Style { radius: 12.0 }, if on { ui.SELECTED } else { 0u8 }, .Choose { slot: .Effort, id: c.id.clone() })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { radius: 9.0, bg: .Some(tone(FILL3, if on { 1.0 } else { 0.0 })) })
+            v.row("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", effort_word(c.id), if on { T1 } else { T2 }, size, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }) }
+        }
+    }
+}
+
+/// What a thread runs on: how hard it thinks, and every model of every agent with a search over them. A tap on a model takes it and
+/// goes back.
+fn models_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let now = a.set_to()
+    let (driver, model) = (now.driver.clone(), now.model.clone())
+    sheet_head(a, mut v, "Model", "", Act { word: "Done", msg: .Back })
+    find_field(a, mut v, "Search models", w)
+    // A search needs the room over the keyboard for what it finds.
+    if a.typing != .Find { effort_strip(a, mut v, w) }
+    v.scroll("models", list_box(a)) { mut v =>
+        let groups = a.model_groups()
+        if groups.is_empty() { none_yet(mut v, "Nothing matches"); return }
+        for g in groups {
+            v.row("head-${g.name}", ui.Box { w: .Fill, h: tall(v, 44.0), align: .Center, pad: ui.Insets { left: SIDE, top: 8.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+                if !g.driver.is_empty() { lead(mut v) { mut v => provider_icon(mut v, "i", g.driver) } }
+                say(mut v, "t", g.name, T2, 13.0, ui.FACE_MEDIUM)
+                if !g.note.is_empty() { v.spacer("gap", px(10.0), px(1.0)); line(mut v, "s", g.note, w - ROW_LEAD - 10.0 - v.measure_text(g.name, font(v, 13.0, ui.FACE_MEDIUM)), BAD, 13.0) }
+            }
+            let key = "models-${g.name}"
+            let all = !folds(g.rows.len()) || a.unfolded.contains(key)
+            let hidden: u64 = 0
+            for k in 0..g.rows.len() {
+                let x = g.rows[k]
+                let on = x.driver == driver && x.id == model
+                // The one that is on always shows.
+                if all || k < SHOWN || on { model_row(a, mut v, x, on, g.driver.is_empty(), w) } else { hidden += 1 }
+            }
+            if folds(g.rows.len()) {
+                let label = if all { "Show less" } else { "$hidden more" }
+                list_row(mut v, key, label, g.name, TOUCH, .Fold { key: key.clone() }) { mut v => { v.spacer("in", px(ROW_LEAD), px(1.0)); say(mut v, "t", label, EDGE, 14.0) } }
+            }
+        }
+    }
+}
+
+/// A model, and the star that makes it a favorite. Among the favorites it shows whose it is.
+fn model_row(a: App, mut v: ui.View<Msg>, x: ModelRow, on: bool, marked: bool, w: f32) {
+    v.row("model-${x.driver}/${x.id}", ui.Box { w: .Fill, h: tall(v, 48.0), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        list_row(mut v, "pick", x.name, driver_label(x.driver), 48.0, .TakeModel { driver: x.driver.clone(), model: x.id.clone() }) { mut v =>
+            if marked { lead(mut v) { mut v => provider_icon(mut v, "i", x.driver) } } else { v.spacer("in", px(ROW_LEAD), px(1.0)) }
+            line(mut v, "n", x.name, w - ROW_LEAD - TOUCH - 28.0, T1, BODY, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            v.space()
+            if on { icon(mut v, "c", "checkmark", 15.0, T1) }
+        }
+        // The default keeps the room, so every checkmark is in one line.
+        if x.id.is_empty() { v.spacer("none", px(TOUCH), px(1.0)); return }
+        let starred = a.is_starred(x.driver, x.id)
+        icon_button(mut v, "star", if starred { "star.fill" } else { "star" }, if starred { "Remove '${x.name}' from Favorites" } else { "Add '${x.name}' to Favorites" }, .StarModel { driver: x.driver.clone(), model: x.id.clone() }, if starred { STAR } else { EDGE }, 18.0)
+    }
+}
+
+/// The search of a sheet, which stands still over its list.
+fn find_field(a: App, mut v: ui.View<Msg>, hint: str, w: f32) {
+    v.row("find", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 2.0, right: SIDE, bottom: 8.0 } }) { mut v => field(a, mut v, "f", hint, a.find, w, .Find, TOUCH, "$hint…") }
+}
+
+// --- Signing in ---
+
+/// The server and the token, from Settings or when the server doesn't take the token any more.
+fn server_sheet(a: App, mut v: ui.View<Msg>) {
+    sheet_head(a, mut v, if a.joining is .Some(j) { if j.workspace.is_empty() { "Join" } else { "Join ${j.workspace}" } } else if a.adding { "Add server" } else if a.needs_token() { "Sign in" } else { "Server" }, "Cancel", Act { word: a.sign_in_word(), msg: .SignIn, on: a.can_sign_in() })
+    v.scroll("server", page(a)) { mut v => sign_in_fields(a, mut v, a.w - SIDE * 2.0) }
+}
+
+/// Whether there is enough to sign in with.
+fn App.can_sign_in(a: App) -> bool {
+    if a.joining is .Some(j) { return !a.signing && !j.name.trim().is_empty() && is_email(j.email.trim()) }
+    if !a.signing && (invite_in(a.address) is .Some(_) || invite_in(a.key) is .Some(_)) { return true }
+    !a.signing && !a.address.trim().is_empty() && (!a.needs_token() || !a.key.trim().is_empty())
+}
+
+/// Whether the host has no token that goes with the address in the sheet.
+fn App.needs_token(a: App) -> bool { a.adding || !a.token || a.link == .SignIn }
+
+/// Where to sign in, with what, and why that didn't work.
+fn sign_in_fields(a: App, mut v: ui.View<Msg>, w: f32) {
+    if a.joining is .Some(j) { join_fields(a, mut v, j, w); return }
+    v.col("fields", ui.Box { w: px(w), h: .Hug, gap: 6.0 }) { mut v =>
+        say(mut v, "c1", "Server", T2, 13.0, ui.FACE_MEDIUM)
+        field(a, mut v, "server", "Server URL", a.address, w, .Server, 48.0, "https://one.example.com")
+        v.spacer("gap", px(1.0), px(8.0))
+        say(mut v, "c2", "Token", T2, 13.0, ui.FACE_MEDIUM)
+        field(a, mut v, "token", if !a.needs_token() { "Saved" } else { "Paste your token or invite link" }, dots(a.key), w, .Token, 48.0)
+        let why = if !a.trouble.is_empty() { a.trouble.clone() } else if a.is_unsafe() { UNSAFE.clone() } else { "" }
+        what_failed(mut v, why, w)
+    }
+}
+
+/// Why signing in didn't work, or nothing.
+fn what_failed(mut v: ui.View<Msg>, why: str, w: f32) {
+    if !why.is_empty() { v.col("why", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "t", why, w, BAD, 14.0) } }
+}
+
+/// The same for someone who pasted an invite: who they are is all that is missing.
+fn join_fields(a: App, mut v: ui.View<Msg>, j: Joining, w: f32) {
+    v.col("join", ui.Box { w: px(w), h: .Hug, gap: 6.0 }) { mut v =>
+        prose(mut v, "where", "${if j.role.is_empty() { "On" } else if j.role == "admin" || j.role == "editor" { "As an ${j.role} on" } else { "As a ${j.role} on" }} ${plain_address(j.server)}", w, T2, 14.0)
+        v.spacer("gap0", px(1.0), px(4.0))
+        say(mut v, "c1", "Name", T2, 13.0, ui.FACE_MEDIUM)
+        field(a, mut v, "name", "Your name", j.name, w, .JoinName, 48.0)
+        v.spacer("gap", px(1.0), px(8.0))
+        say(mut v, "c2", "Email", T2, 13.0, ui.FACE_MEDIUM)
+        field(a, mut v, "email", "Your email address", j.email, w, .JoinEmail, 48.0)
+        what_failed(mut v, a.trouble, w)
+        if a.sheet != .Closed { no_invite(a, mut v) }
+    }
+}
+
+/// The way back from an invite. On the first page it is under the button, which has to stay over the keyboard.
+fn no_invite(a: App, mut v: ui.View<Msg>) {
+    if a.joining is .Some(_) && !a.signing { v.row("off", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => text_button(mut v, "go", "Use a token instead", .JoinOff, T2) } }
+}

@@ -1,0 +1,291 @@
+/// Settings: the Plugins, the devices, what is saved to sign in with, what new channels start with and the Groups.
+namespace one.shell_ios
+
+fn settings(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    nav_bar(a, mut v, "Settings", "", true, TOUCH) { mut _v => () }
+    v.scroll("settings", page(a)) { mut v =>
+        let away = a.server.is_empty() || !a.token || a.link == .SignIn
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 2.0) })
+        v.spacer("top", px(1.0), px(8.0))
+        if !away {
+            v.col("parts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                let w = w - CARD * 2.0
+                let bad = a.world.plugins.any({ p => !p.faults.is_empty() })
+                part_row(mut v, "Plugins", "puzzlepiece.extension", if bad { "Problem" } else { "" }, if bad { BAD } else { T2 }, w, .Plugins)
+                rule(mut v, "r1", FILL)
+                let waits = a.world.devices.any({ d => a.world.asks(d) })
+                part_row(mut v, "Devices", "laptopcomputer.and.iphone", if waits { "Needs you" } else { "" }, BLUE, w, .Devices)
+                rule(mut v, "r2", FILL)
+                part_row(mut v, "Accounts & Secrets", "key", "", T2, w, .Secrets)
+                rule(mut v, "r3", FILL)
+                part_row(mut v, "Agent", "cpu", a.runs(a.usual()).model, T2, w, .Defaults)
+                rule(mut v, "r4", FILL)
+                part_row(mut v, "Groups", "person.2", "", T2, w, .Groups)
+            }
+            v.spacer("gap0", px(1.0), px(24.0))
+        }
+        v.col("account", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            let w = w - CARD * 2.0
+            if !away { fact(mut v, "Signed in as", if a.world.user.is_empty() { "Nobody" } else { a.world.user.clone() }, w); rule(mut v, "r1", FILL) }
+            fact(mut v, "Server", if a.server.is_empty() { "Not set" } else { a.server.clone() }, w)
+            // One that works goes without saying, and the top of the page has "Offline".
+            let state = if a.is_unsafe() { UNSAFE } else if a.link != .Live && a.link != .Offline && !a.server.is_empty() { link_name(a.link) } else { "" }
+            if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 14.0) } }
+            rule(mut v, "r2", FILL)
+            card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
+            if a.many_networks() { rule(mut v, "r5", FILL); card_row(mut v, "switch", "Switch network", .Open { sheet: .Networks }, T1, true) }
+            else if !away { rule(mut v, "r4", FILL); card_row(mut v, "add", "Add another server…", .AddServer, T1, true) }
+            if !away && a.link != .Live { rule(mut v, "r3", FILL); card_row(mut v, "again", "Reconnect", .Reconnect) }
+        }
+        if a.many_networks() { networks_card(a, mut v, w) }
+        v.spacer("gap1", px(1.0), px(24.0))
+        v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
+        }
+        v.spacer("gap2", px(1.0), px(24.0))
+        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            fact(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
+            if a.token && !a.server.is_empty() { rule(mut v, "r", FILL); card_row(mut v, "out", "Sign out", .SignOut, BAD) }
+        }
+    }
+}
+
+/// One part of Settings, with a word about it at the end.
+fn part_row(mut v: ui.View<Msg>, name: str, symbol: str, word: str, rgb: u32, w: f32, place: Place) {
+    // The largest text leaves the word no room, and then only its colour says that there is something.
+    let room = w - ROW_LEAD - 20.0
+    let left = room - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)) - 16.0
+    let fits = v.measure_text(word, font(v, 14.0)) <= left
+    v.stack("part-$name", ui.Box { w: .Fill, h: tall(v, 54.0) }) { mut v =>
+        press(mut v, name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, 0, .Go { place, id: "" })
+        if !word.is_empty() { v.describe(0, word) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            lead_icon(mut v, symbol, T1)
+            if left >= -16.0 { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM) } else { line(mut v, "n", name, room, T1, up_to(v, BODY, BAR_MOST), ui.FACE_MEDIUM) }
+            v.space()
+            if !word.is_empty() { if fits { say(mut v, "w", word, rgb, 14.0) } else if rgb != T2 { blue_dot(mut v, rgb) } }
+            v.spacer("gap", px(8.0), px(1.0))
+            icon(mut v, "c", "chevron.right", 12.0, EDGE)
+        }
+    }
+}
+
+/// What new channels start with, and the place to change it.
+fn defaults(a: App, mut v: ui.View<Msg>) {
+    nav_bar(a, mut v, "Agent", "", false, TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("defaults", page(a)) { mut v => { section(mut v, "new", "New channels", w); channel_picks(a, mut v, w, BAND) } }
+}
+
+// --- Groups ---
+
+fn groups(a: App, mut v: ui.View<Msg>) {
+    nav_bar(a, mut v, "Groups", "", !a.has(HOME), TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("groups", page(a)) { mut v =>
+        if !a.has(HOME) { waiting(a, mut v, HOME); return }
+        for g in a.group_names() {
+            let locked = a.world.groups.any({ x => x.name == g && x.read_only }) || (!a.world.groups.any({ x => x.name == g }) && a.world.plugins.any({ p => p.group == g && p.read_only }))
+            let people = [m.clone() for m in a.world.members if m.group == g]
+            if g == YOU { people = [Member { group: g.clone(), name: a.world.user.clone(), role: "" }] }
+            v.spacer("gap-$g", px(1.0), px(12.0))
+            let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 6.0) })
+            v.col("group-$g", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                let w = w - CARD * 2.0
+                v.row("n", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
+                    line(mut v, "n", g, w - (if locked { v.measure_text("Read only", font(v, 14.0)) + 30.0 } else { 0.0 }), T1, BODY, ui.FACE_SEMIBOLD)
+                    v.space()
+                    if locked { icon(mut v, "l", "lock.fill", 12.0, T2); say(mut v, "w", "Read only", T2, 14.0) }
+                }
+                for i in 0..people.len() {
+                    rule(mut v, "r$i", FILL)
+                    let m = people[i]
+                    v.row("person-$i", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
+                        line(mut v, "n", m.name, w - 8.0 - v.measure_text(plain_words(m.role), font(v, 14.0)), T1, 15.0)
+                        v.space()
+                        if !m.role.is_empty() { say(mut v, "r", plain_words(m.role), T2, 14.0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Accounts & Secrets ---
+
+fn secret_name(s: Saved) -> str { if s.account.is_empty() { plain_words(s.name) } else { "${plain_words(s.name)} (${s.account})" } }
+fn kind_word(kind: str) -> str { match kind { "oauth" => "Account", "session" => "Signed in", _ => "Secret" } }
+
+fn secrets(a: App, mut v: ui.View<Msg>) {
+    nav_bar(a, mut v, "Accounts & Secrets", "", !a.has(SECRETS), TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("secrets", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        v.spacer("top", px(1.0), px(12.0))
+        let opens = a.doing(GOOGLE_KEY)
+        v.row("google", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if opens { "Opening Safari…" } else { "Sign in with Google" }, .Plain, .ConnectGoogle, !opens && a.link == .Live) }
+        if !a.has(SECRETS) { waiting(a, mut v, SECRETS); return }
+        if a.world.secrets.is_empty() { none_yet(mut v, "Nothing saved yet") }
+        let places: Vec<(str, str)> = []
+        for s in a.world.secrets { if !places.any({ p => p.0 == s.group && p.1 == s.plugin }) { places.push((s.group.clone(), s.plugin.clone())) } }
+        for p in places {
+            let own = [s.clone() for s in a.world.secrets if s.group == p.0 && s.plugin == p.1]
+            section(mut v, "at-${p.0}/${p.1}", "${p.0} · ${a.plugin_name(p.1)}", w)
+            v.col("of-${p.0}/${p.1}", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..own.len() { if i > 0 { rule(mut v, "r$i", FILL) }; secret_row(a, mut v, own[i], w - CARD * 2.0) } }
+        }
+    }
+}
+
+/// The name of the Plugin at `path`, such as "ptc/claims", or the path when the list of them isn't here.
+fn App.plugin_name(a: App, path: str) -> str { for p in a.world.plugins { if "${p.owner}/${p.repo}" == path { return p.name.clone() } }; path.clone() }
+
+/// A secret, or an account. It only says whether it is there.
+fn secret_row(a: App, mut v: ui.View<Msg>, s: Saved, w: f32) {
+    let goes = a.doing("forget/${s.key()}")
+    let word = if goes { "Removing…" } else if s.there { "Remove" } else { "Not set" }
+    let end = v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)) + 16.0
+    let since = if s.there && s.updated_at > 0 && a.now > 0 { " · ${ago(a.now, s.updated_at)}" } else { "" }
+    v.row("secret-${s.name}", ui.Box { w: .Fill, h: tall(v, 62.0), align: .Center }) { mut v =>
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            line(mut v, "n", plain_words(s.name), w - end, T1, BODY, ui.FACE_MEDIUM)
+            line(mut v, "u", "${if s.account.is_empty() { kind_word(s.kind) } else { s.account.clone() }}$since", w - end, T2, 14.0)
+        }
+        if s.there && !goes { text_button(mut v, "out", word, .Forget { key: s.key() }, BAD, "Remove ${secret_name(s)}") } else { say(mut v, "w", word, EDGE, 14.0) }
+    }
+}
+
+// --- Devices ---
+
+const FINGERPRINT_HINT: str = "Check that this fingerprint matches the device."
+
+fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(os) } }
+/// How a device does, and the colour of that.
+fn device_word(d: Device) -> str { if d.waits() { "Waiting for approval" } else if d.only_signs() { "Approved" } else if d.online { "Online" } else { "Offline" } }
+fn device_tone(d: Device) -> u32 { if d.waits() { BLUE } else if d.only_signs() || d.online { GOOD } else { T2 } }
+
+fn devices(a: App, mut v: ui.View<Msg>) {
+    nav_bar(a, mut v, "Devices", "", !a.has(SNAPSHOT), TOUCH) { mut _v => () }
+    let w = a.w - SIDE * 2.0
+    v.scroll("devices", list_box(a)) { mut v =>
+        if !a.has(SNAPSHOT) { waiting(a, mut v, SNAPSHOT); return }
+        this_phone(a, mut v, w)
+        let others = [d.clone() for d in a.world.devices if d.id != a.own.id]
+        if !others.is_empty() { caption(mut v, "others", "Other devices") }
+        // The ones that wait for this person go first.
+        for first in [true, false] { for d in others { if a.world.asks(d) == first { device_row(mut v, d, w) } } }
+        v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
+        list_row(mut v, "connect", "Connect a computer", "", 52.0, .Go { place: .Connect, id: "" }) { mut v => { lead_icon(mut v, "plus", T2); say(mut v, "n", "Connect a computer", T1, BODY, ui.FACE_MEDIUM) } }
+    }
+}
+
+fn device_row(mut v: ui.View<Msg>, d: Device, w: f32) {
+    let ((symbol, rgb), word) = (device_look(d), device_word(d))
+    list_row(mut v, "device-${d.id}", d.name, word, 62.0, .Go { place: .Device, id: d.id.clone() }) { mut v =>
+        lead_icon(mut v, symbol, rgb)
+        named(mut v, d.name, word, w - ROW_LEAD - 20.0, device_tone(d))
+        icon(mut v, "c", "chevron.right", 11.0, EDGE)
+    }
+}
+
+/// This iPhone, with the fingerprint that someone compares before they approve it.
+fn this_phone(a: App, mut v: ui.View<Msg>, w: f32) {
+    let known = match a.world.device_ix(a.own.id) { .Some(i) => a.world.devices[i].status.clone(), .None => "" }
+    let status = if a.own.status.is_empty() { known } else { a.own.status.clone() }
+    let (word, rgb) = match status { "active" => ("Approved", GOOD), "pending" => ("Waiting for approval", BLUE), "revoked" => ("Revoked", BAD), _ => ("Not set up yet", T2) }
+    caption(mut v, "own", "This iPhone")
+    v.row("own-in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        v.col("own", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            v.row("status", ui.Box { w: .Fill, h: tall(v, 54.0), gap: 8.0, align: .Center }) { mut v => { say(mut v, "n", "Status", T1, BODY, ui.FACE_MEDIUM); v.space(); line(mut v, "w", word, w - CARD * 2.0 - 20.0 - v.measure_text("Status", font(v, BODY, ui.FACE_MEDIUM)), rgb, 15.0) } }
+            if !a.own.fingerprint.is_empty() { rule(mut v, "r", FILL); fact(mut v, "Fingerprint", a.own.fingerprint, w - CARD * 2.0, ui.FACE_MONO) }
+        }
+    }
+}
+
+/// The page of a device: how it does, what it is, and what its owner can do with it.
+fn device(a: App, mut v: ui.View<Msg>, id: str) {
+    let .Some(i) = a.world.device_ix(id) else { nav_bar(a, mut v, "Device", "", true, TOUCH) { mut _v => () }; waiting(a, mut v, SNAPSHOT); return }
+    let d = a.world.devices[i]
+    let doing = a.doing("grant/${d.id}")
+    let asks = a.world.asks(d)
+    nav_bar(a, mut v, d.name, "", false, TOUCH) { mut _v => () }
+    v.scroll("device-${d.id}", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let w = a.w - (SIDE + CARD) * 2.0
+        v.spacer("top", px(1.0), px(12.0))
+        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            detail(mut v, "Status", device_word(d), w)
+            for (name, value) in [("System", std.text.join([x.clone() for x in [system_name(d.os), d.arch.clone()] if !x.is_empty()], " · ")), ("Added by", if d.is_owner { "" } else { d.owner.clone() }), ("Agents", std.text.join([driver_label(x) for x in d.drivers], ", "))] {
+                if !value.is_empty() { rule(mut v, "r-$name"); detail(mut v, name, value, w) }
+            }
+            if !asks && !d.fingerprint.is_empty() { rule(mut v, "r-print"); fact(mut v, "Fingerprint", d.fingerprint, w, ui.FACE_MONO) }
+        }
+        if asks {
+            v.spacer("ask-gap", px(1.0), px(16.0))
+            let st = ask_look(mut v)
+            v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                let room = a.w - (SIDE + ASK_PAD) * 2.0
+                prose(mut v, "check", FINGERPRINT_HINT, room, T2, 14.0)
+                let well = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
+                v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "f", d.fingerprint, room - 24.0, T1, 12.0, ui.FACE_MONO) }
+                // Without one there is nothing to compare, so nobody can say yes to it here.
+                v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if doing { "Approving…" } else { "Approve" }, .Main, .Approve { device: d.id.clone() }, !doing && !d.fingerprint.is_empty()) }
+            }
+        }
+        if !d.folders.is_empty() {
+            section(mut v, "allowed", "Allowed folders", w)
+            v.col("folders", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..d.folders.len() { if i > 0 { rule(mut v, "r$i") }; v.col("folder-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "p", d.folders[i], w, T1, 15.0) } }
+            }
+        }
+        // A role where it is doesn't give a say over it.
+        if !a.world.has_say(d) { return }
+        v.spacer("end-gap", px(1.0), px(16.0))
+        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            if doing && !asks { detail(mut v, "Revoking…", "", w) } else { card_row(mut v, "revoke", "Revoke", .Revoke { device: d.id.clone() }, BAD) }
+        }
+    }
+}
+
+/// The command that adds a computer. After that the computer asks to be let in, on its row in Devices.
+fn App.connect_command(a: App) -> str { if a.world.connect_hint.is_empty() { "one login --server ${a.server} && one device --server ${a.server}" } else { a.world.connect_hint.clone() } }
+
+fn connect(a: App, mut v: ui.View<Msg>) {
+    let blank = a.world.groups.is_empty() && a.link != .Live
+    nav_bar(a, mut v, "Connect a computer", "", blank, TOUCH) { mut _v => () }
+    v.scroll("connect", page(a)) { mut v =>
+        if blank { waiting(a, mut v, SNAPSHOT); return }
+        let w = a.w - SIDE * 2.0
+        v.spacer("top", px(1.0), px(12.0))
+        prose(mut v, "how", "Run this in a terminal on that computer.", w, T2)
+        v.spacer("gap", px(1.0), px(12.0))
+        let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+        v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "command", a.connect_command(), w - CARD * 2.0, T1, 14.0, ui.FACE_MONO) }
+        v.spacer("go-gap", px(1.0), px(16.0))
+        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
+            wide_button(mut v, "Share", .Plain, .ShareText { text: a.connect_command() })
+            wide_button(mut v, "Copy", .Main, .CopyText { text: a.connect_command() })
+        }
+    }
+}
+
+// --- Networks ---
+
+/// The networks this phone is signed in to, to forget one or add another.
+fn networks_card(a: App, mut v: ui.View<Msg>, w: f32) {
+    section(mut v, "networks", "Networks", w)
+    let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+    v.col("servers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+        for n in a.networks {
+            v.row("network-${n.server}", ui.Box { w: .Fill, h: tall(v, 60.0), align: .Center }) { mut v =>
+                network_words(mut v, n, w - CARD * 2.0 - 24.0 - v.measure_text("Remove", font(v, 14.0, ui.FACE_MEDIUM)))
+                v.space()
+                text_button(mut v, "out", "Remove", .RemoveNetwork { server: n.server.clone() }, BAD, "Remove '${n.name}'")
+            }
+            rule(mut v, "under-${n.server}")
+        }
+        card_row(mut v, "add", "Add another server…", .AddServer, T1, true)
+    }
+}

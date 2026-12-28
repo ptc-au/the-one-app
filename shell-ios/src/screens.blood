@@ -1,92 +1,63 @@
-/// The frame around every page, and the smaller pages: one Thing, one computer, and Settings.
+/// The frame around every page, what is at its top, and what shows before there is anything else.
 namespace one.shell_ios
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     // Everything takes the size of its text from this font; see `zoom`.
     let over = a.sheet != .Closed
-    let sheet = a.sheet != .Closed && (!a.peek || a.below() != .Closed)
-    let st = v.style(ui.Style { bg: .Some(tone(if sheet { SHEET } else { BG })), color: .Some(tone(if a.sharp { SHARP } else { T1 })), font: ui.Font.sized(13.0 * a.text_scale, if a.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
-    // While a finger slides the open page away, the one before it shows.
-    let depth = a.trail.len() - (if a.peek && !over { std.num.min(a.trail.len(), 1) } else { 0 })
+    // While a finger slides the open page or sheet away, the one before it shows.
+    let sheet = if a.peek { a.below() } else { a.sheet }
+    let st = v.style(ui.Style { bg: .Some(tone(if sheet != .Closed { SHEET } else { BG })), color: .Some(tone(if a.sharp { SHARP } else { T1 })), font: ui.Font.sized(13.0 * a.text_scale, if a.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
+    let on = a.shown()
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                if a.peek && a.below() == .Spaces { spaces_sheet(a, mut v); return }
-                if a.peek && a.below() == .EditHome { home_sheet(a, mut v); return }
-                if a.peek && a.below() == .More { more_sheet(a, mut v); return }
-                if a.peek && a.below() == .Setup { settings_of(a, mut v); return }
-                if over && !a.peek {
-                    if a.sheet == .Space { space_sheet(a, mut v); return }
-                    if a.sheet == .Spaces { spaces_sheet(a, mut v); return }
-                    if a.sheet == .EditHome { home_sheet(a, mut v); return }
-                    if a.sheet == .AddHome { add_sheet(a, mut v); return }
-                    if a.sheet == .SpaceSettings { space_settings(a, mut v); return }
-                    if a.sheet == .Share { share_sheet(a, mut v); return }
-                    if a.sheet == .Rename { rename_sheet(a, mut v); return }
-                    if a.sheet == .Models { models_sheet(a, mut v); return }
-                    if a.sheet == .Move { move_sheet(a, mut v); return }
-                    if a.sheet == .More { more_sheet(a, mut v); return }
-                    if a.sheet == .Thing { thing_sheet(a, mut v); return }
-                    if a.sheet == .Server { server_sheet(a, mut v); return }
-                    settings_of(a, mut v)
-                    return
+                match sheet {
+                    .Channels => { channels_sheet(a, mut v); return }
+                    .Setup => { if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.channels[i]) }; return }
+                    .NewChannel => { new_channel_sheet(a, mut v); return }
+                    .Rename => { rename_sheet(a, mut v); return }
+                    .Models => { models_sheet(a, mut v); return }
+                    .AddTile => { add_sheet(a, mut v); return }
+                    .Networks => { networks_sheet(a, mut v); return }
+                    .Server => { server_sheet(a, mut v); return }
+                    .Closed => ()
                 }
-                if depth == 0 { root(a, mut v); return }
-                let id = a.trail[depth - 1].id.clone()
-                // Opened again after a restart, before the server has said what is in it.
-                if !a.world.has(a.trail[depth - 1]) { nav_bar(a, mut v, "", "", true, TOUCH) { mut _v => () }; nothing_yet(a, mut v); return }
-                match a.trail[depth - 1].place {
-                    .Root => root(a, mut v)
-                    .Workspace => workspace(a, mut v, id)
-                    .New => chat(a, mut v, a.new_thread())
-                    .Thread => if a.world.thread_ix(id) is .Some(i) { chat(a, mut v, a.world.threads[i]) }
-                    .Thing => unit(a, mut v, id)
-                    .Connect => connect(a, mut v)
-                    .Settings => settings(a, mut v)
+                match on.place {
+                    .Root => root(a, mut v), .Agent => agent(a, mut v, on.id), .App => app_page(a, mut v, on.id), .Settings => settings(a, mut v)
+                    .Plugins => plugins(a, mut v), .Plugin => plugin(a, mut v), .Devices => devices(a, mut v), .Device => device(a, mut v, on.id), .Connect => connect(a, mut v)
+                    .Secrets => secrets(a, mut v), .Defaults => defaults(a, mut v), .Groups => groups(a, mut v)
                 }
             }
         }
         if a.footed() { dock(a, mut v) }
-        if a.drag is .Some(d) && a.sheet == .EditHome { lifted(a, mut v, d) }
         // A conversation has it over its composer.
-        if !over && (depth == 0 || (a.trail[depth - 1].place != .Thread && a.trail[depth - 1].place != .New)) { floats(a, mut v, a.home_room() + a.dock_room()) }
+        if !over && on.place != .Agent { floats(a, mut v, a.home_room() + a.dock_room()) }
     }
 }
 
-/// The settings of the open thread, or of the new one.
-fn settings_of(a: App, mut v: ui.View<Msg>) {
-    if a.here() == .New { setup_sheet(a, mut v, a.new_thread()) } else if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]) }
+/// Home, or what there is before it: the page to sign in, or how the connection does.
+fn root(a: App, mut v: ui.View<Msg>) {
+    if a.searching { spotlight(a, mut v); return }
+    if a.outside() { welcome(a, mut v); return }
+    if a.group_ix() is .None { banners(a, mut v, true); waiting(a, mut v, HOME); return }
+    if a.editing is .Some(_) { edit_bar(a, mut v) } else { group_pill(a, mut v) }
+    banners(a, mut v, false)
+    // Without the network Home still opens, from what it showed last.
+    if a.link == .Offline { v.row("away", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }) { mut v => { say(mut v, "t", link_name(.Offline), BAD, 14.0); text_button(mut v, "again", "Try again", .Reconnect, T2) } } }
+    home(a, mut v)
 }
 
-/// What floats over the end of a page for a moment and moves nothing: "Copied" or "Added to Home", and the way to take back what was just
-/// archived or deleted. `under` is what the home indicator and the Spaces take there.
+/// What floats over the end of a page for a moment and moves nothing, such as "Copied". `under` is what the home indicator and the Dock
+/// take there.
 fn floats(a: App, mut v: ui.View<Msg>, under: f32) {
-    let said = a.toast && !a.copied.is_empty()
-    if !said && a.undo is .None { return }
+    if !a.toast || a.copied.is_empty() { return }
     v.col("floats", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: FLOAT_UP, right: 0.0, bottom: FLOAT_UP + under } }) { mut v =>
-        if said { toast(mut v, if a.copied == "home" { "Added to Home" } else { "Copied" }, a.toast_shade()) }
-        // The way to the end of a conversation stands between these.
-        if said && a.away && a.here() == .Thread { v.spacer("round", px(1.0), px(TOUCH)) }
-        if a.undo is .Some(u) { undo_pill(a, mut v, u) }
+        toast(mut v, a.toast_text, a.toast_shade())
+        // The way to the end of a conversation stands under it.
+        if a.away && a.here() == .Agent { v.spacer("round", px(1.0), px(TOUCH)) }
     }
 }
 const FLOAT_UP: f32 = 14.0
-const UNDO_H: f32 = 44.0
-/// Where the pill is, so that a finger on it is not one on the page.
-const UNDO_SLOT: u32 = 2
-
-fn undo_pill(a: App, mut v: ui.View<Msg>, u: Undo) {
-    let st = v.style(ui.Style { radius: UNDO_H / 2.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(POP)), border_w: 1.0, border: .Some(shade(v, RIM)), fade_enter: true })
-    v.stack("undo", ui.Box { style: st, w: .Hug, h: tall(v, UNDO_H) }) { mut v =>
-        v.surface("at", UNDO_SLOT, .Fill, .Fill)
-        v.row("in", ui.Box { w: .Hug, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-            line(mut v, "t", "${if u.sent { "Deleted" } else { "Archived" }} '${u.title}'", a.w - SIDE * 2.0 - 48.0 - v.measure_text("Undo", font(v, 14.0, ui.FACE_MEDIUM)), T2, 14.0)
-            text_button(mut v, "go", "Undo", .Undo)
-        }
-    }
-}
-/// The room that a page has under it, so its last line can come out from under the pill.
-fn App.undo_room(a: App) -> f32 { if a.undo is .Some(_) { UNDO_H * std.num.max(a.text_scale, 1.0) + FLOAT_UP } else { 0.0 } }
 
 /// What the home indicator lies over at the end of the page. A page goes on under it, and only its last line stays clear of
 /// it. The keyboard takes that room away.
@@ -118,8 +89,8 @@ fn banners(a: App, mut v: ui.View<Msg>, told: bool) {
     if a.has_banner(told) { notice(a, mut v) }
 }
 
-/// Whether the notice is up there. The page of a new thread says over its composer what is wrong with that.
-fn App.has_banner(a: App, told: bool) -> bool { !a.notice.is_empty() && !(told && a.topic == .Link) && !(a.topic == .New && a.shown().place == .New) }
+/// Whether the notice is up there.
+fn App.has_banner(a: App, told: bool) -> bool { !a.notice.is_empty() && !(told && a.topic == .Link) }
 
 /// About how high `banners` is on a page that doesn't say itself how the connection is.
 fn banners_h(a: App, mut v: ui.View<Msg>) -> f32 {
@@ -151,30 +122,20 @@ fn link_name(link: Link) -> str { match link { .Live => "Live", .Connecting => "
 fn link_tone(link: Link) -> u32 { if link == .Offline { BAD } else { T2 } }
 
 /// The scrolling body of a page. Each has its own key, which keeps its place.
-fn page(a: App) -> ui.Box { a.stretched(ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 + a.home_room() + a.undo_room() }) }
+fn page(a: App) -> ui.Box { a.stretched(ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 + a.home_room() }) }
 
 /// How far a page moves for each point that a finger pulls it past its end.
 const GIVE: f32 = 0.35
-/// A page that fills its place, with room at the end that a finger pulls it past. At the top, `refresh_row` is that room
-/// where there is one.
+/// A page that fills its place, with room at either end that a finger pulls it past.
 fn App.stretched(a: App, pad: ui.Insets) -> ui.Box {
-    let top = if a.pulled > 0.0 && !a.pulls() { a.pulled * GIVE } else { 0.0 }
+    let top = if a.pulled > 0.0 { a.pulled * GIVE } else { 0.0 }
     let bottom = if a.pulled < 0.0 { a.slack - a.pulled * GIVE } else { 0.0 }
     ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad.left, top: pad.top + top, right: pad.right, bottom: pad.bottom + bottom } }
 }
 
-/// Says that a pull looks for news, and then that it does. It grows with the pull, so the list follows the finger.
-fn refresh_row(a: App, mut v: ui.View<Msg>) {
-    if !a.refreshing && a.pulled <= 0.0 { return }
-    let st = v.style(ui.Style { clip_children: true })
-    v.row("refresh", ui.Box { style: st, w: .Fill, h: px(std.num.max(a.pulled * GIVE, if a.refreshing { a.refresh_h() } else { 0.0 })), align: .Center, justify: .Center }) { mut v => if a.refreshing || a.pulling { say(mut v, "t", if a.refreshing { "Refreshing…" } else { "Pull to refresh" }, T2, 13.0) } }
-}
-const REFRESH_H: f32 = 36.0
-fn App.refresh_h(a: App) -> f32 { REFRESH_H * std.num.max(a.text_scale, 1.0) }
-
 /// Whether the first page is only there to sign in.
 fn App.outside(a: App) -> bool {
-    if a.here() != .Root || !a.world.workspaces.is_empty() { return false }
+    if a.here() != .Root || !a.world.groups.is_empty() { return false }
     a.server.is_empty() || a.is_unsafe() || !a.token || a.link == .SignIn || a.signing || !a.trouble.is_empty()
 }
 
@@ -196,31 +157,23 @@ fn welcome(a: App, mut v: ui.View<Msg>) {
             v.spacer("c", px(1.0), px(8.0))
             no_invite(a, mut v)
             // The other ones are still there.
-            if a.many_networks() { v.row("others", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => text_button(mut v, "go", "Switch network", .Open { sheet: .Spaces }, T2) } }
+            if a.many_networks() { v.row("others", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => text_button(mut v, "go", "Switch network", .Open { sheet: .Networks }, T2) } }
         } }
     }
 }
 
-/// Shown in place of a list until the server has answered.
-fn nothing_yet(a: App, mut v: ui.View<Msg>) {
-    v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 60.0) }) { mut v =>
+/// Shown in place of what `path` of the server gives, until it has answered.
+fn waiting(a: App, mut v: ui.View<Msg>, path: str) {
+    let why = a.why_not(path)
+    v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(SIDE, 60.0) }) { mut v =>
         if a.is_unsafe() { prose(mut v, "t", UNSAFE, a.w - SIDE * 2.0, T2); button(mut v, "set", "Change server", .Main, .Configure); return }
-        // The button to sign in says so itself, and the top of every page but the first says "Offline".
-        if a.link != .SignIn && !(a.link == .Offline && a.here() != .Root) { say(mut v, "t", if a.server.is_empty() { "No server yet" } else if a.link == .Live { "No Spaces yet" } else { link_name(a.link) }, T2) }
-        if a.link == .Live { new_workspace(a, mut v); return }
-        if a.server.is_empty() { button(mut v, "set", "Sign in", .Main, .Configure) }
-        else if a.link == .SignIn { button(mut v, "in", "Sign in", .Main, .Configure) }
-        else if a.link == .Offline { button(mut v, "again", "Try again", .Main, .Reconnect); button(mut v, "set", "Change server", .Plain, .Configure) }
+        if a.server.is_empty() || a.link == .SignIn { button(mut v, "in", "Sign in", .Main, .Configure); return }
+        if a.link == .Live && why.is_empty() { say(mut v, "t", if a.has(path) { "Nothing here yet" } else { "Loading…" }, T2); return }
+        if a.link == .Connecting { say(mut v, "t", link_name(a.link), T2); return }
+        v.col("why", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => prose(mut v, "t", if a.link == .Offline { "Couldn't reach the server" } else { why }, a.w - SIDE * 2.0, T2) }
+        button(mut v, "again", "Try again", .Main, .Reconnect)
+        if a.link == .Offline && a.here() == .Root { button(mut v, "set", "Change server", .Plain, .Configure) }
     }
-}
-
-/// What someone without any Space can do.
-fn new_workspace(a: App, mut v: ui.View<Msg>) {
-    let w = std.num.min(a.w - SIDE * 2.0, 320.0)
-    let making = !a.doing("workspace").is_empty()
-    if a.typing == .Space || !a.space.is_empty() { field(a, mut v, "name", "Space name", a.space, w, .Space) }
-    button(mut v, "new", if making { "Creating…" } else if a.space.trim().is_empty() { "New Space" } else { "Create Space" }, .Main, .NewWorkspace, !making)
-    if a.here() == .Root { button(mut v, "connect", "Connect a computer", .Plain, .Go { place: .Connect, id: "" }) }
 }
 
 /// A quiet line where a list would be.
@@ -230,116 +183,6 @@ fn none_yet(mut v: ui.View<Msg>, what: str) {
 
 fn section(mut v: ui.View<Msg>, key: str, name: str, room: f32) {
     v.row(key, ui.Box { w: .Fill, h: tall(v, 44.0), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v => line(mut v, "t", name, room, T2, 13.0, ui.FACE_MEDIUM) }
-}
-
-/// One Thing. Instructions, skills and files show what is in them, and the rest what there is to know about them.
-fn unit(a: App, mut v: ui.View<Msg>, id: str) {
-    let .Some(i) = a.world.thing_ix(id) else { return }
-    let t = a.world.things[i]
-    if t.computer is .Some(d) { device(a, mut v, t, d); return }
-    let note = a.pages.get_view("note")
-    let kind = kind_label(t.kind)
-    let about = a.pages.get_view("about")
-    let under = if !a.doing("gone/$id").is_empty() { "Deleting…" } else if t.is_google() || kind.lower() == t.name.trim().lower() { "" } else { kind.clone() }
-    nav_bar(a, mut v, t.name, under, false, TOUCH) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
-    v.scroll("unit-${t.id}", page(a)) { mut v =>
-        v.spacer("top", px(1.0), px(12.0))
-        // There is nothing else to know about one.
-        if t.is_google() { google_card(a, mut v, t); return }
-        if !t.signature_note.is_empty() && (t.kind == "agents-md" || t.kind == "agent-skill") { signature_warning(a, mut v, t.signature_note) }
-        // What a skill is for, over the skill itself.
-        if about is .Some(p) { sheet_of(a, mut v, "about", "about", p, chat_room(a)); v.spacer("about-gap", px(1.0), px(16.0)) }
-        if note is .Some(p) { if p.manner == .Reply { rich(a, mut v, "note", p, chat_room(a)) } else { sheet_of(a, mut v, "text", "note", p, chat_room(a)) }; return }
-        if about is .Some(_) { return }
-        if a.reading.contains("$id/${t.contents()}") { none_yet(mut v, "Loading…"); return }
-        if !t.folder().is_empty() {
-            v.row("new", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "New thread in this repo", .Main, .NewIn { thing: id.clone() }) }
-            v.spacer("new-gap", px(1.0), px(16.0))
-        }
-        // A widget is what it shows.
-        for k in 0..a.world.widgets.len() { if a.world.widgets[k].id == id { card(mut v, a, k, a.w - SIDE * 2.0); return } }
-        let rows = a.facts_of(t)
-        if rows.is_empty() && t.kind != "device-service" { none_yet(mut v, if t.kind == "file" { "No preview on iPhone" } else { "Nothing to show here" }); return }
-        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
-        let w = a.w - (SIDE + CARD) * 2.0
-        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            if t.kind == "device-service" {
-                let system = t.system()
-                // On a Mac it is called one, which also says what to pick.
-                choice(a, mut v, .Device, if system == "macos" { "Mac" } else { "Device" }, w, a.doing("save/$id").is_empty() && !device_choices(a, system).is_empty(), if device_choices(a, system).is_empty() { "None yet" } else { "Choose" })
-                rule(mut v, "r1")
-                detail(mut v, "Status", if t.device.is_empty() { "Not set up" } else if a.world.is_online(t.device) { "Online" } else { "Offline" }, w)
-            }
-            for k in 0..rows.len() { if k > 0 || t.kind == "device-service" { rule(mut v, "f$k") }; detail(mut v, rows[k].0, rows[k].1, w) }
-        }
-    }
-}
-
-/// Whether a Google account is connected, and the way to connect it. A server without an OAuth client needs that first.
-fn google_card(a: App, mut v: ui.View<Msg>, t: Thing) {
-    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(DOCK)), pad: ui.Insets.all(CARD) })
-    let w = a.w - (SIDE + CARD) * 2.0
-    let busy = a.google.busy && a.google.thing == t.id
-    v.col("google", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-        if t.oauth_connected {
-            v.row("state", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                icon(mut v, "i", "checkmark.circle.fill", 20.0, GOOD)
-                prose(mut v, "t", if t.oauth_email.is_empty() { "Connected" } else { "Connected as ${t.oauth_email}" }, w - 32.0, GOOD, BODY, ui.FACE_MEDIUM)
-            }
-            google_button(mut v, "Reconnect Google", .Plain, .ConnectGoogle, w, busy, true)
-            return
-        }
-        if t.oauth_configured {
-            prose(mut v, "note", "Sign in once to power Gmail, Google Calendar, and Google Drive widgets.", w, T2, 15.0)
-            google_button(mut v, "Sign in with Google", .Accent, .ConnectGoogle, w, busy, true)
-            return
-        }
-        prose(mut v, "note", "Add a Google OAuth client from Google Cloud Console to connect your account.", w, T2, 15.0)
-        if !t.oauth_redirect_uri.is_empty() {
-            v.row("redirect", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                let room = w - 12.0 - 33.0 - v.measure_text("Copy", font(v, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM))
-                v.col("t", ui.Box { w: px(room), h: .Hug, gap: 4.0 }) { mut v =>
-                    say(mut v, "n", "Redirect URI", T2, 13.0, ui.FACE_MEDIUM)
-                    prose(mut v, "v", t.oauth_redirect_uri, room, T1, 13.0, ui.FACE_MONO)
-                }
-                button(mut v, "copy", "Copy", .Plain, .CopyText { text: t.oauth_redirect_uri.clone() })
-            }
-        }
-        v.col("id", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            say(mut v, "c", "Client ID", T2, 13.0, ui.FACE_MEDIUM)
-            field(a, mut v, "f", "Client ID", a.google.client_id, w, .GoogleId, 48.0, "1234.apps.googleusercontent.com")
-        }
-        v.col("secret", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            say(mut v, "c", "Client Secret", T2, 13.0, ui.FACE_MEDIUM)
-            field(a, mut v, "f", "Client Secret", dots(a.google.client_secret), w, .GoogleSecret, 48.0, "Paste it here")
-        }
-        google_button(mut v, "Save & Sign in with Google", .Accent, .SetUpGoogle, w, busy, a.can_set_up_google())
-    }
-}
-
-fn google_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, w: f32, busy: bool, on: bool) {
-    v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if busy { "Opening Google…" } else { label.clone() }, weight, move msg, on && !busy, "", 1.0, "", w - 24.0) }
-}
-
-/// Says over instructions or a skill what is wrong with their signature.
-fn signature_warning(a: App, mut v: ui.View<Msg>, note: str) {
-    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
-    v.row("signature", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        icon(mut v, "i", "exclamationmark.triangle.fill", 18.0, BAD)
-        prose(mut v, "t", note, a.w - (SIDE + CARD) * 2.0 - 34.0, T1, 15.0)
-    }
-    v.spacer("signature-gap", px(1.0), px(16.0))
-}
-
-/// What there is to say about a Thing, with the device it is on first. An app that runs on one has its own row to pick that.
-fn App.facts_of(a: App, t: Thing) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    if !t.device.is_empty() && t.kind != "device-service" { out.push(("Device", a.world.device_name(t.device))) }
-    for x in t.facts() { out.push(x.clone()) }
-    if t.private { out.push(("Value", "Hidden")) }
-    // One that says nothing about itself still belongs somewhere. What is mostly text is just empty then.
-    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Location", a.world.path(t.workspace))) }
-    out
 }
 
 /// A row of a card: a name, and its value at the other end, or under it when that is too long.
@@ -352,140 +195,7 @@ fn detail(mut v: ui.View<Msg>, name: str, value: str, w: f32) {
     v.row("detail-$name", ui.Box { w: .Fill, h: tall(v, 54.0), align: .Center }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); v.space(); say(mut v, "v", value, T2) } }
 }
 
-// --- Computers ---
-
-const FINGERPRINT_HINT: str = "Check that this fingerprint matches the device."
-
-fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(os) } }
-
-/// The page of a device Thing: how it does, what it is, and what its owner can do with it.
-fn device(a: App, mut v: ui.View<Msg>, t: Thing, d: Device) {
-    let doing = a.doing("grant/${d.id}")
-    let asks = a.world.asks(t)
-    nav_bar(a, mut v, t.name, a.world.path(t.workspace), false, TOUCH) { mut _v => () }
-    v.scroll("device-${t.id}", page(a)) { mut v =>
-        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
-        let w = a.w - (SIDE + CARD) * 2.0
-        v.spacer("top", px(1.0), px(12.0))
-        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            detail(mut v, "Status", a.device_word(t, d), w)
-            for (name, value) in [("System", std.text.join([x.clone() for x in [system_name(d.os), d.arch.clone()] if !x.is_empty()], " · ")), ("Added by", if d.is_owner { "" } else { d.owner.clone() }), ("Agents", std.text.join([driver_label(x) for x in d.drivers], ", "))] {
-                if !value.is_empty() { rule(mut v, "r-$name"); detail(mut v, name, value, w) }
-            }
-            if !asks && !d.fingerprint.is_empty() { rule(mut v, "r-print"); fact(mut v, "Fingerprint", d.fingerprint, w, ui.FACE_MONO) }
-        }
-        if asks {
-            v.spacer("ask-gap", px(1.0), px(16.0))
-            let st = ask_look(mut v)
-            v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-                let room = a.w - (SIDE + ASK_PAD) * 2.0
-                prose(mut v, "check", FINGERPRINT_HINT, room, T2, 14.0)
-                let well = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
-                v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "f", d.fingerprint, room - 24.0, T1, 12.0, ui.FACE_MONO) }
-                // Without one there is nothing to compare, so nobody can say yes to it here.
-                v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if doing == "grant.approve" { "Approving…" } else { "Approve" }, .Main, .Approve { device: d.id.clone() }, doing.is_empty() && !d.fingerprint.is_empty()) }
-            }
-        }
-        if !d.folders.is_empty() {
-            section(mut v, "allowed", "Allowed folders", w)
-            v.col("folders", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-                for i in 0..d.folders.len() { if i > 0 { rule(mut v, "r$i") }; v.col("folder-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "p", d.folders[i], w, T1, 15.0) } }
-            }
-        }
-        // A role where it is doesn't give a say over it.
-        if !a.world.has_say(d) { return }
-        v.spacer("end-gap", px(1.0), px(16.0))
-        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            if a.can_move(t.id) { choice(a, mut v, .Workspace, "Move to…", w, a.doing("move/${t.id}").is_empty(), "Nowhere yet"); rule(mut v, "r") }
-            if doing == "grant.revoke" { detail(mut v, "Revoking…", "", w) } else { card_row(mut v, "revoke", "Revoke", .Revoke { device: d.id.clone() }, BAD) }
-        }
-    }
-}
-
-/// The command that adds a computer. After that the computer asks to be let in, under "Needs you".
-fn App.connect_command(a: App) -> str { if a.world.connect_hint.is_empty() { "one login --server ${a.server} && one device --server ${a.server}" } else { a.world.connect_hint.clone() } }
-
-fn connect(a: App, mut v: ui.View<Msg>) {
-    let blank = a.world.workspaces.is_empty() && a.link != .Live
-    nav_bar(a, mut v, "Connect a computer", "", blank, TOUCH) { mut _v => () }
-    v.scroll("connect", page(a)) { mut v =>
-        if blank { nothing_yet(a, mut v); return }
-        let w = a.w - SIDE * 2.0
-        v.spacer("top", px(1.0), px(12.0))
-        prose(mut v, "how", "Run this in a terminal on that computer.", w, T2)
-        v.spacer("gap", px(1.0), px(12.0))
-        let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
-        v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "command", a.connect_command(), w - CARD * 2.0, T1, 14.0, ui.FACE_MONO) }
-        v.spacer("go-gap", px(1.0), px(16.0))
-        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
-            wide_button(mut v, "Share", .Plain, .ShareText { text: a.connect_command() })
-            wide_button(mut v, "Copy", .Main, .CopyText { text: a.connect_command() })
-        }
-    }
-}
-
-// --- Settings ---
-
-/// The networks this phone is signed in to, to forget one or add another.
-fn networks_card(a: App, mut v: ui.View<Msg>, w: f32) {
-    section(mut v, "networks", "Networks", w)
-    let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
-    v.col("servers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-        for n in a.networks {
-            v.row("network-${n.server}", ui.Box { w: .Fill, h: tall(v, 60.0), align: .Center }) { mut v =>
-                network_words(mut v, n, w - CARD * 2.0 - 24.0 - v.measure_text("Remove", font(v, 14.0, ui.FACE_MEDIUM)))
-                v.space()
-                text_button(mut v, "out", "Remove", .RemoveNetwork { server: n.server.clone() }, BAD, "Remove '${n.name}'")
-            }
-            rule(mut v, "under-${n.server}")
-        }
-        card_row(mut v, "add", "Add another server…", .AddServer, T1, true)
-    }
-}
-
 /// A name with its value under it.
 fn fact(mut v: ui.View<Msg>, name: str, value: str, w: f32, face: u8 = ui.FACE_REGULAR) {
     v.col("fact-$name", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v => { say(mut v, "n", name, T2, 13.0); prose(mut v, "v", value, w, T1, if face == ui.FACE_MONO { 14.0 } else { BODY }, face) } }
-}
-
-fn settings(a: App, mut v: ui.View<Msg>) {
-    let w = a.w - SIDE * 2.0
-    nav_bar(a, mut v, "Settings", "", true, TOUCH) { mut _v => () }
-    v.scroll("settings", page(a)) { mut v =>
-        let away = a.server.is_empty() || !a.token || a.link == .SignIn
-        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 2.0) })
-        v.spacer("top", px(1.0), px(8.0))
-        v.col("account", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            let w = w - CARD * 2.0
-            if !away { fact(mut v, "Signed in as", if a.world.user.is_empty() { "Nobody" } else { a.world.user.clone() }, w); rule(mut v, "r1") }
-            fact(mut v, "Server", if a.server.is_empty() { "Not set" } else { a.server.clone() }, w)
-            // One that works goes without saying, and the top of the page has "Offline".
-            let state = if a.is_unsafe() { UNSAFE } else if a.link != .Live && a.link != .Offline && !a.server.is_empty() { link_name(a.link) } else { "" }
-            if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 14.0) } }
-            rule(mut v, "r2")
-            card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
-            if !away && !a.many_networks() { rule(mut v, "r4"); card_row(mut v, "add", "Add another server…", .AddServer, T1, true) }
-            if !away && a.link != .Live { rule(mut v, "r3"); card_row(mut v, "again", "Reconnect", .Reconnect) }
-        }
-        if !away {
-            v.spacer("connect-gap", px(1.0), px(24.0))
-            v.col("computers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "connect", "Connect a computer", .Go { place: .Connect, id: "" }, T1, true) }
-        }
-        if a.many_networks() { networks_card(a, mut v, w) }
-        section(mut v, "defaults", "New threads", w)
-        v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            choice(a, mut v, .Driver, "Agent", w - CARD * 2.0)
-            rule(mut v, "between")
-            choice(a, mut v, .Mode, "Access", w - CARD * 2.0)
-        }
-        v.spacer("gap0", px(1.0), px(24.0))
-        v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
-        }
-        v.spacer("gap", px(1.0), px(24.0))
-        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            fact(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
-            if a.token && !a.server.is_empty() { rule(mut v, "r"); card_row(mut v, "out", "Sign out", .SignOut, BAD) }
-        }
-    }
 }

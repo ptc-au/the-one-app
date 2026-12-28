@@ -1,271 +1,237 @@
-/// The settings of a Space and of a folder, and how those and Things are shared.
+/// Settings: Plugins, Devices, Accounts & Secrets, what new channels start with, Groups, and signing in.
 namespace one.shell_ios
 
-/// A Space with a folder in it. `file` is in the Space, and `db` and `key` in the folder. The names are long enough to need cutting.
-const SHARED: str = r#"{"user":{"name":"Andre","is_owner":true},"workspaces":[
- {"id":"home","name":"Family","parent":"","icon":"heart"},{"id":"trip","name":"Summer in the mountains","kind":"folder","parent":"home"},{"id":"other","name":"Other","parent":""}],
-"things":[{"id":"file","workspace":"home","type":"file","name":"Packing list.md","toml":"text = \"Bring **socks**\"\n"},
- {"id":"db","workspace":"trip","type":"database","name":"costs.db"},{"id":"key","workspace":"trip","type":"server-encrypted","name":"Hotel key","private":true},
- {"id":"site","workspace":"trip","type":"link","name":"Hotel","url":"https://example.com"},{"id":"mac","workspace":"home","type":"device","name":"MacBook","device_id":"mac","os":"macos","status":"active","is_owner":true}],
-"members":[{"workspace":"home","name":"Andre","role":"admin","inherited":false},{"workspace":"home","name":"Priya","role":"member","inherited":false},{"workspace":"home","name":"Sam","role":"owner","inherited":true},
- {"workspace":"trip","name":"Everyone in the walking group","role":"viewer","inherited":false},{"workspace":"trip","name":"Andre","role":"admin","inherited":true}],
-"widgets":[],"devices":[],"grants":[],"threads":[{"id":"t","workspace":"home","title":"Book the hut","driver":"codex","status":"idle","messages":[]}],
-"archived_threads":[{"id":"old","workspace":"home","title":"Old plan","driver":"codex","updated_at":1}]}"#
-/// Everything that must stay out of the lists.
-const SHARE_WORDS: [str; 8] = ["Shared with", "Shared with (2)", "Shared with (3)", "Add a person or group", "Private", "Private Space", "Private folder", "Priya"]
+const AT_SECRETS: str = r#"{"secrets":[
+ {"group":"You","plugin":"sam/personal","name":"google","kind":"oauth","configured":true,"account_label":"sam@example.com","updated_at":1766660000000,"value":"ya29.leaked"},
+ {"group":"You","plugin":"sam/personal","name":"stripe_key","kind":"secret","configured":true,"account_label":"","updated_at":1766660000000},
+ {"group":"PTC","plugin":"ptc/claims","name":"bank_login","kind":"session","configured":false,"account_label":"","updated_at":0}]}"#
 
-fn Host.shared() -> Host needs { ui.WindowHost } {
-    let t = Host.open("")
-    assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"favicons\":[\"site\"]}}") && t.world(SHARED)
+/// Settings, with one of its parts open when `part` has a name.
+fn Host.settings(part: str = "") -> Host needs { ui.WindowHost } {
+    let t = Host.ready()
+    t.tap("Settings")
+    assert t.reads(PLUGINS, AT_PLUGINS)
+    if !part.is_empty() { t.tap(part); t.frame() }
     t
 }
-fn Host.folder_settings(mut t: Host, id: str) needs { ui.WindowHost } {
-    t.update(.Go { place: .Workspace, id: id.clone() })
-    t.frame()
-    t.choose(1)
-    assert phone_sheets(t.h) == 1 && t.shows("Folder settings")
-}
 
-test "a Space and a folder list only what is in them, never who can see it" {
+test "Settings has five parts, and < goes back to Home" {
     provide { ui.WindowHost } {
-        let t = Host.shared()
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 2000 * 16, "")
-        for (id, last) in [("home", "Archived (1)"), ("trip", "Hotel")] {
-            t.update(.Go { place: .Workspace, id: id.clone() })
-            t.frame()
-            assert t.shows(last)
-            for s in SHARE_WORDS { assert !t.shows(s) }
+        let t = Host.settings()
+        for part in ["Plugins", "Devices", "Accounts & Secrets", "Agent", "Groups"] { assert t.shows(part) && t.place(part).3 >= TOUCH }
+        assert t.value("Plugins") == "Problem" && t.value("Devices") == "Needs you" && t.says("Sam") && t.says(SERVER)
+        for part in ["Plugins", "Devices", "Accounts & Secrets", "Agent", "Groups"] {
+            t.tap(part)
+            assert t.says(part) && !t.shows("Sign out")
+            t.tap("Back")
+            assert t.shows("Sign out")
         }
-        assert phone_close(t.h)
-    }
-}
-
-test "Space settings rename, change the icon and share, all in one sheet" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
-        t.space_settings()
-        // From the top: its name, its icon, who can see it, and the way to delete it.
-        let order = ["Space settings", "Name", "Space name", "Icon", "Home", "Private Space", "Shared with (3)", "Andre", "Priya", "Sam", "Add a person or group", "Delete Space"]
-        for i in 1..order.len() { assert t.top(order[i - 1]) < t.top(order[i]) }
-        assert t.typed("Space name") == "Family" && t.chosen("Personal") && t.field().is_empty() && !t.shows("Save") && !t.shows("Cancel")
-        // Save is only there while there is another name.
-        t.tap("Space name")
-        t.write("  ")
-        assert !t.shows("Save")
-        t.write("Home base")
-        t.tap("Save")
-        let body = t.action()
-        assert body == "{\"action\":\"workspace.rename\",\"id\":\"home\",\"name\":\"Home base\"}" && !t.shows("Save") && t.field().is_empty() && phone_sheets(t.h) == 1
-        let named = SHARED.replace("\"Family\"", "\"Home base\"")
-        assert t.done(body) && t.world(named) && t.typed("Space name") == "Home base"
-        t.tap("Launch")
-        assert t.action() == "{\"action\":\"workspace.icon\",\"id\":\"home\",\"icon\":\"rocket\"}" && t.chosen("Launch") && phone_sheets(t.h) == 1
-        // Private, after a question.
-        t.tap("Private Space")
-        t.yes("Make 'Home base' private?", "Make private")
-        let body = t.action()
-        assert body == "{\"action\":\"share.private\",\"id\":\"home\",\"private\":true}" && t.disabled("Private Space")
-        assert t.done(body) && t.world(named.replace("\"parent\":\"\",\"icon\"", "\"parent\":\"\",\"private\":true,\"icon\"")) && !t.disabled("Private Space")
-        t.tap("Private Space")
-        t.yes("Stop keeping 'Home base' private?", "Stop")
-        assert t.action() == "{\"action\":\"share.private\",\"id\":\"home\",\"private\":false}"
-        // Someone's role, and then none at all.
-        t.tap("Priya")
-        assert t.chosen("Member") && !t.chosen("Editor")
-        t.tap("Editor")
-        let body = t.action()
-        assert body == "{\"action\":\"share.set\",\"id\":\"home\",\"name\":\"Priya\",\"role\":\"editor\"}" && t.value("Priya") == "Saving…"
-        assert t.done(body) && t.world(named)
-        t.tap("Priya")
-        t.tap("Remove")
-        t.yes("Remove 'Priya'?", "Remove")
-        assert t.action() == "{\"action\":\"share.remove\",\"id\":\"home\",\"name\":\"Priya\"}" && t.value("Priya") == "Removing…" && t.disabled("Remove") && t.disabled("Viewer")
-        t.tap("Priya")
-        t.tap("Sam")
-        assert t.shows("Owns the server") && !t.shows("Remove")
-        // Someone else, with Enter.
-        t.tap("Add a person or group")
-        t.write("Lee")
-        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
-        t.frame()
-        assert t.action() == "{\"action\":\"share.add\",\"id\":\"home\",\"name\":\"Lee\",\"role\":\"member\"}" && t.typed("Add a person or group").is_empty()
-        t.tap("Done")
-        assert phone_sheets(t.h) == 0 && t.action().is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-test "Done keeps a name that was typed, and a name is never lost or put back by accident" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        t.space_settings()
-        t.tap("Space name")
-        t.write("Home base")
-        // The server is away, so the settings stay open with it.
-        assert t.world("{\"host\":{\"link\":\"offline\"}}")
-        t.tap("Done")
-        assert t.action().is_empty() && phone_sheets(t.h) == 1 && t.shows("Couldn't reach the server") && t.shows("Save")
-        assert t.world(SHARED)
-        t.tap("Done")
-        assert t.action() == "{\"action\":\"workspace.rename\",\"id\":\"home\",\"name\":\"Home base\"}" && phone_sheets(t.h) == 0 && t.shows("Home base")
-        // Only with a name that is new. An empty one changes nothing.
-        t.update(.Go { place: .Workspace, id: "other" })
-        t.frame()
-        t.space_settings()
-        t.tap("Space name")
-        t.write("")
-        t.tap("Done")
-        assert t.action().is_empty() && phone_sheets(t.h) == 0 && t.open_space() == "Other"
-        // Someone else renames it while its settings are open: Done doesn't put the old name back.
-        t.space_settings()
-        assert t.world(SHARED.replace("\"Other\"", "\"Another\"")) && t.typed("Space name") == "Another" && !t.shows("Save")
-        t.tap("Done")
-        assert t.action().is_empty()
-        // Pulling the sheet down leaves the name as it was, and what was typed doesn't turn up in the sheet for a new Space.
-        t.space_settings()
-        t.tap("Space name")
-        t.write("Half a na")
-        t.update(.Back)
-        t.update(.NewSpace)
-        t.frame()
-        assert t.action().is_empty() && t.typed("Space name").is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-test "a Space or folder is deleted from its settings, after a yes" {
-    provide { ui.WindowHost } {
-        for (id, word) in [("home", "Space"), ("trip", "folder")] {
-            let t = Host.shared()
-            t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
-            let name = if id == "home" { "Family" } else { "Summer in the mountains" }
-            if id == "home" { t.space_settings() } else { t.folder_settings(id) }
-            t.tap("Delete $word")
-            // Nothing happens until then.
-            assert t.action().is_empty() && phone_sheets(t.h) == 1
-            t.yes("Delete '$name'?", "Delete")
-            assert t.action() == "{\"action\":\"workspace.delete\",\"id\":\"$id\"}" && phone_sheets(t.h) == 0 && t.shows("Deleting…")
-            assert phone_close(t.h)
-        }
-    }
-}
-
-test "folder settings have a name, sharing and Delete, and no icon" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
-        t.folder_settings("trip")
-        let order = ["Folder settings", "Name", "Folder name", "Private folder", "Shared with (2)", "Everyone in the walking group", "Andre", "Add a person or group", "Delete folder"]
-        for i in 1..order.len() { assert t.top(order[i - 1]) < t.top(order[i]) }
-        assert t.typed("Folder name") == "Summer in the mountains" && !t.shows("Icon")
-        for x in SPACE_ICONS { assert !t.shows(x.2) }
-        t.tap("Private folder")
-        t.yes("Make 'Summer in the mountains' private?", "Make private")
-        assert t.action() == "{\"action\":\"share.private\",\"id\":\"trip\",\"private\":true}"
-        t.tap("Andre")
-        assert t.shows("From Family") && !t.shows("Remove")
-        // The folder goes while its settings are open.
-        assert t.world(SHARED.replace("\"id\":\"trip\"", "\"id\":\"gone\"")) && phone_sheets(t.h) == 0
-        assert phone_close(t.h)
-    }
-}
-
-test "a Thing is shared from its page, by its own id" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        for (id, name) in [("file", "Packing list.md"), ("db", "costs.db"), ("key", "Hotel key")] {
-            t.update(.Go { place: .Thing, id: id.clone() })
-            t.frame()
-            t.tap("More")
-            // Only words can be handed to another app as well.
-            let _ = if id == "file" { t.picks("", ["Copy", "Select text", "Share text", "Share", "Move to…", "Delete!"], 3) } else { t.picks("", ["Share", "Move to…", "Delete!"], 0) }
-            assert phone_sheets(t.h) == 1 && t.shows("Share '$name'") && !t.shows("Delete folder") && !t.shows("Name")
-            // Only a Space or a folder can be private.
-            for s in ["Private", "Private Space", "Private folder"] { assert !t.shows(s) }
-            t.tap("Add a person or group")
-            t.write("Lee")
-            t.tap("Add")
-            let body = t.action()
-            assert body == "{\"action\":\"share.add\",\"id\":\"$id\",\"name\":\"Lee\",\"role\":\"member\"}"
-            assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Add a person or group") == "Lee" && t.shows("No")
-            t.tap("Done")
-            assert phone_sheets(t.h) == 0 && t.shows("More") && t.world(SHARED)
-        }
-        assert phone_close(t.h)
-    }
-}
-
-test "a Thing shows the people of the place it is in, and its own" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        assert t.world(SHARED.replace("\"members\":[", "\"members\":[{\"workspace\":\"db\",\"name\":\"Priya\",\"role\":\"editor\",\"inherited\":false},{\"workspace\":\"db\",\"name\":\"Andre\",\"role\":\"admin\",\"inherited\":false},"))
-        t.update(.ShareThing { id: "db" })
-        t.frame()
-        assert t.shows("Shared with (3)") && t.value("Priya") == "Editor" && t.count("Andre") == 1
-        t.tap("Everyone in the walking group")
-        assert t.shows("From Family / Summer in the mountains") && !t.shows("Remove")
-        t.tap("Editor")
-        assert t.action() == "{\"action\":\"share.set\",\"id\":\"db\",\"name\":\"Everyone in the walking group\",\"role\":\"editor\"}"
-        t.tap("Priya")
-        t.tap("Remove")
-        t.yes("Remove 'Priya'?", "Remove")
-        assert t.action() == "{\"action\":\"share.remove\",\"id\":\"db\",\"name\":\"Priya\"}"
-        assert phone_close(t.h)
-    }
-}
-
-test "a link is shared from its row, and a computer isn't shared at all" {
-    provide { ui.WindowHost } {
-        let t = Host.shared()
-        t.tap("MacBook")
-        assert t.shows("Revoke") && !t.shows("Share") && !t.shows("More")
-        t.update(.ShareThing { id: "mac" })
-        t.frame()
-        assert phone_sheets(t.h) == 0
         t.tap("Back")
-        t.holds("MacBook", "MacBook", ["Add to Favorites", "Add to Home", "Move to…"], 0)
-        let _ = t.action()
-        // A link opens its website, so its row has the menu.
-        t.update(.Go { place: .Workspace, id: "trip" })
-        t.frame()
-        t.holds("Hotel", "Hotel", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 2)
-        assert t.shows("Share 'Hotel'") && t.shows("Shared with (2)")
-        assert phone_close(t.h)
+        assert t.shows("Mail") && t.shows("Settings")
     }
 }
 
-test "the settings and the sheet to share fit at every width and text size" {
+test "Plugins are under their Groups with where they are, how they stand and what is wrong, and the core folds" {
     provide { ui.WindowHost } {
-        for w in [320i32, 375, 390, 430] {
-            for scale in ["1.0", "1.5", "2.0"] {
-                for what in ["home", "trip", "db"] {
-                    let t = Host.shared()
-                    let _ = t.world("{\"host\":{\"text_scale\":$scale}}")
-                    t.send(ui.engine.EV_RESIZE, w * 16, 2600 * 16, "")
-                    if what == "db" { t.update(.ShareThing { id: "db" }) } else { t.update(.Go { place: .Workspace, id: what.clone() }); t.update(.Open { sheet: .SpaceSettings }) }
-                    // With everything open that can be: another name, a person's roles, and someone to add.
-                    let who = if what == "home" { "Priya" } else { "Everyone in the walking group" }
-                    t.update(.Fold { key: "person-$who" })
-                    t.update(.Type { field: .Person })
-                    t.frame()
-                    t.write("Lee")
-                    if what != "db" { t.update(.Type { field: .Space }); t.frame(); t.write("Another name that is far too long for its field") }
-                    t.update(.Type { field: .Nothing })
-                    t.frame()
-                    let names: Vec<str> = ["Done", who.clone(), "Andre", "Viewer", "Member", "Editor", "Admin", "Add a person or group", "Add"]
-                    if what != "db" { names.push(if what == "home" { "Private Space" } else { "Private folder" }); names.push("Save"); names.push("Remove"); names.push(if what == "home" { "Space name" } else { "Folder name" }); names.push(if what == "home" { "Delete Space" } else { "Delete folder" }) }
-                    if what == "home" { for x in SPACE_ICONS { names.push(x.2.clone()) } }
-                    let spots = [t.place(s) for s in names]
-                    for i in 0..spots.len() {
-                        let (x, y, wide, high) = spots[i]
-                        if !(wide >= TOUCH && high >= TOUCH - 0.1 && x >= 0.0 && x + wide <= w.to_f32() + 0.1) { dbg("$w $scale $what ${names[i]} $x $y $wide $high"); assert false }
-                        for k in 0..i { if !apart(spots[i], spots[k]) { dbg("$w $scale $what ${names[i]} over ${names[k]}"); assert false } }
-                        if i > 0 { assert x >= SIDE - 0.1 && x + wide <= w.to_f32() - SIDE + 0.1 }
-                    }
-                    assert phone_close(t.h)
-                }
-            }
-        }
+        let t = Host.settings("Plugins")
+        assert t.value("Personal") == "Artifacts · main, Signed" && t.value("Claims") == "GitHub · main, 1 problem, Read only"
+        assert t.shows("Core plugins (10)") && !t.says("Reads and writes files")
+        t.tap("Core plugins (10)")
+        assert t.says("Files") && t.says("Reads and writes files")
+        t.tap("Core plugins (10)")
+        assert !t.says("Reads and writes files")
+        t.tap("Claims")
+        assert t.says("ptc/claims") && t.says("plugin.toml: no name") && t.says("3333333") && !t.says("3333333c")
+        // One that can't be changed has no pull request to merge.
+        assert !t.shows("Preview") && !t.shows("Merge PR")
     }
+}
+
+test "a pull request is looked at before it is merged, and just what was looked at is" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Plugins")
+        t.tap("Personal")
+        assert t.disabled("Preview") && t.disabled("Merge PR")
+        t.tap("Branch")
+        t.write("new-home")
+        assert t.disabled("Merge PR")
+        t.tap("Preview")
+        assert t.asked() == "preview/You/sam/personal POST /api/plugins/preview {\"group\":\"You\",\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\"}"
+        t.frame()
+        assert t.disabled("Loading…")
+        t.answers("preview/You/sam/personal", "{\"group\":\"You\",\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\",\"commit\":\"4444444dddd\",\"home\":$AT_HOME}")
+        assert t.says("Home at 4444444") && t.says("Mail") && !t.disabled("Merge PR")
+        // Another branch hasn't been looked at.
+        t.tap("Branch")
+        t.write("other")
+        assert t.disabled("Merge PR")
+        t.write("new-home")
+        t.tap("Merge PR")
+        assert t.is_quiet()
+        t.yes("Merge 'new-home'?", "Merge")
+        assert t.asked() == "merge/You/sam/personal POST /api/plugins/merge {\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\",\"commit\":\"4444444dddd\"}" && t.is_quiet()
+        t.refuses("merge/You/sam/personal", "The branch moved on")
+        assert t.says("The branch moved on") && !t.disabled("Merge PR")
+        t.tap("Merge PR")
+        t.yes("Merge 'new-home'?", "Merge")
+        let _ = t.asked()
+        t.answers("merge/You/sam/personal")
+        assert t.url() == REREAD_URL && t.disabled("Merge PR") && t.typed("Branch").is_empty()
+    }
+}
+
+test "Devices has this iPhone with its fingerprint, and one that waits is approved or revoked" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Devices")
+        assert t.says("This iPhone") && t.says("Approved") && t.says("AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111")
+        assert t.value("Linux Box") == "Online" && t.value("MacBook Air") == "Waiting for approval" && t.place("MacBook Air").1 < t.place("Linux Box").1 && !t.shows("Sam's iPhone")
+        t.tap("MacBook Air")
+        assert t.says("7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4") && t.says(FINGERPRINT_HINT)
+        t.tap("Approve")
+        assert t.asked() == "grant/mac POST /api/shell/action {\"action\":\"grant.approve\",\"id\":\"mac\"}"
+        t.frame()
+        assert t.disabled("Approving…")
+        t.answers("grant/mac")
+        assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT.replace("\"scope\":\"enroll\",\"status\":\"pending\"", "\"scope\":\"enroll\",\"status\":\"active\"")) && !t.says("Approve")
+        t.tap("Revoke")
+        t.yes("Revoke 'MacBook Air'?", "Revoke")
+        assert t.asked() == "grant/mac POST /api/shell/action {\"action\":\"grant.revoke\",\"id\":\"mac\"}"
+        // This phone waits for someone else to approve it.
+        t.tap("Back")
+        assert t.world("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"AAAA\",\"device_status\":\"pending\"}}") && t.says("Waiting for approval")
+    }
+}
+
+test "a computer is connected with one command, to copy or to share" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Devices")
+        t.tap("Connect a computer")
+        assert t.says("one device --server https://one.example.com")
+        t.tap("Copy")
+        assert t.url() == "${COPY_URL}one device --server https://one.example.com"
+        t.tap("Share")
+        assert t.url() == "${SHARE_URL}one device --server https://one.example.com"
+    }
+}
+
+test "Accounts & Secrets says what is saved and never what it is, and takes it away after a yes" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Accounts & Secrets")
+        assert t.wants().contains(SECRETS) && t.reads(SECRETS, AT_SECRETS)
+        assert t.says("sam@example.com") && t.says("Stripe key") && t.says("Bank login") && t.says("Not set") && t.says("PTC · Claims")
+        assert !t.says("ya29") && !t.saved().contains("ya29") && !t.saved().contains("sam@example.com")
+        t.tap("Remove Stripe key")
+        assert t.is_quiet()
+        t.yes("Remove 'Stripe key'?", "Remove")
+        assert t.asked() == "forget/You/sam/personal/stripe_key DELETE /api/vault/secret {\"group\":\"You\",\"plugin\":\"sam/personal\",\"name\":\"stripe_key\"}" && t.says("Removing…")
+        t.refuses("forget/You/sam/personal/stripe_key", "Not yours")
+        assert t.says("Not yours") && t.shows("Remove Stripe key")
+    }
+}
+
+test "Google signs in with Safari, once at a time" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Accounts & Secrets")
+        assert t.reads(SECRETS, AT_SECRETS)
+        t.tap("Sign in with Google")
+        assert t.url() == GOOGLE_URL && t.disabled("Opening Safari…") && t.is_quiet()
+        t.update(.ConnectGoogle)
+        assert t.url().is_empty()
+        assert t.world("{\"host\":{\"google\":true}}") && !t.disabled("Sign in with Google")
+    }
+}
+
+test "what new channels start with is one agent, model, effort and access" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Agent")
+        t.tap("Access")
+        t.menu_pick("Ask first")
+        t.update(.Pick { slot: .Model })
+        t.frame()
+        t.tap("GPT-5.6")
+        assert t.is_quiet() && t.says("GPT-5.6") && t.value("Access").starts_with("Ask first")
+        t.tap("Back")
+        assert t.value("Agent").contains("GPT-5.6")
+        assert t.saved().contains("\"driver\":\"codex\"") && t.saved().contains("\"mode\":\"approval-required\"")
+        // A channel that is there keeps its own.
+        t.tap("Back")
+        t.tap("Agent")
+        assert t.reads(GENERAL, AT_GENERAL)
+        t.tap("#general")
+        t.tap("New channel")
+        t.write("tests")
+        t.tap("Create")
+        assert t.asked() == "channel POST /api/channels {\"name\":\"tests\",\"provider\":\"codex\",\"mode\":\"approval-required\",\"model\":\"gpt-5.6\"}"
+    }
+}
+
+test "Groups say who is in them and which can't be changed" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Groups")
+        assert t.says("You") && t.says("Family") && t.says("PTC") && t.written("Read only") == 1 && t.says("Priya") && t.says("Admin")
+        assert t.has_icon("lock.fill", "${T2}")
+    }
+}
+
+test "more than one network can be switched to, forgotten and added" {
+    provide { ui.WindowHost } {
+        let t = Host.settings()
+        assert t.world("{\"host\":{\"networks\":[{\"server\":\"$SERVER\",\"name\":\"Home base\",\"active\":true},{\"server\":\"https://two.example.com\",\"name\":\"Work\",\"active\":false}]}}")
+        t.tap("Switch network")
+        t.tap("Work")
+        assert t.url() == "$NETWORK_URL{\"op\":\"switch\",\"server\":\"https://two.example.com\"}"
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 1400 * 16, "")
+        t.frame()
+        t.tap("Remove 'Work'")
+        t.yes("Remove 'Work'?", "Remove")
+        assert t.url() == "$NETWORK_URL{\"op\":\"remove\",\"server\":\"https://two.example.com\"}"
+        t.tap("Add another server…")
+        assert t.shows("Add server") || t.says("Add server")
+        t.write("https://three.example.com")
+        t.tap("Paste your token or invite link")
+        t.write("tok_1")
+        t.tap("Sign in")
+        assert t.url() == "$SIGN_IN_URL{\"server\":\"https://three.example.com\",\"token\":\"tok_1\"}" && !t.saved().contains("tok_1")
+    }
+}
+
+test "a phone that isn't signed in asks where and with what, and says why that didn't work" {
+    provide { ui.WindowHost } {
+        let t = Host.open()
+        t.frame()
+        assert t.says("Sign in to the One App") && !t.shows("Agent") && t.wants().is_empty()
+        t.tap("Server URL")
+        t.write("one.example.com")
+        t.tap("Paste your token or invite link")
+        t.write("tok_1")
+        t.tap("Sign in")
+        assert t.url() == "$SIGN_IN_URL{\"server\":\"one.example.com\",\"token\":\"tok_1\"}" && t.url().is_empty()
+        assert t.world("{\"host\":{\"refused\":\"That token doesn't work\"}}") && t.says("That token doesn't work")
+        // An invite asks who takes it.
+        t.tap("Paste your token or invite link")
+        t.write("https://one.example.com/invite?code=abc-1")
+        assert t.url() == "$INVITE_URL{\"server\":\"https://one.example.com\",\"code\":\"abc-1\"}"
+        assert t.world("{\"host\":{\"invite\":{\"code\":\"abc-1\",\"workspace\":\"PTC\",\"role\":\"member\"}}}")
+        t.tap("Your name")
+        t.write("Lee")
+        t.tap("Your email address")
+        t.write("lee@example.com")
+        t.update(.SignIn)
+        assert t.url() == "$JOIN_URL{\"server\":\"https://one.example.com\",\"code\":\"abc-1\",\"name\":\"Lee\",\"email\":\"lee@example.com\"}"
+    }
+}
+
+test "a token that the server refuses asks to sign in, and nothing goes out over plain http" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
+        t.tap("Message #general")
+        t.write("Hello")
+        t.tap("Send")
+        assert t.is_quiet() && t.typed("Message #general") == "Hello"
+        let t = Host.open()
+        assert t.world("{\"host\":{\"server\":\"http://192.168.1.9:8780\",\"signed_in\":true}}") && t.world(NOW)
+        assert t.wants().is_empty() && t.is_quiet()
+    }
+    for (server, safe) in [("https://a.b", true), ("http://localhost:1", true), ("http://127.0.0.1", true), ("http://127.0.0.1@evil.com", false), ("http://localhost.evil.com", false), ("http://10.0.0.1", false)] { assert safe_for_secrets(server) == safe }
 }

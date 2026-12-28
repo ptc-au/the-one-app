@@ -1,468 +1,5 @@
-/// How the app behaves when the server is away, slow or asked twice, and how it scrolls.
+/// What a finger feels: conversations that coast and give way at their ends, sheets that come down, and pages that turn.
 namespace one.shell_ios
-
-/// What the host says once the server took an action.
-fn Host.done(mut t: Host, body: str) -> bool needs { ui.WindowHost } { t.world("{\"host\":{\"done\":$body}}") }
-const OFFLINE: str = "{\"host\":{\"link\":\"offline\"}}"
-
-test "every page says when the server is away, and a turn's seconds stand still" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap_in("claims", "Match receipts")
-        t.wait(1000)
-        assert t.shows("Working · 13s")
-        assert t.world(OFFLINE) && t.count("Offline") == 1
-        t.wait(30_000)
-        assert t.shows("Working · 13s") && !t.shows("Claude Code · Linux Box")
-        // Trying again doesn't bring the seconds back either, only an answer does.
-        t.update(.Reconnect)
-        t.wait(1000)
-        assert t.shows("Working · 13s")
-        assert t.world("{\"host\":{\"link\":\"live\"}}") && t.shows("Working · 44s") && !t.shows("Offline")
-        for page in ["", "Claims", "Settings"] {
-            t.update(.Go { place: .Workspace, id: "ptc" })
-            t.frame()
-            if page == "Settings" { t.app_settings() } else if !page.is_empty() { t.tap(page) }
-            assert !t.shows("Offline") && t.world(OFFLINE) && t.count("Offline") == 1
-            assert t.world("{\"host\":{\"link\":\"live\"}}")
-        }
-        assert phone_close(t.h)
-    }
-}
-
-test "a turn from last time shows no seconds until the server answers" {
-    provide { ui.WindowHost } {
-        let t = Host.open("")
-        assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"now\":1766665000000,\"cached\":$TEAM}}")
-        t.tap_in("claims", "Match receipts")
-        assert t.shows("Working") && t.world(TEAM) && t.shows("Working · 12s")
-        assert phone_close(t.h)
-    }
-}
-
-const LONG_NOTE: str = "Keeps everything in one file next to the app, so there is no server to run, but only one process can write to it at a time and backups are up to you"
-
-test "every word of an answer shows, and stays there while the person types their own" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        assert t.world(asking().replace("One file", LONG_NOTE))
-        t.tap("Deploy")
-        t.wait(500)
-        // At this width that is at least three lines under the name.
-        let (_, _, w, h) = t.place("SQLite")
-        assert w > 300.0 && h > 44.0 + 2.0 * 15.0 && t.value("SQLite") == LONG_NOTE
-        t.tap("Your own answer")
-        // With the keyboard up on a phone of 844 points.
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 449 * 16, "")
-        t.frame()
-        assert t.shows("SQLite") && t.shows("Next")
-        let (_, y, _, h) = t.place("Next")
-        assert y + h <= 449.0
-        // A suggestion takes the place of what was typed.
-        t.write("DuckDB")
-        t.tap("SQLite")
-        assert t.field().is_empty() && !t.disabled("Next")
-        assert phone_close(t.h)
-    }
-}
-
-test "one answer moves on by itself, several wait, and the last one waits for Answer" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        assert t.world(asking())
-        t.tap("Deploy")
-        t.wait(500)
-        t.tap("SQLite")
-        assert t.shows("1 of 2")
-        t.wait(300)
-        assert t.shows("2 of 2") && t.action().is_empty()
-        t.wait(500)
-        t.tap("Logs")
-        t.wait(1000)
-        assert t.shows("2 of 2") && t.action().is_empty()
-        t.tap("Answer")
-        assert t.action().contains("\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\",\"Extras?\":\"Logs\"}")
-        assert phone_close(t.h)
-        // The last question takes one answer too, and still nothing goes by itself.
-        let t = Host.team()
-        assert t.world(asking().replace("\"multi_select\":true", "\"multi_select\":false"))
-        t.tap("Deploy")
-        t.wait(500)
-        t.tap("SQLite")
-        t.wait(300)
-        t.wait(500)
-        t.tap("Logs")
-        t.wait(1000)
-        assert t.action().is_empty() && t.shows("Extras?") && !t.disabled("Answer")
-        assert phone_close(t.h)
-    }
-}
-
-/// Starts a thread with a prompt and goes back before the server made it.
-fn Host.hurried(mut t: Host) -> str needs { ui.WindowHost } {
-    t.creates(0)
-    t.write("Find the receipts")
-    t.tap("Send")
-    let body = t.action()
-    assert t.shows("Working") && t.shows("Find the receipts")
-    t.tap("Back")
-    assert !t.shows("Find the receipts") && phone_busy(t.h)
-    body
-}
-
-test "going back while a thread starts still sends its first message" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        let _ = t.hurried()
-        assert t.saved().contains("\"drafts\":[{\"id\":\"\",\"text\":\"Find the receipts\"}]")
-        // Another one can be typed meanwhile, and stays.
-        t.creates(0)
-        assert t.draft().is_empty()
-        t.write("Something else")
-        assert t.world("{\"host\":{\"created\":\"fresh\"}}")
-        let body = t.action()
-        assert body.contains("\"action\":\"thread.send\",\"id\":\"fresh\",\"text\":\"Find the receipts\"") && t.draft() == "Something else"
-        let made = TEAM.replace("\"threads\":[", "\"threads\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},")
-        // It doesn't open by itself, because the person left.
-        assert t.world(TEAM) && t.world(made) && t.shows("New thread") && t.action().is_empty()
-        // The server never took the message, so it is in the box of that thread.
-        assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":$body}}")
-        t.tap("Back")
-        t.tap_in("claims", "Fresh one")
-        assert t.world(made) && t.typed("Message") == "Find the receipts"
-        assert phone_close(t.h)
-    }
-}
-
-test "a thread that couldn't be made gives its prompt back, also after going back" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        let body = t.hurried()
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Message")
-        t.creates(0)
-        assert t.draft() == "Find the receipts" && t.shows("No")
-        // Nothing waits any more, so a late answer sends nothing.
-        assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.action().is_empty()
-        assert phone_close(t.h)
-    }
-}
-
-/// `n` messages of "Read me" from number `from`, as the server sends them.
-fn talk_of(from: u64, n: u64, earlier: bool) -> str {
-    let rows = ["{\"id\":\"$i\",\"role\":\"assistant\",\"kind\":\"text\",\"text\":\"Message $i\"}" for i in from..from + n]
-    TEAM.replace("\"updated_at\":1766640000000,", "\"updated_at\":1766640000000,\"has_earlier\":$earlier,")
-        .replace("{\"id\":\"40\",\"role\":\"user\",\"kind\":\"text\",\"text\":\"Explain\"},{\"id\":\"41\",\"role\":\"assistant\",\"kind\":\"text\",\"text\":\"REPLY\"}", std.text.join(rows, ","))
-}
-
-test "a chat that was open before comes back whole, not with its last two messages" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        // Tall enough for all of them.
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
-        assert t.world(talk_of(100, 6, false))
-        t.tap("Read me")
-        assert t.shows("Message 100") && t.shows("Message 105")
-        t.tap("Back")
-        // Another one is open now, and this one got a new message.
-        assert t.world(talk_of(105, 2, true))
-        t.tap("Read me")
-        for i in 100..107 { assert t.shows("Message $i") }
-        assert !t.shows("Load earlier messages") && !t.shows("Loading…") && t.count("Message 105") == 1
-        t.tap("Back")
-        // More came than the server sent, which it says until all of it is here.
-        assert t.world(talk_of(110, 2, true))
-        t.tap("Read me")
-        assert t.shows("Message 100") && t.shows("Message 111") && t.shows("Some messages haven't loaded yet")
-        assert t.world(talk_of(100, 12, false)) && t.shows("Message 108") && !t.shows("Some messages haven't loaded yet")
-        assert phone_close(t.h)
-    }
-}
-
-test "a chat that was never open says that the rest is on its way" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        assert t.world(talk_of(105, 2, true).replace("\"id\":\"doc\"", "\"id\":\"doc2\""))
-        t.tap("Read me")
-        assert t.shows("Loading…") && !t.shows("Load earlier messages")
-        assert phone_close(t.h)
-    }
-}
-
-/// Frames of a transcript, one message each.
-fn frames_of(from: u64, n: u64) -> str {
-    let rows = ["{\"seq\":$i,\"role\":\"assistant\",\"content\":{\"type\":\"text\",\"text\":\"Message $i\"}}" for i in from..from + n]
-    "[${std.text.join(rows, ",")}]"
-}
-
-test "earlier messages come when asked for, and stay" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
-        assert t.world(talk_of(104, 4, true))
-        t.tap("Read me")
-        t.tap("Load earlier messages")
-        assert t.url() == "${EARLIER_URL}{\"thread\":\"doc\",\"before\":104,\"after\":3,\"limit\":150}"
-        assert t.shows("Loading…") && !t.shows("Load earlier messages")
-        // It couldn't be had, so it can be asked for again.
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3}}}")
-        assert t.shows("Couldn't load earlier messages") && t.shows("Load earlier messages")
-        t.tap("Load earlier messages")
-        t.url()
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(100, 6)}}}}")
-        for i in 100..108 { assert t.count("Message $i") == 1 }
-        // The next snapshot has only the end again. What came stays, with what is new after it.
-        assert t.world(talk_of(105, 4, true))
-        for i in 100..109 { assert t.count("Message $i") == 1 }
-        // The rest is the start of the conversation.
-        t.tap("Load earlier messages")
-        assert t.url() == "${EARLIER_URL}{\"thread\":\"doc\",\"before\":4,\"after\":0,\"limit\":53}"
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 5)}}}}")
-        assert t.shows("Message 1") && t.shows("Message 3") && !t.shows("Message 4") && !t.shows("Load earlier messages") && !t.shows("Loading…")
-        // An answer nobody waits for changes nothing.
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 3)}}}}") && t.count("Message 1") == 1
-        assert phone_close(t.h)
-    }
-}
-
-test "earlier messages leave what is being read where it is" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        assert t.world(talk_of(104, 60, true))
-        t.tap("Read me")
-        t.send(ui.engine.EV_MOVE, 195 * 16, 300 * 16, "")
-        for _ in 0..12 { t.send(ui.engine.EV_SCROLL, 0, 400 * 16, "") }
-        t.send(EV_LIFT, 0, 0, "")
-        for _ in 0..4 { t.wait(300) }
-        let was = t.top("Message 104")
-        // Nobody had to tap for them.
-        assert t.shows("Loading…") && t.url().starts_with(EARLIER_URL)
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(4, 100)}}}}")
-        assert std.f32.abs(t.top("Message 104") - was) < 2.0
-        // When they can't be had it takes a tap to ask again, so a page that is scrolled doesn't keep trying.
-        for _ in 0..40 { t.send(ui.engine.EV_SCROLL, 0, 400 * 16, "") }
-        t.send(EV_LIFT, 0, 0, "")
-        for _ in 0..4 { t.wait(300) }
-        assert t.shows("Loading…")
-        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0}}}")
-        while !t.url().is_empty() { }
-        t.send(ui.engine.EV_SCROLL, 0, 40 * 16, "")
-        t.send(EV_LIFT, 0, 0, "")
-        for _ in 0..4 { t.wait(300) }
-        assert t.shows("Load earlier messages") && !t.url().starts_with(EARLIER_URL)
-        assert phone_close(t.h)
-    }
-}
-
-test "earlier frames read as the messages the server makes of them" {
-    let got = std.json.Value.parse(r#"{"frames":[
-        {"seq":1,"role":"user","content":{"type":"message","text":"Hi"}},
-        {"seq":2,"role":"system","content":{"type":"error","error":"No room"}},
-        {"seq":3,"role":"user","content":{"type":"message","text":"Hi"}},
-        {"seq":4,"role":"thinking","content":{"type":"thinking","text":"Hmm"}},
-        {"seq":5,"role":"tool","content":{"type":"tool_start","id":"a","title":"ls","input":{"command":"ls -la"},"at":5}},
-        {"seq":6,"role":"system","content":{"type":"approval_request","id":"q","tool_id":"b"}},
-        {"seq":7,"role":"tool","content":{"type":"tool_start","id":"b","name":"rm"}},
-        {"seq":8,"role":"system","content":{"type":"approval_answer","id":"q","allow":false}},
-        {"seq":9,"role":"tool","content":{"type":"tool_start","id":"c","title":"make"}},
-        {"seq":10,"role":"tool","content":{"type":"tool_end","id":"b","ok":false}},
-        {"seq":11,"role":"tool","content":{"type":"tool_end","id":"a","ok":true,"exit_code":0,"output":"files","at":9}},
-        {"seq":12,"role":"system","content":{"type":"done"}}]}"#)?
-    let rows = read_frames(got, 10)
-    assert [m.id.clone() for m in rows] == ["3", "4", "5", "7", "9"]
-    assert [m.text.clone() for m in rows] == ["Hi", "Hmm", "ls", "rm", "make"]
-    // The ends come from the frames that are on screen already.
-    assert [t.state for m in rows if m.tool is .Some(t)] == [ToolState.Ok, .Denied, .Stopped]
-    assert rows[2].tool is .Some(t) && t.input == "ls -la" && t.output == "files" && t.exit_code == .Some(0) && t.ended_at == 9
-}
-
-test "a second tap never asks the server twice" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("MacBook Air")
-        let (x, y) = t.find("Approve") ?? (0.0, 0.0)
-        t.press(x, y)
-        t.press(x, y)
-        let body = t.action()
-        assert body == "{\"action\":\"grant.approve\",\"id\":\"mac\"}" && t.action().is_empty()
-        assert t.disabled("Approving…")
-        // A snapshot from before the server took it changes nothing.
-        assert t.world(SNAPSHOT.replace("Fix grants", "Fix them")) && t.shows("Approving…")
-        // Refused, so it can be tried again.
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && !t.disabled("Approve")
-        t.tap("Approve")
-        assert t.done(t.action()) && t.shows("Approving…") && t.world(SNAPSHOT) && t.shows("Approve")
-        t.update(.Go { place: .Workspace, id: "home" })
-        t.frame()
-        t.tap("Home")
-        let (x, y) = t.find("Run again") ?? (0.0, 0.0)
-        t.press(x, y)
-        t.press(x, y)
-        assert t.action().contains("\"tap\":\"rerun\"") && t.action().is_empty() && t.disabled("Run again")
-        t.update(.Go { place: .Workspace, id: "claims" })
-        t.update(.Open { sheet: .SpaceSettings })
-        t.update(.SetPrivate { id: "claims", on: true })
-        t.update(.SetPrivate { id: "claims", on: true })
-        assert t.action().contains("share.private") && t.action().is_empty()
-        for _ in 0..2 { t.update(.Role { name: "Priya", role: "editor" }) }
-        t.frame()
-        assert t.action().contains("share.set") && t.action().is_empty() && t.value("Priya") == "Saving…" && t.disabled("Private folder")
-        assert phone_close(t.h)
-    }
-}
-
-test "an archived thread can be brought back, at once or later" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("Read me")
-        t.update(.Archive)
-        t.frame()
-        // No question first, because it can be undone.
-        assert t.url() == BUMP_URL && t.url().is_empty() && t.action().is_empty()
-        assert t.shows("Archived 'Read me'") && !t.shows("Read me") && t.shows("Broken")
-        assert t.world(TEAM) && !t.shows("Read me")
-        t.tap("Undo")
-        assert t.action().is_empty() && !t.shows("Undo") && t.shows("Read me")
-        // The bar goes by itself, and then the workspace still has it.
-        t.update(.Go { place: .Thread, id: "doc" })
-        t.update(.Archive)
-        t.frame()
-        assert t.shows("Undo")
-        t.wait(8100)
-        assert !t.shows("Undo") && t.action() == ARCHIVE_DOC && !t.shows("Read me")
-        let gone = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\"", "\"id\":\"other\",\"workspace\":\"ptc\"").replace("\"things\":[]", "\"things\":[],\"archived_threads\":[{\"id\":\"doc\",\"workspace\":\"home\",\"title\":\"Read me\",\"driver\":\"codex\",\"updated_at\":1}]")
-        assert t.world(gone)
-        t.visit("ptc")
-        assert !t.shows("Archived (1)")
-        t.visit("Home")
-        assert !t.shows("Restore 'Read me'")
-        t.tap("Archived (1)")
-        t.tap("Restore 'Read me'")
-        assert t.action() == "{\"action\":\"thread.unarchive\",\"id\":\"doc\"}" && t.disabled("Restoring… 'Read me'")
-        assert phone_close(t.h)
-    }
-}
-
-test "a refused archive brings the thread back, with its draft" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("Read me")
-        t.tap("Message")
-        t.write("half a thought")
-        t.update(.Archive)
-        t.wait(8100)
-        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":${t.action()}}}")
-        assert t.shows("Read me") && !t.shows("Undo") && t.shows("You can't do that here") && t.world(TEAM) && t.shows("Read me")
-        t.tap("Read me")
-        assert t.typed("Message") == "half a thought"
-        assert phone_close(t.h)
-    }
-}
-
-test "someone without a workspace can make one, and can connect a computer" {
-    provide { ui.WindowHost } {
-        let t = Host.open("")
-        let none = r#"{"user":{"name":"Sam"},"workspaces":[],"things":[],"members":[],"devices":[{"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"A"}],"grants":[],"threads":[],"widgets":[]}"#
-        assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(none) && t.shows("No Spaces yet")
-        t.tap("Connect a computer")
-        assert t.shows("one login --server https://one.example.com && one device --server https://one.example.com")
-        t.tap("Back")
-        t.tap("New Space")
-        t.write("Trips")
-        t.tap("Create Space")
-        let body = t.action()
-        assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}" && t.disabled("Creating…") && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.shows("Create Space")
-        assert phone_close(t.h)
-    }
-}
-
-test "nothing is sent to another computer over plain http" {
-    provide { ui.WindowHost } {
-        let t = Host.open("")
-        assert t.world("{\"host\":{\"server\":\"http://192.168.1.2:8780\",\"link\":\"offline\",\"notice\":\"$UNSAFE\"}}") && t.count(UNSAFE) == 1 && t.typed("Server URL") == "http://192.168.1.2:8780"
-        assert t.world("{\"host\":{\"cached\":$TEAM}}")
-        t.tap("Read me")
-        t.tap("Message")
-        t.write("hello")
-        t.tap("Send")
-        assert t.action().is_empty() && t.shows(UNSAFE) && t.draft() == "hello"
-        // The same words go once the address is safe.
-        assert t.world("{\"host\":{\"link\":\"live\"}}")
-        t.tap("Send")
-        assert t.action().is_empty()
-        assert phone_close(t.h)
-        for safe in ["https://one.example.com", "http://127.0.0.1:8780"] {
-            let t = Host.open("")
-            assert t.world("{\"host\":{\"server\":\"$safe\"}}") && t.world(TEAM)
-            t.tap("Read me")
-            t.tap("Message")
-            t.write("hello")
-            t.tap("Send")
-            assert sent(t) == ("doc", "hello")
-            assert phone_close(t.h)
-        }
-    }
-}
-
-test "a command of fourteen lines shows whole, and a longer one hides enough to be worth a tap" {
-    provide { ui.WindowHost } {
-        for (n, more) in [(7u64, 0u64), (11, 0), (14, 0), (15, 3), (20, 8)] {
-            let t = Host.team()
-            assert t.world(TEAM.replace("rm -rf build", std.text.join(["line $i" for i in 0..n], "\\n")))
-            t.tap("Deploy")
-            if more == 0 { for k in 1..12 { assert !t.shows("Show $k more lines") } } else { assert t.shows("Show $more more lines") }
-            assert t.shows("Allow")
-            assert phone_close(t.h)
-        }
-    }
-}
-
-test "a page coasts without refreshing, and a tap on the status bar brings its top" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("Read me")
-        assert t.world(talk_of(100, 60, false)) && !t.shows("Message 100")
-        t.send(EV_TOP, 0, 0, "")
-        for _ in 0..80 { t.frame() }
-        assert t.shows("Message 100") && t.shows("Jump to latest")
-        // A finger stops it on the way.
-        t.tap("Jump to latest")
-        t.moving(EV_TOP, 0, 0)
-        for _ in 0..3 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert !t.shows("Message 159")
-        t.moving(ui.engine.EV_DOWN, 195 * 16, 300 * 16)
-        for _ in 0..80 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert !t.shows("Message 100")
-        t.send(ui.engine.EV_BLUR, 0, 0, "")
-        // A coast moves the page just as a finger does.
-        t.coast(60 * 16)
-        assert !t.shows("Message 159")
-        t.tap("Back")
-        t.send(ui.engine.EV_MOVE, 195 * 16, 400 * 16, "")
-        for _ in 0..10 { t.coast(60 * 16) }
-        // It comes to rest once.
-        assert t.url() == HALT_URL && t.url().is_empty() && !t.shows("Refreshing…")
-        // Pulled by a finger, it does look again.
-        for _ in 0..3 { t.send(ui.engine.EV_SCROLL, 0, 60 * 16, "") }
-        assert t.url() == BUMP_URL && t.url() == RECONNECT_URL
-        assert phone_close(t.h)
-    }
-}
-
-test "a slow finger can leave the end of a chat, and the end holds on again" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("Read me")
-        assert t.world(talk_of(100, 60, false)) && t.shows("Message 159")
-        t.send(ui.engine.EV_MOVE, 195 * 16, 300 * 16, "")
-        for _ in 0..60 { t.send(ui.engine.EV_SCROLL, 0, 5 * 16, ""); t.frame() }
-        assert !t.shows("Message 159") && t.shows("Jump to latest")
-        for _ in 0..62 { t.send(ui.engine.EV_SCROLL, 0, -5 * 16, ""); t.frame() }
-        assert t.shows("Message 159")
-        assert t.world(talk_of(100, 61, false)) && t.shows("Message 160")
-        assert phone_close(t.h)
-    }
-}
 
 /// One event on a phone that doesn't ask for less motion.
 fn Host.moving(mut t: Host, kind: u32, a: i32, b: i32) needs { ui.WindowHost } {
@@ -474,45 +11,247 @@ fn Host.coast(mut t: Host, b: i32) needs { ui.WindowHost } {
     t.now += 16_666_667
     t.last = phone_event(t.h, ui.engine.EV_SCROLL, 3u32 << ui.engine.WHEEL_MOMENTUM_SHIFT, 0, b, t.now, true, [])
 }
+fn Host.drag(mut t: Host, by: i32) needs { ui.WindowHost } {
+    t.moving(ui.engine.EV_DOWN, 195 * 16, 300 * 16)
+    t.moving(ui.engine.EV_SCROLL, 0, by * 16)
+    t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+}
+fn Host.rest(mut t: Host) needs { ui.WindowHost } { for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) } }
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.6 }
+/// Where a message starts, from what a screen reader has.
+fn Host.high(t: Host, label: str) -> f32 { let at = t.first(label); if at.2 <= 0.0 { dbg(label.clone()); assert false }; at.1 }
 
-test "only a finger on wide code can slide it" {
+test "a chat gives way past both ends and springs back" {
     provide { ui.WindowHost } {
-        let t = Host.team()
-        assert t.world(TEAM.replace("REPLY", "Words first.\\n\\n```sh\\n${"word ".repeat(200)}end\\n```"))
-        t.tap("Read me")
-        let (_, y) = t.find("Copy code") ?? (0.0, 0.0)
-        t.send(ui.engine.EV_DOWN, 200 * 16, ((y + 40.0) * 16.0).to_i32(), "")
-        assert phone_slides(t.h)
-        t.send(ui.engine.EV_BLUR, 0, 0, "")
-        t.send(ui.engine.EV_DOWN, 200 * 16, ((y - 40.0) * 16.0).to_i32(), "")
-        assert !phone_slides(t.h)
-        assert phone_close(t.h)
+        let t = Host.agent(channel(posts(100, 60)))
+        t.rest()
+        let end = t.high("Message 150")
+        t.drag(-100)
+        assert near(t.high("Message 150"), end - 35.0)
+        // The finger turns around, and first gives back what it pulled.
+        t.moving(ui.engine.EV_SCROLL, 0, 40 * 16)
+        assert near(t.high("Message 150"), end - 21.0)
+        t.moving(ui.engine.EV_SCROLL, 0, 80 * 16)
+        assert near(t.high("Message 150"), end + 20.0)
+        t.moving(ui.engine.EV_SCROLL, 0, -120 * 16)
+        assert near(t.high("Message 150"), end - 35.0)
+        t.moving(EV_LIFT, 0, 0)
+        t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+        let part = t.high("Message 150")
+        assert part > end - 35.0 && part < end && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        t.rest()
+        assert near(t.high("Message 150"), end) && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+        // It still holds on to its end.
+        assert t.reads(GENERAL, channel(posts(100, 61))) && t.shows("Message 160")
+        t.send(EV_TOP, 0, 0, "")
+        t.rest()
+        let top = t.high("Message 100")
+        t.drag(100)
+        assert near(t.high("Message 100"), top + 35.0)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        assert near(t.high("Message 100"), top) && t.url().is_empty()
     }
 }
 
-test "the round button is a circle at the end of the composer at every text size" {
+test "a page that coasts into its end goes a little past it, once" {
     provide { ui.WindowHost } {
-        for scale in ["0.85", "1.0", "1.2", "1.45", "2.0"] {
-            let t = Host.team()
+        let t = Host.agent(channel(posts(100, 60)))
+        t.rest()
+        let end = t.high("Message 159")
+        t.drag(200)
+        t.moving(EV_LIFT, 0, 0)
+        let lowest = end
+        for _ in 0..60 {
+            t.now += 16_666_667
+            t.last = phone_event(t.h, ui.engine.EV_SCROLL, 3u32 << ui.engine.WHEEL_MOMENTUM_SHIFT, -1800, -30 * 16, t.now, false, [])
+            if t.shows("Message 159") { lowest = std.num.min(lowest, t.high("Message 159")) }
+        }
+        assert lowest < end - 15.0 && lowest > end - KNOCK_MOST * GIVE - 1.0
+        t.rest()
+        assert near(t.high("Message 159"), end) && t.url() == HALT_URL && t.url().is_empty()
+    }
+}
+
+/// One event `ns` after the one before it, with motion.
+fn Host.after(mut t: Host, ns: u64, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    t.now += ns
+    t.last = phone_event(t.h, kind, mods, a, b, t.now, false, [])
+}
+/// How far past its end the page shows, in points: over 0 at its top.
+fn Host.past(t: Host) -> f32 {
+    let p = std.hot.box_take<Phone>(t.h)
+    let by = p.app.pulled * GIVE
+    std.hot.box_put<Phone>(t.h, move p)
+    by
+}
+/// Lets the open page coast at `speed` points per second on a screen of `hz`, just as `coast:` in the host does, for a second. Answers
+/// with how far past its end the page was after each 60th of one.
+fn Host.fling(mut t: Host, speed: f64, hz: u64) -> Vec<f32> needs { ui.WindowHost } {
+    let (left, rest, going) = (speed, 0.0f64, true)
+    let out: Vec<f32> = []
+    let ns = 1_000_000_000 / hz
+    for i in 0..hz {
+        if going {
+            let slower = left * std.f64.pow(0.967, 60.0 / hz.to_f64())
+            let by = (slower - left) / (std.f64.ln(0.967) * 60.0) + rest
+            left = slower
+            let step = (by * 16.0).to_i32()
+            rest = by - step.to_f64() / 16.0
+            t.after(ns, ui.engine.EV_SCROLL, 3u32 << ui.engine.WHEEL_MOMENTUM_SHIFT, left.to_i32(), step)
+            if t.url() == HALT_URL { going = false }
+        } else { t.after(ns, ui.engine.EV_TICK, 0, 390 * 16, 760 * 16) }
+        if (i + 1) % (hz / 60) == 0 { out.push(t.past()) }
+    }
+    out
+}
+
+test "a page that coasts into its end goes just as far past it at 60 and at 120 frames a second" {
+    provide { ui.WindowHost } {
+        let furthest: Vec<f32> = []
+        for speed in [-800.0f64, -2500.0, -7000.0, 2500.0] {
+            let runs: Vec<Vec<f32>> = []
+            for hz in [60u64, 120] {
+                let t = Host.agent(channel(posts(100, 60)))
+                t.rest()
+                // 200 points before the end that it runs into.
+                if speed > 0.0 { t.send(EV_TOP, 0, 0, ""); for _ in 0..80 { t.frame() }; let _ = t.url(); t.drag(-200) } else { t.drag(200) }
+                t.moving(EV_LIFT, 0, 0)
+                runs.push(t.fling(speed, hz))
+                assert t.past() == 0.0 && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+            }
+            // The same place at every moment, not only the same furthest one.
+            let most = [0.0f32, 0.0]
+            for i in 0..runs[0].len() {
+                let (slow, fast) = (runs[0][i], runs[1][i])
+                if std.f32.abs(slow - fast) >= 0.75 { dbg("$speed: $slow and $fast in frame $i"); assert false }
+                most[0] = std.num.max(most[0], std.f32.abs(slow))
+                most[1] = std.num.max(most[1], std.f32.abs(fast))
+            }
+            assert std.f32.abs(most[0] - most[1]) < 0.5 && most[0] > 3.0 && most[0] <= KNOCK_MOST * GIVE + 0.01
+            furthest.push(most[0])
+        }
+        // A faster page goes further.
+        assert furthest[0] < furthest[1] && furthest[1] < furthest[2]
+    }
+}
+
+test "the spring and what slows down come to the same in one step or in two" {
+    provide { ui.WindowHost } {
+        let ends: Vec<f32> = []
+        for hz in [60u64, 120] {
+            let t = Host.agent(channel(posts(100, 60)))
+            t.rest()
+            t.drag(-100)
+            t.moving(EV_LIFT, 0, 0)
+            for _ in 0..hz / 10 { t.after(1_000_000_000 / hz, ui.engine.EV_TICK, 0, 390 * 16, 760 * 16) }
+            ends.push(t.past())
+        }
+        assert ends[0] < -1.0 && ends[0] > -35.0 && std.f32.abs(ends[0] - ends[1]) < 0.01
+    }
+    for rate in [2.0f32, 12.0, 18.0] {
+        let once = 1.0 - eased(rate, 1.0 / 60.0)
+        let half = 1.0 - eased(rate, 1.0 / 120.0)
+        assert std.f32.abs(once - half * half) < 0.0001
+    }
+}
+
+test "a slow finger can leave the end of a chat, and the end holds on again" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(100, 60)))
+        assert t.shows("Message 159")
+        t.send(ui.engine.EV_MOVE, 195 * 16, 300 * 16, "")
+        for _ in 0..60 { t.send(ui.engine.EV_SCROLL, 0, 5 * 16, ""); t.frame() }
+        assert !t.shows("Message 159") && t.shows("Jump to latest")
+        for _ in 0..62 { t.send(ui.engine.EV_SCROLL, 0, -5 * 16, ""); t.frame() }
+        assert t.shows("Message 159")
+        assert t.reads(GENERAL, channel(posts(100, 61))) && t.shows("Message 160")
+    }
+}
+
+test "a tap on the status bar brings the top of a chat, and a finger stops it on the way" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(100, 60)))
+        assert !t.shows("Message 100")
+        t.send(EV_TOP, 0, 0, "")
+        for _ in 0..80 { t.frame() }
+        assert t.shows("Message 100") && t.shows("Jump to latest")
+        t.tap("Jump to latest")
+        t.moving(EV_TOP, 0, 0)
+        for _ in 0..3 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert !t.shows("Message 159")
+        t.moving(ui.engine.EV_DOWN, 195 * 16, 300 * 16)
+        for _ in 0..80 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert !t.shows("Message 100")
+    }
+}
+
+test "new messages leave who reads further up where they are" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(100, 60)))
+        t.send(ui.engine.EV_MOVE, 195 * 16, 300 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, 400 * 16, "")
+        t.frame()
+        assert t.shows("Jump to latest") && !t.shows("Message 159")
+        assert t.reads(GENERAL, channel(posts(100, 62))) && !t.shows("Message 161")
+        t.tap("Jump to latest")
+        t.frame()
+        assert t.shows("Message 161") && !t.shows("Jump to latest")
+    }
+}
+
+/// Whether a finger that goes down at `y` can take the open sheet with it.
+fn Host.lowers(mut t: Host, y: f32) -> bool needs { ui.WindowHost } { t.send(ui.engine.EV_DOWN, 195 * 16, (y * 16.0).to_i32(), ""); let yes = phone_lowers(t.h); t.send(ui.engine.EV_BLUR, 0, 0, ""); yes }
+
+test "a finger that moves down takes a sheet with it, and only a sheet" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert !t.lowers(20.0) && !t.lowers(300.0)
+        t.tap("Channel settings")
+        assert t.lowers(20.0) && t.lowers(300.0) && phone_sheets(t.h) == 1
+        // One that is scrolled down goes back up first, but its top still works.
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 320 * 16, "")
+        t.send(ui.engine.EV_MOVE, 195 * 16, 200 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, -120 * 16, "")
+        assert !t.lowers(200.0) && t.lowers(20.0)
+        // While the finger is down the page under it shows, and letting go of it there closes the sheet without a turn.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Back") && !t.shows("Archive channel")
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"back\":true}}")) && phone_turn(t.h) == 0
+        t.frame()
+        assert t.shows("Channel settings") && !t.shows("Archive channel")
+    }
+}
+
+/// A tap with motion, which leaves what comes next waiting for the host to ask which way it moves.
+fn Host.nudge(mut t: Host, label: str) needs { ui.WindowHost } {
+    let .Some((x, y)) = t.find(label) else { dbg(label.clone()); assert false; return }
+    t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+
+test "pages come in from the side and go back there, and sheets rise" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        for (label, way) in [("Settings", TURN_ON), ("Plugins", TURN_ON), ("Back", TURN_BACK), ("Back", TURN_BACK), ("Agent", TURN_ON), ("#general", TURN_UP)] {
+            t.nudge(label)
+            for _ in 0..3 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+            let turned = phone_turn(t.h)
+            if turned != way { dbg("$label: $turned"); assert false }
+            t.frame()
+        }
+        assert phone_deep(t.h) && phone_sheets(t.h) == 1
+    }
+}
+
+test "the composer grows with what is typed and its buttons stay where a finger can reach them" {
+    provide { ui.WindowHost } {
+        for scale in ["0.85", "1.0", "1.45", "2.0"] {
+            let t = Host.agent()
             assert t.world("{\"host\":{\"text_scale\":$scale}}")
-            t.update(.Go { place: .Thread, id: "run" })
             t.frame()
             let (x, y, w, h) = t.place("Stop")
-            let (_, top, _, high) = t.place("Message")
-            // In line with the settings, under what is typed.
-            assert w == TOUCH && h == TOUCH && y >= top + high && y == t.place("Model").1 && x + w <= 390.0 - FOOT_SIDE && x + w >= 390.0 - FOOT_SIDE - 6.0
-            assert phone_close(t.h)
+            let (_, top, _, high) = t.place("Message #general")
+            assert w == TOUCH && h == TOUCH && y >= top + high - 0.5 && x + w <= 390.0 - FOOT_SIDE && x + w >= 390.0 - FOOT_SIDE - 6.0
         }
     }
-}
-
-test "with more contrast, a button that can't be pressed is an outline with a dim word" {
-    let (fill, edge, ink) = act_look(false, true)
-    assert fill is .None && edge == .Some(sharper(RIM)) && ink == EDGE && ink < 0xa0a0a0 && ink != sharper(T2)
-    assert act_look(true, true) == (.Some(T1), .None, BG) && act_look(true, false) == act_look(true, true)
-    assert act_look(false, false) != act_look(true, false)
-}
-
-test "a long secret shows only whole dots" {
-    assert dots_in("•••••", 30.0, 8.0) == "•••" && dots_in("••", 30.0, 8.0) == "••" && dots_in("", 30.0, 8.0) == ""
 }

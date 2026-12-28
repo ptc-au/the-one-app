@@ -1,0 +1,118 @@
+/// How a post is laid out, and what can be done with its text.
+namespace one.shell_ios
+
+fn wide(s: str, _size: f32, _face: u8) -> f32 { s.len().to_f32() * 8.0 }
+/// The channel general with one post.
+fn reply(body: str) -> str { channel("${message("m1", "user", "Explain")},${message("m2", "post", body)}") }
+fn Host.slides(mut t: Host, y: f32, by: i32, x: f32 = 200.0) needs { ui.WindowHost } {
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    t.send(EV_SLIDE, by * 16, 0, "")
+}
+
+test "Markdown keeps its shape" {
+    let source = "# Title\n\nSome **bold**, *soft* and `code` with [a link](https://example.com).\n\n- one\n- two\n  1. deep\n\n> quoted\n\n```swift\nfunc go() {\n    return\n}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n\n---\n"
+    let p = lay(source, .Reply, 340.0, |s, size, face| wide(s, size, face))
+    assert [x.shape for x in p.pieces] == [Shape.Words, .Words, .Words, .Words, .Words, .Words, .Code, .Row, .Row, .Words, .Rule]
+    let title = p.pieces[0].runs[0]
+    assert title.text == "Title" && title.face == ui.FACE_BOLD && title.size > BODY
+    let words = p.pieces[1]
+    assert words.said == "Some bold, soft and code with a link."
+    for (text, face) in [("bold", ui.FACE_SEMIBOLD), ("soft", FACE_ITALIC), ("code", ui.FACE_MONO), ("Some", ui.FACE_REGULAR)] { assert [r.face for r in words.runs if r.text == text] == [face] }
+    for r in words.runs { assert r.x + r.w <= 340.0; assert r.code == (r.text == "code"); if r.text == "a link" { assert r.link == "https://example.com" } }
+    assert p.pieces[2].said == "• one" && p.pieces[4].said == "1. deep" && p.pieces[4].runs[0].x > p.pieces[2].runs[0].x
+    assert p.pieces[5].quotes == 1 && p.pieces[5].said == "quoted"
+    // Code keeps its spaces and line breaks.
+    let code = p.pieces[6]
+    assert code.lang == "swift" && code.said == "func go() {\n    return\n}" && code.runs[1].text == "    return" && code.runs[1].face == ui.FACE_MONO
+    assert p.pieces[7].said == "A, B" && p.pieces[8].said == "1, 2" && p.pieces[9].said == "☑ done"
+}
+
+test "a link that isn't a web page is only words" {
+    let p = lay("[bad](javascript:alert) and [good](https://a.b)", .Reply, 340.0, |s, size, face| wide(s, size, face))
+    assert [r.link.clone() for r in p.pieces[0].runs] == ["", "", "https://a.b"]
+}
+
+test "nothing is lost when words are wider than the line" {
+    let p = lay("abcdefgh **ij**kl", .Reply, 32.0, |s, size, face| wide(s, size, face))
+    assert [r.text.clone() for r in p.pieces[0].runs] == ["abcd", "efgh", "ij", "kl"]
+    assert p.pieces[0].runs[3].y == p.pieces[0].runs[2].y && p.lines == 3
+    let code = lay("0123456789012345\n\n\tx", .Command, 80.0, |s, size, face| wide(s, size, face))
+    assert [r.text.clone() for r in code.pieces[0].runs] == ["0123456789", "012345", "    x"] && code.pieces[0].h == 72.0
+    assert lay("", .Reply, 80.0, |s, size, face| wide(s, size, face)).pieces.is_empty()
+}
+
+test "the mark under code that slides stays clear of its round corners" {
+    let code = lay("```sh\n${"word ".repeat(200)}end\n```", .Reply, 358.0, |s, _, _| s.len().to_f32() * 8.0).pieces[0].clone()
+    assert code.shape is .Code && code.over > 0.0
+    let window = 358.0 - CODE_PAD
+    let (from, to) = (slide_bar(code, window, 0.0, code.h), slide_bar(code, window, code.over, code.h))
+    assert from.x == CODE_PAD && std.f32.abs(to.x + to.w - window) < 0.1 && from.y + from.h < code.h - 4.0 && from.y > code.h - CODE_PAD
+}
+
+test "words that are bold and slanted are both" {
+    let p = lay("***both*** and **bold _too_** and *slanted*\n\n# Big *one*", .Reply, 340.0, |s, _, _| s.len().to_f32() * 8.0)
+    for (text, face) in [("both", FACE_BOLD_ITALIC), ("too", FACE_BOLD_ITALIC), ("bold", ui.FACE_SEMIBOLD), ("slanted", FACE_ITALIC)] { assert [r.face for r in p.pieces[0].runs if r.text == text] == [face] }
+    assert [r.face for r in p.pieces[1].runs] == [ui.FACE_BOLD, FACE_BOLD_ITALIC]
+}
+
+test "wide lines have room under them for the mark that says where they are" {
+    let wide = lay("one\n${"word ".repeat(60)}", .Mono, 200.0, |s, _, _| s.len().to_f32() * 8.0)
+    let p = wide.pieces[0]
+    assert p.over > 0.0 && foot_of(p) == FOOT
+    let bar = slide_bar(p, 200.0, 0.0, p.h + foot_of(p))
+    assert bar.y > p.h && bar.y + bar.h < p.h + foot_of(p) && bar.x == 0.0
+    let short = lay("one", .Mono, 200.0, |s, _, _| s.len().to_f32() * 8.0)
+    assert foot_of(short.pieces[0]) == 0.0
+}
+
+test "an edit to approve shows as a diff, with what goes in red and what comes in green" {
+    let detail = std.json.Value.parse("{\"file_path\":\"/src/a.ts\",\"old_string\":\"one\\ntwo\",\"new_string\":\"one\\nthree\"}")?
+    let change = change_in(detail, 0)
+    assert change.contains("-two") && change.contains("+three") && !change.contains("-one")
+    let p = lay(change, .Change, 300.0, |s, size, face| wide(s, size, face))
+    assert [r.rgb for r in p.pieces[0].runs if r.text == "-two" || r.text == "+three"] == [BAD, GOOD]
+}
+
+test "wide code and tables slide sideways, never break a word, and stop at both ends" {
+    let p = lay("```\na_very_long_name_that_does_not_fit(here)\n```\n\n| Name | Description |\n|---|---|\n| extraordinarily | incomprehensibly |", .Reply, 160.0, |s, size, face| wide(s, size, face))
+    assert p.pieces[0].shape == .Code && p.pieces[0].runs.len() == 1 && p.pieces[0].over > 0.0
+    assert p.pieces[1].over > 0.0 && p.pieces[1].over == p.pieces[2].over
+    for word in ["extraordinarily", "incomprehensibly"] { assert [r.text.clone() for r in p.pieces[2].runs if r.text == word].len() == 1 }
+    provide { ui.WindowHost } {
+        let t = Host.agent(reply("Words first.\n\n```sh\n${"word ".repeat(200)}end\n```"))
+        let (_, y, _, _) = t.place("Copy code")
+        t.slides(y + CODE_HEAD + 10.0, -80)
+        assert t.slid() == 80.0
+        t.slides(y + CODE_HEAD + 10.0, -9000)
+        assert t.slid() > 80.0 && t.slid() < 9000.0
+        t.slides(y + CODE_HEAD + 10.0, 9000)
+        assert t.slid() == 0.0
+        // Up to the edge of the box less the space inside it takes the finger, and after that nothing does. Nor do words.
+        for (x, down, takes) in [(390.0 - SIDE - CODE_PAD - 1.0, CODE_HEAD + 10.0, true), (390.0 - SIDE - CODE_PAD + 1.0, CODE_HEAD + 10.0, false), (200.0, -40.0, false)] {
+            t.slides(y + down, -80, x)
+            assert (t.slid() == 80.0) == takes
+            t.slides(y + down, 9000, x)
+        }
+    }
+}
+
+test "code copies by its button, a message by a finger that stays, and a tap leaves the clipboard alone" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(reply("See the docs.\n\n```sh\nls\n  -la\n```"))
+        t.tap("Copy code")
+        assert t.url() == "${COPY_URL}ls\n  -la" && t.shows("Copied")
+        t.wait(1600)
+        assert !t.shows("Copied") && t.shows("Copy code")
+        t.tap("Explain")
+        assert t.url().is_empty()
+        t.hold("Explain")
+        t.menu_pick("Copy")
+        assert t.url() == "${COPY_URL}Explain" && t.shows("Copied")
+        t.hold("Explain")
+        t.menu_pick("Share")
+        assert t.url() == "${SHARE_URL}Explain"
+        t.hold("Explain")
+        t.menu_pick("Select text")
+        assert t.url().starts_with(SELECT_URL)
+    }
+}

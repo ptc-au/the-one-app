@@ -1,40 +1,33 @@
 /// What the phone says while the app isn't open. It needs no window, so the host can ask this in the background.
 namespace one.shell_ios
 
-/// Compares a snapshot with what `alerts` answered about the one before it, or "" for the first:
-/// `{"badge":2,"seen":{"<thread>":"approval/7"},"news":[{"thread":"..","title":"..","body":".."}]}`. `badge` is how much
-/// there is under "Needs you", and `news` is what to tell them now. The first snapshot has no news, and one
-/// that can't be read has no answer.
-pub fn alerts(was: str, snapshot: str) -> str {
-    let w = try { World.read(std.json.Value.parse(snapshot) ?? std.json.Value.Null)? } catch { Failure { .. } => return "" }
+/// Compares what `/api/channels` gave with what `alerts` answered about the one before it, or "" for the first:
+/// `{"badge":2,"seen":{"<channel>":"approval"},"news":[{"channel":"..","title":"..","body":".."}]}`. `badge` is how many
+/// channels wait for the person, and `news` is what to tell them now. The first list has no news, and one that can't be read has no answer.
+pub fn alerts(was: str, channels: str) -> str {
+    let list = std.json.Value.parse(channels) ?? std.json.Value.Null
+    if list.get_first_view("channels") is .None { return "" }
     let before = std.json.Value.parse(was) ?? std.json.Value.Null
     let (seen, news): (Vec<str>, Vec<str>) = ([], [])
-    let badge = w.asking().len()
-    for s in w.threads {
-        if s.waiting() > 0 || s.status == "failed" { badge += 1 }
-        let now = s.standing()
-        seen.push("${quoted(s.id)}:${quoted(now)}")
+    let badge: u64 = 0
+    for (id, name, status) in each(list, "channels", |c| (text_at(c, "id"), text_at(c, "name"), text_at(c, "status"))) {
+        let now = standing(status)
+        if now == "approval" || now == "question" || now == "failed" { badge += 1 }
+        seen.push("${quoted(id)}:${quoted(now)}")
         let .Some(old) = before.get_first_view("seen") else { continue }
-        let last = text_at(old, s.id)
+        let last = text_at(old, id)
         let body = if now == last { "" } else { said_of(last, now) }
-        if !body.is_empty() { news.push("{\"thread\":${quoted(s.id)},\"title\":${quoted(s.title)},\"body\":${quoted(body)}}") }
+        if !body.is_empty() { news.push("{\"channel\":${quoted(id)},\"title\":${quoted(shown_name(name))},\"body\":${quoted(body)}}") }
     }
     "{\"badge\":$badge,\"seen\":{${std.text.join(seen, ",")}},\"news\":[${std.text.join(news, ",")}]}"
 }
 
-/// Where a thread is, with the request it waits on, so the next request counts as news too.
-fn Thread.standing(s: Thread) -> str {
-    if !s.approvals.is_empty() { return "approval/${s.approvals[0].id}" }
-    if !s.inquiries.is_empty() { return "question/${s.inquiries[0].id}" }
-    if s.ask is .Some(ask) { return "secret/${ask.id}" }
-    match s.status { "needs-approval" => "approval/", "needs-input" => "question/", "running" | "queued" => "working", "failed" => "failed", _ => "rest" }
-}
+fn standing(status: str) -> str { match status { "needs-approval" => "approval", "needs-input" => "question", "running" | "queued" => "working", "failed" => "failed", _ => "rest" } }
 
-/// What to say about a thread that went from `last` to `now`, or empty.
+/// What to say about a channel that went from `last` to `now`, or empty.
 fn said_of(last: str, now: str) -> str {
-    if now.starts_with("approval/") { return "Needs your approval" }
-    if now.starts_with("question/") { return "Has a question for you" }
-    if now.starts_with("secret/") { return "Needs a secret" }
+    if now == "approval" { return "Needs your approval" }
+    if now == "question" { return "Has a question for you" }
     // Only the end of a turn that was seen to run. One that is new here ended before.
     if last.is_empty() || last == "rest" || last == "failed" { return "" }
     match now { "rest" => "Finished", "failed" => "Stopped with an error", _ => "" }

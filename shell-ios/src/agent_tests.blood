@@ -1,0 +1,317 @@
+/// Agent: its channels, what they show, what is sent to them, and what they are set to.
+namespace one.shell_ios
+
+/// The channel general with these messages. What `more` has goes before the usual.
+fn channel(messages: str, more: str = "", status: str = "idle") -> str {
+    "{$more\"id\":\"general\",\"name\":\"general\",\"provider\":\"claude-code\",\"model\":\"claude-opus-5-6\",\"effort\":\"high\",\"device\":\"linux\",\"workspace\":\"w0\",\"status\":\"$status\",\"status_items\":[],\"created_at\":1766660000000,\"updated_at\":1766664900000,\"messages\":[$messages],\"has_earlier\":false,\"watches\":[],\"approvals\":[],\"questions\":[],\"secret\":null,\"waiting_for\":\"\"}"
+}
+fn message(id: str, role: str, body: str, meta: str = "{}") -> str { "{\"id\":\"$id\",\"role\":\"$role\",\"body\":${quoted(body)},\"meta\":$meta,\"created_at\":1766664000000}" }
+/// `n` posts, the first of them "Message `from`".
+fn posts(from: u64, n: u64) -> str { std.text.join([message("p$i", "post", "Message $i") for i in from..from + n], ",") }
+const GENERAL: str = "/api/channels/general?limit=100"
+
+test "Agent opens the channel that something happened in last, and a channel's name opens the others" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Agent")
+        assert t.shows("#general") && t.wants().contains(GENERAL)
+        assert t.reads(GENERAL, AT_GENERAL)
+        assert t.says("Book the hall for Friday") && t.says("Hall B")
+        t.tap("#general")
+        assert t.shows("#one-app") && t.shows("#claims") && t.value("#general") == "Working" && t.chosen("#general")
+        t.tap("#claims")
+        assert t.wants().contains("/api/channels/claims?limit=100") && !t.says("Hall B")
+        // Back is Home at once, and Agent is where it was.
+        t.tap("Back")
+        assert t.shows("Mail")
+        t.tap("Agent")
+        assert t.shows("#claims")
+    }
+}
+
+test "a new channel is made with a name and what new ones start with, and opens once the server has it" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("#general")
+        t.tap("New channel")
+        assert t.disabled("Create")
+        t.write("# Hall Hire ")
+        t.tap("Create")
+        assert t.asked() == "channel POST /api/channels {\"name\":\"hall-hire\",\"provider\":\"claude-code\",\"mode\":\"full-access\"}"
+        t.frame()
+        assert t.disabled("Creating…") && t.is_quiet()
+        t.answers("channel", "{\"id\":\"hall\",\"name\":\"hall-hire\"}")
+        assert t.url() == REREAD_URL
+        assert t.reads(CHANNELS, AT_CHANNELS.replace("{\"channels\":[", "{\"channels\":[{\"id\":\"hall\",\"name\":\"hall-hire\",\"provider\":\"claude-code\",\"status\":\"idle\",\"status_items\":[],\"updated_at\":1766664990000},"))
+        assert t.shows("#hall-hire") && t.shows("Message #hall-hire") && !t.shows("Create")
+        // One that the server refuses keeps its name.
+        t.tap("#hall-hire")
+        t.tap("New channel")
+        t.write("general")
+        t.tap("Create")
+        let _ = t.asked()
+        t.refuses("channel", "There already is a channel with that name")
+        assert t.says("There already is a channel with that name") && t.typed("Channel name") == "general"
+    }
+}
+
+test "what an agent did has Undo, says that it is undone, or that it can't be" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert t.says("Added the booking to your calendar") && t.says("Can't be undone") && t.count("Undo: Added the booking to your calendar") == 1 && !t.shows("Undo: Sent the invite to 12 people")
+        t.tap("Undo: Added the booking to your calendar")
+        assert t.asked() == "undo/general/a1 POST /api/channels/general/actions/a1/undo {}"
+        assert t.says("Undoing…") && !t.shows("Undo: Added the booking to your calendar") && t.is_quiet()
+        t.refuses("undo/general/a1", "The booking changed since")
+        assert t.says("The booking changed since") && t.shows("Undo: Added the booking to your calendar")
+        t.tap("Undo: Added the booking to your calendar")
+        let _ = t.asked()
+        t.answers("undo/general/a1")
+        assert t.says("Undone") && !t.shows("Undo: Added the booking to your calendar") && t.says("Can't be undone")
+    }
+}
+
+test "a sign-in opens the page in the person's own browser, and only a web page" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert t.says("Sign in to bank.example.com") && t.says("To pay the deposit")
+        t.tap("Open in Safari")
+        assert t.url() == "https://bank.example.com/login" && t.is_quiet()
+        for bad in ["one-ios:sign-out", "http://bank.example.com/", "javascript:alert(1)"] {
+            assert t.reads(GENERAL, AT_GENERAL.replace("https://bank.example.com/login", bad))
+            assert t.says("Sign in to bank.example.com") && !t.shows("Open in Safari")
+        }
+        t.update(.Link { url: SIGN_OUT_URL })
+        assert t.url().is_empty()
+    }
+}
+
+test "Start fresh asks first, and the messages stay" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("Channel settings")
+        t.tap("Start fresh")
+        assert t.is_quiet()
+        t.yes("Start fresh in #general?", "Start fresh")
+        assert t.asked() == "fresh/general POST /api/channels/general/fresh {}" && t.is_quiet()
+        t.answers("fresh/general")
+        assert t.shows("Started fresh") && t.says("Hall B") && t.shows("Message #general")
+    }
+}
+
+test "the messages have no steps in them, and Activity shows those for who wants them" {
+    provide { ui.WindowHost } {
+        let step = message("s1", "activity", "ls -la /srv", "{\"type\":\"command\"}")
+        let t = Host.agent(channel("${message("m1", "user", "Look around")},$step,${message("m2", "post", "Done")}"))
+        assert t.says("Done") && !t.says("ls -la /srv") && !t.wants().any({ p => p.contains("include_activity") })
+        t.tap("Activity")
+        let path = "/api/channels/general?limit=200&include_activity=1"
+        assert t.wants().contains(path) && t.says("Loading…")
+        assert t.reads(path, channel("${message("m1", "user", "Look around")},$step", "\"live\":{\"text\":\"I found the hall\",\"thinking\":\"\"},"))
+        assert t.says("ls -la /srv") && t.says("Command") && t.says("I found the hall") && t.says("Done")
+        t.tap("Activity")
+        assert !t.says("ls -la /srv") && !t.wants().any({ p => p.contains("include_activity") })
+    }
+}
+
+test "what works in a channel stands over its messages, with whose agent it is" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert t.says("Claude Code · Camera") && t.says("Codex · Phone tests")
+        // The Dock says so too.
+        t.tap("Back")
+        assert t.value("Agent") == "Working"
+        let quiet = AT_CHANNELS.replace("\"status\":\"running\",\"status_items\":[{\"label\":\"Camera\",\"provider\":\"claude-code\",\"state\":\"working\"}]", "\"status\":\"idle\",\"status_items\":[]")
+        assert t.reads(CHANNELS, quiet) && t.reads(GENERAL, channel(posts(0, 1)))
+        assert t.value("Agent").is_empty()
+        assert t.reads(CHANNELS, quiet.replace("\"status\":\"idle\",\"status_items\":[]", "\"status\":\"needs-approval\",\"status_items\":[]"))
+        assert t.value("Agent") == "Needs you"
+    }
+}
+
+test "a message shows at once, and settles when the channel has it" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(0, 1)))
+        t.tap("Message #general")
+        assert t.disabled("Send") && t.field().contains("\"kind\":\"text\"")
+        t.write("Hi\nthere")
+        t.tap("Send")
+        let sent = t.asks()
+        let key = text_at(sent, "key")
+        assert key.starts_with("send/ios-") && text_at(sent, "method") == "POST" && text_at(sent, "path") == "/api/channels/general/send" && sent.get_first_view("body") is .Some(b) && text_at(b, "text") == "Hi\nthere"
+        assert t.shows("Hi\nthere") && t.shows("Sending…") && t.draft().is_empty() && phone_busy(t.h)
+        t.answers(key, "{\"id\":\"m9\"}")
+        assert t.shows("Sending…")
+        assert t.reads(GENERAL, channel("${posts(0, 1)},{\"id\":\"m9\",\"role\":\"user\",\"body\":\"Hi\\nthere\",\"meta\":{},\"created_at\":1766665000000}"))
+        assert t.count("Hi\nthere") == 1 && !t.shows("Sending…")
+    }
+}
+
+test "a refused message comes back to the box, in front of what was typed since, in its own channel" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(0, 1)))
+        t.tap("Message #general")
+        t.write("One")
+        t.tap("Send")
+        let key = text_at(t.asks(), "key")
+        t.write("Two")
+        t.tap("#general")
+        t.tap("#claims")
+        t.refuses(key, "The agent is gone")
+        assert t.typed("Message #claims").is_empty()
+        t.tap("#claims")
+        t.tap("#general")
+        assert t.typed("Message #general") == "One\n\nTwo" && !t.shows("Sending…")
+        // Drafts are there after a restart too.
+        let t = Host.open(t.saved())
+        assert t.saved().contains("\"One\\n\\nTwo\"")
+    }
+}
+
+test "a message nobody heard about is looked for, and never sent twice by itself" {
+    provide { ui.WindowHost } {
+        for there in [true, false] {
+            let t = Host.agent(channel(posts(0, 1)))
+            t.tap("Message #general")
+            t.write("Hello")
+            t.tap("Send")
+            let key = text_at(t.asks(), "key")
+            assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"unknown\":true}}}") && t.url() == REREAD_URL && t.is_quiet()
+            assert t.reads(GENERAL, channel(if there { "${posts(0, 1)},{\"id\":\"m9\",\"role\":\"user\",\"body\":\"Hello\",\"meta\":{},\"created_at\":1766665000000}" } else { posts(0, 1) }))
+            assert !t.shows("Sending…") && t.is_quiet() && t.says("Not sent. Your message is back in the box.") == !there
+            assert t.typed("Message #general") == (if there { "" } else { "Hello" })
+        }
+    }
+}
+
+test "one sheet has all five agents with their marks, and sets the model and the effort of a channel" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("Model")
+        for name in ["Claude Code", "Codex", "Antigravity", "OpenCode"] { assert t.says(name) }
+        for icon in ["one-provider-claude", "one-provider-codex"] { assert t.icons().any({ x => x.0 == icon }) }
+        t.tap("Search models")
+        t.write("pi")
+        assert t.says("Pi 1") && t.says("Pi isn't signed in on Linux Box") && t.icons().any({ x => x.0 == "one-provider-pi" })
+        t.tap("Clear search")
+        t.tap("Max effort")
+        assert t.asked() == "set/general POST /api/shell/action {\"action\":\"thread.set\",\"id\":\"general\",\"effort\":\"max\"}" && t.chosen("Max effort")
+        t.tap("Claude Sonnet 5.6")
+        // It has no such effort, so its own usual one counts.
+        assert t.asked() == "set/general POST /api/shell/action {\"action\":\"thread.set\",\"id\":\"general\",\"model\":\"claude-sonnet-5-6\",\"effort\":\"\"}" && t.shows("Message #general")
+        // Another agent can't take over in the middle of a turn.
+        t.tap("Model")
+        t.tap("GPT-5.6")
+        assert t.is_quiet() && t.says("Stop the turn first")
+        assert t.reads(GENERAL, channel(posts(0, 1)))
+        t.tap("Model")
+        t.tap("GPT-5.6")
+        assert t.asked() == "set/general POST /api/shell/action {\"action\":\"thread.set\",\"id\":\"general\",\"driver\":\"codex\",\"model\":\"gpt-5.6\",\"effort\":\"\"}"
+        // The last read is older than that, and doesn't change it back on the screen of the sheet.
+        t.tap("Channel settings")
+        assert t.says("GPT-5.6")
+    }
+}
+
+test "a favorite model goes first, and is there after a restart" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("Model")
+        assert t.place("GPT-5.6").1 > t.place("Claude Opus 5.6").1
+        t.tap("Add 'GPT-5.6' to Favorites")
+        assert t.place("GPT-5.6").1 < t.place("Claude Opus 5.6").1 && t.shows("Remove 'GPT-5.6' from Favorites")
+        assert t.saved().contains("\"favorite_models\":[{\"driver\":\"codex\",\"model\":\"gpt-5.6\"}]") && t.is_quiet()
+    }
+}
+
+test "a channel is renamed, archived and given its access from its settings" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("Channel settings")
+        assert t.value("Access") == "Full access" && t.says("Linux Box")
+        t.tap("Access")
+        t.menu_pick("Ask first")
+        assert t.asked() == "set/general POST /api/shell/action {\"action\":\"thread.set\",\"id\":\"general\",\"mode\":\"approval-required\"}"
+        t.frame()
+        t.tap("Rename")
+        t.write("Front Desk")
+        t.tap("Save")
+        assert t.asked() == "name/general POST /api/shell/action {\"action\":\"thread.rename\",\"id\":\"general\",\"title\":\"front-desk\"}"
+        t.tap("Archive channel")
+        assert t.is_quiet()
+        t.yes("Archive #front-desk?", "Archive")
+        assert t.asked() == "archive/general POST /api/shell/action {\"action\":\"thread.archive\",\"id\":\"general\"}"
+        t.frame()
+        // The next one is open.
+        assert t.shows("#one-app") && !t.shows("#front-desk")
+    }
+}
+
+test "Stop says that it stops until the turn is over" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        t.tap("Stop")
+        assert t.asked() == "stop/general POST /api/shell/action {\"action\":\"thread.stop\",\"id\":\"general\"}"
+        assert t.says("Stopping…")
+        t.update(.Stop)
+        assert t.is_quiet()
+        assert t.reads(GENERAL, channel(posts(0, 2)))
+        assert !t.says("Stopping…") && t.shows("Send") && t.says("Message 1")
+    }
+}
+
+test "earlier messages come when they are asked for" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(posts(100, 100), "\"has_earlier\":true,"))
+        t.send(EV_TOP, 0, 0, "")
+        for _ in 0..80 { t.frame() }
+        t.tap("Load earlier messages")
+        assert t.wants().contains("/api/channels/general?limit=200") && t.shows("Loading…")
+        assert t.reads("/api/channels/general?limit=200", channel(posts(0, 200)))
+        t.send(EV_TOP, 0, 0, "")
+        for _ in 0..80 { t.frame() }
+        assert t.shows("Message 0") && !t.shows("Load earlier messages")
+    }
+}
+
+test "an error is a card of its own, and Retry sends the message again" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel("${message("m1", "user", "Try this")},${message("m2", "post", "The model is overloaded", "{\"error\":true}")}", "", "failed"))
+        assert t.says("Something went wrong") && t.says("The model is overloaded")
+        t.tap("Retry")
+        t.update(.Retry)
+        let sent = t.asks()
+        assert text_at(sent, "path") == "/api/channels/general/send" && sent.get_first_view("body") is .Some(b) && text_at(b, "text") == "Try this" && t.is_quiet()
+    }
+}
+
+test "last time's channels fill a cold start, but nothing is sent until the server is there" {
+    provide { ui.WindowHost } {
+        let t = Host.open()
+        assert t.world("{\"host\":{\"server\":\"$SERVER\",\"signed_in\":true}}") && t.world(NOW)
+        for (path, json) in [(HOME, AT_HOME), (CHANNELS, AT_CHANNELS), ("$SNAPSHOT?active=", AT_SNAPSHOT)] { assert t.world("{\"host\":{\"cached\":{\"path\":${quoted(path)},\"json\":$json}}}") }
+        assert t.shows("Mail")
+        t.tap("Agent")
+        t.tap("Message #general")
+        t.write("Hello")
+        t.tap("Send")
+        assert t.is_quiet() && t.says("Still connecting") && t.typed("Message #general") == "Hello"
+        assert t.reads("$SNAPSHOT?active=general", AT_SNAPSHOT)
+        t.tap("Send")
+        assert !t.is_quiet()
+    }
+}
+
+test "news is told once, for what needs a person, what failed and what is done" {
+    let was = "{\"seen\":{\"general\":\"working\",\"one-app\":\"working\",\"claims\":\"rest\"}}"
+    let now = AT_CHANNELS.replace("\"status\":\"running\"", "\"status\":\"needs-approval\"").replace("\"device\":\"linux\",\"workspace\":\"w0\",\"parent_channel_id\":\"\",\"status\":\"idle\"", "\"device\":\"linux\",\"workspace\":\"w0\",\"parent_channel_id\":\"\",\"status\":\"failed\"")
+    let out = std.json.Value.parse(alerts(was, now))?
+    // Both that wait and the one that failed want a look.
+    assert number_at(out, "badge") == .Some(2) && each(out, "news", |n| text_at(n, "channel")) == ["general", "one-app"]
+    let seen = match out.get_first_view("seen") { .Some(s) => s.encode(), .None => "" }
+    assert seen == "{\"general\":\"approval\",\"one-app\":\"failed\",\"claims\":\"rest\"}"
+    assert each(std.json.Value.parse(alerts(alerts(was, now), now))?, "news", |n| text_at(n, "channel")).is_empty()
+    // The first look tells nothing, and what can't be read changes nothing.
+    assert each(std.json.Value.parse(alerts("", now))?, "news", |n| text_at(n, "channel")).is_empty()
+    assert alerts(was, "<html>").is_empty()
+}
