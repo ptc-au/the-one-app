@@ -2564,7 +2564,7 @@ test "a restart brings seeded Things the newest code and names, and leaves every
 /// The seeded service, widget and secret, someone's own service and widget next to them, and what those were like.
 priv struct Counters { service: str, widget: str, secret: str, mine: str, my_widget: str, handle: str, value: Vec<u8>, mine_was: (str, str, i64), my_widget_was: (str, str, i64) }
 
-priv fn first_counter(root: str, things: str) -> Counters needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn first_counter(root: str, things: str) -> Counters needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     let owner = owner_token(root)?
@@ -2595,7 +2595,7 @@ priv fn make_older(root: str, made_later: Vec<str>) needs { std.sys.Fs, std.sys.
 }
 
 /// Starts with new code in the folder, then changes the seeded Things by hand. Gives what the service is like after that.
-priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     let owner = owner_token(root)?
@@ -2621,7 +2621,7 @@ priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) n
 }
 
 /// Starts with nothing new in the folder, which leaves what was changed by hand. Then deletes the service.
-priv fn third_counter(root: str, things: str, s: Counters, edited: (str, str, i64)) needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn third_counter(root: str, things: str, s: Counters, edited: (str, str, i64)) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     assert state_of(app, s.service)? == edited

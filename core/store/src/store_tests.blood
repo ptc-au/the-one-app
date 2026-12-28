@@ -2,9 +2,11 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what the versions after 3 added.
-priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE workspaces DROP COLUMN home_json;"
-/// Takes away what version 10 added.
-priv const NO_HOME: str = "ALTER TABLE workspaces DROP COLUMN home_json;"
+priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE group_plugins; DROP TABLE repos;"
+/// Takes away what versions 10 and 11 added.
+priv const NO_HOME: str = "ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE group_plugins; DROP TABLE repos;"
+/// Takes away what version 11 added.
+priv const AS_10: str = "DROP TABLE group_plugins; DROP TABLE repos; UPDATE schema_version SET version = 10;"
 /// The columns that versions 4 to 7 had.
 priv const PINS: str = "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1; ALTER TABLE things ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1;"
 
@@ -919,7 +921,7 @@ test "a database from version 9 keeps its workspaces, which have no Home Screen 
         assert made is .Ok
         let s = Store.open(dir)?
         let kept = try {
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 10 && SCHEMA_VERSION == 10
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
             assert before.len() == 2 && before.all({ w => w.home_json == "[]" }) && s.list_workspaces()? == before
             s.set_workspace_home(before[0].id, pages)?
         }
@@ -1004,5 +1006,170 @@ test "a database that can't be backed up isn't migrated" {
         let db = bsqlite.Database.open(std.path.join(dir, DB_FILE))?
         defer bsqlite.Database.close(move db)
         assert int_at(db.query("SELECT version FROM schema_version")?.rows[0], 0) == 9
+    }
+}
+
+priv fn device_of(mut s: Store, u: User, name: str, w: Workspace) -> Device needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    s.create_device(NewDevice {
+        user_id: u.id.clone(), name: name.clone(), os: "linux", arch: "x86_64", workspace_id: .Some(w.id.clone()),
+        pub_sign_key: one.core.crypto.sign_keypair().public_hex(), pub_box_key: one.core.crypto.box_keypair().public_hex(),
+    })?
+}
+
+/// What version 11 makes of the database that the next test starts with.
+priv fn check_v11(mut s: Store, before: Vec<Workspace>, owner: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 11 && SCHEMA_VERSION == 11
+    // Every Space is as it was, except that ptc is out of the archive.
+    let after = s.list_workspaces()?
+    assert after.len() == before.len()
+    for i in 0..before.len() {
+        let want = before[i].clone()
+        if want.name == "ptc" { assert want.archived_at.is_some(); want.archived_at = .None }
+        assert after[i] == want
+    }
+    let groups = s.list_groups()?
+    assert [g.name.clone() for g in groups] == ["Family", "PTC", "You"]
+    for (i, space) in [(0u64, "Family"), (1u64, "ptc"), (2u64, "Me")] {
+        assert s.list_group_members(groups[i].id)? == [Party.user(owner)]
+        let from = s.get_workspace(groups[i].workspace_id ?? "")?
+        // Lee has an older Space called Me.
+        assert from.name == space && s.list_roles_on(.Workspace, from.id)?.any({ r => r.party == Party.user(owner) })
+    }
+
+    for u in s.list_users()? {
+        for d in s.list_devices(u.id)? {
+            let is_new = d.name.starts_with("new")
+            assert is_new == (d.pub_sign_key.len() == 3968)
+            assert d.status == (if d.name == "new" { "active" } else if is_new { "pending" } else { "revoked" })
+            assert s.get_thing(d.id)?.archived_at.is_none() == is_new
+        }
+    }
+    assert s.list_repos()?.is_empty()
+}
+
+test "a database from version 10 gets its groups, shuts out old keys, and its backup is good" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let before: Vec<Workspace> = []
+        let (owner, token) = ("", "")
+        let old = Store.open(dir)?
+        let made = try {
+            let lee = person(mut old, "lee")?
+            old.set_role(.Workspace, root(mut old, "Me")?.id, Party.user(lee.id), "admin")?
+            let kim = old.create_user(NewUser { email: "kim@example.com", username: "kim", name: "Kim Lee", is_owner: true })?
+            owner = kim.id.clone()
+            let mine = root(mut old, "Me")?
+            for w in [mine.clone(), root(mut old, "Family")?, root(mut old, "ptc")?, root(mut old, "Other")?] { old.set_role(.Workspace, w.id, Party.user(kim.id), "admin")? }
+            for w in old.list_workspaces()? { if w.name == "ptc" { old.archive_workspace(w.id)? } }
+            // One with this name that isn't at the top is no Space.
+            let _ = child(mut old, mine, "PTC")?
+            for name in ["new", "new and waiting", "old", "old and waiting"] {
+                let d = device_of(mut old, kim, name, mine)?
+                if !name.ends_with("waiting") { old.set_device_status(d.id, "active")? }
+                if name.starts_with("old") { let _ = write(mut old, "UPDATE devices SET pub_sign_key = substr(pub_sign_key, 1, 64) WHERE id = ?", [txt(d.id)])? }
+                if name == "old" {
+                    token = old.create_auth_session(kim.id, .None, "passkey", LATER)?
+                    old.use_on_device(token, d.id)?
+                }
+            }
+            for w in old.list_workspaces()? { before.push(w.clone()) }
+            script(mut old, AS_10)?
+        }
+        Store.close(move old)
+        assert made is .Ok
+
+        // The second time it's current, so nothing changes again.
+        for _ in 0..2 {
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            check_v11(mut s, before, owner)?
+            // Whoever used the old device can ask for a new one without signing in again.
+            assert s.get_auth_session(token)?.user_id == owner
+        }
+
+        let backups = std.path.join(dir, BACKUPS_DIR)
+        let files = std.sys.Fs.list(backups)?
+        assert files.len() == 1 && files[0].name.starts_with("one-v10-")
+        let backup = std.path.join(backups, files[0].name)
+        {
+            let copy = bsqlite.Database.open(backup)?
+            defer bsqlite.Database.close(move copy)
+            assert text_at(copy.query("PRAGMA integrity_check")?.rows[0], 0) == "ok"
+            assert int_at(copy.query("SELECT version FROM schema_version")?.rows[0], 0) == 10
+            assert copy.query("SELECT 1 FROM sqlite_schema WHERE name IN ('repos', 'group_plugins')")?.rows.is_empty() && copy.query("SELECT 1 FROM groups")?.rows.is_empty()
+            assert int_at(copy.query("SELECT count(*) FROM devices WHERE length(pub_sign_key) = 64 AND status != 'revoked'")?.rows[0], 0) == 2
+        }
+        // Restored somewhere else, it opens and becomes version 11 in the same way.
+        let restored = std.path.join(tmp.path(), "restored")
+        std.sys.Fs.make_dir_all(restored)?
+        let _ = std.sys.Fs.copy_file(backup, std.path.join(restored, DB_FILE))?
+        let s = Store.open(restored)?
+        defer Store.close(move s)
+        check_v11(mut s, before, owner)?
+    }
+}
+
+test "on the way to version 11 an owner's Space can have their name, a group that's there is used, and what's missing stays missing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Without an owner there's nobody to put in a group.
+        for has_owner in [true, false] {
+            let dir = std.path.join(tmp.path(), "$has_owner")
+            let (owner, team) = ("", "")
+            let old = Store.open(dir)?
+            let made = try {
+                let u = old.create_user(NewUser { email: "a@example.com", username: "a-1", name: "Andre T", is_owner: has_owner })?
+                owner = u.id.clone()
+                old.set_role(.Workspace, root(mut old, "ANDRE")?.id, Party.user(u.id), "admin")?
+                let _ = root(mut old, "FAMILY")?
+                team = old.create_group("family", .None)?.id
+                script(mut old, AS_10)?
+            }
+            Store.close(move old)
+            assert made is .Ok
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            assert [g.name.clone() for g in s.list_groups()?] == (if has_owner { ["You", "family"] } else { ["family"] })
+            assert s.list_group_members(team)? == (if has_owner { [Party.user(owner)] } else { [] })
+        }
+    }
+}
+
+test "repos are kept by owner and name, and a group pins each of them once" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let new = NewRepo { owner: "kim", name: "home", host: "local", remote: "/repos/kim/home.git" }
+        let home = s.upsert_repo(new)?
+        assert home.default_branch == "main" && home.head_commit.is_empty()
+        let other = s.upsert_repo(NewRepo { name: "claims", ..new.clone() })?
+        let moved = s.upsert_repo(NewRepo { host: "git", remote: "https://example.com/home.git", default_branch: "trunk", head_commit: "abc", ..new.clone() })?
+        assert moved == Repo { host: "git", remote: "https://example.com/home.git", default_branch: "trunk", head_commit: "abc", ..home.clone() }
+        assert s.get_repo("kim", "home")? == moved && s.list_repos()? == [other.clone(), moved]
+        assert (try s.get_repo("kim", "nope")) is .Err(.NotFound) && (try s.upsert_repo(NewRepo { owner: "", ..new })) is .Err(.Invalid)
+
+        let (team, family) = (s.create_group("PTC", .None)?, s.create_group("Family", .None)?)
+        let pin = Pin { branch: "main", commit: "c1", tree: "t1", signer: "mac", signature: "s1" }
+        let made = s.attach_group_plugin(team.id, home.id, pin)?
+        assert made.pin == pin && made.status == "active" && made.group_id == team.id && made.repo_id == home.id
+        assert (try s.attach_group_plugin(team.id, home.id, pin)) is .Err(.Conflict)
+        assert (try s.attach_group_plugin("nope", home.id, pin)) is .Err(.NotFound) && (try s.attach_group_plugin(team.id, "nope", pin)) is .Err(.NotFound)
+        let _ = s.attach_group_plugin(team.id, other.id, pin)?
+        let _ = s.attach_group_plugin(family.id, home.id, pin)?
+
+        let next = Pin { branch: "next", commit: "c2", tree: "t2", signer: "phone", signature: "s2" }
+        s.update_pin(team.id, home.id, next)?
+        assert (try s.update_pin(family.id, other.id, next)) is .Err(.NotFound)
+        assert [p.pin.clone() for p in s.list_group_plugins(team.id)?] == [next, pin.clone()] && s.list_group_plugins(family.id)?[0].pin == pin
+
+        s.detach_group_plugin(team.id, home.id)?
+        assert (try s.detach_group_plugin(team.id, home.id)) is .Err(.NotFound)
+        assert s.list_group_plugins(team.id)?.len() == 1 && s.list_group_plugins(family.id)?.len() == 1
+        // A group goes with what's attached to it, and the repos stay.
+        s.delete_group(team.id)?
+        assert s.list_group_plugins(team.id)?.is_empty() && s.list_repos()?.len() == 2
     }
 }

@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 10
+priv const SCHEMA_VERSION: i64 = 11
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -224,3 +224,32 @@ priv const FROM_6_TO_7: str = "ALTER TABLE workspaces ADD COLUMN icon TEXT NOT N
 
 /// From version 7 to 8: nothing is pinned any more, only a favorite or not.
 priv const FROM_7_TO_8: str = "ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE things DROP COLUMN pinned;"
+
+/// What version 11 added: git repos, and which of them each group uses. A new database gets these after `SCHEMA`.
+priv const REPOS_SCHEMA: str = r#"
+CREATE TABLE repos(
+    id TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    remote TEXT NOT NULL,
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    head_commit TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(owner, name)
+);
+
+CREATE TABLE group_plugins(
+    id TEXT PRIMARY KEY NOT NULL,
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    repo_id TEXT NOT NULL REFERENCES repos(id),
+    branch TEXT NOT NULL DEFAULT 'main',
+    pinned_commit TEXT NOT NULL DEFAULT '',
+    pinned_tree TEXT NOT NULL DEFAULT '',
+    signer TEXT NOT NULL DEFAULT '',
+    signature TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    UNIQUE(group_id, repo_id)
+);
+"#

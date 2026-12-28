@@ -117,12 +117,13 @@ pub fn Store.list_groups(mut s: Store) -> Vec<Group> needs { std.sys.Fs } fails 
     groups_of(select(mut s, "SELECT id, name, workspace_id, created_at FROM groups ORDER BY name, id", [])?)
 }
 
-/// Deletes a group with its members and roles.
+/// Deletes a group with its members, roles and Plugins. The repos stay.
 pub fn Store.delete_group(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
     begin(mut s)?
     errdefer rollback(mut s)
     let _ = write(mut s, "DELETE FROM roles WHERE party_type = 'group' AND party_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_members WHERE group_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM group_plugins WHERE group_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_members WHERE member_type = 'group' AND member_id = ?", [txt(id)])?
     write_one(mut s, "DELETE FROM groups WHERE id = ?", [txt(id)])?
     commit(mut s)?

@@ -220,7 +220,8 @@ interface Ctx {
   share: { register(target: { title: string; types: string[]; handler: Handler }): void };
   event: {
     /** Core sends `thing.created`, `thing.updated` and `thing.deleted` itself, with `{ thing_id, type_id, changed }`.
-     * `changed` lists the config keys that were set or removed, or `title`, `parent` or `secret`. */
+     * `changed` lists the config keys that were set or removed, or `title`, `parent` or `secret`.
+     * It also sends `repo.pushed` with `{ owner, name, branch, commit, tree }`. */
     /** The name must start with the plugin's own id and a dot. */
     emit(name: string, payload: Json): Promise<void>;
     on(name: string, handler: Handler<Json, void>): void;

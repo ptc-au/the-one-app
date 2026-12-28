@@ -3,7 +3,8 @@ namespace one.core.server
 // The network's people and their groups. Only its owner manages these. Anyone who may share a workspace can share it with a
 // group, and then everyone in the group gets in.
 
-priv fn Core.need_owner(mut c: Core, req: http.Request) -> Who needs { Base } fails { Fault } {
+/// Who sent the request, if that's the network's owner.
+pub fn Core.need_owner(mut c: Core, req: http.Request) -> Who needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can do this") }
@@ -35,7 +36,7 @@ priv fn Core.known_person(mut c: Core, id: str) -> one.core.store.User needs { s
     user
 }
 
-priv fn Core.known_group(mut c: Core, id: str) -> one.core.store.Group needs { std.sys.Fs } fails { Fault } {
+pub fn Core.known_group(mut c: Core, id: str) -> one.core.store.Group needs { std.sys.Fs } fails { Fault } {
     try { c.store.get_group(id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is no group with this id"), e => fail store_fault(e) }
 }
 

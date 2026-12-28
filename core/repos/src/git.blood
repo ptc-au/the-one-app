@@ -168,7 +168,8 @@ pub fn head_of(cache_dir: str, branch: str) -> CommitInfo needs { Git } fails { 
     commit_at(cache_dir, find_head(cache_dir, branch)? ?? fail .NotFound { what: "branch '${branch}'" }, branch)?
 }
 
-priv fn commit_at(dir: str, sha: str, branch: str) -> CommitInfo needs { Git } fails { RepoError } {
+/// What a commit in the cache is, for a caller who found it on `branch`.
+pub fn commit_at(dir: str, sha: str, branch: str) -> CommitInfo needs { Git } fails { RepoError } {
     check_sha(sha)?
     let said = git(dir, [], ["log", "-1", "--no-show-signature", "--format=%H%x00%T%x00%an <%ae>%x00%B", sha.clone(), "--"])?
     let parts = said.split("\0")

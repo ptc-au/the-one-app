@@ -14,6 +14,8 @@ Package {
         Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
         Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
         Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "one.core.repos", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "one.core.federation", caps: [.Random], allow_ffi: true }
         Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
     ]

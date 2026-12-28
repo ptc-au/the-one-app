@@ -1,0 +1,92 @@
+namespace one.core.store
+
+// Git repos
+
+/// Which git repo, and where git finds it. The name of `host` is up to the caller, as the store never talks to it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Repo {
+    id: str,
+    owner: str,
+    name: str,
+    host: str,
+    /// The path of a bare repo on this server, or a URL.
+    remote: str,
+    default_branch: str,
+    /// The newest commit of the default branch that this server knows of, or `""`.
+    head_commit: str,
+    created_at: i64,
+}
+
+pub struct NewRepo { owner: str, name: str, host: str, remote: str, default_branch: str = "main", head_commit: str = "" }
+
+priv const REPO_COLS: str = "id, owner, name, host, remote, default_branch, head_commit, created_at"
+
+priv fn repos_of(rows: Vec<bsqlite.OutRow>) -> Vec<Repo> {
+    let out: Vec<Repo> = []
+    for r in rows {
+        out.push(Repo {
+            id: text_at(r, 0), owner: text_at(r, 1), name: text_at(r, 2), host: text_at(r, 3), remote: text_at(r, 4),
+            default_branch: text_at(r, 5), head_commit: text_at(r, 6), created_at: int_at(r, 7),
+        })
+    }
+    out
+}
+
+/// Adds a repo, or changes the one with this owner and name, which keeps its id.
+pub fn Store.upsert_repo(mut s: Store, new: NewRepo) -> Repo needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.owner.is_empty() || new.name.is_empty() || new.host.is_empty() || new.remote.is_empty() || new.default_branch.is_empty() { fail .Invalid }
+    let _ = write(mut s, "INSERT INTO repos($REPO_COLS) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner, name) DO UPDATE SET host = excluded.host, remote = excluded.remote, default_branch = excluded.default_branch, head_commit = excluded.head_commit",
+        [txt(new_id()), txt(new.owner), txt(new.name), txt(new.host), txt(new.remote), txt(new.default_branch), txt(new.head_commit), int(now_ms())])?
+    s.get_repo(new.owner, new.name)?
+}
+
+pub fn Store.get_repo(mut s: Store, owner: str, name: str) -> Repo needs { std.sys.Fs } fails { StoreError } {
+    let found = repos_of(select(mut s, "SELECT $REPO_COLS FROM repos WHERE owner = ? AND name = ?", [txt(owner), txt(name)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_repos(mut s: Store) -> Vec<Repo> needs { std.sys.Fs } fails { StoreError } {
+    repos_of(select(mut s, "SELECT $REPO_COLS FROM repos ORDER BY owner, name", [])?)
+}
+
+// The Plugins of groups
+
+/// The commit that a group uses, and who signed for it. The store doesn't check the signature.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Pin { branch: str, commit: str, tree: str, signer: str, signature: str }
+
+/// A repo that's attached to a group.
+@derive(std.Eq, std.Show, std.Json)
+pub struct GroupPlugin { id: str, group_id: str, repo_id: str, pin: Pin, status: str, created_at: i64 }
+
+/// Attaches a repo to a group. `.Conflict` when it already is, and `.NotFound` when there is no such group or repo.
+pub fn Store.attach_group_plugin(mut s: Store, group_id: str, repo_id: str, pin: Pin) -> GroupPlugin needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let id = new_id()
+    let _ = write(mut s, "INSERT INTO group_plugins(id, group_id, repo_id, branch, pinned_commit, pinned_tree, signer, signature, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        [txt(id), txt(group_id), txt(repo_id), txt(pin.branch), txt(pin.commit), txt(pin.tree), txt(pin.signer), txt(pin.signature), int(now_ms())])?
+    for p in s.list_group_plugins(group_id)? { if p.id == id { return p.clone() } }
+    fail .NotFound
+}
+
+/// The oldest first.
+pub fn Store.list_group_plugins(mut s: Store, group_id: str) -> Vec<GroupPlugin> needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<GroupPlugin> = []
+    for r in select(mut s, "SELECT id, group_id, repo_id, branch, pinned_commit, pinned_tree, signer, signature, status, created_at FROM group_plugins WHERE group_id = ? ORDER BY created_at, id", [txt(group_id)])? {
+        out.push(GroupPlugin {
+            id: text_at(r, 0), group_id: text_at(r, 1), repo_id: text_at(r, 2), status: text_at(r, 8), created_at: int_at(r, 9),
+            pin: Pin { branch: text_at(r, 3), commit: text_at(r, 4), tree: text_at(r, 5), signer: text_at(r, 6), signature: text_at(r, 7) },
+        })
+    }
+    out
+}
+
+/// Moves a group to another commit of a repo it has.
+pub fn Store.update_pin(mut s: Store, group_id: str, repo_id: str, pin: Pin) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE group_plugins SET branch = ?, pinned_commit = ?, pinned_tree = ?, signer = ?, signature = ? WHERE group_id = ? AND repo_id = ?",
+        [txt(pin.branch), txt(pin.commit), txt(pin.tree), txt(pin.signer), txt(pin.signature), txt(group_id), txt(repo_id)])?
+}
+
+pub fn Store.detach_group_plugin(mut s: Store, group_id: str, repo_id: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM group_plugins WHERE group_id = ? AND repo_id = ?", [txt(group_id), txt(repo_id)])?
+}

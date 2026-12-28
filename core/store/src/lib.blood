@@ -75,6 +75,7 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto
     errdefer rollback(mut s)
     if version == 0 {
         script(mut s, SCHEMA)?
+        script(mut s, REPOS_SCHEMA)?
         let _ = write(mut s, "INSERT INTO schema_version(version) VALUES(?)", [int(SCHEMA_VERSION)])?
     } else {
         if version < 2 {
@@ -89,6 +90,7 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto
         if version < 8 { script(mut s, FROM_7_TO_8)? }
         if version < 9 { migrate_8_to_9(mut s)? }
         if version < 10 { migrate_9_to_10(mut s)? }
+        if version < 11 { migrate_10_to_11(mut s)? }
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?
@@ -142,6 +144,48 @@ priv fn migrate_8_to_9(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
 /// From version 9 to 10: a workspace keeps the pages of its Home Screen. An empty list means the automatic layout.
 priv fn migrate_9_to_10(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
     script(mut s, "ALTER TABLE workspaces ADD COLUMN home_json TEXT NOT NULL DEFAULT '[]';")?
+}
+
+/// From version 10 to 11: repos and the Plugins of groups, a group for each of the owner's old Spaces, and only hybrid
+/// signing keys.
+priv fn migrate_10_to_11(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    script(mut s, REPOS_SCHEMA)?
+    groups_from_spaces(mut s)?
+    revoke_old_keys(mut s)?
+}
+
+/// Makes the groups `You`, `Family` and `PTC` out of the Spaces at the top with those names, with the network's owner in them.
+/// The owner's own Space is called `Me`, or after them. The Spaces stay as they are, except that `ptc` comes out of the archive.
+priv fn groups_from_spaces(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let owners = users_of(select(mut s, "SELECT $USER_COLS FROM users WHERE is_owner = 1 AND removed_at IS NULL ORDER BY created_at, id LIMIT 1", [])?)
+    if owners.is_empty() { return }
+    let owner = owners[0].clone()
+    let own_names: Vec<str> = ["me", std.text.lower(owner.username), std.text.lower(owner.name.trim().split(" ")[0])]
+    // One that's in use goes before one in the archive, and then the oldest first.
+    let spaces = workspaces_of(select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE parent_id IS NULL AND leaf = 0 ORDER BY archived_at IS NOT NULL, created_at, path", [])?)
+    for name in ["You", "Family", "PTC"] {
+        for space in spaces {
+            let old = std.text.lower(space.name.trim())
+            let is_it = if name == "You" {
+                // Someone else's private Space can have such a name too.
+                own_names.contains(old) && s.list_roles_on(.Workspace, space.id)?.any({ r => r.party == Party.user(owner.id) && r.role == "admin" })
+            } else { old == std.text.lower(name) }
+            if !is_it { continue }
+            if name == "PTC" { let _ = write(mut s, "UPDATE workspaces SET archived_at = NULL WHERE id = ?", [txt(space.id)])? }
+            let same = [g.clone() for g in s.list_groups()? if std.text.lower(g.name) == std.text.lower(name)]
+            let group = if same.is_empty() { s.create_group(name, .Some(space.id.clone()))? } else { same[0].clone() }
+            s.add_group_member(group.id, Party.user(owner.id))?
+            break
+        }
+    }
+}
+
+/// Shuts out the devices whose signing key is only Ed25519, and archives their Things, as `set_device_status` does. People stay
+/// signed in, so that such a device can make a new key and ask to join again.
+priv fn revoke_old_keys(mut s: Store) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let hybrid = int((one.core.crypto.SIGN_PUBLIC_LEN * 2).to_i64())
+    let _ = write(mut s, "UPDATE things SET archived_at = ? WHERE archived_at IS NULL AND id IN (SELECT id FROM devices WHERE length(pub_sign_key) != ?)", [int(now_ms()), hybrid.clone()])?
+    let _ = write(mut s, "UPDATE devices SET status = 'revoked' WHERE length(pub_sign_key) != ?", [hybrid])?
 }
 
 priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { StoreError } {

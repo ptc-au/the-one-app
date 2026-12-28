@@ -45,7 +45,7 @@ pub struct SourceFile {
 @derive(std.Eq, std.Show)
 pub struct LoadError { pub message: str }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, std.Json)
 pub struct MatchedFile {
     pub owner: str,
     pub repo: str,
@@ -59,7 +59,7 @@ pub struct MatchedFile {
     pub read_only: bool,
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, std.Json)
 pub struct PluginFault {
     pub group: str,
     pub owner: str,
@@ -67,7 +67,7 @@ pub struct PluginFault {
     pub error: str,
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, std.Json)
 pub struct FederatedView {
     pub user_id: str,
     pub groups: Vec<str>,

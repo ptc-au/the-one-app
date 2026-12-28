@@ -1,0 +1,309 @@
+namespace one.core.server
+
+// Git repos, the Plugins that groups attach from them, and what a person gets from all of their groups. Only the network's
+// owner manages these, as with the groups themselves.
+//
+// Git can take a while, so it never runs with Core's lock held. Whoever changes a repo or its cache takes `Core.repo_turn` first.
+
+/// How to sign in to the hosts of repos, from the environment. `""` for none.
+priv struct RepoKeys { github_token: str = "", cloudflare_token: str = "", cloudflare_account: str = "" }
+
+priv fn repo_keys_in_env() -> RepoKeys needs { std.sys.Env } {
+    RepoKeys {
+        github_token: std.sys.Env.var("ONE_GITHUB_TOKEN") ?? "",
+        cloudflare_token: std.sys.Env.var("ONE_CLOUDFLARE_TOKEN") ?? "", cloudflare_account: std.sys.Env.var("ONE_CLOUDFLARE_ACCOUNT_ID") ?? "",
+    }
+}
+
+priv layer HostKeysOf(keys: RepoKeys): one.core.repos.HostKeys {
+    fn github(_repo: one.core.repos.RepoSpec) -> one.core.repos.GitHubAccess fails { one.core.repos.RepoError } { one.core.repos.GitHubAccess { token: keys.github_token.clone() } }
+    fn cloudflare() -> one.core.repos.CloudflareAccess fails { one.core.repos.RepoError } {
+        if keys.cloudflare_token.is_empty() || keys.cloudflare_account.is_empty() { fail .Invalid { reason: "this server has no Cloudflare account" } }
+        one.core.repos.CloudflareAccess { token: keys.cloudflare_token.clone(), account_id: keys.cloudflare_account.clone(), queue_id: "" }
+    }
+}
+
+/// The most that one Plugin adds to a person's view.
+priv const MAX_PLUGIN_FILES: u64 = 500
+priv const MAX_PLUGIN_BYTES: u64 = 8_388_608
+
+priv fn repo_fault(e: one.core.repos.RepoError) -> Fault {
+    let status: u16 = match e {
+        .Invalid { .. } | .NotText { .. } => 400, .NotFound { .. } => 404, .AlreadyExists { .. } | .Conflict { .. } | .NothingChanged => 409, .TooLarge { .. } => 413,
+        .Git { .. } | .Api { .. } => 502,
+    }
+    Fault { status, message: e.describe() }
+}
+
+priv linear struct RepoTurn { turn: std.sync.Shared<std.sync.Semaphore> }
+
+priv fn take_repo_turn(app: AppServer) -> RepoTurn {
+    let turn = std.sync.Shared.with_mutex<Core, std.sync.Shared<std.sync.Semaphore>>(app.core, |mut c: Core| -> std.sync.Shared<std.sync.Semaphore> { c.repo_turn.share() })
+    std.sync.Shared.with<std.sync.Semaphore, ()>(turn, |s: std.sync.Semaphore| { s.acquire(1) })
+    RepoTurn { turn }
+}
+
+priv fn end_repo_turn(move t: RepoTurn) {
+    let RepoTurn { turn } = move t
+    std.sync.Shared.with<std.sync.Semaphore, ()>(turn, |s: std.sync.Semaphore| { s.release(1) })
+    std.sync.Shared.release(move turn)
+}
+
+// --- Repos ---
+
+priv fn host_name(host: one.core.repos.RepoHost) -> str { match host { .Local => "local", .Artifacts => "artifacts", .GitHub => "github" } }
+
+priv fn host_named(name: str) -> one.core.repos.RepoHost fails { Fault } {
+    match name { "local" => .Local, "artifacts" => .Artifacts, "github" => .GitHub, _ => fail bad_request("'host' must be local, artifacts or github") }
+}
+
+priv fn spec_of(r: one.core.store.Repo) -> one.core.repos.RepoSpec fails { Fault } {
+    one.core.repos.RepoSpec { owner: r.owner.clone(), name: r.name.clone(), host: host_named(r.host)?, remote: r.remote.clone(), default_branch: r.default_branch.clone() }
+}
+
+/// Where this server keeps its copy of a repo.
+priv fn cache_of(data_dir: str, owner: str, name: str) -> str { "${data_dir}/repo-cache/${owner}/${name}" }
+
+/// The path of a local repo is only this server's business.
+priv fn repo_json(r: one.core.store.Repo) -> str {
+    "{\"id\":${quoted(r.id)},\"owner\":${quoted(r.owner)},\"name\":${quoted(r.name)},\"host\":${quoted(r.host)},\"remote\":${quoted(if r.host == "local" { "" } else { r.remote })},\"default_branch\":${quoted(r.default_branch)},\"head_commit\":${quoted(r.head_commit)}}"
+}
+
+pub fn Core.known_repo(mut c: Core, owner: str, name: str) -> one.core.store.Repo needs { std.sys.Fs } fails { Fault } {
+    try { c.store.get_repo(owner, name)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is no repo '${owner}/${name}'"), e => fail store_fault(e) }
+}
+
+/// `GET /api/repos`: those attached to the caller's groups. The network's owner sees all.
+pub fn Core.list_repos(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let sees_all = c.is_network_owner(who.caller)?
+    let attached: Vec<str> = []
+    if !sees_all { for g in c.groups_of(who.user_id)? { for p in c.plugins_in(g.id)? { attached.push(p.repo_id.clone()) } } }
+    let all = try { c.store.list_repos()? } catch { e => fail store_fault(e) }
+    json_ok("{\"repos\":${json_list([repo_json(r) for r in all if sees_all || attached.contains(r.id)])}}")
+}
+
+/// `POST /api/repos` with `{ owner, name, host, remote, default_branch }`: makes an empty repo on this server, or adds one that
+/// is on another host already. `host` is `local` without a `remote`, or `artifacts` or `github` with the `https://` address of
+/// the repo there.
+priv fn create_repo(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
+    let (who, data_dir, keys) = app.with_core(|mut c: Core| -> (Who, str, RepoKeys) { (c.need_owner(req)?, c.cfg.data_dir.clone(), c.memory.repo_keys.clone()) })?
+    let body = body_object(req)?
+    let host = host_named(text_or(body, "host", "local"))?
+    let spec = one.core.repos.RepoSpec { owner: need_text(body, "owner")?, name: need_text(body, "name")?, host, remote: "", default_branch: text_or(body, "default_branch", "main") }
+    if host != .Local { spec.remote = need_text(body, "remote")? } else {
+        if maybe_text_at(body, "remote")?.is_some() { fail bad_request("a local repo has no 'remote'") }
+        spec.remote = "${data_dir}/repos/${spec.owner}/${spec.name}.git"
+    }
+
+    let turn = take_repo_turn(app)
+    defer end_repo_turn(move turn)
+    app.with_core(|mut c: Core| {
+        let found = try c.store.get_repo(spec.owner, spec.name)
+        match found { .Ok(_) => fail conflict("there is a repo '${spec.owner}/${spec.name}' already"), .Err(.NotFound) => (), .Err(e) => fail store_fault(e) }
+    })?
+    let head = provide { HostKeysOf(keys) } {
+        try {
+            if host == .Local {
+                // One that's there without a row is from a request that broke off halfway.
+                let _ = one.core.repos.create_repo(spec) catch { one.core.repos.RepoError.AlreadyExists { .. } => spec.clone(), _ => ? }
+                ""
+            } else { one.core.repos.fetch(spec, cache_of(data_dir, spec.owner, spec.name))?.sha }
+        } catch { e => fail repo_fault(e) }
+    }
+    json_ok(app.with_core(|mut c: Core| -> str {
+        let made = try { c.store.upsert_repo(one.core.store.NewRepo { owner: spec.owner.clone(), name: spec.name.clone(), host: host_name(host), remote: spec.remote.clone(), default_branch: spec.default_branch.clone(), head_commit: head.clone() })? } catch { e => fail store_fault(e) }
+        c.audit(who.caller, "repo.create", made.id)?
+        repo_json(made)
+    })?)
+}
+
+/// `POST /api/repos/<owner>/<name>/push` with `{ branch, message, changes, base }`: commits as the caller and pushes. Each change
+/// is `{ path, content }`, and one with a null `content` deletes the file. Without a `branch` it's the default one. `base` is
+/// the commit that the changes were made on, if that has to be the newest. Groups keep the commit they have pinned.
+priv fn push_to_repo(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
+    let body = body_object(req)?
+    let changes: Vec<one.core.repos.FileChange> = []
+    for item in items(body, "changes")? {
+        if item.get_first_view("content") is .None { fail bad_request("each of 'changes' needs a 'content', or null to delete the file") }
+        changes.push(one.core.repos.FileChange { path: need_text(item, "path")?, content: maybe_text_at(item, "content")? })
+    }
+    let (who, user, keys, data_dir) = app.with_core(|mut c: Core| -> (Who, one.core.store.User, RepoKeys, str) {
+        let who = c.need_owner(req)?
+        (who, try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }, c.memory.repo_keys.clone(), c.cfg.data_dir.clone())
+    })?
+
+    let turn = take_repo_turn(app)
+    defer end_repo_turn(move turn)
+    let repo = app.with_core(|mut c: Core| -> one.core.store.Repo { c.known_repo(req.param(0) ?? "", req.param(1) ?? "")? })?
+    let spec = spec_of(repo)?
+    let branch = text_or(body, "branch", repo.default_branch)
+    let base = maybe_text_at(body, "base")?
+    let event = provide { HostKeysOf(keys) } {
+        try { one.core.repos.commit_and_push(spec, cache_of(data_dir, repo.owner, repo.name), branch, user.name, user.email, need_text(body, "message")?, changes, base)?.1 } catch {
+            Fault { status, message } => fail Fault { status, message },
+            e => fail repo_fault(e),
+        }
+    }
+    app.with_core(|mut c: Core| {
+        if event.branch == repo.default_branch { c.keep_head(repo, event.commit_sha)? }
+        c.audit(who.caller, "repo.push", repo.id)?
+        c.memory.events.push(one.core.plugin_host.Event { name: "repo.pushed", payload_json: pushed_json(event), scope: scope_of(who.caller, "", "") })
+    })?
+    json_ok(pushed_json(event))
+}
+
+priv fn pushed_json(e: one.core.repos.RepoEvent) -> str {
+    "{\"owner\":${quoted(e.owner)},\"name\":${quoted(e.name)},\"branch\":${quoted(e.branch)},\"commit\":${quoted(e.commit_sha)},\"tree\":${quoted(e.tree_sha)}}"
+}
+
+pub fn Core.keep_head(mut c: Core, r: one.core.store.Repo, head: str) needs { Base } fails { Fault } {
+    try { let _ = c.store.upsert_repo(one.core.store.NewRepo { owner: r.owner.clone(), name: r.name.clone(), host: r.host.clone(), remote: r.remote.clone(), default_branch: r.default_branch.clone(), head_commit: head.clone() })? } catch { e => fail store_fault(e) }
+}
+
+// --- The Plugins of a group ---
+
+pub fn Core.groups_of(mut c: Core, user_id: str) -> Vec<one.core.store.Group> needs { std.sys.Fs } fails { Fault } {
+    try {
+        let out: Vec<one.core.store.Group> = []
+        for party in c.store.parties_of_user(user_id)? { if party is .Group { id } { out.push(c.store.get_group(id)?) } }
+        out
+    } catch { e => fail store_fault(e) }
+}
+
+pub fn Core.plugins_in(mut c: Core, group_id: str) -> Vec<one.core.store.GroupPlugin> needs { std.sys.Fs } fails { Fault } {
+    try { c.store.list_group_plugins(group_id)? } catch { e => fail store_fault(e) }
+}
+
+/// A Plugin of a group as `one.core.federation` has it, with its signature checked. `signer` is the id of a device, which has to
+/// be an active one of a network owner now, not only when it signed.
+pub fn Core.pin_of(mut c: Core, group: str, r: one.core.store.Repo, pin: one.core.store.Pin, read_only: bool) -> one.core.federation.PluginPin needs { Base } fails { Fault } {
+    let unsigned = one.core.federation.PluginPin {
+        group: group.clone(), owner: r.owner.clone(), repo: r.name.clone(), branch: pin.branch.clone(), commit_sha: pin.commit.clone(), tree_sha: pin.tree.clone(),
+        signer: pin.signer.clone(), signature: pin.signature.clone(), signed: false, read_only,
+    }
+    let .Some(d) = c.known_device(pin.signer)? else { return unsigned }
+    if d.status != "active" || !c.is_network_owner(.User { user_id: d.user_id.clone() })? { return unsigned }
+    unsigned.verified(d.pub_sign_key)
+}
+
+/// `GET /api/groups/<id>/plugins`, for whoever is in the group and the network's owner.
+pub fn Core.group_plugins(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let id = req.param(0) ?? ""
+    if !c.is_network_owner(who.caller)? && !c.groups_of(who.user_id)?.any({ g => g.id == id }) { fail not_found("there is no group with this id") }
+    let group = c.known_group(id)?
+    let repos = try { c.store.list_repos()? } catch { e => fail store_fault(e) }
+    let out: Vec<str> = []
+    for p in c.plugins_in(group.id)? {
+        for r in repos {
+            if r.id != p.repo_id { continue }
+            let signed = c.pin_of(group.name, r, p.pin, false)?.signed
+            out.push("{\"id\":${quoted(p.id)},\"owner\":${quoted(r.owner)},\"repo\":${quoted(r.name)},\"branch\":${quoted(p.pin.branch)},\"commit\":${quoted(p.pin.commit)},\"tree\":${quoted(p.pin.tree)},\"signer\":${quoted(p.pin.signer)},\"signed\":${signed},\"status\":${quoted(p.status)}}")
+        }
+    }
+    json_ok("{\"plugins\":${json_list(out)}}")
+}
+
+/// `POST /api/groups/<id>/plugins` with `{ owner, repo, branch, commit, tree, signer, signature }`: attaches a Plugin to a group, or
+/// moves one it has to another commit. `signer` is the id of a network owner's device, and `signature` its hybrid signature
+/// over `one.core.federation.PluginPin.statement`, which has the group's name in it.
+priv fn pin_plugin(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
+    let body = body_object(req)?
+    let pin = one.core.store.Pin {
+        branch: text_or(body, "branch", "main"), commit: need_text(body, "commit")?, tree: need_text(body, "tree")?, signer: need_text(body, "signer")?, signature: need_text(body, "signature")?,
+    }
+    let turn = take_repo_turn(app)
+    defer end_repo_turn(move turn)
+    let (who, group, repo, keys, data_dir) = app.with_core(|mut c: Core| -> (Who, one.core.store.Group, one.core.store.Repo, RepoKeys, str) {
+        let who = c.need_owner(req)?
+        let group = c.known_group(req.param(0) ?? "")?
+        let repo = c.known_repo(need_text(body, "owner")?, need_text(body, "repo")?)?
+        if !c.pin_of(group.name, repo, pin, false)?.signed { fail forbidden("an active device of the network's owner has to sign this commit for '${group.name}'") }
+        (who, group, repo, c.memory.repo_keys.clone(), c.cfg.data_dir.clone())
+    })?
+    let spec = spec_of(repo)?
+    let cache = cache_of(data_dir, repo.owner, repo.name)
+    let head = provide { HostKeysOf(keys) } {
+        try {
+            // The commit may be newer than what this server has.
+            let newest = one.core.repos.fetch(spec, cache)?.sha
+            if one.core.repos.commit_at(cache, pin.commit, pin.branch)?.tree_sha != pin.tree { fail bad_request("'tree' isn't the tree of this commit") }
+            newest
+        } catch {
+            Fault { status, message } => fail Fault { status, message },
+            one.core.repos.RepoError.Git { .. } => fail not_found("there is no commit '${pin.commit}' in ${repo.owner}/${repo.name}, or it can't be fetched"),
+            e => fail repo_fault(e),
+        }
+    }
+    app.with_core(|mut c: Core| {
+        c.keep_head(repo, head)?
+        let is_there = [p.repo_id.clone() for p in c.plugins_in(group.id)?].contains(repo.id)
+        try { if is_there { c.store.update_pin(group.id, repo.id, pin)? } else { let _ = c.store.attach_group_plugin(group.id, repo.id, pin)? } } catch { e => fail store_fault(e) }
+        c.audit(who.caller, if is_there { "plugin.pin" } else { "plugin.attach" }, repo.id)?
+    })?
+    done()
+}
+
+// --- What a person gets ---
+
+/// `GET /api/federation`: the `FederatedView` of the caller. A signed commit stays in it until someone signs a newer one, and
+/// that there is a newer one is one of its `faults`.
+priv fn federated_view(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let (user_id, data_dir, found) = app.with_core(|mut c: Core| -> (str, str, Vec<(one.core.federation.PluginPin, one.core.store.Repo)>) {
+        let who = c.signed_in(req)?
+        // An agent works in one thread, and this has files of every group its person is in.
+        need_person(who)?
+        let read_only = !c.is_network_owner(who.caller)?
+        let repos = try { c.store.list_repos()? } catch { e => fail store_fault(e) }
+        let out: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = []
+        for g in c.groups_of(who.user_id)? {
+            for p in c.plugins_in(g.id)? { for r in repos { if r.id == p.repo_id { out.push((c.pin_of(g.name, r, p.pin, read_only)?, r.clone())) } } }
+        }
+        (who.user_id.clone(), c.cfg.data_dir.clone(), out)
+    })?
+
+    let pins: Vec<one.core.federation.PluginPin> = []
+    for (pin, repo) in found {
+        pins.push(pin.clone())
+        let newest = (try one.core.repos.head_of(cache_of(data_dir, repo.owner, repo.name), pin.branch))
+        if pin.signed && newest is .Ok(head) && head.sha != pin.commit_sha {
+            pins.push(one.core.federation.PluginPin { commit_sha: head.sha.clone(), tree_sha: head.tree_sha.clone(), signer: "", signature: "", signed: false, ..pin.clone() })
+        }
+    }
+    // Plugins can't say yet which files they read, so the view has all of them.
+    let rules: Vec<one.core.federation.PathRule> = [one.core.federation.PathRule { plugin_id: "", patterns: ["**"] }]
+    let view = one.core.federation.federate(user_id, pins, rules, { pin, patterns => plugin_files(found, data_dir, pin, patterns) })
+    json_ok(std.json.encode<one.core.federation.FederatedView>(view))
+}
+
+/// The files of a Plugin, from the tree that was signed. Those that aren't text are left out.
+priv fn plugin_files(
+    found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)>, data_dir: str, pin: one.core.federation.PluginPin, patterns: Vec<str>,
+) -> Result<Vec<one.core.federation.SourceFile>, one.core.federation.LoadError> needs { one.core.repos.Git } {
+    try {
+        let out: Vec<one.core.federation.SourceFile> = []
+        for (_, repo) in found {
+            if repo.owner != pin.owner || repo.name != pin.repo { continue }
+            let (spec, cache) = (spec_of(repo)?, cache_of(data_dir, repo.owner, repo.name))
+            let wanted = [e.clone() for e in one.core.repos.read_tree(spec, cache, pin.tree_sha)? if !e.is_dir && one.core.federation.matches_any(patterns, e.path)]
+            let bytes: u64 = 0
+            for e in wanted { bytes += e.size }
+            if wanted.len() > MAX_PLUGIN_FILES || bytes > MAX_PLUGIN_BYTES { fail one.core.federation.LoadError { message: "this Plugin is too large" } }
+            for e in wanted {
+                let content = one.core.repos.read_file(spec, cache, pin.tree_sha, e.path) catch { one.core.repos.RepoError.NotText { .. } => continue, _ => ? }
+                out.push(one.core.federation.SourceFile { path: e.path.clone(), content })
+            }
+            break
+        }
+        .Ok(out)
+    } catch {
+        one.core.federation.LoadError { message } => .Err(one.core.federation.LoadError { message }),
+        Fault { message, .. } => .Err(one.core.federation.LoadError { message }),
+        // Git's own words can have this server's folders in them.
+        one.core.repos.RepoError.Git { .. } => .Err(one.core.federation.LoadError { message: "this Plugin's repo can't be read" }),
+        e => .Err(one.core.federation.LoadError { message: e.describe() }),
+    }
+}

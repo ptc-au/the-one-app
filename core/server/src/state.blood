@@ -21,6 +21,8 @@ pub linear struct Core {
     /// The same plugins as `AppServer.plugins`, for `Services`. Never take a turn on them with Core's lock held.
     plugins: Plugins,
     blood_things: BloodThings,
+    /// Whoever changes a repo or its cache has this. Take it before Core's lock, and never with that held.
+    repo_turn: std.sync.Shared<std.sync.Semaphore>,
     /// `world_rev` when the server started: the time, so that it's higher than any the last run gave out.
     first_rev: u64,
     changes: std.sync.Shared<Changes>,
@@ -50,6 +52,7 @@ priv struct Memory {
     public_url: str,
     /// The folder `/fonts/` serves, or `""` for none.
     fonts_dir: str,
+    repo_keys: RepoKeys,
     blood_tools: BloodTools,
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
@@ -194,13 +197,13 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         let cfg = ServerConfig { dev_user_email: open_owner(mut store, cfg)?, ..cfg.clone() }
         // Those from before devices had Things, and those whose person had no workspace to put one in.
         for u in store.list_users()? { place_devices(mut store, u.id)? }
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new(), ptys: [], pty_changes: 0 }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", repo_keys: RepoKeys {}, blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new(), ptys: [], pty_changes: 0 }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {
             replies: replies.share(),
             plugins: plugins.share(),
-            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
+            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), repo_turn: std.sync.Shared.new(std.sync.Semaphore.new(1)), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
             is_fresh,
         }
     } catch {
@@ -238,10 +241,11 @@ priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { s
 }
 
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Process } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, first_rev: _, changes, wake } = move c
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, repo_turn, first_rev: _, changes, wake } = move c
     http.OffloadWake.release(move wake)
     std.sync.Shared.release(move changes)
     BloodThings.release(move blood_things)
+    std.sync.Shared.release(move repo_turn)
     Plugins.release(move plugins)
     std.sync.Shared.release_mutex(move replies)
     bsqlite.Database.close(move db)

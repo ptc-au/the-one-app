@@ -102,7 +102,7 @@ test "with a sign-in provider an invite's page leads there, and a page says how 
 
 /// Takes someone new from an invite's page through the provider and back, and gives what they get in the end. With `is_late`
 /// someone else uses the invite in the meantime.
-priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { Base, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, StartError } {
+priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { std.sys.Random, Base, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, StartError } {
     let provider = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/.well-known" }, 200,
         "{\"issuer\":\"https://id.example.com\",\"authorization_endpoint\":\"https://id.example.com/auth\",\"token_endpoint\":\"https://id.example.com/token\"}"))
     provide { http.Client.Stub(move provider) } {

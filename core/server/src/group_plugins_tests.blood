@@ -1,0 +1,195 @@
+namespace one.core.server
+
+/// Writes down each push it hears of, and tells them in one line each.
+priv const LISTENER: str = "
+export default {
+  id: 'other',
+  setup(ctx) {
+    ctx.event.on('repo.pushed', async (e) => {
+      await ctx.db.exec('CREATE TABLE IF NOT EXISTS seen (line TEXT)');
+      await ctx.db.exec('INSERT INTO seen VALUES (?)', [[e.owner, e.name, e.branch, e.commit, e.tree].join(' ')]);
+    });
+    ctx.tool.register({ name: 'pushes_seen', description: 'List them.', permission: 'viewer', input_schema: { type: 'object', properties: {} }, handler: () => ctx.db.query('SELECT line FROM seen') });
+  },
+};
+"
+
+priv fn make_group(owner: str, name: str) -> str needs { http.App } { id_of(post("/api/groups", owner, "{\"name\":${quoted(name)}}").json) }
+
+/// Pushes one file to `main` of kim's repo, or takes it away.
+priv fn push_file(owner: str, repo: str, path: str, content: Option<str>) -> Reply needs { http.App } {
+    post("/api/repos/kim/${repo}/push", owner, "{\"message\":\"Change ${path}\",\"changes\":[{\"path\":${quoted(path)},\"content\":${match content { .Some(t) => quoted(t), .None => "null" }}}]}")
+}
+
+/// The body that attaches what was pushed to a group, signed on `d`.
+priv fn signed_pin(group: str, pushed: std.json.Value, d: TestDevice) -> str needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let (owner, name, branch, commit, tree) = (text_or(pushed, "owner", ""), text_or(pushed, "name", ""), text_or(pushed, "branch", ""), text_or(pushed, "commit", ""), text_or(pushed, "tree", ""))
+    let pin = one.core.federation.PluginPin { group: group.clone(), owner, repo: name, branch, commit_sha: commit, tree_sha: tree, signer: d.id.clone(), signature: "", signed: false, read_only: false }
+    let signature = one.core.crypto.sign_detached_hex(d.key.secret_hex(), std.bytes.of_str(pin.statement()))?
+    "{\"owner\":${quoted(pin.owner)},\"repo\":${quoted(pin.repo)},\"branch\":${quoted(pin.branch)},\"commit\":${quoted(pin.commit_sha)},\"tree\":${quoted(pin.tree_sha)},\"signer\":${quoted(d.id)},\"signature\":${quoted(signature)}}"
+}
+
+priv fn files_seen(token: str) -> Vec<str> needs { http.App } {
+    ["${text_or(f, "group", "")} ${text_or(f, "item_id", "")} = ${text_or(f, "content", "")}${if bool_at(f, "read_only") == .Some(true) { " (read only)" } else { "" }}" for f in list_in(get("/api/federation", token).json, "files")]
+}
+priv fn faults_seen(token: str) -> Vec<str> needs { http.App } {
+    ["${text_or(f, "group", "")} ${text_or(f, "owner", "")}/${text_or(f, "repo", "")}: ${text_or(f, "error", "")}" for f in list_in(get("/api/federation", token).json, "faults")]
+}
+
+test "a repo is made, pushed to, signed for a group, and read back by everyone in it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                std.sys.Fs.write("${root}/plugins/other/index.ts", std.bytes.of_str(LISTENER))?
+                std.sys.Fs.write("${root}/plugins/other/plugin.toml", std.bytes.of_str(TEST_OTHER_TOML.replace("caps = []", "caps = [{ kind = \"db\" }]")))?
+                assert post("/api/plugins/reload", owner, "{}").status == 200
+                let mac = start_device(owner, "Mac")?
+                let me = id_of(get("/api/auth/me", owner).json)
+                let (you, family) = (make_group(owner, "You"), make_group(owner, "Family"))
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                for (group, who) in [(you.clone(), me.clone()), (family.clone(), me), (family.clone(), id_of(get("/api/auth/me", sam).json))] {
+                    assert post("/api/groups/${group}/members", owner, "{\"user_id\":${quoted(who)}}").status == 200
+                }
+
+                // A bare repo on this server, with a first commit.
+                let made = post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"home\"}")
+                assert made.status == 200 && text_at(made.json, "host") == .Some("local") && !made.text.contains(root)
+                assert std.sys.Fs.exists("${root}/data/repos/kim/home.git/HEAD")? && post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"home\"}").status == 409
+                let first = push_file(owner, "home", "home.toml", .Some("title = 1"))
+                assert first.status == 200
+                let commit = text_or(first.json, "commit", "")
+                let known = list_in(get("/api/repos", owner).json, "repos")
+                assert known.len() == 1 && text_at(known[0], "head_commit") == .Some(commit.clone())
+
+                // Attached to nothing, nobody gets it. Then it's in two groups, each with a signature of its own.
+                assert files_seen(owner).is_empty() && get("/api/repos", sam).text == "{\"repos\":[]}"
+                assert post("/api/groups/${you}/plugins", owner, signed_pin("You", first.json, mac)?).status == 200
+                assert post("/api/groups/${family}/plugins", owner, signed_pin("Family", first.json, mac)?).status == 200
+                assert files_seen(owner) == ["You kim/home:home.toml = title = 1", "Family kim/home:home.toml = title = 1"] && faults_seen(owner).is_empty()
+                assert files_seen(sam) == ["Family kim/home:home.toml = title = 1 (read only)"]
+                assert list_in(get("/api/repos", sam).json, "repos").len() == 1
+                let listed = list_in(get("/api/groups/${family}/plugins", sam).json, "plugins")
+                assert listed.len() == 1 && bool_at(listed[0], "signed") == .Some(true) && text_at(listed[0], "commit") == .Some(commit.clone())
+                assert get("/api/groups/${you}/plugins", sam).status == 404
+
+                // An update is only announced until it's signed.
+                let second = push_file(owner, "home", "home.toml", .Some("title = 2"))
+                assert second.status == 200 && text_or(second.json, "commit", "") != commit
+                assert files_seen(sam) == ["Family kim/home:home.toml = title = 1 (read only)"] && faults_seen(sam) == ["Family kim/home: Update ready"]
+                assert post("/api/groups/${family}/plugins", owner, signed_pin("Family", second.json, mac)?).status == 200
+                assert files_seen(owner) == ["You kim/home:home.toml = title = 1", "Family kim/home:home.toml = title = 2"] && faults_seen(owner) == ["You kim/home: Update ready"]
+                assert files_seen(sam) == ["Family kim/home:home.toml = title = 2 (read only)"] && faults_seen(sam).is_empty()
+
+                // Plugins hear of each push once, with what was pushed.
+                let seen = post("/api/rpc", owner, "{\"tool\":\"pushes_seen\",\"thing_id\":${quoted(id_of(find(snap(owner), "workspaces", "name", "family")))},\"input\":{}}")
+                assert seen.status == 200
+                for pushed in [first.json.clone(), second.json.clone()] {
+                    let line = "kim home main ${text_or(pushed, "commit", "")} ${text_or(pushed, "tree", "")}"
+                    assert seen.text.split(line).len() == 2
+                }
+
+                // A signature is worth no more than the device behind it.
+                assert act(owner, "grant.revoke", mac.id, "").status == 200
+                assert files_seen(owner).is_empty() && faults_seen(sam) == ["Family kim/home: Update ready"]
+            }
+        }
+    }
+}
+
+test "only the network's owner changes repos and Plugins, and only what their device signed is attached" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let space = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let sam = join(owner, space, "admin", "sam@example.com")
+                let (mac, sams) = (start_device(owner, "Mac")?, start_device_of(owner, sam, "Sam's")?)
+                let family = make_group(owner, "Family")
+                let chat = id_of(act(owner, "thing.new", space, "\"type\":\"chat\",\"name\":\"Chat\"").json)
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
+                assert !agent.is_empty()
+
+                let new = "{\"owner\":\"kim\",\"name\":\"home\"}"
+                for token in [sam.clone(), agent.clone()] { assert post("/api/repos", token, new).status == 403 }
+                for bad in [
+                    "{\"owner\":\"..\",\"name\":\"home\"}", "{\"owner\":\"kim\",\"name\":\"../home\"}", "{\"owner\":\"kim\",\"name\":\"home\",\"host\":\"ftp\"}", "{\"owner\":\"kim\",\"name\":\"home\",\"remote\":\"/etc\"}",
+                    "{\"owner\":\"kim\",\"name\":\"home\",\"host\":\"github\"}", "{\"owner\":\"kim\",\"name\":\"home\",\"host\":\"github\",\"remote\":\"https://evil.example/kim/home.git\"}",
+                    "{\"owner\":\"kim\",\"name\":\"home\",\"host\":\"artifacts\",\"remote\":\"https://x.artifacts.cloudflare.net/git/default/kim.home.git\"}",
+                ] { assert post("/api/repos", owner, bad).status == 400 }
+                assert get("/api/repos", owner).text == "{\"repos\":[]}"
+                assert post("/api/repos", owner, new).status == 200
+
+                let change = "{\"message\":\"x\",\"changes\":[{\"path\":\"a\",\"content\":\"1\"}]}"
+                for token in [sam.clone(), agent.clone()] { assert post("/api/repos/kim/home/push", token, change).status == 403 }
+                assert post("/api/repos/kim/nope/push", owner, change).status == 404
+                for bad in ["{\"message\":\"x\",\"changes\":[{\"path\":\"../a\",\"content\":\"1\"}]}", "{\"message\":\"x\",\"changes\":[{\"path\":\"a\"}]}", "{\"message\":\"\",\"changes\":[{\"path\":\"a\",\"content\":\"1\"}]}"] {
+                    assert post("/api/repos/kim/home/push", owner, bad).status == 400
+                }
+                let first = push_file(owner, "home", "a", .Some("1"))
+                assert first.status == 200 && push_file(owner, "home", "a", .Some("1")).status == 409
+                let commit = text_or(first.json, "commit", "")
+                assert push_file(owner, "home", "b", .Some("2")).status == 200
+                // Someone who changed an older commit doesn't undo the newer one.
+                assert post("/api/repos/kim/home/push", owner, "{\"message\":\"x\",\"base\":${quoted(commit)},\"changes\":[{\"path\":\"c\",\"content\":\"1\"}]}").status == 409
+                assert push_file(owner, "home", "b", .None).status == 200
+
+                let at = "/api/groups/${family}/plugins"
+                let good = signed_pin("Family", first.json, mac)?
+                for token in [sam.clone(), agent.clone()] { assert post(at, token, good).status == 403 }
+                let tree = text_or(first.json, "tree", "")
+                for bad in [
+                    signed_pin("PTC", first.json, mac)?, signed_pin("Family", first.json, sams)?, signed_pin("Family", first.json, TestDevice { id: mac.id.clone(), ..sams.clone() })?,
+                    good.replace(commit, tree), good.replace("\"signer\":${quoted(mac.id)}", "\"signer\":\"nope\""),
+                ] { assert post(at, owner, bad).status == 403 }
+                // Signed, but not what the repo has.
+                let odd = merge_objects(first.json, object_of("{\"tree\":${quoted(commit)}}"))
+                assert post(at, owner, signed_pin("Family", odd, mac)?).status == 400
+                let gone = merge_objects(first.json, object_of("{\"commit\":${quoted("0".repeat(40))}}"))
+                assert post(at, owner, signed_pin("Family", gone, mac)?).status == 404
+                assert post("/api/groups/nope/plugins", owner, good).status == 404
+                assert get(at, owner).text == "{\"plugins\":[]}" && post(at, owner, good).status == 200
+
+                // Whoever isn't in the group gets nothing of it, and neither does an agent, whoever it works for.
+                assert files_seen(owner).is_empty() && files_seen(sam).is_empty() && get(at, sam).status == 404 && get("/api/repos", sam).text == "{\"repos\":[]}"
+                for path in ["/api/federation", "/api/repos", at.clone()] { assert get(path, agent).status == 403 && get(path, "").status == 401 }
+
+                // The group's Plugins go with it.
+                assert send(.Delete, "/api/groups/${family}", owner, "").status == 200 && get(at, owner).status == 404
+            }
+        }
+    }
+}
+
+test "a picture in a Plugin is left out, and one with too many files is a fault" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.repos.HostKeys.None } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = tmp.path().clone()
+        let row = one.core.store.Repo { id: "r", owner: "kim", name: "home", host: "local", remote: "${data}/repos/kim/home.git", default_branch: "main", head_commit: "", created_at: 0 }
+        let spec = one.core.repos.create_repo(spec_of(row)?)?
+        let (_, few) = one.core.repos.commit_and_push(spec, cache_of(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", [
+            one.core.repos.FileChange { path: "a.txt", content: .Some("a") }, one.core.repos.FileChange { path: "icon.png", content: .Some("\0") },
+        ])?
+        let many = [one.core.repos.FileChange { path: "n/$i", content: .Some("a") } for i in 0..MAX_PLUGIN_FILES]
+        let (_, lots) = one.core.repos.commit_and_push(spec, cache_of(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", many)?
+        let pin = one.core.federation.PluginPin { group: "You", owner: "kim", repo: "home", branch: "main", commit_sha: few.commit_sha.clone(), tree_sha: few.tree_sha.clone(), signer: "", signature: "", signed: true, read_only: false }
+        let found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = [(pin.clone(), row)]
+        let files = plugin_files(found, data, pin, ["**"])
+        assert files is .Ok(list) && [f.path.clone() for f in list] == ["a.txt"]
+        let large = plugin_files(found, data, one.core.federation.PluginPin { tree_sha: lots.tree_sha.clone(), ..pin.clone() }, ["**"])
+        assert large is .Err(e) && e.message == "this Plugin is too large"
+        let away = plugin_files(found, "${data}/nowhere", pin, ["**"])
+        assert away is .Err(e) && !e.message.contains(data)
+    }
+}
