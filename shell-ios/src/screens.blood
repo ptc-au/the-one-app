@@ -18,6 +18,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Rename => { rename_sheet(a, mut v); return }
                     .Models => { models_sheet(a, mut v); return }
                     .AddTile => { add_sheet(a, mut v); return }
+                    .Category => { category_sheet(a, mut v); return }
                     .Networks => { networks_sheet(a, mut v); return }
                     .Server => { server_sheet(a, mut v); return }
                     .Closed => ()

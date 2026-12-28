@@ -8,7 +8,7 @@ namespace one.shell_ios
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Networks, Server }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
 /// Something with a list of choices.
@@ -21,8 +21,8 @@ pub enum Msg {
     OpenApp { id: str }
     /// Opens a channel in Agent, or the last one with an empty id.
     OpenChannel { id: str }
-    /// Shows the next Group's Home, or the one before it.
-    Roll { on: bool }
+    /// Opens the menu of the Groups that have a Home, or shows the one of `name`.
+    GroupMenu
     ToGroup { name: str }
     /// Turns to the next page of Home, or the one before it.
     TurnPage { on: bool }
@@ -30,6 +30,9 @@ pub enum Msg {
     Search
     LeaveSearch
     ClearSearch
+    /// Opens the list of all apps by letter, or everything in one group of the App Library.
+    SearchLibrary
+    OpenCategory { name: str }
     /// Hands what was searched for to the agent.
     AskAgent { text: str }
     /// Starts arranging the open page and the Dock, takes what was arranged, or leaves it.
@@ -247,10 +250,14 @@ pub struct App {
     page: u64 = 0
     page_x: f32 = 0.0
     page_goes: bool = false
-    /// How far the Group's name was rolled down, and whether it goes back to its place by itself.
-    roll: f32 = 0.0
+    /// The menu of the Groups opens once this event is done; see `Phone.event`.
+    picking_group: bool = false
     /// The search over Home is open.
     searching: bool = false
+    /// That search is the one of the App Library, which lists every app by letter.
+    listing: bool = false
+    /// The group of the App Library that is open in a sheet.
+    category: str = ""
     search: str = ""
     editing: Option<Editing> = Option.None
     /// The sheet with what can be added is for the Dock.
@@ -1107,15 +1114,18 @@ pub fn App.update(mut a: App, move msg: Msg) {
     match move msg {
         .Go { place, id } => a.go(place, id)
         .OpenApp { id } => {
+            if a.sheet == .Category { a.sheet = .Closed }
             let .Some(t) = a.world.app(id) else { a.tell("This app isn't here any more", .App); return }
             if t.url.is_empty() { a.go(.App, id); return }
             if a.reachable() { a.urls.push("$PAGE_URL{\"url\":${quoted(t.url)},\"name\":${quoted(t.name)},\"group\":${quoted(if t.from.is_empty() { a.group.clone() } else { t.from.clone() })}}") }
         }
         .OpenChannel { id } => if id.is_empty() { a.go(.Agent, "") } else { a.show_channel(id) }
-        .Roll { on } => a.roll_group(on)
+        .GroupMenu => a.picking_group = true
         .ToGroup { name } => { a.trail = []; a.arrive(); a.searching = false; a.search = ""; a.typing = .Nothing; a.to_group(name) }
         .TurnPage { on } => { a.unpull(); a.turn_page(on) }
-        .Search => { a.unpull(); a.editing = .None; a.searching = true; a.typing = .Search }
+        .Search => { a.unpull(); a.editing = .None; a.searching = true; a.listing = false; a.typing = .Search }
+        .SearchLibrary => { a.update(.Search); a.listing = true }
+        .OpenCategory { name } => { a.open_sheet(.Category); a.category = name }
         .LeaveSearch => { a.searching = false; a.search = ""; a.typing = .Nothing }
         .ClearSearch => if a.sheet == .Closed { a.search = ""; a.typing = .Search } else { a.find = ""; a.typing = .Nothing }
         .AskAgent { text } => {
@@ -1268,7 +1278,7 @@ fn call_path(id: str) -> str { "$PLUGINS/${id.split(":")[0]}/call" }
 
 fn App.act_core(mut a: App, key: str, action: str, id: str, rest: str) -> bool { a.act(key, "POST", ACTION, shell_body(action, id, rest)) }
 
-fn App.unpull(mut a: App) { a.pulled = 0.0; a.pulling = false; a.pull_speed = 0.0; a.slack = 0.0; a.page_x = 0.0; a.page_goes = false; a.roll = 0.0 }
+fn App.unpull(mut a: App) { a.pulled = 0.0; a.pulling = false; a.pull_speed = 0.0; a.slack = 0.0; a.page_x = 0.0; a.page_goes = false }
 
 fn App.bump(mut a: App) { a.urls.push(BUMP_URL.clone()) }
 

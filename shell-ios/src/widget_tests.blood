@@ -1,0 +1,110 @@
+/// Widgets on Home: what fits in one, at every width and size of text.
+namespace one.shell_ios
+
+/// A Home with only the widget `id`.
+fn home_with(id: str, name: str, size: str) -> str {
+    let (at, end) = (AT_HOME.find("\"pages\":[") ?? 0, AT_HOME.find("],\n\"app_library\"") ?? 0)
+    "${AT_HOME[0..at]}\"pages\":[{\"group\":\"You\",\"index\":0,\"title\":\"\",\"items\":[{\"kind\":\"widget\",\"id\":\"$id\",\"group\":\"You\",\"from_group\":\"You\",\"name\":\"$name\",\"icon\":\"\",\"size\":\"$size\",\"url\":\"\",\"available\":true}]}${AT_HOME[end..AT_HOME.len()]}"
+}
+fn a_row(name: str, under: str, action: str = "") -> str { "{\"type\":\"row_item\",\"title\":\"$name\",\"subtitle\":\"$under\",\"action\":\"$action\",\"unread\":true}" }
+fn a_column(rows: Vec<str>) -> str { "{\"type\":\"column\",\"children\":[${std.text.join(rows, ",")}]}" }
+fn a_text(words: str, style: str = "") -> str { "{\"type\":\"text\",\"text\":\"$words\",\"style\":\"$style\"}" }
+/// Something to do with its button, the way Tasks and Reminders send it.
+fn a_task(name: str, under: str) -> str { "{\"type\":\"row\",\"gap\":8,\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":\"complete:$name\"},${a_row(name, under)}]}" }
+
+/// The phone with one widget that shows `tree`.
+fn Host.widget(id: str, name: str, size: str, tree: str, w: i32 = 390, scale: str = "1.0") -> Host needs { ui.WindowHost } {
+    let t = Host.ready("", home_with(id, name, size))
+    assert t.world("{\"host\":{\"text_scale\":$scale,\"full_h\":760,\"home_h\":34}}")
+    t.sized(w, 760)
+    t.answers("face/$id/$size", "{\"result\":$tree}")
+    t.frame()
+    t
+}
+/// Everything that is written, and where. What is cut off is in it too.
+fn Host.texts(t: Host) -> Vec<(str, f32, f32, f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let out = [(std.text.from_utf8_lossy(text[x.byte_off.to_u64()..(x.byte_off + x.byte_len).to_u64()]), std.simd.f32x4.to_array(x.rect)[0], std.simd.f32x4.to_array(x.rect)[1], std.simd.f32x4.to_array(x.rect)[2], std.simd.f32x4.to_array(x.rect)[3]) for x in fb.runs]
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+/// The card of the widget on the page.
+fn Host.card_at(t: Host) -> (f32, f32, f32, f32) {
+    let p = std.hot.box_take<Phone>(t.h)
+    let found = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for q in p.surface.shell.core.fb.quads { if std.simd.f16x4.to_array(q.radii)[0].to_f32() == HOME_ROUND { found = (std.simd.f32x4.to_array(q.rect)[0], std.simd.f32x4.to_array(q.rect)[1], std.simd.f32x4.to_array(q.rect)[2], std.simd.f32x4.to_array(q.rect)[3]) } }
+    std.hot.box_put<Phone>(t.h, move p)
+    assert found.2 > 0.0
+    found
+}
+/// The lines in the card, all of which are whole and inside its padding.
+fn Host.in_card(t: Host, what: str) -> Vec<str> {
+    let (x, y, w, h) = t.card_at()
+    let out: Vec<str> = []
+    for (words, tx, ty, tw, th) in t.texts() {
+        if ty + th <= y || ty >= y + h || words.is_empty() { continue }
+        if ty < y + HOME_PAD - 0.6 || ty + th > y + h - HOME_PAD + 0.6 || tx < x + HOME_PAD - 0.6 || tx + tw > x + w - HOME_PAD + 1.1 { dbg("$what: '$words' at $tx $ty $tw $th in $x $y $w $h"); assert false }
+        out.push(words.clone())
+    }
+    out
+}
+
+test "nothing in a widget is cut off at its edge, at every width and size of text" {
+    provide { ui.WindowHost } {
+        let long = "A very long name for a meeting that never fits on one line of a widget on a phone"
+        let trees = [
+            ("events", a_column([a_row("Team standup", "9:00 to 9:30"), a_row(long, "11:00 to 12:00, $long"), a_row("Lunch", "12:30"), a_text("4 more", "caption")]))
+            ("mail", a_column([a_text("12 unread", "title"), a_row("Priya", long, "open:1"), a_row(long, "Receipts", "open:2"), a_row("Lee", "Friday", "open:3")]))
+            ("tasks", a_column([a_text("3 due", "title"), a_task("Send the invites", "Today"), a_task(long, long), a_task("Book the hall", "Friday"), a_text("2 more", "caption")]))
+            ("nothing", a_text("Nothing due today")), ("long", a_text("$long. $long. $long. $long.")), ("one", a_column([a_row("Draft claim", "Send Agent a photo of a receipt to start on it")]))
+            ("parts", a_column([a_text("Storage", "title"), "{\"type\":\"progress\",\"value\":0.4}", "{\"type\":\"divider\"}", "{\"type\":\"row\",\"children\":[${a_text(long)},{\"type\":\"badge\",\"text\":\"New\"},{\"type\":\"button\",\"title\":\"Open\",\"action\":\"o\"}]}", a_column([a_text(long), a_text(long, "mono")])]))
+        ]
+        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for size in ["small", "medium", "large"] {
+            for (name, tree) in trees {
+                let t = Host.widget("one/x:x", "Today", size, tree, w, scale)
+                assert t.in_card("$name, $size, $w, $scale").len() > 1
+            }
+        } } }
+    }
+}
+
+test "a small widget shows two things at the most, and how many more there are" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            let t = Host.widget("one/google:calendar", "Up next", "small", a_column([a_row("Standup", "9:00"), a_row("Lunch", "12:30"), a_row("Review", "15:00"), a_text("4 more", "caption")]), w)
+            assert t.in_card("events") == ["Calendar", "Standup", "9:00", "Lunch", "12:30", "5 more"]
+        }
+        // It leaves out what doesn't fit instead of cutting it, however many come.
+        let t = Host.widget("one/google:calendar", "Up next", "medium", a_column([a_row("Event $i", "Today") for i in 0..30]))
+        let lines = t.in_card("events")
+        assert lines.len() >= 5 && lines.len() <= 8 && !lines.contains("Event 3")
+    }
+}
+
+test "a widget has its kind and a symbol of that colour at the top, and words of one size under it" {
+    let of = [("one/google:calendar", "Up next", "Calendar"), ("one/reminders:today", "Today", "Reminders"), ("one/tasks:today", "Today", "Tasks"), ("one/google:unread", "Unread mail", "Mail"), ("ptc/claims:claims", "Claims to approve", "Claims"), ("ptc/x:y", "Hall", "Hall")]
+    let rgb = [0xFF453Au32, 0xFF9F0A, 0x30D158, 0x4E9AF1, 0xA78BFA, 0x4E9AF1]
+    for i in 0..of.len { let h = header_of(Tile { is_widget: true, id: of[i].0.clone(), name: of[i].1.clone() }); assert h.word == of[i].2 && h.rgb == rgb[i] }
+    provide { ui.WindowHost } {
+        let t = Host.widget("one/tasks:today", "Today", "small", a_text("Nothing due today"))
+        assert t.in_card("tasks") == ["Tasks", "Nothing due today"] && t.has_icon("checklist", "${0x30D158u32}")
+        // The first line stands at the top of the card, and the name of the widget is under it.
+        let card = t.card_at()
+        let (head, note, name) = (t.down("Tasks"), t.down("Nothing due today"), t.down("Today"))
+        assert head < note && note < card.1 + 60.0 && name >= card.1 + card.3
+    }
+}
+/// How far down the first line with these words is.
+fn Host.down(t: Host, words: str) -> f32 { for x in t.texts() { if x.0 == words { return x.2 } }; dbg(words.clone()); assert false; 0.0 }
+
+test "a circle ticks a task off, and shows that it is on its way" {
+    provide { ui.WindowHost } {
+        let t = Host.widget("one/tasks:today", "Today", "medium", a_column([a_task("Pay rent", "Today"), a_task("Call Lee", "")]))
+        assert t.shows("Done, Pay rent") && t.place("Done, Pay rent").2 >= TOUCH && t.place("Done, Pay rent").3 >= TOUCH && t.has_icon("circle", "${EDGE}")
+        t.tap("Done, Pay rent")
+        while true { let a = t.action(); assert !a.is_empty(); if a.contains("complete:Pay rent") { break } }
+        assert t.disabled("Done, Pay rent") && t.has_icon("checkmark.circle.fill", "${0x30D158u32}") && !t.disabled("Done, Call Lee")
+    }
+}

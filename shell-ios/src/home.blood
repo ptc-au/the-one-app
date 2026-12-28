@@ -9,8 +9,8 @@ const HOME_ITEMS: u64 = 48
 const COLUMNS: u64 = 4
 /// How large an icon is, and what a widget keeps around what is in it.
 const APP_ICON: f32 = 60.0
-const HOME_PAD: f32 = 14.0
-const HOME_ROUND: f32 = 20.0
+const HOME_PAD: f32 = 13.0
+const HOME_ROUND: f32 = 22.0
 /// From this text size on every widget is as wide as the page.
 const WIDE_TEXT: f32 = 1.4
 /// Where the Group's name is, and the dots of the pages.
@@ -42,6 +42,10 @@ fn App.own_pages(a: App) -> Vec<u64> { let out = [i for i in 0..a.world.pages.le
 fn App.home_pages(a: App) -> u64 { match a.editing { .Some(e) => e.pages.len(), .None => a.own_pages().len() + 1 } }
 fn App.page_of(a: App, count: u64) -> u64 { std.num.min(a.page, count - std.num.min(count, 1)) }
 
+/// Whether page `n` is the App Library, and whether that is the open one.
+fn App.is_library(a: App, n: u64) -> bool { a.editing is .None && n >= a.own_pages().len() }
+fn App.in_library(a: App) -> bool { a.is_library(a.page_of(a.home_pages())) }
+
 /// What is on page `n`, or `.None` for the App Library.
 fn App.page_items(a: App, n: u64) -> Option<Vec<Tile>> {
     if a.editing is .Some(e) { return if n < e.pages.len() { .Some(e.pages[n].items.clone()) } else { .None } }
@@ -68,16 +72,9 @@ fn App.to_group(mut a: App, name: str) {
     a.page = 0
 }
 
-/// To the next Group, and from the last one to the first.
-fn App.roll_group(mut a: App, on: bool) {
-    let n = a.world.groups.len()
-    let .Some(i) = a.group_ix() else { return }
-    if n < 2 || a.editing is .Some(_) { return }
-    let from = a.roll
-    a.to_group(a.world.groups[if on { (i + 1) % n } else { (i + n - 1) % n }].name.clone())
-    a.bump()
-    // It rolls in from below, or from above; see `Phone.roll_on`.
-    a.roll = from + (if on { a.pill_h() } else { -a.pill_h() })
+/// The menu that hangs from the Group's name, with every Group that has a Home.
+fn App.group_menu(mut a: App, at: ui.Rect) {
+    a.menu("", .None, [Item { label: g.name.clone(), symbol: if g.read_only { "lock.fill" } else { "" }, msg: .ToGroup { name: g.name.clone() }, on: g.name == a.group } for g in a.world.groups], .None, .Some(at))
 }
 
 fn App.turn_page(mut a: App, on: bool) {
@@ -269,33 +266,30 @@ fn App.stale_face(mut a: App, id: str) {
 
 // --- Drawing it ---
 
-/// The name of the open Group, which rolls to the next one. It is the only thing at the top of Home.
+/// The name of the open Group, which opens the menu of all of them. It is the only thing at the top of Home.
 fn group_pill(a: App, mut v: ui.View<Msg>) {
     let .Some(i) = a.group_ix() else { return }
-    let n = a.world.groups.len()
+    let (g, n) = (a.world.groups[i].clone(), a.world.groups.len())
     let high = a.pill_h()
     v.row("top", ui.Box { w: .Fill, h: px(high), align: .Center, justify: .Center }) { mut v =>
-        if n < 2 { group_name(a, mut v, "now", i, high, false); return }
-        v.stack("group", ui.Box { w: .Hug, h: px(high), min_w: 96.0 }) { mut v =>
+        if n < 2 { group_name(a, mut v, g, false); return }
+        v.stack("group", ui.Box { w: .Hug, h: .Fill }) { mut v =>
             v.surface("at", GROUP_SLOT, .Fill, .Fill)
-            press(mut v, a.world.groups[i].name, ui.Style { radius: high / 2.0, pressed_bg: .Some(tone(SEL)) }, 0, .Roll { on: true })
-            v.describe(0, "Group ${i + 1} of $n${if a.world.groups[i].read_only { ", read only" } else { "" }}")
-            let clip = v.style(ui.Style { clip_children: true })
-            let back = a.roll > 0.0
-            let by = std.num.min(std.f32.abs(a.roll), high)
-            v.col("face", ui.Box { style: clip, w: .Hug, h: .Fill, align: .Center, justify: if back { .Start } else { .End } }) { mut v =>
+            press(mut v, g.name, ui.Style { radius: high / 2.0 }, 0, .GroupMenu)
+            v.describe(0, "Group ${i + 1} of $n${if g.read_only { ", read only" } else { "" }}")
+            v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
                 v.decorative()
-                if back { v.col("before", ui.Box { style: clip, w: .Hug, h: px(by), align: .Center, justify: .End }) { mut v => group_name(a, mut v, "g", (i + n - 1) % n, high, true) } }
-                group_name(a, mut v, "now", i, high, true)
-                if by > 0.0 && !back { v.col("after", ui.Box { style: clip, w: .Hug, h: px(by), align: .Center }) { mut v => group_name(a, mut v, "g", (i + 1) % n, high, true) } }
+                let capsule = v.style(ui.Style { radius: high * PILL_SEEN / 2.0, bg: .Some(mix(0xffffff, 0.11)), border_w: 1.0, border: .Some(rim(v, 0.08, 0x1c1c1c)) })
+                v.row("capsule", ui.Box { style: capsule, w: .Hug, h: px(high * PILL_SEEN), align: .Center, pad: ui.Insets { left: 15.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v => group_name(a, mut v, g, true) }
             }
         }
     }
 }
-fn group_name(a: App, mut v: ui.View<Msg>, key: str, i: u64, high: f32, more: bool) {
-    let g = a.world.groups[i]
-    v.row(key, ui.Box { w: .Hug, h: px(high), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        line(mut v, "n", g.name, a.w - 140.0, T1, up_to(v, 17.0, BAR_MOST), ui.FACE_SEMIBOLD)
+/// How much of the height that a finger can hit shows as the capsule.
+const PILL_SEEN: f32 = 0.77
+fn group_name(a: App, mut v: ui.View<Msg>, g: Group, more: bool) {
+    v.row("name", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        line(mut v, "n", g.name, a.w - 140.0, T1, up_to(v, 16.0, BAR_MOST), ui.FACE_SEMIBOLD)
         if g.read_only { icon(mut v, "lock", "lock.fill", 12.0, T2) }
         if more { icon(mut v, "c", "chevron.down", 12.0, T2) }
     }
@@ -319,7 +313,10 @@ fn home(a: App, mut v: ui.View<Msg>) {
     // While a finger turns it, the row is too wide by what shows of the next page, which moves this one aside.
     v.row("pages", ui.Box { style: clip, w: .Fill, h: .Fill, justify: if back { .Start } else { .End } }) { mut v =>
         if back { beside(a, mut v, if n > 0 { .Some(n - 1) } else { .None }) }
-        v.col("now", ui.Box { w: px(a.w), h: .Fill }) { mut v => v.scroll("home-${a.group}-$n", list_box(a)) { mut v => home_page(a, mut v, n) } }
+        v.col("now", ui.Box { w: px(a.w), h: .Fill }) { mut v => {
+            if a.is_library(n) { library_bar(a, mut v) }
+            v.scroll("home-${a.group}-$n", list_box(a)) { mut v => home_page(a, mut v, n) }
+        } }
         if a.page_x < 0.0 { beside(a, mut v, if n + 1 < count { .Some(n + 1) } else { .None }) }
     }
 }
@@ -327,25 +324,24 @@ fn home(a: App, mut v: ui.View<Msg>) {
 fn beside(a: App, mut v: ui.View<Msg>, n: Option<u64>) {
     let clip = v.style(ui.Style { clip_children: true })
     v.row("beside", ui.Box { style: clip, w: px(std.f32.abs(a.page_x)), h: .Fill, justify: if a.page_x > 0.0 { .End } else { .Start } }) { mut v =>
-        v.col("in", ui.Box { w: px(a.w), h: .Fill }) { mut v => if n is .Some(k) { home_page(a, mut v, k) } }
+        v.col("in", ui.Box { w: px(a.w), h: .Fill }) { mut v => if n is .Some(k) { if a.is_library(k) { library_bar(a, mut v) }; home_page(a, mut v, k) } }
     }
 }
 
 fn home_page(a: App, mut v: ui.View<Msg>, n: u64) {
-    let found = a.page_items(n)
+    let .Some(items) = a.page_items(n) else { pods(a, mut v); return }
     let edits = a.editing is .Some(_)
-    let items = found ?? [t.clone() for t in a.world.library]
-    if found is .None { caption(mut v, "library", "App Library") } else { v.spacer("top", px(1.0), px(12.0)) }
+    v.spacer("top", px(1.0), px(12.0))
     if items.is_empty() {
         v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(SIDE, 80.0) }) { mut v =>
-            say(mut v, "t", if found is .None { "No apps yet" } else { "Nothing on this page yet" }, T2)
-            if found is .Some(_) && !a.is_locked() { if edits { button(mut v, "add", "Add", .Main, .AddTo { dock: false }) } else { button(mut v, "edit", "Edit Home", .Plain, .EditHome) } }
+            say(mut v, "t", "Nothing on this page yet", T2)
+            if !a.is_locked() { if edits { button(mut v, "add", "Add", .Main, .AddTo { dock: false }) } else { button(mut v, "edit", "Edit Home", .Plain, .EditHome) } }
         }
         return
     }
-    grid(a, mut v, items, edits && found is .Some(_))
+    grid(a, mut v, items, edits)
     // A plugin whose Home can't be read says so here, and the rest of the page is still there.
-    if a.world.faults.is_empty() || found is .None { return }
+    if a.world.faults.is_empty() { return }
     v.col("faults", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(SIDE, 16.0) }) { mut v =>
         for i in 0..a.world.faults.len() { if a.world.faults[i].0 == a.group { v.col_at("fault", i, ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", a.world.faults[i].1, a.w - SIDE * 2.0, BAD, 14.0) } } }
     }
@@ -442,23 +438,29 @@ fn widget_tile(a: App, mut v: ui.View<Msg>, k: u64, t: Tile, w: f32, h: f32, edi
 
 /// An app's icon in the shape of the iPhone's own, with a colour that stays the same for the app.
 pub fn app_icon(mut v: ui.View<Msg>, key: str, t: Tile, size: f32) {
-    let (symbol, rgb) = (app_symbol(t.icon), if t.available { app_colour(t.id, t.icon) } else { FILL2 })
-    let st = v.style(ui.Style { radius: size * 0.225, bg: .Some(tone(rgb)) })
-    v.row(key, ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v =>
-        if !t.available { icon(mut v, "i", "questionmark", size * 0.42, EDGE) }
-        else if symbol.is_empty() { let word = t.name.trim(); say(mut v, "l", if word.is_empty() { "?" } else { first_letter(word) }, 0xffffff, size * 0.46 / zoom(v), ui.FACE_SEMIBOLD) }
-        else { icon(mut v, "i", symbol, size * 0.5, 0xffffff) }
+    let symbol = app_symbol(t.icon)
+    v.row(key, ui.Box { style: v.style(if t.available { squircle(app_colour(t.id, t.icon), size) } else { ui.Style { radius: size * ICON_ROUND, squircle: true, bg: .Some(tone(FILL2)) } }), w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v =>
+        if !t.available { glyph(mut v, "questionmark", size, EDGE) }
+        else if symbol.is_empty() { let word = t.name.trim(); say(mut v, "l", if word.is_empty() { "?" } else { first_letter(word) }, 0xffffff, size * 0.5 / zoom(v), ui.FACE_SEMIBOLD) }
+        else { glyph(mut v, symbol, size, 0xffffff) }
     }
 }
+const ICON_ROUND: f32 = 0.225
+/// The face of an icon: lit from the top, with a thin bright edge.
+fn squircle(rgb: u32, size: f32) -> ui.Style {
+    ui.Style { radius: size * ICON_ROUND, squircle: true, border_w: if size < 30.0 { 0.0 } else { 0.5 }, gradient: .Some(ui.Gradient { from: mix(0xffffff, 0.3, rgb), to: tone(rgb), vertical: true, rim_alpha: 0.22 }) }
+}
+/// The white symbol in the middle of one.
+fn glyph(mut v: ui.View<Msg>, symbol: str, size: f32, rgb: u32) { v.system_symbol("s", symbol, size * 0.72, size * 0.46, ui.FACE_SEMIBOLD, .Color { color: tone(rgb) }) }
 fn first_letter(s: str) -> str { let n: u64 = 1; while n < s.len() && s.floor_char_boundary(n) != n { n += 1 }; s[0..n].upper() }
 /// The names of icons that the iPhone calls something else.
 fn app_symbol(name: str) -> str { match name { "receipt" => "doc.plaintext", "apple.logo" => "apple.logo", _ => name.clone() } }
 fn app_colour(id: str, symbol: str) -> u32 {
-    let named: u32 = match symbol { "calendar" => 0xE5484D, "envelope" => 0x2F7DF6, "house" => 0xF08C2E, "cloud" => 0x3B9EDB, "checklist" => 0x2FA866, "receipt" => 0x7C5CE0, "clock.arrow.circlepath" => 0x5A6472, _ => 0 }
+    let named: u32 = match symbol { "calendar" => 0xF0372E, "envelope" => 0x0A7AFF, "house" => 0xFF8A00, "cloud" => 0x1C9CF0, "checklist" => 0x24B648, "receipt" => 0x7A4DF0, "clock.arrow.circlepath" => 0x0FA3B8, _ => 0 }
     if named != 0 { return named }
     let sum: u64 = 7
     for i in 0..id.len() { sum = (sum * 31 + id.byte(i).to_u64()) % 65_521 }
-    [0x2F7DF6u32, 0x7C5CE0, 0xD9488B, 0xE5484D, 0xF08C2E, 0x2FA866, 0x1F9E9A, 0x5A6BE0][sum % 8]
+    [0x0A7AFFu32, 0x7A4DF0, 0xF02E6E, 0xF0372E, 0xFF8A00, 0x24B648, 0x0FA3B8, 0x5555E8][sum % 8]
 }
 
 /// At most `most` lines, the last one cut with an ellipsis when there is more.

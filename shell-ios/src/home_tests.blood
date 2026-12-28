@@ -21,7 +21,8 @@ fn Host.swipes(mut t: Host, x: f32, y: f32, by: f32, speed: i32) needs { ui.Wind
 fn Host.dock_at(t: Host) -> Vec<(f32, f32, f32, f32)> { [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings", "Next page", "Search"]] }
 fn Host.group(t: Host) -> str { let p = std.hot.box_take<Phone>(t.h); let out = p.app.group.clone(); std.hot.box_put<Phone>(t.h, move p); out }
 fn Host.edits(t: Host) -> bool { let p = std.hot.box_take<Phone>(t.h); let out = p.app.editing is .Some(_); std.hot.box_put<Phone>(t.h, move p); out }
-fn Host.rolled(t: Host) -> f32 { let p = std.hot.box_take<Phone>(t.h); let out = p.app.roll; std.hot.box_put<Phone>(t.h, move p); out }
+/// Picks a Group from the menu that hangs from the name of the open one.
+fn Host.to(mut t: Host, group: str) needs { ui.WindowHost } { let at = t.first(t.group()); t.press(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0); t.menu_pick(group); t.frame() }
 /// Holds a finger on what is called `label`, the way the host does. False when nothing there wants that.
 fn Host.long_press(mut t: Host, label: str) -> bool needs { ui.WindowHost } {
     let (x, y) = t.find(label) ?? (-1.0, -1.0)
@@ -34,66 +35,54 @@ fn Host.long_press(mut t: Host, label: str) -> bool needs { ui.WindowHost } {
     true
 }
 
-test "a tap on the Group's name rolls through the Groups that have a Home, and back to the first" {
+test "a tap on the Group's name opens the iPhone's own menu of the Groups, and a pick goes straight there" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.group() == "You" && t.value("You") == "Group 1 of 3" && t.shows("Mail")
+        let dock = t.dock_at()
+        assert t.group() == "You" && t.value("You") == "Group 1 of 3" && t.shows("Mail") && t.has_icon("chevron.down", "${T2}")
         t.tap("You")
-        assert t.group() == "Family" && t.value("Family") == "Group 2 of 3" && t.shows("Meals") && !t.shows("Mail")
-        t.tap("Family")
-        assert t.value("PTC") == "Group 3 of 3, read only" && t.has_icon("lock.fill", "${T2}")
-        t.tap("PTC")
-        assert t.group() == "You"
-        // The name is all there is at the top, in the middle.
+        let url = t.url()
+        assert url.starts_with(MENU_URL)
+        let menu = std.json.Value.parse(url.replace(MENU_URL, "")) ?? std.json.Value.Null
+        assert each(menu, "choices", |c| "${text_at(c, "label")} ${text_at(c, "symbol")} ${flag_at(c, "on")}") == ["You  true", "Family  false", "PTC lock.fill false"]
+        // It hangs from the name, and until something is picked nothing changes.
         let (x, y, w, h) = t.place("You")
-        assert std.f32.abs(x + w / 2.0 - 195.0) < 0.6 && y < 1.0 && h >= TOUCH
-        assert t.is_quiet()
+        let from = menu.get_first_view("from") ?? std.json.Value.Null
+        assert std.f32.abs((number_at(from, "w") ?? 0).to_f32() - w) < 1.1 && t.group() == "You" && t.dock_at() == dock
+        assert t.world("{\"host\":{\"chosen\":${number_at(menu, "n") ?? -1},\"choice\":2}}")
+        // The whole name is there with the first frame, and the last one is gone.
+        assert t.group() == "PTC" && t.value("PTC") == "Group 3 of 3, read only" && t.has_icon("lock.fill", "${T2}") && !t.shows("You") && !t.shows("Mail") && t.dock_at() == dock
+        t.to("Family")
+        assert t.group() == "Family" && t.shows("Meals") && !t.has_icon("lock.fill", "${T2}")
+        t.to("You")
+        // The name is all there is at the top, in the middle.
+        assert t.place("You") == (x, y, w, h) && std.f32.abs(x + w / 2.0 - 195.0) < 0.6 && y < 1.0 && h >= TOUCH && t.is_quiet()
     }
 }
 
-test "a Group without a Home isn't there, and one alone doesn't roll" {
+test "a finger that slides on the Group's name leaves the Group and its name as they are" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.still = false
+        let was = t.place("You")
+        for by in [-30.0f32, 12.0, -6.0] {
+            t.drags(195.0, 20.0, by)
+            for _ in 0..40 { t.frame() }
+            assert t.group() == "You" && t.place("You") == was && t.count("Family") == 0 && !t.shows("Cancel") && !t.url().starts_with(MENU_URL)
+        }
+    }
+}
+
+test "a Group without a Home isn't in the menu, and one alone has none" {
     provide { ui.WindowHost } {
         let t = Host.ready("", AT_HOME.replace("{\"name\":\"Family\",\"owner\":\"sam\",\"repo\":\"family\",\"path\":\"home.blood\",\"read_only\":false},", ""))
         t.tap("You")
+        assert t.lines().0 == ["You*", "PTC"]
+        t.to("PTC")
         assert t.group() == "PTC" && t.value("PTC") == "Group 2 of 2, read only"
         let one = AT_HOME.replace(",{\"name\":\"Family\",\"owner\":\"sam\",\"repo\":\"family\",\"path\":\"home.blood\",\"read_only\":false},{\"name\":\"PTC\",\"owner\":\"ptc\",\"repo\":\"home\",\"path\":\"home.blood\",\"read_only\":true}", "")
         let t = Host.ready("", one)
         assert t.says("You") && t.value("You").is_empty() && t.place("You").3 < TOUCH && t.has_icon("magnifyingglass", "${T2}") && !t.has_icon("chevron.down", "${T2}")
-    }
-}
-
-test "a swipe up on the name goes on to the next Group, and one down goes back" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.drags(195.0, 20.0, -30.0)
-        assert t.group() == "Family"
-        t.drags(195.0, 20.0, 30.0)
-        assert t.group() == "You"
-        t.drags(195.0, 20.0, 30.0)
-        assert t.group() == "PTC"
-        // A finger that hardly moved leaves it.
-        t.drags(195.0, 20.0, 8.0)
-        assert t.group() == "PTC" && t.rolled() == 0.0
-    }
-}
-
-test "the Dock stands still while the Group's name rolls under a finger and goes the rest of the way by itself" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.still = false
-        let was = t.dock_at()
-        for at in was { assert at.2 > 0.0 }
-        t.send(ui.engine.EV_DOWN, 195 * 16, 20 * 16, "")
-        for _ in 0..8 { t.send(ui.engine.EV_SCROLL, 0, -3 * 16, ""); assert t.dock_at() == was }
-        assert t.rolled() == -24.0
-        t.send(EV_LIFT, 0, 0, "")
-        t.send(ui.engine.EV_BLUR, 0, 0, "")
-        // The next name comes in from below, from where the finger left it.
-        assert t.group() == "Family" && t.rolled() > 10.0 && t.rolled() <= 20.0 && t.dock_at() == was
-        let last = t.rolled()
-        for _ in 0..60 { t.frame(); assert t.rolled() <= last && t.dock_at() == was; last = t.rolled() }
-        assert last == 0.0
-        for name in ["Family", "PTC", "You"] { t.tap(name); for _ in 0..60 { t.frame() }; assert t.dock_at() == was }
     }
 }
 
@@ -110,7 +99,7 @@ test "the Dock has Agent, this person's apps and Settings, the same for every Gr
         assert t.value("Agent").is_empty()
         for s in ["Home", "Everything", "Create"] { assert !t.shows(s) }
         // They open over Home, and Back is the Group that was open.
-        t.tap("You")
+        t.to("Family")
         t.tap("Agent")
         assert t.shows("#general") && !t.shows("Settings")
         t.tap("Back")
@@ -130,7 +119,7 @@ test "pages turn with a finger, the dots and at the ends, and the App Library is
         assert t.value("Next page") == "Page 2 of 3" && t.shows("Cloudflare") && !t.shows("Mail")
         // A short but quick one does too.
         t.swipes(300.0, 300.0, -40.0, -900)
-        assert t.value("Next page") == "Page 3 of 3" && t.says("App Library") && t.shows("Meals") && t.disabled("Next page")
+        assert t.value("Next page") == "Page 3 of 3" && t.shows("App Library") && t.shows("Meals") && t.disabled("Next page")
         t.swipes(300.0, 300.0, -200.0, 0)
         assert t.value("Next page") == "Page 3 of 3"
         t.tap("Previous page")
@@ -155,8 +144,7 @@ test "a finger that stays on an icon arranges the Home of a Group that can be ch
         assert !t.edits() && t.is_quiet()
         assert t.long_press("Claims") && t.edits()
         t.tap("Cancel")
-        t.tap("You")
-        t.tap("Family")
+        t.to("PTC")
         assert t.group() == "PTC" && !t.long_press("Claims") && !t.edits()
         t.update(.EditHome)
         assert !t.edits()
@@ -210,7 +198,7 @@ test "what the server refuses is still there to be saved again" {
 test "the Dock is saved as its own commit, for this person, from any Group that can be changed" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("You")
+        t.to("Family")
         assert t.long_press("Meals")
         t.tap("Claims")
         t.menu_pick("Remove from Dock")
@@ -298,7 +286,7 @@ test "changes of more than one page and the Dock are saved with one Done" {
 test "the last page that is left stays when it is emptied" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("You")
+        t.to("Family")
         assert t.long_press("Meals")
         t.update(.DropTile { at: 0 })
         t.tap("Done")
@@ -351,14 +339,21 @@ test "pulling Home down opens the search, and so does its button" {
         let t = Host.ready()
         t.drags(195.0, 300.0, 60.0)
         assert !t.shows("Cancel")
-        t.drags(195.0, 300.0, 200.0)
+        t.drags(195.0, 300.0, 120.0)
         assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"Search\"") && !t.shows("Settings") && !t.shows("Agent")
         t.tap("Cancel")
         assert t.shows("Settings") && t.field().is_empty()
         t.tap("Search")
         assert t.shows("Cancel") && t.wants().contains(PLUGINS)
-        // While Home is arranged, a pull only pulls.
+        // One that starts on the Group's name does the same, and opens no menu.
         t.tap("Cancel")
+        while !t.url().is_empty() {}
+        t.drags(195.0, 20.0, 120.0)
+        assert t.shows("Cancel") && t.group() == "You" && !t.url().starts_with(MENU_URL)
+        // One on the Dock doesn't, and while Home is arranged a pull only pulls.
+        t.tap("Cancel")
+        t.drags(195.0, 690.0, 50.0)
+        assert !t.shows("Cancel")
         t.update(.EditHome)
         t.drags(195.0, 300.0, 200.0)
         assert t.edits() && !t.shows("Clear search")
@@ -398,7 +393,7 @@ test "Home shows what it had last time until the server answers, and says when t
         assert t.world("{\"host\":{\"server\":\"$SERVER\",\"signed_in\":true}}") && t.says("Connecting")
         assert t.world("{\"host\":{\"cached\":{\"path\":\"/api/home\",\"json\":$AT_HOME}}}")
         assert t.group() == "PTC" && t.shows("Claims") && t.action().is_empty()
-        t.update(.Roll { on: true })
+        t.update(.ToGroup { name: "You" })
         t.update(.EditHome)
         assert t.group() == "You" && !t.edits()
         assert t.world("{\"host\":{\"link\":\"offline\"}}") && t.says("Offline") && t.shows("Mail")
@@ -414,7 +409,7 @@ test "the Group and page that are gone make room for ones that are there" {
         let t = Host.ready()
         t.tap("Next page")
         t.tap("Next page")
-        t.tap("You")
+        t.to("Family")
         assert t.value("Next page") == "Page 1 of 2"
         assert t.reads(HOME, AT_HOME.replace("\"name\":\"Family\"", "\"name\":\"Kin\"")) && t.group() == "You"
         assert t.reads(HOME, "{\"groups\":[],\"dock\":[],\"pages\":[],\"app_library\":[],\"widgets\":[],\"faults\":[]}") && t.says("Nothing here yet")

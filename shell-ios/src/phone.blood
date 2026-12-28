@@ -47,10 +47,6 @@ pub struct Phone {
     calm: u64 = 0
     /// The field that was brought in sight last.
     in_sight: Field = .Nothing
-    /// This finger rolls the Group's name, how far it went for that, and since when the name goes on by itself.
-    rolling: bool = false
-    roll_by: f32 = 0.0
-    roll_ns: u64 = 0
     /// This finger turns the pages of Home, how far it went for that, and since when a page goes on by itself.
     paging: bool = false
     page_by: f32 = 0.0
@@ -77,7 +73,7 @@ pub const TURN_UP: u32 = 3u32
 pub const TURN_DOWN: u32 = 4u32
 /// How far Home must show to be pulled down before the search opens, how far a finger goes for that, and how far up the
 /// end of a conversation must be to offer the way back.
-const PULL_SHOWN: f32 = 60.0
+const PULL_SHOWN: f32 = 35.0
 const PULL: f32 = PULL_SHOWN / GIVE
 const AWAY: f32 = 120.0
 /// How close to the start of a conversation the messages before it are asked for.
@@ -112,8 +108,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     }
     let ready = p.app.ready()
     p.tell_time(ev.t_ns)
-    if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.let_go(ev.t_ns); p.spent = false; p.rising = false; p.page_down(); p.rolling = p.on_pill(p.down_x, p.down_y); p.roll_by = 0.0 }
-    if ev.kind == EV_LIFT { p.let_go(ev.t_ns); p.drop_roll(still) }
+    if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.let_go(ev.t_ns); p.spent = false; p.rising = false; p.page_down() }
+    if ev.kind == EV_LIFT { p.let_go(ev.t_ns) }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == EV_LIFT { p.knocked = false }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE { p.at_x = ev.a.to_f32() / 16.0; p.at_y = ev.b.to_f32() / 16.0 }
     // Had the host moved the pages itself, it would have asked by now.
@@ -128,7 +124,7 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     let speed = if coasts { ev.a.to_f32() } else { 0.0 }
     // A finger that pulls the conversation down puts the keyboard away, as in Messages, and so does one that pulls what a search found.
     if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && (p.on_chat() || p.app.typing == .Search || (p.app.tight() && p.scrolled_to() < 1.0)) { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
-    if ev.kind == ui.engine.EV_SCROLL { ev.a = 0; ev.b = if p.rolling { p.roll(ev, coasts); 0 } else { p.unpulled(ev.b, coasts) } }
+    if ev.kind == ui.engine.EV_SCROLL { ev.a = 0; ev.b = p.unpulled(ev.b, coasts) }
     let from = p.scrolled_to()
     if ev.kind == EV_TOP { p.app.unpull(); p.rising = true; p.rise_ns = ev.t_ns; p.app.follow = false }
     if ev.kind == EV_SLIDE { p.slide(ev, still) }
@@ -144,10 +140,10 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     }
     // The menu hangs from the setting that was tapped, and only the page knows where that is.
     if std.mem.replace(mut p.app.picking, Option<Slot>.None) is .Some(slot) && p.surface.window.surface(pick_slot(slot)) is .Some(at) { p.app.pick(slot, at.rect) }
+    if std.mem.replace(mut p.app.picking_group, false) && p.surface.window.surface(GROUP_SLOT) is .Some(at) { p.app.group_menu(at.rect) }
     p.go_on(ev.t_ns)
     p.rise(ev.t_ns, still)
     p.page_on(ev.t_ns, still)
-    p.roll_on(ev.t_ns, still)
     p.pull_back(ev.t_ns, still)
     let chat = p.app.chatting() && !p.app.tight()
     // What a page couldn't scroll any more pulls it past its end.
@@ -264,7 +260,7 @@ fn Phone.on_chat(p: Phone) -> bool {
 
 fn Phone.scrolled_to(p: Phone) -> f32 { match p.talk() { .Some(i) => p.surface.window.scroll_of(p.surface.window.slab.out.hits[i].id), .None => 0.0 } }
 
-/// Whether pulling the page down opens the search.
+/// Whether pulling the page down opens the search, or the list of the App Library from there.
 fn App.pulls(a: App) -> bool { a.at_home() && a.editing is .None }
 
 /// The finger let go of the list, which goes back to its place; see `Phone.pull_back`.
@@ -365,11 +361,11 @@ fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
 
 // --- The pages of Home ---
 
-/// Whether a finger here can turn the pages: on the page itself or on the dots, but not on the bar under those.
+/// Whether a finger here can turn the pages: anywhere over the Dock, or on the dots.
 fn Phone.on_pages(p: Phone, x: f32, y: f32) -> bool {
     if !p.app.at_home() || p.app.home_pages() < 2 { return false }
     if p.surface.window.surface(PAGER_SLOT) is .Some(at) && inside(at.rect, x, y) { return true }
-    p.on_page(x, y)
+    !p.on_dock(x, y)
 }
 
 /// A new finger finds the page in its place.
@@ -408,39 +404,6 @@ fn Phone.page_on(mut p: Phone, t_ns: u64, still: bool) {
     let s = seconds(p.page_ns, t_ns)
     p.page_ns = t_ns
     if still || std.f32.abs(p.app.page_x) < 1.0 { p.app.page_x = 0.0; p.app.page_goes = false } else { p.app.page_x *= 1.0 - eased(16.0, s) }
-    p.surface.window.invalidate()
-}
-
-// --- The name of the Group ---
-
-fn Phone.on_pill(p: Phone, x: f32, y: f32) -> bool { p.app.at_home() && p.surface.window.surface(GROUP_SLOT) is .Some(at) && inside(at.rect, x, y) }
-
-/// Rolls the name along with the finger.
-fn Phone.roll(mut p: Phone, ev: ui.engine.HostEvent, coasts: bool) {
-    if coasts { p.halt(); return }
-    let most = p.app.pill_h()
-    p.roll_by = std.num.clamp(p.roll_by + ev.b.to_f32() / 16.0, -most, most)
-    p.app.roll = p.roll_by
-    p.roll_ns = ev.t_ns
-    p.surface.window.invalidate()
-}
-
-/// The finger let go: up goes on to the next Group, and down back to the one before it.
-fn Phone.drop_roll(mut p: Phone, still: bool) {
-    if !p.rolling { return }
-    p.rolling = false
-    if std.f32.abs(p.roll_by) >= ROLL_FLICK { p.app.update(.Roll { on: p.roll_by < 0.0 }) }
-    if still { p.app.roll = 0.0 }
-    p.surface.window.invalidate()
-}
-const ROLL_FLICK: f32 = 12.0
-
-/// Brings the name to its place by itself.
-fn Phone.roll_on(mut p: Phone, t_ns: u64, still: bool) {
-    if p.app.roll == 0.0 || (p.rolling && p.roll_by != 0.0) { p.roll_ns = t_ns; return }
-    let s = seconds(p.roll_ns, t_ns)
-    p.roll_ns = t_ns
-    if still || std.f32.abs(p.app.roll) < 0.5 { p.app.roll = 0.0 } else { p.app.roll *= 1.0 - eased(14.0, s) }
     p.surface.window.invalidate()
 }
 
@@ -495,6 +458,8 @@ fn Phone.go_on(mut p: Phone, t_ns: u64) {
 /// keeps the page still.
 fn Phone.stretches(p: Phone) -> bool {
     let .Some(i) = p.talk() else { return false }
+    // What stands over the page on Home, such as the name of the Group, goes along with it.
+    if p.app.at_home() { return !p.on_dock(p.at_x, p.at_y) }
     let hits = p.surface.window.slab.out.hits
     for k in 0..hits.len() {
         if !(hits[k].kind is .Scroll) { continue }
@@ -528,7 +493,7 @@ fn Phone.pulled(mut p: Phone, by: f32) {
     p.app.pulling = false
     p.spent = true
     p.app.bump()
-    p.app.update(.Search)
+    p.app.update(if p.app.in_library() { .SearchLibrary } else { .Search })
 }
 
 /// A finger that turns around first gives back what it pulled. Answers with what is left to scroll, in sixteenths of a
@@ -652,7 +617,7 @@ fn Phone.scroll_talk(mut p: Phone, left: f32) -> bool {
 fn Phone.requests(mut p: Phone) -> u32 {
     p.place_field()
     // The host's own text view takes all typing, so Blood's hidden field never opens.
-    p.surface.requests(0u32, p.app.saved() != p.kept) | (if p.app.turning() || p.glide != 0.0 || p.rising || p.app.page_goes || (p.app.roll != 0.0 && !p.rolling) || p.pulls_back() { ui.ios.REQ_WANTS_FRAME } else { 0u32 })
+    p.surface.requests(0u32, p.app.saved() != p.kept) | (if p.app.turning() || p.glide != 0.0 || p.rising || p.app.page_goes || p.pulls_back() { ui.ios.REQ_WANTS_FRAME } else { 0u32 })
 }
 
 /// Notices when the host's text view holds something else than the open field should.
@@ -743,7 +708,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
         let (hint, dots) = p.app.input_now()
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Channel name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
