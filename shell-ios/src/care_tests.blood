@@ -269,10 +269,10 @@ fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
 fn Host.creates(mut t: Host, choice: u64) needs { ui.WindowHost } {
     let (x, y, w, h) = t.place("Create")
     t.tap("Create")
-    let v = t.picks("", ["New thread", "New browser tab", "New folder", "New Space", "More"], choice)
+    let v = t.picks("", ["New thread", "New folder", "New Space", "More"], choice)
     let from = v.get_first_view("from") ?? std.json.Value.Null
     for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
-    assert each(v, "choices", |c| flag_at(c, "apart")) == [false, false, false, false, true]
+    assert each(v, "choices", |c| flag_at(c, "apart")) == [false, false, false, true]
 }
 /// The same with the menu of the open folder, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
@@ -340,7 +340,7 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
     }
 }
 
-test "a Thing can be deleted from its page, and from the menu of its web page" {
+test "a Thing can be deleted from its page" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap("Relay token")
@@ -354,10 +354,10 @@ test "a Thing can be deleted from its page, and from the menu of its web page" {
         assert t.url().is_empty()
         // Refused, so nothing changed.
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && !t.shows("Deleting…") && !t.shows("Undo")
-        assert t.world("{\"host\":{\"remove\":\"board\"}}")
-        t.yes("Delete 'Agent Board'?", "Delete")
-        let body = t.action()
-        assert body == "{\"action\":\"thing.delete\",\"id\":\"board\"}" && t.done(body) && t.shows("Deleted 'Agent Board'")
+        t.tap("More")
+        let _ = t.picks("", ["Share", "Move to…", "Delete!"], 2)
+        t.yes("Delete 'Relay token'?", "Delete")
+        assert t.done(t.action()) && t.shows("Deleted 'Relay token'")
         // It can be taken back for a while, and nothing more is sent after that.
         t.wait(8100)
         assert !t.shows("Undo") && t.action().is_empty()
@@ -699,7 +699,7 @@ test "an invite link that is pasted to sign in asks who takes it" {
 test "the page of a Thing opens under its own name, from a widget and a link too" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        let page = "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/s/board/~t/\",\"name\":\"Agent Board\",\"id\":\"board\",\"workspace\":\"home\",\"space\":\"home\",\"is_link\":false,\"new_tab\":false}"
+        let page = "$PAGE_URL{\"url\":\"https://100.71.215.84:8780/s/board/~t/\",\"name\":\"Agent Board\",\"space\":\"home\"}"
         assert t.world("{\"host\":{\"page\":\"/s/board/~t/\"}}") && t.url() == page
         t.update(.Link { url: "https://100.71.215.84:8780/s/board/~t/" })
         assert t.url() == page

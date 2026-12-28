@@ -241,7 +241,7 @@ test "a new Space can have an icon from the start, and a folder can't" {
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore") && !t.shows("Inside")
         t.tap("Cancel")
         // A new folder has no icon grid and sends no icon.
-        t.creates(2)
+        t.creates(1)
         assert !t.shows("Explore") && t.value("Inside") == "Base"
         t.write("Trips")
         t.tap("Create folder")

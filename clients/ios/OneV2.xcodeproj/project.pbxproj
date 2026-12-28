@@ -10,7 +10,7 @@
 		4862E50FD6D00A16B1C5130C /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 3C1DB154484930CFF77485D1 /* main.m */; };
 		02485EAB90440C2F274743BE /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = A8350EF2C4DA4A86907C3D5D /* AppDelegate.m */; };
 		A503A1DC28AEC56D2906EEEE /* OneIOSController.m in Sources */ = {isa = PBXBuildFile; fileRef = FF3285641C6D7680C00DBC1B /* OneIOSController.m */; };
-		85877C70A99D24CDDF1ABD1C /* WebController.m in Sources */ = {isa = PBXBuildFile; fileRef = DF9931ECCDD3E8EDC5A807BE /* WebController.m */; };
+		85877C70A99D24CDDF1ABD1C /* WebAppHost.m in Sources */ = {isa = PBXBuildFile; fileRef = DF9931ECCDD3E8EDC5A807BE /* WebAppHost.m */; };
 		5C7BEDA45D8B62435AFE1CFE /* Keychain.m in Sources */ = {isa = PBXBuildFile; fileRef = CC7984B7A2C3A500EC4999B1 /* Keychain.m */; };
 		D2D0F2E43CD6819F0FF5B3C8 /* BloodViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F29333F373D9674D71DE2898 /* BloodViewController.m */; };
 		9002EC0D83EFD6F7B618A72E /* metal_mac.m in Sources */ = {isa = PBXBuildFile; fileRef = 704BFD443931722ED7F9E3EC /* metal_mac.m */; };
@@ -37,11 +37,11 @@
 		3C1DB154484930CFF77485D1 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = main.m; path = Sources/main.m; sourceTree = SOURCE_ROOT; };
 		A8350EF2C4DA4A86907C3D5D /* AppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = AppDelegate.m; path = Sources/AppDelegate.m; sourceTree = SOURCE_ROOT; };
 		FF3285641C6D7680C00DBC1B /* OneIOSController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = OneIOSController.m; path = Sources/OneIOSController.m; sourceTree = SOURCE_ROOT; };
-		DF9931ECCDD3E8EDC5A807BE /* WebController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = WebController.m; path = Sources/WebController.m; sourceTree = SOURCE_ROOT; };
+		DF9931ECCDD3E8EDC5A807BE /* WebAppHost.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = WebAppHost.m; path = Sources/WebAppHost.m; sourceTree = SOURCE_ROOT; };
 		CC7984B7A2C3A500EC4999B1 /* Keychain.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Keychain.m; path = Sources/Keychain.m; sourceTree = SOURCE_ROOT; };
 		D87CDC1D1CF809624B4F2C6D /* AppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = AppDelegate.h; path = Sources/AppDelegate.h; sourceTree = SOURCE_ROOT; };
 		7C9AB5943F3CDCA0EA650743 /* OneIOSController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = OneIOSController.h; path = Sources/OneIOSController.h; sourceTree = SOURCE_ROOT; };
-		161BA7DA258B770C3B6A0635 /* WebController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = WebController.h; path = Sources/WebController.h; sourceTree = SOURCE_ROOT; };
+		161BA7DA258B770C3B6A0635 /* WebAppHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = WebAppHost.h; path = Sources/WebAppHost.h; sourceTree = SOURCE_ROOT; };
 		DA92607FEE21FAEDF09150B0 /* Keychain.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Keychain.h; path = Sources/Keychain.h; sourceTree = SOURCE_ROOT; };
 		F29333F373D9674D71DE2898 /* BloodViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = BloodViewController.m; path = ../../pkg/ui/ios/BloodViewController.m; sourceTree = SOURCE_ROOT; };
 		704BFD443931722ED7F9E3EC /* metal_mac.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = metal_mac.m; path = ../../pkg/ui/mac/metal_mac.m; sourceTree = SOURCE_ROOT; };
@@ -122,8 +122,8 @@
 				5D1E0A7C93B24F6E8A10C703 /* Words.h */,
 				A492069E074C4B5F9FF04FE6 /* Server.m */,
 				5D1E0A7C93B24F6E8A10C702 /* Words.m */,
-				161BA7DA258B770C3B6A0635 /* WebController.h */,
-				DF9931ECCDD3E8EDC5A807BE /* WebController.m */,
+				161BA7DA258B770C3B6A0635 /* WebAppHost.h */,
+				DF9931ECCDD3E8EDC5A807BE /* WebAppHost.m */,
 				3C1DB154484930CFF77485D1 /* main.m */,
 			);
 			name = Sources;
@@ -232,7 +232,7 @@
 				4862E50FD6D00A16B1C5130C /* main.m in Sources */,
 				02485EAB90440C2F274743BE /* AppDelegate.m in Sources */,
 				A503A1DC28AEC56D2906EEEE /* OneIOSController.m in Sources */,
-				85877C70A99D24CDDF1ABD1C /* WebController.m in Sources */,
+				85877C70A99D24CDDF1ABD1C /* WebAppHost.m in Sources */,
 				5C7BEDA45D8B62435AFE1CFE /* Keychain.m in Sources */,
 				397AACF96B541EE370B9158F /* Alerts.m in Sources */,
 				0C73DEC13F6A0BC22BDE747E /* Server.m in Sources */,

@@ -20,7 +20,7 @@ pub struct Spot { place: Place, id: str = "" }
 pub enum Msg {
     /// Opens a page over the one that is open. A Space is no page of its own: the first screen turns to it.
     Go { place: Place, id: str }
-    /// Opens its web page when it has one, and else shows what is in it.
+    /// Opens the page of an app, and a link in Safari. Anything else shows what is in it.
     OpenThing { id: str }
     /// What can be done with the open Thing.
     ThingMenu
@@ -59,8 +59,6 @@ pub enum Msg {
     RemoveNetworkNow { server: str }
     /// Asks for the server and token of one more network.
     AddServer
-    /// Opens an empty browser tab, which becomes a link in the open Space or folder.
-    NewTab
     /// Opens the form for a new Thing of this type, and makes it once that is filled in.
     NewThing { kind: str }
     MakeThing
@@ -223,9 +221,8 @@ pub const COPY_URL: str = "one-ios:copy:"
 pub const SHARE_URL: str = "one-ios:share:"
 /// Followed by the text to show where any part of it can be chosen, as `picked_text` writes it.
 pub const SELECT_URL: str = "one-ios:select:"
-/// Followed by `{"url":"..","name":"..","id":"..","workspace":"..","space":"..","is_link":true,"new_tab":false}`: opens the web page of a
-/// Thing. A link is a browser tab, and `new_tab` is one that isn't a Thing yet, without a url, name or id. `workspace` is where it
-/// is, and `space` the Space around that.
+/// Followed by `{"url":"..","name":"..","space":".."}`: opens the page of an app inside this one. `space` is the Space it is in, which has
+/// sign-ins of its own. A web address without any of these prefixes opens in Safari.
 pub const PAGE_URL: str = "one-ios:page:"
 /// A light tap under the finger.
 pub const BUMP_URL: str = "one-ios:bump"
@@ -287,7 +284,7 @@ pub struct ModelRef { driver: str, model: str }
 /// A new Thing while its form is open. `home` is the Space or folder it goes in, `place` its address or folder, `device` where that
 /// folder is, and `problem` what is wrong with them.
 pub struct Making { home: str = "", kind: str = "", name: str = "", place: str = "", device: str = "", problem: str = "" }
-/// The types a person can make, besides a link, which is a browser tab.
+/// The types a person can make here.
 pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
 /// What is typed on the page of a Google account, which is the Thing `thing`. `busy` is whether the host is at it. None of it is ever saved here.
 pub struct Google { thing: str = "", client_id: str = "", client_secret: str = "", busy: bool = false }
@@ -734,8 +731,6 @@ fn App.hear(mut a: App, host: std.json.Value) {
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unswipe(); a.unpull(); a.drag = .None }
     if flag_at(host, "background") { a.finish_undo() }
-    let gone = text_at(host, "remove")
-    if !gone.is_empty() { a.update(.Delete { id: gone }) }
     let wanted = text_at(host, "open")
     // One that isn't here yet opens as soon as a snapshot has it.
     if !wanted.is_empty() { a.sheet = .Closed; a.typing = .Nothing; a.opening = wanted; a.enter() }
@@ -1475,7 +1470,6 @@ fn App.create_menu(mut a: App, at: ui.Rect) {
     a.typing = .Nothing
     a.menu("", .None, [
         Item { label: "New thread", symbol: "square.and.pencil", msg: .NewThread }
-        Item { label: "New browser tab", symbol: "globe", msg: .NewTab }
         Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }
         Item { label: "New Space", symbol: "square.grid.2x2", msg: .NewSpace }
         Item { label: "More", symbol: "chevron.right", msg: .Open { sheet: .More }, apart: true }
@@ -1646,14 +1640,13 @@ pub fn page_of(t: Thing, server: str) -> str {
     web_url(t.url, server)
 }
 
+/// Opens the web page of a Thing: that of an app in here, and a link in Safari.
 fn App.push_page(mut a: App, i: u64, page: str) {
     let t = a.world.things[i]
-    a.urls.push(a.page_url(page, t.name, t.id, t.workspace, t.kind == "link", false))
-}
-fn App.page_url(a: App, url: str, name: str, id: str, workspace: str, is_link: bool, new_tab: bool) -> str {
+    if t.kind == "link" { a.urls.push(page.clone()); return }
     // Something shared by itself is in no Space that is here.
-    let space = match a.world.space_of(workspace) { .Some(i) => a.world.workspaces[i].id.clone(), .None => a.space_id() }
-    "$PAGE_URL{\"url\":${quoted(url)},\"name\":${quoted(name)},\"id\":${quoted(id)},\"workspace\":${quoted(workspace)},\"space\":${quoted(space)},\"is_link\":$is_link,\"new_tab\":$new_tab}"
+    let space = match a.world.space_of(t.workspace) { .Some(k) => a.world.workspaces[k].id.clone(), .None => a.space_id() }
+    a.urls.push("$PAGE_URL{\"url\":${quoted(page)},\"name\":${quoted(t.name)},\"space\":${quoted(space)}}")
 }
 
 /// The address of an MCP server as it was typed, with what goes without saying. Empty when it is none.
@@ -1779,10 +1772,6 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .RemoveNetwork { server } => a.ask("Remove '${a.network_name(server)}'?", "This iPhone signs out of it. Nothing on the server is deleted.", "Remove", .RemoveNetworkNow { server })
         .RemoveNetworkNow { server } => { let _ = a.parted.remove(server); a.urls.push("$NETWORK_URL{\"op\":\"remove\",\"server\":${quoted(server)}}") }
         .AddServer => { a.open_sheet(.Server); a.adding = true; a.address = ""; a.typing = .Server }
-        .NewTab => {
-            let id = a.open_workspace()
-            if a.world.workspace_ix(id) is .Some(_) { a.typing = .Nothing; a.urls.push(a.page_url("", "", "", id, true, true)) }
-        }
         .NewThing { kind } => {
             a.open_sheet(.Thing)
             // One that is online, or else any.

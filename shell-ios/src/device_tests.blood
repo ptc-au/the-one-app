@@ -155,10 +155,10 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
 test "Spaces and folders are called that everywhere" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
-        t.creates(3)
+        t.creates(2)
         assert t.shows("Create Space") && !t.shows("Inside") && t.field().contains("Space name")
         t.tap("Cancel")
-        t.creates(2)
+        t.creates(1)
         assert t.shows("Create folder") && t.value("Inside") == "Home" && t.field().contains("Folder name")
         t.tap("Cancel")
         t.tap_in("ptc", "Claims")

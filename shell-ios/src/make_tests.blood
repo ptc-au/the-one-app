@@ -1,13 +1,12 @@
-/// What the buttons in the head of a Space or folder make: threads, browser tabs, folders, Spaces and Things.
+/// What the buttons in the head of a Space or folder make: threads, folders, Spaces and Things.
 namespace one.shell_ios
 
 /// Opens the form for a new Thing of the type called `name`, from the menu of the open Space or folder.
 fn Host.new_thing(mut t: Host, name: str) needs { ui.WindowHost } {
-    t.creates(4)
+    t.creates(3)
     assert phone_sheets(t.h) == 1 && t.shows("New")
     t.tap(name)
 }
-fn new_tab(place: str, space: str) -> str { "$PAGE_URL{\"url\":\"\",\"name\":\"\",\"id\":\"\",\"workspace\":\"$place\",\"space\":\"$space\",\"is_link\":true,\"new_tab\":true}" }
 /// The body that makes a Thing in the folder "Claims".
 fn making(kind: str, name: str, config: str = "") -> str { "{\"action\":\"thing.new\",\"id\":\"claims\",\"type\":\"$kind\",\"name\":\"$name\"$config}" }
 
@@ -21,33 +20,40 @@ test "New thread is one tap, and the menu next to it makes a folder and a Space"
             t.creates(0)
             assert t.shows(WELCOME) && t.url().is_empty() && t.shows(if place == "ptc" { "ptc" } else { "Claims" })
             t.tap("Back")
-            t.creates(2)
+            t.creates(1)
             assert t.shows("Create folder") && t.field().contains("Folder name")
             t.tap("Cancel")
-            t.creates(3)
+            t.creates(2)
             assert t.shows("Create Space") && !t.shows("Inside")
             assert phone_close(t.h)
         }
     }
 }
 
-test "a new browser tab says where it goes, and which Space that is in" {
+test "nothing in the menu that makes something is a browser tab" {
     provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.creates(1)
-        assert t.url() == new_tab("home", "home") && phone_sheets(t.h) == 0
-        t.tap_in("ptc", "Claims")
-        t.creates(1)
-        assert t.url() == new_tab("claims", "ptc") && t.action().is_empty()
-        assert phone_close(t.h)
+        for place in ["home", "claims"] {
+            let t = Host.ready()
+            t.update(.Go { place: .Workspace, id: place.clone() })
+            t.frame()
+            t.tap("Create")
+            let menu = t.url()
+            assert menu.starts_with(MENU_URL) && menu.contains("New folder") && !menu.lower().contains("tab\"") && !menu.lower().contains("browser") && t.url().is_empty()
+            assert phone_close(t.h)
+        }
     }
 }
 
-test "the page of a link two folders down is a tab of its Space" {
+test "a link opens in Safari, wherever it is, and an app opens here with the Space it is in" {
     provide { ui.WindowHost } {
-        let t = Host.docks(three().replace("\"id\":\"link\",\"workspace\":\"plans\"", "\"id\":\"link\",\"workspace\":\"old\""))
+        let link = "\"id\":\"link\",\"workspace\":\"plans\",\"type\":\"link\""
+        let t = Host.docks(three().replace(link, "\"id\":\"link\",\"workspace\":\"old\",\"type\":\"link\""))
         t.update(.OpenThing { id: "link" })
-        assert t.url() == "$PAGE_URL{\"url\":\"https://example.com\",\"name\":\"Hotel booking\",\"id\":\"link\",\"workspace\":\"old\",\"space\":\"work\",\"is_link\":true,\"new_tab\":false}"
+        assert t.url() == "https://example.com" && t.url().is_empty() && t.action().is_empty()
+        assert phone_close(t.h)
+        let t = Host.docks(three().replace(link, "\"id\":\"link\",\"workspace\":\"old\",\"type\":\"server-service\""))
+        t.update(.OpenThing { id: "link" })
+        assert t.url() == "$PAGE_URL{\"url\":\"https://example.com\",\"name\":\"Hotel booking\",\"space\":\"work\"}" && t.url().is_empty()
         assert phone_close(t.h)
     }
 }
@@ -56,7 +62,7 @@ test "every type of Thing is made in the open folder" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap_in("ptc", "Claims")
-        t.creates(4)
+        t.creates(3)
         for (_, name) in NEW_THINGS { assert t.place(name).3 >= TOUCH }
         for other in ["Link", "Browser tab"] { assert !t.shows(other) }
         t.tap("Cancel")
@@ -154,7 +160,7 @@ test "the buttons and forms to make something fit at every width and text size" 
                     assert x >= 0.0 && x + ww <= wide && (i == 1 || (ww >= TOUCH && h >= TOUCH))
                     for k in 0..i { assert apart(head[i], head[k]) }
                 }
-                t.creates(4)
+                t.creates(3)
                 for (_, name) in NEW_THINGS { let (x, _, ww, h) = t.place(name); assert h >= TOUCH && x >= 0.0 && x + ww <= wide }
                 for (name, fields) in [("Repo", "Name,Folder,Device"), ("MCP server", "Address,Name")] {
                     t.tap(name)
