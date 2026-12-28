@@ -100,7 +100,7 @@ test "the list is by letter, whatever the case, with digits at the end" {
     assert [x.0.clone() for x in w.by_letter("fam")] == ["M"] && w.by_letter("nope").is_empty()
 }
 
-test "an app attached to two Groups shows only once in App Library" {
+test "an app attached to two Groups shows only once in App Library and Search" {
     let w = World {
         groups: [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }],
         library: [Tile { id: "one/tasks", name: "Tasks", from: "You" }, Tile { id: "one/tasks", name: "Tasks", from: "PTC" }, Tile { id: "ptc/claims", name: "Claims", from: "PTC" }],
@@ -109,4 +109,21 @@ test "an app attached to two Groups shows only once in App Library" {
     assert [c.name.clone() for c in cats] == ["You", "PTC"] && [t.id.clone() for t in cats[0].apps] == ["one/tasks"] && [t.id.clone() for t in cats[1].apps] == ["ptc/claims"]
     let letters = w.by_letter("tasks")
     assert letters.len() == 1 && letters[0].1.len() == 1 && letters[0].1[0].from == "You"
+    provide { ui.WindowHost } {
+        let dup = AT_HOME.replace("],\n\"widgets\"", ",{\"kind\":\"app\",\"id\":\"one/tasks\",\"group\":\"PTC\",\"from_group\":\"PTC\",\"name\":\"Tasks\",\"icon\":\"checklist\",\"size\":\"\",\"url\":\"\",\"available\":true}],\n\"widgets\"")
+        let t = Host.ready("", dup)
+        t.tap("Search")
+        assert t.count("Tasks") == 1
+        t.write("tasks")
+        t.frame()
+        assert t.count("Tasks") == 1
+        t.tap("Cancel")
+        // Sliding up on Home never lifts the page off the top.
+        let top_before = t.first("Mail").1
+        t.send(ui.engine.EV_DOWN, 195 * 16, 400 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, -140 * 16, "")
+        t.send(ui.engine.EV_UP, 195 * 16, 260 * 16, "")
+        t.frame()
+        assert std.f32.abs(t.first("Mail").1 - top_before) < 1.0
+    }
 }

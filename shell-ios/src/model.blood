@@ -207,9 +207,29 @@ pub fn World.take_home(mut w: World, v: std.json.Value) fails { Failure } {
     w.groups = each(v, "groups", |g| Group { name: text_at(g, "name"), read_only: flag_at(g, "read_only") })
     w.dock = [t.1.clone() for t in each(v, "dock", |t| (text_at(t, "group"), read_tile(t))) if t.0 == YOU]
     w.pages = each(v, "pages", |p| HomePage { group: text_at(p, "group"), index: count_at(p, "index"), title: text_at(p, "title"), items: each(p, "items", |t| read_tile(t)) })
-    w.library = each(v, "app_library", |t| read_tile(t))
-    w.widgets = each(v, "widgets", |x| WidgetKind { id: text_at(x, "id"), from: text_at(x, "group"), name: text_at(x, "name"), sizes: texts_at(x, "sizes"), every: number_at(x, "refresh_seconds") ?? 0 })
+    w.library = dedup_tiles(w.groups, each(v, "app_library", |t| read_tile(t)))
+    w.widgets = dedup_widgets(w.groups, each(v, "widgets", |x| WidgetKind { id: text_at(x, "id"), from: text_at(x, "group"), name: text_at(x, "name"), sizes: texts_at(x, "sizes"), every: number_at(x, "refresh_seconds") ?? 0 }))
     w.faults = each(v, "faults", |f| (text_at(f, "group"), "${text_at(f, "path")}: ${text_at(f, "error")}"))
+}
+fn dedup_tiles(groups: Vec<Group>, raw: Vec<Tile>) -> Vec<Tile> {
+    let names = [g.name.clone() for g in groups]
+    for t in raw { if !names.contains(t.from) { names.push(t.from.clone()) } }
+    let seen: Vec<str> = []
+    let out: Vec<Tile> = []
+    for name in names {
+        for t in raw { if t.from == name && !seen.contains(t.id) { seen.push(t.id.clone()); out.push(t.clone()) } }
+    }
+    out
+}
+fn dedup_widgets(groups: Vec<Group>, raw: Vec<WidgetKind>) -> Vec<WidgetKind> {
+    let names = [g.name.clone() for g in groups]
+    for w in raw { if !names.contains(w.from) { names.push(w.from.clone()) } }
+    let seen: Vec<str> = []
+    let out: Vec<WidgetKind> = []
+    for name in names {
+        for w in raw { if w.from == name && !seen.contains(w.id) { seen.push(w.id.clone()); out.push(w.clone()) } }
+    }
+    out
 }
 fn read_tile(t: std.json.Value) -> Tile {
     Tile { is_widget: text_at(t, "kind") == "widget", id: text_at(t, "id"), from: text_at(t, "from_group"), name: text_at(t, "name"), icon: text_at(t, "icon"), size: text_at(t, "size"), url: text_at(t, "url"), available: flag_or(t, "available", true) }

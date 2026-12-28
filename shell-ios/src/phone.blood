@@ -109,8 +109,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     let ready = p.app.ready()
     p.tell_time(ev.t_ns)
     if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.let_go(ev.t_ns); p.spent = false; p.rising = false; p.page_down() }
-    if ev.kind == EV_LIFT { p.let_go(ev.t_ns) }
-    if ev.kind == ui.engine.EV_DOWN || ev.kind == EV_LIFT { p.knocked = false }
+    if ev.kind == EV_LIFT || ev.kind == ui.engine.EV_UP { p.let_go(ev.t_ns) }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == EV_LIFT || ev.kind == ui.engine.EV_UP { p.knocked = false }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE { p.at_x = ev.a.to_f32() / 16.0; p.at_y = ev.b.to_f32() / 16.0 }
     // Had the host moved the pages itself, it would have asked by now.
     p.turn = 0u32
@@ -480,6 +480,8 @@ fn Phone.slack(p: Phone) -> f32 {
 /// Pulls the page past its end. Far enough past the top of Home, that opens the search.
 fn Phone.pulled(mut p: Phone, by: f32) {
     if p.spent { return }
+    // On Home and App Library, pulling down opens Search, but sliding up past the end never lifts the page off the top.
+    if by < 0.0 && p.app.pulled <= 0.0 && p.app.at_home() { return }
     // This finger is about to take the whole sheet along. What is in it must not go ahead, and away from the host's text view.
     if by > 0.0 && p.app.pulled == 0.0 && p.lowers() { return }
     if p.app.pulled == 0.0 { p.app.slack = p.slack() }
@@ -524,6 +526,7 @@ fn Phone.unpulled(mut p: Phone, b: i32, coasts: bool) -> i32 {
 /// A page that coasts into its end goes a little past it, and comes back by itself. Only its speed there says how far:
 /// `past` is what the last step had left over, and `speed` how fast the page would go after that.
 fn Phone.knock(mut p: Phone, past: f32, speed: f32, t_ns: u64, still: bool) {
+    if past < 0.0 && p.app.at_home() { p.halt(); return }
     let hit = speed + COAST_DRAG * past
     if !p.knocked && !still && hit * past > 0.0 {
         p.app.slack = p.slack()
