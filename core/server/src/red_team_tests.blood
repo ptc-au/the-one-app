@@ -50,7 +50,7 @@ priv fn save_text(token: str, id: str, said: str, more: str) -> u16 needs { http
 }
 
 test "an agent at work keeps its thread, whichever way someone deletes it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -84,7 +84,7 @@ test "an agent at work keeps its thread, whichever way someone deletes it" {
 }
 
 test "strangers who start sign-ins keep nobody out" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -129,7 +129,7 @@ priv fn key_of(d: TestDevice) -> str { d.key.secret_hex() }
 
 test "connecting a secret again replaces what it allowed, and it can be taken back" {
     let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v" }, 200, "fine"))
-    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -161,7 +161,7 @@ test "connecting a secret again replaces what it allowed, and it can be taken ba
 }
 
 test "an invite ends when whoever sent it can't invite people any more" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -190,7 +190,7 @@ test "an invite ends when whoever sent it can't invite people any more" {
 }
 
 test "an email address only ever finds whoever has it, not someone who calls themselves that" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -214,7 +214,7 @@ test "an email address only ever finds whoever has it, not someone who calls the
 }
 
 test "an agent's request is answered once, from the Shell or signed" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -246,7 +246,7 @@ test "an agent's request is answered once, from the Shell or signed" {
 }
 
 test "a Thing's tools are replaced all together or not at all, and none has a name that clients refuse" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -298,7 +298,7 @@ test "a Thing's tools are replaced all together or not at all, and none has a na
 }
 
 test "signing out ends the page addresses of that sign-in, and no other" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -323,7 +323,7 @@ test "signing out ends the page addresses of that sign-in, and no other" {
 }
 
 test "a save that names the version it changes never undoes someone else's" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -393,7 +393,7 @@ priv fn much_later(app: AppServer) needs { std.sys.Fs, std.sys.Clock, one.core.c
 }
 
 test "whatever is on someone's device is only theirs to set, in every type that has a device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -446,7 +446,7 @@ test "whatever is on someone's device is only theirs to set, in every type that 
 }
 
 test "nobody connects a widget to what runs on someone else's device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -485,7 +485,7 @@ test "nobody connects a widget to what runs on someone else's device" {
 }
 
 test "an account someone made with an invite never becomes the one a provider vouches for" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -522,7 +522,7 @@ test "an account someone made with an invite never becomes the one a provider vo
 }
 
 test "a device that waits for approval is nobody else's to set up" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -551,7 +551,7 @@ test "a device that waits for approval is nobody else's to set up" {
 }
 
 test "whoever takes a device's old name gets nothing that ran on it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -599,7 +599,7 @@ test "whoever takes a device's old name gets nothing that ran on it" {
 }
 
 test "a message that got lost on its way goes again, and after three times the thread says so" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -668,7 +668,7 @@ test "a message that got lost on its way goes again, and after three times the t
 }
 
 test "a message that got stuck in an older version isn't run days later" {
-    provide { std.sys.Host, one.core.crypto.Sodium } {
+    provide { std.sys.Host, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         {
@@ -688,7 +688,7 @@ test "a message that got stuck in an older version isn't run days later" {
 }
 
 test "a database from before threads keeps its transcripts, messages, secrets and jobs" {
-    provide { std.sys.Host, one.core.crypto.Sodium } {
+    provide { std.sys.Host, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         {
@@ -723,7 +723,7 @@ test "a database from before threads keeps its transcripts, messages, secrets an
 }
 
 test "a notification only goes to someone who can see what it's about" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -780,7 +780,7 @@ priv fn victim(owner: str) -> Victim needs { http.App, one.core.crypto.Sodium } 
 }
 
 test "way A: an editor's code in someone's connected widget doesn't reach their device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -804,7 +804,7 @@ test "way A: an editor's code in someone's connected widget doesn't reach their 
 }
 
 test "way B: a connection an editor made before there was a device doesn't reach it later" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -826,7 +826,7 @@ test "way B: a connection an editor made before there was a device doesn't reach
 }
 
 test "way C: an editor's widget doesn't reach a device through someone's own service" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -852,7 +852,7 @@ test "way C: an editor's widget doesn't reach a device through someone's own ser
 }
 
 test "an editor's widget can't have its viewer put the code in their own widget" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -898,7 +898,7 @@ priv fn draw_with_mac(port: u16, owner: str, mac: TestDevice, widgets: Vec<str>)
 test "someone's own widget still reaches their device, straight or through their own service" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -944,7 +944,7 @@ test "someone's own widget still reaches their device, straight or through their
 }
 
 test "what came with the server is fine for everyone until somebody changes it, and a waiting job keeps what it came through" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -979,7 +979,7 @@ priv fn passes(app: AppServer, user_id: str, link: str) -> bool needs { std.sys.
 }
 
 test "revoking a device signs it out, with the agents it started" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1016,7 +1016,7 @@ test "revoking a device signs it out, with the agents it started" {
 }
 
 test "ten devices can wait for approval, and each person has their own ten" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1039,7 +1039,7 @@ test "ten devices can wait for approval, and each person has their own ten" {
 }
 
 test "a widget that never finishes costs its viewer a second and a half a minute, and its card says so" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1076,7 +1076,7 @@ priv fn timed_draw(app: AppServer, who: Who) -> i64 needs { Hosted } fails { Fau
 }
 
 test "a thread moves to someone's own device by its name, whoever had that name before" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1104,7 +1104,7 @@ test "a thread moves to someone's own device by its name, whoever had that name 
 }
 
 test "a terminal's pty is only its device's owner to set, and no broken schema gets into the list of tools" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1163,7 +1163,7 @@ priv const DB_ATTACKS: [str; 5] = [
 ]
 
 test "an editor's code in a shared widget doesn't reach the private database connected to it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1209,7 +1209,7 @@ test "an editor's code in a shared widget doesn't reach the private database con
 }
 
 test "an editor's widget or an old connection doesn't reach a private database through someone's service" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1266,7 +1266,7 @@ priv fn writes(owner: str, chat: str, said: str) needs { http.App } {
 }
 
 test "an editor's code in a shared widget doesn't use the private file or service connected to it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1309,7 +1309,7 @@ test "an editor's code in a shared widget doesn't use the private file or servic
 
 test "an editor's code in a shared widget doesn't use the private secret connected to it" {
     let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
-    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1339,7 +1339,7 @@ test "an editor's code in a shared widget doesn't use the private secret connect
 }
 
 test "an editor's widget can't have its viewer delete something" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1358,7 +1358,7 @@ test "an editor's widget can't have its viewer delete something" {
 }
 
 test "an agent that wakes up after its turn shows as running until it's done again" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1422,7 +1422,7 @@ test "an agent's default model is what its device says, or the first in its list
 priv const CONFIG_SQL_CODE: str = "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ctx.db.query(ctx.config.sql)) });"
 
 test "an editor can't turn the owner's code on a private database by changing the config it reads" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1457,7 +1457,7 @@ test "an editor can't turn the owner's code on a private database by changing th
 }
 
 test "where and how often a widget is drawn is only harmless in a widget" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1488,7 +1488,7 @@ test "where and how often a widget is drawn is only harmless in a widget" {
 
 test "a blocked secret says why, and one that isn't connected says so" {
     let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
-    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1534,7 +1534,7 @@ priv fn with_bad_bit(text: str, sig: str, at: u64) -> str fails { one.core.crypt
 }
 
 test "commands, connections, frames and instructions are refused when either half of their signature is wrong" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?

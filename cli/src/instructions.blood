@@ -20,6 +20,8 @@ struct WorkspaceContext {
 /// In every file this device writes to a checkout. A file without it is someone else's, and stays as it is.
 priv const WRITTEN_BY_ONE: str = "Written by the One App for its agents. Changes here are lost."
 priv const MAX_DEPTH: u64 = 64
+/// A workspace of this name can hold the skills of the one around it.
+priv const SKILLS_WORKSPACE: str = "Skills"
 
 /// The closest instructions come last, and the closest skill of a name wins. `with_skills` leaves them out on later
 /// turns, when the agent already has them.

@@ -43,8 +43,6 @@ priv fn expect_part(got: str, part: str) fails { HostError } {
     if !got.contains(part) { let _ = dbg("wanted something with $part\ngot $got"); fail HostError.failed("not what was wanted") }
 }
 
-@derive(std.Json) priv struct Claim { task: IdArg, epoch: u64, token: str }
-
 /// Every secret name opens the same made-up secret.
 priv layer AnySecret: SecretLookup {
     fn handle(_scope: Scope, _name: str) -> Option<str> { .Some(HANDLE.clone()) }
@@ -62,10 +60,6 @@ priv fn script_lines(lines: Vec<str>, exited: bool) needs { PluginStore } fails 
 
 /// The calls that reached Core since the last time.
 priv fn seen_calls() -> str needs { PluginStore } fails { HostError } { args_of<str>(fake("fake.calls", "{}")?)? }
-
-priv fn code_of(path: str) -> str needs { std.sys.Fs } fails { HostError } {
-    try { std.sys.Fs.read_text(path)? } catch { _ => fail HostError.not_found("no $path") }
-}
 
 /// Tells the plugins that Core saved new code for a Thing, as the real Core does after `thing.update`.
 priv fn code_saved(mut host: PsHost, id: str, type_id: str) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
@@ -93,19 +87,19 @@ priv fn run_jobs(mut host: PsHost) needs { SecretLookup, PluginStore, http.Clien
     }
 }
 
-/// Makes a service from the code of a Thing the repo ships, the way a person would.
-priv fn new_service(mut host: PsHost, name: str, config: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+/// Makes a service from its code, the way a person would.
+priv fn new_service(mut host: PsHost, code: str, config: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let id = new_thing("server-service", config)?
-    let saved = edit_service(mut host, id, code_of("things/$name/service.ts")?)?
+    let saved = edit_service(mut host, id, code)?
     expect_part(saved, "{\"tools\":[\"")?
     id
 }
 
-/// Makes a widget that is connected to `to` as `name`, and saves its shipped code. That draws every size.
-priv fn new_widget(mut host: PsHost, thing: str, name: str, to: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+/// Makes a widget that is connected to `to` as `name`, and saves its code. That draws every size.
+priv fn new_widget(mut host: PsHost, code: str, name: str, to: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let id = new_thing("widget", "{\"sizes\":[\"bar\",\"small\",\"medium\",\"large\"],\"placements\":[\"home\"]}")?
     let _ = fake("thing.connect", "{\"id\":\"$id\",\"to\":\"$to\",\"name\":\"$name\"}")?
-    expect(ask(mut host, "kim", id, "widget_edit", "{\"code\":${std.json.encode<str>(code_of("things/$thing/widget.ts")?)}}"), "{\"saved\":true}")?
+    expect(ask(mut host, "kim", id, "widget_edit", "{\"code\":${std.json.encode<str>(code)}}"), "{\"saved\":true}")?
     id
 }
 
@@ -119,6 +113,63 @@ priv fn inbox_entry(entry: str, input: str) -> EntryCall {
 priv fn github_event(body: str, sig: str) -> str {
     "{\"method\":\"POST\",\"path\":\"/webhook\",\"query\":{},\"headers\":{\"x-hub-signature-256\":\"sha256=$sig\",\"x-github-event\":\"pull_request\",\"x-github-delivery\":\"d1\"},\"body\":${std.json.encode<str>(body)}}"
 }
+
+/// Lists pull requests with a token, reads a log from another host, and takes signed webhooks.
+priv const PULLS_SERVICE: str = r#"
+const auth = async (ctx) => ({ headers: { authorization: `Bearer ${await ctx.secret.handle('token')}` } });
+export const tools = () => [{ name: 'pr_list', description: 'List them' }, { name: 'pr_logs', description: 'Read a log' }];
+export async function pr_list(_input, ctx) {
+  const res = await ctx.http.fetch('https://api.github.com/graphql', { method: 'POST', body: '{}', ...(await auth(ctx)) });
+  return { repo: ctx.config.repo, pulls: JSON.parse(res.body) };
+}
+export async function pr_logs({ job }, ctx) {
+  const res = await ctx.http.fetch(`https://api.github.com/repos/o/r/actions/jobs/${job}/logs`, { redirect: 'manual', ...(await auth(ctx)) });
+  return (await ctx.http.fetch(res.headers.location)).body;
+}
+export async function fetch(req, ctx) {
+  const encode = (s) => new TextEncoder().encode(s);
+  const key = await crypto.subtle.importKey('raw', encode(await ctx.secret.handle('webhook')), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const hex = req.headers['x-hub-signature-256'].slice('sha256='.length);
+  if (!(await crypto.subtle.verify('HMAC', key, Uint8Array.fromHex(hex), encode(req.body)))) return { status: 401, headers: {}, body: '' };
+  await ctx.event.emit(req.headers['x-github-event'], { number: JSON.parse(req.body).pull_request.number });
+  return { status: 202, headers: {}, body: '' };
+}
+"#
+priv const PULLS_WIDGET: str = r#"
+export async function render(size, ctx) {
+  const { pulls } = await ctx.call('service', 'pr_list', {});
+  return size === 'bar' ? { type: 'text', text: `${pulls.length} open` } : { type: 'column', children: pulls.map((p) => ({ type: 'row_item', title: p.title })) };
+}
+"#
+/// Keeps tasks in its own database, and shows them on a page.
+priv const TASKS_SERVICE: str = r#"
+export const tools = () => [
+  { name: 'add', description: 'Add one', input_schema: { type: 'object', properties: { body: { type: 'string' } }, required: ['body'] } },
+  { name: 'waiting', description: 'List them', input_schema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1 } } } },
+];
+export async function add({ body }, ctx) {
+  await ctx.db.exec('CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
+  const { changes } = await ctx.db.exec('INSERT INTO tasks (body) VALUES (?)', [body]);
+  await ctx.event.emit('added', { body });
+  return { changes };
+}
+export const waiting = ({ limit }, ctx) => ctx.db.query('SELECT id, body FROM tasks LIMIT ?', [limit ?? 10]);
+export async function fetch(_req, ctx) {
+  return { status: 200, headers: { 'content-type': 'text/html' }, body: `<p>${(await waiting({}, ctx)).map((t) => t.body)}</p>` };
+}
+"#
+priv const TASKS_WIDGET: str = r#"
+export async function render(size, ctx) {
+  const tasks = await ctx.call('board', 'waiting', {});
+  return size === 'bar' ? { type: 'text', text: `${tasks.length} waiting` } : { type: 'column', children: tasks.map((t) => ({ type: 'row_item', title: t.body, action: `open:${t.id}` })) };
+}
+export const onAction = async (action) => ({ open: `board?task=${action.split(':')[1]}` });
+"#
+/// Asks a program on its device.
+priv const HELPER_SERVICE: str = r#"
+export const tools = () => [{ name: 'lists', description: 'Ask the helper' }];
+export const lists = (input, ctx) => ctx.helper.call('lists', input);
+"#
 
 /// The real plugins, with the folder everything is made in.
 priv fn real_host() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
@@ -332,22 +383,22 @@ test "an MCP server's tools join the catalog, over stdio or HTTP" {
     }
 }
 
-test "the GitHub Thing works" {
+test "a service with a token and a webhook works, and its widget draws what it says" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let to_log = http.ClientHeaders.new()
         to_log.append_bytes("location", b"https://logs.blob.core.windows.net/log")?
         let routes = http.ClientStubConfig.empty()
-            .with_route(posted("/graphql", r#"{"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"title":"Fix","url":"https://github.com/o/r/pull/7","isDraft":false,"state":"OPEN","updatedAt":"2026-12-24T00:00:00Z","headRefName":"fix","author":{"login":"kim"},"reviewDecision":null,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}]}}}}"#))
+            .with_route(posted("/graphql", r#"[{"number":7,"title":"Fix"}]"#))
             .with_route(http.StubRoute.ok(.Get, .Exact { path: "/repos/o/r/actions/jobs/9/logs" }, 302u16, move to_log, []))
-            .with_route(page("/log", "2026-12-24T00:00:00.1Z hello\n2026-12-24T00:00:01.1Z ##[error]it broke\n"))
+            .with_route(page("/log", "it broke"))
         provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes), one.core.crypto.Sodium } {
             let host = real_host()?
-            let id = new_service(mut host, "github", r#"{"repo":"o/r","events":["pull_request"]}"#)?
-            expect_part(ask(mut host, "kim", id, "pr_list", "{}"), r#""number":7,"title":"Fix","author":"kim","branch":"fix","state":"open","draft":false,"checks":"failing""#)?
-            // GitHub sends the log from another host. The token stays behind.
-            expect(ask(mut host, "kim", id, "pr_logs", r#"{"job":9}"#), r###"{"total_lines":2,"errors":["it broke"],"log":"hello\n##[error]it broke"}"###)?
+            let id = new_service(mut host, PULLS_SERVICE, r#"{"repo":"o/r"}"#)?
+            expect(ask(mut host, "kim", id, "pr_list", "{}"), r#"{"repo":"o/r","pulls":[{"number":7,"title":"Fix"}]}"#)?
+            // The log comes from another host. The token stays behind.
+            expect(ask(mut host, "kim", id, "pr_logs", r#"{"job":9}"#), "\"it broke\"")?
 
             let body = r#"{"action":"opened","repository":{"full_name":"o/r"},"pull_request":{"number":7}}"#
             let from_outside = Scope { plugin_id: "", thing_id: id.clone(), actor: "", caller: CallerInfo { kind: .Service } }
@@ -355,129 +406,68 @@ test "the GitHub Thing works" {
             expect_part(good.value_json, r#""status":202"#)?
             let sent = host.deliver_events()
             assert sent[sent.len() - 1].name == "$id.pull_request"
-            expect(sent[sent.len() - 1].payload_json, r#"{"delivery":"d1","repo":"o/r","action":"opened","number":7}"#)?
+            expect(sent[sent.len() - 1].payload_json, r#"{"number":7}"#)?
             let bad = host.serve_page(github_event(body, "078ea72094d13cd8a9ac8463db88362f66a852fe06685e2470f5d03bb027e3a2"), from_outside)?
             expect_part(bad.value_json, r#""status":401"#)?
 
-            let widget = new_widget(mut host, "github", "service", id)?
-            expect(ask(mut host, "lee", widget, "widget_render", r#"{"size":"bar"}"#), r#"{"type":"text","text":"1 PR failing"}"#)?
+            let widget = new_widget(mut host, PULLS_WIDGET, "service", id)?
+            expect(ask(mut host, "lee", widget, "widget_render", r#"{"size":"bar"}"#), r#"{"type":"text","text":"1 open"}"#)?
         }
     }
 }
 
-test "the Google Things work" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
-        let dir = std.r#test.TempDir.with_prefix("one-plugins")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let routes = http.ClientStubConfig.empty()
-            .with_route(page("/gmail/v1/users/me/labels/INBOX", r#"{"threadsUnread":3}"#))
-            .with_route(page("/gmail/v1/users/me/messages", r#"{"messages":[{"id":"m1"}]}"#))
-            .with_route(page("/gmail/v1/users/me/messages/m1", r#"{"id":"m1","threadId":"t1","internalDate":"1700000000000","labelIds":["UNREAD"],"snippet":"hi","payload":{"headers":[{"name":"From","value":"Ana <ana@example.com>"},{"name":"Subject","value":"Lunch"}]}}"#))
-            .with_route(page("/calendar/v3/calendars/primary/events", r#"{"items":[{"id":"e1","summary":"Standup","start":{"dateTime":"2099-01-01T09:00:00Z"},"end":{"dateTime":"2099-01-01T09:15:00Z"},"htmlLink":"https://calendar.google.com/e1"}]}"#))
-            .with_route(page("/drive/v3/files", r#"{"files":[{"id":"f1","name":"Plan","mimeType":"application/vnd.google-apps.document"}]}"#))
-            .with_route(page("/drive/v3/files/f1", r#"{"id":"f1","name":"Plan","mimeType":"application/vnd.google-apps.document"}"#))
-            .with_route(page("/drive/v3/files/f1/export", "the plan"))
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes), one.core.crypto.Sodium } {
-            let host = real_host()?
-            let mail = new_service(mut host, "google-gmail", "{}")?
-            expect_part(ask(mut host, "kim", mail, "unread", "{}"), r#""count":3"#)?
-            let mail_widget = new_widget(mut host, "google-gmail", "service", mail)?
-            expect_part(ask(mut host, "lee", mail_widget, "widget_render", r#"{"size":"small"}"#), r#""title":"Ana","subtitle":"Lunch""#)?
-            let calendar = new_service(mut host, "google-calendar", "{}")?
-            expect_part(ask(mut host, "kim", calendar, "list_events", "{}"), r#""title":"Standup""#)?
-            let _ = new_widget(mut host, "google-calendar", "service", calendar)?
-            let drive = new_service(mut host, "google-drive", "{}")?
-            expect_part(ask(mut host, "kim", drive, "search", r#"{"query":"plan"}"#), r#""name":"Plan""#)?
-            expect_part(ask(mut host, "kim", drive, "read_doc", r#"{"id":"f1"}"#), "the plan")?
-            expect_part(ask(mut host, "kim", drive, "export", r#"{"id":"f1","format":"pdf"}"#), r#"{"name":"Plan.pdf","type":"application/pdf","blob":"blob-1"}"#)?
-        }
-    }
-}
-
-test "the Agent Board Thing works on its own database" {
+test "a service works on its own database, shows a page, and refuses input that doesn't fit" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let data = new_thing("database", "{}")?
-            // One statement a call, as Core would run the file. Only the trigger has a `;` inside.
-            let sql = code_of("things/agent-board/schema.sql")?
-            let part: str = ""
-            for piece in sql.split(";\n") {
-                part.push("$piece;\n")
-                if part.contains("BEGIN") && !part.contains("END;") { continue }
-                if part.trim() != ";" { let _ = PluginStore.core_call(Scope { plugin_id: "", thing_id: "", actor: "kim" }, "db.open.exec", "{\"thing_id\":\"$data\",\"sql\":${std.json.encode<str>(part)}}")? }
-                part = ""
-            }
             let id = new_thing("server-service", "{}")?
             let _ = fake("thing.connect", "{\"id\":\"$id\",\"to\":\"$data\",\"name\":\"db\"}")?
-            expect_part(edit_service(mut host, id, code_of("things/agent-board/service.ts")?)?, "task_claim")?
-
-            let post = ask(mut host, "kim", id, "post", r#"{"channel":"general","body":"Hello"}"#)
-            let thread = args_of<IdArg>(post)?.id.clone()
-            expect_part(ask(mut host, "kim", id, "reply", "{\"thread\":\"$thread\",\"body\":\"Hi\"}"), thread)?
-            expect_part(ask(mut host, "kim", id, "read", "{}"), r#""replies":1"#)?
-            expect_part(ask(mut host, "kim", id, "search", r#"{"query":"hello"}"#), thread)?
-            expect_part(ask(mut host, "kim", id, "channels", "{}"), r#""name":"general","threads":1"#)?
-            expect_part(ask(mut host, "kim", id, "task_create", r#"{"channel":"work","body":"Do it"}"#), "id")?
-            let claim = args_of<Claim>(ask(mut host, "kim", id, "task_claim", "{}"))?
-            expect_part(ask(mut host, "kim", id, "task_block", "{\"id\":\"${claim.task.id}\",\"epoch\":${claim.epoch},\"token\":\"${claim.token}\",\"note\":\"Which one?\"}"), "blocked")?
+            expect(edit_service(mut host, id, TASKS_SERVICE)?, r#"{"tools":["add","waiting"]}"#)?
+            expect(ask(mut host, "kim", id, "add", r#"{"body":"Hello"}"#), r#"{"changes":1}"#)?
             // Agents write a number as text now and then. Anything else that doesn't fit is refused before the code runs.
-            expect_part(ask(mut host, "kim", id, "read", r#"{"limit":"5"}"#), r#""replies":1"#)?
+            expect(ask(mut host, "kim", id, "waiting", r#"{"limit":"5"}"#), r#"[{"id":1,"body":"Hello"}]"#)?
             for (tool, input, why) in [
-                ("post", r#"{"channel":"general"}"#, "Invalid: missing required field 'body'"), ("post", r#"{"channel":"general","body":5}"#, "Invalid: field 'body' must be a string"),
-                ("read", r#"{"limit":"five"}"#, "Invalid: field 'limit' must be an integer"), ("read", r#"{"limit":0}"#, "Invalid: field 'limit' must be at least 1"),
+                ("add", "{}", "Invalid: missing required field 'body'"), ("add", r#"{"body":5}"#, "Invalid: field 'body' must be a string"),
+                ("waiting", r#"{"limit":"five"}"#, "Invalid: field 'limit' must be an integer"), ("waiting", r#"{"limit":0}"#, "Invalid: field 'limit' must be at least 1"),
             ] { expect(ask(mut host, "kim", id, tool, input), why)? }
             // Someone who may not use it hears that first.
-            expect_part(ask(mut host, "lee", id, "post", "{}"), "Denied: 'post' needs")?
-            let widget = new_widget(mut host, "agent-board", "board", id)?
+            expect_part(ask(mut host, "lee", id, "add", "{}"), "Denied: 'add' needs")?
+            let widget = new_widget(mut host, TASKS_WIDGET, "board", id)?
             expect(ask(mut host, "lee", widget, "widget_render", r#"{"size":"bar"}"#), r#"{"type":"text","text":"1 waiting"}"#)?
-            expect_part(ask(mut host, "kim", widget, "on_action", "{\"id\":\"open:${claim.task.id}\",\"size\":\"small\"}"), "\"open\":\"board?thread=${claim.task.id}\"")?
-            let names = [e.name.clone() for e in host.deliver_events()]
-            assert names.contains("$id.message_posted") && names.contains("$id.task_blocked")
-            let shown_page = host.serve_page(r#"{"method":"GET","path":"/","query":{"channel":"general"},"headers":{},"body":""}"#, Scope { plugin_id: "", thing_id: id.clone(), actor: "kim", caller: CallerInfo { kind: .User } })?
-            expect_part(shown_page.value_json, "Hello")?
+            expect_part(ask(mut host, "kim", widget, "on_action", r#"{"id":"open:1","size":"small"}"#), r#""open":"board?task=1""#)?
+            assert [e.name.clone() for e in host.deliver_events()].contains("$id.added")
+            let shown_page = host.serve_page(r#"{"method":"GET","path":"/","query":{},"headers":{},"body":""}"#, Scope { plugin_id: "", thing_id: id.clone(), actor: "kim", caller: CallerInfo { kind: .User } })?
+            expect_part(shown_page.value_json, "<p>Hello</p>")?
         }
     }
 }
 
-test "the Apple Things install on a device and answer from there" {
+test "a service installs on a device, and answers from there with its helper" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
         provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
-            let all: [(str, str, str); 4] = [
-                ("apple-calendar", "calendars", r#"[{"title":"Lunch","all_day":true,"start":"2026-12-24","end":"2026-12-24"}]"#),
-                ("apple-contacts", "search", ""),
-                ("apple-reminders", "lists", r#"[{"id":"r1","title":"Lunch","due":null}]"#),
-                ("imessage", "chats", ""),
-            ]
-            for (name, tool, drawn) in all {
-                let id = new_thing("device-service", "{\"device\":\"mac\",\"helper\":{\"name\":\"$name\",\"platform\":\"macos\",\"sha256\":\"00\",\"signer\":\"one\"}}")?
-                expect_part(ask(mut host, "kim", id, tool, "{}"), "has no tool or method")?
-                expect_part(ask(mut host, "kim", id, "device_service_install", "{\"code\":${std.json.encode<str>(code_of("things/$name/service.ts")?)}}"), "\"$tool\"")?
-                expect_part(seen_calls()?, r#""kind":"InstallDeviceService""#)?
-                script("device.native.call", r#"{"value":{"ok":1},"logs":["ran"]}"#)?
-                expect(ask(mut host, "kim", id, tool, if tool == "search" { r#"{"query":"kim"}"# } else { "{}" }), r#"{"ok":1}"#)?
-                expect_part(ask(mut host, "kim", id, "device_service_logs", "{}"), r#""line":"ran""#)?
-                if drawn != "" {
-                    for _ in 0..5 { script("device.native.call", "{\"value\":$drawn,\"logs\":[]}")? }
-                    let widget = new_widget(mut host, name, "service", id)?
-                    expect_part(ask(mut host, "lee", widget, "widget_render", r#"{"size":"small"}"#), r#""title":"Lunch""#)?
-                }
-                // The same code, run where `ctx.helper` is real.
-                let grant = Grant { owner: id.clone(), caps: [PluginCap { kind: "device.native", allow: [], targets: [name.clone()], max_bytes: .None }] }
-                script("helper.call", r#"["from helper"]"#)?
-                let bundle = bundle_script("service.ts", code_of("things/$name/service.ts")?)?
-                let logs: Vec<str> = []
-                let fx = Effects.new()
-                let vm = vm_boot(bundle, CALL_TIMEOUT_MS)?
-                let scope = Scope { plugin_id: id.clone(), thing_id: id.clone(), actor: "kim" }
-                let ended = vm_call(mut vm, "thing", "[\"$tool\",{},${call_info(scope)?},\"$id\"]", grant, scope, false, mut fx, mut logs, mut host)?
-                expect(value_of(ended), r#"["from helper"]"#)?
-            }
+            let id = new_thing("device-service", r#"{"device":"mac","helper":{"name":"one-lists","platform":"macos","sha256":"00","signer":"one"}}"#)?
+            expect_part(ask(mut host, "kim", id, "lists", "{}"), "has no tool or method")?
+            expect_part(ask(mut host, "kim", id, "device_service_install", "{\"code\":${std.json.encode<str>(HELPER_SERVICE)}}"), "\"lists\"")?
+            expect_part(seen_calls()?, r#""kind":"InstallDeviceService""#)?
+            script("device.native.call", r#"{"value":{"ok":1},"logs":["ran"]}"#)?
+            expect(ask(mut host, "kim", id, "lists", "{}"), r#"{"ok":1}"#)?
+            expect_part(ask(mut host, "kim", id, "device_service_logs", "{}"), r#""line":"ran""#)?
+            // The same code, run where `ctx.helper` is real.
+            let grant = Grant { owner: id.clone(), caps: [PluginCap { kind: "device.native", allow: [], targets: ["one-lists"], max_bytes: .None }] }
+            script("helper.call", r#"["from helper"]"#)?
+            let bundle = bundle_script("service.ts", HELPER_SERVICE)?
+            let logs: Vec<str> = []
+            let fx = Effects.new()
+            let vm = vm_boot(bundle, CALL_TIMEOUT_MS)?
+            let scope = Scope { plugin_id: id.clone(), thing_id: id.clone(), actor: "kim" }
+            let ended = vm_call(mut vm, "thing", "[\"lists\",{},${call_info(scope)?},\"$id\"]", grant, scope, false, mut fx, mut logs, mut host)?
+            expect(value_of(ended), r#"["from helper"]"#)?
         }
     }
 }

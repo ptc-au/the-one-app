@@ -4,7 +4,7 @@ namespace one.core.server
 // the ones a Thing's code adds.
 
 /// What calling plugins needs.
-priv bundle Hosted = { Base, http.Client, std.sys.Process, one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup }
+priv bundle Hosted = { Base, http.Client, std.sys.Process, one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup, one.core.wasm_host.Wasm }
 
 priv struct CatalogTool {
     name: str

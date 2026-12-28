@@ -42,7 +42,7 @@ priv fn icon_of(token: str, id: str) -> http.Response needs { http.App } { http.
 
 test "a Thing's website icon is for whoever can read the Thing, and is asked for once" {
     provide {
-        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm
         FakeSites([
             site("https://news.example/a", std.bytes.of_str("<html><LINK href='/x.svg' rel=icon><link rel=\"shortcut icon\" href=\"img/i.png?a=1&amp;b=2\"></html>")),
             site("https://news.example/img/i.png?a=1&b=2", small_png(7)),
@@ -99,7 +99,7 @@ test "a Thing's website icon is for whoever can read the Thing, and is asked for
 
 test "looking for an icon never leads to a private address, except to this server from its own address" {
     provide {
-        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm
         FakeSites([
             moved("https://trick.example/", "http://169.254.169.254/latest"), moved("https://trick.example/favicon.ico", "http://127.0.0.1:8080/"),
             moved("https://loop.example/", "/"), moved("https://loop.example/favicon.ico", "/favicon.ico"),
@@ -189,7 +189,7 @@ test "icons are found in messy pages" {
 }
 
 test "the server keeps 256 icons, and lets go of the one that ends first" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?

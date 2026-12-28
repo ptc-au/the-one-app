@@ -25,6 +25,8 @@ pub struct ServerConfig {
     /// The network owner's email. The first start makes their account. With `""` it's the owner the network has already,
     /// or `LOCAL_OWNER` in a new one.
     pub dev_user_email: str
+    /// Whether anyone can open the `.Public` apps of Plugins under `/p/`.
+    pub allow_public: bool = false
 }
 
 /// The largest request the server takes.
@@ -39,7 +41,7 @@ priv const MAX_REPLY: u64 = 67_108_864
 
 /// Runs the server until it's told to stop.
 pub fn serve(cfg: ServerConfig) needs {
-    Base, http.Client, IconSite, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
+    Base, http.Client, IconSite, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, one.core.wasm_host.Wasm,
 } fails { StartError } {
     let addr = try { std.sys.Ipv4Addr.parse(cfg.host)?.bits() } catch { _ => fail StartError { message: "'${cfg.host}' is not an IPv4 address" } }
     let app = AppServer.open(cfg)?
@@ -73,7 +75,7 @@ pub fn serve(cfg: ServerConfig) needs {
 /// Answers requests until a signal comes or `srv`'s handle is shut down. One thread reads and answers the quick
 /// ones, workers do the rest, and plugins' jobs and events have a task of their own.
 pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: std.sys.SignalWatcher) needs {
-    Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
+    Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, one.core.wasm_host.Wasm,
 } fails { StartError } {
     provide { http.SseHub.None, Workers(move app.core.share()) } {
         let workers = if http.WorkerPool.max_workers() < WORKERS { http.WorkerPool.max_workers() } else { WORKERS }
@@ -118,7 +120,7 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
 }
 
 /// Loads the plugins, and fills a new database.
-pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError } {
+pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Process, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError } {
     provide { Services(move app.core.share()) } {
         try {
             load_plugins(app)?

@@ -82,6 +82,11 @@ fn running(r: ScopeRegistry, key: str) -> PluginScope fails { std.NotFound } {
     scope.to_owned()
 }
 
+const MAIN: str = "apps/main/worker.blood"
+fn only(wasm: Vec<u8>) -> Vec<WorkerFile> { [WorkerFile { path: MAIN, wasm: wasm.clone() }] }
+
+fn main_of(r: ScopeRegistry, key: str) -> Module fails { std.NotFound } { running(r, key)?.worker(MAIN) ?? fail std.NotFound {} }
+
 const HEALTHY: str = r#"
 pub fn init(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.db_exec("CREATE TABLE t (n INTEGER)")? }
 pub fn health(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.db_query("SELECT 1")? }
@@ -99,9 +104,9 @@ test "a reload swaps the whole revision, or nothing" {
     provide { std.sys.Host, Wasm, FakeCore } {
         let r = ScopeRegistry {}
         let key = "andre/notes"
-        r.load_or_reload("andre/other", "o1", revision("other")?, PluginMeta {})?
-        r.load_or_reload(key, "v1", revision("one", HEALTHY)?, PluginMeta { tools: ["add"], widgets: ["today"], events: ["thing.created"] })?
-        let v1 = Module { handle: running(r, key)?.server.handle }
+        r.load_or_reload("andre/other", "o1", only(revision("other")?), PluginMeta {})?
+        r.load_or_reload(key, "v1", only(revision("one", HEALTHY)?), PluginMeta { tools: ["add"], widgets: ["today"], events: ["thing.created"] })?
+        let v1 = main_of(r, key)?
 
         let v3 = revision("three", HEALTHY)?
         for (sha, wasm, stage) in [
@@ -109,24 +114,24 @@ test "a reload swaps the whole revision, or nothing" {
             ("sick", revision("sick", SICK)?, ReloadStage.Health),
             ("stuck", revision("stuck", STUCK)?, ReloadStage.Init),
         ] {
-            let .Err(e) = try r.load_or_reload(key, sha, wasm, PluginMeta { tools: ["other"] }) else { assert false; return }
-            assert e.plugin_key == key && e.commit_sha == sha && e.stage == stage && e.file == "server.wasm"
+            let .Err(e) = try r.load_or_reload(key, sha, only(wasm), PluginMeta { tools: ["other"] }) else { assert false; return }
+            assert e.plugin_key == key && e.commit_sha == sha && e.stage == stage && e.file == MAIN
             assert e.cause != .Closed
             if stage == .Health { assert e.cause == .Failed { message: "secret.get isn't allowed" } }
             if stage == .Init { assert e.cause == .OutOfFuel }
             assert running(r, key)?.commit_sha == "v1"
             assert running(r, key)?.tools == ["add"]
-            assert tool(running(r, key)?.server, "revision")? == "\"one\""
+            assert tool(main_of(r, key)?, "revision")? == "\"one\""
         }
 
-        r.load_or_reload(key, "v3", v3, PluginMeta { tools: ["add", "remove"] })?
+        r.load_or_reload(key, "v3", only(v3), PluginMeta { tools: ["add", "remove"] })?
         assert running(r, key)?.commit_sha == "v3"
         assert running(r, key)?.tools == ["add", "remove"]
         assert running(r, key)?.widgets.is_empty()
-        assert tool(running(r, key)?.server, "revision")? == "\"three\""
+        assert tool(main_of(r, key)?, "revision")? == "\"three\""
         assert (try tool(v1, "revision")) == .Err(.Closed)
         assert !v1.close()
-        assert tool(running(r, "andre/other")?.server, "revision")? == "\"other\""
+        assert tool(main_of(r, "andre/other")?, "revision")? == "\"other\""
 
         assert r.unload(key)
         assert !r.unload(key)
@@ -135,10 +140,26 @@ test "a reload swaps the whole revision, or nothing" {
     }
 }
 
+test "the workers of a Plugin come and go together" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let r = ScopeRegistry {}
+        let (one, two, sick) = (revision("one")?, revision("two")?, revision("sick", SICK)?)
+        r.load_or_reload("a/b", "v1", [WorkerFile { path: "a", wasm: one.clone() }, WorkerFile { path: "b", wasm: two.clone() }], PluginMeta {})?
+        let .Err(e) = try r.load_or_reload("a/b", "v2", [WorkerFile { path: "a", wasm: two }, WorkerFile { path: "b", wasm: sick }], PluginMeta {}) else { assert false; return }
+        assert e.stage == .Health && e.file == "b"
+        let scope = running(r, "a/b")?
+        assert scope.commit_sha == "v1" && scope.worker("c").is_none()
+        for (path, name) in [("a", "one"), ("b", "two")] { assert tool(scope.worker(path) ?? fail std.NotFound {}, "revision")? == "\"$name\"" }
+        r.load_or_reload("a/b", "v3", [WorkerFile { path: "a", wasm: one }], PluginMeta {})?
+        assert running(r, "a/b")?.workers.len() == 1 && (try tool(scope.worker("b") ?? fail std.NotFound {}, "revision")) == .Err(.Closed)
+        assert r.unload("a/b")
+    }
+}
+
 test "a screen that can't be used keeps the revision out" {
     provide { std.sys.Host, Wasm, FakeCore } {
         let r = ScopeRegistry {}
-        let server = revision("one")?
+        let server = only(revision("one")?)
         let screen = built("ui", std.sys.Fs.read_text("$RUNTIME/example/counter.blood")?)?
         r.load_or_reload("a/b", "v1", server, PluginMeta { screens: [ScreenFile { name: "main", wasm: screen }] })?
         let .Err(e) = try r.load_or_reload("a/b", "v2", server, PluginMeta { screens: [ScreenFile { name: "main", wasm: [1, 2] }] }) else { assert false; return }

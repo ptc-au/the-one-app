@@ -1,0 +1,490 @@
+namespace one.core.server
+
+// Runs the Plugins that groups have pinned: it reads their files at the commit that was signed, keeps their databases up to date,
+// and runs the server side of their apps and widgets as WebAssembly.
+//
+// A new commit takes the place of the running one as a whole. When anything of it doesn't work, the database goes back to how it
+// was, the running one stays, and the reason is one of the faults that people see on their Home Screen.
+//
+// A Plugin has one database, so its code runs for one group: the first that had it.
+
+/// A commit of a Plugin that runs.
+priv struct Revision {
+    pin: one.core.federation.PluginPin,
+    /// The files that say which apps and widgets it has.
+    files: Vec<one.core.federation.MatchedFile>,
+    hosts: Vec<str>,
+    /// The path of its database, or `""`.
+    db: str,
+}
+
+priv struct RunningPlugin {
+    group_id: str,
+    now: Option<Revision> = .None,
+    /// Has the workers of `now`.
+    scopes: one.core.wasm_host.ScopeRegistry,
+    /// The commit that was tried last. It's another one than that of `now` when it didn't work.
+    tried: str = "",
+    fault: Option<one.core.plugins.WorkspaceFault> = .None,
+    logs: Vec<str> = [],
+    /// The calls that are in it now.
+    calls: u64 = 0,
+    /// Whether a new commit is being put in. New calls wait for that, and it waits for the running ones.
+    is_swapping: bool = false,
+}
+
+priv struct EngineState {
+    /// By `<owner>/<repo>`.
+    running: Map<str, RunningPlugin> = Map.new(),
+    /// The files of the trees that were read last. A tree never changes, so neither do they.
+    files: Map<str, Vec<one.core.federation.SourceFile>> = Map.new(),
+    /// Whether the pins may have changed since `refresh_plugins` last looked.
+    is_stale: bool = true,
+}
+
+/// Never take another lock while holding `state`, and never hold it while running code or git.
+pub linear struct PluginEngine {
+    priv state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    /// Whoever puts in new commits has this. Take it before `Core.repo_turn` or after it's given back, never inside.
+    priv refreshing: std.sync.Shared<std.sync.Semaphore>,
+}
+
+priv const MAX_CACHED_TREES: u64 = 200
+priv const MAX_LOG_LINES: u64 = 100
+priv const MAX_LOG_LINE: u64 = 2000
+
+pub fn PluginEngine.new() -> PluginEngine { PluginEngine { state: std.sync.Shared.new_mutex(EngineState {}), refreshing: std.sync.Shared.new(std.sync.Semaphore.new(1)) } }
+
+pub fn PluginEngine.share(e: PluginEngine) -> PluginEngine { PluginEngine { state: e.state.share(), refreshing: e.refreshing.share() } }
+
+/// Gives up one handle. The modules stay in memory until the server's process ends, which is right after the last one.
+pub fn PluginEngine.release(move e: PluginEngine) {
+    let PluginEngine { state, refreshing } = move e
+    std.sync.Shared.release_mutex(move state)
+    std.sync.Shared.release(move refreshing)
+}
+
+priv fn engine_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> PluginEngine {
+    std.sync.Shared.with_mutex<Core, PluginEngine>(core, |mut c: Core| -> PluginEngine { c.engine.share() })
+}
+
+pub fn PluginEngine.with<R>(e: PluginEngine, f: |mut EngineState| -> R from { f }) -> R from { f } { std.sync.Shared.with_mutex<EngineState, R>(e.state, f) }
+
+/// Changes what's there of a running Plugin, if anything.
+pub fn PluginEngine.change(e: PluginEngine, key: str, f: |mut RunningPlugin|) {
+    e.with(|mut s: EngineState| {
+        let .Some(p) = s.running.remove(key) else { return }
+        f(mut p)
+        s.running.insert(key.clone(), p)
+    })
+}
+
+priv fn plugin_key_of(pin: one.core.federation.PluginPin) -> str { "${pin.owner}/${pin.repo}" }
+
+// --- Files ---
+
+/// The files of a Plugin that match `patterns`, and its `plugin.blood`.
+pub fn PluginEngine.files(
+    e: PluginEngine, found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)>, data_dir: str, pin: one.core.federation.PluginPin, patterns: Vec<str>,
+) -> Result<Vec<one.core.federation.SourceFile>, one.core.federation.LoadError> needs { one.core.repos.Git } {
+    let key = "${plugin_key_of(pin)} ${pin.tree_sha}"
+    let known = e.with(|mut s: EngineState| -> Option<Vec<one.core.federation.SourceFile>> { s.files.lookup(key) })
+    if known is .Some(files) { return .Ok(files.clone()) }
+    let wanted = patterns.clone()
+    wanted.push(one.core.plugins.PLUGIN_FILE.clone())
+    let read = plugin_files(found, data_dir, pin, wanted)
+    if read is .Ok(files) {
+        e.with(|mut s: EngineState| {
+            if s.files.len() >= MAX_CACHED_TREES { s.files = Map.new() }
+            s.files.insert(key.clone(), files.clone())
+        })
+    }
+    read
+}
+
+/// What `plugin.blood` says, or nothing much without one.
+pub fn PluginEngine.info(
+    e: PluginEngine, found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)>, data_dir: str, pin: one.core.federation.PluginPin,
+) -> one.core.plugins.PluginInfo needs { one.core.repos.Git } fails { one.core.plugins.ConfigError } {
+    if e.files(found, data_dir, pin, all_patterns()) is .Ok(files) {
+        for f in files { if f.path == one.core.plugins.PLUGIN_FILE { return one.core.plugins.parse_plugin(f.content)? } }
+    }
+    one.core.plugins.PluginInfo { id: plugin_key_of(pin), name: pin.repo.clone(), icon: "", hosts: [] }
+}
+
+priv fn all_patterns() -> Vec<str> {
+    let out: Vec<str> = []
+    for r in one.core.plugins.all_path_rules() { for p in r.patterns { if !out.contains(p) { out.push(p.clone()) } } }
+    out
+}
+
+// --- Putting in new commits ---
+
+/// What a commit needs to run, all compiled and read.
+priv struct Prepared { revision: Revision, workers: Vec<one.core.wasm_host.WorkerFile>, migrations: Vec<(str, str)> }
+
+/// What `scope.json` beside a Plugin's database says: whose data it is, and the last commit that worked.
+@derive(std.Json)
+priv struct ScopeFile { group_id: str, branch: str, commit: str, tree: str }
+
+/// The Plugins that groups have, each with the group that it runs for.
+priv struct Attached { group_id: str, pin: one.core.federation.PluginPin, repo: one.core.store.Repo }
+
+/// Brings what runs in line with what groups have pinned now. It's quick when nothing changed.
+priv fn refresh_plugins(app: AppServer) needs { Hosted } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let things = blood_things_of(app.core)
+    defer BloodThings.release(move things)
+    std.sync.Shared.with<std.sync.Semaphore, ()>(engine.refreshing, |s: std.sync.Semaphore| { s.acquire(1) })
+    defer std.sync.Shared.with<std.sync.Semaphore, ()>(engine.refreshing, |s: std.sync.Semaphore| { s.release(1) })
+    // Whoever changes a pin from here on sets it again.
+    engine.with(|mut s: EngineState| { s.is_stale = false })
+    let (attached, data_dir, tools) = app.with_core(|mut c: Core| -> (Vec<Attached>, str, BloodTools) {
+        (c.attached_plugins() ?? [], c.cfg.data_dir.clone(), c.memory.blood_tools.clone())
+    })
+
+    let chosen: Vec<Attached> = []
+    for a in attached {
+        let key = plugin_key_of(a.pin)
+        if chosen.any({ (o: Attached) -> bool => plugin_key_of(o.pin) == key }) { continue }
+        // The data of the group that had it first is never shown to another one.
+        let owner = read_scope_file(data_dir, key)
+        if owner is .Some(f) && f.group_id != a.group_id { continue }
+        chosen.push(a.clone())
+    }
+    let has_changed = false
+    let known = engine.with(|mut s: EngineState| -> Vec<str> { [k.clone() for k in s.running.keys_view()] })
+    for key in known.clone() {
+        if chosen.any({ (a: Attached) -> bool => plugin_key_of(a.pin) == key }) { continue }
+        engine.begin_swap(key)
+        engine.with(|mut s: EngineState| { if s.running.remove(key) is .Some(old) { let _ = old.scopes.unload(key) } })
+        has_changed = true
+    }
+    for a in chosen {
+        let key = plugin_key_of(a.pin)
+        let is_known = engine.with(|mut s: EngineState| -> bool {
+            if s.running.get_view(key) is .Some(p) { return p.tried == a.pin.commit_sha && p.group_id == a.group_id }
+            s.running.insert(key.clone(), RunningPlugin { group_id: a.group_id.clone(), scopes: one.core.wasm_host.ScopeRegistry.new() })
+            false
+        })
+        if is_known { continue }
+        has_changed = true
+        let wrong = try start_revision(app, engine, things, tools, data_dir, a)
+        engine.change(key, |mut p: RunningPlugin| {
+            p.tried = a.pin.commit_sha.clone()
+            p.fault = match wrong { .Ok(_) => .None, .Err(f) => .Some(f.clone()) }
+        })
+        // After a restart there is nothing running to fall back on, but the last commit that worked is still in the repo.
+        if wrong is .Err(_) && engine.revision(key) is .None && read_scope_file(data_dir, key) is .Some(f) && !f.commit.is_empty() && f.commit != a.pin.commit_sha {
+            let before = Attached { pin: one.core.federation.PluginPin { branch: f.branch.clone(), commit_sha: f.commit.clone(), tree_sha: f.tree.clone(), ..a.pin.clone() }, ..a.clone() }
+            let _ = try start_revision(app, engine, things, tools, data_dir, before)
+        }
+    }
+    if has_changed { app.with_core(|mut c: Core| { c.changed() }) }
+}
+
+/// The signed pins of all groups, those attached first in front.
+pub fn Core.attached_plugins(mut c: Core) -> Vec<Attached> needs { Base } fails { Fault } {
+    let (groups, repos) = try { (c.store.list_groups()?, c.store.list_repos()?) } catch { e => fail store_fault(e) }
+    let found: Vec<(i64, Attached)> = []
+    for g in groups {
+        for p in c.plugins_in(g.id)? {
+            for r in repos {
+                if r.id != p.repo_id { continue }
+                let pin = c.pin_of(g.name, r, p.pin, false)?
+                if pin.signed { found.push((p.created_at, Attached { group_id: g.id.clone(), pin, repo: r.clone() })) }
+            }
+        }
+    }
+    found.sort_by({ (a: (i64, Attached), b: (i64, Attached)) -> std.Ordering => a.0.cmp(b.0) })
+    [a.clone() for (_, a) in found]
+}
+
+priv fn now_in(p: Option<RunningPlugin>) -> Option<Revision> { match p { .Some(x) => match x.now { .Some(r) => .Some(r.clone()), .None => .None }, .None => .None } }
+
+pub fn PluginEngine.revision(e: PluginEngine, key: str) -> Option<Revision> {
+    let now = e.with(|mut s: EngineState| -> Option<Revision> { now_in(s.running.lookup(key)) })
+    now.clone()
+}
+
+/// Waits until nobody is in the Plugin's code, and keeps new calls out until `end_swap`.
+pub fn PluginEngine.begin_swap(e: PluginEngine, key: str) needs { std.sys.Clock } {
+    e.change(key, |mut p: RunningPlugin| { p.is_swapping = true })
+    while e.with(|mut s: EngineState| -> bool { if s.running.get_view(key) is .Some(p) { p.calls > 0 } else { false } }) { std.sys.Clock.sleep(std.time.millis(5)) }
+}
+
+pub fn PluginEngine.end_swap(e: PluginEngine, key: str) { e.change(key, |mut p: RunningPlugin| { p.is_swapping = false }) }
+
+/// Puts a commit in the place of the one that runs, or fails and leaves everything as it was.
+priv fn start_revision(
+    app: AppServer, engine: PluginEngine, things: BloodThings, tools: BloodTools, data_dir: str, a: Attached,
+) needs { Hosted } fails { one.core.plugins.WorkspaceFault } {
+    let key = plugin_key_of(a.pin)
+    let ready = prepare(engine, things, tools, data_dir, a.pin, a.repo)?
+    let folder = plugin_folder(data_dir, key)
+    engine.begin_swap(key)
+    defer engine.end_swap(key)
+    if ready.workers.is_empty() && ready.revision.db.is_empty() {
+        engine.change(key, |mut p: RunningPlugin| { let _ = p.scopes.unload(key); p.now = .Some(ready.revision.clone()) })
+        return
+    }
+    let db = ready.revision.db.clone()
+    let kept = "${db}.before"
+    let said = ScopeFile { group_id: a.group_id.clone(), branch: a.pin.branch.clone(), commit: a.pin.commit_sha.clone(), tree: a.pin.tree_sha.clone() }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        // From here on the data is this group's, also when this commit doesn't work.
+        if read_scope_file(data_dir, key) is .None { write_scope_file(data_dir, key, ScopeFile { commit: "", tree: "", ..said.clone() })? }
+        if !db.is_empty() { copy_db(db, kept)? }
+    } catch { std.sys.IoError { .. } => fail engine_fault(a.pin, "", "data", "the server can't write to the folder of this Plugin") }
+    defer { if !db.is_empty() { remove_db(kept) } }
+    // Nobody is in the code now, so all that changed since the copy is what this did.
+    errdefer { if !db.is_empty() { let _ = try copy_db(kept, db) } }
+    let at_file = ""
+    try { if !db.is_empty() { migrate_plugin_db(db, ready.migrations, mut at_file)? } } catch { Fault { message, .. } => fail engine_fault(a.pin, at_file, "data", message) }
+
+    if ready.workers.is_empty() {
+        engine.change(key, |mut p: RunningPlugin| { let _ = p.scopes.unload(key) })
+    } else {
+        // Its `init` can ask for things, which takes the engine's lock.
+        let scopes = one.core.wasm_host.ScopeRegistry.new()
+        engine.change(key, |mut p: RunningPlugin| { std.mem.swap(mut p.scopes, mut scopes) })
+        defer engine.change(key, |mut p: RunningPlugin| { std.mem.swap(mut p.scopes, mut scopes) })
+        let call = WorkerCall { key: key.clone(), group_id: a.group_id.clone(), hosts: ready.revision.hosts.clone(), db: db.clone(), automations: "[]" }
+        provide { PluginHost(move app.core.share(), call) } {
+            try { scopes.load_or_reload(key, a.pin.commit_sha, ready.workers, one.core.wasm_host.PluginMeta {})? } catch {
+                one.core.wasm_host.ReloadError { file, cause, .. } => fail engine_fault(a.pin, file, "apps", cause.message()),
+            }
+        }
+    }
+    // Without it, a restart only has the newest commit to try.
+    let _ = try write_scope_file(data_dir, key, said)
+    engine.change(key, |mut p: RunningPlugin| { p.now = .Some(ready.revision.clone()) })
+}
+
+priv fn engine_fault(pin: one.core.federation.PluginPin, path: str, plugin_id: str, error: str) -> one.core.plugins.WorkspaceFault {
+    one.core.plugins.WorkspaceFault { group: pin.group.clone(), owner: pin.owner.clone(), repo: pin.repo.clone(), path: path.clone(), plugin_id: plugin_id.clone(), error: error.clone() }
+}
+
+/// Reads and compiles all that a commit needs, without changing anything.
+priv fn prepare(
+    engine: PluginEngine, things: BloodThings, tools: BloodTools, data_dir: str, pin: one.core.federation.PluginPin, repo: one.core.store.Repo,
+) -> Prepared needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { one.core.plugins.WorkspaceFault } {
+    let found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = [(pin.clone(), repo.clone())]
+    // A pin to look at has no signature. Whoever asked for it was checked before.
+    let look = one.core.federation.Preview { group: pin.group.clone(), owner: pin.owner.clone(), repo: pin.repo.clone(), branch: pin.branch.clone(), commit_sha: pin.commit_sha.clone(), tree_sha: pin.tree_sha.clone() }
+    let view = try { one.core.federation.federate_preview("", [pin.clone()], look, one.core.plugins.all_path_rules(), { p, patterns => engine.files(found, data_dir, p, patterns) })? } catch { _ => fail engine_fault(pin, "", "", "this Plugin can't be read") }
+    if !view.faults.is_empty() { fail engine_fault(pin, "", "", view.faults[0].error) }
+    let info = engine.info(found, data_dir, pin) catch { e => fail engine_fault(pin, one.core.plugins.PLUGIN_FILE, "", e.describe()) }
+    // What can't be read is a fault of the file already, and the others still count.
+    let w = one.core.plugins.evaluate_federated(view)
+    let paths: Vec<str> = []
+    for a in w.apps { if a.item.app.target == one.core.plugins.CORE_TARGET && !a.item.app.worker.is_empty() && !paths.contains(a.item.app.worker) { paths.push(a.item.app.worker.clone()) } }
+    for x in w.widgets { if !paths.contains(x.item.entry) { paths.push(x.item.entry.clone()) } }
+    let workers: Vec<one.core.wasm_host.WorkerFile> = []
+    for path in paths {
+        let wasm = try { std.sys.Fs.read(build_plugin_worker(things, tools, data_dir, read_pinned(data_dir, pin, repo, path, "apps")?)?)? } catch {
+            std.sys.IoError { .. } => fail engine_fault(pin, path, "apps", "the compiled code can't be read"),
+            Fault { message, .. } => fail engine_fault(pin, path, "apps", message),
+            one.core.plugins.WorkspaceFault { group, owner, repo, path, plugin_id, error } => fail one.core.plugins.WorkspaceFault { group, owner, repo, path, plugin_id, error },
+        }
+        workers.push(one.core.wasm_host.WorkerFile { path: path.clone(), wasm })
+    }
+
+    if w.data.len() > 1 { fail engine_fault(pin, w.data[1].source.path, "data", "a Plugin has one database, and this one has ${w.data.len()}") }
+    let (db, migrations): (str, Vec<(str, str)>) = ("", [])
+    if !w.data.is_empty() {
+        let d = w.data[0].clone()
+        db = std.path.join(plugin_folder(data_dir, plugin_key_of(pin)), "${if d.id == plugin_key_of(pin) { pin.repo.clone() } else { after(d.id, "${plugin_key_of(pin)}:") }}.sqlite")
+        for path in d.item.migrations { migrations.push((path.clone(), read_pinned(data_dir, pin, repo, path, "data")?)) }
+    }
+    Prepared { revision: Revision { pin: pin.clone(), files: view.files.clone(), hosts: info.hosts.clone(), db }, workers, migrations }
+}
+
+/// The text of any file at the commit of `pin`. `plugin_id` is whose fault it is when that doesn't work.
+priv fn read_pinned(data_dir: str, pin: one.core.federation.PluginPin, repo: one.core.store.Repo, path: str, plugin_id: str) -> str needs { one.core.repos.Git } fails { one.core.plugins.WorkspaceFault } {
+    try { one.core.repos.read_file(spec_of(repo)?, repo_cache(data_dir, repo.owner, repo.name), pin.tree_sha, path)? } catch {
+        one.core.repos.RepoError.Git { .. } => fail engine_fault(pin, path, plugin_id, "this file can't be read"),
+        Fault { message, .. } => fail engine_fault(pin, path, plugin_id, message),
+        e => fail engine_fault(pin, path, plugin_id, e.describe()),
+    }
+}
+
+// --- Data ---
+
+priv const SCOPE_FILE: str = "scope.json"
+
+priv fn plugin_folder(data_dir: str, key: str) -> str { "${data_dir}/plugin-data/${key}" }
+
+priv fn read_scope_file(data_dir: str, key: str) -> Option<ScopeFile> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(plugin_folder(data_dir, key), SCOPE_FILE)) ?? return .None
+    try std.json.decode<ScopeFile>(text)
+}
+
+priv fn write_scope_file(data_dir: str, key: str, f: ScopeFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(plugin_folder(data_dir, key), SCOPE_FILE), std.bytes.of_str(std.json.encode<ScopeFile>(f)))?
+}
+
+/// SQLite's file, and what it keeps beside it.
+priv const DB_PARTS: [str; 3] = ["", "-wal", "-shm"]
+
+priv fn remove_db(path: str) needs { std.sys.Fs } { for part in DB_PARTS { let _ = try std.sys.Fs.remove("${path}${part}") } }
+
+/// Makes `to` the same as `from`, which nobody may be using. That includes not being there.
+priv fn copy_db(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    remove_db(to)
+    for part in DB_PARTS { if std.sys.Fs.exists("${from}${part}")? { let _ = std.sys.Fs.copy_file("${from}${part}", "${to}${part}")? } }
+}
+
+/// Runs the SQL files that didn't run yet, all or none of them. `at` is the one it's at.
+priv fn migrate_plugin_db(path: str, files: Vec<(str, str)>, mut at: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Fault } {
+    try {
+        let db = open_db(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS one_migrations (path TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL, applied_at INTEGER NOT NULL)")?
+        let done_before: Map<str, str> = Map.new()
+        for r in db.query("SELECT path, hash FROM one_migrations")?.rows { done_before.insert(cell(r, 0), cell(r, 1)) }
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        for (name, sql) in files {
+            at = name.clone()
+            let hash = hash_of(sql)
+            if done_before.lookup(name) is .Some(old) {
+                if old != hash { fail bad_request("this file ran before it was changed. Put it back, and make the change in a new file") }
+                continue
+            }
+            let _ = try { db.exec(sql)? } catch { e => fail sql_fault(e, sql) }
+            if !db.is_in_transaction() { fail bad_request("a migration can't have BEGIN, COMMIT or ROLLBACK in it") }
+            let _ = db.exec_params("INSERT INTO one_migrations(path, hash, applied_at) VALUES(?,?,?)", [text(name), text(hash), bsqlite.OwnedVal.Int(now_ms())])?
+        }
+        let _ = db.exec("COMMIT")?
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail db_fault(e),
+    }
+}
+
+// --- What the code gets ---
+
+/// What a call is for, and what its code may reach.
+priv struct WorkerCall {
+    key: str,
+    group_id: str,
+    hosts: Vec<str>,
+    db: str,
+    /// The caller's automations, as a JSON list.
+    automations: str,
+}
+
+/// Answers the code of one Plugin, for one call. It takes Core's lock for a moment at a time.
+priv layer PluginHost(move handle: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall): one.core.wasm_host.WasmHost needs { Base, http.Client, std.sys.Process } {
+    let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
+    defer release_core(move core)
+
+    fn ask(name: str, input_json: str) -> str fails { one.core.wasm_host.Refused } {
+        try { answer_worker(core, call, name, input_json)? } catch { one.core.plugin_host.HostError { message, .. } => fail one.core.wasm_host.Refused { message } }
+    }
+}
+
+priv fn answer_worker(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, name: str, input_json: str) -> str needs { Base, http.Client, std.sys.Process } fails { one.core.plugin_host.HostError } {
+    let input = object_of(input_json)
+    match name {
+        "db.query" => {
+            let sql = text_or(input, "sql", "")
+            one.core.plugin_host.need_read_only(sql)?
+            try { query_file(call.need_db()?, sql, raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }
+        },
+        "db.exec" => {
+            let changed = try { exec_file(call.need_db()?, text_or(input, "sql", ""), raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }
+            // Screens that show this data ask for it again.
+            if changed > 0 { with_lock(core, |mut c: Core| { c.changed() }) }
+            "${changed}"
+        },
+        "secret.get" => {
+            let wanted = text_or(input, "name", "")
+            let has = with_lock(core, |mut c: Core| -> bool { (try c.store.get_vault_secret(call.group_id, call.key, wanted)) is .Ok(_) })
+            if !has { fail one.core.plugin_host.HostError.not_found("'${wanted}' isn't connected yet") }
+            quoted(call.handle_of(wanted))
+        },
+        "http.fetch" => {
+            let scope = one.core.plugin_host.Scope { plugin_id: call.key.clone(), thing_id: "", actor: "" }
+            provide { VaultSecrets(move core.share(), call) } { one.core.plugin_host.blood_fetch(call.grant()?, scope, input_json)? }
+        },
+        "connected.list" => {
+            let mine = with_lock(core, |mut c: Core| -> Vec<one.core.store.VaultSecret> { c.store.list_vault_secrets(call.group_id) ?? [] })
+            json_list(["{\"name\":${quoted(s.name)},\"type\":${quoted(s.kind)},\"title\":${quoted(s.account_label)}}" for s in mine if s.plugin_key == call.key])
+        },
+        "call" => match (text_or(input, "connection", ""), text_or(input, "tool", "")) {
+            ("automations", "list") => call.automations.clone(),
+            (to, tool) => fail one.core.plugin_host.HostError.not_found("nothing here answers '${tool}' of '${to}' yet"),
+        },
+        "log" => {
+            let line = text_or(input, "line", "")
+            let engine = engine_of(core)
+            defer PluginEngine.release(move engine)
+            engine.change(call.key, |mut p: RunningPlugin| {
+                if p.logs.len() >= MAX_LOG_LINES { p.logs = p.logs[1..p.logs.len()].to_vec() }
+                p.logs.push(line[0..line.floor_char_boundary(std.num.min(line.len(), MAX_LOG_LINE))].clone())
+            })
+            "null"
+        },
+        _ => fail one.core.plugin_host.HostError.not_found("Core has no '${name}'"),
+    }
+}
+
+pub fn WorkerCall.need_db(call: WorkerCall) -> str fails { Fault } { if call.db.is_empty() { fail not_found("this Plugin has no database: add one in data/") } else { call.db.clone() } }
+
+/// The rules of `hosts` in `plugin.blood`, where `api.example.com/v1` allows all below that path.
+pub fn WorkerCall.rules(call: WorkerCall) -> Vec<one.core.crypto.AllowRule> {
+    [match try std.text.split_once(h, "/") {
+        .Ok(at) => one.core.crypto.AllowRule { host: std.text.ascii_lower_str(at.before), path_prefix: "/${at.after}" },
+        .Err(_) => one.core.crypto.AllowRule { host: std.text.ascii_lower_str(h), path_prefix: "/" },
+    } for h in call.hosts]
+}
+
+pub fn WorkerCall.grant(call: WorkerCall) -> one.core.plugin_host.Grant fails { one.core.plugin_host.HostError } {
+    let allow = try { [host_rule(r)? for r in call.rules()] } catch { f => fail host_error(f) }
+    one.core.plugin_host.Grant { owner: call.key.clone(), caps: [one.core.plugin_host.PluginCap { kind: "http.fetch", allow, targets: [], max_bytes: .None }] }
+}
+
+/// What the code gets in place of a secret. It names the secret and nothing more, so one from another Plugin is of no use.
+pub fn WorkerCall.handle_of(call: WorkerCall, name: str) -> str needs { one.core.crypto.Sodium } {
+    "__secret_${one.core.crypto.sha256_hex(std.bytes.of_str(std.json.encode<Vec<str>>([call.group_id.clone(), call.key.clone(), name.clone()])))[0..16]}_0__"
+}
+
+/// Opens the secrets of one Plugin, only while a request that has them in it goes out. They can go only to its `hosts`.
+priv layer VaultSecrets(move handle: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall): one.core.plugin_host.SecretLookup needs { Base, std.sys.Process } {
+    let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
+    defer release_core(move core)
+
+    fn handle(_scope: one.core.plugin_host.Scope, name: str) -> Option<str> { .Some(call.handle_of(name)) }
+    fn open(_scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> fails { one.core.plugin_host.HostError } {
+        let (mine, key) = with_lock(core, |mut c: Core| -> (Vec<one.core.store.VaultSecret>, one.core.crypto.KeyPair) { (c.store.list_vault_secrets(call.group_id) ?? [], c.vault_key.clone()) })
+        for s in mine {
+            if s.plugin_key != call.key || call.handle_of(s.name) != handle { continue }
+            let value = one.core.vault.open_secret(key.secret_key, sealed_of(s)) catch { _ => fail one.core.plugin_host.HostError.failed("'${s.name}' can't be opened. Give it again in Settings") }
+            return .Some(one.core.plugin_host.SecretGrant { value: std.bytes.of_str(value), allow: call.rules() })
+        }
+        .None
+    }
+}
+
+// --- Calls ---
+
+/// Counts a call in, so that no new commit is put in under it. `leave` counts it out.
+pub fn PluginEngine.enter(e: PluginEngine, key: str) -> Option<(str, Revision, Option<one.core.wasm_host.PluginScope>)> needs { std.sys.Clock } {
+    loop {
+        let (waits, found) = e.with(|mut s: EngineState| -> (bool, Option<(str, Revision, Option<one.core.wasm_host.PluginScope>)>) {
+            let .Some(p) = s.running.remove(key) else { return (false, .None) }
+            defer s.running.insert(key.clone(), p)
+            if p.is_swapping { return (true, .None) }
+            let .Some(now) = now_in(.Some(p.clone())) else { return (false, .None) }
+            p.calls += 1
+            (false, .Some((p.group_id.clone(), now, if p.scopes.get(key) is .Some(x) { .Some(x.to_owned()) } else { .None })))
+        })
+        if !waits { return found.clone() }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+pub fn PluginEngine.leave(e: PluginEngine, key: str) { e.change(key, |mut p: RunningPlugin| { p.calls -= 1 }) }

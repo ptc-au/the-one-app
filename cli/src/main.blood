@@ -5,7 +5,8 @@ const USAGE: str = "one: the One App
 
 Run things
   one serve                         Run the server
-      --host 127.0.0.1  --port 8780  --data-dir DIR  --plugins ./plugins  --things ./things
+      --host 127.0.0.1  --port 8780  --data-dir DIR  --plugins ./plugins  --things DIR
+      --allow-public                Let anyone open the public apps of signed Plugins, without signing in
       --dev-email EMAIL             The owner's email. Without it, whoever owns the data folder's network already
       --oidc-issuer URL  --oidc-client-id ID
   one device [run]                  Put this device online and run its commands
@@ -54,8 +55,11 @@ Backups
       --out DIR                     Where to, instead of backups/<time> in the data folder
 
 Moving
-  one import-v1 [--dry-run]         Copy the board, AGENTS.md and skills from the first version
-      --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
+  one move-to-repos                 Put your AGENTS.md, skills, links, services and widgets in a git repo of your own, and add the
+                                    Plugins to start with. Stop the server first
+      --data-dir DIR                The server's data folder
+      --repos-dir DIR               Where the repos go, instead of repos in the data folder
+      --starters ./starters         The Plugins to start with
 
 Commands that talk to a server take --server URL, --token TOKEN and --token-file FILE, or ONE_SERVER and
 ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use http://127.0.0.1:8780, and the token from `one login` or the one its
@@ -65,14 +69,14 @@ A device keeps its files in ~/.local/share/one-v2-device, or in ONE_DATA_DIR whe
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
     std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
-    std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes,
+    std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes,
 }
 
 fn main() -> u8 {
     provide {
         std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.SystemProcess, std.sys.Clock.Live
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.tasks.PoolTasks, std.os.Libc
-        pty.PtySys, one.core.crypto.Sodium, FileModes
+        pty.PtySys, one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes
     } {
         provide { http.DnsLookup } {
             std.sys.Process.ignore_sigpipe()
@@ -130,7 +134,7 @@ priv fn commands() -> Vec<Command> {
         Command { name: "backup", values: "data-dir out" },
         Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
-        Command { name: "import-v1", values: "device-dir v1-bin workspace board-id", switches: "dry-run" },
+        Command { name: "move-to-repos", values: "data-dir repos-dir starters" },
     ]
 }
 
@@ -178,6 +182,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
     }
     // `Args.server_url` makes sure that plain http stays on this computer or inside Tailscale.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        if a.command == "move-to-repos" { return move_to_repos(a)? }
         if a.command == "login" { return login(a)? }
         let s = match a.get("code") { .Some(code) => a.sign_in_with_code(code)?, .None => a.server()? }
         provide { LiveApi(s.url.clone(), s.token) } { run_online(a, s.url)? }
@@ -198,10 +203,6 @@ priv fn run_online(a: Args, url: str) needs { System, http.Client, Api, Mail } f
         "device approve" => decide_device(a.need(0, "the device's id")?, true)?,
         "device revoke" => decide_device(a.need(0, "the device's id")?, false)?,
         "connect google" => connect_google(a)?,
-        "import-v1" => {
-            let program = a.get("v1-bin") ?? "one"
-            provide { OldCli(program) } { import_v1(a)? }
-        },
         "status" => status(url)?,
         "ls" => list_things(a.word(0))?,
         "call" => run_tool(a.need(0, "a tool's name")?, a.word(1))?,
@@ -251,7 +252,7 @@ priv fn sign_own_helpers(a: Args) needs { System } fails { Failure } {
 }
 
 priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
-    let a = Args.parse(line, ["host", "port", "data-dir", "plugins", "things", "dev-email", "oidc-issuer", "oidc-client-id"], [])?
+    let a = Args.parse(line, ["host", "port", "data-dir", "plugins", "things", "dev-email", "oidc-issuer", "oidc-client-id"], ["allow-public"])?
     if !a.words.is_empty() { fail Failure { message: "'one serve' takes only options" } }
     let port = a.get("port") ?? "8780"
     let number = std.text.parse_u64(port) ?? 65_536
@@ -260,8 +261,8 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
     keep_server_private(data_dir)?
     let cfg = one.core.server.ServerConfig {
         host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir
-        plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: full_path(a.get("things") ?? "./things")?
-        oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? ""
+        plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: if a.get("things") is .Some(dir) { full_path(dir)? } else { "" }
+        oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? "", allow_public: a.has("allow-public")
     }
     // The icons of websites have a client for public addresses and one for this server's own.
     provide { http.Client.Reactor(one.core.server.OWN_ICONS) } { provide { one.core.server.IconSite.Own } {

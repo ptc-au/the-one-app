@@ -9,6 +9,23 @@ pub struct HomePayload {
     pub pages: Vec<HomePage>,
     /// Every app that this person can open.
     pub app_library: Vec<HomeTile>,
+    /// Every widget that this person can put on a Home Screen.
+    pub widgets: Vec<HomeWidget>,
+    /// What's left out, and why.
+    pub faults: Vec<WorkspaceFault>,
+    /// The `revision` of the view that this was made from.
+    pub revision: str,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomeWidget {
+    pub id: str,
+    /// The Group that it's from.
+    pub group: str,
+    pub name: str,
+    /// `small`, `medium` or `large`.
+    pub sizes: Vec<str>,
+    pub refresh_seconds: i64,
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -51,7 +68,12 @@ pub struct HomeTile {
 }
 
 pub fn EvaluatedWorkspace.home(w: EvaluatedWorkspace) -> HomePayload {
-    let out = HomePayload { groups: [], dock: [], pages: [], app_library: [] }
+    let out = HomePayload {
+        groups: [], dock: [], pages: [], app_library: [], faults: w.faults.clone(), revision: w.revision.clone(),
+        widgets: [HomeWidget {
+            id: x.id.clone(), group: x.source.group.clone(), name: x.item.name.clone(), refresh_seconds: x.item.refresh_seconds, sizes: [std.text.ascii_lower_str(s.name()) for s in x.item.sizes],
+        } for x in w.widgets],
+    }
     // By the order of the Groups, with `You` first.
     for g in w.groups {
         for h in w.homes {

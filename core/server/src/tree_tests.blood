@@ -7,7 +7,7 @@ priv fn snap(token: str) -> std.json.Value needs { http.App } { get("/api/shell/
 priv fn seen_in(token: str, list: str, id: str) -> bool needs { http.App } { id_of(find(snap(token), list, "id", id)) == id }
 
 test "the Shell makes, renames, deletes and restores workspaces" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -76,7 +76,7 @@ test "the Shell makes, renames, deletes and restores workspaces" {
 }
 
 test "the Shell makes, deletes and restores Things of every kind" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -133,7 +133,7 @@ test "the Shell makes, deletes and restores Things of every kind" {
 }
 
 test "an archived thread can be found and brought back" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -177,7 +177,7 @@ priv fn hint_at(token: str, host: str) -> str needs { http.App } {
 }
 
 test "the snapshot says how to connect the first device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -211,7 +211,7 @@ priv fn expired_token(app: AppServer, user_id: str) -> str needs { Base } fails 
 }
 
 test "signing in clears out the sign-ins that ran out" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -237,7 +237,7 @@ test "signing in clears out the sign-ins that ran out" {
 }
 
 test "a device whose connection is over is told so" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -310,7 +310,7 @@ test "the host sends a secret exactly where url_allowed says it may go" {
 }
 
 test "an archived Thing shows to whoever could bring it back" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -359,7 +359,7 @@ test "a new network starts with a workspace named after its owner, and nobody el
     for (name, own) in [
         ("sam", "Sam"), ("andre", "Andre"), ("sam.smith", "Sam"), ("Lee Ann Park", "Lee"), ("jo+one", "Jo"), ("7up", "7up"), ("Émile", "Émile"), ("", "Personal"), (" . ", "Personal"),
     ] { assert own_workspace_name(name) == own }
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = AppServer.open(ServerConfig {
@@ -386,7 +386,7 @@ test "a new network starts with a workspace named after its owner, and nobody el
 }
 
 test "a folder stays while someone else's private one is inside" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -421,7 +421,7 @@ test "a folder stays while someone else's private one is inside" {
 }
 
 test "a Space at the top can be deleted, but not the last one" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -462,7 +462,7 @@ test "a Space at the top can be deleted, but not the last one" {
 }
 
 test "renaming or moving a Thing fails when it changed since it was read" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -491,7 +491,7 @@ test "renaming or moving a Thing fails when it changed since it was read" {
 }
 
 test "a workspace has an icon, which an editor can change" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?

@@ -31,6 +31,9 @@ priv struct BloodTools {
 /// The parts of `pkg` that a screen is made of.
 priv const SCREEN_PACKAGES: [str; 9] = ["abi", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
 
+/// What goes around a Plugin's code, in the folder `wasm`.
+priv const PLUGIN_FILES: [str; 5] = ["package.blood", "guest.blood", "server.blood", "init.blood", "health.blood"]
+
 priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } {
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
@@ -48,6 +51,7 @@ priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sy
     for name in ["worker/package.blood", "worker/host.blood", "worker/pages.blood", "worker/no_pages.blood", "screen/package.blood", "screen/host.blood", "screen/calls.blood", "screen/with_calls.blood", "screen/no_calls.blood"] {
         parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, name)) ?? "")
     }
+    for name in PLUGIN_FILES { parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, "wasm/${name}")) ?? "") }
     for name in ["surface.blood", "js/abi.js"] { parts.push(std.sys.Fs.read_text(std.path.join(out.pkg_dir, "ui/web/${name}")) ?? "") }
     out.version = hash_of(parts)
     out
@@ -151,6 +155,15 @@ priv fn build_screen(things: BloodThings, tools: BloodTools, data_dir: str, sour
     build(things, tools, data_dir, "wasm", "app.wasm", source, [("host.blood", "host.blood"), ("calls.blood", "calls.blood"), (calls, "next_call.blood")])?
 }
 
+/// Compiles the worker of a Plugin to WebAssembly unless that was done before, and gives the path of the module.
+priv fn build_plugin_worker(things: BloodThings, tools: BloodTools, data_dir: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
+    let files: Vec<(str, str)> = [("guest.blood", "guest.blood"), ("server.blood", "server.blood"), ("../worker/host.blood", "host.blood"), (if has_fn(source, "http") { "../worker/pages.blood" } else { "../worker/no_pages.blood" }, "pages.blood")]
+    for name in ["init", "health"] { if has_fn(source, name) { files.push(("${name}.blood", "${name}.blood")) } }
+    build(things, tools, data_dir, "plugin", "server.wasm", source, files)?
+}
+
+priv fn has_fn(source: str, name: str) -> bool { source.starts_with("pub fn ${name}(") || source.contains("\npub fn ${name}(") }
+
 /// Puts the packages a screen is made of in `dir`. The compiler takes no links there, so they are real copies.
 priv fn copy_packages(tools: BloodTools, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let mark = std.path.join(dir, "pkg.version")
@@ -186,6 +199,7 @@ priv fn build(
     let out = std.path.join(home, file)
     if std.sys.Fs.exists(out) ?? false { return out }
     let is_screen = kind == "wasm"
+    let is_plugin = kind == "plugin"
     if tools.runtime_dir.is_empty() || (is_screen && tools.pkg_dir.is_empty()) { fail Fault { status: 500, message: "this server doesn't have the files that Blood code needs: set ONE_BLOOD_RUNTIME and ONE_PKG" } }
     std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.acquire(1) })
     defer std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.release(1) })
@@ -197,7 +211,7 @@ priv fn build(
         std.sys.Fs.make_dir_all(home)?
         std.sys.Fs.remove_tree(std.path.join(dir, "src"))?
         std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
-        let from = std.path.join(tools.runtime_dir, if is_screen { "screen" } else { "worker" })
+        let from = std.path.join(tools.runtime_dir, if is_screen { "screen" } else if is_plugin { "wasm" } else { "worker" })
         std.sys.Fs.write_atomic(std.path.join(dir, "package.blood"), std.sys.Fs.read(std.path.join(from, "package.blood"))?)?
         for (name, to) in files { std.sys.Fs.write_atomic(std.path.join(dir, "src/${to}"), std.sys.Fs.read(std.path.join(from, name))?)? }
         if is_screen { copy_packages(tools, dir)? }
@@ -205,12 +219,14 @@ priv fn build(
     } catch { std.sys.IoError { path, .. } => fail Fault { status: 500, message: "can't write ${path}" } }
     // Only what a compiler needs, so nothing secret from this server's own environment gets near the code.
     let env: Vec<str> = ["HOME=${tools.home}", "PATH=${tools.path}"]
-    if is_screen {
+    if is_screen || is_plugin {
         let wasm_ld = if tools.wasm_ld.is_empty() { newest_wasm_ld(tools.home) } else { tools.wasm_ld.clone() }
         if !wasm_ld.is_empty() { env.push("BLOOD_WASM_LD=${wasm_ld}") }
     }
     let args: Vec<str> = if is_screen {
         ["--no-color", "build", "one.thing", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release", "-o", made.clone()]
+    } else if is_plugin {
+        ["--no-color", "build", "one.thing", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "s", "-o", made.clone()]
     } else { ["--no-color", "build", "one.thing.main", "--release", "-o", made.clone()] }
     try { let _ = std.sys.Process.run(std.sys.Command { program: tools.compiler.clone(), args, cwd: dir, env: .Some(env), stdout: .Capture, stderr: .Capture, timeout_ns: COMPILE_NS })? } catch {
         std.sys.Nonzero { output } => fail bad_request("this Blood code doesn't compile:\n${shown_errors(output)}"),

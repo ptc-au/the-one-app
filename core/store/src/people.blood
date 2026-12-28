@@ -124,6 +124,7 @@ pub fn Store.delete_group(mut s: Store, id: str) needs { std.sys.Fs } fails { St
     let _ = write(mut s, "DELETE FROM roles WHERE party_type = 'group' AND party_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_members WHERE group_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_plugins WHERE group_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM vault_secrets WHERE group_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_members WHERE member_type = 'group' AND member_id = ?", [txt(id)])?
     write_one(mut s, "DELETE FROM groups WHERE id = ?", [txt(id)])?
     commit(mut s)?

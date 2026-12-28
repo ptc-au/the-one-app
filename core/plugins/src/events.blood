@@ -30,7 +30,7 @@ fn check_event(r: Record, event: str) fails { ConfigError } {
     if event.len() > 200 || !std.bytes.of_str(event).all({ b => is_name_byte(b) || b == '-' || b == '.' || b == '/' || b == ':' || b == '*' }) { fail r.error("event", "`event` must be the name of an event, such as \"repo.pushed\"") }
 }
 
-/// A database that only this Plugin can open. Each Group that has the Plugin gets its own.
+/// A database that only this Plugin can open. A Plugin has one, and its workers run for one Group.
 @derive(std.Eq, std.Show, std.Json)
 pub struct Database {
     pub id: str,

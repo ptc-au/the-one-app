@@ -1,0 +1,286 @@
+namespace one.cli
+
+// `one move-to-repos`: puts what a person made in the database into git repos, and adds the Plugins to start with.
+//
+// Secrets never go along. Neither do rows that a repo has no place for, which stay in the database and are counted at the end.
+// A repo that has commits already is left alone, so this can run again.
+
+/// The repo of a person's own things, next to their username.
+priv const PERSONAL: str = "personal"
+/// The widgets that a Plugin to start with has a new version of, by the name each had.
+priv const NEW_WIDGETS: [(str, str); 5] = [
+    ("Agent Board widget", "one/tasks:today"), ("Gmail widget", "one/google:gmail"), ("Google Calendar widget", "one/google:calendar"),
+    ("Apple Calendar widget", "one/apple:calendar"), ("Apple Reminders widget", "one/apple:reminders"),
+]
+priv const OLD_README: str = "# From before Plugins
+
+The code of the services and widgets that were in the One App's database, each with its settings. Nothing runs it. Take what
+you need into a Plugin, then delete this folder.
+"
+/// How well-known tokens and keys start. What comes after has to be long enough to be a real one.
+priv const SECRET_STARTS: [str; 14] = [
+    "sk-", "sk_live_", "rk_live_", "ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "AIza", "ya29.", "GOCSPX-", "AKIA",
+]
+priv const SECRET_LENGTH: u64 = 16
+
+/// A repo to fill: `<owner>/<name>` and its files.
+struct NewPlugin { owner: str, name: str, files: Vec<one.core.repos.FileChange> }
+
+/// What came out of the database.
+struct Export {
+    files: Vec<one.core.repos.FileChange> = []
+    agents_md: u64 = 0, skills: u64 = 0, links: u64 = 0, services: u64 = 0, widgets: u64 = 0
+    /// How many Things of each other type there are.
+    left: Map<str, u64>
+}
+
+fn move_to_repos(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Random, http.Client, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
+    let repos_dir = full_path(a.get("repos-dir") ?? std.path.join(data_dir, "repos"))?
+    let starters = read_starters(full_path(a.get("starters") ?? "./starters")?)?
+    if !is_there(std.path.join(data_dir, one.core.store.DB_FILE))? { fail Failure { message: "there is no ${one.core.store.DB_FILE} in ${data_dir}" } }
+    // Only this user can read what comes next.
+    let _ = FileModes.umask(0o077)
+    let store = one.core.store.Store.open(data_dir) catch { e => fail Failure { message: "can't open the database in ${data_dir}: ${e}" } }
+    defer one.core.store.Store.close(move store)
+
+    let owner = try { [u.clone() for u in store.list_users()? if u.is_owner] } catch { e => fail store_failure(e) }
+    if owner.is_empty() { fail Failure { message: "this network has no owner" } }
+    let exported = export_things(mut store, owner[0], starters)?
+    // Everything is checked before the first repo is made.
+    check_plugin(NewPlugin { owner: owner[0].username.clone(), name: PERSONAL, files: exported.files.clone() })?
+
+    let made = put_repo(mut store, owner[0], repos_dir, NewPlugin { owner: owner[0].username.clone(), name: PERSONAL, files: exported.files.clone() })?
+    say("${owner[0].username}/${PERSONAL}: ${if made { "${exported.files.len()} files" } else { "has commits already, so it's left alone" }}")
+    if made { say("  ${exported.agents_md} AGENTS.md, ${exported.skills} skills, ${exported.links} links, ${exported.services} services, ${exported.widgets} widgets") }
+    let new: u64 = 0
+    for p in starters {
+        let added = put_repo(mut store, owner[0], repos_dir, p)?
+        if added { new += 1 }
+        say("${p.owner}/${p.name}: ${if added { "${p.files.len()} files" } else { "has commits already, so it's left alone" }}")
+    }
+    say("${new} of ${starters.len()} starters added. The repos are in ${repos_dir}")
+    if exported.left.len() > 0 {
+        let kinds = ["${exported.left.lookup(k) ?? 0} ${k}" for k in exported.left.keys_view()]
+        kinds.sort()
+        say("Only in the database: ${std.text.join(kinds, ", ")}")
+    }
+}
+
+priv fn store_failure(e: one.core.store.StoreError) -> Failure { Failure { message: "can't read the database: ${e}" } }
+
+priv fn file_of(path: str, text: str) -> one.core.repos.FileChange { one.core.repos.FileChange { path: path.clone(), content: .Some(text.clone()) } }
+
+// --- Out of the database ---
+
+/// The live Things in workspaces that `owner` has a role in. Those of other people aren't theirs to have in a repo.
+fn export_things(mut s: one.core.store.Store, owner: one.core.store.User, starters: Vec<NewPlugin>) -> Export needs { std.sys.Fs } fails { Failure } {
+    let (things, own) = try { (s.list_live_things()?, own_places(s.list_workspaces()?, s.list_roles_of(one.core.store.Party.user(owner.id))?)) } catch { e => fail store_failure(e) }
+    let out = Export { left: Map.new() }
+    let (instructions, taken): (Vec<str>, Set<str>) = ([], Set.new())
+    let items: Vec<one.core.plugins.HomeItem> = []
+    let apps: Vec<one.core.plugins.HomeItem> = []
+    for t in things {
+        if !own.contains(t.workspace_id) { continue }
+        let config = settings_of(t)?
+        match t.thing_type {
+            "agents-md" => {
+                let text = text_at(signed_part(config), "text").trim()
+                if text.is_empty() { continue }
+                out.agents_md += 1
+                instructions.push(text)
+            },
+            "agent-skill" => {
+                out.files.append_move(skill_files(t.name, signed_part(config), mut taken)?)
+                out.skills += 1
+            },
+            "link" => {
+                let id = free_name(t.name, "apps", mut taken)
+                out.files.push(file_of("apps/${id}.blood", link_app(id, t.name, text_at(config, "url"))))
+                apps.push(.App { id: "${owner.username}/${PERSONAL}:${id}" })
+                out.links += 1
+            },
+            "server-service" | "device-service" => {
+                out.files.append_move(old_code("services", t, config, mut taken))
+                out.services += 1
+            },
+            "widget" => {
+                out.files.append_move(old_code("widgets", t, config, mut taken))
+                for (name, id) in NEW_WIDGETS { if name == t.name && starters.any({ p => id.starts_with("${p.owner}/${p.name}:") }) { items.push(.Widget { id: id.clone(), size: .Small }) } }
+                out.widgets += 1
+            },
+            kind => { let _ = out.left.insert(kind.clone(), (out.left.lookup(kind) ?? 0) + 1) },
+        }
+    }
+    if out.services + out.widgets > 0 { out.files.push(file_of("old/README.md", OLD_README)) }
+    if !instructions.is_empty() { out.files.push(file_of("AGENTS.md", "${std.text.join(instructions, "\n\n")}\n")) }
+    items.append_move(move apps)
+    let home = one.core.plugins.Home { group: one.core.federation.YOU, dock: [], pages: [one.core.plugins.Page { items }] }
+    out.files.push(file_of("home.blood", one.core.plugins.format_home(home)))
+    out.files.push(file_of(one.core.plugins.PLUGIN_FILE, struct_text("Plugin", [("id", "${owner.username}/${PERSONAL}"), ("name", "Personal"), ("icon", "person")])))
+    out
+}
+
+/// The workspaces that these roles reach, with everything below them.
+priv fn own_places(all: Vec<one.core.store.Workspace>, roles: Vec<one.core.store.RoleRow>) -> Set<str> {
+    let given: Set<str> = Set.new()
+    for r in roles { if r.role != "none" { let _ = given.insert(r.target_id.clone()) } }
+    let out: Set<str> = Set.new()
+    // `path` has the ids of all workspaces above, and its own.
+    for w in all { if w.path.split("/").any({ id => given.contains(id) }) { let _ = out.insert(w.id.clone()) } }
+    out
+}
+
+/// A Thing's settings, from both places that they can be in.
+priv fn settings_of(t: one.core.store.Thing) -> std.json.Value fails { Failure } {
+    let out = std.json.object()
+    let written = toml.parse(t.config_toml) ?? fail Failure { message: "the settings of '${t.name}' aren't TOML" }
+    for part in [parse_json(t.data_json, "'${t.name}'")?, parse_json(toml.encode_json(written, false), "'${t.name}'")?] {
+        if part is .Object { keys, values } { for i in 0..keys.len() { out.push(keys[i], values[i].clone()) } }
+    }
+    out.finish()
+}
+
+/// What was signed, which is all that counted of instructions and skills.
+priv fn signed_part(config: std.json.Value) -> std.json.Value {
+    let .Some(signed) = config.get_first_view("signed") else { return .Null }
+    signed.get("payload") ?? .Null
+}
+
+priv fn skill_files(title: str, skill: std.json.Value, mut taken: Set<str>) -> Vec<one.core.repos.FileChange> fails { Failure } {
+    let (name, text) = (text_at(skill, "name"), text_at(skill, "text"))
+    if !is_skill_name(name) || text.trim().is_empty() { fail Failure { message: "the skill '${title}' has no usable name or text. Fix or delete it first" } }
+    let folder = "${one.core.plugins.SKILLS}${free_name(name, "skills", mut taken)}"
+    if !text.starts_with("---") { text = "---\nname: ${name}\ndescription: ${text_at(skill, "description").replace("\n", " ")}\n---\n\n${text}" }
+    let out = [file_of("${folder}/SKILL.md", text)]
+    for f in items_at(skill, "files") { out.push(file_of("${folder}/${text_at(f, "path")}", text_at(f, "text"))) }
+    out
+}
+
+priv fn link_app(id: str, name: str, url: str) -> str {
+    let choice = one.core.plugins.Value.Enum { name: "Url", args: [] }
+    blood_text("App", [("id", .Str(id.clone())), ("name", .Str(name.clone())), ("icon", .Str("link")), ("kind", choice), ("url", .Str(url.clone()))])
+}
+
+priv fn struct_text(name: str, fields: Vec<(str, str)>) -> str { blood_text(name, [(f.0.clone(), one.core.plugins.Value.Str(f.1.clone())) for f in fields]) }
+
+priv fn blood_text(name: str, fields: Vec<(str, one.core.plugins.Value)>) -> str {
+    one.core.plugins.Document.of(.Struct { name: name.clone(), fields: [one.core.plugins.Field { name: f.0.clone(), value: f.1.clone() } for f in fields], end: [] }).format()
+}
+
+/// The TypeScript of a service or a widget, and its settings beside it.
+priv fn old_code(folder: str, t: one.core.store.Thing, config: std.json.Value, mut taken: Set<str>) -> Vec<one.core.repos.FileChange> {
+    let path = "old/${folder}/${free_name(t.name, folder, mut taken)}"
+    let out: Vec<one.core.repos.FileChange> = [file_of("${path}.ts", text_at(config, "code"))]
+    if !t.config_toml.trim().is_empty() { out.push(file_of("${path}.toml", t.config_toml)) }
+    out
+}
+
+/// `title` as a name for a file that nothing else in `folder` has.
+priv fn free_name(title: str, folder: str, mut taken: Set<str>) -> str {
+    let bytes: Vec<u8> = []
+    for b in std.bytes.of_str(std.text.ascii_lower_str(title)) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { bytes.push(b) } else if !bytes.is_empty() && bytes[bytes.len() - 1] != '-' { bytes.push('-') }
+    }
+    let plain = std.text.from_utf8_lossy(bytes)
+    if plain.ends_with("-") { plain = plain[0..plain.len() - 1].clone() }
+    if plain.is_empty() { plain = "item" }
+    let (name, n) = (plain.clone(), 2u64)
+    while !taken.insert("${folder}/${name}") { name = "${plain}-${n}"; n += 1 }
+    name
+}
+
+// --- Into repos ---
+
+/// Every folder of `dir` that has a `plugin.blood`, which also says whose repo it is.
+fn read_starters(dir: str) -> Vec<NewPlugin> needs { std.sys.Fs } fails { Failure } {
+    let entries = std.sys.Fs.list(dir) ?? fail Failure { message: "there are no starters in ${dir}: pass --starters" }
+    let names = [e.name.clone() for e in entries if e.kind is .Dir]
+    names.sort()
+    let out: Vec<NewPlugin> = []
+    for name in names {
+        let files: Vec<one.core.repos.FileChange> = []
+        read_folder(std.path.join(dir, name), "", mut files)?
+        let about = [f.content.clone() ?? "" for f in files if f.path == one.core.plugins.PLUGIN_FILE]
+        if about.is_empty() { continue }
+        let id = one.core.plugins.parse_plugin(about[0])?.id catch { e => fail Failure { message: "${name}/${one.core.plugins.PLUGIN_FILE}: ${e.describe()}" } }
+        let parts = id.split("/")
+        if parts.len() != 2 { fail Failure { message: "'${id}' in ${name} isn't an owner and a name" } }
+        let p = NewPlugin { owner: parts[0].clone(), name: parts[1].clone(), files }
+        check_no_secrets(p)?
+        out.push(p)
+    }
+    out
+}
+
+priv fn read_folder(dir: str, prefix: str, mut out: Vec<one.core.repos.FileChange>) needs { std.sys.Fs } fails { Failure } {
+    let entries = std.sys.Fs.list(dir) ?? fail Failure { message: "can't read ${dir}" }
+    for e in entries {
+        let at = std.path.join(dir, e.name)
+        if e.kind is .Dir { read_folder(at, "${prefix}${e.name}/", mut out)?; continue }
+        out.push(file_of("${prefix}${e.name}", std.sys.Fs.read_text(at) ?? fail Failure { message: "can't read ${at}" }))
+    }
+}
+
+/// Reads the Plugin the way the server will, and refuses one that has anything wrong with it.
+fn check_plugin(p: NewPlugin) fails { Failure } {
+    check_no_secrets(p)?
+    let files = [one.core.federation.SourceFile { path: f.path.clone(), content: f.content.clone() ?? "" } for f in p.files]
+    // Nobody signed it yet, so this looks at it the way a preview does.
+    let pin = one.core.federation.PluginPin {
+        group: one.core.federation.YOU, owner: p.owner.clone(), repo: p.name.clone(), branch: "main", commit_sha: "", tree_sha: "", signer: "", signature: "", signed: false, read_only: false,
+    }
+    let shown = one.core.federation.Preview { group: pin.group.clone(), owner: p.owner.clone(), repo: p.name.clone(), branch: "main", commit_sha: "", tree_sha: "" }
+    let view = one.core.federation.federate_preview("", [pin], shown, one.core.plugins.all_path_rules(), { _, _ => .Ok(files.clone()) }) catch { _ => fail Failure { message: "can't read ${p.owner}/${p.name}" } }
+    let faults = one.core.plugins.evaluate_federated(view).faults
+    if !faults.is_empty() { fail Failure { message: "${p.owner}/${p.name}: ${faults[0].path}: ${faults[0].error}" } }
+}
+
+/// Git keeps what it gets, so nothing that looks like a token or a private key may go in.
+priv fn check_no_secrets(p: NewPlugin) fails { Failure } {
+    for f in p.files { if has_secret(f.content.clone() ?? "") { fail Failure { message: "${p.owner}/${p.name}: ${f.path} seems to have a token or a private key in it. Take it out first" } } }
+}
+
+fn has_secret(text: str) -> bool {
+    if text.contains("PRIVATE KEY-----") { return true }
+    let bytes = std.bytes.of_str(text)
+    for start in SECRET_STARTS {
+        let from: u64 = 0
+        while from < bytes.len() {
+            let at = std.bytes.find(bytes, from, bytes.len(), std.bytes.of_str(start))
+            if at >= bytes.len() { break }
+            from = at + start.len()
+            // `task-force-...` has `sk-` in it, but no token does that.
+            if at > 0 && is_token_byte(bytes[at - 1]) { continue }
+            let (end, digits) = (from, 0u64)
+            while end < bytes.len() && is_token_byte(bytes[end]) { if bytes[end] >= '0' && bytes[end] <= '9' { digits += 1 }; end += 1 }
+            if end - from >= SECRET_LENGTH && digits > 0 { return true }
+        }
+    }
+    false
+}
+
+priv fn is_token_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+
+/// Makes the repo with these files as its first commit, and adds it to the server's list. False if it has commits already.
+priv fn put_repo(mut s: one.core.store.Store, who: one.core.store.User, repos_dir: str, p: NewPlugin) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, http.Client, one.core.crypto.Sodium } fails { Failure }
+{
+    let known = try s.get_repo(p.owner, p.name)
+    match known { .Ok(r) => { if !r.head_commit.is_empty() { return false } }, .Err(.NotFound) => (), .Err(e) => fail store_failure(e) }
+    let spec = one.core.repos.RepoSpec { owner: p.owner.clone(), name: p.name.clone(), host: .Local, remote: "${repos_dir}/${p.owner}/${p.name}.git", default_branch: "main" }
+    let cache = one.core.server.repo_cache(s.data_dir(), p.owner, p.name)
+    let (head, is_new) = provide { one.core.repos.HostKeys.None } {
+        try {
+            // One without commits is from a run that broke off.
+            let _ = one.core.repos.create_repo(spec) catch { one.core.repos.RepoError.AlreadyExists { .. } => spec.clone(), _ => ? }
+            match try one.core.repos.fetch(spec, cache) {
+                .Ok(c) => (c.sha.clone(), false),
+                .Err(.NotFound { .. }) => (one.core.repos.commit_and_push(spec, cache, "main", who.name, who.email, "Start ${p.owner}/${p.name}", p.files)?.0.sha, true),
+                .Err(e) => fail e.clone(),
+            }
+        } catch { e => fail Failure { message: "${p.owner}/${p.name}: ${e.describe()}" } }
+    }
+    try { let _ = s.upsert_repo(one.core.store.NewRepo { owner: p.owner.clone(), name: p.name.clone(), host: "local", remote: spec.remote, head_commit: head })? } catch { e => fail store_failure(e) }
+    is_new
+}

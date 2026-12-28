@@ -73,3 +73,14 @@ priv fn raw_at(v: std.json.Value, key: str, fallback: str) -> str {
 }
 
 priv fn quoted(text: str) -> str { std.json.encode<str>(text) }
+
+/// The objects in the list at `key`.
+priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Fault } {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = v.get_first_view(key) else { return out }
+    if !list.is_array() { fail bad_request("'${key}' must be a list") }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { out.push(item.to_owned()) }
+    }
+    out
+}

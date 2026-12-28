@@ -38,7 +38,7 @@ priv fn session_kept(app: AppServer, thread: str) -> str needs { Base } fails { 
 priv fn rewind(token: str, thread: str, body: str) -> Reply needs { http.App } { post("/api/threads/${thread}/rewind", token, body) }
 
 test "an agent in a shared thread never sees what is private or in another Space, whoever it works for" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -99,7 +99,7 @@ test "an agent in a shared thread never sees what is private or in another Space
 }
 
 test "only an admin takes something out of a Space or away from the people who see it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -142,7 +142,7 @@ test "only an admin takes something out of a Space or away from the people who s
 }
 
 test "a Space that a member makes is theirs alone, and sharing always shows that the network's owner gets in" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -178,7 +178,7 @@ test "a Space that a member makes is theirs alone, and sharing always shows that
 }
 
 test "an agent changes and deletes what it made in its thread, and nothing else" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -217,7 +217,7 @@ test "an agent changes and deletes what it made in its thread, and nothing else"
 }
 
 test "someone who is removed is out at once and can't come back" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -260,7 +260,7 @@ test "someone who is removed is out at once and can't come back" {
 }
 
 test "sharing with a group lets everyone in it in, for as long as they are in it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -302,7 +302,7 @@ test "sharing with a group lets everyone in it in, for as long as they are in it
 }
 
 test "a saved secret sends the agent on, and its value goes nowhere" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -340,7 +340,7 @@ test "a saved secret sends the agent on, and its value goes nowhere" {
 }
 
 test "a turn fails when its device is shut out, and says so" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -365,7 +365,7 @@ test "a turn fails when its device is shut out, and says so" {
 }
 
 test "a thread goes back to a message, and its devices hear from where they go on" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -455,7 +455,7 @@ priv fn is_shut_out(token: str, folder: str, file: str) -> bool needs { http.App
 }
 
 test "whoever is taken out of a Space is out of the folders they made in it too" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -492,7 +492,7 @@ test "whoever is taken out of a Space is out of the folders they made in it too"
 }
 
 test "whoever gets a lower role in a Space has no higher one below it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -529,7 +529,7 @@ test "whoever gets a lower role in a Space has no higher one below it" {
 }
 
 test "roles that older versions left below a Space go with the person or group that had them" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -581,7 +581,7 @@ test "roles that older versions left below a Space go with the person or group t
 }
 
 test "a new computer is only its person's to see, and runs their threads in every Space" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -620,7 +620,7 @@ test "a new computer is only its person's to see, and runs their threads in ever
 }
 
 test "a snapshot says of every workspace whether it's private" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?

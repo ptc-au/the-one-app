@@ -1,0 +1,109 @@
+namespace one.cli
+
+priv fn new_place(mut s: one.core.store.Store, user: str, name: str, parent: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    let made = s.create_workspace(one.core.store.NewWorkspace { parent_id: parent.clone(), name: name.clone(), kind: "workspace", is_private: true })?
+    if parent is .None { s.set_role(.Workspace, made.id, one.core.store.Party.user(user), "admin")? }
+    made.id
+}
+
+priv fn new_row(mut s: one.core.store.Store, place: str, kind: str, name: str, config_toml: str, data_json: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    let _ = s.create_thing(one.core.store.NewThing { workspace_id: place.clone(), thing_type: kind.clone(), name: name.clone(), config_toml: config_toml.clone(), data_json: data_json.clone() }, "")?
+}
+
+priv fn signed_row(payload: str) -> str { "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload},\"signature\":{}}}" }
+
+/// The newest files of a repo that the store knows.
+priv fn repo_files(mut s: one.core.store.Store, owner: str, name: str) -> Vec<one.core.federation.SourceFile> needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    try {
+        let r = s.get_repo(owner, name)?
+        let spec = one.core.repos.RepoSpec { owner: r.owner.clone(), name: r.name.clone(), host: .Local, remote: r.remote.clone(), default_branch: r.default_branch.clone() }
+        let cache = one.core.server.repo_cache(s.data_dir(), r.owner, r.name)
+        let out: Vec<one.core.federation.SourceFile> = []
+        for e in one.core.repos.read_tree(spec, cache, r.head_commit)? { if !e.is_dir { out.push(one.core.federation.SourceFile { path: e.path.clone(), content: one.core.repos.read_file(spec, cache, r.head_commit, e.path)? }) } }
+        out
+    } catch {
+        one.core.repos.RepoError.NotFound { what } => fail Failure { message: "no ${what}" },
+        _ => fail Failure { message: "can't read ${owner}/${name}" },
+    }
+}
+
+priv fn text_of(files: Vec<one.core.federation.SourceFile>, path: str) -> str {
+    for f in files { if f.path == path { return f.content.clone() } }
+    ""
+}
+
+test "a person's things become a repo of their own, next to the starters, with no secret and nothing of anyone else" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, FileModes } { provide { std.sys.Stdio.Capture } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = "${tmp.path()}/data"
+        let move_line: Vec<str> = ["--data-dir", data.clone(), "--starters", "starters"]
+        assert (try move_to_repos(parse_command("move-to-repos", move_line)?)) is .Err(Failure { message }) && message.contains("no one.sqlite")
+        {
+            let s = one.core.store.Store.open(data)?
+            defer one.core.store.Store.close(move s)
+            assert (try move_to_repos(parse_command("move-to-repos", move_line)?)) is .Err(Failure { message }) && message.contains("no owner")
+            let kim = s.create_user(one.core.store.NewUser { email: "kim@example.com", username: "kim", name: "Kim", is_owner: true })?.id
+            let sam = s.create_user(one.core.store.NewUser { email: "sam@example.com", username: "sam", name: "Sam" })?.id
+            let me = new_place(mut s, kim, "Me", .None)?
+            let inner = new_place(mut s, kim, "Skills", .Some(me.clone()))?
+            let theirs = new_place(mut s, sam, "Sam", .None)?
+            new_row(mut s, me, "agents-md", "AGENTS.md", "", signed_row("{\"text\":\"Be kind.\\n\"}"))?
+            new_row(mut s, inner, "agent-skill", "tidy", "", signed_row("{\"name\":\"tidy\",\"description\":\"Tidies up\",\"text\":\"---\\nname: tidy\\ndescription: Tidies up\\n---\\nTidy.\",\"files\":[{\"path\":\"more/a.md\",\"text\":\"More.\"}]}"))?
+            new_row(mut s, inner, "agent-skill", "bare", "", signed_row("{\"name\":\"bare\",\"description\":\"Has no\\nheader\",\"text\":\"Do it.\"}"))?
+            new_row(mut s, me, "link", "Docs & \"notes\" $$", "url = \"https://docs.example.com/\"\n", "{}")?
+            new_row(mut s, me, "link", "docs notes", "url = \"https://notes.example.com/\"\n", "{}")?
+            new_row(mut s, me, "server-service", "Gmail service", "", "{\"code\":\"export const a = 1;\"}")?
+            new_row(mut s, me, "device-service", "iMessage", "device = \"Mac\"\n", "{\"code\":\"export const b = 1;\"}")?
+            new_row(mut s, me, "widget", "Gmail widget", "sizes = [\"small\"]\n", "{\"code\":\"export const c = 1;\"}")?
+            new_row(mut s, me, "widget", "My own", "", "{\"code\":\"export const d = 1;\"}")?
+            new_row(mut s, me, "server-encrypted", "Google account", "client = \"hidden-client\"\n", "{}")?
+            new_row(mut s, theirs, "agent-skill", "private", "", signed_row("{\"name\":\"private\",\"description\":\"Sam's\",\"text\":\"Sam's own.\"}"))?
+        }
+
+        move_to_repos(parse_command("move-to-repos", move_line)?)?
+        let said = std.sys.Stdio.Capture.stdout_text()?
+        assert said.contains("  1 AGENTS.md, 2 skills, 2 links, 2 services, 2 widgets\n") && said.contains("7 of 7 starters added") && said.contains("Only in the database: 1 server-encrypted")
+
+        let s = one.core.store.Store.open(data)?
+        defer one.core.store.Store.close(move s)
+        let mine = repo_files(mut s, "kim", "personal")?
+        let paths = [f.path.clone() for f in mine]
+        paths.sort()
+        assert paths == [
+            ".agents/skills/bare/SKILL.md", ".agents/skills/tidy/SKILL.md", ".agents/skills/tidy/more/a.md", "AGENTS.md", "apps/docs-notes-2.blood", "apps/docs-notes.blood", "home.blood",
+            "old/README.md", "old/services/gmail-service.ts", "old/services/imessage.toml", "old/services/imessage.ts", "old/widgets/gmail-widget.toml", "old/widgets/gmail-widget.ts", "old/widgets/my-own.ts", "plugin.blood",
+        ]
+        assert text_of(mine, "AGENTS.md") == "Be kind.\n" && text_of(mine, ".agents/skills/bare/SKILL.md") == "---\nname: bare\ndescription: Has no header\n---\n\nDo it."
+        for f in mine { assert !f.content.contains("hidden-client") && !f.content.contains("Sam") }
+
+        // The server gets a whole Home Screen from it, and nothing is wrong with any of the eight.
+        let known = s.list_repos()?
+        assert known.len() == 8 && !known.any({ r => r.head_commit.is_empty() || r.host != "local" })
+        let all: Vec<(one.core.federation.PluginPin, Vec<one.core.federation.SourceFile>)> = []
+        for r in known {
+            let group: str = if r.owner == "ptc" { "PTC" } else { "You" }
+            all.push((one.core.federation.PluginPin { group, owner: r.owner.clone(), repo: r.name.clone(), branch: "main", commit_sha: r.head_commit.clone(), tree_sha: "", signer: "kim", signature: "x", signed: true, read_only: false }, repo_files(mut s, r.owner, r.name)?))
+        }
+        let view = one.core.federation.federate(kim_of(mut s)?, [p.0.clone() for p in all], one.core.plugins.all_path_rules(), { pin, _ =>
+            for p in all { if p.0.commit_sha == pin.commit_sha { return .Ok(p.1.clone()) } }
+            .Err(one.core.federation.LoadError { message: "gone" })
+        })
+        let w = one.core.plugins.evaluate_federated(view)
+        assert w.faults.is_empty() && w.agent.skills.any({ x => x.id.contains("tidy") })
+        let page = w.home().pages[0].clone()
+        assert ["${t.kind} ${t.name} ${t.available}" for t in page.items] == ["widget Unread mail true", "app Docs & \"notes\" $$ true", "app docs notes true"]
+
+        // A second run changes nothing, also not what was pushed in between.
+        move_to_repos(parse_command("move-to-repos", move_line)?)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("0 of 7 starters added") && [r.head_commit.clone() for r in s.list_repos()?] == [r.head_commit.clone() for r in known]
+    } }
+}
+
+priv fn kim_of(mut s: one.core.store.Store) -> str needs { std.sys.Fs } fails { one.core.store.StoreError } { s.get_user_by_username("kim")?.id }
+
+test "nothing that looks like a token goes into git" {
+    for text in ["key = \"sk-abcdefghij0123456789\"", "ghp_abcdefghijklmnopqrst0123456789", "-----BEGIN OPENSSH PRIVATE KEY-----", "a\nAIzaSyA0123456789abcdefghij"] { assert has_secret(text) }
+    for text in ["", "Use a key such as sk-...", "task-force-of-the-year-2026-one", "sk-learn-is-a-library-for-python", "op://vault/item/field", "set GITHUB_TOKEN to your ghp_ token"] { assert !has_secret(text) }
+}

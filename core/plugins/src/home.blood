@@ -81,7 +81,7 @@ fn item_value(i: HomeItem) -> Value {
 }
 
 /// What a person changes on their Home Screen.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, std.Json)
 pub enum HomeEdit {
     SetDock { ids: Vec<str> },
     SetPage { index: u64, page: Page },

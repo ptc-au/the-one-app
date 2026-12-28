@@ -163,7 +163,7 @@ test "a new device lets threads work in the home folder, but not where keys are"
 test "help is about the command it's asked for" {
     let thread = help_for(USAGE, ["thread", "--help"]) ?? ""
     for line in ["  one thread list ", "  one thread new --device NAME", "  one thread send ID PROMPT", "question's text and its answer", "take --server URL"] { assert thread.contains(line) }
-    for other in ["one device", "one serve ", "one mcp", "Every day", "one import-v1"] { assert !thread.contains(other) }
+    for other in ["one device", "one serve ", "one mcp", "Every day", "one move-to-repos"] { assert !thread.contains(other) }
     let send = help_for(USAGE, ["thread", "send", "--help"]) ?? ""
     assert send.contains("one thread send") && !send.contains("one thread list")
     for line in ["thread -h", "help thread", "thread help", "thread --server x --help", "thread nonsense --help"] { assert help_for(USAGE, line.split(" ")) == .Some(thread.clone()) }
@@ -252,7 +252,7 @@ priv fn child_runs(b: Bench) -> bool needs { std.sys.Process } fails { std.sys.I
 }
 
 test "a helper in the background outlives the turn, wakes its agent, and the next prompt goes to the same agent" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -297,7 +297,7 @@ test "a helper in the background outlives the turn, wakes its agent, and the nex
 }
 
 test "Stop, other settings and the end of the device each end all that an agent left in the background" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -353,7 +353,7 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "after a 12 MB reply the thread is idle, the queued prompt runs, and a fresh agent says so" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -444,7 +444,7 @@ priv fn Bench.helper_asks(b: Bench, mut w: Work, prompt: str) -> str needs { Api
 }
 
 test "a helper's approval that wakes nobody leaves the thread idle" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -488,7 +488,7 @@ test "a helper's approval that wakes nobody leaves the thread idle" {
 }
 
 test "a device that was killed ends its agents before it says that they're gone" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -529,7 +529,7 @@ priv fn Bench.leave_open(b: Bench) needs { Api, Hands, std.test.Asserts } fails 
 }
 
 test "Stop and a new start each free a thread that runs nowhere" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -605,7 +605,7 @@ priv fn Bench.asks(b: Bench, mut w: Work, approved: bool, always: bool) needs { 
 }
 
 test "a tool that is always allowed stays so in its thread, also after a restart, until Stop or another mode" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)

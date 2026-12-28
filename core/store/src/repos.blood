@@ -72,7 +72,7 @@ pub fn Store.attach_group_plugin(mut s: Store, group_id: str, repo_id: str, pin:
 /// The oldest first.
 pub fn Store.list_group_plugins(mut s: Store, group_id: str) -> Vec<GroupPlugin> needs { std.sys.Fs } fails { StoreError } {
     let out: Vec<GroupPlugin> = []
-    for r in select(mut s, "SELECT id, group_id, repo_id, branch, pinned_commit, pinned_tree, signer, signature, status, created_at FROM group_plugins WHERE group_id = ? ORDER BY created_at, id", [txt(group_id)])? {
+    for r in select(mut s, "SELECT id, group_id, repo_id, branch, pinned_commit, pinned_tree, signer, signature, status, created_at FROM group_plugins WHERE group_id = ? ORDER BY created_at, rowid", [txt(group_id)])? {
         out.push(GroupPlugin {
             id: text_at(r, 0), group_id: text_at(r, 1), repo_id: text_at(r, 2), status: text_at(r, 8), created_at: int_at(r, 9),
             pin: Pin { branch: text_at(r, 3), commit: text_at(r, 4), tree: text_at(r, 5), signer: text_at(r, 6), signature: text_at(r, 7) },

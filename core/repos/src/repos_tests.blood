@@ -135,7 +135,11 @@ priv fn contract(asked: RepoSpec, root: str, bare: str) needs { Hosts } fails { 
     let _ = commit(repo, mine, "blue", "Blue", [put("theme.toml", "color = \"blue\"\n")])?
     let _ = commit(repo, mine, "red", "Red", [put("theme.toml", "color = \"red\"\n")])?
     let _ = commit(repo, mine, "main", "Meanwhile", [put("other.toml", "a = 1\n")])?
-    let (_, both) = merge_pr(repo, mine, create_pr(repo, mine, "blue", "main", "Blue")?, "Kim", "kim@example.com")?
+    let blue = create_pr(repo, mine, "blue", "main", "Blue")?
+    let onto = head_of(mine, "main")?.sha
+    let (_, both) = merge_pr(repo, mine, blue, "Kim", "kim@example.com")?
+    expect(is_merge_of(mine, both.commit_sha, onto, blue.head_sha)? && !is_merge_of(mine, both.commit_sha, event.commit_sha, blue.head_sha)?, "a merge of just these two")?
+    expect(is_merge_of(mine, camera.sha, fourth.sha, camera.sha)? && !is_merge_of(mine, camera.sha, both.commit_sha, camera.sha)?, "a branch that only moved ahead")?
     expect(read_file(repo, mine, both.commit_sha, "theme.toml")?.contains("blue") && read_file(repo, mine, both.commit_sha, "other.toml")? == "a = 1\n", "both sides of a merge")?
     expect(sh(bare, "git rev-list --parents -1 main | wc -w")? == "3", "a merge commit has two parents")?
     let clash = try merge_pr(repo, mine, create_pr(repo, mine, "red", "main", "Red")?, "Kim", "kim@example.com")

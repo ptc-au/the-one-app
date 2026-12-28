@@ -268,3 +268,24 @@ fn mcp_answer(line: str) -> Option<str> needs { Api } {
 }
 
 priv fn rpc_problem(id: str, code: i64, message: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${quoted(message)}}}" }
+
+/// A person's own workspace: the private one with their name, or the only private one.
+fn own_workspace(snapshot: std.json.Value) -> str fails { Failure } {
+    let me = match snapshot.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
+    let own: Vec<str> = []
+    for w in items_at(snapshot, "workspaces") {
+        if !bool_at(w, "private") { continue }
+        if text_at(w, "name") == me { return text_at(w, "id") }
+        own.push(text_at(w, "id"))
+    }
+    if own.len() != 1 { fail Failure { message: "say which workspace, with --workspace" } }
+    own[0].clone()
+}
+
+/// A workspace by its id or name.
+fn find_workspace(snapshot: std.json.Value, wanted: str) -> str fails { Failure } {
+    for w in items_at(snapshot, "workspaces") {
+        if text_at(w, "id") == wanted || text_at(w, "name") == wanted { return text_at(w, "id") }
+    }
+    fail Failure { message: "there is no workspace '${wanted}'" }
+}

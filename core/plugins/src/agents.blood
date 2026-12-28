@@ -50,7 +50,7 @@ pub fn Agent.agents_md(a: Agent) -> str {
     std.text.join(parts, "\n")
 }
 
-const SKILLS: str = ".agents/skills/"
+pub const SKILLS: str = ".agents/skills/"
 
 /// The folder of the skill that `path` belongs to: the nearest one above it with a `SKILL.md`, out of `folders`.
 fn skill_folder(path: str, folders: Vec<str>) -> Option<str> {

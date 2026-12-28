@@ -43,14 +43,6 @@ test "a token only goes over links nobody can read" {
     for url in ["http://one.example.com", "http://192.168.1.2:8780", "http://127.0.0.1.example.com", "http://127.0.0.1@example.com", "ftp://localhost", "http://localhost.evil.com"] { assert !is_private_link(url) }
 }
 
-test "ISO 8601 becomes milliseconds" {
-    assert ms_of("1970-01-01T00:00:00.000Z")? == 0
-    assert ms_of("2026-12-15T07:37:22.840Z")? == 1_797_320_242_840
-    assert ms_of("2026-12-15T17:37:22.840+10:00")? == ms_of("2026-12-15T07:37:22.840Z")?
-    assert ms_of("2026-12-15T07:37:22Z")? == 1_797_320_242_000
-    assert (try ms_of("yesterday")) is .Err(_)
-}
-
 test "keys are made once, only this user can read them, and what they sign checks out" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
@@ -113,61 +105,6 @@ test "signed instructions and skills keep the plugins' form, and any change brea
         assert is_signed_context(md.get("signed") ?? config, keys.sign_public)
         assert (try skill_payload("t", "Bad Name", "d", files)) is .Err(_)
         assert (try skill_payload("t", "ok", "", files)) is .Err(_)
-    }
-}
-
-// --- The import ---
-
-/// The first version, with two channels, one of them on two pages, and one reply.
-layer FakeOld: OldOne {
-    fn read(words: [str]) -> str fails { Failure } { fake_old(words)? }
-}
-
-priv fn old_thread(id: str, at: str, rest: str) -> str {
-    "{\"id\":\"${id}\",\"channel\":\"notes\",\"author\":\"users/kim\",\"profile\":\"codex\",\"body\":\"${id}!\",\"created_at\":\"${at}\",\"task\":null,${rest}}"
-}
-
-priv fn fake_old(words: [str]) -> str fails { Failure } {
-    match std.text.join(words.to_vec(), " ") {
-        "agent-board channels" => "{\"channels\":[{\"channel\":\"notes\",\"last_at\":\"2026-01-03T00:00:00Z\"},{\"channel\":\"empty\",\"last_at\":\"2026-01-01T00:00:00Z\"}]}",
-        "agent-board read --channel notes --limit 200" => "{\"threads\":[${old_thread("m3", "2026-01-03T00:00:00Z", "\"reply_count\":1,\"blocks\":[],\"attachments\":[{}]")}],\"next\":\"m3\"}",
-        "agent-board read --channel notes --limit 200 --before m3" => "{\"threads\":[${old_thread("m1", "2026-01-01T00:00:00Z", "\"reply_count\":0,\"blocks\":[{\"kind\":\"decision\"}]")}],\"next\":null}",
-        "agent-board read --channel empty --limit 200" => "{\"threads\":[],\"next\":null}",
-        "agent-board thread --id m3" => "{\"thread\":{},\"replies\":[${old_thread("r1", "2026-01-04T00:00:00Z", "\"reply_count\":0")}]}",
-        "agents-md get" => "Be kind.\n",
-        "agents-md skills" => "{\"skills\":[{\"name\":\"show-me\",\"description\":\"Shows it\"}]}",
-        "agents-md skill --name show-me" => "{\"name\":\"show-me\",\"files\":{\"SKILL.md\":\"Do it.\"}}",
-        other => fail Failure { message: "unexpected: ${other}" },
-    }
-}
-
-test "the board is read page by page, with replies, and becomes the server's JSON" {
-    provide { FakeOld } {
-        let b = read_old_board()?
-        assert b.channels.len() == 2 && b.threads.len() == 2 && b.messages.len() == 1 && b.attachments == 1
-        let bodies = b.batches("board-1", 1_000_000)
-        assert bodies.len() == 1
-        let board = parse_json(bodies[0], "body")?.get("board") ?? fail Failure { message: "no board" }
-        assert text_at(board, "thing_id") == "board-1"
-        // The channel is as old as its oldest thread, which is on the second page.
-        assert int_at(items_at(board, "channels")[0], "created_at") == ms_of("2026-01-01T00:00:00Z")?
-        assert text_at(items_at(board, "messages")[0], "thread_id") == "m3"
-        assert text_at(items_at(board, "threads")[1], "body").contains("decision")
-        // Small batches still carry every row once.
-        let small = b.batches("board-1", 200)
-        let rows: u64 = 0
-        for s in small {
-            let part = parse_json(s, "body")?.get("board") ?? board
-            rows += items_at(part, "channels").len() + items_at(part, "threads").len() + items_at(part, "messages").len()
-        }
-        assert small.len() > 1 && rows == 5
-    }
-}
-
-test "the first version is only ever read" {
-    provide { std.sys.Host } {
-        for words in [["agent-board", "post"], ["agents-md", "set"], ["agent-board", "delete"]] { assert (try run_old("/bin/true", words)) is .Err(_) }
-        assert run_old("/bin/echo", ["agents-md", "get"])? == "agents-md get\n"
     }
 }
 

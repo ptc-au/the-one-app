@@ -75,6 +75,9 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
         })
     }
     deliver_events(app)
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
     // Drawing a widget or running a plugin leaves megabytes of free memory in the allocator. This takes about 0.1 ms.
     let _ = std.mem.trim_heap()
 }

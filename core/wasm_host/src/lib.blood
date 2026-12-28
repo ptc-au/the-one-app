@@ -65,6 +65,7 @@ pub fn WasmError.message(e: WasmError) -> str {
 }
 
 /// A compiled module. It takes no memory for running until something calls it.
+@derive(Copy)
 pub struct Module { priv handle: u64 }
 
 /// Checks and compiles `wasm`. Nothing in it runs yet. Whoever has the module has to `close` it.

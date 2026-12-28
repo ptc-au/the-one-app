@@ -1,0 +1,53 @@
+namespace one.core.store
+
+// The secrets of Plugins. They're sealed before they get here, and the store can't open them.
+
+/// A secret that `one.core.vault` sealed to the key `owner_key_id`. A group has one of each name for a Plugin.
+@derive(std.Eq, std.Show, std.Json)
+pub struct VaultSecret {
+    id: str,
+    group_id: str,
+    /// `<owner>/<repo>`.
+    plugin_key: str,
+    name: str,
+    kind: str,
+    /// Which account it's for, for people to read.
+    account_label: str,
+    owner_key_id: str,
+    sealed_hex: str,
+    updated_at: i64,
+}
+
+pub struct NewVaultSecret { group_id: str, plugin_key: str, name: str, kind: str, account_label: str = "", owner_key_id: str, sealed_hex: str, updated_at: i64 }
+
+priv const VAULT_COLS: str = "id, group_id, plugin_key, name, kind, account_label, owner_key_id, sealed_hex, updated_at"
+
+priv fn vault_secrets_of(rows: Vec<bsqlite.OutRow>) -> Vec<VaultSecret> {
+    [VaultSecret {
+        id: text_at(r, 0), group_id: text_at(r, 1), plugin_key: text_at(r, 2), name: text_at(r, 3), kind: text_at(r, 4),
+        account_label: text_at(r, 5), owner_key_id: text_at(r, 6), sealed_hex: text_at(r, 7), updated_at: int_at(r, 8),
+    } for r in rows]
+}
+
+/// Keeps a secret in place of the one before, which keeps its id. `.NotFound` when there is no such group.
+pub fn Store.set_vault_secret(mut s: Store, new: NewVaultSecret) -> VaultSecret needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.plugin_key.is_empty() || new.name.is_empty() || new.kind.is_empty() || new.owner_key_id.is_empty() || new.sealed_hex.is_empty() { fail .Invalid }
+    let _ = write(mut s, "INSERT INTO vault_secrets($VAULT_COLS) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(group_id, plugin_key, name) DO UPDATE SET kind = excluded.kind, account_label = excluded.account_label, owner_key_id = excluded.owner_key_id, sealed_hex = excluded.sealed_hex, updated_at = excluded.updated_at",
+        [txt(new_id()), txt(new.group_id), txt(new.plugin_key), txt(new.name), txt(new.kind), txt(new.account_label), txt(new.owner_key_id), txt(new.sealed_hex), int(new.updated_at)])?
+    s.get_vault_secret(new.group_id, new.plugin_key, new.name)?
+}
+
+pub fn Store.get_vault_secret(mut s: Store, group_id: str, plugin_key: str, name: str) -> VaultSecret needs { std.sys.Fs } fails { StoreError } {
+    let found = vault_secrets_of(select(mut s, "SELECT $VAULT_COLS FROM vault_secrets WHERE group_id = ? AND plugin_key = ? AND name = ?", [txt(group_id), txt(plugin_key), txt(name)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+/// All that a group has, by Plugin and name.
+pub fn Store.list_vault_secrets(mut s: Store, group_id: str) -> Vec<VaultSecret> needs { std.sys.Fs } fails { StoreError } {
+    vault_secrets_of(select(mut s, "SELECT $VAULT_COLS FROM vault_secrets WHERE group_id = ? ORDER BY plugin_key, name", [txt(group_id)])?)
+}
+
+pub fn Store.delete_vault_secret(mut s: Store, group_id: str, plugin_key: str, name: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM vault_secrets WHERE group_id = ? AND plugin_key = ? AND name = ?", [txt(group_id), txt(plugin_key), txt(name)])?
+}

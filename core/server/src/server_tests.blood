@@ -1,7 +1,7 @@
 namespace one.core.server
 
 test "the first start makes the key, the owner's token, the workspaces and the Things, once" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
@@ -40,7 +40,7 @@ test "the first start makes the key, the owner's token, the workspaces and the T
 }
 
 test "workspaces and Things are made, changed and deleted, and people see only what they may" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -96,7 +96,7 @@ test "workspaces and Things are made, changed and deleted, and people see only w
 }
 
 test "an invite works once, and never signs into an account that exists" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -124,7 +124,7 @@ test "an invite works once, and never signs into an account that exists" {
 }
 
 test "the Shell's actions share, close off, save, talk and tap" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -178,7 +178,7 @@ priv fn places_of(widgets: Vec<std.json.Value>, title: str) -> Vec<str> {
 }
 
 test "a widget placed on home also shows in its Space, for those who can see it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -223,7 +223,7 @@ test "a widget placed on home also shows in its Space, for those who can see it"
 }
 
 test "a thread is shared by itself, and a private one keeps out who comes from above" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -288,7 +288,7 @@ priv fn member_role(token: str, id: str, name: str) -> str needs { http.App } {
 }
 
 test "the Shell starts a thread in any workspace" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -337,7 +337,7 @@ test "the Shell starts a thread in any workspace" {
 }
 
 test "a Thing moves to another workspace with its id, history and connections" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -395,7 +395,7 @@ test "a Thing moves to another workspace with its id, history and connections" {
 
 test "a secret someone types in is stored encrypted, shown to nobody, and sent only where they agreed" {
     let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
-    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move api), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -451,7 +451,7 @@ test "a secret someone types in is stored encrypted, shown to nobody, and sent o
 }
 
 test "MCP has the same tools and Things as rpc" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -491,7 +491,7 @@ test "MCP has the same tools and Things as rpc" {
 }
 
 test "a Thing's pages need a role, a page address or a public route, and never see a token" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -532,7 +532,7 @@ test "a Thing's pages need a role, a page address or a public route, and never s
 }
 
 test "devices wait for approval, then talk through a relay that can't read them" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -598,7 +598,7 @@ priv fn connect_test_device(token: str, id: str, key: one.core.crypto.KeyPair) -
 }
 
 test "a passkey signs in once per challenge, on the site it was made for" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -641,7 +641,7 @@ priv fn passkey_answer(key: one.core.crypto.KeyPair, kind: str, challenge: str, 
 test "a provider sign-in keeps to the browser that started it, and new people need an invite" {
     let provider = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/.well-known" }, 200,
         "{\"issuer\":\"https://id.example.com\",\"authorization_endpoint\":\"https://id.example.com/auth\",\"token_endpoint\":\"https://id.example.com/token\"}"))
-    provide { std.sys.Host, http.Client.Stub(move provider), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move provider), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -680,7 +680,7 @@ priv fn test_id_token(nonce: str, email: str) -> str {
 }
 
 test "a font is there for any page, and nothing else in or above its folder is" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -717,40 +717,8 @@ test "a font is there for any page, and nothing else in or above its folder is" 
     }
 }
 
-test "an import adds each message, thread and Thing once" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
-        let tmp = std.r#test.TempDir.with_prefix("one-server")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let app = start_test_server(tmp.path())?
-        defer AppServer.close(move app)
-        let owner = owner_token(tmp.path())?
-        provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share()) } {
-                let ptc = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "ptc"))
-                let board = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"note\",\"name\":\"Board\",\"toml\":\"\"}").json)
-                let path = app.with_core(|mut c: Core| -> str { c.db_file("things", board)? })?
-                run_script(path, "CREATE TABLE channels(name TEXT PRIMARY KEY, created_at INTEGER);
-                    CREATE TABLE threads(id TEXT PRIMARY KEY, channel TEXT, author TEXT, profile TEXT, body TEXT, created_at INTEGER, updated_at INTEGER);
-                    CREATE TABLE messages(seq INTEGER PRIMARY KEY, id TEXT, thread_id TEXT, author TEXT, profile TEXT, body TEXT, created_at INTEGER);")?
-                let good = "{\"id\":\"m1\",\"thread_id\":\"t1\",\"author\":\"a\",\"body\":\"Hi\",\"created_at\":6}"
-                let head = "{\"board\":{\"thing_id\":${quoted(board)},\"channels\":[{\"name\":\"principles\",\"created_at\":1}],\"threads\":[{\"id\":\"t1\",\"channel\":\"principles\",\"author\":\"a\",\"body\":\"Keep it simple\",\"created_at\":5}],\"messages\":[${good}"
-                let things = "\"things\":[{\"workspace\":${quoted(ptc)},\"type\":\"note\",\"name\":\"AGENTS.md\",\"config\":{\"text\":\"Be kind\\nBe brief\"}}]"
-                // One bad row, and nothing of the board is kept.
-                assert post("/api/import/v1", owner, "${head},{\"id\":\"m2\"}]}}").status == 400
-                assert query_file(path, "SELECT count(*) AS n FROM threads", "[]")? == "[{\"n\":0}]"
-                let whole = "${head}]},${things}}"
-                assert post("/api/import/v1", owner, whole).text == "{\"ok\":true,\"channels\":1,\"threads\":1,\"messages\":1,\"things\":1}"
-                assert post("/api/import/v1", owner, whole).text == "{\"ok\":true,\"channels\":0,\"threads\":0,\"messages\":0,\"things\":1}"
-                assert list_in(object_of("{\"all\":${get("/api/things?type=note&workspace=${ptc}", owner).text}}"), "all").len() == 2
-                let sam = join(owner, ptc, "member", "sam@example.com")
-                assert post("/api/import/v1", sam, whole).status == 403
-            }
-        }
-    }
-}
-
-test "a new network opens on a working board and a conversation, and stays as it is after a restart" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+test "a new network opens on a conversation, and stays as it is after a restart" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let first = start_real_server(tmp.path())?
@@ -765,66 +733,21 @@ test "a new network opens on a working board and a conversation, and stays as it
                 let reply = get("/api/shell/snapshot", owner)
                 let snap = reply.json
                 let own = id_of(find(snap, "workspaces", "name", "Kim"))
-                for (group, type_id, name) in [("Agent Board", "server-service", "Agent Board"), ("Google", "server-service", "Gmail service"), ("Google", "link", "Gmail"), ("Google", "widget", "Gmail widget"), ("Agent Board", "widget", "Agent Board widget"), ("Google", "server-encrypted", "Google account"), ("Apple", "device-service", "iMessage"), ("Apple", "device-service", "Apple Reminders")] {
-                    let found = [w.clone() for w in list_in(snap, "workspaces") if text_at(w, "name") == .Some(group.clone())]
-                    assert found.len() == 1 && text_at(found[0], "parent") == .Some(own.clone()) && bool_at(found[0], "private") == .Some(false)
-                    let inside = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some(type_id.clone()) && text_at(t, "name") == .Some(name.clone()) && text_at(t, "workspace") == .Some(id_of(found[0]))]
-                    assert inside.len() == 1
-                }
-                // No two rows of a folder look the same.
-                let rows = ["${text_or(t, "workspace", "")} ${text_or(t, "name", "")}" for t in list_in(snap, "things")]
-                rows.sort()
-                for i in 1..rows.len() { assert rows[i] != rows[i - 1] }
-                // Its new name leaves a service's tools as they were.
-                assert tools_seen(owner).contains("\"agent_board_task_create\"") && tools_seen(owner).contains("\"gmail_search\"") && !tools_seen(owner).contains("gmail_service")
-                for name in ["Gmail service", "Google Calendar service", "Google Drive service"] {
-                    let services = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some(name.clone())]
-                    let to = app.with_core(|mut c: Core| -> str { match c.connection(id_of(services[0]), "account")? { .Some(l) => l.to_thing.clone(), .None => "" } })?
-                    assert to == id_of(find(snap, "things", "name", "Google account"))
-                }
-                assert [t.clone() for t in list_in(snap, "things") if text_at(t, "workspace") == .Some(own.clone())].is_empty()
+                assert list_in(snap, "things").is_empty() && [text_or(w, "name", "") for w in list_in(snap, "workspaces") if text_at(w, "parent") == .Some(own.clone()) && text_at(w, "type") == .Some("workspace")].is_empty()
                 let thread = find(snap, "threads", "title", "Claude Code")
                 assert text_at(thread, "driver") == .Some("claude-code")
                 assert text_at(thread, "device") == .Some(STARTER_DEVICE.clone())
                 assert text_at(thread, "workspace") == .Some(own)
 
-                // The first click opens the page, with nothing but its address.
-                let board = find(snap, "things", "type", "server-service")
-                for t in list_in(snap, "things") { if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some("Agent Board") { board = t.clone() } }
-                let url = text_or(board, "url", "")
-                // Only a service with a page has an address of its own. The others just have tools or webhooks.
-                for t in list_in(snap, "things") {
-                    if text_at(t, "type") == .Some("server-service") && id_of(t) != id_of(board) { assert text_or(t, "url", "") == "" }
-                }
-                let page = http.call(.Get, url)
-                assert page.status == 200
-                assert (page.header("content-type") ?? "").starts_with("text/html")
-                assert body_text(page).contains("Nothing needs an answer")
-                assert get("/s/${id_of(board)}/", "").status == 401
                 // The Shell only draws again when the snapshot changes.
                 assert get("/api/shell/snapshot", owner).text == reply.text
-
-                // Its widget draws what is really on the board, and its rows open the page.
-                let made = post("/api/rpc", owner, "{\"tool\":\"agent_board_task_create\",\"input\":{\"channel\":\"work\",\"body\":\"Pick a colour\"}}")
-                assert made.status == 200
-                let task = id_of(object_of(raw_at(made.json, "result", "{}")))
-                let claim = object_of(raw_at(post("/api/rpc", owner, "{\"tool\":\"agent_board_task_claim\",\"input\":{}}").json, "result", "{}"))
-                assert post("/api/rpc", owner, "{\"tool\":\"agent_board_task_block\",\"input\":{\"id\":${quoted(task)},\"epoch\":${int_at(claim, "epoch") ?? 0},\"token\":${quoted(text_or(claim, "token", ""))},\"note\":\"Which one?\"}}").status == 200
-                let widget = find(get("/api/shell/snapshot", owner).json, "widgets", "title", "Agent Board widget")
-                assert raw_at(widget, "layout", "").contains("1 waiting for an answer")
-                let tapped = post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(id_of(widget))},\"tap\":${quoted("open:${task}")}}")
-                assert tapped.status == 200
-                assert bool_at(tapped.json, "ok") == .Some(true)
-                let opened = get(text_or(tapped.json, "open", ""), "")
-                assert opened.status == 200
-                assert opened.text.contains("Pick a colour")
             }
         }
     }
 }
 
 test "a service's tools follow its code, however the code got there" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -847,7 +770,7 @@ test "a service's tools follow its code, however the code got there" {
                 assert send(.Patch, "/api/things/${id_of(made.json)}", owner, "{\"toml\":\"\"}").status == 200
                 assert !tools_seen(owner).contains("\"dice_")
 
-                assert post("/api/import/v1", owner, "{\"things\":[{\"workspace\":${quoted(ptc)},\"type\":\"server-service\",\"name\":\"Coin\",\"config\":{\"code\":${quoted(service_with("flip"))}}}]}").status == 200
+                assert post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"server-service\",\"name\":\"Coin\",\"config\":{\"code\":${quoted(service_with("flip"))}}}").status == 200
                 assert post("/api/rpc", owner, "{\"tool\":\"coin_flip\",\"input\":{}}").text.contains("\"ran\":\"flip\"")
                 assert post("/api/rpc", owner, "{\"tool\":\"service_edit\",\"thing_id\":${quoted(id_of(made.json))},\"input\":{\"code\":${quoted(service_with("spin"))}}}").status == 200
                 assert tools_seen(owner).contains("\"dice_spin\"")
@@ -872,7 +795,7 @@ priv fn service_with(tool: str) -> str {
 }
 
 test "a first message sent before there is any device goes to the first one that's approved" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -920,7 +843,7 @@ test "a first message sent before there is any device goes to the first one that
 }
 
 test "a thread that can't move to a new device doesn't make its approval fail, and moves later" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -959,7 +882,7 @@ priv fn open_there(token: str, d: TestDevice) -> str needs { http.App, one.core.
 }
 
 test "a device hears which of its threads are still open, and a signed end closes one" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -988,7 +911,7 @@ test "a device hears which of its threads are still open, and a signed end close
 }
 
 test "a message waits for its device, goes there sealed, and gives way to the signed frame" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1113,7 +1036,7 @@ test "a message waits for its device, goes there sealed, and gives way to the si
 }
 
 test "a stop goes to the device at work, only for who may send, and never waits for one that's away" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1240,7 +1163,7 @@ priv fn shown_messages(token: str, thread: str) -> str needs { http.App } {
 test "a plugin gets a device's own answer, while the server keeps answering everyone else" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1327,7 +1250,7 @@ priv fn test_sleep(ms: u64) {
 }
 
 test "a device that says nothing is given up on, and answers only count once and from the device that was asked" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let p = PendingReplies { waits: Map.new() }
         p.open("r1", "d1")
         assert (try p.keep("r1", "d2", DeviceAnswer { ok: true, text: "1" })) is .Err(_)
@@ -1346,7 +1269,7 @@ test "a device that says nothing is given up on, and answers only count once and
 priv fn note_of(token: str, id: str) -> str needs { http.App } { text_or(find(snap(token), "things", "id", id), "signature_note", "?") }
 
 test "a signed Thing says why agents don't follow it, and who signed it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1395,7 +1318,7 @@ test "a signed Thing says why agents don't follow it, and who signed it" {
 }
 
 test "instructions and skills only count when a device in charge signed exactly that" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1415,29 +1338,29 @@ test "instructions and skills only count when a device in charge signed exactly 
                     ("agents-md", "AGENTS.md", "agents_md_read", ""),
                     ("agent-skill", "tidy", "skill_load", ",\"name\":\"tidy\",\"description\":\"Tidies up\",\"path\":\".agents/skills/tidy/SKILL.md\",\"files\":[{\"text\":\"x\",\"path\":\"a.md\"}]"),
                 ] {
-                    assert bring(owner, ptc, type_id, name, "{\"signed\":{}}").status == 400
-                    assert bring(owner, ptc, type_id, name, "{}").status == 200
+                    assert bring(owner, ptc, type_id, name, "{\"signed\":{}}")?.status == 400
+                    assert bring(owner, ptc, type_id, name, "{}")?.status == 200
                     let id = id_of(object_of(raw_first(get("/api/things?type=${type_id}&workspace=${ptc}", owner).text)))
                     assert !id.is_empty()
                     let payload = object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"Be kind\\nBe brief\"${more}}")
                     let good = signed_config(key, payload)?
                     if type_id == "agents-md" {
                         // The device isn't let in yet.
-                        let early = bring(owner, ptc, type_id, name, good)
+                        let early = bring(owner, ptc, type_id, name, good)?
                         assert early.status == 403 && early.text.contains("Approve this computer in Devices first before saving instructions.")
                         assert act(owner, "grant.approve", device, "").status == 200
                     }
-                    assert bring(owner, ptc, type_id, name, good).status == 200
+                    assert bring(owner, ptc, type_id, name, good)?.status == 200
                     let read = "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(id)},\"input\":{}}"
                     let ok = post("/api/rpc", owner, read)
                     assert ok.status == 200 && ok.text.contains("Be kind")
 
-                    let tampered = bring(owner, ptc, type_id, name, good.replace("Be kind", "Be mean"))
+                    let tampered = bring(owner, ptc, type_id, name, good.replace("Be kind", "Be mean"))?
                     assert tampered.status == 400 && tampered.text.contains("changed after it was signed")
-                    assert bring(owner, ptc, type_id, name, "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload.encode()}}}").status == 400
-                    assert bring(owner, ptc, type_id, name, "{\"text\":\"Be mean\"}").status == 400
-                    assert bring(owner, ptc, type_id, name, signed_config(sam_key, payload)?).status == 403
-                    assert bring(owner, ptc, type_id, name, signed_config(key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":\"other\",\"text\":\"x\"}"))?).text.contains("another Thing")
+                    assert bring(owner, ptc, type_id, name, "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload.encode()}}}")?.status == 400
+                    assert bring(owner, ptc, type_id, name, "{\"text\":\"Be mean\"}")?.status == 400
+                    assert bring(owner, ptc, type_id, name, signed_config(sam_key, payload)?)?.status == 403
+                    assert bring(owner, ptc, type_id, name, signed_config(key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":\"other\",\"text\":\"x\"}"))?)?.text.contains("another Thing")
                     assert post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":${quoted(type_id)},\"name\":\"x\",\"toml\":\"text = \\\"Be mean\\\"\"}").status == 400
                     assert send(.Patch, "/api/things/${id}", owner, "{\"toml\":\"text = \\\"Be mean\\\"\"}").status == 400
                     assert post("/api/rpc", owner, read).text.contains("Be kind")
@@ -1445,11 +1368,11 @@ test "instructions and skills only count when a device in charge signed exactly 
                     // Someone who gets at the database can't slip one in either.
                     app.with_core(|mut c: Core| {
                         let t = c.store.get_thing(id)?
-                        let _ = c.store.update_thing(id, t.revision, t.config_toml, t.data_json.replace("Be kind", "Be mean"), "")?
+                        let _ = c.store.update_thing(id, t.revision, t.config_toml.replace("Be kind", "Be mean"), t.data_json, "")?
                     })?
                     let refused = post("/api/rpc", owner, read)
                     assert refused.status == 502 && refused.text.contains("can't be used") && !refused.text.contains("Be mean")
-                    assert bring(owner, ptc, type_id, name, good).status == 200
+                    assert bring(owner, ptc, type_id, name, good)?.status == 200
 
                     // The Shell saves the same way: signed on a device of someone in charge it goes in, and without that nothing does.
                     assert act(owner, "thing.save", id, "\"toml\":\"text = \\\"Be mean\\\"\"").text.contains("a device of the owner has to sign this")
@@ -1463,7 +1386,7 @@ test "instructions and skills only count when a device in charge signed exactly 
                     assert act(owner, "grant.revoke", device, "").status == 200
                     let unread = post("/api/rpc", owner, read)
                     assert unread.status == 502 && !unread.text.contains("This computer was revoked")
-                    let late = bring(owner, ptc, type_id, name, signed_config(key, next)?)
+                    let late = bring(owner, ptc, type_id, name, signed_config(key, next)?)?
                     assert late.status == 403 && late.text.contains("This computer was revoked; reconnect it to save instructions.")
                 }
             }
@@ -1471,8 +1394,12 @@ test "instructions and skills only count when a device in charge signed exactly 
     }
 }
 
-priv fn bring(token: str, workspace: str, type_id: str, name: str, config: str) -> Reply needs { http.App } {
-    post("/api/import/v1", token, "{\"things\":[{\"workspace\":${quoted(workspace)},\"type\":${quoted(type_id)},\"name\":${quoted(name)},\"config\":${config}}]}")
+/// Makes the Thing with this config, or gives it the config when it's there already.
+priv fn bring(token: str, workspace: str, type_id: str, name: str, config: str) -> Reply needs { http.App } fails { Fault } {
+    let there = object_of("{\"all\":${get("/api/things?type=${type_id}&workspace=${workspace}", token).text}}")
+    let id = id_of(find(there, "all", "name", name))
+    if !id.is_empty() { return send(.Patch, "/api/things/${id}", token, toml_body(config)?) }
+    post("/api/things", token, "{\"workspace\":${quoted(workspace)},\"type\":${quoted(type_id)},\"name\":${quoted(name)},\"config\":${config}}")
 }
 
 /// The first object in a JSON list.
@@ -1481,7 +1408,7 @@ priv fn raw_first(list: str) -> str {
     if all.is_empty() { "{}" } else { all[0].encode() }
 }
 
-/// `payload` signed the way `one import-v1` does it.
+/// `payload` signed the way the CLI does it.
 priv fn signed_config(key: one.core.crypto.KeyPair, payload: std.json.Value) -> str needs { one.core.crypto.Sodium, std.sys.Clock } fails { one.core.crypto.CryptoError } {
     let sig = ContextSignature { author_pub_key: key.public_hex(), nonce: one.core.crypto.random_hex(16), issued_at_ms: now_ms(), payload_sig: "" }
     sig.payload_sig = one.core.crypto.sign_detached_hex(key.secret_hex(), context_command(sig, payload).signing_bytes())?
@@ -1507,7 +1434,7 @@ test "cron times follow the clocks of their timezone" {
 }
 
 test "a Google account is connected with PKCE, kept encrypted, and renewed when its token ends" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1593,7 +1520,7 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
 }
 
 test "only the person's own active devices can sign what they say, once and right away" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1657,7 +1584,7 @@ priv fn signed_with(key: one.core.crypto.KeyPair, device: str, thread: str, prom
 priv fn toml_body(config: str) -> str fails { Fault } { "{\"toml\":${quoted(new_config(object_of(config))?.config_toml)}}" }
 
 test "only an admin changes what agents are told, and never back to something older" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1686,7 +1613,7 @@ test "only an admin changes what agents are told, and never back to something ol
                     assert send(.Delete, "/api/things/${id}", sam, "").status == 403
                     assert send(.Patch, "/api/things/${id}", owner, toml_body(old)?).status == 409
                     assert send(.Patch, "/api/things/${id}", owner, "{\"toml\":\"\"}").status == 400
-                    assert bring(owner, ptc, type_id, "x", "{\"signed\":null}").status == 400
+                    assert bring(owner, ptc, type_id, "x", "{\"signed\":null}")?.status == 400
                     assert get("/api/things/${id}", owner).text == before
                     assert send(.Delete, "/api/things/${id}", owner, "").status == 200
                 }
@@ -1696,7 +1623,7 @@ test "only an admin changes what agents are told, and never back to something ol
 }
 
 test "what is under an archived workspace is gone too, and a refused change changes nothing" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1742,7 +1669,7 @@ test "what is under an archived workspace is gone too, and a refused change chan
 priv fn is_now(s: i64) -> bool needs { std.sys.Clock } { s > 1_797_500_000 && s - now_ms() / 1000 < 5 && now_ms() / 1000 - s < 5 }
 
 test "SQL's clock is the real one, and code knows the caller's name" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -1795,7 +1722,7 @@ priv fn thread_in(token: str, id: str) -> std.json.Value needs { http.App } { fi
 priv fn toml_of(token: str, id: str) -> str needs { http.App } { text_or(get("/api/things/${id}", token).json, "toml", "") }
 
 test "only the owner of the device says what its agents may do without asking" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1870,7 +1797,7 @@ test "only the owner of the device says what its agents may do without asking" {
 }
 
 test "a thread shows each tool once, with its result, its diffs and what became of it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1939,7 +1866,7 @@ priv fn approval_frame(id: str) -> (one.core.device_link.TranscriptRole, str) {
 }
 
 test "a person's answer reaches the agent that waits for it, and only while it waits" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -1993,7 +1920,7 @@ priv fn question_frame(id: str) -> (one.core.device_link.TranscriptRole, str) {
 }
 
 test "only the person at the device answers its agent's questions, once, and only the answers show as messages" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2057,7 +1984,7 @@ priv fn ask_for(id: str) -> (one.core.device_link.TranscriptRole, str) { (.Syste
 priv fn say_of(id: str, allow: bool) -> (one.core.device_link.TranscriptRole, str) { (.System, "{\"type\":\"approval_answer\",\"id\":\"0:${id}\",\"allow\":${allow},\"text\":\"x\",\"at\":3}") }
 
 test "a denied tool says so on the tool itself, whatever its agent makes of it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2087,7 +2014,7 @@ test "a denied tool says so on the tool itself, whatever its agent makes of it" 
 }
 
 test "messages wait in line while the agent works, can be taken back, and go when it's stopped" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2153,7 +2080,7 @@ priv fn add_repo(owner: str, place: str, name: str, device: str, path: str) -> s
 priv fn cwd_in(owner: str, place: str, more: str) -> str needs { http.App } { text_or(thread_in(owner, id_of(act(owner, "thread.new", place, more).json)), "cwd", "-") }
 
 test "work starts in the checkout nearest to it, and the snapshot can leave out other threads' messages" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2201,7 +2128,7 @@ test "work starts in the checkout nearest to it, and the snapshot can leave out 
 }
 
 test "a thread is set up, named, shared and put away from the Shell, but not moved in the middle of a turn" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2266,7 +2193,7 @@ test "a thread is set up, named, shared and put away from the Shell, but not mov
 }
 
 test "text shows while it's written, devices say which agents they have, and an unchanged snapshot costs nothing" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2316,7 +2243,7 @@ test "text shows while it's written, devices say which agents they have, and an 
 }
 
 test "whatever needs no plugin is answered while one waits for a device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2343,7 +2270,7 @@ test "whatever needs no plugin is answered while one waits for a device" {
 test "a slow device holds up neither the plugin that waits for it nor any other" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -2420,7 +2347,7 @@ priv fn write_note(port: u16, owner: str, note: str, said: str) -> str needs { s
 }
 
 test "a widget that is being drawn is left to whoever draws it, and one that changed meanwhile isn't kept" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2454,7 +2381,7 @@ priv layer InBrisbane: std.sys.Clock needs { std.sys.Clock } {
 }
 
 test "code gets the time on the clocks of whoever calls, or else on the server's" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         provide { InBrisbane } {
             let tmp = std.r#test.TempDir.with_prefix("one-server")?
             defer std.r#test.TempDir.close_quiet(move tmp)
@@ -2534,7 +2461,7 @@ priv fn state_of(app: AppServer, id: str) -> (str, str, i64) needs { std.sys.Fs,
 priv fn only_one(token: str, type_id: str) -> str needs { http.App } { id_of(find(get("/api/shell/snapshot", token).json, "things", "type", type_id)) }
 
 test "a restart brings seeded Things the newest code and names, and leaves everything else alone" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
@@ -2564,7 +2491,7 @@ test "a restart brings seeded Things the newest code and names, and leaves every
 /// The seeded service, widget and secret, someone's own service and widget next to them, and what those were like.
 priv struct Counters { service: str, widget: str, secret: str, mine: str, my_widget: str, handle: str, value: Vec<u8>, mine_was: (str, str, i64), my_widget_was: (str, str, i64) }
 
-priv fn first_counter(root: str, things: str) -> Counters needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn first_counter(root: str, things: str) -> Counters needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     let owner = owner_token(root)?
@@ -2595,7 +2522,7 @@ priv fn make_older(root: str, made_later: Vec<str>) needs { std.sys.Fs, std.sys.
 }
 
 /// Starts with new code in the folder, then changes the seeded Things by hand. Gives what the service is like after that.
-priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     let owner = owner_token(root)?
@@ -2621,7 +2548,7 @@ priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) n
 }
 
 /// Starts with nothing new in the folder, which leaves what was changed by hand. Then deletes the service.
-priv fn third_counter(root: str, things: str, s: Counters, edited: (str, str, i64)) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { StartError, std.sys.IoError, Fault } {
+priv fn third_counter(root: str, things: str, s: Counters, edited: (str, str, i64)) needs { Base, http.Client, std.sys.Process, std.sys.Random, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError, std.sys.IoError, Fault } {
     let app = start_server_with(root, things)?
     defer AppServer.close(move app)
     assert state_of(app, s.service)? == edited
@@ -2649,7 +2576,7 @@ priv fn rows_kept(app: AppServer, thread: str) -> str needs { std.sys.Fs, std.sy
 }
 
 test "someone who lost their role can't see or bring back what they archived" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2692,7 +2619,7 @@ test "someone who lost their role can't see or bring back what they archived" {
 }
 
 test "making a workspace takes the editor role in every way there is, and only people make one at the top" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2746,7 +2673,7 @@ test "making a workspace takes the editor role in every way there is, and only p
 }
 
 test "only the person whose device runs a thread moves it, stops it or empties its queue" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2805,7 +2732,7 @@ test "only the person whose device runs a thread moves it, stops it or empties i
 }
 
 test "no way of deleting a workspace takes it from under an agent at work" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -2834,7 +2761,7 @@ test "no way of deleting a workspace takes it from under an agent at work" {
 }
 
 test "a Thing's url is a web or mail address or a path here, and nothing else" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2862,7 +2789,7 @@ priv fn ask_secret(token: str, thread: str, host: str) -> Reply needs { http.App
 }
 
 test "a secret can't be asked for with a rule that would never let it go anywhere" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2898,7 +2825,7 @@ priv fn layout_text(token: str, widget: str) -> str needs { http.App } {
 }
 
 test "an agent's drawing of a widget is never what its person sees" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -2935,7 +2862,7 @@ priv fn add_thing(workspace: str, token: str, type_id: str, toml: str) -> Reply 
 }
 
 test "nobody runs a helper or a program on someone else's device through a Thing" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -3012,7 +2939,7 @@ priv fn over_mcp(token: str, tool: str, input: str) -> str needs { http.App } {
 }
 
 test "an agent lists, reads and writes the files of its workspace over MCP, as far as its person may" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -3068,7 +2995,7 @@ test "an agent lists, reads and writes the files of its workspace over MCP, as f
 }
 
 test "only the owner of a thread's device sends to it, and a refused message leaves nothing behind" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -3098,7 +3025,7 @@ test "only the owner of a thread's device sends to it, and a refused message lea
 }
 
 test "a file that was just made is empty, and an agent and its person can write it at once" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -3130,7 +3057,7 @@ test "a file that was just made is empty, and an agent and its person can write 
 }
 
 test "agents get the tools for files before there is one, and a new file can start with a text" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -3188,7 +3115,7 @@ priv fn mcp_result(token: str, tool: str, input: str) -> std.json.Value needs { 
 }
 
 test "signed skills and instructions kept in data_json show their text in the shell snapshot" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?

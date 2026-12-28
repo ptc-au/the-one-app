@@ -37,7 +37,7 @@ priv fn faults_seen(token: str) -> Vec<str> needs { http.App } {
 }
 
 test "a repo is made, pushed to, signed for a group, and read back by everyone in it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
@@ -103,7 +103,7 @@ test "a repo is made, pushed to, signed for a group, and read back by everyone i
 }
 
 test "only the network's owner changes repos and Plugins, and only what their device signed is attached" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
@@ -178,11 +178,11 @@ test "a picture in a Plugin is left out, and one with too many files is a fault"
         let data = tmp.path().clone()
         let row = one.core.store.Repo { id: "r", owner: "kim", name: "home", host: "local", remote: "${data}/repos/kim/home.git", default_branch: "main", head_commit: "", created_at: 0 }
         let spec = one.core.repos.create_repo(spec_of(row)?)?
-        let (_, few) = one.core.repos.commit_and_push(spec, cache_of(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", [
+        let (_, few) = one.core.repos.commit_and_push(spec, repo_cache(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", [
             one.core.repos.FileChange { path: "a.txt", content: .Some("a") }, one.core.repos.FileChange { path: "icon.png", content: .Some("\0") },
         ])?
         let many = [one.core.repos.FileChange { path: "n/$i", content: .Some("a") } for i in 0..MAX_PLUGIN_FILES]
-        let (_, lots) = one.core.repos.commit_and_push(spec, cache_of(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", many)?
+        let (_, lots) = one.core.repos.commit_and_push(spec, repo_cache(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", many)?
         let pin = one.core.federation.PluginPin { group: "You", owner: "kim", repo: "home", branch: "main", commit_sha: few.commit_sha.clone(), tree_sha: few.tree_sha.clone(), signer: "", signature: "", signed: true, read_only: false }
         let found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = [(pin.clone(), row)]
         let files = plugin_files(found, data, pin, ["**"])

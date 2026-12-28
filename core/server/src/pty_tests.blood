@@ -28,7 +28,7 @@ priv fn read_pty_of(token: str, id: str, more: str) -> Reply needs { http.App } 
 priv fn print_in(token: str, id: str, text: str) -> u16 needs { http.App } { post("/relay/pty", token, "{\"id\":${quoted(id)},\"data\":${quoted(b64(text))},\"closed\":false,\"exit_code\":null}").status }
 
 test "a terminal belongs to one person, keeps the last of its output, and ends with its device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
@@ -138,7 +138,7 @@ test "a terminal belongs to one person, keeps the last of its output, and ends w
 test "opening a terminal waits for its device, and reading one wakes up with its output" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)

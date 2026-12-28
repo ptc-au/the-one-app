@@ -54,7 +54,7 @@ priv fn is_gone(pid: str) -> bool needs { std.sys.Process, std.sys.Clock } {
 }
 
 test "a person's terminal is a real shell on their device, only in its folders, and ends with it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes, one.core.server.IconSite.None, http.DnsLookup } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes, one.core.server.IconSite.None, http.DnsLookup } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)

@@ -1,6 +1,6 @@
 namespace one.core.wasm_host
 
-/// What a Plugin registers besides its `server.wasm`.
+/// What a Plugin registers besides its workers.
 pub struct PluginMeta {
     pub tools: Vec<str> = []
     pub widgets: Vec<str> = []
@@ -9,7 +9,12 @@ pub struct PluginMeta {
     pub screens: Vec<ScreenFile> = []
 }
 
+/// The server side of an app or a widget. `path` is that of its file in the Plugin's repo.
+pub struct WorkerFile { pub path: str, pub wasm: Vec<u8> }
+
 pub struct ScreenFile { pub name: str, pub wasm: Vec<u8> }
+
+pub struct Worker { pub path: str, pub module: Module }
 
 pub struct Screen { pub name: str, pub module: Module }
 
@@ -18,15 +23,21 @@ pub struct PluginScope {
     /// `<owner>/<repo>`.
     pub plugin_key: str
     pub commit_sha: str
-    pub server: Module
+    pub workers: Vec<Worker>
     pub screens: Vec<Screen>
     pub tools: Vec<str>
     pub widgets: Vec<str>
     pub events: Vec<str>
 }
 
+/// The code of the worker at `path`.
+pub fn PluginScope.worker(s: PluginScope, path: str) -> Option<Module> {
+    for w in s.workers { if w.path == path { return .Some(w.module.clone()) } }
+    .None
+}
+
 priv fn PluginScope.close(s: PluginScope) needs { Wasm } {
-    let _ = s.server.close()
+    for w in s.workers { let _ = w.module.close() }
     for screen in s.screens { let _ = screen.module.close() }
 }
 
@@ -39,7 +50,7 @@ pub struct ReloadError {
     pub plugin_key: str
     pub commit_sha: str
     pub stage: ReloadStage
-    /// `server.wasm`, or the name of the screen.
+    /// The path of the worker, or the name of the screen.
     pub file: str
     pub cause: WasmError
 }
@@ -47,18 +58,20 @@ pub struct ReloadError {
 /// The Plugins that run, each with one revision.
 pub struct ScopeRegistry { priv scopes: Map<str, PluginScope> = Map.new<str, PluginScope>() }
 
+pub fn ScopeRegistry.new() -> ScopeRegistry { ScopeRegistry {} }
+
 /// The running revision of a Plugin.
 pub fn ScopeRegistry.get(r: ScopeRegistry, plugin_key: str) -> Option<view PluginScope> { r.scopes.get_view(plugin_key) }
 
-/// Compiles and tries out a revision, and only then puts it in the place of the one that runs. `WasmHost` answers its
-/// `init` and `health`. When any of it fails, the old revision and every other Plugin go on as they were.
+/// Compiles and tries out a revision, and only then puts it in the place of the one that runs. `WasmHost` answers the
+/// `init` and `health` of its workers, which are done in order. When any of it fails, the old revision and every other Plugin go on as they were.
 ///
 /// Both functions are optional, and get `{}`. What `init` did through the host isn't undone when `health` fails, so it has
 /// to leave data that the old revision can still use.
 pub fn ScopeRegistry.load_or_reload(
-    mut r: ScopeRegistry, plugin_key: str, commit_sha: str, wasm: [u8], move meta: PluginMeta,
+    mut r: ScopeRegistry, plugin_key: str, commit_sha: str, workers: Vec<WorkerFile>, move meta: PluginMeta,
 ) needs { Wasm, WasmHost } fails { ReloadError } {
-    let made = open_scope(plugin_key, commit_sha, wasm, move meta)?
+    let made = open_scope(plugin_key, commit_sha, workers, move meta)?
     let old = r.scopes.remove(plugin_key)
     r.scopes.insert(plugin_key.clone(), made)
     if old is .Some(scope) { scope.close() }
@@ -71,19 +84,24 @@ pub fn ScopeRegistry.unload(mut r: ScopeRegistry, plugin_key: str) -> bool needs
     true
 }
 
-priv fn open_scope(plugin_key: str, commit_sha: str, wasm: [u8], move meta: PluginMeta) -> PluginScope needs { Wasm, WasmHost } fails { ReloadError } {
+priv fn open_scope(plugin_key: str, commit_sha: str, workers: Vec<WorkerFile>, move meta: PluginMeta) -> PluginScope needs { Wasm, WasmHost } fails { ReloadError } {
     let PluginMeta { tools, widgets, events, screens } = move meta
-    let server = try { Module.compile(wasm)? } catch { e => fail reload_error(plugin_key, commit_sha, .Compile, "server.wasm", e) }
-    let scope = PluginScope { plugin_key: plugin_key.clone(), commit_sha: commit_sha.clone(), server, screens: [], tools, widgets, events }
+    let scope = PluginScope { plugin_key: plugin_key.clone(), commit_sha: commit_sha.clone(), workers: [], screens: [], tools, widgets, events }
     errdefer scope.close()
+    for w in workers {
+        let module = try { Module.compile(w.wasm)? } catch { e => fail reload_error(plugin_key, commit_sha, .Compile, w.path, e) }
+        scope.workers.push(Worker { path: w.path.clone(), module })
+    }
     for s in screens {
         let module = try { Module.compile(s.wasm)? } catch { e => fail reload_error(plugin_key, commit_sha, .Compile, s.name, e) }
         scope.screens.push(Screen { name: s.name.clone(), module })
     }
-    for (function, stage) in [("init", ReloadStage.Init), ("health", ReloadStage.Health)] {
-        match try scope.server.call(function, "{}") {
-            .Ok(_) | .Err(.NoFunction { .. }) => (),
-            .Err(cause) => fail reload_error(plugin_key, commit_sha, stage, "server.wasm", cause),
+    for w in scope.workers {
+        for (function, stage) in [("init", ReloadStage.Init), ("health", ReloadStage.Health)] {
+            match try w.module.call(function, "{}") {
+                .Ok(_) | .Err(.NoFunction { .. }) => (),
+                .Err(cause) => fail reload_error(plugin_key, commit_sha, stage, w.path, cause),
+            }
         }
     }
     scope

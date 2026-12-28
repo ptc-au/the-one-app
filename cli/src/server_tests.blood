@@ -23,7 +23,7 @@ requires = []
 caps = []
 "
 
-/// The types the import and threads need, without what the real plugins do with them.
+/// The types that threads and their instructions need, without what the real plugins do with them.
 priv const KIT: str = "
 const type = (type_id, leaf) => ({
   type_id, title: type_id, is_workspace: type_id === 'thread', leaf,
@@ -37,7 +37,7 @@ export default {
 "
 
 priv fn start_server(root: str) -> one.core.server.AppServer
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Client, one.core.crypto.Sodium } fails { std.sys.IoError, one.core.server.StartError }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Client, one.core.crypto.Sodium, one.core.wasm_host.Wasm } fails { std.sys.IoError, one.core.server.StartError }
 {
     for dir in ["plugins", "plugins/kit", "things"] { std.sys.Fs.create_dir_mode("${root}/${dir}", 0o700u32)? }
     std.sys.Fs.write("${root}/plugins/manifest.toml", std.bytes.of_str("[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n"))?
@@ -48,20 +48,6 @@ priv fn start_server(root: str) -> one.core.server.AppServer
     })?
     try { app.start()? } catch { one.core.server.StartError { message } => { one.core.server.AppServer.close(move app); fail one.core.server.StartError { message } } }
     app
-}
-
-/// The tables the import fills, as the board makes them.
-priv const BOARD_TABLES: [str; 3] = [
-    "CREATE TABLE channels (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
-    "CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT NOT NULL, author TEXT NOT NULL, profile TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-    "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, author TEXT NOT NULL, profile TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL)",
-]
-
-priv fn make_board(path: str) needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
-    std.sys.Fs.create_dir_mode(std.path.parent(path) ?? "/", 0o700u32) ?? ()
-    let db = bsqlite.Database.open_rw(path)?
-    defer bsqlite.Database.close(move db)
-    for sql in BOARD_TABLES { let _ = db.exec_params(sql, [])? }
 }
 
 /// A fake `claude`: it thinks between the pieces of its answer to every prompt.
@@ -78,7 +64,7 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "a device enrolls, waits to be approved, proves its key and runs only what its owner signed" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -180,7 +166,7 @@ echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":t
 "
 
 test "Stop in the Shell ends the turn at work, keeps what was said, and leaves the thread usable" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -279,7 +265,7 @@ priv fn flush_now(d: Device, thread: str) -> bool needs { Api, std.sys.Fs, one.c
 priv fn asked_ids(thread: str) -> Vec<str> needs { Api } fails { Failure } { [text_at(a, "id") for a in items_at(thread_row(thread)?, "approvals")] }
 
 test "a person allows, denies and always allows from the Shell, and sees what the agent writes" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -371,7 +357,7 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 priv fn reply_action(thread: str, request: str, answers: str) -> str { "{\"action\":\"thread.answer\",\"id\":${quoted(thread)},\"request\":${quoted(request)},\"answers\":${answers}}" }
 
 test "a question waits for its person even with full access, and their answer reaches the agent" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -464,41 +450,6 @@ test "a Shell prompt only runs for the owner who allowed it" {
     }
 }
 
-test "the import can run twice and adds nothing the second time" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, FakeOld } {
-        one.core.crypto.init()?
-        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let app = start_server(tmp.path())?
-        defer one.core.server.AppServer.close(move app)
-        provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core()) } {
-                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
-                    let workspace = own_workspace(get("/api/shell/snapshot")?)?
-                    let group = text_at(post("/api/workspaces", "{\"parent\":${quoted(workspace)},\"name\":\"Agent Board\"}")?, "id")
-                    let made = post("/api/things", "{\"workspace\":${quoted(group)},\"type\":\"server-service\",\"name\":\"Agent Board\",\"toml\":\"\"}")?
-                    // The board's own code makes these the first time it runs.
-                    make_board("${tmp.path()}/data/things/${text_at(made, "id")}.sqlite")?
-
-                    let plan = plan_import(get("/api/shell/snapshot")?, "", "")?
-                    assert plan.workspace == workspace && plan.board_id == text_at(made, "id")
-                    let dir = "${tmp.path()}/device"
-                    let first = send_import(plan, read_old_board()?, read_old_context()?, dir)?
-                    assert first.line() == "2 channels, 2 threads, 1 messages, 2 Things"
-                    let after_first = get("/api/shell/snapshot")?
-                    let second = send_import(plan, read_old_board()?, read_old_context()?, dir)?
-                    assert second.line() == "0 channels, 0 threads, 0 messages, 0 Things"
-                    let now = get("/api/shell/snapshot")?
-                    assert find_thing(now, workspace, "agents-md", "AGENTS.md").is_some() && find_thing(now, skills_workspace(workspace)?, "agent-skill", "show-me").is_some()
-                    assert find_thing(now, workspace, "agent-skill", "show-me") is .None
-                    for list in ["things", "workspaces"] { assert items_at(now, list).len() == items_at(after_first, list).len() }
-                    assert [w.clone() for w in items_at(now, "workspaces") if text_at(w, "name") == "Skills" && text_at(w, "parent") == workspace].len() == 1
-                }
-            }
-        }
-    }
-}
-
 /// A fake `claude` that keeps what it's told in `setup.txt` and `prompt.txt`.
 priv const LISTENING_CLAUDE: str = "#!/bin/sh
 read -r setup
@@ -510,12 +461,12 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "an agent gets the signed AGENTS.md and skills of its workspaces, from the real plugins" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = one.core.server.AppServer.open(one.core.server.ServerConfig {
-            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "things", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
+            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
         })?
         defer one.core.server.AppServer.close(move app)
         app.start()?
@@ -532,15 +483,15 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
 
                         let top = own_workspace(get("/api/shell/snapshot")?)?
                         let inner = text_at(post("/api/workspaces", "{\"parent\":${quoted(top)},\"name\":\"Inner\"}")?, "id")
-                        let skills = skills_workspace(top)?
+                        let skills = text_at(post("/api/workspaces", "{\"parent\":${quoted(top)},\"name\":${quoted(SKILLS_WORKSPACE)},\"private\":false}")?, "id")
                         let thread = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
                         for (place, text) in [(top, "Be kind."), (inner.clone(), "Be brief.")] {
                             let made = text_at(post("/api/things", "{\"workspace\":${quoted(place)},\"type\":\"agents-md\",\"name\":\"AGENTS.md\",\"toml\":\"\"}")?, "id")
-                            let _ = post("/api/import/v1", "{\"things\":[${import_thing(place, "agents-md", "AGENTS.md", signed_context(d.keys, agents_md_payload(made, text), now_ms()))}]}")?
+                            save_signed(made, signed_context(d.keys, agents_md_payload(made, text), now_ms()))?
                         }
                         let made = text_at(post("/api/things", "{\"workspace\":${quoted(skills)},\"type\":\"agent-skill\",\"name\":\"show-me\",\"toml\":\"\"}")?, "id")
                         let payload = skill_payload(made, "show-me", "Shows it", [SkillFile { path: "SKILL.md", text: "Do it." }, SkillFile { path: "more/a.md", text: "More." }])?
-                        let _ = post("/api/import/v1", "{\"things\":[${import_thing(skills, "agent-skill", "show-me", signed_context(d.keys, payload, now_ms()))}]}")?
+                        save_signed(made, signed_context(d.keys, payload, now_ms()))?
 
                         // One that was made and never saved says nothing, and that's no problem.
                         let _ = post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"agents-md\",\"name\":\"New\",\"toml\":\"\"}")?
@@ -627,7 +578,7 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
 }
 
 test "a thread moves to a second device and back, and the server takes every frame" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -674,7 +625,7 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "a thread's agent gets the server's tools, and its commands get no token" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -713,12 +664,12 @@ test "a thread's agent gets the server's tools, and its commands get no token" {
 }
 
 test "a shared thread's agent is told of no file or skill that is private" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = one.core.server.AppServer.open(one.core.server.ServerConfig {
-            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "things", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
+            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
         })?
         defer one.core.server.AppServer.close(move app)
         app.start()?
@@ -743,7 +694,7 @@ test "a shared thread's agent is told of no file or skill that is private" {
                     }
                     let skills = text_at(post("/api/workspaces", "{\"parent\":${quoted(team)},\"name\":${quoted(SKILLS_WORKSPACE)}}")?, "id")
                     let made = text_at(post("/api/things", "{\"workspace\":${quoted(skills)},\"type\":\"agent-skill\",\"name\":\"pay\",\"toml\":\"\"}")?, "id")
-                    let _ = post("/api/import/v1", "{\"things\":[${import_thing(skills, "agent-skill", "pay", signed_context(d.keys, skill_payload(made, "pay", "Pays people", [SkillFile { path: "SKILL.md", text: "Pay." }])?, now_ms()))}]}")?
+                    save_signed(made, signed_context(d.keys, skill_payload(made, "pay", "Pays people", [SkillFile { path: "SKILL.md", text: "Pay." }])?, now_ms()))?
                     let thread = text_at(post("/api/things", "{\"workspace\":${quoted(team)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${d.trust.device_id}\"\n")}}")?, "id")
 
                     let before = read_context(d, thread, true)

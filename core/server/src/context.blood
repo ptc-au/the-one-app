@@ -5,7 +5,7 @@ namespace one.core.server
 //
 // A Thing type asks for this with `signed_as: "SyncAgentContext"` next to `config.signed` in its `config_schema`.
 // Its config is then either empty or only `{ signed: { kind, payload, signature } }`. Core checks that on every
-// save, and again on every read for a plugin. `one import-v1` makes the same signature in `cli/src/context.blood`.
+// save, and again on every read for a plugin. A device checks the same signature in `cli/src/context.blood`.
 
 priv const CONTEXT_KIND: str = "SyncAgentContext"
 

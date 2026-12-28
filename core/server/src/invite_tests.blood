@@ -8,7 +8,7 @@ priv fn is_page(res: http.Response) -> bool {
 }
 
 test "an invite link opens a page that lets someone new in" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         // This one has no sign-in provider.
@@ -85,7 +85,7 @@ test "an invite link opens a page that lets someone new in" {
 }
 
 test "with a sign-in provider an invite's page leads there, and a page says how it went" {
-    provide { std.sys.Host, IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let joined = come_in_by_invite(BROWSER, false)?
         assert joined.status == 200 && is_page(joined) && body_text(joined).contains("You&#39;ve joined family")
         let late = come_in_by_invite(BROWSER, true)?
@@ -102,7 +102,7 @@ test "with a sign-in provider an invite's page leads there, and a page says how 
 
 /// Takes someone new from an invite's page through the provider and back, and gives what they get in the end. With `is_late`
 /// someone else uses the invite in the meantime.
-priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { std.sys.Random, Base, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, StartError } {
+priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { std.sys.Random, Base, std.sys.Env, std.sys.Process, std.sys.Stdio, one.core.wasm_host.Wasm } fails { std.sys.IoError, StartError } {
     let provider = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/.well-known" }, 200,
         "{\"issuer\":\"https://id.example.com\",\"authorization_endpoint\":\"https://id.example.com/auth\",\"token_endpoint\":\"https://id.example.com/token\"}"))
     provide { http.Client.Stub(move provider) } {

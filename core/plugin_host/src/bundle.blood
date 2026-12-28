@@ -264,7 +264,7 @@ function __one_now(offset) {
   return local + (offset < 0 ? "-" : "+") + two(Math.floor(away / 60)) + ":" + two(away % 60);
 }
 
-// What a Thing's own code gets. `things/one.d.ts` describes it.
+// What a Thing's own code gets.
 function __one_thing_ctx(call, owner) {
   return {
     actor: call.actor,

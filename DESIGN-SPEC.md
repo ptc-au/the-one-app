@@ -54,7 +54,7 @@ All starting plugins use the exact same public Plugin API (nothing hardcoded in 
   - `claude-code`, `antigravity`, `codex`, `opencode`, `acp` (one `ThreadDriver` each, running on enrolled devices)
 
 ## 4. Apps & Connectors Built as Pure Things (Zero Plugins)
-- **Agent Board**: `server-service` + `database` + `widget` (+ `one import-v1` importing v1 `principles`, `notes`, `AGENTS.md`, skills).
+- **Agent Board**: `server-service` + `database` + `widget`.
 - **Google (Gmail, Calendar, Drive)**: 1 shared `server-encrypted` (`oauth2`) + 3 `server-service`s + `link`s to real Google web pages + `widget`s (per-connection host+path rules isolate Calendar from Drive).
 - **GitHub**: `server-encrypted` + `server-service` (PR/check tools, webhook HMAC via `ps.Secrets`) + `link`s to real GitHub repos/PRs.
 - **Apple (macOS)**: 4 separate `device-service` Things (`apple-reminders`, `apple-calendar`, `apple-contacts`, `imessage`), each with its own tiny signed Swift helper so macOS grants each permission separately and **only `one-imessage` ever gets Full Disk Access** (never the One App itself).

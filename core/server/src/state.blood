@@ -21,6 +21,11 @@ pub linear struct Core {
     /// The same plugins as `AppServer.plugins`, for `Services`. Never take a turn on them with Core's lock held.
     plugins: Plugins,
     blood_things: BloodThings,
+    engine: PluginEngine,
+    /// Signs what a network owner merges or changes through this server, as `CORE_SIGNER`.
+    pin_key: one.core.crypto.KeyPair,
+    /// What the secrets of Plugins are sealed to.
+    vault_key: one.core.crypto.KeyPair,
     /// Whoever changes a repo or its cache has this. Take it before Core's lock, and never with that held.
     repo_turn: std.sync.Shared<std.sync.Semaphore>,
     /// `world_rev` when the server started: the time, so that it's higher than any the last run gave out.
@@ -176,6 +181,8 @@ pub fn AppServer.share_core(app: AppServer) -> std.sync.Shared<std.sync.Mutex<Co
 
 priv const KEY_FILE: str = "server.key"
 priv const OWNER_TOKEN_FILE: str = "owner.token"
+priv const PIN_KEY_FILE: str = "pin.key"
+priv const VAULT_KEY_FILE: str = "vault.key"
 priv const DAY_MS: i64 = 86_400_000
 
 /// Opens the database, the server's key and the owner's token, and makes them on the first start.
@@ -185,6 +192,8 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         let store = one.core.store.Store.open(cfg.data_dir)?
         errdefer one.core.store.Store.close(move store)
         let key = open_key(cfg.data_dir)?
+        let pin_key = open_pair(std.path.join(cfg.data_dir, PIN_KEY_FILE), one.core.crypto.SIGN_PUBLIC_LEN, one.core.crypto.SIGN_SECRET_LEN, || -> one.core.crypto.KeyPair { one.core.crypto.sign_keypair() })?
+        let vault_key = open_pair(std.path.join(cfg.data_dir, VAULT_KEY_FILE), one.core.crypto.BOX_PK_LEN, one.core.crypto.BOX_SK_LEN, || -> one.core.crypto.KeyPair { one.core.crypto.box_keypair() })?
         let db = open_server_db(cfg.data_dir)?
         errdefer bsqlite.Database.close(move db)
         let is_fresh = store.list_workspaces()?.is_empty()
@@ -203,7 +212,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         AppServer {
             replies: replies.share(),
             plugins: plugins.share(),
-            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), repo_turn: std.sync.Shared.new(std.sync.Semaphore.new(1)), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
+            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), engine: PluginEngine.new(), pin_key, vault_key, repo_turn: std.sync.Shared.new(std.sync.Semaphore.new(1)), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
             is_fresh,
         }
     } catch {
@@ -241,10 +250,11 @@ priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { s
 }
 
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Process } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, repo_turn, first_rev: _, changes, wake } = move c
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, engine, pin_key: _, vault_key: _, repo_turn, first_rev: _, changes, wake } = move c
     http.OffloadWake.release(move wake)
     std.sync.Shared.release(move changes)
     BloodThings.release(move blood_things)
+    PluginEngine.release(move engine)
     std.sync.Shared.release(move repo_turn)
     Plugins.release(move plugins)
     std.sync.Shared.release_mutex(move replies)
@@ -263,6 +273,21 @@ priv fn open_key(data_dir: str) -> Vec<u8> needs { Base } fails { std.sys.IoErro
     let key = one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN)
     write_private(path, key)?
     key
+}
+
+/// The key pair in the file at `path`: the public key and then the secret one, which only this user can read. The first time
+/// `make` gives a new one.
+priv fn open_pair(path: str, public_len: u64, secret_len: u64, make: || -> one.core.crypto.KeyPair) -> one.core.crypto.KeyPair needs { Base } fails { std.sys.IoError, Fault } {
+    if !std.sys.Fs.exists(path)? {
+        let made = make()
+        let both = made.public_key.clone()
+        both.push_bytes(made.secret_key)
+        write_private(path, both)?
+        return made
+    }
+    let both = std.sys.Fs.read(path)?
+    if both.len() != public_len + secret_len { fail Fault { status: 500, message: "${path} is not a key of this server" } }
+    one.core.crypto.KeyPair { public_key: both.view_of()[0..public_len].to_vec(), secret_key: both.view_of()[public_len..both.len()].to_vec() }
 }
 
 /// Writes a new file with mode 0600, so its contents are never readable by others, not even briefly.

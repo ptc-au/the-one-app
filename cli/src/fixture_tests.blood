@@ -1,0 +1,62 @@
+namespace one.cli
+
+// Instructions and skills as a device of their owner saves them, for the tests.
+
+fn agents_md_payload(thing_id: str, text: str) -> std.json.Value {
+    let p = std.json.object()
+    p.push("type", str_value("agents-md"))
+    p.push("thing_id", str_value(thing_id))
+    p.push("text", str_value(text))
+    p.finish()
+}
+
+/// `files` are the skill's files. `SKILL.md` goes in `text`, where the plugin reads it, and the others
+/// in `files`.
+fn skill_payload(thing_id: str, name: str, description: str, files: [SkillFile]) -> std.json.Value fails { Failure } {
+    if !is_skill_name(name) { fail Failure { message: "'${name}' isn't a name a skill can have" } }
+    if description.trim().is_empty() { fail Failure { message: "the skill '${name}' has no description" } }
+    let text: Option<str> = .None
+    let others: Vec<str> = []
+    for f in files {
+        if f.path == "SKILL.md" { text = .Some(f.text.clone()); continue }
+        let o = std.json.object()
+        o.push("path", str_value(f.path))
+        o.push("text", str_value(f.text))
+        others.push(o.finish().encode())
+    }
+    let p = std.json.object()
+    p.push("type", str_value("agent-skill"))
+    p.push("thing_id", str_value(thing_id))
+    p.push("name", str_value(name))
+    p.push("description", str_value(description))
+    p.push("path", str_value(".agents/skills/${name}/SKILL.md"))
+    p.push("text", str_value(text ?? fail Failure { message: "the skill '${name}' has no SKILL.md" }))
+    if !others.is_empty() { p.push("files", parse_json(json_list(others), "the skill")?) }
+    p.finish()
+}
+
+/// The Thing's config with `payload` signed.
+fn signed_context(keys: Keys, payload: std.json.Value, now: i64) -> str needs { one.core.crypto.Sodium } {
+    let sig = ContextSignature { author_pub_key: keys.sign_public.clone(), nonce: one.core.crypto.random_hex(16), issued_at_ms: now, payload_sig: "" }
+    sig.payload_sig = keys.sign(context_command(sig, payload).signing_bytes())
+    "{\"signed\":{\"kind\":${quoted(CONTEXT_KIND)},\"payload\":${payload.encode()},\"signature\":${std.json.encode<ContextSignature>(sig)}}}"
+}
+
+fn str_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// Saves a Thing whose settings are `config`, as JSON.
+priv fn save_signed(id: str, config: str) needs { Api } fails { Failure } {
+    let signed = parse_json(config, "the settings")?.get("signed") ?? fail Failure { message: "nothing is signed" }
+    let _ = Api.send(.Patch, "/api/things/${id}", "{\"toml\":${quoted("signed = ${inline_toml(signed)}\n")}}")?.json()?
+}
+
+priv fn inline_toml(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let fields = ["${quoted(keys[i])} = ${inline_toml(values[i])}" for i in 0..keys.len()]
+            "{ ${std.text.join(fields, ", ")} }"
+        },
+        .List { .. } => json_list([inline_toml(item) for item in items_of(v)]),
+        _ => v.encode(),
+    }
+}

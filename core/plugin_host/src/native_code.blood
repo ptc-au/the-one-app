@@ -94,6 +94,11 @@ priv fn native_answer(method: str, params: str, grant: Grant, scope: Scope, mut 
     if method == "http.fetch" { fetch_result(answered)? } else { answered }
 }
 
+/// `http_fetch` for code in Blood: `params` is `{ url, options }`, and the answer `{ status, url, headers, body }`.
+pub fn blood_fetch(grant: Grant, scope: Scope, params: str) -> str needs { SecretLookup, http.Client, std.sys.Clock } fails { HostError } {
+    fetch_result(http_fetch(grant, scope, fetch_args(params)?)?)?
+}
+
 /// `{ url, options: { method, headers, body, redirect } }` as `http_fetch` takes it.
 priv fn fetch_args(params: str) -> str fails { HostError } {
     let options = part(params, "options")

@@ -1,0 +1,405 @@
+namespace one.core.server
+
+// Plugins from git, from a push to what people see and call.
+
+priv const NOTES_WORKER: str = r#"
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "add" => { let _ = ctx.db_exec("INSERT INTO notes(body, by) VALUES(?, ?)", "[${json_at(input, "body")},${json_at(ctx.actor, "name")}]")?; "true" },
+        "list" => ctx.db_query("SELECT body, by FROM notes ORDER BY id")?,
+        "version" => "\"VERSION\"",
+        "role" => json_at(ctx.actor, "role"),
+        "widget" => "{\"size\":${json_at(input, "size")},\"now\":${json_at(input, "now")}}",
+        "press" => json_at(input, "action"),
+        "mail" => ctx.http_fetch(text_in(json_at(input, "url")), "{\"headers\":{\"Authorization\":${json_text("Bearer ${ctx.secret("MAIL_TOKEN")?}")}}}")?,
+        "peek" => json_text(ctx.secret("MAIL_TOKEN")?),
+        "log" => { ctx.log("hello"); "null" },
+        "crash" => { let list: Vec<u64> = []; "${list[input.len()]}" },
+        _ => fail ThingError { message: "Notes has no tool '$method'." },
+    }
+}
+"#
+
+priv const NOTES_SQL: str = "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, by TEXT NOT NULL);"
+
+/// All files of a Plugin with an app, a widget and a database.
+priv fn notes_files() -> Vec<(str, str)> {
+    [
+        ("plugin.blood", "Plugin { id: \"kim/notes\", name: \"Notes\", icon: \"note\", hosts: [\"api.example.com/v1\"] }"),
+        ("apps/notes/app.blood", "App { id: \"kim/notes\", name: \"Notes\", kind: .Blood, entry: \"apps/notes/screen.blood\", worker: \"apps/notes/worker.blood\" }"),
+        ("apps/notes/worker.blood", NOTES_WORKER.replace("VERSION", "one")),
+        ("widgets/count.blood", "Widget { id: \"count\", name: \"Count\", sizes: [.Small], entry: \"apps/notes/worker.blood\" }"),
+        ("data/notes.blood", "Database { id: \"notes\", name: \"Notes\", migrations: [\"data/notes/1.sql\"] }"),
+        ("data/notes/1.sql", NOTES_SQL),
+        (".env.schema", "# @required @sensitive @type=string\nMAIL_TOKEN=vault(\"mail\")\n"),
+    ]
+}
+
+priv fn push_files(owner: str, repo: str, files: Vec<(str, str)>, branch: str = "main") -> Reply needs { http.App } {
+    let changes = ["{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}" for f in files]
+    post("/api/repos/kim/${repo}/push", owner, "{\"branch\":${quoted(branch)},\"message\":\"Change it\",\"changes\":${json_list(changes)}}")
+}
+
+/// Makes a repo with these files, and pins it for a group.
+priv fn new_plugin(owner: str, group: (str, str), repo: str, files: Vec<(str, str)>, mac: TestDevice) needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":${quoted(repo)}}").status == 200
+    change_plugin(owner, group, repo, files, mac)?
+}
+
+/// Pushes these files, and signs the new commit for the group.
+priv fn change_plugin(owner: str, group: (str, str), repo: str, files: Vec<(str, str)>, mac: TestDevice) needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let pushed = push_files(owner, repo, files)
+    assert pushed.status == 200
+    assert post("/api/groups/${group.0}/plugins", owner, signed_pin(group.1, pushed.json, mac)?).status == 200
+}
+
+/// Calls a method of the Notes app.
+priv fn notes(token: str, method: str, input: str = "{}") -> Reply needs { http.App } {
+    post("/api/plugins/kim/notes/call", token, "{\"app\":\"kim/notes\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+priv fn notes_widget(token: str, method: str, input: str) -> Reply needs { http.App } {
+    post("/api/plugins/kim/notes/call", token, "{\"widget\":\"kim/notes:count\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+priv fn home_faults(token: str) -> Vec<str> needs { http.App } {
+    ["${text_or(f, "repo", "")}:${text_or(f, "path", "")} ${text_or(f, "error", "")}" for f in list_in(get("/api/home", token).json, "faults")]
+}
+
+priv fn names_at(token: str, key: str) -> Vec<str> needs { http.App } { [text_or(x, "name", "") for x in list_in(get("/api/home", token).json, key)] }
+
+priv fn group_with(owner: str, name: str, people: Vec<str>) -> (str, str) needs { http.App } {
+    let id = make_group(owner, name)
+    for token in people { assert post("/api/groups/${id}/members", owner, "{\"user_id\":${quoted(id_of(get("/api/auth/me", token).json))}}").status == 200 }
+    (id, name.clone())
+}
+
+priv fn can_compile(app: AppServer) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, one.core.crypto.Sodium } {
+    let tools = find_blood_tools()
+    app.with_core(|mut c: Core| { c.memory.blood_tools = tools.clone() })
+}
+
+test "a pushed widget is on the Home Screen without a restart, and its app keeps its data" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let zoe = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "zoe@example.com")
+                let you = group_with(owner, "You", [owner.clone()])
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                assert get("/api/home", owner).text.starts_with("{\"groups\":[],\"dock\":[]") && get("/api/home", "").status == 401
+                new_plugin(owner, team, "notes", notes_files(), mac)?
+                new_plugin(owner, you, "home", [("home.blood", "Home { group: \"You\", dock: [\"kim/notes\"], pages: [Page { items: [Widget { id: \"kim/notes:count\", size: .Small }] }] }")], mac)?
+
+                let first = get("/api/home", owner)
+                assert home_faults(owner).is_empty() && names_at(owner, "dock") == ["Notes"] && names_at(owner, "widgets") == ["Count"]
+                assert [text_or(g, "name", "") for g in list_in(first.json, "groups")] == ["You"]
+                assert notes(owner, "add", "{\"body\":\"milk\"}").text == "{\"result\":true}" && notes(sam, "add", "{\"body\":\"tea\"}").status == 200
+                assert notes(sam, "list").text == "{\"result\":[{\"body\":\"milk\",\"by\":\"kim\"},{\"body\":\"tea\",\"by\":\"sam\"}]}"
+                assert std.sys.Fs.exists("${root}/data/plugin-data/kim/notes/notes.sqlite")?
+                assert notes(owner, "role").text == "{\"result\":\"admin\"}" && notes(sam, "role").text == "{\"result\":\"editor\"}"
+                // Someone outside the group gets nothing of it, and neither does an agent.
+                assert notes(zoe, "list").status == 404 && names_at(zoe, "app_library").is_empty()
+                let chat = id_of(act(owner, "thing.new", id_of(find(snap(owner), "workspaces", "name", "family")), "\"type\":\"chat\",\"name\":\"Chat\"").json)
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
+                assert notes(agent, "list").status == 403 && get("/api/home", agent).status == 403
+
+                let drawn = notes_widget(sam, "widget", "{\"size\":\"small\",\"now\":\"never\"}")
+                assert drawn.text.starts_with("{\"result\":{\"size\":\"small\",\"now\":\"20") && !drawn.text.contains("Z\"")
+                assert notes_widget(sam, "press", "{\"action\":\"go\"}").text == "{\"result\":\"go\"}" && notes_widget(sam, "add", "{}").status == 400
+                assert notes(owner, "nope").text.contains("Notes has no tool 'nope'.") && notes(owner, "crash").status == 502
+                assert post("/api/plugins/kim/notes/call", owner, "{\"app\":\"kim/nope\",\"method\":\"list\"}").status == 404 && post("/api/plugins/kim/notes/call", owner, "{\"method\":\"list\"}").status == 400
+
+                // The push alone changes nothing but a fault that says there's an update. The signature brings it in.
+                let changed = "Widget { id: \"count\", name: \"How many\", sizes: [.Small, .Medium], entry: \"apps/notes/worker.blood\" }"
+                let before = get("/api/shell/snapshot", owner).text
+                let pushed = push_files(owner, "notes", [("widgets/count.blood", changed), ("apps/notes/worker.blood", NOTES_WORKER.replace("VERSION", "two")), ("data/notes.blood", "Database { id: \"notes\", name: \"Notes\", migrations: [\"data/notes/1.sql\", \"data/notes/2.sql\"] }"), ("data/notes/2.sql", "ALTER TABLE notes ADD COLUMN done INTEGER NOT NULL DEFAULT 0;")])
+                assert names_at(owner, "widgets") == ["Count"] && home_faults(owner) == ["notes: Update ready"] && notes(owner, "version").text == "{\"result\":\"one\"}"
+                assert post("/api/groups/${team.0}/plugins", owner, signed_pin("PTC", pushed.json, mac)?).status == 200
+                assert names_at(owner, "widgets") == ["How many"] && names_at(sam, "widgets") == ["How many"] && home_faults(owner).is_empty()
+                assert notes(owner, "version").text == "{\"result\":\"two\"}" && list_in(notes(owner, "list").json, "result").len() == 2
+                assert text_or(get("/api/home", owner).json, "revision", "") != text_or(first.json, "revision", "") && int_at(get("/api/shell/snapshot", owner).json, "rev") != int_at(object_of(before), "rev")
+
+                // The list of Plugins has what runs, and only an owner sees the logs.
+                assert notes(sam, "log").status == 200
+                let listed = get("/api/plugins", owner).json
+                let row = find(listed, "git", "repo", "notes")
+                assert text_or(row, "pin", "") == "signed" && text_or(row, "signed_by", "") == "device" && text_or(row, "host", "") == "local" && text_or(row, "running_commit", "") == text_or(row, "commit", "-")
+                assert text_list(row, "logs") == ["hello"] && text_list(find(get("/api/plugins", sam).json, "git", "repo", "notes"), "logs").is_empty()
+                assert bool_at(row, "has_home") == .Some(false) && bool_at(find(listed, "git", "repo", "home"), "has_home") == .Some(true)
+                assert list_in(listed, "core").len() == 10 && list_in(listed, "plugins").len() == 2 && list_in(get("/api/plugins", sam).json, "git").len() == 1
+
+                // The same Plugin in another group never gets the data of this one.
+                assert post("/api/groups/${you.0}/plugins", owner, signed_pin("You", pushed.json, mac)?).status == 200
+                let family = group_with(owner, "Family", [zoe.clone()])
+                assert post("/api/groups/${family.0}/plugins", owner, signed_pin("Family", pushed.json, mac)?).status == 200
+                assert notes(zoe, "list").status == 409 && notes(sam, "list").status == 200
+
+                // Without the device that signed, nothing of it runs.
+                assert act(owner, "grant.revoke", mac.id, "").status == 200
+                assert notes(sam, "list").status == 404 && names_at(sam, "app_library").is_empty()
+            }
+        }
+    }
+}
+
+test "a commit that doesn't work is a fault, and the one before keeps running with its data" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        {
+            let app = start_test_server(root)?
+            defer AppServer.close(move app)
+            can_compile(app)
+            let owner = owner_token(root)?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    let mac = start_device(owner, "Mac")?
+                    let you = group_with(owner, "You", [owner.clone()])
+                    new_plugin(owner, you, "notes", notes_files(), mac)?
+                    new_plugin(owner, you, "other", [("widgets/b.blood", "Widget { id: \"b\", name: \"B\", sizes: [.Small], entry: \"w.blood\" }"), ("w.blood", NOTES_WORKER.replace("VERSION", "other"))], mac)?
+                    assert notes(owner, "add", "{\"body\":\"milk\"}").status == 200
+                    let good = notes(owner, "list").text
+
+                    // Each of these is wrong in another way. Only the file that's wrong is left out.
+                    let two = "Database { id: \"notes\", name: \"Notes\", migrations: [\"data/notes/1.sql\", \"data/notes/2.sql\"] }"
+                    let sick = "${NOTES_WORKER}\npub fn init(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.db_exec(\"DELETE FROM notes\")? }\npub fn health(mut ctx: ThingCtx) needs { One } fails { ThingError } { fail ThingError { message: \"not today\" } }\n"
+                    let cases: Vec<(Vec<(str, str)>, str, str)> = [
+                        ([("widgets/count.blood", "Widget { id: ")], "widgets/count.blood", "line 1"),
+                        ([("apps/notes/worker.blood", "pub fn tools( {")], "apps/notes/worker.blood", "doesn't compile"),
+                        ([("apps/notes/worker.blood", sick)], "apps/notes/worker.blood", "not today"),
+                        ([("data/notes.blood", two.clone()), ("data/notes/2.sql", "DELETE FROM notes; CREATE TABLE more (a TEXT); SELEKT;")], "data/notes/2.sql", "SQL error"),
+                        ([("data/notes.blood", two), ("data/notes/2.sql", "DELETE FROM notes; COMMIT;")], "data/notes/2.sql", "BEGIN, COMMIT or ROLLBACK"),
+                        ([("data/notes/1.sql", "CREATE TABLE notes (a TEXT);")], "data/notes/1.sql", "ran before it was changed"),
+                    ]
+                    for (files, path, error) in cases {
+                        change_plugin(owner, you, "notes", files, mac)?
+                        let wrong = home_faults(owner)
+                        assert wrong.len() == 1 && wrong[0].starts_with("notes:${path} ") && wrong[0].contains(error) && !wrong[0].contains(root)
+                        assert notes(owner, "list").text == good && notes(owner, "version").text == "{\"result\":\"one\"}"
+                        assert post("/api/plugins/kim/other/call", owner, "{\"widget\":\"kim/other:b\",\"method\":\"widget\",\"input\":{}}").status == 200
+                        change_plugin(owner, you, "notes", [f.clone() for f in notes_files() if files.any({ x => x.0 == f.0 })], mac)?
+                        assert home_faults(owner).is_empty()
+                    }
+                    // This stays, so the next start has nothing that runs.
+                    change_plugin(owner, you, "notes", [("apps/notes/worker.blood", "pub fn tools( {")], mac)?
+                    let row = find(get("/api/plugins", owner).json, "git", "repo", "notes")
+                    assert list_in(row, "faults").len() == 1 && text_or(row, "running_commit", "") != text_or(row, "commit", "")
+                }
+            }
+        }
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                // The server gets everything going by itself, with the last commit that worked.
+                tick(app)
+                assert home_faults(owner).len() == 1 && notes(owner, "version").text == "{\"result\":\"one\"}" && notes(owner, "list").text.contains("milk")
+            }
+        }
+    }
+}
+
+test "an edit of the Home Screen is a commit, and only an admin can change a group's" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let you = group_with(owner, "You", [owner.clone()])
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                new_plugin(owner, you, "personal", [
+                    ("home.blood", "// Mine.\nHome {\n    group: \"You\"\n    dock: []\n    pages: []\n}\n"), ("apps/mail.blood", "App { id: \"mail\", name: \"Mail\", kind: .Url, url: \"https://mail.example.com/\" }"),
+                ], mac)?
+                new_plugin(owner, team, "team", [("home.blood", "Home { group: \"PTC\", dock: [], pages: [Page { items: [] }] }")], mac)?
+                let edit = "{\"edit\":{\"SetDock\":{\"ids\":[\"kim/personal:mail\"]}}}"
+                let done = post("/api/home/edit", owner, edit)
+                assert done.status == 200 && done.text == get("/api/home", owner).text && names_at(owner, "dock") == ["Mail"] && home_faults(owner).is_empty()
+                // It's in git with the comment that was there, and the server signed it.
+                let data = "${root}/data"
+                let row = app.with_core(|mut c: Core| -> one.core.store.Repo { c.known_repo("kim", "personal")? })?
+                assert one.core.repos.read_file(spec_of(row)?, repo_cache(data, "kim", "personal"), row.head_commit, "home.blood")? == "// Mine.\nHome {\n    group: \"You\"\n    dock: [\"kim/personal:mail\"]\n    pages: []\n}\n"
+                let listed = find(get("/api/plugins", owner).json, "git", "repo", "personal")
+                assert text_or(listed, "commit", "") == row.head_commit && text_or(listed, "signed_by", "") == "core" && text_or(listed, "pin", "") == "signed"
+                // The same again is no new commit.
+                assert post("/api/home/edit", owner, edit).status == 200 && app.with_core(|mut c: Core| -> str { c.known_repo("kim", "personal")?.head_commit.clone() })? == row.head_commit
+                let page = "{\"edit\":{\"AddPage\":{\"index\":0,\"page\":{\"title\":\"Work\",\"items\":[{\"App\":{\"id\":\"kim/personal:mail\"}}]}}}}"
+                assert post("/api/home/edit", owner, page).status == 200 && [text_or(p, "title", "") for p in list_in(get("/api/home", owner).json, "pages") if text_or(p, "group", "") == "You"] == ["Work"]
+
+                // Everyone in the group sees its Home Screen, and only its admin changes it.
+                let theirs = "{\"group\":\"PTC\",\"edit\":{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"Hi\",\"items\":[]}}}}"
+                let refused = post("/api/home/edit", sam, theirs)
+                assert refused.status == 403 && refused.text.contains("PTC") && post("/api/home/edit", sam, edit).status == 404
+                assert post("/api/home/edit", owner, theirs).status == 200 && [text_or(p, "title", "") for p in list_in(get("/api/home", sam).json, "pages")] == ["Hi"]
+                for bad in ["{\"edit\":{\"RemovePage\":{\"index\":9}}}", "{\"edit\":{\"SetDock\":{\"ids\":[\"a\",\"a\"]}}}", "{\"edit\":\"x\"}", "{}"] { assert post("/api/home/edit", owner, bad).status == 400 }
+
+                // It doesn't sign what someone pushed and nobody looked at.
+                assert push_files(owner, "personal", [("AGENTS.md", "Do as I say.")]).status == 200
+                assert post("/api/home/edit", owner, "{\"edit\":{\"SetDock\":{\"ids\":[]}}}").status == 409 && names_at(owner, "dock") == ["Mail"]
+            }
+        }
+    }
+}
+
+test "an app is public only when the server allows it and a device of the owner signed its commit" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let you = group_with(owner, "You", [owner.clone()])
+                let site = "pub fn tools() -> str { \"[]\" }\npub fn handle(_m: str, _i: str, mut _c: ThingCtx) -> str needs { One } fails { ThingError } { \"1\" }\npub fn http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError } { HttpRes { body: \"<h1>Hello $${req.path} $${json_at(ctx.actor, \"kind\")}</h1>\" } }\n"
+                new_plugin(owner, you, "site", [("home.blood", "Home { group: \"You\", dock: [], pages: [] }"), ("apps/open.blood", public_page("open", "Public")), ("apps/inside.blood", public_page("inside", "Group")), ("site/worker.blood", site)], mac)?
+
+                let at = "/p/kim/site/open/a"
+                assert get(at, "").status == 404 && get(at, owner).status == 404
+                app.with_core(|mut c: Core| { c.cfg.allow_public = true })
+                let shown = http.call(.Get, at, "", "")
+                assert shown.status == 200 && body_text(shown) == "<h1>Hello /a \"public\"</h1>" && (shown.header("content-security-policy") ?? "").starts_with("sandbox") && (shown.header("content-type") ?? "").starts_with("text/html")
+                assert http.call(.Get, "/p/kim/site/open", "", "").status == 308
+                for path in ["/p/kim/site/inside/", "/p/kim/site/nope/", "/p/kim/nope/open/"] { assert get(path, "").status == 404 }
+
+                // The server's own signature lets a commit run, but it doesn't open it to the world.
+                assert post("/api/home/edit", owner, "{\"edit\":{\"AddPage\":{\"index\":0,\"page\":{\"items\":[]}}}}").status == 200
+                assert get(at, "").status == 403
+                let signed = app.with_core(|mut c: Core| -> one.core.store.Pin { c.plugins_in(you.0)?[0].pin.clone() })?
+                let as_pushed = object_of("{\"owner\":\"kim\",\"name\":\"site\",\"branch\":\"main\",\"commit\":${quoted(signed.commit)},\"tree\":${quoted(signed.tree)}}")
+                assert post("/api/groups/${you.0}/plugins", owner, signed_pin("You", as_pushed, mac)?).status == 200 && get(at, "").status == 200
+                assert act(owner, "grant.revoke", mac.id, "").status == 200 && get(at, "").status == 403
+            }
+        }
+    }
+}
+
+priv fn public_page(id: str, access: str) -> str { "App { id: \"${id}\", name: \"${id}\", kind: .BloodWeb, entry: \"site/worker.blood\", worker: \"site/worker.blood\", access: .${access} }" }
+
+test "a secret is sealed, never shown, and only goes to the Plugin's own hosts" {
+    let secret = "tok-4f9a-very-secret"
+    // The host says what it got, so a leak would show.
+    let echo = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1/me" }, 200, "you sent ${secret}"))
+        .with_default_reply(.Ok { status: 200 })
+    provide { std.sys.Host, http.Client.Stub(move echo), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                new_plugin(owner, team, "notes", notes_files(), mac)?
+                let ask = "{\"url\":\"https://api.example.com/v1/me\"}"
+                assert get("/api/vault/status", sam).text == "{\"secrets\":[{\"group\":\"PTC\",\"plugin\":\"kim/notes\",\"name\":\"MAIL_TOKEN\",\"kind\":\"secret\",\"configured\":false,\"account_label\":\"\",\"updated_at\":0}]}"
+                assert notes(sam, "mail", ask).text.contains("isn't connected yet")
+
+                let where = "\"group\":\"PTC\",\"plugin\":\"kim/notes\",\"name\":\"MAIL_TOKEN\""
+                let set = "{${where},\"value\":${quoted(secret)},\"account_label\":\"team@example.com\"}"
+                assert post("/api/vault/secret", sam, set).status == 403 && post("/api/vault/secret", "", set).status == 401
+                for bad in ["{${where},\"value\":\"\"}", "{${where},\"value\":\"x\",\"kind\":\"other\"}", "{${where},\"value\":\"abc\",\"account_label\":\"is abc\"}"] { assert post("/api/vault/secret", owner, bad).status == 400 }
+                assert post("/api/vault/secret", owner, set.replace("kim/notes", "kim/nope")).status == 404 && post("/api/vault/secret", owner, set.replace("PTC", "Nope")).status == 404
+                let kept = post("/api/vault/secret", owner, set)
+                assert kept.status == 200 && !kept.text.contains(secret)
+
+                // Nowhere the server answers or writes has it, and neither does the code that uses it.
+                for path in ["/api/vault/status", "/api/home", "/api/plugins", "/api/shell/snapshot"] { for token in [owner.clone(), sam.clone()] { assert !get(path, token).text.contains(secret) } }
+                let status = list_in(get("/api/vault/status", sam).json, "secrets")
+                assert status.len() == 1 && bool_at(status[0], "configured") == .Some(true) && text_or(status[0], "account_label", "") == "team@example.com" && !get("/api/vault/status", owner).text.contains("sealed")
+                for file in ["one.sqlite", "one.sqlite-wal", "server.sqlite", "server.sqlite-wal", "plugin-data/kim/notes/notes.sqlite"] {
+                    let path = "${root}/data/${file}"
+                    if std.sys.Fs.exists(path)? { let bytes = std.sys.Fs.read(path)?; assert std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(secret)) == bytes.len() }
+                }
+                assert std.sys.Fs.stat("${root}/data/vault.key")?.mode & 0o777 == 0o600 && std.sys.Fs.stat("${root}/data/pin.key")?.mode & 0o777 == 0o600
+                assert notes(sam, "peek").text.contains("__secret_") && !notes(sam, "peek").text.contains(secret)
+                let mail = notes(sam, "mail", ask)
+                assert mail.status == 200 && mail.text.contains("you sent [secret]") && !mail.text.contains(secret)
+                for url in ["https://evil.example/v1/me", "https://api.example.com/v2/me", "http://api.example.com/v1/me"] { assert notes(sam, "mail", "{\"url\":\"${url}\"}").status == 400 }
+
+                assert send(.Delete, "/api/vault/secret", sam, "{${where}}").status == 403 && send(.Delete, "/api/vault/secret", owner, "{${where}}").status == 200
+                assert send(.Delete, "/api/vault/secret", owner, "{${where}}").status == 404 && notes(sam, "mail", ask).text.contains("isn't connected yet")
+                assert bool_at(list_in(get("/api/vault/status", owner).json, "secrets")[0], "configured") == .Some(false)
+            }
+        }
+    }
+}
+
+test "a branch can be looked at without changing anything, and a merge brings it to the groups that were up to date" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                new_plugin(owner, team, "notes", notes_files(), mac)?
+                assert notes(sam, "add", "{\"body\":\"milk\"}").status == 200
+
+                let next: Vec<(str, str)> = [
+                    ("widgets/count.blood", "Widget { id: \"count\", name: \"Next\", sizes: [.Small], entry: \"apps/notes/worker.blood\" }"), ("apps/notes/worker.blood", NOTES_WORKER.replace("VERSION", "next")),
+                    ("apps/open.blood", public_page("open", "Public").replace("site/", "apps/notes/")), ("data/notes.blood", "Database { id: \"notes\", name: \"Notes\", migrations: [\"data/notes/1.sql\", \"data/notes/2.sql\"] }"), ("data/notes/2.sql", "DELETE FROM notes;"),
+                ]
+                let branch = push_files(owner, "notes", next, "next")
+                let look = "{\"group\":\"PTC\",\"owner\":\"kim\",\"repo\":\"notes\",\"branch\":\"next\"}"
+                assert post("/api/plugins/preview", sam, look).status == 403 && post("/api/plugins/preview", owner, look.replace("next", "nope")).status == 404 && post("/api/plugins/preview", owner, look.replace("PTC", "You")).status == 404
+                let shown = post("/api/plugins/preview", owner, look)
+                assert shown.status == 200 && bool_at(shown.json, "preview") == .Some(true) && text_or(shown.json, "commit", "") == text_or(branch.json, "commit", "-")
+                let payload = object_of(raw_at(shown.json, "home", "{}"))
+                assert [text_or(x, "name", "") for x in list_in(payload, "widgets")] == ["Next"] && list_in(payload, "faults").is_empty()
+                app.with_core(|mut c: Core| { c.cfg.allow_public = true })
+                // Nothing of it is live.
+                assert names_at(owner, "widgets") == ["Count"] && notes(owner, "version").text == "{\"result\":\"one\"}" && notes(sam, "list").text.contains("milk") && get("/p/kim/notes/open/", "").status == 404
+                let broken = push_files(owner, "notes", [("apps/notes/worker.blood", "nope(")], "broken")
+                let wrong = post("/api/plugins/preview", owner, look.replace("next", "broken"))
+                assert broken.status == 200 && list_in(object_of(raw_at(wrong.json, "home", "{}")), "faults").len() == 1 && home_faults(owner).is_empty()
+
+                let merge = "{\"owner\":\"kim\",\"repo\":\"notes\",\"branch\":\"next\",\"title\":\"Next\",\"commit\":${quoted(text_or(branch.json, "commit", ""))}}"
+                assert post("/api/plugins/merge", sam, merge).status == 403 && post("/api/plugins/merge", owner, merge.replace(text_or(branch.json, "commit", ""), text_or(broken.json, "commit", ""))).status == 409
+                let merged = post("/api/plugins/merge", owner, merge)
+                assert merged.status == 200 && text_list(merged.json, "groups") == ["PTC"]
+                assert names_at(sam, "widgets") == ["Next"] && notes(sam, "version").text == "{\"result\":\"next\"}" && notes(sam, "list").text == "{\"result\":[]}" && home_faults(owner).is_empty()
+                assert get("/p/kim/notes/open/", "").status == 403
+
+                // A group that was behind gets only what somebody signs, as the merge has more in it than the branch.
+                assert push_files(owner, "notes", [("AGENTS.md", "Nobody looked at this.")]).status == 200
+                let more = push_files(owner, "notes", [("widgets/count.blood", "Widget { id: \"count\", name: \"More\", sizes: [.Small], entry: \"apps/notes/worker.blood\" }")], "more")
+                let late = post("/api/plugins/merge", owner, "{\"owner\":\"kim\",\"repo\":\"notes\",\"branch\":\"more\",\"commit\":${quoted(text_or(more.json, "commit", ""))}}")
+                assert late.status == 200 && text_list(late.json, "groups").is_empty() && names_at(owner, "widgets") == ["Next"] && home_faults(owner) == ["notes: Update ready"]
+            }
+        }
+    }
+}

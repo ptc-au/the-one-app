@@ -466,6 +466,8 @@ test "a person's whole workspace, from three Plugins in two Groups" {
         "You 0  widget one/tasks:today medium true, app ptc/claims  true", "PTC 0 Claims app ptc/claims  true, app ptc/gone  false, widget one/tasks:today large false",
     ]
     assert [t.id.clone() for t in home.app_library] == ["one/tasks", "ptc/claims", "ptc/leaky:a"]
+    assert home.widgets == [HomeWidget { id: "one/tasks:today", group: "You", name: w.widgets[0].item.name.clone(), sizes: [std.text.ascii_lower_str(s.name()) for s in w.widgets[0].item.sizes], refresh_seconds: w.widgets[0].item.refresh_seconds }]
+    assert home.faults == w.faults && !home.faults.is_empty() && home.revision == w.revision
     let json = std.json.Value.parse(w.home_json())?
     for key in ["groups", "dock", "pages", "app_library"] { assert json.get(key)?.is_array() }
     assert json.get("dock")?.at(0)?.encode() == "{\"kind\":\"app\",\"id\":\"one/tasks\",\"group\":\"You\",\"from_group\":\"You\",\"name\":\"Tasks\",\"icon\":\"check\",\"size\":\"\",\"url\":\"\",\"available\":true}"
@@ -476,7 +478,7 @@ test "a Group without a home.blood has no Home Screen, and its apps are still th
     let home = w.home()
     assert home.groups.is_empty() && home.dock.is_empty() && home.pages.is_empty() && home.app_library.len() == 1
     let nobody = evaluate_federated(view_of([]))
-    assert nobody.home_json() == "{\"groups\":[],\"dock\":[],\"pages\":[],\"app_library\":[]}" && nobody.faults.is_empty()
+    assert nobody.home_json() == "{\"groups\":[],\"dock\":[],\"pages\":[],\"app_library\":[],\"widgets\":[],\"faults\":[],\"revision\":${std.json.encode<str>(nobody.revision)}}" && nobody.faults.is_empty()
 }
 
 test "an edit from a phone goes into the file, and the next view has it" {
@@ -488,4 +490,11 @@ test "an edit from a phone goes into the file, and the next view has it" {
     assert text == HOME.replace(", \"ptc/claims\"]\n", "]\n")
     let after = evaluate_federated(view_of([(pin("You", "kim/home"), [("home.blood", text)]), tasks]))
     assert after.faults.is_empty() && [t.id.clone() for t in after.home().dock] == ["one/tasks"] && after.revision != view.revision
+}
+
+test "plugin.blood says what a Plugin is and which hosts it uses" {
+    let p = parse_plugin("Plugin { id: \"one/x\", name: \"X\", hosts: [\"api.example.com/v1\", \"a.example.com\"], helpers: [Helper { name: \"h\" }] }")?
+    assert p == PluginInfo { id: "one/x", name: "X", icon: "", hosts: ["api.example.com/v1", "a.example.com"] }
+    for host in ["https://api.example.com", "", "a b", "me@evil.example", "/v1"] { assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", hosts: [${std.json.encode<str>(host)}] }")) is .Err(_) }
+    assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", host: [] }")) is .Err(_)
 }

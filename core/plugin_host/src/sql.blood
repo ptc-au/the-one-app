@@ -3,7 +3,7 @@ namespace one.core.plugin_host
 /// Fails unless `sql` is one statement that only reads.
 ///
 /// This gives a plugin a clear error. The real guard is Core's read-only connection.
-priv fn need_read_only(sql: str) fails { HostError } {
+pub fn need_read_only(sql: str) fails { HostError } {
     let why = why_not_read_only(sql)
     if why != "" { fail HostError.denied("db.query ${why}. Use db.exec to change data") }
 }

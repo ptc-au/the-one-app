@@ -254,6 +254,15 @@ priv fn commit_tree(dir: str, tree: str, parents: Vec<str>, author: Author, mess
     git(dir, ["GIT_AUTHOR_NAME=${author.name}", "GIT_AUTHOR_EMAIL=${author.email}", "GIT_COMMITTER_NAME=${author.name}", "GIT_COMMITTER_EMAIL=${author.email}"], words)?.trim()
 }
 
+/// Whether `commit` is only what merging `head` into `onto` gives, with nothing that came in between.
+pub fn is_merge_of(dir: str, commit: str, onto: str, head: str) -> bool needs { Git } fails { RepoError } {
+    for sha in [commit.clone(), onto.clone(), head.clone()] { check_sha(sha)? }
+    if commit == head { return is_ancestor(dir, onto, head)? }
+    let ran = run_git(git_command(dir, .None, [], ["rev-list", "--parents", "-n", "1", commit.clone()], LOCAL_MS), "rev-list")?
+    if !ran.is_ok { fail .Git { message: ran.stderr } }
+    std.text.from_utf8_lossy(ran.stdout).trim() == "${commit} ${onto} ${head}"
+}
+
 /// Whether `commit` is in the history of `of`.
 priv fn is_ancestor(dir: str, commit: str, of: str) -> bool needs { Git } fails { RepoError } {
     let ran = run_git(git_command(dir, .None, [], ["merge-base", "--is-ancestor", commit.clone(), of.clone()], LOCAL_MS), "merge-base")?

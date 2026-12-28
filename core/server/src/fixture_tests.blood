@@ -97,7 +97,7 @@ config = { subtype = \"webhook\", generate = true, allow = [{ host = \"api.examp
 priv const TEST_OWNER: str = "kim@example.com"
 
 /// Writes the plugin and Things into `root` and starts a server there. A second call opens the same data.
-priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, StartError } {
+priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio, one.core.wasm_host.Wasm } fails { std.sys.IoError, StartError } {
     for dir in ["plugins", "plugins/kit", "plugins/other", "things", "things/start"] {
         let path = "${root}/${dir}"
         if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o700u32)? }
@@ -162,11 +162,11 @@ priv fn join(owner: str, workspace: str, role: str, email: str) -> str needs { h
     text_or(joined.json, "token", "")
 }
 
-/// Starts a server with the plugins and Things this repo ships. Run it from the root of the repo.
-priv fn start_real_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError } { start_server_with(root, "things")? }
+/// Starts a server with the plugins this repo ships. Run it from the root of the repo.
+priv fn start_real_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError } { start_server_with(root, "")? }
 
-/// The same with the Things in another folder.
-priv fn start_server_with(root: str, things_dir: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError } {
+/// The same with Things from a folder.
+priv fn start_server_with(root: str, things_dir: str) -> AppServer needs { Base, http.Client, std.sys.Process, std.sys.Stdio, one.core.wasm_host.Wasm } fails { StartError } {
     let app = AppServer.open(ServerConfig {
         host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "plugins", things_dir: things_dir.clone(), oidc_issuer: "", oidc_client_id: "", dev_user_email: TEST_OWNER,
     })?

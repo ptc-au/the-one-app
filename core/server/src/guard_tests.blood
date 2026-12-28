@@ -12,7 +12,7 @@ priv fn make(token: str, workspace: str, type_id: str, name: str, toml: str) -> 
 }
 
 test "knowing the hash of a private file doesn't open it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -70,7 +70,7 @@ test "knowing the hash of a private file doesn't open it" {
 }
 
 test "a new database can be read, and one query can't take all memory" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = "${tmp.path()}/new.sqlite"
@@ -143,7 +143,7 @@ priv fn rpc_body(tool: str, id: str, input: str) -> str { "{\"tool\":${quoted(to
 test "a slow website holds up neither the plugin that asked it nor any other" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))), SlowSites, IconSite.None, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))), SlowSites, IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -187,7 +187,7 @@ test "slow SQL holds up neither Core nor any plugin, whether it reads or writes"
     ] {
         provide {
             std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-            http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+            http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
         } {
             let tmp = std.r#test.TempDir.with_prefix("one-server")?
             defer std.r#test.TempDir.close_quiet(move tmp)
@@ -230,7 +230,7 @@ test "slow SQL holds up neither Core nor any plugin, whether it reads or writes"
 test "a server that gets its secret shows its tools, whichever comes first" {
     let answer = "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-06-18\",\"tools\":[{\"name\":\"ping\",\"inputSchema\":{\"type\":\"object\"}}]}}"
     let site = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, http.StubMatch.Prefix { prefix: "/mcp" }, 200, answer))
-    provide { std.sys.Host, http.Client.Stub(move site), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move site), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
@@ -264,7 +264,7 @@ test "a server that gets its secret shows its tools, whichever comes first" {
 }
 
 test "no tool's schema can make Claude refuse the list" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?

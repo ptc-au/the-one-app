@@ -76,6 +76,7 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto
     if version == 0 {
         script(mut s, SCHEMA)?
         script(mut s, REPOS_SCHEMA)?
+        script(mut s, VAULT_SCHEMA)?
         let _ = write(mut s, "INSERT INTO schema_version(version) VALUES(?)", [int(SCHEMA_VERSION)])?
     } else {
         if version < 2 {
@@ -91,6 +92,7 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto
         if version < 9 { migrate_8_to_9(mut s)? }
         if version < 10 { migrate_9_to_10(mut s)? }
         if version < 11 { migrate_10_to_11(mut s)? }
+        if version < 12 { script(mut s, VAULT_SCHEMA)? }
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?

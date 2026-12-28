@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 84] = [
+priv const ROUTES: [str; 93] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -56,7 +56,16 @@ priv const ROUTES: [str; 84] = [
     "POST /mcp",
     "GET /api/plugins",
     "POST /api/plugins/reload",
-    "POST /api/import/v1",
+    "POST /api/plugins/preview",
+    "POST /api/plugins/merge",
+    "POST /api/plugins/{owner}/{repo}/call",
+    "GET /api/home",
+    "POST /api/home/edit",
+    "GET /api/vault/status",
+    "POST /api/vault/secret",
+    "DELETE /api/vault/secret",
+    "GET /p/{owner}/{repo}/{app}",
+    "GET /p/{owner}/{repo}/{app}/*rest",
     "POST /relay/connect",
     "POST /relay/send",
     "GET /relay/poll/{device}",
@@ -113,7 +122,7 @@ pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.
 }
 
 /// Answers the requests that `Routes` leaves to the pool, many at a time.
-priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client, std.sys.Process, std.sys.Random, IconSite } {
+priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client, std.sys.Process, std.sys.Random, IconSite, one.core.wasm_host.Wasm } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
 
@@ -159,6 +168,7 @@ priv fn refusal(f: Fault) -> http.Response {
 
 priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Response needs { Hosted, IconSite, std.sys.Random } fails { Fault } {
     if route.split(" ")[1].starts_with("/s/") { return page(app, req)? }
+    if route.split(" ")[1].starts_with("/p/") { return public_app(app, req)? }
     if route.split(" ")[1].starts_with("/things/") { return blood_ui(app, req)? }
     match route {
         "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)}}"),
@@ -194,12 +204,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
             json_ok(made)
         },
         "POST /mcp" => mcp(app, req)?,
-        "GET /api/plugins" => {
-            json_ok(app.with_core(|mut c: Core| -> str {
-                let _ = c.signed_in(req)?
-                c.memory.loaded.plugins_json.clone()
-            })?)
-        },
+        "GET /api/plugins" => list_plugins(app, req)?,
         "POST /api/plugins/reload" => reload_plugins(app, req)?,
         "POST /api/repos" => create_repo(app, req)?,
         "POST /api/repos/{owner}/{name}/push" => {
@@ -209,6 +214,20 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         },
         "POST /api/groups/{id}/plugins" => pin_plugin(app, req)?,
         "GET /api/federation" => federated_view(app, req)?,
+        "GET /api/home" => home(app, req)?,
+        "POST /api/home/edit" => {
+            let res = change_home(app, req)?
+            deliver_soon(app)
+            res
+        },
+        "POST /api/plugins/preview" => preview_plugin(app, req)?,
+        "POST /api/plugins/merge" => {
+            let res = merge_plugin(app, req)?
+            deliver_soon(app)
+            res
+        },
+        "POST /api/plugins/{owner}/{repo}/call" => call_plugin(app, req)?,
+        "GET /api/vault/status" => vault_status(app, req)?,
         _ => {
             let res = app.with_core(|mut c: Core| -> http.Response { c.answer_route(req, route)? })?
             // Running plugins can take a while, so after a quick route the next `tick` does it.
@@ -245,7 +264,8 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "GET /api/devices" => c.list_devices(req)?,
         "POST /api/devices/enroll" => c.enroll_device(req)?,
         "POST /api/devices/dispatch" => c.dispatch(req)?,
-        "POST /api/import/v1" => c.import_v1(req)?,
+        "POST /api/vault/secret" => c.set_secret(req)?,
+        "DELETE /api/vault/secret" => c.revoke_secret(req)?,
         "POST /relay/connect" => c.relay_connect(req)?,
         "POST /relay/send" => c.relay_send(req)?,
         "GET /relay/poll/{device}" => mail_json(c.take_mail(req)?),

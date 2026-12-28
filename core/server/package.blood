@@ -16,6 +16,9 @@ Package {
         Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
         Dep { name: "one.core.repos", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "one.core.federation", caps: [.Random], allow_ffi: true }
+        Dep { name: "one.core.plugins", caps: [.Clock, .Random], allow_ffi: true }
+        Dep { name: "one.core.vault", caps: [.Random], allow_ffi: true }
+        Dep { name: "one.core.wasm_host", caps: [], allow_ffi: true }
         Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
     ]

@@ -3,7 +3,7 @@ namespace one.core.server
 priv fn version_of(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_cell(db.query("PRAGMA user_version")?.rows[0], 0) }
 
 test "a server database from before versions becomes version 1 with all its rows, and a newer one is refused" {
-    provide { std.sys.Host, one.core.crypto.Sodium } {
+    provide { std.sys.Host, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(tmp.path(), SERVER_DB_FILE)
@@ -43,7 +43,7 @@ test "a server database from before versions becomes version 1 with all its rows
 }
 
 test "a server database with a version is backed up before the next one" {
-    provide { std.sys.Host, one.core.crypto.Sodium } {
+    provide { std.sys.Host, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let backups = std.path.join(tmp.path(), one.core.store.BACKUPS_DIR)
