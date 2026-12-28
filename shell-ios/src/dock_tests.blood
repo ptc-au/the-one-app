@@ -87,7 +87,7 @@ test "the first Space to open is one where something waits, and one that is gone
 test "a new Space is made from the menu next to New thread, and opens when it is there" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
-        t.creates(3)
+        t.creates(2)
         assert phone_sheets(t.h) == 1 && !t.shows("Inside") && t.field().contains("Space name")
         t.write("Trips")
         t.tap("Create Space")

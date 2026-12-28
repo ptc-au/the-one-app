@@ -457,7 +457,7 @@ test "a finger that stays puts something on Home or takes it off" {
 test "what was just made shows, because the Tree has everything" {
     provide { ui.WindowHost } {
         let t = Host.at_home()
-        t.creates(2)
+        t.creates(1)
         t.tap("Folder name")
         t.write("Receipts")
         t.tap("Create folder")

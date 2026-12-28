@@ -4,7 +4,7 @@
 #import "Keychain.h"
 #import "Look.h"
 #import "Server.h"
-#import "WebController.h"
+#import "WebAppHost.h"
 #import "Words.h"
 #import "mac/ui_abi.h"
 
@@ -66,7 +66,7 @@ static NSString *const kCopy = @"one-ios:copy:";
 static NSString *const kConfirm = @"one-ios:confirm:", *const kMessage = @"one-ios:message:";
 /// The same for a menu and for text to hand to another app; see `MENU_URL` and `SHARE_URL` there.
 static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share:";
-/// The same for a web page to open, with what `open:page:` reads.
+/// The same for the page of an app, with what `openApp:` reads. A web address without any of these opens in Safari.
 static NSString *const kPage = @"one-ios:page:";
 /// The same for what to sign in with, for notifications to go on or off, for text to pick some words from, and for a file to read.
 /// How many icons of websites stay on disk, and how wide or high the picture of one may be.
@@ -229,22 +229,6 @@ static NSData *take(uint64_t handle, uint64_t (*from)(uint64_t, uint8_t *, size_
 }
 
 static id jsonAfter(NSString *url, NSString *prefix) { return jsonOf([[url substringFromIndex:prefix.length] dataUsingEncoding:NSUTF8StringEncoding]); }
-
-static BOOL flagIn(id json, NSString *key) {
-    id value = [json isKindOfClass:NSDictionary.class] ? json[key] : nil;
-    return [value isKindOfClass:NSNumber.class] && [value boolValue];
-}
-
-/// The settings of a link with another address in them. All else that is there stays, as the server keeps only what it is sent.
-static NSString *withAddress(NSString *toml, NSURL *url) {
-    NSString *text = [[url.absoluteString stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-    NSString *line = [NSString stringWithFormat:@"url = \"%@\"", text];
-    // A key under a heading belongs to that.
-    NSUInteger heading = [toml rangeOfString:@"(?m)^[ \\t]*\\[" options:NSRegularExpressionSearch].location;
-    NSRange top = NSMakeRange(0, heading == NSNotFound ? toml.length : heading);
-    NSRange old = [toml rangeOfString:@"(?m)^[ \\t]*(url|\"url\"|'url')[ \\t]*=.*$" options:NSRegularExpressionSearch range:top];
-    return old.location == NSNotFound ? [NSString stringWithFormat:@"%@\n%@", line, toml] : [toml stringByReplacingCharactersInRange:old withString:line];
-}
 
 /// `scheme://host:port` of what a person typed, or nil. Without a scheme it gets https, and this phone itself http.
 static NSString *serverFrom(NSString *typed) {
@@ -736,10 +720,10 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             else if ([url isEqual:@"one-ios:halt"]) [self stopCoasting];
             else if ([url hasPrefix:kMessage]) [self getMessage:jsonAfter(url, kMessage)];
             else if ([url hasPrefix:kEarlier]) [self getEarlier:jsonAfter(url, kEarlier)];
-            else if ([url hasPrefix:kPage]) { id page = jsonAfter(url, kPage); [self open:textIn(page, @"url") page:page]; }
+            else if ([url hasPrefix:kPage]) [self openApp:jsonAfter(url, kPage)];
             else if ([url isEqual:@"one-ios:bump"]) [self->_bump impactOccurred];
             else if ([url hasPrefix:kCopy]) { UIPasteboard.generalPasteboard.string = [url substringFromIndex:kCopy.length]; [self->_bump impactOccurred]; UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied"); }
-            else [self open:url page:nil];
+            else [self openInSafari:url];
         });
     }
 }
@@ -1665,51 +1649,32 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
-/// `page` says which Thing the page is of, when it is one: its `name`, `id` and `workspace`, the `space` that is in, and whether it `is_link`. A `new_tab` is
-/// a link that isn't there yet, and may have no address either.
-- (void)open:(NSString *)address page:(NSDictionary *)page {
-    NSString *thing = textIn(page, @"id"), *workspace = textIn(page, @"workspace"), *space = textIn(page, @"space");
-    BOOL fresh = flagIn(page, @"new_tab"), blank = fresh && !address.length;
-    NSURL *url = blank ? nil : [NSURL URLWithString:address ?: @"" relativeToURL:[NSURL URLWithString:_server]].absoluteURL;
-    NSString *scheme = url.scheme.lowercaseString;
-    if (!blank && (!url.host.length || !([scheme isEqual:@"http"] || [scheme isEqual:@"https"]))) { [self news:@{@"notice": @"That isn't a web address"}]; return; }
-    if (self.presentedViewController || self.navigationController.topViewController != self) return;
-    // A page of the server itself is a Thing's: "/s/<id>/~<ticket>/". The ticket lets the browser in, so the token stays here.
-    NSArray<NSString *> *parts = url.pathComponents;
-    BOOL ours = parts.count > 2 && [parts[1] isEqual:@"s"] && [url.absoluteString hasPrefix:[_server stringByAppendingString:@"/s/"]];
-    NSString *shown = ours ? parts[2] : nil, *server = _server;
-    __weak OneIOSController *weak = self;
-    WebController *tab = [[WebController alloc] initWithURL:url name:textIn(page, @"name") space:space];
-    if (shown) tab.renew = ^(void (^found)(NSURL *)) { [weak pageOf:shown on:server found:found]; };
-    if (thing.length) tab.remove = ^{ [weak news:@{@"remove": thing}]; };
-    // The address of a page of the server has a ticket in it, which is not for people to see or change.
-    if (!ours && (fresh || flagIn(page, @"is_link"))) {
-        __weak WebController *there = tab;
-        tab.isLink = YES;
-        tab.thing = thing;
-        tab.saveLink = ^(NSURL *now, NSString *link, void (^saved)(NSString *)) {
-            [weak saveLink:link at:now then:^(NSString *wrong) {
-                if (wrong && !there) [weak news:@{@"notice": wrong}];
-                saved(wrong);
-            }];
-        };
-        if (fresh && !thing.length) tab.createLink = ^(NSURL *at, NSString *name, void (^made)(NSString *, NSString *)) {
-            NSDictionary *action = @{@"action": @"thing.new", @"id": (workspace.length ? workspace : space) ?: @"", @"type": @"link", @"name": name, @"config": @{@"url": at.absoluteString}};
-            [weak act:action then:^(id answer, NSString *wrong) {
-                NSString *link = textIn(answer, @"id"), *why = link.length ? nil : wrong ?: @"Couldn't save the link";
-                if (why && !there) [weak news:@{@"notice": why}];
-                if (!why) there.remove = ^{ [weak news:@{@"remove": link}]; };
-                made(link, why);
-            }];
-        };
-    }
-    [self.navigationController pushViewController:tab animated:YES];
+/// The web address that `text` is, also when it is only a path on the server. Without one Blood hears about it, and this is nil.
+- (NSURL *)webAddress:(NSString *)text {
+    NSURL *url = [NSURL URLWithString:text ?: @"" relativeToURL:[NSURL URLWithString:_server]].absoluteURL;
+    if (url.host.length && [@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""]) return url;
+    [self news:@{@"notice": @"That isn't a web address"}];
+    return nil;
 }
 
-/// Sends what a web page asks for. Blood knows nothing of it, so it goes past `_outbox`, and `then` hears the answer or what went wrong.
-- (void)act:(NSDictionary *)action then:(void (^)(id answer, NSString *wrong))then {
-    __weak OneIOSController *weak = self;
-    [self ask:@"/api/shell/action" with:action then:^(id answer, NSString *wrong) { [weak readAnew]; then(answer, wrong); }];
+- (void)openInSafari:(NSString *)address {
+    NSURL *url = [self webAddress:address];
+    if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+/// Opens the page of an app: its `url`, its `name` and the `space` it is in.
+- (void)openApp:(NSDictionary *)page {
+    NSURL *url = [self webAddress:textIn(page, @"url")];
+    if (!url || self.presentedViewController || self.navigationController.topViewController != self) return;
+    WebAppHost *app = [[WebAppHost alloc] initWithURL:url name:textIn(page, @"name") space:textIn(page, @"space")];
+    // A page of the server itself is a Thing's: "/s/<id>/~<ticket>/". The ticket lets the web view in, so the token stays here.
+    NSArray<NSString *> *parts = url.pathComponents;
+    if (parts.count > 2 && [url.absoluteString hasPrefix:[_server stringByAppendingString:@"/s/"]]) {
+        NSString *thing = parts[2], *server = _server;
+        __weak OneIOSController *weak = self;
+        app.renew = ^(void (^found)(NSURL *)) { [weak pageOf:thing on:server found:found]; };
+    }
+    [self.navigationController pushViewController:app animated:YES];
 }
 
 /// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong.
@@ -1787,30 +1752,8 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [self read];
 }
 
-/// Saves a link with another address. Its settings go back whole, so they are read first, and `revision` has the server turn this down when somebody changed them
-/// in between.
-- (void)saveLink:(NSString *)thing at:(NSURL *)url then:(void (^)(NSString *wrong))then {
-    __weak OneIOSController *weak = self;
-    [self rowOf:thing on:_server found:^(id row) {
-        OneIOSController *me = weak;
-        NSString *toml = textIn(row, @"toml");
-        if (!me || !toml) { then(@"Couldn't save the link"); return; }
-        NSMutableDictionary *action = [@{@"action": @"thing.save", @"id": thing, @"toml": withAddress(toml, url)} mutableCopy];
-        action[@"revision"] = row[@"revision"];
-        [me act:action then:^(id answer, NSString *wrong) { (void)answer; then(wrong); }];
-    }];
-}
-
-/// Where a Thing's page is now, or nil. The ticket in the address ends with the server that gave it.
+/// Where a Thing's page is now by a new snapshot, or nil. The ticket in the address ends with the server that gave it.
 - (void)pageOf:(NSString *)thing on:(NSString *)server found:(void (^)(NSURL *))found {
-    [self rowOf:thing on:server found:^(id row) {
-        NSURL *now = [NSURL URLWithString:textIn(row, @"url") ?: @"" relativeToURL:[NSURL URLWithString:server]].absoluteURL;
-        found([now.absoluteString hasPrefix:[server stringByAppendingString:@"/s/"]] ? now : nil);
-    }];
-}
-
-/// What a new snapshot says about a Thing, or nil.
-- (void)rowOf:(NSString *)thing on:(NSString *)server found:(void (^)(id row))found {
     NSMutableURLRequest *request = [_server isEqual:server] ? [self request:@"/api/shell/snapshot?active="] : nil;
     if (!request) { found(nil); return; }
     request.timeoutInterval = 15;
@@ -1819,9 +1762,10 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         id snapshot = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
         id rows = [snapshot isKindOfClass:NSDictionary.class] ? snapshot[@"things"] : nil;
-        id mine = nil;
-        if ([rows isKindOfClass:NSArray.class]) for (id row in rows) if ([textIn(row, @"id") isEqual:thing]) mine = row;
-        found(mine);
+        NSURL *now = nil;
+        if ([rows isKindOfClass:NSArray.class]) for (id row in rows)
+            if ([textIn(row, @"id") isEqual:thing]) now = [NSURL URLWithString:textIn(row, @"url") ?: @"" relativeToURL:[NSURL URLWithString:server]].absoluteURL;
+        found([now.absoluteString hasPrefix:[server stringByAppendingString:@"/s/"]] ? now : nil);
     }] resume];
 }
 

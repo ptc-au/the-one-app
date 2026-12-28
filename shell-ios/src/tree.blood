@@ -389,7 +389,7 @@ fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32,
     }
 }
 
-/// Opens the menu that makes a thread, browser tab, folder, Space or Thing.
+/// Opens the menu that makes a thread, folder, Space or Thing.
 fn make_button(mut v: ui.View<Msg>) {
     v.stack("make", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
         v.surface("at", pick_slot(.Create), .Fill, .Fill)
