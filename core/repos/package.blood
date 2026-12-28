@@ -1,0 +1,12 @@
+/// `one.core.repos`: git repos on this server, on Cloudflare Artifacts and on GitHub, behind one set of functions.
+///
+/// It runs the system's `git` and never checks files out. Tokens come in through the `HostKeys` service.
+Package {
+    name: "one.core.repos"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

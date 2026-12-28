@@ -1,0 +1,342 @@
+namespace one.core.repos
+
+// One contract for every host: a real bare repo on disk, and simulators of Cloudflare and GitHub that answer HTTP and let git's
+// own `http-backend` serve real repos.
+
+priv fn sh(dir: str, line: str) -> str needs { std.sys.Process } fails { RepoError } {
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-ec", line.clone()] { std.sys.arg(mut cmd, word) }
+    std.sys.in_dir(mut cmd, dir)
+    let out = try { std.sys.run_bytes(cmd, 10_000_000)? } catch { _ => fail .Git { message: "can't run sh" } }
+    if !(out.status is .Code { code: 0 }) { fail .Git { message: "sh: ${std.text.from_utf8_lossy(out.stderr)}" } }
+    std.text.from_utf8_lossy(out.stdout).trim()
+}
+
+priv fn expect(is_ok: bool, what: str) fails { RepoError } { if !is_ok { fail .Git { message: "wrong: ${what}" } } }
+
+priv fn same(got: str, want: str, what: str) fails { RepoError } { expect(got == want, "${what} gave ${got}")? }
+
+/// The name of the error, or `ok`.
+priv fn outcome<T>(r: Result<T, RepoError>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => match e {
+            .Invalid { .. } => "Invalid", .NotFound { .. } => "NotFound", .AlreadyExists { .. } => "AlreadyExists", .Conflict { .. } => "Conflict", .NothingChanged => "NothingChanged",
+            .TooLarge { .. } => "TooLarge", .NotText { .. } => "NotText", .Git { message } => "Git ${message}", .Api { status, message } => "Api ${status} ${message}",
+        },
+    }
+}
+
+priv fn put(path: str, text: str) -> FileChange { FileChange { path: path.clone(), content: .Some(text.clone()) } }
+priv fn delete(path: str) -> FileChange { FileChange { path: path.clone(), content: .None } }
+
+priv fn commit(repo: RepoSpec, cache: str, branch: str, message: str, changes: Vec<FileChange>) -> CommitInfo needs { Hosts } fails { RepoError } {
+    let (made, event) = commit_and_push(repo, cache, branch, "Kim", "kim@example.com", message, changes)?
+    expect(event == RepoEvent { owner: repo.owner.clone(), name: repo.name.clone(), branch: branch.clone(), commit_sha: made.sha.clone(), tree_sha: made.tree_sha.clone() }, "the event of ${message}")?
+    made
+}
+
+priv fn heads_after(heads: Vec<BranchHead>, events: Vec<RepoEvent>) -> Vec<BranchHead> {
+    let out = [h.clone() for h in heads if !events.any({ e => e.branch == h.branch })]
+    for e in events { out.push(BranchHead { branch: e.branch.clone(), commit_sha: e.commit_sha.clone() }) }
+    out
+}
+
+/// What every host must do. `bare` is where the host keeps the repo, to look at it and change it from outside.
+priv fn contract(asked: RepoSpec, root: str, bare: str) needs { Hosts } fails { RepoError } {
+    let (mine, theirs) = ("${root}/cache-mine", "${root}/cache-theirs")
+
+    // Create.
+    let repo = create_repo(asked)?
+    expect(repo.owner == asked.owner && repo.name == asked.name && !repo.remote.is_empty(), "the new repo")?
+    same(outcome(try create_repo(asked)), "AlreadyExists", "a second repo with the same name")?
+    same(outcome(try fetch(repo, mine)), "NotFound", "a repo without commits has no head")?
+
+    // Commit and push.
+    let first = commit(repo, mine, "main", "First\n\nWith a body", [put("home.toml", "title = \"Home\"\n"), put("widgets/clock.toml", "size = 1\n"), put("notes/ü file, 1.md", "héllo")])?
+    expect(first.branch == "main" && first.message == "First\n\nWith a body" && first.author == "Kim <kim@example.com>", "the first commit")?
+    expect(sh(bare, "git rev-parse main 'main^{tree}'")? == "${first.sha}\n${first.tree_sha}", "the host has the first commit")?
+    same(outcome(try commit(repo, mine, "main", "Again", [put("home.toml", "title = \"Home\"\n")])), "NothingChanged", "a commit without changes")?
+    same(outcome(try commit(repo, mine, "main", "Again", [delete("nope")])), "NothingChanged", "a commit that deletes nothing")?
+    expect(outcome(try commit(repo, mine, "main", "Folder", [put("widgets", "x")])).starts_with("Git "), "a file where a folder is")?
+
+    // Read, always at one commit.
+    let _ = sh(bare, "git config user.name Lee && git config user.email lee@example.com")?
+    expect(fetch(repo, theirs)? == first, "fetch gives the head")?
+    let tree = read_tree(repo, theirs, first.sha)?
+    let listed = ["${e.path}${if e.is_dir { "/" } else { " ${e.size}" }}" for e in tree]
+    expect(listed == ["home.toml 15", "notes/", "notes/ü file, 1.md 6", "widgets/", "widgets/clock.toml 9"], "the tree: ${std.text.join(listed, "; ")}")?
+    expect(read_tree(repo, theirs, first.tree_sha)? == tree, "a tree's own id works too")?
+    let second = commit(repo, mine, "main", "Second", [put("home.toml", "title = \"New\"\n"), delete("notes/ü file, 1.md"), put("--force", "a file")])?
+    expect(fetch(repo, theirs)?.sha == second.sha, "fetch finds the new head")?
+    expect(read_file(repo, theirs, first.sha, "home.toml")? == "title = \"Home\"\n" && read_file(repo, theirs, second.sha, "home.toml")? == "title = \"New\"\n", "a pinned commit stays the same")?
+    expect(read_file(repo, theirs, first.sha, "notes/ü file, 1.md")? == "héllo" && read_file(repo, theirs, second.sha, "--force")? == "a file", "odd names")?
+    expect(outcome(try read_file(repo, theirs, second.sha, "notes/ü file, 1.md")) == "NotFound" && outcome(try read_file(repo, theirs, second.sha, "widgets")) == "NotFound", "a deleted file, and a folder")?
+    same(outcome(try read_tree(repo, theirs, "0123456789012345678901234567890123456789")), "NotFound", "an unknown commit")?
+
+    // Paths, ids and names can't lead anywhere else.
+    for path in ["../secret", "/etc/passwd", "widgets/../../secret", "a//b", "./home.toml", ".git/config", "widgets/.GIT/x", "", "a\nb", "a\\b"] {
+        same(outcome(try read_file(repo, theirs, second.sha, path)), "Invalid", "reading ${path}")?
+        same(outcome(try commit(repo, mine, "main", "Bad", [put(path, "x")])), "Invalid", "writing ${path}")?
+    }
+    for sha in ["main", "HEAD", "--all", "${first.sha}..${second.sha}", first.sha[0..10].clone(), ""] { same(outcome(try read_tree(repo, theirs, sha)), "Invalid", "the commit ${sha}")? }
+    for branch in ["--force", "a..b", "a b", "a:b", "@{u}", "a.lock", "/a", "HEAD", ""] { same(outcome(try commit(repo, mine, branch, "Bad", [put("x", "x")])), "Invalid", "the branch ${branch}")? }
+    let _ = commit(repo, mine, "a;touch$$IFS{x}", "$$(touch ${root}/ran) `touch ${root}/ran`", [put("$$(touch ran)", "x")])?
+    expect(!(std.sys.Fs.exists("${root}/ran") ?? true), "no shell sees a name")?
+
+    // Links are followed inside the tree only.
+    let _ = sh(bare, "blob() { printf '%s' \"$$1\" | git hash-object -w --stdin; }; export GIT_INDEX_FILE=$$PWD/links; git read-tree main
+        for l in 'in home.toml' 'widgets/up ../home.toml' 'out ../../secret' 'abs /etc/passwd' 'gone nope' 'dir widgets' 'loop loop'; do set -- $$l; git update-index --add --cacheinfo \"120000,$$(blob \"$$2\"),$$1\"; done
+        printf 'a\\000b' > bin.tmp; git update-index --add --cacheinfo \"100755,$$(git hash-object -w bin.tmp),bin\"; git update-index --add --cacheinfo \"100755,$$(blob run),run.sh\"
+        git update-index --add --cacheinfo \"160000,${first.sha},module\"; git update-ref refs/heads/links $$(git commit-tree -m links -p main $$(git write-tree)); rm links bin.tmp")?
+    let _ = fetch(repo, theirs)?
+    let links = head_of(theirs, "links")?.sha
+    for path in ["in", "widgets/up"] { expect(read_file(repo, theirs, links, path)? == "title = \"New\"\n", "the link ${path}")? }
+    expect(read_file(repo, theirs, links, "dir/clock.toml")? == "size = 1\n", "a file behind a link")?
+    for path in ["out", "abs", "gone", "loop"] { expect(outcome(try read_file(repo, theirs, links, path)) == if path == "out" || path == "abs" { "Invalid" } else { "NotFound" }, "the link ${path}")? }
+    same(outcome(try read_file(repo, theirs, links, "bin")), "NotText", "a file that isn't text")?
+    expect(!read_tree(repo, theirs, links)?.any({ e => e.path == "module" }), "submodules aren't listed")?
+    let _ = commit(repo, theirs, "links", "Edit a script", [put("run.sh", "run more")])?
+    expect(sh(bare, "git ls-tree links run.sh")?.starts_with("100755 "), "a script stays executable")?
+
+    // Two people at once: the second one hears about it, and nothing is lost.
+    let third = commit(repo, mine, "main", "Third", [put("widgets/clock.toml", "size = 3\n")])?
+    let late = try commit(repo, theirs, "main", "Late", [put("widgets/clock.toml", "size = 4\n")])
+    expect(outcome(late) == "Conflict" && sh(bare, "git rev-parse main")? == third.sha, "a push from an old head: ${outcome(late)}")?
+    same(outcome(try commit(repo, theirs, "a;touch$$IFS{x}", "Late", [put("y", "y")])), "ok", "another branch doesn't mind")?
+    let _ = fetch(repo, theirs)?
+    let stale = try commit_and_push(repo, theirs, "main", "Lee", "lee@example.com", "Late", [put("x", "x")], .Some(second.sha.clone()))
+    expect(outcome(stale) == "Conflict" && sh(bare, "git rev-parse main")? == third.sha, "changes written against an old commit")?
+    let fourth = commit(repo, theirs, "main", "Fourth", [put("widgets/clock.toml", "size = 4\n")])?
+    expect(sh(bare, "git rev-parse main main^")? == "${fourth.sha}\n${third.sha}", "it works after a fetch")?
+    // A branch that somebody else made in the meantime.
+    let _ = sh(bare, "git update-ref refs/heads/taken main")?
+    same(outcome(try commit(repo, mine, "taken", "Mine", [put("x", "x")])), "Conflict", "a branch that's new to us but not to the host")?
+
+    // A branch that's gone at the host is gone here, but a commit that somebody pinned can still be read.
+    let _ = sh(bare, "git update-ref -d refs/heads/links")?
+    let _ = fetch(repo, theirs)?
+    same(outcome(try head_of(theirs, "links")), "NotFound", "a deleted branch")?
+    expect(read_file(repo, theirs, links, "run.sh")? == "run", "a commit that no branch has")?
+
+    // A pull request that only moves the base ahead.
+    let _ = fetch(repo, mine)?
+    let camera = commit(repo, mine, "receipt-camera", "Add a camera", [put("apps/camera.toml", "on = true\n")])?
+    expect(sh(bare, "git rev-parse receipt-camera^")? == fourth.sha, "a new branch starts at the default one")?
+    let pr = create_pr(repo, mine, "receipt-camera", "main", "Receipt camera")?
+    expect(pr.status == "open" && pr.head_sha == camera.sha && pr.title == "Receipt camera" && !pr.number.is_empty(), "the open pull request")?
+    let (merged, event) = merge_pr(repo, mine, pr, "Kim", "kim@example.com")?
+    expect(merged == PullRequest { status: "merged", ..pr.clone() }, "the merged pull request")?
+    expect(event.branch == "main" && event.commit_sha == sh(bare, "git rev-parse main")? && event.tree_sha == camera.tree_sha && event.owner == repo.owner, "the event of the merge")?
+    expect(head_of(mine, "main")?.sha == event.commit_sha && read_file(repo, mine, event.commit_sha, "apps/camera.toml")? == "on = true\n", "the cache has the merge")?
+    same(outcome(try create_pr(repo, mine, "receipt-camera", "main", "Again")), "NothingChanged", "a pull request with nothing in it")?
+
+    // One whose base has moved on gets a merge commit with both.
+    let _ = commit(repo, mine, "blue", "Blue", [put("theme.toml", "color = \"blue\"\n")])?
+    let _ = commit(repo, mine, "red", "Red", [put("theme.toml", "color = \"red\"\n")])?
+    let _ = commit(repo, mine, "main", "Meanwhile", [put("other.toml", "a = 1\n")])?
+    let (_, both) = merge_pr(repo, mine, create_pr(repo, mine, "blue", "main", "Blue")?, "Kim", "kim@example.com")?
+    expect(read_file(repo, mine, both.commit_sha, "theme.toml")?.contains("blue") && read_file(repo, mine, both.commit_sha, "other.toml")? == "a = 1\n", "both sides of a merge")?
+    expect(sh(bare, "git rev-list --parents -1 main | wc -w")? == "3", "a merge commit has two parents")?
+    let clash = try merge_pr(repo, mine, create_pr(repo, mine, "red", "main", "Red")?, "Kim", "kim@example.com")
+    expect(outcome(clash) == "Conflict" && sh(bare, "git rev-parse main")? == both.commit_sha, "a merge that git can't do: ${outcome(clash)}")?
+    let _ = commit(repo, mine, "late", "Late", [put("late", "x")])?
+    let reviewed = create_pr(repo, mine, "late", "main", "Late")?
+    let _ = commit(repo, mine, "late", "Sneak something in", [put("extra", "x")])?
+    same(outcome(try merge_pr(repo, mine, reviewed, "Kim", "kim@example.com")), "Conflict", "a branch that moved after the review")?
+
+    // Pushes are noticed, whoever made them, and only once.
+    let watched = WatchedRepo { repo: repo.clone(), cache_dir: theirs.clone(), heads: [] }
+    let polled = poll_events([watched.clone()])
+    expect(polled.faults.is_empty() && polled.events.len().to_i64() == (std.text.parse_i64(sh(bare, "git for-each-ref refs/heads | wc -l")?) ?? 0), "the first poll finds every branch")?
+    ack_events(polled)?
+    watched.heads = heads_after(watched.heads, polled.events)
+    expect(poll_events([watched.clone()]).events.is_empty(), "nothing new")?
+    let last = commit(repo, mine, "main", "Last", [put("last", "x")])?
+    let news = poll_events([watched.clone()])
+    expect(news.events == [RepoEvent { owner: repo.owner.clone(), name: repo.name.clone(), branch: "main", commit_sha: last.sha.clone(), tree_sha: last.tree_sha.clone() }], "one push")?
+    expect(read_file(repo, theirs, last.sha, "last")? == "x", "the cache has what the event is about")?
+    ack_events(news)?
+    watched.heads = heads_after(watched.heads, news.events)
+    expect(poll_events([watched]).events.is_empty(), "it isn't told twice")?
+}
+
+/// Sign-ins that never change.
+priv layer FixedKeys(github: GitHubAccess, cloudflare: CloudflareAccess): HostKeys {
+    fn github(_repo: RepoSpec) -> GitHubAccess fails { RepoError } { github.clone() }
+    fn cloudflare() -> CloudflareAccess fails { RepoError } { cloudflare.clone() }
+}
+
+test "a bare repo on disk keeps the contract" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), HostKeys.None } {
+        let tmp = std.r#test.TempDir.with_prefix("one-repos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bare = "${tmp.path()}/repos/kim/home.git"
+        assert outcome(try contract(RepoSpec { owner: "kim", name: "home", host: .Local, remote: bare.clone(), default_branch: "main" }, tmp.path(), bare)) == "ok"
+    }
+}
+
+/// What to try while the simulators run.
+@derive(Copy, std.Eq)
+priv enum Check { ArtifactsContract, GitHubContract, Queue, LostAnswer, GitHubRules, Tokens }
+
+priv fn run_check(check: Check, sim: std.sync.Shared<std.sync.Mutex<Sim>>, root: str, port: u16) needs { Hosts } fails { RepoError } {
+    match check {
+        .ArtifactsContract => contract(RepoSpec { owner: "kim", name: "home", host: .Artifacts, remote: "", default_branch: "main" }, root, "${root}/repos/kim.home.git")?,
+        .GitHubContract => contract(RepoSpec { owner: "kim", name: "home", host: .GitHub, remote: "", default_branch: "main" }, root, "${root}/repos/kim/home.git")?,
+        .Queue => check_queue(sim, root)?,
+        .LostAnswer => check_lost_answer(sim, root)?,
+        .GitHubRules => check_github_rules(sim, root)?,
+        .Tokens => check_tokens(sim, root, port)?,
+    }
+}
+
+/// What `check` says with the simulators running.
+priv fn with_simulators(check: Check) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("one-repos")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = tmp.path().clone()
+    std.sys.Fs.make_dir_all("${root}/repos")?
+    let (srv, handle) = http.BoundServer.bind(http.ServerConfig { config: http.Config { max_body: 50_000_000 } })?
+    defer handle.release()
+    let stop = handle.share()
+    defer stop.release()
+    let port = srv.port()
+    let site = "http://127.0.0.1:${port}"
+    let sim = std.sync.Shared.new_mutex(Sim.new(root, port))
+    defer std.sync.Shared.release_mutex(move sim)
+    provide {
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
+        FixedKeys(GitHubAccess { token: API_TOKEN, api: site.clone(), git: site.clone() }, CloudflareAccess { token: API_TOKEN, account_id: "acc", queue_id: "q1", api: "${site}/cf", git: site.clone() })
+    } { provide { Simulator(sim) } { provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        scope {
+            let client = fork {
+                let said = outcome(try run_check(check, sim, root, port))
+                stop.shutdown()
+                said
+            }
+            let ran: Option<()> = try http.BoundServer.run(move srv)
+            let said = std.tasks.Task.join_ok(move client)
+            if ran is .Some(_) { said } else { "${said}, and the server broke" }
+        }
+    } } }
+}
+
+/// A resolver that says every name is this computer.
+priv layer Loopback: http.HostLookup { fn resolve(_host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1"] } }
+
+test "a repo on Cloudflare Artifacts keeps the contract" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.ArtifactsContract)? == "ok" }
+}
+
+test "a repo on GitHub keeps the contract" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.GitHubContract)? == "ok" }
+}
+
+test "a push to Artifacts is told again until somebody acknowledges it, and one broken repo or queue holds up nobody else" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.Queue)? == "ok" }
+}
+
+priv fn look<T>(sim: std.sync.Shared<std.sync.Mutex<Sim>>, f: |mut Sim| -> T from { f }) -> T { std.sync.Shared.with_mutex(sim, f) }
+
+priv fn check_queue(sim: std.sync.Shared<std.sync.Mutex<Sim>>, root: str) needs { Hosts } fails { RepoError } {
+    let kept = create_repo(RepoSpec { owner: "ptc", name: "claims", host: .Artifacts, remote: "", default_branch: "main" })?
+    let gone = create_repo(RepoSpec { owner: "ptc", name: "gone", host: .Artifacts, remote: "", default_branch: "main" })?
+    let here = create_repo(RepoSpec { owner: "kim", name: "local", host: .Local, remote: "${root}/local.git", default_branch: "main" })?
+    let made = commit(kept, "${root}/a", "main", "First", [put("x", "x")])?
+    let _ = commit(gone, "${root}/b", "main", "First", [put("x", "x")])?
+    let _ = commit(here, "${root}/c", "main", "First", [put("x", "x")])?
+    let watched = [WatchedRepo { repo: r.0.clone(), cache_dir: "${root}/${r.1}", heads: [] } for r in [(kept.clone(), "p"), (gone, "q"), (here, "r")]]
+    let _ = sh(root, "mv repos/ptc.gone.git hidden.git")?
+    look(sim, |mut s: Sim| { s.enqueue("not json", "text"); s.enqueue("{\"type\":\"cf.r2.object.created\"}", "text") })
+
+    // One repo can't be fetched. The others are, and only its message stays in the queue.
+    let polled = poll_events(watched)
+    same(std.text.join(["${e.owner}/${e.name} ${e.branch}" for e in polled.events], ", "), "ptc/claims main, kim/local main", "the events beside a broken repo")?
+    expect(polled.events[0].commit_sha == made.sha && polled.events[0].tree_sha == made.tree_sha, "what was pushed")?
+    expect(polled.faults.len() == 1 && polled.faults[0].name == "gone" && polled.faults[0].error is .NotFound { .. }, "the fault of the broken repo")?
+
+    // Nobody acknowledged anything, as if this server had stopped.
+    look(sim, |mut s: Sim| s.return_messages())
+    let again = poll_events(watched)
+    expect(again.events == polled.events, "the events come again")?
+    ack_events(again)?
+    look(sim, |mut s: Sim| s.return_messages())
+    let left = look(sim, |mut s: Sim| -> u64 { s.queue.len() })
+    expect(left == 1, "only the broken repo's message is left, not ${left}")?
+
+    // It's back, and its push wasn't lost.
+    let _ = sh(root, "mv hidden.git repos/ptc.gone.git")?
+    watched[0].heads = heads_after([], [again.events[0].clone()])
+    watched[2].heads = heads_after([], [again.events[1].clone()])
+    let late = poll_events(watched)
+    expect(late.faults.is_empty() && late.events.len() == 1 && late.events[0].name == "gone", "the push that waited")?
+    ack_events(late)?
+
+    look(sim, |mut s: Sim| { s.is_queue_down = true })
+    let _ = commit(watched[2].repo, "${root}/c", "main", "Second", [put("y", "y")])?
+    let down = poll_events(watched)
+    expect(down.events.len() == 1 && down.events[0].name == "local" && down.faults.len() == 2 && down.leases.is_empty(), "a queue that's down")?
+}
+
+test "a push that worked counts, even when its answer gets lost" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.LostAnswer)? == "ok" }
+}
+
+priv fn check_lost_answer(sim: std.sync.Shared<std.sync.Mutex<Sim>>, root: str) needs { Hosts } fails { RepoError } {
+    let repo = create_repo(RepoSpec { owner: "ptc", name: "claims", host: .GitHub, remote: "", default_branch: "main" })?
+    look(sim, |mut s: Sim| { s.loses_answer = true })
+    let made = commit(repo, "${root}/a", "main", "First", [put("x", "x")])?
+    expect(sh("${root}/repos/ptc/claims.git", "git rev-parse main")? == made.sha && !look(sim, |mut s: Sim| -> bool { s.loses_answer }), "the push")?
+}
+
+test "GitHub's own rules are told apart from a conflict" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.GitHubRules)? == "ok" }
+}
+
+priv fn check_github_rules(sim: std.sync.Shared<std.sync.Mutex<Sim>>, root: str) needs { Hosts } fails { RepoError } {
+    let repo = create_repo(RepoSpec { owner: "ptc", name: "claims", host: .GitHub, remote: "", default_branch: "main" })?
+    let cache = "${root}/a"
+    let first = commit(repo, cache, "main", "First", [put("x", "x")])?
+    let _ = commit(repo, cache, "needs-review", "Second", [put("y", "y")])?
+    let pr = create_pr(repo, cache, "needs-review", "main", "Second")?
+    same(outcome(try merge_pr(repo, cache, pr, "Kim", "kim@example.com")), "Api 405 At least 1 approving review is required by reviewers with write access.", "a merge without a review")?
+    same(outcome(try merge_pr(repo, cache, PullRequest { number: "1/merge?x=", ..pr.clone() }, "Kim", "kim@example.com")), "Invalid", "a number that isn't one")?
+    same(outcome(try merge_pr(repo, cache, PullRequest { number: "999", ..pr }, "Kim", "kim@example.com")), "NotFound", "a pull request that isn't there")?
+    // Without news, a poll asks for the heads and fetches nothing.
+    let watched = WatchedRepo { repo, cache_dir: cache, heads: [BranchHead { branch: "main", commit_sha: first.sha.clone() }, BranchHead { branch: "needs-review", commit_sha: head_of(cache, "needs-review")?.sha }] }
+    look(sim, |mut s: Sim| s.seen.clear())
+    let polled = poll_events([watched])
+    let seen = look(sim, |mut s: Sim| -> Vec<str> { s.seen.clone() })
+    expect(polled.events.is_empty() && polled.faults.is_empty() && seen.all({ line => !line.starts_with("POST /repos") }) && seen.len() <= 2, "a quiet poll: ${std.text.join(seen, ", ")}")?
+}
+
+test "tokens go to their own host only, and never where other programs can read them" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Loopback } { assert with_simulators(.Tokens)? == "ok" }
+}
+
+priv fn check_tokens(sim: std.sync.Shared<std.sync.Mutex<Sim>>, root: str, port: u16) needs { Hosts } fails { RepoError } {
+    let site = "http://127.0.0.1:${port}"
+    for host in [RepoHost.GitHub, RepoHost.Artifacts] {
+        for remote in ["https://evil.example/kim/home.git", "${site}.evil.example/kim/home.git", "http://kim@127.0.0.1:${port}/kim/home.git", "file:///etc", "ext::sh -c id", "/etc", "${site}/../x.git", "--upload-pack=x", ""] {
+            same(outcome(try fetch(RepoSpec { owner: "kim", name: "home", host, remote: remote.clone(), default_branch: "main" }, "${root}/a")), "Invalid", "the remote ${remote}")?
+        }
+    }
+    same(outcome(try fetch(RepoSpec { owner: "kim", name: "home", host: .Local, remote: "ext::sh -c id", default_branch: "main" }, "${root}/a")), "Invalid", "a local remote that isn't a path")?
+    expect(look(sim, |mut s: Sim| -> u64 { s.seen.len() }) == 0, "nobody was asked")?
+    for (owner, name) in [("a/b", "c"), ("a", "b/c"), ("a.b", "c"), ("..", "c"), ("a", ".."), ("a", "-x"), ("", "c"), ("a", "b c"), ("a", "b:c")] {
+        same(outcome(try create_repo(RepoSpec { owner: owner.clone(), name: name.clone(), host: .GitHub, remote: "", default_branch: "main" })), "Invalid", "the name ${owner}/${name}")?
+    }
+
+    let cmd = git_command(root, .Some(Remote { url: "${site}/x.git", is_local: false, auth: "Bearer hidden" }), [], ["fetch"], 1)
+    expect(!cmd.args.any({ a => a.contains("hidden") }) && cmd.args.contains("protocol.file.allow=never") && cmd.args.contains("--no-replace-objects"), "what others can see of git")?
+    expect(!git_command(root, .None, [], ["log"], 1).env.unwrap_or([]).any({ v => v.contains("extraHeader") }), "git has no token without a remote")?
+
+    // A fetch gets a token that can only read.
+    let repo = create_repo(RepoSpec { owner: "ptc", name: "claims", host: .Artifacts, remote: "", default_branch: "main" })?
+    let _ = commit(repo, "${root}/b", "main", "First", [put("x", "x")])?
+    look(sim, |mut s: Sim| s.tokens.clear())
+    let _ = fetch(repo, "${root}/b")?
+    let tokens = look(sim, |mut s: Sim| -> Vec<str> { s.tokens.clone() })
+    expect(tokens.len() == 1 && tokens[0].starts_with("read ptc.claims "), "the token of a fetch")?
+}

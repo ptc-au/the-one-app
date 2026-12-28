@@ -1,0 +1,44 @@
+namespace one.core.repos
+
+// JSON over HTTP, for the hosts' own APIs.
+
+priv struct Answer { status: u16, body: std.json.Value }
+
+priv fn is_success(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
+
+/// Sends `ask` with a token, and gives what came back, whatever its status. `http.Client` must not follow redirects.
+priv fn call_api(move ask: http.ClientRequest, token: str) -> Answer needs { http.Client } fails { RepoError } {
+    let ready = try {
+        let ready = (move ask).with_header("user-agent", "one")?.with_header("accept", "application/json")?.with_max_response_bytes(33_554_432)
+        if token.is_empty() { ready } else { ready.with_bearer(token)? }
+    } catch { _ => fail .Api { status: 0, message: "the token for this host can't be used" } }
+    let res = try { http.Client.execute(ready)? } catch { e => fail .Api { status: 0, message: "can't reach the host: ${e.describe()}" } }
+    let body = std.json.Value.parse_bytes(res.body) ?? std.json.object().finish()
+    Answer { status: res.status, body }
+}
+
+priv fn text_at(v: std.json.Value, path: [str]) -> str {
+    let at = v.clone()
+    for key in path { at = at.get(key) ?? return "" }
+    at.as_str() ?? ""
+}
+
+priv fn need_text(a: Answer, path: [str]) -> str fails { RepoError } {
+    let found = text_at(a.body, path)
+    if found.is_empty() { fail .Api { status: a.status, message: "the host's answer has no '${std.text.join([p.clone() for p in path], ".")}'" } }
+    found
+}
+
+priv fn items_at(v: std.json.Value, path: [str]) -> Vec<std.json.Value> {
+    let at = v.clone()
+    for key in path { at = at.get(key) ?? return [] }
+    let out: Vec<std.json.Value> = []
+    if at.is_array() { for i in 0..at.len() { out.push(at.at(i) ?? break) } }
+    out
+}
+
+priv fn quoted(text: str) -> str { std.json.encode<str>(text) }
+
+priv fn random_name() -> str needs { std.sys.Random } fails { RepoError } {
+    std.enc.hex_str(std.sys.Random.bytes(8) catch { _ => fail .Git { message: "this computer has no random numbers" } })
+}

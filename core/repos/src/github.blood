@@ -1,0 +1,62 @@
+namespace one.core.repos
+
+// GitHub: git over HTTPS, and its REST API for new repos and pull requests.
+// https://docs.github.com/en/rest/repos/repos and https://docs.github.com/en/rest/pulls/pulls
+
+priv fn github_remote(repo: RepoSpec) -> Remote needs { HostKeys } fails { RepoError } {
+    let access = HostKeys.github(repo)?
+    check_remote_url(repo.remote, access.git)?
+    let auth = if access.token.is_empty() { "" } else { "Basic ${std.enc.base64_str(std.bytes.of_str("x-access-token:${access.token}"), .Standard)}" }
+    Remote { url: repo.remote.clone(), is_local: false, auth }
+}
+
+/// Asks `<api><path>`, and fails with GitHub's own words when it refuses.
+priv fn ask_github(access: GitHubAccess, method: http.Method, path: str, body: str) -> Answer needs { http.Client } fails { RepoError } {
+    let ask = http.ClientRequest.new(method, "${access.api}${path}")
+    let ready = (if body.is_empty() { ask } else { ask.with_json_body(body) }).with_header("x-github-api-version", "2022-11-28") catch { _ => fail .Api { status: 0, message: "can't ask GitHub" } }
+    let answer = call_api(move ready, access.token)?
+    if is_success(answer) { return answer }
+    // `message` is often only "Validation Failed", with the reason in `errors`.
+    let message = text_at(answer.body, ["message"])
+    for e in items_at(answer.body, ["errors"]) { if !text_at(e, ["message"]).is_empty() { message = "${message}: ${text_at(e, ["message"])}" } }
+    if answer.status == 404 { fail .NotFound { what: "such thing on GitHub, or the token can't see it" } }
+    fail .Api { status: answer.status, message: if message.is_empty() { "GitHub refused" } else { message } }
+}
+
+priv fn create_on_github(repo: RepoSpec) -> RepoSpec needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.github(repo)?
+    // A person's own repos and an organisation's are made in different places.
+    let login = need_text(ask_github(access, .Get, "/user", "")?, ["login"])?
+    let path = if std.text.ascii_lower_str(login) == std.text.ascii_lower_str(repo.owner) { "/user/repos" } else { "/orgs/${repo.owner}/repos" }
+    let made = ask_github(access, .Post, path, "{\"name\":${quoted(repo.name)},\"private\":true}") catch {
+        RepoError.Api { status, message } if status == 422 && message.contains("already exists") => fail .AlreadyExists { name: "${repo.owner}/${repo.name}" },
+        _ => ?,
+    }
+    RepoSpec { remote: need_text(made, ["clone_url"])?, ..repo.clone() }
+}
+
+priv fn create_github_pr(repo: RepoSpec, branch: str, base: str, title: str) -> PullRequest needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.github(repo)?
+    let made = ask_github(access, .Post, "/repos/${repo.owner}/${repo.name}/pulls", "{\"title\":${quoted(title)},\"head\":${quoted(branch)},\"base\":${quoted(base)}}") catch {
+        RepoError.Api { status, message } if status == 422 && message.contains("No commits between") => fail .NothingChanged,
+        _ => ?,
+    }
+    let number = match made.body.get_first_view("number") { .Some(n) => n.as_u64() ?? 0, .None => 0 }
+    let head_sha = need_text(made, ["head", "sha"])?
+    check_sha(head_sha)?
+    PullRequest { number: "${number}", branch: branch.clone(), base: base.clone(), title: title.clone(), head_sha, status: need_text(made, ["state"])? }
+}
+
+/// Has GitHub merge the pull request, then fetches the result.
+priv fn merge_github_pr(repo: RepoSpec, cache_dir: str, pr: PullRequest) -> CommitInfo needs { Hosts } fails { RepoError } {
+    let number = std.text.parse_u64(pr.number) catch { _ => fail .Invalid { reason: "'${pr.number}' isn't the number of a pull request" } }
+    // With `sha`, GitHub refuses when the branch has moved.
+    let merged = ask_github(HostKeys.github(repo)?, .Put, "/repos/${repo.owner}/${repo.name}/pulls/${number}/merge", "{\"sha\":${quoted(pr.head_sha)},\"merge_method\":\"merge\"}") catch {
+        // A missing review or check is a 405 too, and no reason to fetch and try again.
+        RepoError.Api { status, message } if status == 409 || (status == 405 && message.contains("not mergeable")) => fail .Conflict { reason: message.clone() },
+        _ => ?,
+    }
+    let sha = need_text(merged, ["sha"])?
+    fetch_all(github_remote(repo)?, cache_dir)?
+    commit_at(cache_dir, sha, pr.base)?
+}

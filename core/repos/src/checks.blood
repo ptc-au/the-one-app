@@ -1,0 +1,60 @@
+namespace one.core.repos
+
+// Names that come from people and plugins, checked before they reach git or a URL.
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+/// An owner has no dot, so `<owner>.<name>` always comes apart in one way.
+priv fn check_names(repo: RepoSpec) fails { RepoError } {
+    let (owner, name) = (std.bytes.of_str(repo.owner), std.bytes.of_str(repo.name))
+    let is_ok = !owner.is_empty() && owner.all({ b => is_name_byte(b) }) && !repo.owner.starts_with("-")
+        && !name.is_empty() && name.all({ b => is_name_byte(b) || b == '.' }) && !repo.name.starts_with(".") && !repo.name.starts_with("-")
+        && repo.owner.len() + repo.name.len() <= 100
+    if !is_ok { fail .Invalid { reason: "'${repo.owner}/${repo.name}' can't be the name of a repo" } }
+}
+
+/// Fails for a name that git doesn't take for a branch, by the rules of `git check-ref-format --branch`.
+priv fn check_branch(name: str) fails { RepoError } {
+    let is_ok = !name.is_empty() && name.len() <= 200 && !name.starts_with("-") && name != "HEAD" && name != "@" && !name.contains("..") && !name.contains("@{") && !name.ends_with(".")
+        && !std.bytes.of_str(name).any({ b => b <= ' ' || b == 0x7f })
+    for c in ["~", "^", ":", "?", "*", "[", "\\"] { if name.contains(c) { is_ok = false } }
+    for part in name.split("/") { if part.is_empty() || part.starts_with(".") || part.ends_with(".lock") { is_ok = false } }
+    if !is_ok { fail .Invalid { reason: "'${name}' can't be the name of a branch" } }
+}
+
+/// A whole id in hex, so never an option, a branch or a range.
+priv fn check_sha(sha: str) fails { RepoError } {
+    let is_hex = std.bytes.of_str(sha).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') })
+    if !is_hex || (sha.len() != 40 && sha.len() != 64) { fail .Invalid { reason: "'${sha}' isn't the id of a commit" } }
+}
+
+/// A path inside a repo that can't lead out of it or to git's own files.
+priv fn check_path(path: str) fails { RepoError } {
+    let is_ok = path.len() <= 4096 && !path.contains("\\") && !std.bytes.of_str(path).any({ b => b < ' ' || b == 0x7f })
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || std.text.ascii_lower_str(part) == ".git" { is_ok = false }
+    }
+    if !is_ok { fail .Invalid { reason: "'${path}' isn't a path inside the repo" } }
+}
+
+/// Who a commit is by.
+priv struct Author { name: str, email: str }
+
+priv fn checked_author(name: str, email: str) -> Author fails { RepoError } {
+    for part in [name.clone(), email.clone()] {
+        if part.trim().is_empty() || part.contains("<") || part.contains(">") || std.bytes.of_str(part).any({ b => b < ' ' || b == 0x7f }) {
+            fail .Invalid { reason: "'${part}' can't be the name or email of a commit's author" }
+        }
+    }
+    Author { name: name.trim(), email: email.trim() }
+}
+
+/// Whether `url` goes over TLS, or stays on this computer.
+priv fn check_remote_url(url: str, prefix: str) fails { RepoError } {
+    let is_private = url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+    if !is_private || prefix.is_empty() || !url.starts_with("${prefix}/") || url.contains("@") || url.contains("..") || std.bytes.of_str(url).any({ b => b <= ' ' || b >= 0x7f }) {
+        fail .Invalid { reason: "'${url}' isn't a remote of this repo's host" }
+    }
+}

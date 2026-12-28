@@ -1,0 +1,304 @@
+/// Git repos, wherever they are hosted.
+///
+/// Each repo has a `cache_dir`: a bare copy on this server that `fetch` updates. `read_tree` and `read_file` only look there,
+/// at a commit the caller names, so what they answer never changes. One cache belongs to one repo, and its callers take
+/// turns with `fetch`, `commit_and_push`, `create_pr`, `merge_pr` and `poll_events`.
+namespace one.core.repos
+
+@derive(Copy, std.Eq, std.Show)
+pub enum RepoHost { Local, Artifacts, GitHub }
+
+/// Which repo, and where git finds it.
+@derive(std.Eq, std.Show)
+pub struct RepoSpec {
+    pub owner: str,
+    pub name: str,
+    pub host: RepoHost,
+    /// The absolute path of a bare repo for `.Local`, or an `https://` URL without a user or password in it.
+    pub remote: str,
+    pub default_branch: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct TreeEntry {
+    pub path: str,
+    /// The id of the blob, or of the tree when `is_dir`.
+    pub blob_sha: str,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+@derive(std.Eq, std.Show)
+pub struct CommitInfo {
+    pub sha: str,
+    pub tree_sha: str,
+    pub branch: str,
+    pub message: str,
+    /// `Name <email>`.
+    pub author: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct PullRequest {
+    /// GitHub's number. On the other hosts it's the name of the branch, which has one pull request at most.
+    pub number: str,
+    pub branch: str,
+    pub base: str,
+    pub title: str,
+    /// The commit that was reviewed. `merge_pr` merges only this one.
+    pub head_sha: str,
+    /// `open`, `merged` or `closed`.
+    pub status: str,
+}
+
+/// `repo.pushed`: a branch has a new commit.
+@derive(std.Eq, std.Show)
+pub struct RepoEvent {
+    pub owner: str,
+    pub name: str,
+    pub branch: str,
+    pub commit_sha: str,
+    pub tree_sha: str,
+}
+
+/// One file of a commit: its new text, or `.None` to delete it.
+@derive(std.Eq, std.Show)
+pub struct FileChange {
+    pub path: str,
+    pub content: Option<str>,
+}
+
+@derive(std.Eq, std.Show)
+pub struct BranchHead {
+    pub branch: str,
+    pub commit_sha: str,
+}
+
+/// A repo to look for pushes in, and the heads its caller knows already.
+@derive(std.Eq, std.Show)
+pub struct WatchedRepo {
+    pub repo: RepoSpec,
+    pub cache_dir: str,
+    pub heads: Vec<BranchHead>,
+}
+
+/// Why one repo couldn't be looked at. The others still were.
+@derive(std.Eq, std.Show)
+pub struct PollFault {
+    pub owner: str,
+    pub name: str,
+    pub error: RepoError,
+}
+
+@derive(std.Eq, std.Show)
+pub struct PolledEvents {
+    pub events: Vec<RepoEvent>,
+    pub faults: Vec<PollFault>,
+    /// The queue's messages that these events came from, for `ack_events`.
+    pub leases: Vec<str>,
+}
+
+@derive(std.Eq, std.Show)
+pub enum RepoError {
+    /// A name, path or commit id that no host would take, or that isn't safe.
+    Invalid { reason: str },
+    NotFound { what: str },
+    AlreadyExists { name: str },
+    /// The branch moved since the caller last looked, or two branches changed the same lines. Fetch and try again.
+    Conflict { reason: str },
+    /// The commit or pull request would change nothing.
+    NothingChanged,
+    TooLarge { path: str },
+    NotText { path: str },
+    /// Git failed for another reason.
+    Git { message: str },
+    /// The host's API refused, or couldn't be reached when `status` is 0.
+    Api { status: u16, message: str },
+}
+
+pub fn RepoError.describe(e: RepoError) -> str {
+    match e {
+        .Invalid { reason } => reason.clone(),
+        .NotFound { what } => "there is no ${what}",
+        .AlreadyExists { name } => "there is a repo ${name} already",
+        .Conflict { reason } => reason.clone(),
+        .NothingChanged => "nothing changed",
+        .TooLarge { path } => "${path} is too large",
+        .NotText { path } => "${path} isn't text",
+        .Git { message } => "git: ${message}",
+        .Api { status, message } => if status == 0 { message.clone() } else { "${message} (status ${status})" },
+    }
+}
+
+/// How to sign in to GitHub.
+pub struct GitHubAccess {
+    /// `""` for public repos.
+    pub token: str,
+    pub api: str = "https://api.github.com",
+    /// The token only goes to remotes that start with this.
+    pub git: str = "https://github.com",
+}
+
+/// How to sign in to Cloudflare, and where its Artifacts repos and the queue of their pushes are.
+pub struct CloudflareAccess {
+    pub token: str,
+    pub account_id: str,
+    /// The queue that an event subscription sends `cf.artifacts.repo.pushed` to.
+    pub queue_id: str,
+    pub artifacts_namespace: str = "default",
+    pub api: str = "https://api.cloudflare.com/client/v4",
+    /// Tokens only go to remotes that start with this. `""` is the account's own `artifacts.cloudflare.net`.
+    pub git: str = "",
+}
+
+/// Gives the sign-in for a repo's host. `.Local` repos never ask.
+pub shareable service HostKeys {
+    fn github(repo: RepoSpec) -> GitHubAccess fails { RepoError }
+    fn cloudflare() -> CloudflareAccess fails { RepoError }
+}
+
+/// For a server with only `.Local` repos.
+pub layer HostKeys.None: HostKeys {
+    fn github(_repo: RepoSpec) -> GitHubAccess fails { RepoError } { fail .Invalid { reason: "this server has no GitHub account" } }
+    fn cloudflare() -> CloudflareAccess fails { RepoError } { fail .Invalid { reason: "this server has no Cloudflare account" } }
+}
+
+/// What it takes to run git here. `std.sys.Env` isn't part of it, because a server's workers can't have that one.
+pub bundle Git = { std.sys.Fs, std.sys.Process }
+/// What it takes to reach any host.
+pub bundle Hosts = { std.sys.Fs, std.sys.Process, std.sys.Random, http.Client, HostKeys }
+
+/// Makes an empty repo, private where the host knows the difference. The answer has the `remote` that the host gave it, except
+/// for `.Local`, where the caller picks the folder.
+pub fn create_repo(repo: RepoSpec) -> RepoSpec needs { Hosts } fails { RepoError } {
+    check_names(repo)?
+    check_branch(repo.default_branch)?
+    match repo.host {
+        .Local => create_local(repo)?,
+        .Artifacts => create_on_artifacts(repo)?,
+        .GitHub => create_on_github(repo)?,
+    }
+}
+
+/// Brings all branches into the cache, and gives the head of the default one. Commits that a branch no longer has stay in
+/// the cache, so a pinned one can always be read.
+pub fn fetch(repo: RepoSpec, cache_dir: str) -> CommitInfo needs { Hosts } fails { RepoError } {
+    fetch_all(remote_of(repo, .Read)?, cache_dir)?
+    head_of(cache_dir, repo.default_branch)?
+}
+
+/// Commits `changes` on top of `branch` and pushes. A branch that isn't there yet starts at the default one.
+///
+/// `base_sha` is the commit that the changes were written against, and `.None` stands for the branch as the cache has it. When
+/// the host has a newer one, this fails `.Conflict` and nothing is pushed.
+pub fn commit_and_push(
+    repo: RepoSpec, cache_dir: str, branch: str, author_name: str, author_email: str, message: str, changes: Vec<FileChange>, base_sha: Option<str> = .None,
+) -> (CommitInfo, RepoEvent) needs { Hosts } fails { RepoError } {
+    check_branch(branch)?
+    let author = checked_author(author_name, author_email)?
+    if message.trim().is_empty() || message.contains("\0") { fail .Invalid { reason: "a commit needs a message" } }
+    for change in changes { check_path(change.path)? }
+    if base_sha is .Some(sha) { check_sha(sha)? }
+
+    let remote = remote_of(repo, .Write)?
+    if !has_cache(cache_dir) { fetch_all(remote, cache_dir)? }
+    let known = find_head(cache_dir, branch)?
+    let parent = if base_sha is .Some(sha) { sha.clone() } else if known is .Some(sha) { sha.clone() } else { find_head(cache_dir, repo.default_branch)? ?? "" }
+    let sha = write_commit(cache_dir, parent, author, message, changes)?
+    push(remote, cache_dir, sha, branch, if known is .Some(_) { parent } else { "" })?
+    let commit = commit_at(cache_dir, sha, branch)?
+    let event = pushed(repo, commit)
+    (commit, event)
+}
+
+/// Asks to merge `branch` into `base`.
+pub fn create_pr(repo: RepoSpec, cache_dir: str, branch: str, base: str, title: str) -> PullRequest needs { Hosts } fails { RepoError } {
+    check_names(repo)?
+    check_branch(branch)?
+    check_branch(base)?
+    if title.trim().is_empty() || title.contains("\0") { fail .Invalid { reason: "a pull request needs a title" } }
+    match repo.host {
+        .Local | .Artifacts => propose_branch(remote_of(repo, .Read)?, cache_dir, branch, base, title)?,
+        .GitHub => create_github_pr(repo, branch, base, title)?,
+    }
+}
+
+/// Merges a pull request, as the author given. Fails `.Conflict` when its branch has moved past `head_sha`, or when git can't
+/// merge it by itself.
+pub fn merge_pr(repo: RepoSpec, cache_dir: str, pr: PullRequest, author_name: str, author_email: str) -> (PullRequest, RepoEvent) needs { Hosts } fails { RepoError } {
+    check_names(repo)?
+    check_branch(pr.branch)?
+    check_branch(pr.base)?
+    check_sha(pr.head_sha)?
+    let author = checked_author(author_name, author_email)?
+    let merged = match repo.host {
+        .Local | .Artifacts => merge_branch(remote_of(repo, .Write)?, cache_dir, pr, author)?,
+        .GitHub => merge_github_pr(repo, cache_dir, pr)?,
+    }
+    (PullRequest { status: "merged", ..pr.clone() }, pushed(repo, merged))
+}
+
+/// Looks for branches whose head isn't the one in `heads`, and fetches them. With no `heads`, that's every branch.
+///
+/// `.Local` and `.GitHub` repos are asked for their heads. For `.Artifacts` a queue says which repos to ask, so one call
+/// covers them all. Keep the events, then call `ack_events`: the queue sends again what nobody acknowledged.
+pub fn poll_events(watched: Vec<WatchedRepo>) -> PolledEvents needs { Hosts } {
+    let out = PolledEvents { events: [], faults: [], leases: [] }
+    let pushes: Result<Vec<QueuedPush>, RepoError> = if watched.any({ w => w.repo.host == .Artifacts }) { try pull_pushes() } else { .Ok([]) }
+    let failed: Vec<str> = []
+    for w in watched {
+        let found = try {
+            if w.repo.host == .Artifacts {
+                let wanted = artifact_name(w.repo)?
+                let has_news = match pushes { .Ok(all) => all.any({ p => p.repo == wanted }), .Err(e) => fail e.clone() }
+                if !has_news { continue }
+            }
+            new_heads(w)?
+        }
+        match move found {
+            .Ok(events) => out.events.append_move(move events),
+            .Err(error) => {
+                if (try artifact_name(w.repo)) is .Ok(name) { failed.push(name) }
+                out.faults.push(PollFault { owner: w.repo.owner.clone(), name: w.repo.name.clone(), error })
+            },
+        }
+    }
+    // A push to a repo that nobody watches is done with too.
+    if pushes is .Ok(all) { out.leases = [p.lease.clone() for p in all if !failed.contains(p.repo)] }
+    out
+}
+
+/// Tells the queue that these events are dealt with.
+pub fn ack_events(polled: PolledEvents) needs { http.Client, HostKeys } fails { RepoError } {
+    if !polled.leases.is_empty() { ack_pushes(polled.leases)? }
+}
+
+/// Where git finds a repo, and how it signs in there.
+priv fn remote_of(repo: RepoSpec, use: RemoteUse) -> Remote needs { http.Client, HostKeys } fails { RepoError } {
+    check_names(repo)?
+    match repo.host {
+        .Local => local_remote(repo)?,
+        .Artifacts => artifacts_remote(repo, use)?,
+        .GitHub => github_remote(repo)?,
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum RemoteUse { Read, Write }
+
+priv fn new_heads(w: WatchedRepo) -> Vec<RepoEvent> needs { Hosts } fails { RepoError } {
+    let remote = remote_of(w.repo, .Read)?
+    let changed = [h.clone() for h in list_heads(remote, w.cache_dir)? if !w.heads.contains(h)]
+    if changed.is_empty() { return [] }
+    fetch_all(remote, w.cache_dir)?
+    let out: Vec<RepoEvent> = []
+    for head in changed {
+        // The branch may have moved again, or be gone.
+        if find_head(w.cache_dir, head.branch)? is .Some(sha) { out.push(pushed(w.repo, commit_at(w.cache_dir, sha, head.branch)?)) }
+    }
+    out
+}
+
+priv fn pushed(repo: RepoSpec, commit: CommitInfo) -> RepoEvent {
+    RepoEvent { owner: repo.owner.clone(), name: repo.name.clone(), branch: commit.branch.clone(), commit_sha: commit.sha.clone(), tree_sha: commit.tree_sha.clone() }
+}

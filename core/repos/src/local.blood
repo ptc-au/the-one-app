@@ -1,0 +1,14 @@
+namespace one.core.repos
+
+// Bare repos on this server's own disk.
+
+priv fn create_local(repo: RepoSpec) -> RepoSpec needs { Git } fails { RepoError } {
+    if std.sys.Fs.exists(repo.remote) ?? true { fail .AlreadyExists { name: "${repo.owner}/${repo.name}" } }
+    init_bare(repo.remote, repo.default_branch)?
+    repo.clone()
+}
+
+priv fn local_remote(repo: RepoSpec) -> Remote fails { RepoError } {
+    if !std.path.is_abs(repo.remote) || repo.remote.contains("\0") { fail .Invalid { reason: "'${repo.remote}' isn't the absolute path of a repo" } }
+    Remote { url: repo.remote.clone(), is_local: true }
+}

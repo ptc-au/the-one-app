@@ -1,0 +1,215 @@
+namespace one.core.federation
+
+priv fn rule(plugin_id: str, patterns: Vec<str>) -> PathRule { PathRule { plugin_id: plugin_id.clone(), patterns: patterns.clone() } }
+
+priv fn rules() -> Vec<PathRule> { [rule("home", ["home.toml"]), rule("widgets", ["widgets/*"]), rule("agents", ["AGENTS.md", ".agents/skills/**"]), rule("apps", ["apps/**"])] }
+
+priv fn pin(group: str, plugin: str) -> PluginPin {
+    let names = plugin.split("/")
+    PluginPin {
+        group: group.clone(), owner: names[0].clone(), repo: names[1].clone(), branch: "main", commit_sha: "live", tree_sha: "live-tree", signer: "kim", signature: "ab", signed: true, read_only: false,
+    }
+}
+
+priv fn file(path: str, content: str) -> SourceFile { SourceFile { path: path.clone(), content: content.clone() } }
+
+/// Every Plugin has the same paths, with its own name and commit in them, and a file that no rule wants. `bad/*` is broken.
+priv fn fake(pin: PluginPin) -> Result<Vec<SourceFile>, LoadError> {
+    if pin.owner == "bad" { return .Err(LoadError { message: "can't read ${pin.repo}" }) }
+    let text = "${pin.owner}/${pin.repo} at ${pin.commit_sha}"
+    .Ok([file("widgets/clock.toml", text), file("home.toml", text), file("README.md", text), file("widgets/deep/x.toml", text)])
+}
+
+/// The view in short: each file as `<group> <item_id> <plugin_id>`.
+priv fn listed(view: FederatedView) -> Vec<str> { ["${f.group} ${f.item_id} ${f.plugin_id}" for f in view.files] }
+priv fn faults(view: FederatedView) -> Vec<str> { ["${f.group} ${f.owner}/${f.repo}: ${f.error}" for f in view.faults] }
+
+test "a pattern matches an exact path, one level, or everything below" {
+    for (pattern, path) in [
+        ("home.toml", "home.toml"), ("AGENTS.md", "AGENTS.md"), ("widgets/*", "widgets/clock.toml"), ("widgets/*.toml", "widgets/clock.toml"), ("widgets/c*k.t*l", "widgets/clock.toml"),
+        ("apps/**", "apps/a"), ("apps/**", "apps/a/b/c.ts"), (".agents/skills/**", ".agents/skills/tidy/SKILL.md"), (".agents/skills/*/SKILL.md", ".agents/skills/tidy/SKILL.md"),
+        ("**/x.toml", "x.toml"), ("**/x.toml", "a/b/x.toml"), ("a/**/z", "a/z"), ("a/**/z", "a/b/c/z"), ("**", "a/b"), ("*", "a"), ("a*a", "aa"), ("widgets/*", "widgets/ü file"), ("**/**/a", "a"),
+    ] { assert matches(pattern, path) && matches_any(["nope", pattern.clone()], path) }
+    for (pattern, path) in [
+        ("home.toml", "Home.toml"), ("home.toml", "a/home.toml"), ("home.toml", "home.toml.bak"), ("home.toml", "homeXtoml"), ("widgets/*", "widgets"), ("widgets/*", "widgets/a/b"), ("widgets/*", "widgetsx/a"),
+        ("widgets/*.toml", "widgets/clock.json"), ("apps/**", "apps"), ("apps/**", "application/a"), ("apps/**", "x/apps/a"), ("a/**/z", "a/b"), ("*", "a/b"), ("a*a", "a"), ("a*b*b", "ab"),
+        ("**", "../x"), ("**", "a/../../x"), ("**", "/etc/passwd"), ("**", ""), ("widgets/*", "widgets/.."), ("widgets/*", "widgets/"), ("", "a"), ("", ""),
+    ] { assert !matches(pattern, path) }
+    // No pattern takes long.
+    assert !matches("${"**/a/".repeat(40)}b", "${"a/".repeat(200)}c") && !matches("${"*a".repeat(40)}b", "a".repeat(2000))
+}
+
+test "an id belongs to one Plugin only" {
+    assert item_id("ptc", "claims", "home.toml")? == "ptc/claims:home.toml"
+    assert item_id("ptc", "claims", "a")? != item_id("ptc", "claim", "s:a")? && item_id("a", "b", "c:d")? == "a/b:c:d"
+    for (owner, repo) in [("a/b", "c"), ("a", "b/c"), ("a", "b:c"), ("a:b", "c"), ("", "c"), ("a", ""), ("a b", "c"), ("a", "b\nc")] { assert (try item_id(owner, repo, "x")) is .Err(_) }
+}
+
+test "Plugins of a person and all their Groups come together, and the same names don't collide" {
+    // In no order, as a database may give them.
+    let pins: Vec<PluginPin> = [PluginPin { read_only: true, ..pin("PTC", "ptc/home") }, pin("Family", "kim/home"), pin("You", "lee/home"), pin("You", "kim/home"), PluginPin { read_only: true, ..pin("PTC", "ptc/claims") }]
+    let view = federate("kim", pins, rules(), { p, _patterns => fake(p) })
+    assert view.user_id == "kim" && view.groups == ["You", "Family", "PTC"] && view.faults.is_empty()
+    assert listed(view) == [
+        "You kim/home:home.toml home", "You kim/home:widgets/clock.toml widgets", "You lee/home:home.toml home", "You lee/home:widgets/clock.toml widgets",
+        "Family kim/home:home.toml home", "Family kim/home:widgets/clock.toml widgets",
+        "PTC ptc/claims:home.toml home", "PTC ptc/claims:widgets/clock.toml widgets", "PTC ptc/home:home.toml home", "PTC ptc/home:widgets/clock.toml widgets",
+    ]
+    for f in view.files { assert f.content == "${f.owner}/${f.repo} at live" && f.read_only == (f.group == "PTC") }
+
+    // The order of the pins changes nothing, and what's in the files does.
+    pins.reverse()
+    assert federate("kim", pins, rules(), { p, _patterns => fake(p) }) == view
+    pins[0].commit_sha = "newer"
+    assert federate("kim", pins, rules(), { p, _patterns => fake(p) }).revision != view.revision
+    assert federate("lee", pins, rules(), { p, _patterns => fake(p) }).revision != view.revision
+}
+
+test "only rules say what counts, and a file that two plugins want goes to both" {
+    let two: Vec<PathRule> = [rule("first", ["home.toml"]), rule("second", ["*.toml"]), rule("none", [])]
+    let view = federate("kim", [pin("You", "kim/home")], two, { p, patterns =>
+        assert patterns == ["home.toml", "*.toml"]
+        fake(p)
+    })
+    assert listed(view) == ["You kim/home:home.toml first", "You kim/home:home.toml second"]
+    assert federate("kim", [pin("You", "kim/home")], [], { p, _patterns => fake(p) }).files.is_empty()
+    let nobody = federate("kim", [], rules(), { p, _patterns => fake(p) })
+    assert nobody.files.is_empty() && nobody.groups.is_empty() && nobody.faults.is_empty()
+}
+
+test "a broken Plugin is a fault, and all others still load" {
+    let pins: Vec<PluginPin> = [pin("You", "kim/home"), pin("You", "bad/one"), pin("Family", "bad/two"), pin("PTC", "ptc/home"), pin("PTC", "ptc/twice"), pin("PTC", "ptc/twice"), PluginPin { owner: "ptc/x", ..pin("PTC", "ptc/odd") }]
+    let view = federate("kim", pins, rules(), { p, _patterns =>
+        if p.repo == "home" || p.owner == "bad" { fake(p) } else { .Ok([file("home.toml", "1")]) }
+    })
+    assert view.groups == ["You", "Family", "PTC"]
+    assert listed(view) == ["You kim/home:home.toml home", "You kim/home:widgets/clock.toml widgets", "PTC ptc/home:home.toml home", "PTC ptc/home:widgets/clock.toml widgets", "PTC ptc/twice:home.toml home"]
+    assert faults(view) == ["You bad/one: can't read one", "Family bad/two: can't read two", "PTC ptc/twice: this Plugin is attached to PTC twice", "PTC ptc/x/odd: 'ptc/x' can't be the name of an owner or a repo"]
+
+    // Half a Plugin never shows.
+    let twice = federate("kim", [pin("You", "kim/home")], rules(), { _p, _patterns => .Ok([file("home.toml", "1"), file("widgets/a", "2"), file("home.toml", "3")]) })
+    assert twice.files.is_empty() && faults(twice) == ["You kim/home: 'home.toml' is there twice"]
+}
+
+test "an unsigned commit is an update that's ready, and never loaded" {
+    let update = PluginPin { commit_sha: "next", signed: false, signer: "", signature: "", ..pin("PTC", "ptc/claims") }
+    let asked: Vec<str> = []
+    let view = federate("kim", [update.clone(), pin("PTC", "ptc/claims"), PluginPin { signed: false, ..pin("PTC", "ptc/new") }, PluginPin { signature: "", ..pin("PTC", "ptc/odd") }], rules(), { p, _patterns =>
+        asked.push("${p.repo} ${p.commit_sha}")
+        fake(p)
+    })
+    // The signed commit keeps working until somebody signs the next one.
+    assert asked == ["claims live"] && view.files.all({ f => f.content == "ptc/claims at live" }) && view.files.len() == 2
+    assert faults(view) == ["PTC ptc/claims: Update ready", "PTC ptc/new: Update ready", "PTC ptc/odd: Update ready"]
+}
+
+test "only the right key's signature over this very pin counts" {
+    provide { one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let (keys, others) = (one.core.crypto.sign_keypair(), one.core.crypto.sign_keypair())
+        let unsigned = PluginPin { signed: false, ..pin("PTC", "ptc/claims") }
+        let good = PluginPin { signature: one.core.crypto.sign_detached_hex(keys.secret_hex(), std.bytes.of_str(unsigned.statement()))?, ..unsigned.clone() }
+        assert good.verified(keys.public_hex()).signed && !good.verified(others.public_hex()).signed && !unsigned.verified(keys.public_hex()).signed
+        // `signed` is never taken at its word.
+        for changed in [
+            PluginPin { group: "You", ..good.clone() }, PluginPin { owner: "x", ..good.clone() }, PluginPin { repo: "x", ..good.clone() }, PluginPin { branch: "x", ..good.clone() }, PluginPin { commit_sha: "x", ..good.clone() },
+            PluginPin { tree_sha: "x", ..good.clone() }, PluginPin { signature: "", ..good.clone() }, PluginPin { signature: "zz", ..good.clone() }, PluginPin { signer: "", ..good.clone() },
+        ] { assert !PluginPin { signed: true, ..changed.clone() }.verified(keys.public_hex()).signed }
+        // What one part ends with can't move into the next.
+        assert PluginPin { owner: "a", repo: "b\",\"c", ..good.clone() }.statement() != PluginPin { owner: "a\",\"b", repo: "c", ..good }.statement()
+    }
+}
+
+test "a preview shows one Plugin's branch and leaves the live view alone" {
+    let pins: Vec<PluginPin> = [pin("You", "kim/home"), PluginPin { read_only: true, ..pin("PTC", "ptc/claims") }, PluginPin { commit_sha: "next", signed: false, ..pin("PTC", "ptc/claims") }, PluginPin { signed: false, ..pin("PTC", "ptc/new") }, pin("Family", "ptc/claims")]
+    let before = pins.clone()
+    let live = federate("kim", pins, rules(), { p, _patterns => fake(p) })
+    let camera = Preview { group: "PTC", owner: "ptc", repo: "claims", branch: "receipt-camera", commit_sha: "camera", tree_sha: "camera-tree" }
+    let asked: Vec<PluginPin> = []
+    let shown = federate_preview("kim", pins, camera, rules(), { p, _patterns =>
+        asked.push(p.clone())
+        fake(p)
+    })?
+    for f in shown.files { assert f.content == "${f.owner}/${f.repo} at ${if f.group == "PTC" { "camera" } else { "live" }}" && f.read_only == (f.group == "PTC") }
+    assert listed(shown) == listed(live) && shown.revision != live.revision
+    // The branch has nobody's signature, and other unsigned pins stay closed.
+    assert asked.len() == 3 && asked[2].branch == "receipt-camera" && asked[2].tree_sha == "camera-tree" && !asked[2].signed && asked[2].signer.is_empty()
+    assert faults(shown) == ["PTC ptc/new: Update ready"] && faults(live) == ["PTC ptc/claims: Update ready", "PTC ptc/new: Update ready"]
+
+    assert pins == before && federate("kim", pins, rules(), { p, _patterns => fake(p) }) == live
+    let other = try federate_preview("kim", pins, Preview { group: "You", ..camera }, rules(), { p, _patterns => fake(p) })
+    assert other is .Err(NotAttached { group, .. }) && group == "You"
+}
+
+/// Loads a Plugin out of the cache of its repo, by the tree that was signed.
+priv fn from_repo(root: str, pin: PluginPin, patterns: Vec<str>) -> Result<Vec<SourceFile>, LoadError> needs { one.core.repos.Git } {
+    let spec = local_repo(root, pin.owner, pin.repo)
+    let cache = "${root}/cache/${pin.owner}/${pin.repo}"
+    try {
+        let files: Vec<SourceFile> = []
+        for e in one.core.repos.read_tree(spec, cache, pin.tree_sha)? {
+            if !e.is_dir && matches_any(patterns, e.path) { files.push(SourceFile { path: e.path.clone(), content: one.core.repos.read_file(spec, cache, pin.tree_sha, e.path)? }) }
+        }
+        .Ok(files)
+    } catch { e => .Err(LoadError { message: e.describe() }) }
+}
+
+priv fn local_repo(root: str, owner: str, name: str) -> one.core.repos.RepoSpec {
+    one.core.repos.RepoSpec { owner: owner.clone(), name: name.clone(), host: .Local, remote: "${root}/repos/${owner}/${name}.git", default_branch: "main" }
+}
+
+priv fn write(path: str, text: str) -> one.core.repos.FileChange {
+    one.core.repos.FileChange { path: path.clone(), content: .Some(text.clone()) }
+}
+
+test "from a push to a real repo to what a person sees" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.repos.HostKeys.None, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-federation")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let keys = one.core.crypto.sign_keypair()
+
+        let pins: Vec<PluginPin> = []
+        for (group, owner, name) in [("You", "kim", "home"), ("PTC", "ptc", "claims")] {
+            let repo = one.core.repos.create_repo(local_repo(root, owner, name))?
+            let (_, event) = one.core.repos.commit_and_push(repo, "${root}/cache/${owner}/${name}", "main", "Kim", "kim@example.com", "First", [
+                write("home.toml", "title = \"${name}\"\n"), write("widgets/clock.toml", "size = 1\n"), write("AGENTS.md", "Be kind.\n"), write(".agents/skills/tidy/SKILL.md", "Tidy up.\n"), write("notes/private.md", "not for the view"),
+            ])?
+            let new = PluginPin {
+                group: group.clone(), owner: event.owner.clone(), repo: event.name.clone(), branch: event.branch.clone(), commit_sha: event.commit_sha.clone(), tree_sha: event.tree_sha.clone(),
+                signer: "kim", signature: "", signed: false, read_only: group == "PTC",
+            }
+            pins.push(PluginPin { signature: one.core.crypto.sign_detached_hex(keys.secret_hex(), std.bytes.of_str(new.statement()))?, ..new }.verified(keys.public_hex()))
+        }
+        let live = federate("kim", pins, rules(), { p, patterns => from_repo(root, p, patterns) })
+        assert listed(live) == [
+            "You kim/home:.agents/skills/tidy/SKILL.md agents", "You kim/home:AGENTS.md agents", "You kim/home:home.toml home", "You kim/home:widgets/clock.toml widgets",
+            "PTC ptc/claims:.agents/skills/tidy/SKILL.md agents", "PTC ptc/claims:AGENTS.md agents", "PTC ptc/claims:home.toml home", "PTC ptc/claims:widgets/clock.toml widgets",
+        ]
+        assert live.faults.is_empty() && live.files[2].content == "title = \"home\"\n" && live.files[6].content == "title = \"claims\"\n" && live.files[6].read_only
+
+        // Somebody pushes a branch. The live view stays the same, and a preview has the new file.
+        let claims = local_repo(root, "ptc", "claims")
+        let cache = "${root}/cache/ptc/claims"
+        let (_, pushed) = one.core.repos.commit_and_push(claims, cache, "receipt-camera", "Lee", "lee@example.com", "Camera", [write("apps/camera/app.ts", "export {}"), write("home.toml", "title = \"Camera\"\n")])?
+        let preview = Preview { group: "PTC", owner: pushed.owner.clone(), repo: pushed.name.clone(), branch: pushed.branch.clone(), commit_sha: pushed.commit_sha.clone(), tree_sha: pushed.tree_sha.clone() }
+        let shown = federate_preview("kim", pins, preview, rules(), { p, patterns => from_repo(root, p, patterns) })?
+        assert shown.files.len() == 9 && shown.files.any({ f => f.item_id == "ptc/claims:apps/camera/app.ts" && f.plugin_id == "apps" }) && shown.files.any({ f => f.content == "title = \"Camera\"\n" })
+        assert federate("kim", pins, rules(), { p, patterns => from_repo(root, p, patterns) }) == live
+
+        // The branch is merged, which is an update until it's signed.
+        let (_, merged) = one.core.repos.merge_pr(claims, cache, one.core.repos.create_pr(claims, cache, "receipt-camera", "main", "Camera")?, "Kim", "kim@example.com")?
+        let next = PluginPin { commit_sha: merged.commit_sha.clone(), tree_sha: merged.tree_sha.clone(), ..pins[1].clone() }.verified(keys.public_hex())
+        let waiting = federate("kim", [pins[0].clone(), pins[1].clone(), next.clone()], rules(), { p, patterns => from_repo(root, p, patterns) })
+        assert waiting.files == live.files && faults(waiting) == ["PTC ptc/claims: Update ready"]
+        let signed = PluginPin { signature: one.core.crypto.sign_detached_hex(keys.secret_hex(), std.bytes.of_str(next.statement()))?, ..next }.verified(keys.public_hex())
+        let updated = federate("kim", [pins[0].clone(), signed], rules(), { p, patterns => from_repo(root, p, patterns) })
+        assert updated.files == shown.files && updated.faults.is_empty()
+
+        // A repo that's gone takes nothing else with it.
+        std.sys.Fs.rename(cache, "${cache}-away")?
+        let broken = federate("kim", pins, rules(), { p, patterns => from_repo(root, p, patterns) })
+        assert broken.files == live.files[0..4].to_vec() && broken.faults.len() == 1 && broken.faults[0].repo == "claims"
+    }
+}

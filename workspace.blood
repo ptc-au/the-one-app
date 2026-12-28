@@ -36,6 +36,8 @@ Workspace {
         "core/crypto"
         "core/store"
         "core/world"
+        "core/repos"
+        "core/federation"
         "core/plugin_host"
         "core/device_link"
         "core/server"

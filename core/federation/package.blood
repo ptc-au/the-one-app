@@ -1,0 +1,18 @@
+/// `one.core.federation`: merges the Plugins attached to a person and their Groups into one view.
+///
+/// It doesn't depend on `one.core.repos`: its caller passes in how to load a Plugin's files. Only the tests read real repos.
+Package {
+    name: "one.core.federation"
+    src: "src"
+    // Tests provide `one.core.crypto.Sodium`.
+    ffi: Ffi {}
+    caps: [.Random]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
+    ]
+    test_deps: [
+        Dep { name: "one.core.repos", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
