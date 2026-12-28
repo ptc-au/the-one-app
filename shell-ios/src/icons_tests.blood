@@ -40,7 +40,7 @@ test "threads and Things show their icons in every list" {
         let t = Host.ready()
         assert t.has_icon("one-provider-claude", "native") && t.has_icon("one-favicon:gh", "native") && t.has_icon("app.badge", "${0x818CF8u32}")
         assert t.has_icon("lock", "${0xF472B6u32}")
-        t.tap("ptc")
+        t.visit("ptc")
         assert t.has_icon("one-provider-codex", "native")
         t.tap("Search")
         t.write("g")
@@ -105,7 +105,7 @@ test "what a workspace has comes before its archive" {
             t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
             let json = if folder { archived_world().replace("{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\"", "{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"andre\"") } else { archived_world() }
             assert !t.shows("Archived (2)") && t.world(json)
-            if folder { t.tap_in("andre", "Home") }
+            if folder { t.update(.Go { place: .Workspace, id: "home" }); t.frame() }
             assert t.shows("Back") == folder && t.top("Fix grants") < t.top("Agent Board")
             for gone in ["Threads", "Things", "Sessions"] { assert !t.shows(gone) }
             assert t.top("GitHub") < t.top("Archived (2)") && t.top("Fix grants") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
@@ -168,14 +168,17 @@ test "a snapshot says which icon a Space has, and one nobody knows is the usual 
     for x in SPACE_ICONS { assert ids.insert(x.0.clone()) && space_symbol(x.0) == x.1 && !x.2.is_empty() }
 }
 
-test "a Space shows its icon at the top and in the bar, in a search and where something moves" {
+test "a Space shows its icon at the top and in the sheet, in a search and where something moves" {
     provide { ui.WindowHost } {
         let t = Host.spaces()
         let folder = "${0x60A5FAu32}"
+        assert t.has_icon("paperplane", "$T1") && t.has_icon("folder", folder)
         // The open one is bright. One without an icon shows square.stack, never a letter.
-        assert t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", SPACE_LOOK) && t.has_icon("folder", folder)
+        t.update(.Open { sheet: .Spaces })
+        t.frame()
+        assert t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", SPACE_LOOK)
         t.tap("ptc")
-        assert t.has_icon("paperplane", SPACE_LOOK) && !t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", "$T1")
+        assert !t.has_icon("paperplane", "$T1") && t.has_icon("square.stack", "$T1")
         t.tap("Search")
         t.write("base")
         assert t.has_icon("paperplane", SPACE_LOOK)
@@ -207,7 +210,7 @@ test "the icon of a Space is changed in its settings, and reverts if refused" {
         assert !t.has_icon("person.2", "$T1")
         // Refused, so the next snapshot has the old one again, even when it is the same as the last.
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(SPACES.replace("rocket", "users")) && t.has_icon("person.2", "$T1")
-        t.tap("ptc")
+        t.visit("ptc")
         t.space_settings()
         assert !t.chosen("Launch")
         // The Space goes while the sheet is open.

@@ -116,7 +116,7 @@ test "Done keeps a name that was typed, and a name is never lost or put back by 
         t.tap("Space name")
         t.write("")
         t.tap("Done")
-        assert t.action().is_empty() && phone_sheets(t.h) == 0 && t.count("Other") == 2
+        assert t.action().is_empty() && phone_sheets(t.h) == 0 && t.open_space() == "Other"
         // Someone else renames it while its settings are open: Done doesn't put the old name back.
         t.space_settings()
         assert t.world(SHARED.replace("\"Other\"", "\"Another\"")) && t.typed("Space name") == "Another" && !t.shows("Save")
@@ -224,12 +224,12 @@ test "a link is shared from its row, and a computer isn't shared at all" {
         t.frame()
         assert phone_sheets(t.h) == 0
         t.tap("Back")
-        t.holds("MacBook", "MacBook", ["Add to Favorites", "Move to…"], 0)
+        t.holds("MacBook", "MacBook", ["Add to Favorites", "Add to Home", "Move to…"], 0)
         let _ = t.action()
         // A link opens its website, so its row has the menu.
         t.update(.Go { place: .Workspace, id: "trip" })
         t.frame()
-        t.holds("Hotel", "Hotel", ["Add to Favorites", "Share", "Move to…"], 1)
+        t.holds("Hotel", "Hotel", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 2)
         assert t.shows("Share 'Hotel'") && t.shows("Shared with (2)")
         assert phone_close(t.h)
     }

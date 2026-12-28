@@ -9,7 +9,9 @@ namespace one.shell_ios
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Setup, Space, Spaces, EditHome, AddHome, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
+/// The two ways to look at a Space: what someone put on its pages, and everything in it.
+@derive(Copy, Eq, Show) pub enum Tab { Home, Tree }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread, New }
 /// Something with a list of choices. `Create` is the menu of what else can be made in the open Space or folder.
@@ -30,6 +32,33 @@ pub enum Msg {
     AddPerson
     /// Opens the sheet for a new Space, at the top level.
     NewSpace
+    /// Shows the Home or the Tree of the open Space. Home again goes to its first page.
+    Show { tab: Tab }
+    /// Turns to the next page of Home, or the one before it.
+    TurnPage { on: bool }
+    /// Puts a thread or a Thing on the Home of its Space, or takes it off.
+    Pin { id: str, on: bool }
+    /// Opens the sheet that arranges Home, or the one with what can be put on this page of it.
+    EditHome
+    AddHome { page: u64 }
+    /// In that sheet: puts something on the page, or takes it off again.
+    TakeHome { id: str }
+    /// In the sheet that arranges Home.
+    DropHome { page: u64, at: u64 }
+    MoveHome { page: u64, at: u64, to_page: u64, to: u64 }
+    SizeHome { page: u64, at: u64, size: str }
+    HomeMenu { page: u64, at: u64 }
+    NewPage
+    DropPage { page: u64 }
+    ResetHome
+    /// Takes what was arranged.
+    SaveHome
+    /// Goes to another network, or forgets one after a yes.
+    SwitchNetwork { server: str }
+    RemoveNetwork { server: str }
+    RemoveNetworkNow { server: str }
+    /// Asks for the server and token of one more network.
+    AddServer
     /// Opens an empty browser tab, which becomes a link in the open Space or folder.
     NewTab
     /// Opens the form for a new Thing of this type, and makes it once that is filled in.
@@ -154,6 +183,8 @@ pub const INVITE_URL: str = "one-ios:invite:"
 pub const JOIN_URL: str = "one-ios:join:"
 /// Followed by "on" or "off". The host asks iOS for leave the first time, and answers with `{"host":{"notify":".."}}`.
 pub const NOTIFY_URL: str = "one-ios:notify:"
+/// Followed by `{"op":"switch","server":".."}` to use another network that is signed in to, or with "remove" to forget one.
+pub const NETWORK_URL: str = "one-ios:network:"
 pub const RECONNECT_URL: str = "one-ios:reconnect"
 pub const SIGN_OUT_URL: str = "one-ios:sign-out"
 /// Followed by `{"n":1,"title":"..","message":"..","button":"..","danger":true}`: a question before something that is
@@ -250,6 +281,10 @@ pub struct ModelRef { driver: str, model: str }
 pub struct Making { home: str = "", kind: str = "", name: str = "", place: str = "", device: str = "", problem: str = "" }
 /// The types a person can make, besides a link, which is a browser tab.
 pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
+/// A network this phone is signed in to.
+pub struct Network { server: str, name: str, active: bool }
+/// The row of Home that a finger drags in the sheet for that: where it is among the others, and how high its top is on the screen.
+@derive(Copy) pub struct Drag { page: u64, at: u64, y: f32, h: f32 }
 /// An invite that was pasted to sign in with, what the server said it is for, and who takes it.
 pub struct Joining { server: str, code: str, workspace: str = "", role: str = "", name: str = "", email: str = "" }
 
@@ -264,6 +299,24 @@ pub struct App {
     peek: bool = false
     /// Where new threads go: the workspace that was open last. The first screen shows the Space it is in; see `App.space_ix`.
     workspace: str = ""
+    tab: Tab = .Home
+    /// The page of Home that is open. While a finger turns it, how far that went to the right, and whether it goes back to its place by itself.
+    page: u64 = 0
+    page_x: f32 = 0.0
+    page_goes: bool = false
+    /// Home while someone arranges it, as it was before that, the page that gets what is added, and the row that is dragged.
+    arranged: Vec<HomePage> = []
+    arranged_was: Vec<HomePage> = []
+    adding_to: u64 = 0
+    drag: Option<Drag> = Option.None
+    /// The row of it whose menu opens once this event is done, as `picking`.
+    menu_for: Option<(u64, u64)> = Option.None
+    /// Every network this phone is signed in to, or none when the host doesn't say.
+    networks: Vec<Network> = []
+    /// What was typed on the other networks and never sent, by their address.
+    parted: Map<str, Map<str, str>> = Map.new<str, Map<str, str>>()
+    /// What is typed to sign in is for one more network.
+    adding: bool = false
     /// The conversation on screen, or empty.
     thread: str = ""
     /// The page of a new thread waits for the server to make it.
@@ -438,6 +491,7 @@ pub fn App.restore(saved: str) -> App {
     let v = try { std.json.Value.parse(saved)? } catch { std.json.Bad { .. } => return App {} }
     let a = App {
         server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: mode_of(text_at(v, "mode"))
+        tab: if text_at(v, "tab") == "tree" { .Tree } else { .Home }
         trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id") })
         // The app closed before it heard whether these arrived.
         pending: each(v, "pending", |p| Pending {
@@ -489,7 +543,7 @@ pub fn App.saved(a: App) -> str {
     if !a.reply.blank() { replies.push(a.reply.saved()) }
     let preferences = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)},\"effort\":${quoted(p.effort)}}" for p in a.preferences]
     let favorites = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)}}" for p in a.favorite_models]
-    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"fresh\":$fresh,\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}],\"preferences\":[${std.text.join(preferences, ",")}],\"favorite_models\":[${std.text.join(favorites, ",")}],\"open_folders\":${list_of(a.open_folders())}}"
+    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"tab\":\"${if a.tab == .Tree { "tree" } else { "home" }}\",\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"fresh\":$fresh,\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}],\"preferences\":[${std.text.join(preferences, ",")}],\"favorite_models\":[${std.text.join(favorites, ",")}],\"open_folders\":${list_of(a.open_folders())}}"
 }
 fn list_of(items: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in items], ",")}]" }
 fn Reply.saved(r: Reply) -> str { "{\"card\":${quoted(r.card)},\"step\":${r.step},\"picks\":[${std.text.join([list_of(x) for x in r.picks], ",")}],\"own\":${list_of(r.own)}}" }
@@ -499,6 +553,7 @@ fn Reply.blank(r: Reply) -> bool { !r.picks.any({ x => !x.is_empty() }) && !r.ow
 /// Takes a snapshot from the server, or `{"host":{...}}` with news from the host:
 ///   server      the address in use
 ///   signed_in   whether there is a token for it
+///   networks    every network this phone is signed in to, as `[{"server":"..","name":"..","active":true}]`
 ///   version     of this app
 ///   now         the time, in milliseconds since 1970
 ///   text_scale  how much larger than usual text should be
@@ -583,6 +638,8 @@ fn App.went_live(mut a: App) {
     a.token = true
     a.refreshing = false
     if a.topic == .Link { a.notice = "" }
+    // News from this network says nothing about the one that is being added.
+    if a.adding { return }
     if a.signing && a.sheet == .Server { a.sheet = .Closed; a.typing = .Nothing }
     a.signing = false
     a.trouble = ""
@@ -595,9 +652,17 @@ fn App.tell(mut a: App, notice: str, topic: Topic) { a.notice = notice.clone(); 
 fn App.hear(mut a: App, host: std.json.Value) {
     if host.get_first_view("server") is .Some(s) {
         let server = s.as_str() ?? ""
-        if server != a.server { a.forget(); a.server = server.clone() }
+        a.adding = false
+        if server != a.server {
+            let typed = std.mem.replace(mut a.drafts, Map.new<str, str>())
+            a.forget()
+            a.parted.insert(a.server.clone(), move typed)
+            a.server = server.clone()
+            if a.parted.remove(server) is .Some(before) { a.drafts = move before }
+        }
         a.address = plain_address(server)
     }
+    if host.get_first_view("networks") is .Some(_) { a.networks = each(host, "networks", |x| Network { server: text_at(x, "server"), name: text_at(x, "name"), active: flag_at(x, "active") }) }
     if flag_at(host, "signed_out") { a.forget(); a.link = .SignIn; a.token = false }
     if host.get_first_view("signed_in") is .Some(_) { a.token = flag_at(host, "signed_in") }
     if host.get_first_view("version") is .Some(v) { a.version = v.as_str() ?? "" }
@@ -651,7 +716,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
     }
     if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
-    if flag_at(host, "interrupted") { a.unswipe(); a.unpull() }
+    if flag_at(host, "interrupted") { a.unswipe(); a.unpull(); a.drag = .None }
     if flag_at(host, "background") { a.finish_undo() }
     let gone = text_at(host, "remove")
     if !gone.is_empty() { a.update(.Delete { id: gone }) }
@@ -682,7 +747,7 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
             if title is .Some(name) { a.offer_undo(id, name, true, false) }
         }
         // Unless its form was left for another one.
-        "thing.new" => if a.sheet == .Thing && a.making.kind == text_at(sent, "type") && a.making.home == id { a.sheet = .Closed; a.typing = .Nothing; a.making = Making {} }
+        "thing.new" => if a.sheet == .Thing && a.making.kind == text_at(sent, "type") && a.making.home == id { a.sheet = .Closed; a.typing = .Nothing; a.making = Making {}; if a.here() == .Root { a.tab = .Tree } }
         // It was for a new thread, which starts in it.
         "workspace.new" => if a.from_new() {
             a.space = ""
@@ -695,7 +760,7 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
         } else if id.is_empty() && !made.is_empty() && a.here() == .Root && a.sheet == .Closed && a.typing == .Nothing && a.search.is_empty() {
             a.know_space(made, sent)
             a.go(.Workspace, made)
-        }
+        } else if !id.is_empty() && a.here() == .Root { a.tab = .Tree }
         _ => ()
     }
 }
@@ -712,6 +777,7 @@ fn App.forget(mut a: App) {
     a.world = World {}
     for id in a.open_folders() { let _ = a.unfolded.remove(folder_key(id)) }
     a.find = ""
+    a.page = 0
     a.files = Map.new<str, str>()
     a.reading = Set.new<str>()
     a.favicons = Set.new<str>()
@@ -803,8 +869,8 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
             if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
         }
         "secret.submit" => a.saving = false
-        // The next snapshot says which device it is on, where it is, or which icon it has.
-        "thing.save" | "thing.favorite" | "thread.favorite" | "thing.move" | "workspace.icon" => a.seen = ""
+        // The next snapshot says which device it is on, where it is, which icon it has, or what is on Home.
+        "workspace.home" | "thing.save" | "thing.favorite" | "thread.favorite" | "thing.move" | "workspace.icon" => a.seen = ""
         "share.add" => if a.person.is_empty() && a.shared_here() is .Some(x) && x.id == id { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -838,7 +904,7 @@ pub fn App.settle(mut a: App, live: bool) {
         if a.here() != .Thread && !a.thread.is_empty() { a.open_thread("") }
         for id in a.open_folders() { if a.world.workspace_ix(id) is .None { let _ = a.unfolded.remove(folder_key(id)) } }
         // What the sheet is about is gone.
-        if (a.sheet == .Move || a.sheet == .SpaceSettings || a.sheet == .Share) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.leave_settings(); a.sheet = .Closed; a.typing = .Nothing }
+        if [Sheet.Move, .SpaceSettings, .Share, .EditHome, .AddHome].any({ s => s == a.sheet }) && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.leave_settings(); a.sheet = .Closed; a.typing = .Nothing }
         if (a.sheet == .More || a.sheet == .Thing) && a.world.workspace_ix(a.making.home) is .None { a.sheet = .Closed; a.typing = .Nothing }
         // Someone else may have changed the name, which only what was typed here goes before.
         if a.sheet == .SpaceSettings && a.doing("rename/${a.moving}").is_empty() && a.world.workspace_ix(a.moving) is .Some(i) {
@@ -1067,7 +1133,7 @@ fn App.go(mut a: App, place: Place, id: str) {
     a.leave_settings()
     a.typing = .Nothing
     a.sheet = .Closed
-    if place == .Workspace && a.world.is_space(id) { a.trail = []; a.workspace = id.clone(); a.search = "" }
+    if place == .Workspace && a.world.is_space(id) { if a.space_id() != id { a.page = 0 }; a.trail = []; a.workspace = id.clone(); a.search = "" }
     else if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
     a.leave_new()
@@ -1126,7 +1192,7 @@ fn App.back(mut a: App) {
         let next = a.below()
         a.leave_settings()
         if a.sheet == .Space { a.space = ""; a.icon = "" }
-        if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
+        if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false; a.adding = false }
         a.sheet = next
         // Back to the message they were typing.
         if next == .Closed && std.mem.replace(mut a.resume, false) { a.typing = .Draft }
@@ -1145,7 +1211,7 @@ fn App.leave_settings(mut a: App) {
 }
 
 /// The sheet that is under the open one, which goes back to it.
-pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Thing { a.under } else { .Closed } }
+pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Thing || a.sheet == .AddHome { a.under } else { .Closed } }
 /// Whether the sheet for a new workspace goes back to the settings of a new thread.
 pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .Setup }
 /// The sheet whose settings are on screen. The ones for models and for moving have none of their own, and while a finger slides a
@@ -1476,10 +1542,20 @@ fn App.message_menu(mut a: App, text: str, manner: Manner, at: (f32, f32), on: u
 /// What can be done with a thread or a Thing from its row in a list.
 fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
     let thread = a.world.thread_ix(id)
-    let (title, starred) = if thread is .Some(i) { (a.world.threads[i].title.clone(), a.world.threads[i].favorite) } else if a.world.thing_ix(id) is .Some(i) { (a.world.things[i].name.clone(), a.world.things[i].favorite) } else { return }
-    let items: Vec<Item> = [
+    let (title, starred) = if thread is .Some(i) { (a.world.threads[i].title.clone(), a.world.threads[i].favorite) } else if a.world.thing_ix(id) is .Some(i) { (a.world.things[i].name.clone(), a.world.things[i].favorite) } else { a.widget_menu(id, at, on); return }
+    let items: Vec<Item> = []
+    let home = a.home_for(id)
+    let placed = home is .Some(k) && a.is_home(k, id)
+    // On Home itself that goes first.
+    if a.at_home() {
+        if placed { items.push(Item { label: "Remove from Home", symbol: "minus.square", msg: .Pin { id: id.clone(), on: false } }) }
+        items.push(Item { label: "Edit Home", symbol: "square.grid.2x2", msg: .EditHome })
+    }
+    items.push(
         if starred { Item { label: "Remove from Favorites", symbol: "star.slash", msg: .Favorite { id: id.clone(), on: false } } } else { Item { label: "Add to Favorites", symbol: "star", msg: .Favorite { id: id.clone(), on: true } } }
-    ]
+    )
+    if a.at_home() { items[items.len() - 1].apart = true }
+    else if home is .Some(_) { items.push(if placed { Item { label: "Remove from Home", symbol: "minus.square", msg: .Pin { id: id.clone(), on: false } } } else { Item { label: "Add to Home", symbol: "plus.square", msg: .Pin { id: id.clone(), on: true } } }) }
     if thread is .Some(_) {
         items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
         if a.can_move(id) { items.push(a.move_item(id)) }
@@ -1492,7 +1568,7 @@ fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
     }
     a.bump()
     // A row goes from edge to edge, and what lights up in it doesn't. A tile is all of it.
-    a.menu(title, .Some(at), items, .Some(if on.w < a.w { (on, TILE_ROUND) } else { (ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0) }))
+    a.menu(title, .Some(at), items, .Some(if on.w < a.w { (on, if a.at_home() { HOME_ROUND } else { TILE_ROUND }) } else { (ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0) }))
 }
 
 fn web_url(url: str, server: str) -> str {
@@ -1621,6 +1697,30 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.typing = .Name
         }
         .NewSpace => { a.open_sheet(.Space); a.above = "" }
+        .Show { tab } => { a.unpull(); if tab == a.tab { a.page = 0 }; a.tab = tab }
+        .TurnPage { on } => { a.unpull(); a.turn_page(on) }
+        .Pin { id, on } => a.pin(id, on)
+        .EditHome => { let _ = a.begin_home(.EditHome) }
+        .AddHome { page } => a.add_home(page)
+        .TakeHome { id } => a.take_home(id)
+        .DropHome { page, at } => { let _ = a.lift(page, at) }
+        .MoveHome { page, at, to_page, to } => a.move_home(page, at, to_page, to)
+        .SizeHome { page, at, size } => if page < a.arranged.len() && at < a.arranged[page].items.len() { a.arranged[page].items[at].size = size.clone() }
+        .HomeMenu { page, at } => a.menu_for = .Some((page, at))
+        .NewPage => a.arranged.push(HomePage {})
+        .DropPage { page } => a.arranged = [a.arranged[i].clone() for i in 0..a.arranged.len() if i != page]
+        .ResetHome => if a.world.workspace_ix(a.moving) is .Some(i) { a.arranged = a.usual_home(i) }
+        .SaveHome => if a.world.workspace_ix(a.moving) is .Some(i) && (a.arranged == a.arranged_was || a.save_home(i, a.arranged.clone())) { a.sheet = .Closed; a.typing = .Nothing }
+        .SwitchNetwork { server } => {
+            a.sheet = .Closed
+            if server == a.server { return }
+            // What only waits for Undo still goes to the network it is from.
+            a.finish_undo()
+            a.urls.push("$NETWORK_URL{\"op\":\"switch\",\"server\":${quoted(server)}}")
+        }
+        .RemoveNetwork { server } => a.ask("Remove '${a.network_name(server)}'?", "This iPhone signs out of it. Nothing on the server is deleted.", "Remove", .RemoveNetworkNow { server })
+        .RemoveNetworkNow { server } => { let _ = a.parted.remove(server); a.urls.push("$NETWORK_URL{\"op\":\"remove\",\"server\":${quoted(server)}}") }
+        .AddServer => { a.open_sheet(.Server); a.adding = true; a.address = ""; a.typing = .Server }
         .NewTab => {
             let id = a.open_workspace()
             if a.world.workspace_ix(id) is .Some(_) { a.typing = .Nothing; a.urls.push(a.page_url("", "", "", id, true, true)) }
@@ -1804,7 +1904,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
 // --- Archiving ---
 
 fn App.unswipe(mut a: App) { a.swiped = ""; a.swipe = 0.0 }
-fn App.unpull(mut a: App) { a.pulled = 0.0; a.pulling = false; a.pull_speed = 0.0; a.slack = 0.0 }
+fn App.unpull(mut a: App) { a.pulled = 0.0; a.pulling = false; a.pull_speed = 0.0; a.slack = 0.0; a.page_x = 0.0; a.page_goes = false }
 
 /// Hides a thread until the time for Undo is over; see `App.finish_undo`. So taking it back costs a running turn nothing.
 fn App.archive_thread(mut a: App, id: str) {
@@ -2046,7 +2146,7 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.unpull()
     // The keyboard comes back when the last sheet closes.
     if a.sheet == .Closed { a.resume = typing }
-    a.under = if (sheet == .Space && (a.sheet == .Setup || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
+    a.under = if sheet == .AddHome || (sheet == .Space && (a.sheet == .Setup || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
     a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.icon = ""; a.above = a.open_workspace(); a.typing = .Space }
@@ -2055,7 +2155,7 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
         a.moving = a.open_workspace()
         if a.world.workspace_ix(a.moving) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.space_was = a.space.clone() }
     }
-    if sheet == .Server { a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
+    if sheet == .Server { a.adding = false; a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.threads[i].title.clone() } }
 }
 
@@ -2266,7 +2366,7 @@ fn App.sign_in(mut a: App) {
     let (address, key) = (a.address.clone(), a.key.clone())
     if a.take_invite(address) || a.take_invite(key) { return }
     if a.address.trim().is_empty() { a.typing = .Server; return }
-    if a.key.trim().is_empty() && (!a.token || a.link == .SignIn) { a.typing = .Token; return }
+    if a.key.trim().is_empty() && a.needs_token() { a.typing = .Token; return }
     a.signing = true
     a.trouble = ""
     a.typing = .Nothing

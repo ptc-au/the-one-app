@@ -152,8 +152,11 @@ pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
     if status != 200 {
         a.token_problem = if status == NO_TOKEN { "Paste a link or your sign-in token for this server." } else if status == 401 { "This token doesn't work. It may have ended, or a part of it is missing." } else { refusal(status, text) }
         a.wants_keys = true
+        a.not_switched(status)
         return false
     }
+    a.switching = ""
+    a.adding_server = false
     a.token = Edit {}
     a.joining = .None
     a.token_problem = ""
@@ -182,7 +185,7 @@ pub fn App.sign_off(mut a: App) {
     a = App {
         world: World {}, link: .Connecting, signed_out: true, wants_keys: true, todo: move left
         server: a.server.clone(), token_path: a.token_path.clone(), home_dir: a.home_dir.clone(), host: a.host.clone(), here: a.here.clone()
-        dir: a.dir.clone(), has_repo: a.has_repo, is_mac: a.is_mac, prefs: a.prefs.clone(), now: a.now
+        networks: a.networks.clone(), switching: a.switching.clone(), dir: a.dir.clone(), has_repo: a.has_repo, is_mac: a.is_mac, prefs: a.prefs.clone(), now: a.now
         w: a.w, h: a.h, scale: a.scale, rail: a.rail, widgets_h: a.widgets_h, keys: a.keys
         widths: a.widths.clone(), cell: a.cell, cell_w: a.cell_w, icons: a.icons.clone(), rev: a.rev
         // A key is never used twice, and the browser still has to say that these are gone.
@@ -208,7 +211,7 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
     v.col("sign-in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
             if a.joining is .Some(j) { join_form(a, mut v, j, w); return }
-            say(mut v, "t", if a.picking_server { "Change server" } else if a.ended { "You were signed out" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
+            say(mut v, "t", if a.adding_server { "Add server" } else if a.picking_server { "Change server" } else if a.ended { "You were signed out" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
             prose(mut v, "hint", "Paste an invite link, a sign-in link or your sign-in token.", w, 13.0, SANS, T2)
             secret_box(mut v, "token", "Link or token", "Link or token", a.token, w, a.keys == token_field(), .Token, FILL)
             if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
@@ -222,6 +225,9 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
                 if a.picking_server { quiet(mut v, "off", "Cancel", .KeepServer) }
                 button(mut v, "in", if a.token_busy { "Signing in" } else { "Sign in" }, .Main, .TokenDone)
             } }
+            let others = a.other_networks()
+            if !others.is_empty() { v.row("nets-cap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", "Your networks", T2, 12.0) } }
+            for x in others { v.row("net-${x.server}", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "go", x.name, .Plain, .PickNetwork { server: x.server.clone() }) } }
         }
     }
 }

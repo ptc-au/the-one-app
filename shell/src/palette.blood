@@ -548,9 +548,9 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
         found
     }
     let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => a.place(n.parent) } }
-    let again = n.kind == RENAME || n.kind == RENAME_THING
+    let again = n.kind == RENAME || n.kind == RENAME_THING || n.kind == HOME_PAGE
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
-        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "t", if n.kind == HOME_PAGE { "Name this page" } else if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
         if n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == SPACE { icon_grid(mut v, a, "", n.icon, 8, ((w - 7.0 * ICON_GAP) / 8.0).floor(), 34.0) }
@@ -558,7 +558,7 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .NameStop)
-            let yes = if again { "Rename" } else if n.asked { "Creating" } else { "Create" }
+            let yes = if n.kind == HOME_PAGE { "Save" } else if again { "Rename" } else if n.asked { "Creating" } else { "Create" }
             // Nothing can be made without a name, and the button shows that.
             if n.can_go() { button(mut v, "yes", yes, .Main, .NameDone) } else { dim_button(mut v, "yes", yes) }
         }

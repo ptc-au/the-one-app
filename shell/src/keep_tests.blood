@@ -193,9 +193,9 @@ test "all five widgets show, over as many rows as it takes" {
         a.w = w
         a.h = h
         send(mut a, .Pick { id: "root" })
-        let page = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in")
+        let page = page_in(a, "things").child("pages-0").child("page-0")
         let all: Vec<ui.Rect> = []
-        for i in 5..10u64 { for row in 0..5u64 { if place_of(a, page.child("cards-$row").child("widget").index(i)) is .Some(r) { all.push(r) } } }
+        for i in 0..5u64 { for row in 0..5u64 { if place_of(a, page.child("row-$row").child("item-$i").child("widget").index(i + 5)) is .Some(r) { all.push(r) } } }
         assert all.len() == 5
         for i in 0..5 {
             assert all[i].x >= RAIL_W && all[i].x + all[i].w <= w && all[i].y + all[i].h <= h

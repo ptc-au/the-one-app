@@ -136,11 +136,11 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
         t.takes("Move to…", "Home")
         assert t.action().is_empty()
         t.tap("Back")
-        t.holds("claims.db", "claims.db", ["Add to Favorites", "Share", "Move to…"], 2)
+        t.holds("claims.db", "claims.db", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 3)
         assert t.url().is_empty() && t.shows("Move 'claims.db'")
         t.tap("ptc")
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && !t.shows("claims.db")
-        t.tap("ptc")
+        t.visit("ptc")
         assert t.shows("claims.db")
         t.update(.Move { id: "t", to: "ptc" })
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"t\",\"workspace\":\"ptc\"}"
@@ -176,7 +176,7 @@ test "Spaces and folders are called that everywhere" {
 test "a computer is connected from Settings" {
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
-        t.tap("Settings")
+        t.app_settings()
         t.tap("Connect a computer")
         assert t.shows("one device --server http://127.0.0.1:8780") && t.saved().contains("{\"place\":\"connect\",\"id\":\"\"}")
         t.tap("Copy")

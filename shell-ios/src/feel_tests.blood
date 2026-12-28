@@ -22,7 +22,7 @@ test "every page says when the server is away, and a turn's seconds stand still"
         for page in ["", "Claims", "Settings"] {
             t.update(.Go { place: .Workspace, id: "ptc" })
             t.frame()
-            if !page.is_empty() { t.tap(page) }
+            if page == "Settings" { t.app_settings() } else if !page.is_empty() { t.tap(page) }
             assert !t.shows("Offline") && t.world(OFFLINE) && t.count("Offline") == 1
             assert t.world("{\"host\":{\"link\":\"live\"}}")
         }
@@ -293,6 +293,7 @@ test "a second tap never asks the server twice" {
         assert t.done(t.action()) && t.shows("Approving…") && t.world(SNAPSHOT) && t.shows("Approve")
         t.update(.Go { place: .Workspace, id: "home" })
         t.frame()
+        t.tap("Home")
         let (x, y) = t.find("Run again") ?? (0.0, 0.0)
         t.press(x, y)
         t.press(x, y)
@@ -330,9 +331,9 @@ test "an archived thread can be brought back, at once or later" {
         assert !t.shows("Undo") && t.action() == ARCHIVE_DOC && !t.shows("Read me")
         let gone = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\"", "\"id\":\"other\",\"workspace\":\"ptc\"").replace("\"things\":[]", "\"things\":[],\"archived_threads\":[{\"id\":\"doc\",\"workspace\":\"home\",\"title\":\"Read me\",\"driver\":\"codex\",\"updated_at\":1}]")
         assert t.world(gone)
-        t.tap("ptc")
+        t.visit("ptc")
         assert !t.shows("Archived (1)")
-        t.tap("Home")
+        t.visit("Home")
         assert !t.shows("Restore 'Read me'")
         t.tap("Archived (1)")
         t.tap("Restore 'Read me'")

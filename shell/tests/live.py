@@ -240,6 +240,7 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "device.allow_folder": next(t for t in world["things"] if t["id"] == body["id"])["folders"].append(body["path"])
         if what == "workspace.rename": next(w for w in world["workspaces"] if w["id"] == body["id"])["name"] = body["name"]
         if what == "workspace.icon": next(w for w in world["workspaces"] if w["id"] == body["id"])["icon"] = body["icon"]
+        if what == "workspace.home": next(w for w in world["workspaces"] if w["id"] == body["id"])["home"] = body["pages"]
         if what in ("thing.delete", "workspace.delete"):
             of = what.split(".")[0] + "s"
             put_by(of, next(t for t in world[of] if t["id"] == body["id"]))
@@ -500,7 +501,7 @@ try:
 
     STOP = 1156  # always left of Send
     COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 191)  # in a chat, once it is scrolled to its end
-    THING_AT = 334
+    THING_AT = (411, 320)  # ship-a-release on Home, on its icon
     UNDO, AGENT, REVOKE = (1393, 868), (1255, 106), (1248, 188)
 
     def like(a, b): return len(a) == 3 and all(abs(p - q) <= 3 for p, q in zip(a, b))
@@ -541,7 +542,7 @@ try:
         """Where each thing in the sidebar is."""
         now = remembered()
         space = now.get("space") or ("ptc" if PART == "folders" else "one")
-        out, at = {space: (60, HEAD // 2)}, HEAD
+        out, at = {}, HEAD
         def add(id, x_=95):
             nonlocal at
             out[id] = (x_, at + ROW // 2)
@@ -549,6 +550,7 @@ try:
         threads = lambda w: sorted((s for s in world["threads"] if s["workspace"] == w), key=lambda s: -s["updated_at"])
         things = lambda w: [t for t in world["things"] if t["workspace"] == w]
         here = threads(space) + things(space)
+        add(space)  # its Home
         add("new")
         add("search")
         at += 8
@@ -606,7 +608,18 @@ try:
         time.sleep(.5)
         shot(f"row-menu-{id}-{n}")
         key(*["Down"] * (n + 1), "Return")
-    def beside(id): row_menu(id, 1 if any(s["id"] == id for s in world["threads"]) else 2)
+    def beside(id): row_menu(id, 2 if any(s["id"] == id for s in world["threads"]) else 3)
+    def switcher(n, networks=0):
+        """Row `n` of the switcher at the top left: the Spaces, New Space, Space settings, App settings and Add server. The networks are above those."""
+        click(60, HEAD // 2)
+        time.sleep(.4)
+        shot(f"switcher-{n}")
+        click(110, HEAD + 17 + 30 * n + (9 if n > len(spaces()) else 0) + (48 + 30 * networks if networks else 0))
+        time.sleep(.4)
+    def title():
+        """What the header says is on screen."""
+        away()
+        return subprocess.run(["import", "-window", "root", "-crop", f"200x26+{START + 6}+7", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
     def drop(start, end):
         """Drags, and stays over the place for a moment before letting go."""
         x("mousemove", *start, "mousedown", 1)
@@ -889,17 +902,19 @@ try:
         deny.clear()
         key("Escape")
 
-        # A new thread from the + in the row of a folder, then another driver for it.
+        # A new thread from the menu of the Space, then another driver for it.
         key("ctrl+4")
-        x("mousemove", *place("one"))
+        place("one")
+        x("mousemove", 60, HEAD // 2)
         time.sleep(.3)
         shot("workspace-hover")
-        click(219, row("one"))
+        x("click", 3)
+        time.sleep(.4)
         shot("new-thread-menu")
         key("Down", "Return")
         time.sleep(1.5)
         got = sent("thread.new")
-        check("the + in a workspace starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
+        check("the menu of a Space starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
         click(600, TOOLS)
         shot("driver-menu")
         type_text("gpt")  # the search goes over the models of every agent
@@ -940,9 +955,9 @@ try:
         away()
         shot("workspace")
         check("the name of the Space opens its page", is_lit("one"))
-        click(167, HEAD // 2)  # Share
+        click(193, HEAD // 2)  # Share
         shot("share-workspace")
-        check("a sheet darkens all the rest", like(pixel(1430, 700), (0, 0, 0)) and near(pixel(12, 20), (9, 9, 9)))
+        check("a sheet darkens all the rest", like(pixel(1430, 700), (0, 0, 0)) and near(pixel(12, row("one")), (8, 8, 8)))
         key("Escape")
         away()
         check("Escape closes Share", is_lit("one"))
@@ -1035,10 +1050,10 @@ try:
         time.sleep(.5)
         away()
         shot("things")
-        x("mousemove", 640, THING_AT)
+        x("mousemove", *THING_AT)
         time.sleep(.4)
         shot("thing-hover")
-        click(640, THING_AT)  # ship-a-release, away from its name
+        click(*THING_AT)
         key("ctrl+End")
         type_text("One more line.")
         key("ctrl+s")
@@ -1292,7 +1307,7 @@ try:
 
     if PART == "manage":
         # Rename and archive, from a thread's own menu.
-        RENAME, ARCHIVE = 2, 6  # after Favorites and Open in split; then Share and Move
+        RENAME, ARCHIVE = 3, 7  # after Favorites, Home and Open in split; then Share and Move
         row_menu("s3", RENAME)
         type_text("Receipts", enter=True)
         got = sent("thread.rename")
@@ -1379,11 +1394,12 @@ try:
         shot("no-rail")
         check("Ctrl+B hides the sidebar", pixel(12, 700) == (0, 0, 0))
         key("ctrl+b")
+        before = title()
         key("ctrl+comma")
         time.sleep(.4)
         away()
         shot("settings")
-        check("Ctrl+, opens Settings", alone() and like(pixel(242, 865), SEL))
+        check("Ctrl+, opens Settings", alone() and title() != before)
         click(*AGENT)
         shot("usual-agent")
         key("Down", "Down", "Return")
@@ -1393,7 +1409,7 @@ try:
         go("one")
 
         # Sharing: add someone, then take them out again. Everyone, or an admin, asks first.
-        click(167, HEAD // 2)
+        click(193, HEAD // 2)
         click(600, 540 + 21)
         type_text("Sam")
         click(957, 540 + 21)
@@ -1579,14 +1595,14 @@ try:
         go("andre")
         away()
         shot("home-1440x900")
-        def cards(left, step): return [bands(left + 6 + step * n, HEAD, 640) for n in range(3)]  # just inside the edge, clear of the words
-        got = cards(START + (1175 - 860) // 2, 291)
-        check("all five widgets show at 1440 by 900", got == [2, 2, 1], got)
+        def cards(left, step): return [bands(left + 6 + step * n, HEAD, 640) for n in range(2)]  # just inside the edge, clear of the words
+        got = cards(START + (1175 - 720) // 2, 364)
+        check("all five widgets show at 1440 by 900", got == [3, 3], got)
         x("windowsize", window, 960, 640)
         time.sleep(1.5)
         shot("home-960x640")
-        got = cards(START + 20, 222)
-        check("and at 960 by 640", got == [2, 2, 1], got)
+        got = cards(START + 20, 332)
+        check("and at 960 by 640", got == [3, 3], got)
         x("windowsize", window, 1440, 900)
         time.sleep(1)
 
@@ -1618,7 +1634,7 @@ try:
         x("windowfocus", window)
         time.sleep(1)
 
-        # What was archived can be found long after, at the bottom of its workspace.
+        # What was archived can be found long after, at the end of the sidebar.
         world["widgets"].clear()
         world["things"][:] = [t for t in world["things"] if t["workspace"] != "andre"]
         gone = next(s for s in world["threads"] if s["id"] == "s4")
@@ -1631,24 +1647,64 @@ try:
         go("andre")
         away()
         check("a workspace with only an archive has a row for it", bool(find((133, 133, 133), 12, row("archived") - 8, 200, 16, 20)), spots())
-        key("ctrl+k")
-        type_text("Andre", enter=True)
+        go("archived")
         time.sleep(.5)
+        x("mousemove", *spots()["s4"])
+        time.sleep(.4)
+        shot("archived-open")
+        click(224, row("s4"))
+        time.sleep(2)
         away()
-        shot("archived-closed")
-        left = START + (1175 - 860) // 2
-        def words(top, bottom): return find((160, 160, 160), left, top, 860, bottom - top, 25)
-        at = words(100, 260)
-        check("Archived is at the bottom of the page", bool(at), at)
-        if at:
-            click(at[0] + 20, at[1])
-            time.sleep(.5)
-            shot("archived-open")
-            click(left + 830, at[1] - 4 + 36)
-            time.sleep(2)
-            shot("archived-restored")
+        shot("archived-restored")
         got = sent("thread.unarchive")
         check("and Restore brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["threads"]), got)
+
+        # Two pages side by side, and a tile that opens what it stands for.
+        tile = lambda id, kind="thing": {"id": id, "kind": kind, "size": "tile"}
+        one = next(w for w in world["workspaces"] if w["id"] == "one")
+        one["home"] = [{"title": "Now", "items": [tile("repo"), tile("term")]}, {"title": "Later", "items": [tile("s6", "thread"), tile("gh")]}]
+        time.sleep(3)
+        go("one")
+        time.sleep(.5)
+        away()
+        shot("home-pages")
+        FIRST, SECOND, TOP = START + 20, START + 20 + 575, HEAD + 114  # where each page starts, and the first row on them
+        T1 = (237, 237, 237)
+        check("two pages stand side by side", bool(find(T1, FIRST + 14, TOP - 34, 60, 26, 30)) and bool(find(T1, SECOND + 14, TOP - 34, 60, 26, 30)) and like(pixel(FIRST + 300, TOP + 30), (9, 9, 9)) and like(pixel(FIRST + 567, TOP + 30), (0, 0, 0)))
+        click(SECOND + 55, TOP + 40)
+        check("a press on a tile opens it", until(lambda: is_lit("s6"), 5), remembered().get("open"))
+
+        # Edited in place: something goes off it, and something else comes on. Core has each at once.
+        go("one")
+        time.sleep(.5)
+        click(1375, HEAD + 33)  # Edit Home
+        away()
+        shot("home-edit")
+        click(FIRST + 14 + 82 - 14, TOP + 14)  # the cross of the first tile
+        time.sleep(1)
+        ids = lambda: [[i["id"] for i in p["items"]] for p in one["home"]]
+        check("the cross takes it off the page", ids() == [["term"], ["s6", "gh"]] and sent("workspace.home")[-1]["id"] == "one", one["home"])
+        click(FIRST + 14 + 90 + 40, TOP + 40)  # Add
+        time.sleep(.5)
+        type_text("release notes")
+        shot("home-add")
+        key("Escape")
+        click(FIRST + 14 + 90 + 40, TOP + 40)
+        time.sleep(.5)
+        type_text("the-one-app-v2", enter=True)
+        time.sleep(1)
+        check("Add puts something of the Space on it", ids() == [["term", "repo"], ["s6", "gh"]], one["home"])
+        click(1390, HEAD + 33)  # Done
+        time.sleep(3)
+        click(SECOND + 55, TOP + 40)
+        check("and after Done a press opens things again", until(lambda: is_lit("s6"), 5), remembered().get("open"))
+        go("one")
+        x("windowsize", window, 860, 900)
+        time.sleep(1)
+        away()
+        shot("home-narrow")
+        check("in a narrow window the pages are under each other", like(pixel(START + 540, TOP + 30), (9, 9, 9)) and bool(find(T1, FIRST + 14, TOP + 84 + 14 + 16, 80, 40, 30)))
+        x("windowsize", window, 1440, 900)
 
     if PART == "fit":
         # A terminal has the rows and columns of its pane: at once, and after each change.
@@ -1671,7 +1727,7 @@ try:
         check("and after the window changes", fits(got, (1100 - START) // 2, 640), got)
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        click(193, HEAD // 2)  # New Thing
+        click(219, HEAD // 2)  # New Thing
         key("Down", "Down", "Return")  # a terminal, below a browser tab
         time.sleep(1.5)
         shot("terminal-alone")
@@ -1762,7 +1818,7 @@ try:
 
         # An invite, from Share.
         go("one")
-        click(167, HEAD // 2)
+        click(193, HEAD // 2)
         shot("share-invite")
         click(940, 605)
         time.sleep(1.2)
@@ -2191,6 +2247,7 @@ try:
         beside("builds")
         key("ctrl+comma")
         time.sleep(1)
+        settings = title()
         shot("sign-out")
         click(1247, 264)  # Sign out
         key("Return")
@@ -2198,7 +2255,7 @@ try:
         time.sleep(.6)
         shot("signed-out")
         type_text(GOOD, enter=True)
-        in_settings = lambda: near(pixel(242, 865), SEL) and near(pixel(12, 700), (9, 9, 9))
+        in_settings = lambda: near(pixel(12, 700), (9, 9, 9)) and title() == settings
         check("a token signs in again, right where it was", until(in_settings, 6) and bool(token()))
         key("ctrl+Tab")
         away()
@@ -2303,6 +2360,51 @@ try:
         subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])
         check("a pasted sign-in link signs in", until(lambda: in_settings() and bool(token()), 6) and [a["code"] for a in sent("EXCHANGE")] == ["si-42"], sent("EXCHANGE"))
 
+        # A second network, from the switcher. This computer remembers both, and goes from one to the other without a token.
+        networks = lambda: [n["server"] for n in json.loads(pathlib.Path(TMP, "networks.json").read_text())]
+        here, there = f"http://localhost:{core.server_port}", f"http://127.0.0.1:{core.server_port}"
+        check("the server is remembered as a network", networks() == [here], networks())
+        go("s1")
+        switcher(len(spaces()) + 3)
+        shot("add-server")
+        click(720, 493)
+        type_text(there)
+        click(720, 408)
+        type_text(GOOD, enter=True)
+        check("Add server adds a second one", until(lambda: networks() == [here, there] and saved.read_text() == there and len(token()) == 2, 8), networks())
+        time.sleep(2)
+        shot("two-networks")
+        click(60, HEAD // 2)
+        time.sleep(.4)
+        shot("switcher-networks")
+        click(110, HEAD + 11 + 30)  # the first network
+        check("a press on the other network goes there, without a token to type", until(lambda: saved.read_text() == here, 8), saved.read_text())
+        time.sleep(1.5)
+        away()
+        shot("network-switched")
+        check("and what was open on it is back", until(lambda: is_lit("s1"), 6), remembered().get("open"))
+        check("the list of networks has no token in it", GOOD not in pathlib.Path(TMP, "networks.json").read_text() and [f.stat().st_mode & 0o777 for f in token()] == [0o600, 0o600])
+        # One that ended its session asks for a token again, and the way back stays open.
+        REVOKED.add(GOOD)
+        click(60, HEAD // 2)
+        time.sleep(.4)
+        click(110, HEAD + 11 + 60)
+        time.sleep(1.5)
+        shot("network-asks")
+        check("a network that wants a new token asks for it", near(pixel(12, 700), pixel(700, 700)) and saved.read_text() == here, saved.read_text())
+        REVOKED.clear()
+        click(791, 576)  # Cancel
+        # Signing out of one network leaves the way to the other.
+        key("ctrl+comma")
+        time.sleep(1)
+        click(1247, 264)  # Sign out
+        key("Return")
+        until(lambda: len(token()) == 1, 6)
+        time.sleep(.6)
+        shot("signed-out-of-one")
+        click(580, 589)
+        check("after signing out of one, the other is one press away", until(lambda: saved.read_text() == there, 8) and networks() == [there], networks())
+
     if PART == "rescue":
         said = {s["id"]: s for s in world["threads"]}
         for s in world["threads"]: s["secret"] = None
@@ -2338,7 +2440,7 @@ try:
             changed = sum(before[n:n + 3] != after[n:n + 3] for n in range(0, len(before), 3))
             check(f"a right click on a {what} opens its menu", changed > 8000, changed)
             key("Escape")
-        row_menu("s3", 2)  # Rename
+        row_menu("s3", 3)  # Rename
         time.sleep(.5)
         shot("right-click-picked")
         key("Escape")
@@ -2524,7 +2626,7 @@ try:
         key("ctrl+End")
         type_text("Hello")
         shot("code-typed")
-        click(247, 883)
+        switcher(len(spaces()) + 2)  # App settings
         time.sleep(.5)
         shot("code-unsaved")
         check("Settings asks before it hides a file that isn't saved", bool(find((237, 237, 237), 860, 468, 50, 24)) and (FOLDER / "README.md").read_text() == "# Demo\n", pixel(866, 480))
@@ -2798,6 +2900,7 @@ try:
         now = spots()
         order = ["new", "search", "s5", "s1", "s2", "s6", "s7", "repo", "term", "links", "infra", "agent-docs"]
         check("threads and Things are one list, over the folders", [id for id in sorted(now, key=lambda id: now[id][1]) if id != "one"] == order and "line" not in now, now)
+        check("Home is over all of it", now["one"][1] < now["new"][1], now)
 
         # A favorite is a tile until it isn't one any more.
         row_menu("s6", 0)
@@ -2859,9 +2962,14 @@ try:
         go("s6")
         away()
 
-        # Another Space waits: its place in the switcher has a dot, with no extra row at the top.
-        check("the switcher has a dot for it", bool(find(BLUE, 85, 860, 14, 14, 20)))
-        click(80, 878)
+        # Another Space waits: the switcher has a dot, closed and open.
+        check("the switcher has a dot while another Space waits", bool(find(BLUE, 60, 12, 100, 16, 20)))
+        click(60, HEAD // 2)
+        time.sleep(.4)
+        shot("switcher")
+        check("and in it the Space that waits has one", bool(find(BLUE, 170, HEAD + 17 + 60 - 8, 40, 16, 20)) and not find(BLUE, 170, HEAD + 17 + 30 - 8, 40, 16, 20))
+        key("Escape")
+        switcher(2)
         away()
         shot("needs-you")
         check("clicking the Space goes to it", remembered()["space"] == "family" and "s8" in spots())
@@ -2882,18 +2990,20 @@ try:
         type_text("", enter=True)
         check("and the message is still there to send after that", until(lambda: [a["text"] for a in sent("thread.send")] == ["use staging"], 5), actions[-2:])
 
-        # A right click on a Space in the switcher changes its icon.
-        def pill(): away(); return subprocess.run(["import", "-window", "root", "-crop", "16x16+72+870", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+        # A right click on the name of the Space has its menu, and in there its icon.
+        key("ctrl+3")
+        time.sleep(.5)
+        def pill(): away(); return subprocess.run(["import", "-window", "root", "-crop", "18x18+15+11", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
         def icon_grid():
-            x("mousemove", 82, 878)
+            x("mousemove", 60, HEAD // 2)
             time.sleep(.3)
             x("click", 3)
             time.sleep(.5)
-            key(*["Down"] * 5, "Return")
+            key(*["Down"] * 3, "Return")
         heart = pill()
         icon_grid()
         shot("icon-grid")
-        click(228, 789)
+        click(207, 105)
         rocket = pill()
         shot("icon-changed")
         got = sent("workspace.icon")
@@ -2904,9 +3014,8 @@ try:
         key("Escape")
         check("Escape leaves the grid without a change", pill() == rocket and len(sent("workspace.icon")) == 1)
 
-        # The + of the switcher makes a Space, with a name and maybe an icon. The name can still be typed after the icon was picked.
-        click(172, 878)
-        time.sleep(.4)
+        # New Space in the switcher, with a name and maybe an icon. The name can still be typed after the icon was picked.
+        switcher(len(spaces()))
         type_text("Supp")
         click(886, 443)
         type_text("liers")
@@ -2914,7 +3023,7 @@ try:
         key("Return")
         time.sleep(1.5)
         got = sent("workspace.new")
-        check("the + under the sidebar makes a Space", [(a["name"], a["id"], a["icon"]) for a in got] == [("Suppliers", "", "rocket")], got)
+        check("New Space in the switcher makes one", [(a["name"], a["id"], a["icon"]) for a in got] == [("Suppliers", "", "rocket")], got)
 
     if PART == "folders":
         # PTC has two folders in it, and the computers are rows like all else.
@@ -2936,7 +3045,7 @@ try:
         away()
         shot("folder-open")
         check("and opens it again", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
-        click(146, HEAD // 2)
+        click(167, HEAD // 2)
         away()
         shot("folders-collapsed")
         check("Collapse all closes it again", remembered()["unfolded"] == [] and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)), remembered()["unfolded"])
@@ -2959,7 +3068,7 @@ try:
         time.sleep(1)
         away()
         check("the rows are where they are drawn", is_lit("agents"), remembered().get("open"))
-        click(146, HEAD // 2)
+        click(167, HEAD // 2)
 
         # Letting a computer in, and shutting it out.
         go("mac-studio")

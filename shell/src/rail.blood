@@ -1,4 +1,4 @@
-/// The sidebar: one Space at a time, with its favorites, what is in it, what is only open and the archive, and the switcher below.
+/// The sidebar: the switcher at the top, and one Space at a time with its Home, its favorites, what is in it, what is only open and the archive.
 namespace one.shell
 
 const ROW_H: f32 = 30.0
@@ -368,7 +368,7 @@ fn ends_rename(mut v: ui.View<Msg>, a: App) {
 /// take room, and is in the menu of the Space then.
 fn App.has_share_button(a: App, id: str) -> bool { a.rail && id == a.space && a.may_change(id) && a.may_share(id) && !(a.is_mac && a.any_open()) }
 
-/// The name of the Space, and what can be done with it.
+/// The switcher: the Space on screen, which opens the menu of all of them, and what can be done with it.
 fn rail_top(a: App, mut v: ui.View<Msg>) {
     let id = a.space.clone()
     let group = a.areas[a.at].focused
@@ -377,65 +377,42 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
         let can = i is .Some(_) && a.may_change(id)
         let opened = a.any_open()
         let shares = i is .Some(_) && a.has_share_button(id)
-        let room = RAIL_W - a.lights_w(8.0) - 6.0 - 26.0 * ((if can { 3.0 } else { 1.0 }) + (if shares { 1.0 } else { 0.0 }) + (if opened { 1.0 } else { 0.0 }))
+        let room = RAIL_W - a.lights_w(8.0) - 6.0 - 26.0 * ((if can { 2.0 } else { 1.0 }) + (if shares { 1.0 } else { 0.0 }) + (if opened { 1.0 } else { 0.0 }))
         let takes = a.takes_drop(id)
-        if i is .Some(n) {
-            let w = a.world.workspaces[n]
-            press(mut v, "name", w.name, ui.Style { radius: 7.0, border_w: if takes { 1.0 } else { 0.0 }, border: if takes { .Some(tone(BLUE)) } else { .None }, bg: if takes { .Some(tone(BLUE, 0.16)) } else if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
-                let mark = space_mark(w.icon).name
-                // With the gap of the row, 6 is left between the icon and the name.
-                v.row("icon", ui.Box { w: px(MARK_W + 2.0), h: px(MARK_W) }) { mut v => icon(mut v, a, "i", mark, MARK_W, T1) }
-                line(mut v, "n", w.name, room - 16.0 - (MARK_W + 6.0) - (if w.private { LOCK_W + 6.0 } else { 0.0 }), T1, 13.0, SANS_SEMIBOLD)
-                if w.private { v.spacer("lock-gap", px(6.0), px(1.0)); icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
-            }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
-        } else { v.space() }
+        let on = a.menu is .Some(m) && m.kind == .Spaces
+        let waits = a.other_waits()
+        let (name, mark, private) = match i { .Some(n) => (a.world.workspaces[n].name.clone(), space_mark(a.world.workspaces[n].icon).name, a.world.workspaces[n].private), .None => ("the One App", "stack", false) }
+        // As wide as the name needs, so that the caret is right after it.
+        let lock = if private { LOCK_W + 6.0 } else { 0.0 }
+        let ends = 16.0 + (MARK_W + 8.0) + lock + 6.0 + 12.0 + (if waits { 13.0 } else { 0.0 })
+        let said = std.num.min(text_w(mut v, name, 13.0, SANS_SEMIBOLD), room - ends)
+        press(mut v, "name", "$name, switch Space${if waits { ", another one needs you" } else { "" }}", ui.Style { radius: 7.0, border_w: if takes { 1.0 } else { 0.0 }, border: if takes { .Some(tone(BLUE)) } else { .None }, bg: if takes { .Some(tone(BLUE, 0.16)) } else if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }, ui.Box { w: px(said + ends), h: px(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.OpenHere { menu: Menu { kind: .Spaces, group } }), { mut v =>
+            icon(mut v, a, "icon", mark, MARK_W, T1)
+            v.spacer("gap", px(8.0), px(1.0))
+            line(mut v, "n", name, said, T1, 13.0, SANS_SEMIBOLD)
+            if private { v.spacer("lock-gap", px(6.0), px(1.0)); icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
+            v.spacer("caret-gap", px(6.0), px(1.0))
+            icon(mut v, a, "caret", "caret-down", 12.0, T2)
+            if waits { v.spacer("dot-gap", px(6.0), px(1.0)); dot(mut v, "waits") }
+        }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
+        v.space()
         if opened { icon_button(mut v, a, "fold-all", "arrows-in-line-vertical", "Collapse all", false, .FoldAll, 26.0) }
         if can {
             if shares { icon_button(mut v, a, "share", "users", "Share", a.share_target == id, .Share { target: id.clone() }, 26.0) }
             icon_button(mut v, a, "new", "plus", "New Thing", a.menu is .Some(m) && m.kind == .NewThing, .OpenHere { menu: Menu { kind: .NewThing, group, workspace: id.clone() } }, 26.0)
-            icon_button(mut v, a, "more", "dots-three", "Space menu", a.menu is .Some(m) && m.kind == .Workspace && m.workspace == id, .OpenHere { menu: Menu { kind: .Workspace, group, workspace: id.clone() } }, 26.0)
         }
         icon_button(mut v, a, "thin", "sidebar-simple", "Hide sidebar", false, .Rail, 26.0, 16.0, .None, "B")
     }
 }
 
-/// How many Spaces fit in the switcher beside its buttons. One place less when there have to be more.
-const PILL: f32 = 28.0
-const PILLS_MAX: u64 = 5
-pub fn App.pills(a: App) -> (Vec<str>, bool) {
-    let all = a.spaces()
-    if all.len() <= PILLS_MAX { return (all, false) }
-    ([all[i].clone() for i in 0..PILLS_MAX - 1], true)
-}
-/// `mark` is the name of its icon in the atlas.
-fn space_pill(a: App, mut v: ui.View<Msg>, key: str, name: str, mark: str, tip: str, on: bool, waits: bool, move msg: Msg, menu: Option<Menu>) {
-    v.stack(key, ui.Box { w: px(PILL), h: px(PILL) }) { mut v =>
-        press(mut v, "b", name, ui.Style { radius: 8.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(if on { FILL } else { SEL })) }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", mark, 16.0, if on && key != "all" { T1 } else { T2 }) }, .None, menu, .Some((tip.clone(), a.tip == tip)))
-        // Right in the corner, so that it never lies over the icon.
-        if waits { v.row("waits", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { dot(mut v, "d"); v.decorative() } } }
-    }
-}
-
-/// The Spaces, and at the other end what isn't in any.
-fn rail_foot(a: App, mut v: ui.View<Msg>) {
-    rule(mut v, "foot-line")
-    v.row("foot", ui.Box { w: .Fill, h: px(44.0), align: .Center, gap: 2.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        let (shown, more) = a.pills()
-        let here = a.space.clone()
-        for n in 0..shown.len() {
-            let id = shown[n].clone()
-            let name = a.place(id)
-            space_pill(a, mut v, "space-$id", name, space_mark(a.icon_of(id)).name, if n < 9 { "$name  ${a.keys("${n + 1}")}" } else { name.clone() }, id == here, a.space_waits(id), .PickSpace { id: id.clone() }, if a.may_change(id) { .Some(Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: id.clone() }) } else { .None })
-        }
-        if more {
-            let rest = [x.clone() for x in a.spaces() if !shown.contains(x)]
-            let listed = a.menu is .Some(m) && m.kind == .Spaces
-            space_pill(a, mut v, "all", "All Spaces", "dots-three", "All Spaces", listed || rest.contains(here), rest.any({ x => a.space_waits(x) }), .OpenHere { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused } }, .None)
-        }
-        icon_button(mut v, a, "add", "plus", "New Space", false, .Name { kind: SPACE }, PILL)
-        v.space()
-        icon_button(mut v, a, "settings", "gear-six", "Settings", a.shows_view(.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
-    }
+/// The row that opens the Home of the Space.
+fn home_row(a: App, mut v: ui.View<Msg>) {
+    if a.world.workspace_ix(a.space) is .None { return }
+    let on = a.lit() == a.space
+    press(mut v, "home", "Home", row_look(on, a.is_beside(a.space)), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.Pick { id: a.space.clone() }), { mut v =>
+        icon(mut v, a, "i", "home", 16.0, if on { T1 } else { T2 })
+        say(mut v, "t", "Home", if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+    }, .None, .None, .None, a.space)
 }
 
 /// Favorites, what is right in the Space, its folders, what is only open and the archive, from the top down.
@@ -459,6 +436,7 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
         rail_top(a, mut v)
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: ZONE_GAP } }) { mut v =>
             if a.link == .Demo || a.link == .Lost { v.row("link", ui.Box { w: .Fill, h: px(22.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => say(mut v, "t", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) } }
+            home_row(a, mut v)
             new_row(a, mut v)
             v.stack("find", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
             press(mut v, "search", "Search", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.Search { on: true })) { mut v =>
@@ -483,7 +461,6 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
             if !a.lit_at_foot() { fade_of(mut v, a, "tree", RAIL) }
             bar_of(mut v, a, "tree")
         }
-        rail_foot(a, mut v)
     }
     ends_rename(mut v, a)
 }

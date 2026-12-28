@@ -12,11 +12,14 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if a.peek && a.below() == .Spaces { spaces_sheet(a, mut v); return }
+                if a.peek && a.below() == .EditHome { home_sheet(a, mut v); return }
                 if a.peek && a.below() == .More { more_sheet(a, mut v); return }
                 if a.peek && a.below() == .Setup { settings_of(a, mut v); return }
                 if over && !a.peek {
                     if a.sheet == .Space { space_sheet(a, mut v); return }
                     if a.sheet == .Spaces { spaces_sheet(a, mut v); return }
+                    if a.sheet == .EditHome { home_sheet(a, mut v); return }
+                    if a.sheet == .AddHome { add_sheet(a, mut v); return }
                     if a.sheet == .SpaceSettings { space_settings(a, mut v); return }
                     if a.sheet == .Share { share_sheet(a, mut v); return }
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
@@ -44,6 +47,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
         }
         if a.footed() { dock(a, mut v) }
+        if a.drag is .Some(d) && a.sheet == .EditHome { lifted(a, mut v, d) }
         // A conversation has it over its composer.
         if !over && (depth == 0 || (a.trail[depth - 1].place != .Thread && a.trail[depth - 1].place != .New)) { floats(a, mut v, a.home_room() + a.dock_room()) }
     }
@@ -54,13 +58,13 @@ fn settings_of(a: App, mut v: ui.View<Msg>) {
     if a.here() == .New { setup_sheet(a, mut v, a.new_thread()) } else if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]) }
 }
 
-/// What floats over the end of a page for a moment and moves nothing: "Copied", and the way to take back what was just
+/// What floats over the end of a page for a moment and moves nothing: "Copied" or "Added to Home", and the way to take back what was just
 /// archived or deleted. `under` is what the home indicator and the Spaces take there.
 fn floats(a: App, mut v: ui.View<Msg>, under: f32) {
     let said = a.toast && !a.copied.is_empty()
     if !said && a.undo is .None { return }
     v.col("floats", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: FLOAT_UP, right: 0.0, bottom: FLOAT_UP + under } }) { mut v =>
-        if said { toast(mut v, "Copied", a.toast_shade()) }
+        if said { toast(mut v, if a.copied == "home" { "Added to Home" } else { "Copied" }, a.toast_shade()) }
         // The way to the end of a conversation stands between these.
         if said && a.away && a.here() == .Thread { v.spacer("round", px(1.0), px(TOUCH)) }
         if a.undo is .Some(u) { undo_pill(a, mut v, u) }
@@ -191,6 +195,8 @@ fn welcome(a: App, mut v: ui.View<Msg>) {
             v.row("go", ui.Box { w: .Fill, h: button_h(v, 50.0) }) { mut v => wide_button(mut v, a.sign_in_word(), .Main, .SignIn, a.can_sign_in()) }
             v.spacer("c", px(1.0), px(8.0))
             no_invite(a, mut v)
+            // The other ones are still there.
+            if a.many_networks() { v.row("others", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => text_button(mut v, "go", "Switch network", .Open { sheet: .Spaces }, T2) } }
         } }
     }
 }
@@ -372,6 +378,23 @@ fn connect(a: App, mut v: ui.View<Msg>) {
 
 // --- Settings ---
 
+/// The networks this phone is signed in to, to forget one or add another.
+fn networks_card(a: App, mut v: ui.View<Msg>, w: f32) {
+    section(mut v, "networks", "Networks", w)
+    let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+    v.col("servers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+        for n in a.networks {
+            v.row("network-${n.server}", ui.Box { w: .Fill, h: tall(v, 60.0), align: .Center }) { mut v =>
+                network_words(mut v, n, w - CARD * 2.0 - 24.0 - v.measure_text("Remove", font(v, 14.0, ui.FACE_MEDIUM)))
+                v.space()
+                text_button(mut v, "out", "Remove", .RemoveNetwork { server: n.server.clone() }, BAD, "Remove '${n.name}'")
+            }
+            rule(mut v, "under-${n.server}")
+        }
+        card_row(mut v, "add", "Add another server…", .AddServer, T1, true)
+    }
+}
+
 /// A name with its value under it.
 fn fact(mut v: ui.View<Msg>, name: str, value: str, w: f32, face: u8 = ui.FACE_REGULAR) {
     v.col("fact-$name", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v => { say(mut v, "n", name, T2, 13.0); prose(mut v, "v", value, w, T1, if face == ui.FACE_MONO { 14.0 } else { BODY }, face) } }
@@ -393,12 +416,14 @@ fn settings(a: App, mut v: ui.View<Msg>) {
             if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 14.0) } }
             rule(mut v, "r2")
             card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
+            if !away && !a.many_networks() { rule(mut v, "r4"); card_row(mut v, "add", "Add another server…", .AddServer, T1, true) }
             if !away && a.link != .Live { rule(mut v, "r3"); card_row(mut v, "again", "Reconnect", .Reconnect) }
         }
         if !away {
             v.spacer("connect-gap", px(1.0), px(24.0))
             v.col("computers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "connect", "Connect a computer", .Go { place: .Connect, id: "" }, T1, true) }
         }
+        if a.many_networks() { networks_card(a, mut v, w) }
         section(mut v, "defaults", "New threads", w)
         v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             choice(a, mut v, .Driver, "Agent", w - CARD * 2.0)

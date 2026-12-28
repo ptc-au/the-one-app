@@ -140,26 +140,52 @@ test "Ctrl+W puts a thread or a Thing away, and never archives it" {
     }
 }
 
+/// The button at the top left that has the name of the Space.
+fn switcher() -> ui.Id { ui.key("root").child("frame").child("rail").child("top").child("name") }
+fn open_switcher(mut a: App) { send(mut a, .OpenMenu { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused, x: 8.0, y: .Some(HEAD_H) } }) }
+fn switcher_labels(mut a: App) -> Vec<str> { open_switcher(mut a); [x.label.clone() for x in a.menu_choices()] }
+/// Presses a row of the switcher, as a person does.
+fn pick_in_switcher(mut a: App, label: str) needs { ui.WindowHost } {
+    if a.menu is .Some(m) && m.kind == .Spaces { a.menu = .None }
+    host_press(mut a, switcher())
+    let .Some(i) = a.menu_choices().find_index({ x => x.label == label }) else { assert false; return }
+    host_press(mut a, menu_list().index(i).child("row"))
+}
+/// Whether the row of a Space in the switcher has the blue dot.
+fn has_dot(mut a: App, label: str) -> bool {
+    open_switcher(mut a)
+    let i = a.menu_choices().find_index({ x => x.label == label }) ?? 0
+    place_of(a, menu_list().index(i).child("row").child("face").child("waits")) is .Some(_)
+}
+
 test "the switcher has every Space, and going to one brings back what was open there" {
     let a = live_app()
     assert a.spaces() == ["global", "andre", "family", "ptc"] && a.space_of("one") == "ptc" && a.space_of("family") == "family"
-    let foot = ui.key("root").child("frame").child("rail").child("foot")
-    let at = place_of(a, foot.child("space-family"))
-    assert at is .Some(r) && r.y > a.h - 60.0 && place_of(a, foot.child("add")) is .Some(_)
-    provide { ui.WindowHost } { host_press(mut a, foot.child("space-family")) }
+    // It opens from the top left, and nothing is left of it at the bottom.
+    assert place_of(a, switcher()) is .Some(r) && r.x < 10.0 && r.y < HEAD_H && place_of(a, ui.key("root").child("frame").child("rail").child("foot")) is .None
+    assert switcher_labels(mut a) == ["Global", "Andre", "Family", "PTC", "New Space", "Space settings", "App settings", "Add server…"]
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "Family") }
     assert a.space == "family" && place_of(a, row_id("thread-s1")) is .None
-    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "PTC") }
+    assert a.menu is .None
     assert a.areas[a.at].owner == "s1" && a.space == "ptc" && a.folders_in("ptc").len() == 2 && place_of(a, row_id("ws-one")) is .Some(_)
 }
 
-test "a Space that waits shows its dot in the switcher and nothing extra at the top" {
+test "a Space that waits shows its dot in the switcher, and at its button while it is closed" {
     let a = live_app()
     assert a.space_waits("family") && !a.space_waits("andre")
     let start = ui.key("root").child("frame").child("rail").child("start")
-    let foot = ui.key("root").child("frame").child("rail").child("foot")
-    assert place_of(a, start.child("needs-family")) is .None && place_of(a, foot.child("space-family").child("waits").child("d")) is .Some(_)
-    provide { ui.WindowHost } { host_press(mut a, foot.child("space-family")) }
-    assert a.space == "family" && !a.space_waits("family") && a.space_waits("ptc")
+    let blue = switcher().child("face").child("waits")
+    assert place_of(a, start.child("needs-family")) is .None && place_of(a, blue) is .Some(_) && outline_of(a).contains("PTC, switch Space, another one needs you")
+    assert has_dot(mut a, "Family") && !has_dot(mut a, "Andre") && !has_dot(mut a, "PTC") && outline_of(a).contains("Family, needs you")
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "Family") }
+    // What the sidebar shows says it itself, and now PTC is the one that waits elsewhere.
+    assert a.space == "family" && !a.space_waits("family") && a.space_waits("ptc") && has_dot(mut a, "PTC") && !has_dot(mut a, "Family")
+    a.menu = .None
+    for s in mut a.world.threads { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None }
+    no_computers(mut a)
+    a.settle()
+    assert !a.other_waits() && place_of(a, blue) is .None
 }
 
 test "in a split the pane with the focus says so" {
@@ -329,8 +355,6 @@ test "the name of Code or Save goes when it is pressed" {
 
 // --- The icons of Spaces ---
 
-/// What a node of the drawn window has right inside of it: a letter or a picture.
-fn pill_has(a: App, id: str, what: str) -> bool { place_of(a, ui.key("root").child("frame").child("rail").child("foot").child("space-$id").child("b").child("face").child(what)) is .Some(_) }
 fn icon_of_space(a: App, id: str) -> str { a.world.workspaces[a.world.workspace_ix(id) ?? 0].icon.clone() }
 fn icon_menu(id: str) -> Menu { Menu { kind: .SpaceIcon, group: 1, workspace: id.clone(), y: .Some(700.0) } }
 fn icon_tile(id: str) -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("grid").child("icons").child("row-${(SPACE_ICONS.find_index({ x => x.0 == id }) ?? 0) / 4}").child("icon-$id") }
@@ -351,12 +375,13 @@ test "every icon of a Space is in the atlas and loaded in both inks, each pair o
 
 test "the switcher always draws an icon for every Space, never a letter" {
     let a = live_app()
-    assert ["global", "andre", "family", "ptc"].all({ id => pill_has(a, id, "i") && !pill_has(a, id, "t") })
-    // The dot of one that waits stays with an icon.
-    assert place_of(a, ui.key("root").child("frame").child("rail").child("foot").child("space-family").child("waits").child("d")) is .Some(_)
-    for icon in ["", "zebra"] {
+    for icon in ["heart", "", "zebra"] {
         for w in mut a.world.workspaces { w.icon = icon.clone() }
-        assert ["family", "ptc"].all({ id => pill_has(a, id, "i") && !pill_has(a, id, "t") })
+        open_switcher(mut a)
+        let want = if icon == "heart" { "heart" } else { "stack" }
+        for i in 0..4u64 { assert a.menu_choices()[i].mark is .Some(m) && m.name == want && place_of(a, menu_list().index(i).child("row").child("face").child("mark")) is .Some(_) }
+        a.menu = .None
+        assert place_of(a, switcher().child("face").child("icon")) is .Some(_)
     }
 }
 
@@ -364,8 +389,8 @@ test "the icon before the name of the Space takes its room from the name" {
     let a = live_app()
     a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].name = "A Space with a name that is much too long for the sidebar"
     let face = ui.key("root").child("frame").child("rail").child("top").child("name").child("face")
-    let r = places(a, [face, face.child("icon"), face.child("n")], draw_main)
-    assert r[1].x + MARK_W + 6.0 == r[2].x && r[2].x + r[2].w <= r[0].x + r[0].w - 8.0 + 0.5
+    let r = places(a, [face, face.child("icon"), face.child("n"), face.child("caret"), ui.key("root").child("frame").child("rail").child("top").child("share")], draw_main)
+    assert r[1].x + MARK_W + 8.0 == r[2].x && r[2].x + r[2].w <= r[3].x && r[3].x + 12.0 <= r[0].x + r[0].w - 8.0 + 0.5 && r[0].x + r[0].w <= r[4].x + 0.5
     // Even without a chosen icon it keeps the default icon.
     a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].icon = ""
     assert place_of(a, face.child("icon")) is .Some(_) && place_of(a, face.child("n")) is .Some(n) && n.x == r[2].x

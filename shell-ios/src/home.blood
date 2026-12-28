@@ -1,0 +1,467 @@
+/// The Home of a Space: its pages, the sheet that arranges them, and the one with what can go on them.
+namespace one.shell_ios
+
+/// The most the server takes.
+const HOME_PAGES: u64 = 12
+const HOME_ITEMS: u64 = 48
+const HOME_ROUND: f32 = 16.0
+const HOME_PAD: f32 = 14.0
+const HOME_TILE: f32 = 100.0
+const HOME_WIDE: f32 = 72.0
+/// From this size of text on, everything takes the whole width.
+const ONE_COLUMN: f32 = 1.4
+/// Where the dots of the pages are.
+const PAGER_SLOT: u32 = 5
+
+/// What an item of Home shows, by its place in the world.
+@derive(Copy) enum Face { Widget { at: u64 }, Thing { at: u64 }, Thread { at: u64 } }
+
+/// A widget in a folder that also shows in its Space is there twice, the second time with this before its id.
+const PLACED: str = "home:"
+fn bare(id: str) -> str { if id.starts_with(PLACED) { id[PLACED.len()..id.len()].clone() } else { id.clone() } }
+
+fn World.widget_ix(w: World, id: str) -> Option<u64> {
+    if w.widgets.find_index({ x => x.id == id }) is .Some(i) { return .Some(i) }
+    let want = bare(id)
+    w.widgets.find_index({ x => bare(x.id) == want })
+}
+
+// --- What is on it ---
+
+/// The pages of a Space's Home. Until someone arranges it, that is one page with its widgets and favorites.
+fn App.home_of(a: App, at: u64) -> Vec<HomePage> { if a.world.workspaces[at].home.is_empty() { a.usual_home(at) } else { a.world.workspaces[at].home.clone() } }
+
+fn App.usual_home(a: App, at: u64) -> Vec<HomePage> {
+    let id = a.world.workspaces[at].id
+    let items: Vec<HomeItem> = []
+    for x in a.world.widgets { if x.workspace == id && !items.any({ y => y.id == bare(x.id) }) { items.push(HomeItem { id: bare(x.id), kind: "widget", size: "wide" }) } }
+    let (threads, things) = a.starred(id)
+    for i in threads { items.push(HomeItem { id: a.world.threads[i].id.clone(), kind: THREAD_KIND.clone() }) }
+    for i in things { let x = a.world.things[i].id; if !items.any({ y => y.id == x }) { items.push(a.home_item(x)) } }
+    [HomePage { items }]
+}
+
+/// The favorite threads and Things from anywhere in a Space or folder.
+fn App.starred(a: App, id: str) -> (Vec<u64>, Vec<u64>) {
+    let (needs, working, rest) = a.ranked()
+    let threads: Vec<u64> = []
+    for group in [needs, working, rest] { for i in group { let s = a.world.threads[i]; if s.favorite && a.world.inside(a.world.thread_home(s), id) { threads.push(i) } } }
+    (threads, [i for i in 0..a.world.things.len() if a.world.things[i].favorite && a.world.inside(a.world.thing_home(a.world.things[i]), id)])
+}
+
+/// How something first goes on Home.
+fn App.home_item(a: App, id: str) -> HomeItem {
+    if a.world.thread_ix(id) is .Some(_) { return HomeItem { id: id.clone(), kind: THREAD_KIND.clone() } }
+    if a.world.widget_ix(id) is .Some(_) { return HomeItem { id: bare(id), kind: "widget", size: "wide" } }
+    HomeItem { id: id.clone(), kind: "thing" }
+}
+
+/// What an item shows, or nothing for one that was deleted or archived, or that this person can't see.
+fn App.face_of(a: App, x: HomeItem) -> Option<Face> {
+    if x.kind == THREAD_KIND {
+        let at = a.world.thread_ix(x.id)?
+        return if a.hides(x.id) { .None } else { .Some(.Thread { at }) }
+    }
+    if a.world.widget_ix(x.id) is .Some(at) { return .Some(.Widget { at }) }
+    let at = a.world.thing_ix(x.id)?
+    .Some(.Thing { at })
+}
+fn App.face_name(a: App, f: Face) -> str { match f { .Widget { at } => a.world.widgets[at].title.clone(), .Thing { at } => a.world.things[at].name.clone(), .Thread { at } => a.world.threads[at].title.clone() } }
+fn face_mark(a: App, mut v: ui.View<Msg>, f: Face, size: f32 = ROW_ICON) {
+    match f {
+        .Widget { at } => thing_icon(mut v, a, "i", a.world.widgets[at].id, "widget", "", "", size)
+        .Thing { at } => { let t = a.world.things[at]; thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime, size) }
+        .Thread { at } => provider_icon(mut v, "i", a.world.threads[at].driver, size)
+    }
+}
+
+/// Whether Home is on screen, with nothing over it.
+fn App.at_home(a: App) -> bool { a.tab == .Home && a.sheet == .Closed && a.trail.is_empty() && !a.peek && !a.seeking() && a.space_ix() is .Some(_) }
+/// The page that shows of so many. Someone else can have taken the last ones away.
+fn App.page_of(a: App, count: u64) -> u64 { std.num.min(a.page, count - std.num.min(count, 1)) }
+/// How many pages the first screen can turn, or 1 while it shows none.
+fn App.home_pages(a: App) -> u64 { if a.tab == .Home && a.space_ix() is .Some(i) { a.home_of(i).len() } else { 1 } }
+
+/// The Space on whose Home something can go: the one that shows, or the one it is in.
+fn App.home_for(a: App, id: str) -> Option<u64> {
+    if a.at_home() { return a.space_ix() }
+    let place = if a.world.thread_ix(id) is .Some(i) { a.world.thread_home(a.world.threads[i]) } else if a.world.thing_ix(id) is .Some(i) { a.world.thing_home(a.world.things[i]) } else { "" }
+    a.world.space_of(place)
+}
+fn on_pages(pages: Vec<HomePage>, id: str) -> bool { let want = bare(id); pages.any({ p => p.items.any({ x => bare(x.id) == want }) }) }
+fn App.is_home(a: App, at: u64, id: str) -> bool { on_pages(a.home_of(at), id) }
+
+// --- Changing it ---
+
+fn pages_json(pages: Vec<HomePage>) -> str {
+    let out: Vec<str> = []
+    for p in pages {
+        let items = ["{\"id\":${quoted(x.id)},\"kind\":${quoted(x.kind)},\"size\":${quoted(x.size)}}" for x in p.items]
+        out.push("{\"title\":${quoted(p.title)},\"items\":[${std.text.join(items, ",")}]}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Takes `pages` for a Space, without the empty ones. The screen shows them at once. When they are just what Home is by itself, the
+/// server hears that, so it goes on following the widgets and favorites.
+fn App.save_home(mut a: App, at: u64, pages: Vec<HomePage>) -> bool {
+    if !a.reachable() { return false }
+    let left = [p.clone() for p in pages if !p.items.is_empty()]
+    if left.is_empty() { left.push(HomePage {}) }
+    let next: Vec<HomePage> = if left == a.usual_home(at) { [] } else { left }
+    let id = a.world.workspaces[at].id.clone()
+    a.core("workspace.home", id, ",\"pages\":${pages_json(next)}")
+    a.world.workspaces[at].home = move next
+    // The same snapshot again must count as news.
+    a.seen = ""
+    true
+}
+
+/// Puts something on the first page with room for it, or takes it off every page.
+fn App.pin(mut a: App, id: str, on: bool) {
+    let .Some(at) = a.home_for(id) else { return }
+    if a.is_home(at, id) == on { return }
+    let pages = a.home_of(at)
+    if on {
+        let to = pages.find_index({ p => p.items.len() < HOME_ITEMS }) ?? pages.len()
+        if to == pages.len() { pages.push(HomePage {}) }
+        pages[to].items.push(a.home_item(id))
+    } else { let want = bare(id); for p in mut pages { p.items.retain(|x| bare(x.id) != want) } }
+    if a.save_home(at, pages) && on { a.copied = "home"; a.copied_at = a.ms; a.toast = true }
+}
+
+fn App.turn_page(mut a: App, on: bool) {
+    let count = a.home_pages()
+    let now = a.page_of(count)
+    if if on { now + 1 >= count } else { now == 0 } { return }
+    a.page = if on { now + 1 } else { now - 1 }
+    // It comes in from the side; see `Phone.page_on`.
+    a.page_x += if on { a.w } else { -a.w }
+    a.page_goes = true
+}
+
+fn App.begin_home(mut a: App, sheet: Sheet) -> bool {
+    let .Some(at) = a.space_ix() else { return false }
+    a.open_sheet(sheet)
+    a.moving = a.world.workspaces[at].id.clone()
+    a.arranged = a.home_of(at)
+    a.arranged_was = a.arranged.clone()
+    a.drag = .None
+    true
+}
+fn App.add_home(mut a: App, page: u64) {
+    if a.sheet == .EditHome { a.open_sheet(.AddHome) } else if !a.begin_home(.AddHome) { return }
+    a.adding_to = page
+}
+fn App.take_home(mut a: App, id: str) {
+    let want = bare(id)
+    if on_pages(a.arranged, id) { for p in mut a.arranged { p.items.retain(|x| bare(x.id) != want) }; return }
+    if a.adding_to >= a.arranged.len() { return }
+    if a.arranged[a.adding_to].items.len() >= HOME_ITEMS { a.tell("This page is full", .App); return }
+    let item = a.home_item(id)
+    a.arranged[a.adding_to].items.push(item)
+}
+
+fn App.lift(mut a: App, page: u64, at: u64) -> Option<HomeItem> {
+    if page >= a.arranged.len() || at >= a.arranged[page].items.len() { return .None }
+    let out = a.arranged[page].items[at].clone()
+    a.arranged[page].items = [a.arranged[page].items[i].clone() for i in 0..a.arranged[page].items.len() if i != at]
+    .Some(out)
+}
+/// `to` is its place once it is out of the old one.
+fn App.move_home(mut a: App, page: u64, at: u64, to_page: u64, to: u64) {
+    if to_page >= a.arranged.len() { return }
+    let .Some(one) = a.lift(page, at) else { return }
+    let old = a.arranged[to_page].items.clone()
+    let items = [old[i].clone() for i in 0..std.num.min(to, old.len())]
+    items.push(move one)
+    for i in std.num.min(to, old.len())..old.len() { items.push(old[i].clone()) }
+    a.arranged[to_page].items = move items
+}
+
+/// Which items of a page show in the sheet, by their place on it.
+fn App.seen_on(a: App, page: u64) -> Vec<u64> { [k for k in 0..a.arranged[page].items.len() if a.face_of(a.arranged[page].items[k]) is .Some(_)] }
+
+/// What else the handle of a row does, also for those who can't drag it.
+fn App.arrange_menu(mut a: App, page: u64, at: u64, from: ui.Rect) {
+    if page >= a.arranged.len() || at >= a.arranged[page].items.len() { return }
+    let x = a.arranged[page].items[at].clone()
+    let .Some(f) = a.face_of(x) else { return }
+    let seen = a.seen_on(page)
+    let k = seen.find_index({ i => i == at }) ?? 0
+    let items: Vec<Item> = []
+    if k > 0 { items.push(Item { label: "Move up", symbol: "arrow.up", msg: .MoveHome { page, at, to_page: page, to: seen[k - 1] } }) }
+    if k + 1 < seen.len() { items.push(Item { label: "Move down", symbol: "arrow.down", msg: .MoveHome { page, at, to_page: page, to: seen[k + 1] } }) }
+    for p in 0..a.arranged.len() { if p != page { items.push(Item { label: "Move to ${a.page_name(p)}", symbol: "arrow.right.square", msg: .MoveHome { page, at, to_page: p, to: a.arranged[p].items.len() } }) } }
+    let first = true
+    for (size, label) in [("tile", "Small"), ("wide", "Wide"), ("tall", "Tall")] {
+        // Only a thread has more to say in more room. A widget is as high as it needs to be.
+        if size == "tall" && !(f is .Thread { .. }) { continue }
+        let on = x.size == size || (size == "wide" && f is .Widget { .. } && x.size != "tile")
+        items.push(Item { label: label.clone(), symbol: "", msg: .SizeHome { page, at, size: size.clone() }, on, apart: first && !items.is_empty() })
+        first = false
+    }
+    a.menu("", .None, items, .None, .Some(from))
+}
+fn App.page_name(a: App, page: u64) -> str { if a.arranged[page].title.is_empty() { "Page ${page + 1}" } else { a.arranged[page].title.clone() } }
+
+/// What can be done with a widget on Home that is no Thing of its own.
+fn App.widget_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
+    let .Some(i) = a.world.widget_ix(id) else { return }
+    if !a.at_home() { return }
+    a.bump()
+    a.menu(a.world.widgets[i].title, .Some(at), [
+        Item { label: "Remove from Home", symbol: "minus.square", msg: .Pin { id: id.clone(), on: false } }
+        Item { label: "Edit Home", symbol: "square.grid.2x2", msg: .EditHome }
+    ], .Some((on, HOME_ROUND)))
+}
+
+// --- The pages ---
+
+fn home(a: App, mut v: ui.View<Msg>, at: u64, w: f32) {
+    let pages = a.home_of(at)
+    let n = a.page_of(pages.len())
+    let back = a.page_x > 0.0
+    let clip = v.style(ui.Style { clip_children: true })
+    // While a finger turns it, the row is too wide by what shows of the next page, which moves this one aside.
+    v.row("pages", ui.Box { style: clip, w: .Fill, h: .Fill, justify: if back { .Start } else { .End } }) { mut v =>
+        if back { beside(a, mut v, pages, if n > 0 { .Some(n - 1) } else { .None }, w) }
+        v.col("now", ui.Box { w: px(a.w), h: .Fill }) { mut v => v.scroll("home-${a.world.workspaces[at].id}-$n", list_box(a)) { mut v => home_page(a, mut v, pages, n, w) } }
+        if a.page_x < 0.0 { beside(a, mut v, pages, if n + 1 < pages.len() { .Some(n + 1) } else { .None }, w) }
+    }
+}
+/// The edge of the page that comes in, or nothing after the last one.
+fn beside(a: App, mut v: ui.View<Msg>, pages: Vec<HomePage>, n: Option<u64>, w: f32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("beside", ui.Box { style: clip, w: px(std.f32.abs(a.page_x)), h: .Fill, justify: if a.page_x > 0.0 { .End } else { .Start } }) { mut v =>
+        v.col("in", ui.Box { w: px(a.w), h: .Fill }) { mut v => if n is .Some(k) { home_page(a, mut v, pages, k, w) } }
+    }
+}
+
+/// A part of a page: something as wide as it, or two columns of tiles.
+struct Band { full: Option<u64> = Option.None, left: Vec<u64> = [], right: Vec<u64> = [] }
+
+fn home_page(a: App, mut v: ui.View<Msg>, pages: Vec<HomePage>, n: u64, w: f32) {
+    let x = pages[n]
+    let faces = [a.face_of(i) for i in x.items]
+    if x.title.is_empty() { v.spacer("top", px(1.0), px(8.0)) } else { caption(mut v, "title", x.title) }
+    if !faces.any({ f => f is .Some(_) }) {
+        v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 60.0) }) { mut v =>
+            say(mut v, "t", if pages.len() > 1 { "Nothing on this page yet" } else { "Nothing on Home yet" }, T2)
+            button(mut v, "add", "Add to Home", .Main, .AddHome { page: n })
+            if pages.len() > 1 { text_button(mut v, "edit", "Edit Home", .EditHome, T2) }
+        }
+        return
+    }
+    let one = zoom(v) >= ONE_COLUMN
+    let bands: Vec<Band> = []
+    let (left, right): (u64, u64) = (0, 0)
+    for k in 0..faces.len() {
+        let .Some(f) = faces[k] else { continue }
+        let is_widget = f is .Widget { .. }
+        if one || x.items[k].size == "wide" || (is_widget && x.items[k].size != "tile") { bands.push(Band { full: .Some(k) }); left = 0; right = 0; continue }
+        if bands.is_empty() || bands[bands.len() - 1].full is .Some(_) { bands.push(Band {}) }
+        let high: u64 = if is_widget || x.items[k].size == "tall" { 2 } else { 1 }
+        if left <= right { bands[bands.len() - 1].left.push(k); left += high } else { bands[bands.len() - 1].right.push(k); right += high }
+    }
+    let half = (w - TILE_GAP) / 2.0
+    v.col("grid", ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        for i in 0..bands.len() {
+            if bands[i].full is .Some(k) { if faces[k] is .Some(f) { home_face(a, mut v, k, x.items[k], f, w, true) }; continue }
+            v.row_at("band", i, ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP }) { mut v =>
+                v.col("left", ui.Box { w: px(half), h: .Hug, gap: TILE_GAP }) { mut v => for k in bands[i].left { if faces[k] is .Some(f) { home_face(a, mut v, k, x.items[k], f, half, false) } } }
+                v.col("right", ui.Box { w: px(half), h: .Hug, gap: TILE_GAP }) { mut v => for k in bands[i].right { if faces[k] is .Some(f) { home_face(a, mut v, k, x.items[k], f, half, false) } } }
+            }
+        }
+    }
+    v.row("edit", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v => text_button(mut v, "go", "Edit Home", .EditHome, T2) }
+}
+
+fn home_face(a: App, mut v: ui.View<Msg>, k: u64, x: HomeItem, f: Face, w: f32, full: bool) {
+    let slot = still_slot(bare(x.id))
+    let (word, rgb, more) = match f {
+        .Widget { at } => { v.stack("item-$k", ui.Box { w: px(w), h: .Hug }) { mut v => { v.surface("grip", slot, .Fill, .Fill); card(mut v, a, at, w) } }; return }
+        .Thing { at } => { let t = a.world.things[at]; (a.row_word(t), if a.world.asks(t) { BLUE } else { EDGE }, if t.kind == "link" { host_of(t.url) } else if !t.device.is_empty() { a.world.device_name(t.device) } else { "" }) }
+        .Thread { at } => { let s = a.world.threads[at]; let (word, rgb) = thread_state(a, s); (word, rgb, a.previews.get_cloned(s.id) ?? "") }
+    }
+    let name = a.face_name(f)
+    let msg: Msg = if f is .Thread { .. } { .Go { place: .Thread, id: x.id.clone() } } else { .OpenThing { id: x.id.clone() } }
+    let tall_one = x.size == "tall" && f is .Thread { .. }
+    let room = w - HOME_PAD * 2.0
+    let high = if full { HOME_WIDE } else if tall_one { HOME_TILE * 2.0 + TILE_GAP } else { HOME_TILE }
+    v.stack("item-$k", ui.Box { w: px(w), h: tall(v, high) }) { mut v =>
+        v.surface("grip", slot, .Fill, .Fill)
+        press(mut v, name, ui.Style { pressed_bg: .Some(tone(SEL)), ..dock_box(v, HOME_ROUND) }, 0, msg.clone())
+        if !word.is_empty() { v.describe(0, word) }
+        if full {
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(HOME_PAD, 0.0) }) { mut v =>
+                v.decorative()
+                lead(mut v) { mut v => face_mark(a, mut v, f) }
+                if f is .Thread { .. } { thread_words(mut v, name, more, word, rgb, room - ROW_LEAD) } else { found_words(mut v, name, more, word, room - ROW_LEAD, rgb) }
+            }
+            return
+        }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, pad: ui.Insets.all(HOME_PAD) }) { mut v =>
+            v.decorative()
+            v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                face_mark(a, mut v, f, 22.0)
+                // Where the word doesn't fit, a dot still says that something waits or failed.
+                if v.measure_text(word, font(v, 12.0)) + 32.0 <= room { if !word.is_empty() { say(mut v, "s", word, rgb, 12.0) } } else if rgb == BLUE || rgb == BAD { blue_dot(mut v, rgb) }
+            }
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                few_lines(mut v, "n", name, room, 2, T1, 15.0, ui.FACE_MEDIUM)
+                if tall_one && !more.is_empty() { few_lines(mut v, "p", more, room, 4, T2, 13.0, ui.FACE_REGULAR) }
+            }
+        }
+    }
+}
+
+/// At most `most` lines, the last one cut with an ellipsis when there is more.
+fn few_lines(mut v: ui.View<Msg>, key: str, s: str, room: f32, most: u64, rgb: u32, size: f32, face: u8) {
+    let f = font(v, size, face)
+    let rows = wrap(s[0..s.floor_char_boundary(std.num.min(s.len(), 400))].clone(), room - 1.0, |t| v.measure_text(t, f)).split("\n")
+    let shown = std.num.min(rows.len(), most)
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..shown { line(mut v, "l$i", if i + 1 < shown { rows[i].clone() } else { std.text.join([rows[k].clone() for k in i..rows.len()], " ") }, room, rgb, size, face) }
+    }
+}
+
+// --- Arranging it ---
+
+/// Where the row of an item, its handle and the name of a page are.
+fn arrange_slot(what: str, page: u64, at: u64) -> u32 { slide_slot("arrange/$what/$page/$at", 0) }
+const ARRANGE_H: f32 = 52.0
+
+fn home_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(space) = a.world.workspace_ix(a.moving) else { return }
+    let w = a.w - SIDE * 2.0
+    sheet_head(a, mut v, "Edit Home", "Cancel", Act { word: "Done", msg: .SaveHome })
+    v.scroll("edit-home", list_box(a)) { mut v =>
+        for p in 0..a.arranged.len() {
+            let name = a.page_name(p)
+            v.stack("page-$p", ui.Box { w: .Fill, h: tall(v, TOUCH) }) { mut v =>
+                v.surface("at", arrange_slot("page", p, 0), .Fill, .Fill)
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE - 4.0, bottom: 0.0 } }) { mut v =>
+                    line(mut v, "t", name, w - 80.0 * zoom(v), T2, 13.0, ui.FACE_MEDIUM)
+                    v.space()
+                    if a.arranged.len() > 1 { text_button(mut v, "out", "Remove", .DropPage { page: p }, T2, "Remove $name") }
+                }
+            }
+            for k in 0..a.arranged[p].items.len() { if a.face_of(a.arranged[p].items[k]) is .Some(f) { arrange_row(a, mut v, p, k, f, w) } }
+            plus_row(mut v, "add-$p", "Add", "Add to $name", .AddHome { page: p })
+        }
+        v.spacer("gap", px(1.0), px(12.0))
+        if a.arranged.len() < HOME_PAGES { plus_row(mut v, "page", "New page", "New page", .NewPage) }
+        if a.arranged != a.usual_home(space) { v.row("reset", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => text_button(mut v, "go", "Reset Home", .ResetHome, T2) } }
+    }
+}
+
+fn plus_row(mut v: ui.View<Msg>, key: str, name: str, spoken: str, move msg: Msg) {
+    list_row(mut v, key, spoken, "", ARRANGE_H, move msg) { mut v => { lead(mut v) { mut v => icon(mut v, "i", "plus", ROW_ICON, T2) }; say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM) } }
+}
+
+fn arrange_row(a: App, mut v: ui.View<Msg>, page: u64, at: u64, f: Face, w: f32) {
+    let name = a.face_name(f)
+    v.stack("row-$page-$at", ui.Box { w: .Fill, h: tall(v, ARRANGE_H) }) { mut v =>
+        v.surface("at", arrange_slot("row", page, at), .Fill, .Fill)
+        // The finger has it; see `lifted`.
+        if a.drag is .Some(d) && d.page == page && d.at == at { return }
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            icon_button(mut v, "out", "minus.circle.fill", "Remove '$name' from Home", .DropHome { page, at }, BAD)
+            v.spacer("gap", px(4.0), px(1.0))
+            let size = match a.arranged[page].items[at].size { "wide" => "Wide", "tall" => "Tall", _ => "" }
+            arrange_words(a, mut v, f, if f is .Widget { .. } { "" } else { size }, a.w - 12.0 - TOUCH * 2.0)
+            v.stack("grip", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+                v.surface("at", arrange_slot("grip", page, at), .Fill, .Fill)
+                icon_button(mut v, "b", "line.3.horizontal", "Arrange '$name'", .HomeMenu { page, at }, T2, 18.0)
+            }
+        }
+    }
+}
+fn arrange_words(a: App, mut v: ui.View<Msg>, f: Face, size: str, room: f32) {
+    v.row("words", ui.Box { w: px(room), h: .Hug, align: .Center }) { mut v =>
+        lead(mut v) { mut v => face_mark(a, mut v, f) }
+        line(mut v, "n", a.face_name(f), room - ROW_LEAD - 8.0 - v.measure_text(size, font(v, 13.0)), T1, BODY, ui.FACE_MEDIUM)
+        v.space()
+        if !size.is_empty() { say(mut v, "s", size, EDGE, 13.0) }
+    }
+}
+
+/// The row that a finger drags, over all others.
+fn lifted(a: App, mut v: ui.View<Msg>, d: Drag) {
+    if d.page >= a.arranged.len() || d.at >= a.arranged[d.page].items.len() { return }
+    let .Some(f) = a.face_of(a.arranged[d.page].items[d.at]) else { return }
+    v.col("lifted", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: LIST_PAD, top: std.num.max(d.y, 0.0), right: LIST_PAD, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(FILL)), border_w: 1.0, border: .Some(shade(v, FILL3)) })
+        v.row("row", ui.Box { style: st, w: .Fill, h: px(d.h), align: .Center, pad: ui.Insets { left: 44.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            arrange_words(a, mut v, f, "", a.w - LIST_PAD * 2.0 - 53.0 - 26.0)
+            v.space()
+            icon(mut v, "grip", "line.3.horizontal", 18.0, T1)
+        }
+    }
+}
+
+/// Everything in the Space that can go on Home, with a mark on what is there.
+fn add_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(space) = a.world.workspace_ix(a.moving) else { return }
+    let w = a.w - SIDE * 2.0
+    // Over the sheet that arranges Home, that one saves it.
+    let alone = a.under == .Closed
+    sheet_head(a, mut v, "Add to Home", if alone { "Cancel" } else { "" }, Act { word: "Done", msg: if alone { .SaveHome } else { .Back } })
+    find_field(a, mut v, FIND_HOME, w)
+    v.scroll("add-home", list_box(a)) { mut v =>
+        let any = false
+        for (name, faces) in a.home_choices(a.world.workspaces[space].id) {
+            if faces.is_empty() { continue }
+            any = true
+            caption(mut v, name, name)
+            for k in 0..faces.len() { add_row(a, mut v, "$name-$k", faces[k], a.world.workspaces[space].id, w) }
+        }
+        if !any { none_yet(mut v, if a.find.trim().is_empty() { "Nothing in this Space yet" } else { "Nothing matches" }) }
+    }
+}
+const FIND_HOME: str = "Search this Space"
+
+/// What a face shows, and the Space or folder it is in.
+fn App.face_id(a: App, f: Face) -> (str, str) {
+    match f { .Widget { at } => (bare(a.world.widgets[at].id), a.world.widgets[at].workspace.clone()), .Thing { at } => (a.world.things[at].id.clone(), a.world.thing_home(a.world.things[at])), .Thread { at } => (a.world.threads[at].id.clone(), a.world.thread_home(a.world.threads[at])) }
+}
+fn App.home_choices(a: App, space: str) -> Vec<(str, Vec<Face>)> {
+    let widgets: Vec<Face> = []
+    let known: Vec<str> = []
+    for i in 0..a.world.widgets.len() {
+        let id = bare(a.world.widgets[i].id)
+        if known.contains(id) { continue }
+        // Where it says it is without the mark is where it really is.
+        let at = a.world.widget_ix(id) ?? i
+        if a.world.inside(a.world.widgets[i].workspace, space) || a.world.inside(a.world.widgets[at].workspace, space) { known.push(id); widgets.push(.Widget { at }) }
+    }
+    let (needs, working, rest) = a.ranked()
+    let threads: Vec<Face> = []
+    for group in [needs, working, rest] { for i in group { threads.push(.Thread { at: i }) } }
+    let things: Vec<Face> = []
+    for i in 0..a.world.things.len() { if !known.contains(a.world.things[i].id) { things.push(.Thing { at: i }) } }
+    let out: Vec<(str, Vec<Face>)> = []
+    for (name, all) in [("Widgets", widgets), ("Threads", threads), ("Things", things)] {
+        let kept: Vec<Face> = []
+        for f in all {
+            let (_, place) = a.face_id(f)
+            if a.world.inside(place, space) && match_of(a.find, a.face_name(f), a.world.path(place)) is .Some(_) { kept.push(f) }
+        }
+        out.push((name.clone(), move kept))
+    }
+    out
+}
+
+fn add_row(a: App, mut v: ui.View<Msg>, key: str, f: Face, space: str, w: f32) {
+    let (id, at) = a.face_id(f)
+    let on = on_pages(a.arranged, id)
+    let name = a.face_name(f)
+    let place = if at == space { "" } else { a.world.path(at) }
+    list_row(mut v, key, name, place, if place.is_empty() { 52.0 } else { 62.0 }, .TakeHome { id }, if on { ui.SELECTED } else { 0u8 }) { mut v =>
+        lead(mut v) { mut v => face_mark(a, mut v, f) }
+        found_words(mut v, name, place, "", w - ROW_LEAD - 34.0)
+        icon(mut v, "check", if on { "checkmark.circle.fill" } else { "circle" }, 22.0, if on { BLUE } else { EDGE })
+    }
+}

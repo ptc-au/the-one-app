@@ -121,9 +121,9 @@ test "a thread opens over the list and Back returns to it" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Old idea")
-        assert t.shows("Any **news**?") && !t.shows("Broken") && !t.shows("Settings")
+        assert t.shows("Any **news**?") && !t.shows("Broken") && !t.shows("Space settings")
         t.tap("Back")
-        assert t.shows("Broken") && t.shows("Settings")
+        assert t.shows("Broken") && t.shows("Space settings")
         // The swipe from the left edge does the same.
         t.tap("Old idea")
         assert t.world("{\"host\":{\"back\":true}}") && t.shows("Broken")

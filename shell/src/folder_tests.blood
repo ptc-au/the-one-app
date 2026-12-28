@@ -13,8 +13,8 @@ test "only Spaces are in the switcher, and folders fold inside of them as deep a
     a.world.threads.push(Thread { workspace: "deep", status: "needs-approval", ..unused("asks", NOW) })
     a.settle()
     assert !a.spaces().contains("one") && !a.spaces().contains("deep") && a.space_of("deep") == "ptc"
-    let foot = ui.key("root").child("frame").child("rail").child("foot")
-    assert place_of(a, foot.child("space-ptc")) is .Some(_) && place_of(a, foot.child("space-one")) is .None && place_of(a, foot.child("devices")) is .None
+    assert !switcher_labels(mut a).contains("the One App") && switcher_labels(mut a).contains("PTC")
+    a.menu = .None
     // Each level is a step further in.
     let marks = places(a, [row_id("ws-one").child("open").child("face").child("mark"), row_id("ws-deep").child("open").child("face").child("mark")], draw_main)
     assert marks[0].x > 0.0 && marks[1].x > marks[0].x
@@ -29,8 +29,7 @@ test "only Spaces are in the switcher, and folders fold inside of them as deep a
 
 test "a new Space only takes a name, and a new folder goes in the place it was made from" {
     let a = live_app()
-    let foot = ui.key("root").child("frame").child("rail").child("foot")
-    provide { ui.WindowHost } { host_press(mut a, foot.child("add")) }
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "New Space") }
     assert a.naming is .Some(n) && n.kind == SPACE
     send(mut a, .NameText { text: "Travel" })
     send(mut a, .NameDone)
@@ -76,9 +75,8 @@ test "a computer is a Thing in its Space, and one that waits says so everywhere"
     send(mut a, .PickSpace { id: "andre" })
     for s in mut a.world.threads { if s.workspace == "one" { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None } }
     a.settle()
-    let foot = ui.key("root").child("frame").child("rail").child("foot")
-    assert a.space_waits("ptc") && place_of(a, foot.child("space-ptc").child("waits").child("d")) is .Some(_) && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")) is .None
-    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
+    assert a.space_waits("ptc") && has_dot(mut a, "PTC") && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")) is .None
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "PTC") }
     assert a.space == "ptc" && at_y(a, row_id("thing-mac-studio")) > 0.0
     // Only the owner can let it in, so nobody else is asked.
     a.world.is_owner = false

@@ -237,12 +237,13 @@ test "the arrow after the ways to look at a checkout keeps off the last word" {
     assert found
 }
 
-test "a private folder has a lock in the sidebar and on the page of its Space" {
-    let text = "{\"workspaces\":[{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\",\"private\":false},{\"id\":\"mine\",\"name\":\"Mine\",\"parent\":\"home\",\"private\":true},{\"id\":\"ours\",\"name\":\"Ours\",\"parent\":\"home\",\"private\":false}],\"things\":[],\"threads\":[]}"
+test "a private folder has a lock in the sidebar and on the page of the folder it is in" {
+    let text = "{\"workspaces\":[{\"id\":\"top\",\"name\":\"Top\",\"parent\":\"\",\"private\":false},{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"top\",\"private\":false},{\"id\":\"mine\",\"name\":\"Mine\",\"parent\":\"home\",\"private\":true},{\"id\":\"ours\",\"name\":\"Ours\",\"parent\":\"home\",\"private\":false}],\"things\":[],\"threads\":[]}"
     let a = App.start(World.parse(text)?)
     a.link = .Live
     a.now = NOW
-    assert [w.private for w in a.world.workspaces] == [false, true, false]
+    assert [w.private for w in a.world.workspaces] == [false, false, true, false]
+    a.unfolded = ["home"]
     send(mut a, .Pick { id: "home" })
     for (id, has) in [("mine", true), ("ours", false)] {
         for row in [row_id("ws-$id").child("open"), page_in(a, "things").child("inside").child("row-$id")] { assert place_of(a, row) is .Some(_); assert is_shown(a, row.child("face").child("private")) == has }

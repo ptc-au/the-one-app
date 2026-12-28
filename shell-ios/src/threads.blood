@@ -1042,7 +1042,7 @@ fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
 fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, which: Field, least: f32 = TOUCH, hint: str = "") {
     let on = a.typing == which
     // As high as the host's own text view needs for one line, so the words stay where they are when it opens.
-    let one = if which == .Draft { px(one_line_h(v)) } else if which == .Search { px(a.dock_h()) } else { tall(v, TOUCH) }
+    let one = if which == .Draft { px(one_line_h(v)) } else if which == .Search { px(TOUCH * std.num.clamp(zoom(v), 1.0, BAR_MOST)) } else { tall(v, TOUCH) }
     let least = match one { .Fixed { pt } => std.num.max(least, pt), _ => least }
     let f = font(v, BODY)
     let hint = if hint.is_empty() { label.clone() } else { hint }
@@ -1056,9 +1056,9 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, w
     let start = text[0..text.floor_char_boundary(std.num.min(text.len(), 600))].clone()
     let long = which == .Draft
     let shown = if long && !on { first_lines(wrap(start, w - 30.0, |t| v.measure_text(t, f)), FIELD_LINES) } else { "" }
-    // On a card it is a hole in it. The composer and the search of the first screen draw their own box.
+    // On a card it is a hole in it. The composer draws its own box.
     let hole = which == .Secret || which == .Reply
-    let look = if which == .Draft || which == .Search { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
+    let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
     v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
         press(mut v, label, look, 0, .Type { field: which })
         // Blood draws it as a button, so VoiceOver has to be told that this takes text. The host's own text view says so itself.
@@ -1640,7 +1640,7 @@ fn rename_sheet(a: App, mut v: ui.View<Msg>) {
 
 /// The server and the token, from Settings or when the server doesn't take the token any more.
 fn server_sheet(a: App, mut v: ui.View<Msg>) {
-    sheet_head(a, mut v, if a.joining is .Some(j) { if j.workspace.is_empty() { "Join" } else { "Join ${j.workspace}" } } else if a.token && a.link != .SignIn { "Server" } else { "Sign in" }, "Cancel", Act { word: a.sign_in_word(), msg: .SignIn, on: a.can_sign_in() })
+    sheet_head(a, mut v, if a.joining is .Some(j) { if j.workspace.is_empty() { "Join" } else { "Join ${j.workspace}" } } else if a.adding { "Add server" } else if a.needs_token() { "Sign in" } else { "Server" }, "Cancel", Act { word: a.sign_in_word(), msg: .SignIn, on: a.can_sign_in() })
     v.scroll("server", page(a)) { mut v => sign_in_fields(a, mut v, a.w - SIDE * 2.0) }
 }
 
@@ -1648,8 +1648,10 @@ fn server_sheet(a: App, mut v: ui.View<Msg>) {
 fn App.can_sign_in(a: App) -> bool {
     if a.joining is .Some(j) { return !a.signing && !j.name.trim().is_empty() && is_email(j.email.trim()) }
     if !a.signing && (invite_in(a.address) is .Some(_) || invite_in(a.key) is .Some(_)) { return true }
-    !a.signing && !a.address.trim().is_empty() && ((a.token && a.link != .SignIn) || !a.key.trim().is_empty())
+    !a.signing && !a.address.trim().is_empty() && (!a.needs_token() || !a.key.trim().is_empty())
 }
+/// Whether the host has no token that goes with the address in the sheet.
+fn App.needs_token(a: App) -> bool { a.adding || !a.token || a.link == .SignIn }
 
 /// Where to sign in, with what, and why that didn't work.
 fn sign_in_fields(a: App, mut v: ui.View<Msg>, w: f32) {
@@ -1659,7 +1661,7 @@ fn sign_in_fields(a: App, mut v: ui.View<Msg>, w: f32) {
         field(a, mut v, "server", "Server URL", a.address, w, .Server, 48.0, "https://one.example.com")
         v.spacer("gap", px(1.0), px(8.0))
         say(mut v, "c2", "Token", T2, 13.0, ui.FACE_MEDIUM)
-        field(a, mut v, "token", if a.token && a.link != .SignIn { "Saved" } else { "Paste your token or invite link" }, dots(a.key), w, .Token, 48.0)
+        field(a, mut v, "token", if !a.needs_token() { "Saved" } else { "Paste your token or invite link" }, dots(a.key), w, .Token, 48.0)
         let why = if !a.trouble.is_empty() { a.trouble.clone() } else if a.is_unsafe() { UNSAFE.clone() } else { "" }
         what_failed(mut v, why, w)
     }

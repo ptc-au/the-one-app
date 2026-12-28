@@ -93,7 +93,7 @@ test "a tap on a button that stands still goes through while a page coasts" {
         let t = Host.team()
         t.send(ui.engine.EV_DOWN, 200 * 16, 400 * 16, "")
         t.coast(-2 * 16)
-        assert t.over_coast("Broken") && !t.over_coast("Settings") && !t.over_coast("New thread") && !t.over_coast("Search")
+        assert t.over_coast("Broken") && !t.over_coast("Space settings") && !t.over_coast("New thread") && !t.over_coast("Search")
         assert phone_close(t.h) && !phone_coasts(0, 0, 0)
         // Nor does what floats over a conversation.
         let t = Host.team()

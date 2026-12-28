@@ -77,6 +77,10 @@ static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios
 static NSString *const kEarlier = @"one-ios:earlier:";
 /// The same for what an invite is for, and for who takes it.
 static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:join:";
+/// The same for a saved network to switch to, to remove or to rename; see `network:`.
+static NSString *const kNetwork = @"one-ios:network:";
+/// Where the saved networks are in the defaults.
+static NSString *const kNetworks = @"one.networks";
 
 /// The parts of BloodViewController's own view this needs. Its class is private, but these are its properties.
 @protocol OneBloodSurface <NSObject>
@@ -257,6 +261,9 @@ static NSString *serverFrom(NSString *typed) {
     return [NSString stringWithFormat:@"%@://%@%@", scheme, host, port];
 }
 
+/// What a server is called until someone names it: `host:port` of what `serverFrom` made.
+static NSString *hostOf(NSString *server) { return [server componentsSeparatedByString:@"://"].lastObject; }
+
 /// Where `metal_mac.m` looks for the icons of websites, each under the id of its link.
 static NSURL *iconFolder(void) {
     return [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"one-favicons" isDirectory:YES];
@@ -307,6 +314,8 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     NSURL *_stateURL;
     UIView<OneBloodSurface> *_surface;
     NSString *_server;
+    /// `_server` is new here and hasn't sent a snapshot yet, so its address may be a typo.
+    BOOL _untried;
     NSURLSession *_session;
     /// Gets the icons of websites. A site that is slow to answer must not hold up `_session`.
     NSURLSession *_iconSession;
@@ -398,6 +407,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     // The Keychain outlives a reinstall, so the token in the build always replaces an older one.
     if ([_server isEqual:serverFrom(ONE_DEV_SERVER)]) keychainSetToken(_server, ONE_DEV_TOKEN);
 #endif
+    [self addNetwork:_server];
     return self;
 }
 
@@ -675,6 +685,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
         [host addEntriesFromDictionary:[self heights]];
         host[@"cached"] = [self savedSnapshot];
         host[@"favicons"] = keptIcons();
+        host[@"networks"] = [self networks];
         [self news:host];
         [self read];
     }
@@ -709,6 +720,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             else if ([url hasPrefix:kSignIn]) [self signIn:jsonAfter(url, kSignIn)];
             else if ([url hasPrefix:kInvite]) [self seeInvite:jsonAfter(url, kInvite)];
             else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
+            else if ([url hasPrefix:kNetwork]) [self network:jsonAfter(url, kNetwork)];
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
             else if ([url hasPrefix:kFile]) [self readFile:jsonAfter(url, kFile)];
@@ -1299,6 +1311,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             me->_live = YES;
             me->_problem = nil;
         } else if (status == 200 && [me tell:data]) {
+            me->_untried = NO;
             [Alerts.shared heard:data];
             me->_etag = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"ETag"];
             BOOL first = !me->_live;
@@ -1809,19 +1822,97 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     if (!isSafe(server)) return kUnsafe;
     NSString *token = [typedToken stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (token.length && !keychainSetToken(server, token)) return @"The Keychain didn't save the token";
-    if (token.length || ![server isEqual:_server]) [self forgetSnapshot];
-    NSData *cut = [server isEqual:_server] ? _sending : nil;
+    BOOL moves = ![server isEqual:_server];
+    if (token.length || moves) [self forgetSnapshot];
+    NSData *cut = moves ? nil : _sending;
+    // What was sent already has the address and token of its own server, so it may still get there. Nobody waits for the answer.
+    if (moves) { _posting = nil; [_stops removeAllObjects]; }
     [self dropRequests];
-    if (![server isEqual:_server]) [self dropActions];
+    if (moves) {
+        [self dropActions];
+        // Someone who types another address after one that never worked corrects it.
+        if (_untried) { keychainSetToken(_server, nil); [self saveNetwork:_server name:nil]; }
+        _untried = [self addNetwork:server];
+    }
     _server = server;
     [Alerts.shared follow:server];
-    [self news:@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken])}];
+    [self news:@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken]), @"networks": [self networks]}];
     // It was on its way to this same server, so the next snapshot says whether it got there.
     if (cut) [self failed:cut notice:nil unknown:YES];
     [self read];
     [self post];
     return nil;
 }
+
+#pragma mark Networks
+
+/// The servers someone signed in to, in that order, each with its `server` and `name`. Their tokens are in the Keychain.
+- (NSArray<NSDictionary *> *)savedNetworks {
+    NSMutableArray<NSDictionary *> *saved = [NSMutableArray array];
+    for (id each in [NSUserDefaults.standardUserDefaults arrayForKey:kNetworks])
+        if (textIn(each, @"server").length && textIn(each, @"name").length) [saved addObject:each];
+    return saved;
+}
+
+/// The same for Blood, which also hears which one is `active`.
+- (NSArray<NSDictionary *> *)networks {
+    NSMutableArray<NSDictionary *> *shown = [NSMutableArray array];
+    for (NSDictionary *each in [self savedNetworks])
+        [shown addObject:@{@"server": each[@"server"], @"name": each[@"name"], @"active": @([each[@"server"] isEqual:_server])}];
+    return shown;
+}
+
+/// Gives a network a name, or forgets it without one. A new one goes last.
+- (void)saveNetwork:(NSString *)server name:(NSString *)name {
+    NSMutableArray<NSDictionary *> *all = [[self savedNetworks] mutableCopy];
+    NSUInteger at = [[all valueForKey:@"server"] indexOfObject:server];
+    if (at != NSNotFound) [all removeObjectAtIndex:at];
+    if (name) [all insertObject:@{@"server": server, @"name": name} atIndex:MIN(at, all.count)];
+    [NSUserDefaults.standardUserDefaults setObject:all forKey:kNetworks];
+}
+
+/// Saves a server that isn't there yet under its address. NO when there is nothing to save.
+- (BOOL)addNetwork:(NSString *)server {
+    if (!server.length || [[[self savedNetworks] valueForKey:@"server"] containsObject:server]) return NO;
+    [self saveNetwork:server name:hostOf(server)];
+    return YES;
+}
+
+/// `{"op":"switch","server":".."}`, `{"op":"remove","server":".."}` or `{"op":"rename","server":"..","name":".."}`.
+- (void)network:(NSDictionary *)asked {
+    NSString *op = textIn(asked, @"op"), *server = serverFrom(textIn(asked, @"server") ?: @"");
+    if (!server) return;
+    if ([op isEqual:@"switch"]) {
+        if ([server isEqual:_server]) return;
+        // Nobody corrects an address here, so the network they leave stays.
+        _untried = NO;
+        NSString *wrong = [self useServer:server token:@""];
+        if (wrong) [self news:@{@"notice": wrong}];
+    } else if ([op isEqual:@"remove"]) {
+        [self removeNetwork:server];
+    } else if ([op isEqual:@"rename"] && [[[self savedNetworks] valueForKey:@"server"] containsObject:server]) {
+        NSString *name = [textIn(asked, @"name") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        [self saveNetwork:server name:name.length ? name : hostOf(server)];
+        [self news:@{@"networks": [self networks]}];
+    }
+}
+
+/// Forgets a network and its token. After the one in use comes the first that is left, or none.
+- (void)removeNetwork:(NSString *)server {
+    if (!keychainSetToken(server, nil)) { [self news:@{@"notice": @"The Keychain didn't let go of the token"}]; return; }
+    [self saveNetwork:server name:nil];
+    if (![server isEqual:_server]) { [self news:@{@"networks": [self networks]}]; return; }
+    for (NSDictionary *each in [self savedNetworks]) if (![self useServer:each[@"server"] token:@""]) return;
+    [self dropRequests];
+    [self dropActions];
+    [self forgetSnapshot];
+    [Alerts.shared forget];
+    _server = @"";
+    _untried = NO;
+    [self news:@{@"server": @"", @"signed_out": @YES, @"networks": [self networks]}];
+}
+
+#pragma mark Leaving a server
 
 /// Whatever is under way belongs to the server and token of before.
 - (void)dropRequests {

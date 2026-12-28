@@ -61,7 +61,7 @@ test "a menu opens the sheet to rename in, and less motion opens it at once" {
         t.hold("Read me")
         t.url()
         let v = std.json.Value.parse(t.url().replace(MENU_URL, "")) ?? std.json.Value.Null
-        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":1}}")) && phone_turn(t.h) == TURN_UP
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":2}}")) && phone_turn(t.h) == TURN_UP
         t.frame()
         assert t.shows("Rename thread")
         t.tap("Cancel")
@@ -360,7 +360,7 @@ test "the version is in a card with Sign out" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
-        t.tap("Settings")
+        t.app_settings()
         let (x, y, _, _) = t.place("Version")
         assert x == SIDE + CARD && x == t.place("Server").0 && t.place("Sign out").1 - y < 70.0
         assert phone_close(t.h)

@@ -93,7 +93,7 @@ fn shares(mut v: ui.View<Msg>, rows: std.json.Value, room: f32, gap: f32) -> Vec
 }
 
 pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32) {
-    let st = v.style(ui.Style { radius: 14.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(16.0) })
+    let st = v.style(ui.Style { pad: ui.Insets.all(16.0), ..dock_box(v, 16.0) })
     let x = a.world.widgets[i]
     v.col_at("widget", i, ui.Box { style: st, w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
         line(mut v, "title", x.title, w - 32.0, T1, 14.0, ui.FACE_SEMIBOLD)

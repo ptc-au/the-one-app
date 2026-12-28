@@ -228,15 +228,15 @@ test "a fetch finds what the other side has" {
     }
 }
 
-test "a private folder has a lock on the page of its Space too" {
+test "a private folder has a lock on the page of the folder it is in too" {
     let w = try { World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"Team\",\"parent\":\"\"},{\"id\":\"pay\",\"name\":\"Salary Notes\",\"parent\":\"a\",\"private\":true},{\"id\":\"back\",\"name\":\"Backend\",\"parent\":\"a\",\"private\":false}],\"threads\":[],\"things\":[],\"devices\":[]}")? } catch { Failure { .. } => World {} }
     assert [x.private for x in w.workspaces] == [false, true, false]
     let a = live_app()
-    send(mut a, .Pick { id: "ptc" })
+    send(mut a, .Pick { id: "one" })
     for private in [false, true] {
-        for x in mut a.world.workspaces { if x.id == "one" { x.private = private } }
-        assert is_shown(a, row_id("ws-one").child("open").child("face").child("private")) == private
-        let page = view_of(a).child("page").child("things").child("in").child("inside").child("row-one")
+        for x in mut a.world.workspaces { if x.id == "links" { x.private = private } }
+        assert is_shown(a, row_id("ws-links").child("open").child("face").child("private")) == private
+        let page = view_of(a).child("page").child("things").child("in").child("inside").child("row-links")
         assert is_shown(a, page) && is_shown(a, page.child("face").child("private")) == private
     }
 }

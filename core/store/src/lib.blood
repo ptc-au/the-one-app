@@ -87,6 +87,7 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
         if version < 7 { script(mut s, FROM_6_TO_7)? }
         if version < 8 { script(mut s, FROM_7_TO_8)? }
         if version < 9 { migrate_8_to_9(mut s)? }
+        if version < 10 { migrate_9_to_10(mut s)? }
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?
@@ -135,6 +136,11 @@ priv fn migrate_8_to_9(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
     let _ = write(mut s, "DELETE FROM invites WHERE workspace_id = ?", [txt(home)])?
     let _ = write(mut s, "DELETE FROM roles WHERE target_type = 'workspace' AND target_id = ?", [txt(home)])?
     write_one(mut s, "DELETE FROM workspaces WHERE id = ?", [txt(home)])?
+}
+
+/// From version 9 to 10: a workspace keeps the pages of its Home Screen. An empty list means the automatic layout.
+priv fn migrate_9_to_10(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    script(mut s, "ALTER TABLE workspaces ADD COLUMN home_json TEXT NOT NULL DEFAULT '[]';")?
 }
 
 priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { StoreError } {

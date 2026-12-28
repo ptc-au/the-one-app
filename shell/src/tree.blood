@@ -106,11 +106,9 @@ fn App.folder_walk(a: App, i: u64, depth: u64, s: Sift, mut y: f32, mut out: Vec
 
 /// Everything over the list of the sidebar, as tall as `draw_rail` makes it.
 pub fn App.tree_top(a: App) -> f32 {
-    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + ROW_H * 2.0 + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
+    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + ROW_H * 3.0 + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
 }
 pub const FILTER_H: f32 = 34.0
-/// The foot of the sidebar, with the line over it.
-const RAIL_FOOT: f32 = 45.0
 
 /// Whether an item can go into a workspace. A Space can't go anywhere, and a folder can't go into itself.
 pub fn App.can_go_in(a: App, id: str, to: str) -> bool {
@@ -126,7 +124,7 @@ pub fn App.drop_folder(a: App, d: TabDrag) -> str {
     let to = ""
     if d.y >= 0.0 && d.y < HEAD_H { to = a.space.clone() } else {
         let top = a.tree_top()
-        if d.y < top || d.y > a.h - RAIL_FOOT { return "" }
+        if d.y < top || d.y > a.h { return "" }
         let y = d.y - top + (match a.scroll_at(rail_tree()) { .Some(x) => x.top, .None => 0.0 })
         for r in a.rail_rows() { if y >= r.y && y < r.y + ROW_H { to = r.folder.clone() } }
     }

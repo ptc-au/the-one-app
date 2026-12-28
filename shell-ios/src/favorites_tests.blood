@@ -99,7 +99,7 @@ test "a Space has its favorites, then everything else in one list with its folde
 test "a finger that stays on a row makes it a favorite, which shows at once and goes back when the server won't" {
     provide { ui.WindowHost } {
         let t = Host.starred(STARRED)
-        t.holds("Done thread", "Done thread", ["Add to Favorites", "Rename", "Move to…", "Archive"], 0)
+        t.holds("Done thread", "Done thread", ["Add to Favorites", "Add to Home", "Rename", "Move to…", "Archive"], 0)
         let body = t.action()
         assert body == "{\"action\":\"thread.favorite\",\"id\":\"done\",\"favorite\":true}" && t.top("Favorites") < t.top("Done thread") && t.top("Done thread") < t.top("Busy thread")
         // Asked once until the server answers.
@@ -107,21 +107,21 @@ test "a finger that stays on a row makes it a favorite, which shows at once and 
         assert t.action().is_empty()
         assert t.world("{\"host\":{\"notice\":\"Viewers can't\",\"failed\":$body}}") && t.world(STARRED) && t.top("Busy thread") < t.top("Done thread")
         // The last favorite takes the heading with it, and it comes back with the next one.
-        t.holds("Best repo", "Best repo", ["Remove from Favorites", "Share", "Move to…"], 0)
+        t.holds("Best repo", "Best repo", ["Remove from Favorites", "Remove from Home", "Share", "Move to…"], 0)
         let body = t.action()
         assert body == "{\"action\":\"thing.favorite\",\"id\":\"star\",\"favorite\":false}" && !t.shows("Favorites") && t.top("Done thread") < t.top("Best repo")
         let none = STARRED.replace("\"favorite\":true", "\"favorite\":false")
         assert t.done(body) && t.world(none) && !t.shows("Favorites")
-        t.holds("claims.db", "claims.db", ["Add to Favorites", "Share", "Move to…"], 0)
+        t.holds("claims.db", "claims.db", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 0)
         let body = t.action()
         assert body == "{\"action\":\"thing.favorite\",\"id\":\"db\",\"favorite\":true}" && t.top("Favorites") < t.top("claims.db") && t.top("claims.db") < t.top("Busy thread")
         let one = none.replace("\"name\":\"claims.db\"", "\"name\":\"claims.db\",\"favorite\":true")
         assert t.done(body) && t.world(one)
         // A thread goes back the same way.
-        t.holds("Kept thread", "Kept thread", ["Add to Favorites", "Rename", "Move to…", "Archive"], 0)
+        t.holds("Kept thread", "Kept thread", ["Add to Favorites", "Add to Home", "Rename", "Move to…", "Archive"], 0)
         let body = t.action()
         assert t.done(body) && t.world(one.replace("\"title\":\"Kept thread\"", "\"title\":\"Kept thread\",\"favorite\":true")) && t.place("Kept thread").0 < t.place("claims.db").0
-        t.holds("Kept thread", "Kept thread", ["Remove from Favorites", "Rename", "Move to…", "Archive"], 0)
+        t.holds("Kept thread", "Kept thread", ["Remove from Favorites", "Remove from Home", "Rename", "Move to…", "Archive"], 0)
         assert t.action() == "{\"action\":\"thread.favorite\",\"id\":\"kept\",\"favorite\":false}" && t.top("claims.db") < t.top("Kept thread")
         assert phone_close(t.h)
     }
@@ -130,11 +130,11 @@ test "a finger that stays on a row makes it a favorite, which shows at once and 
 test "Things have the same menu on the first screen and in a search" {
     provide { ui.WindowHost } {
         let t = Host.starred(STARRED)
-        t.holds("Scratch", "Scratch", ["Add to Favorites", "Share", "Move to…"], 0)
+        t.holds("Scratch", "Scratch", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 0)
         assert t.action().contains("thing.favorite")
         t.tap("Search")
         t.write("claims")
-        t.holds("claims.db", "claims.db", ["Add to Favorites", "Share", "Move to…"], 0)
+        t.holds("claims.db", "claims.db", ["Add to Favorites", "Add to Home", "Share", "Move to…"], 0)
         assert t.action().contains("\"id\":\"db\"")
         assert phone_close(t.h)
     }

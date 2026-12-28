@@ -452,7 +452,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("check", BG))
     out.push(("warning", BAD))
     for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-u-down-left", "arrow-up", "caret-down", "check", "copy", "dots-three", "gear-six", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
-    for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
+    for name in ["arrow-down", "check", "caret-right", "plus", "x"] { out.push((name.clone(), T1)) }
     out.push(("star", STAR))
     out.push(("star", FILL3))
     for name in ["arrows-in-line-vertical", "code", "funnel-simple", "key", "star", "users"] { out.push((name.clone(), T2)) }
@@ -471,7 +471,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
 }
 
 /// Whether an icon is also drawn at 12 points, and not only at 16.
-pub fn drawn_small(name: str, rgb: u32) -> bool { " caret-down caret-right x check plus arrow-up arrow-down ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check") }
+pub fn drawn_small(name: str, rgb: u32) -> bool { " caret-down caret-right x check plus arrow-up arrow-down lock-simple ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check") }
 
 /// One tinted icon as RGBA, cut from the coverage atlas.
 pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32, side: u64) -> Vec<u8> {

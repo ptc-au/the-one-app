@@ -1,0 +1,77 @@
+/// The switcher at the top of the sidebar, and the networks it can go to: every server that this computer signed in to. Their
+/// tokens are never in this list, and stay in a file of their own for each.
+namespace one.shell
+
+/// A server, and what people read.
+@derive(Eq) pub struct Network { server: str, name: str }
+
+/// What a server is called: where it is, without how it gets there.
+pub fn network_name(server: str) -> str { if is_local(server) { "This computer" } else { host_of(server) } }
+
+/// The networks in the file that keeps them. An address that can't be one is left out.
+pub fn networks_in(text: str) -> Vec<Network> {
+    let v = try { std.json.Value.parse("{\"all\":$text}")? } catch { _ => return [] }
+    let out: Vec<Network> = []
+    for x in each(v, "all", |r| (tidy_server(text_at(r, "server")), text_at(r, "name"))) {
+        if x.0.is_empty() || out.any({ y => y.server == x.0 }) { continue }
+        out.push(Network { server: x.0.clone(), name: if x.1.trim().is_empty() { network_name(x.0) } else { x.1.clone() } })
+    }
+    out
+}
+pub fn networks_text(all: Vec<Network>) -> str { "${list_of(["{\"server\":${quoted(x.server)},\"name\":${quoted(x.name)}}" for x in all])}\n" }
+
+/// Remembers the server that this computer is signed in to. Whether that is news.
+pub fn App.add_network(mut a: App) -> bool {
+    if a.server.is_empty() || a.networks.any({ x => x.server == a.server }) { return false }
+    a.networks.push(Network { server: a.server.clone(), name: network_name(a.server) })
+    true
+}
+pub fn App.drop_network(mut a: App, server: str) { a.networks.retain({ x => x.server != server }) }
+
+/// The saved networks that the sign-in screen offers: not the one that it asks a token for.
+fn App.other_networks(a: App) -> Vec<Network> {
+    if a.adding_server { return [] }
+    let asked = tidy_server(a.server_text ?? a.server)
+    [x.clone() for x in a.networks if x.server != a.server && x.server != asked]
+}
+
+/// Goes to another network with the token that this computer has for it. What is on screen stays until that server took it.
+fn App.pick_network(mut a: App, server: str) {
+    a.menu = .None
+    if a.token_busy || (server == a.server && !a.needs_token()) { return }
+    a.token_busy = true
+    a.token_problem = ""
+    a.switching = server.clone()
+    a.todo.push(.UseToken { server: server.clone(), token: "" })
+}
+/// The other network didn't let this computer in. One that wants a new token gets the screen to type it on, and else
+/// everything stays as it was.
+fn App.not_switched(mut a: App, status: u64) {
+    let server = std.mem.take(mut a.switching)
+    if server.is_empty() { return }
+    if status == NO_TOKEN || status == 401 {
+        a.picking_server = true
+        a.adding_server = false
+        a.server_text = .Some(server)
+    } else if !a.needs_token() {
+        a.notice = "${network_name(server)}: ${a.token_problem}"
+        a.token_problem = ""
+    }
+}
+
+/// The rows of the switcher. Networks only show when there is more than one.
+fn switcher_rows(a: App, m: Menu, mut out: Vec<Choice>) {
+    if a.networks.len() > 1 {
+        out.push(Choice { label: "Networks", head: true })
+        for x in a.networks { let on = x.server == a.server; out.push(Choice { label: x.name.clone(), on, mark: .Some(Mark { name: "globe-simple" }), msg: if on { .None } else { .Some(.PickNetwork { server: x.server.clone() }) } }) }
+        out.push(Choice { label: "Spaces", head: true })
+    }
+    let all = a.spaces()
+    for n in 0..all.len() { out.push(Choice { label: a.place(all[n]), on: all[n] == a.space, waits: a.space_waits(all[n]), keys: if n < 9 && all[n] != a.space { "${n + 1}" } else { "" }, mark: .Some(space_mark(a.icon_of(all[n]))), msg: .Some(.PickSpace { id: all[n].clone() }) }) }
+    out.push(with_mark(Mark { name: "plus" }, act("New Space", .Name { kind: SPACE })))
+    // Right where this menu is, so that nothing jumps.
+    let here = a.world.workspace_ix(a.space) is .Some(_) && a.may_change(a.space)
+    if here { out.push(Choice { cut: true, ..with_mark(Mark { name: "pencil-simple" }, act("Space settings", .OpenMenu { menu: Menu { kind: .Workspace, workspace: a.space.clone(), ..m.clone() } })) }) }
+    out.push(Choice { cut: !here, keys: ",", ..with_mark(Mark { name: "gear-six" }, act("App settings", .Show { view: .Settings })) })
+    if a.link != .Demo { out.push(with_mark(Mark { name: "globe-simple" }, act("Add server…", .AddServer))) }
+}

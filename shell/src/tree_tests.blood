@@ -102,7 +102,7 @@ test "the demo starts with a short list: what is in use, and the rest in closed 
     // Every agent has a thread in sight.
     for driver in ["claude-code", "codex", "opencode", "antigravity"] { assert a.world.threads.any({ s => s.workspace == "one" && s.driver == driver }) }
     // All of it fits without scrolling.
-    for r in a.rail_rows() { assert a.tree_top() + r.y + ROW_H < 700.0 - RAIL_FOOT }
+    for r in a.rail_rows() { assert a.tree_top() + r.y + ROW_H < 700.0 }
 }
 
 test "the filter leaves what fits, with the folders on the way to it" {

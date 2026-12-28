@@ -1,0 +1,500 @@
+/// Home: what is on it by itself, the pages someone arranged, turning them, and arranging them.
+namespace one.shell_ios
+
+/// A Space with two widgets and one more from a folder, favorites, and things that are not on Home by themselves.
+const DEN: str = r#"{"user":{"name":"Andre","is_owner":true},"workspaces":[
+ {"id":"den","name":"Den","parent":"","icon":"home"HOME},{"id":"plans","name":"Plans","parent":""},{"id":"trip","name":"Trip","kind":"folder","parent":"den"}],
+"things":[
+ {"id":"fav","workspace":"trip","type":"link","name":"Hotel booking","url":"https://hotel.example.com/x","favorite":true},
+ {"id":"repo","workspace":"den","type":"repo","name":"Best repo","path":"/srv/app"},{"id":"w1","workspace":"den","type":"widget","name":"Weather"},
+ {"id":"app","workspace":"den","type":"server-service","name":"Notes app","url":"/s/notes/"}],
+"members":[],"devices":[],"grants":[],
+"widgets":[
+ {"id":"w1","workspace":"den","title":"Weather","layout":{"type":"column","children":[{"type":"text","text":"Sunny"},{"type":"button","title":"Look again","action":"look"}]}},
+ {"id":"w2","workspace":"trip","title":"Countdown","layout":{"type":"text","text":"12 days"}},
+ {"id":"home:w2","workspace":"den","title":"Countdown","layout":{"type":"text","text":"12 days"}},
+ {"id":"w3","workspace":"trip","title":"Packing list","layout":{"type":"text","text":"Socks"}}],
+"threads":[
+ {"id":"star","workspace":"den","title":"Plan the trip","driver":"codex","status":"idle","favorite":true,"messages":[{"role":"assistant","text":"The flights are booked for the second week of May, and the hotel answers tomorrow."}]},
+ {"id":"plain","workspace":"den","title":"Read me","driver":"codex","status":"idle","messages":[]},
+ {"id":"else","workspace":"plans","title":"Somewhere else","driver":"codex","status":"idle","favorite":true,"messages":[]}]}"#
+fn den(home: str = "") -> str { DEN.replace("HOME", if home.is_empty() { "" } else { ",\"home\":$home" }) }
+/// Three pages, of which the first has a name.
+const PAGES: str = r#"[{"title":"Today","items":[{"id":"star","kind":"thread","size":"wide"},{"id":"repo","kind":"thing","size":"tile"},{"id":"w1","kind":"widget","size":"wide"}]},{"title":"","items":[{"id":"app","kind":"thing","size":"tile"},{"id":"plain","kind":"thread","size":"tall"},{"id":"fav","kind":"thing","size":"tile"}]},{"title":"","items":[{"id":"w3","kind":"widget","size":"wide"}]}]"#
+
+/// A phone that never saved anything, with this Space on screen.
+fn Host.at_home(home: str = "") -> Host needs { ui.WindowHost } {
+    let t = Host { h: phone_open([]) }
+    t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
+    assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"favicons\":[\"fav\"]}}") && t.world(den(home))
+    t
+}
+fn saves(pages: str, id: str = "den") -> str { "{\"action\":\"workspace.home\",\"id\":\"$id\",\"pages\":$pages}" }
+fn item(id: str, kind: str, size: str) -> str { "{\"id\":\"$id\",\"kind\":\"$kind\",\"size\":\"$size\"}" }
+fn Host.page(t: Host) -> str { t.value("Next page") }
+/// The words of the menu that a tap on a handle or a finger that stays opens, "*" after what is on.
+fn Host.lines(t: Host) -> (Vec<str>, i64) {
+    let url = t.url()
+    while url == BUMP_URL { url = t.url() }
+    assert url.starts_with(MENU_URL)
+    let v = std.json.Value.parse(url.replace(MENU_URL, "")) ?? std.json.Value.Null
+    (each(v, "choices", |c| "${text_at(c, "label")}${if flag_at(c, "on") { "*" } else { "" }}"), number_at(v, "n") ?? -1)
+}
+/// Picks the line `word` of the menu that is open.
+fn Host.menu_pick(mut t: Host, word: str) needs { ui.WindowHost } {
+    let (lines, n) = t.lines()
+    let .Some(at) = lines.find_index({ x => x == word }) else { dbg("$lines"); assert false; return }
+    assert t.world("{\"host\":{\"chosen\":$n,\"choice\":$at}}")
+}
+fn Host.stays(mut t: Host, label: str) needs { ui.WindowHost } {
+    let (x, y) = t.find(label) ?? (-1.0, -1.0)
+    assert x > 0.0 && phone_holds(t.h, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    t.hold(label)
+}
+
+test "a phone starts on Home, which has the widgets and favorites of the Space until someone arranges it" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        assert t.chosen("Home") && !t.chosen("Tree") && t.open_space() == "Den" && t.first("Den").1 < 60.0
+        for s in ["Look again", "Plan the trip", "Hotel booking", "Edit Home"] { assert t.shows(s) }
+        assert t.drawn().contains("Sunny") && t.drawn().contains("12 days") && !t.drawn().contains("Socks")
+        // The widgets go first, then the favorites next to each other. One that is in a folder too is there once.
+        let (star, hotel) = (t.place("Plan the trip"), t.place("Hotel booking"))
+        assert t.top("Look again") < star.1 && star.1 == hotel.1 && star.0 == SIDE && star.0 + star.2 + TILE_GAP == hotel.0 && t.count("Countdown") == 1
+        for gone in ["Read me", "Best repo", "Notes app", "Trip", "Favorites", "Somewhere else", "Next page", "Packing list"] { assert !t.shows(gone) }
+        t.tap("Look again")
+        assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"look\"}"
+        t.tap("Hotel booking")
+        assert t.url().contains("https://hotel.example.com/x")
+        t.tap("Plan the trip")
+        assert t.shows("Message") && t.bar().2 == 0.0
+        t.tap("Back")
+        assert t.chosen("Home")
+        // A new favorite is on it at once.
+        assert t.world(den().replace("\"title\":\"Read me\",\"driver\":\"codex\",\"status\":\"idle\"", "\"title\":\"Read me\",\"driver\":\"codex\",\"status\":\"idle\",\"favorite\":true")) && t.shows("Read me")
+        assert phone_close(t.h)
+    }
+}
+
+test "the Tree has everything but the widgets, right from the top, and the phone remembers which of the two was open" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        t.tap("Tree")
+        assert t.chosen("Tree") && !t.chosen("Home") && t.place("Favorites").1 < 90.0
+        for s in ["Plan the trip", "Hotel booking", "Read me", "Best repo", "Notes app", "Trip"] { assert t.shows(s) }
+        for gone in ["Look again", "Edit Home"] { assert !t.shows(gone) }
+        for gone in ["Sunny", "12 days", "Socks"] { assert !t.drawn().contains(gone) }
+        t.tap("Trip")
+        assert t.shows("Back") && !t.drawn().contains("Socks") && !t.drawn().contains("12 days")
+        t.tap("Back")
+        let again = Host { h: phone_open(std.bytes.of_str(t.saved())) }
+        again.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
+        assert again.world(den()) && again.chosen("Tree") && again.shows("Best repo")
+        // Another Space opens the same way.
+        t.visit("Plans")
+        assert t.chosen("Tree") && t.shows("Somewhere else")
+        assert phone_close(t.h) && phone_close(again.h)
+    }
+}
+
+test "a dot on the Tree says that something in this Space waits which Home may not have" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        assert t.dots() == 0 && t.world(asks(den(), "Read me")) && t.value("Tree") == "Needs you" && t.dots() == 1 && t.value("Den") == "Switch Space"
+        t.tap("Tree")
+        assert t.value("Tree").is_empty() && t.value("Read me") == "Needs you" && t.dots() == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "a Home with nothing on it says so, and offers what can go there" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        let bare_one = den().replace("\"id\":\"else\",\"workspace\":\"plans\",\"title\":\"Somewhere else\",\"driver\":\"codex\",\"status\":\"idle\",\"favorite\":true", "\"id\":\"else\",\"workspace\":\"plans\",\"title\":\"Somewhere else\",\"driver\":\"codex\",\"status\":\"idle\"")
+        assert t.world(bare_one)
+        t.visit("Plans")
+        assert t.drawn().contains("Nothing on Home yet") && t.place("Add to Home").3 >= TOUCH && !t.shows("Edit Home")
+        t.tap("Add to Home")
+        assert phone_sheets(t.h) == 1 && t.shows("Somewhere else") && !t.shows("Best repo") && t.disabled("Done") == false
+        // Cancel leaves it as it was.
+        t.tap("Somewhere else")
+        assert t.chosen("Somewhere else")
+        t.tap("Cancel")
+        assert t.action().is_empty() && t.shows("Add to Home")
+        t.tap("Add to Home")
+        assert !t.chosen("Somewhere else")
+        t.tap("Somewhere else")
+        t.tap("Done")
+        assert t.action() == saves("[{\"title\":\"\",\"items\":[${item("else", "thread", "tile")}]}]", "plans") && phone_sheets(t.h) == 0 && t.shows("Somewhere else") && t.shows("Edit Home")
+        assert phone_close(t.h)
+    }
+}
+
+test "arranged pages show what is on each, large and small, and skip what is gone" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        let wide = t.place("Plan the trip")
+        assert t.shows("Today") && wide.0 == SIDE && wide.2 == 390.0 - SIDE * 2.0 && wide.3 == HOME_WIDE && t.place("Best repo").2 < wide.2 / 2.0 && t.top("Best repo") < t.top("Look again")
+        assert t.drawn().contains("The flights are booked") && !t.shows("Notes app") && !t.shows("Hotel booking") && t.page() == "Page 1 of 3" && t.disabled("Previous page") && !t.disabled("Next page")
+        t.tap("Next page")
+        // The high one has the second column to itself, next to two small ones.
+        let (app, plain, hotel) = (t.place("Notes app"), t.place("Read me"), t.place("Hotel booking"))
+        assert t.page() == "Page 2 of 3" && !t.shows("Today") && app.0 == hotel.0 && app.1 == plain.1 && plain.0 > app.0 + app.2 && plain.3 == app.3 * 2.0 + TILE_GAP && hotel.1 + hotel.3 == plain.1 + plain.3
+        t.tap("Next page")
+        assert t.page() == "Page 3 of 3" && t.drawn().contains("Socks") && t.disabled("Next page") && !t.disabled("Previous page")
+        t.tap("Previous page")
+        assert t.page() == "Page 2 of 3"
+        // Home again goes to the first page.
+        t.tap("Home")
+        assert t.page() == "Page 1 of 3"
+        // One that was deleted leaves no hole, and a thread that was archived neither.
+        t.update(.ArchiveRow { thread: "star" })
+        t.frame()
+        assert !t.shows("Plan the trip") && t.world(den(PAGES).replace("\"id\":\"repo\",\"workspace\"", "\"id\":\"other\",\"workspace\"")) && !t.shows("Best repo") && t.shows("Look again")
+        // Someone else took the last pages away.
+        t.tap("Next page")
+        t.tap("Next page")
+        assert t.world(den("[{\"title\":\"Only\",\"items\":[{\"id\":\"app\",\"kind\":\"thing\",\"size\":\"tile\"}]}]")) && t.shows("Only") && t.shows("Notes app") && !t.shows("Next page")
+        assert phone_close(t.h)
+    }
+}
+
+/// A finger that goes down on `on` and moves `by` points sideways, and lets go at `speed`.
+fn Host.turns(mut t: Host, on: str, by: i32, speed: i32) needs { ui.WindowHost } {
+    let (x, y) = t.find(on) ?? (0.0, 0.0)
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    assert phone_slides(t.h)
+    for _ in 0..4 { t.send(EV_SLIDE, by * 4, 0, "") }
+    t.send(EV_SLIDE, speed, 1, "")
+    t.send(ui.engine.EV_BLUR, 0, 0, "")
+    t.frame()
+}
+
+test "a finger turns the pages, far or fast enough" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        t.turns("Plan the trip", -200, 0)
+        assert t.page() == "Page 2 of 3" && !phone_deep(t.h) && t.url().is_empty()
+        t.turns("Notes app", -30, -600)
+        assert t.page() == "Page 3 of 3"
+        // There is none after the last, a little does nothing, and neither does one that turns around.
+        t.turns("Next page", -300, -900)
+        t.turns("Next page", 60, 0)
+        t.turns("Next page", 200, -900)
+        assert t.page() == "Page 3 of 3" && t.open_space() == "Den"
+        t.turns("Next page", 60, 500)
+        assert t.page() == "Page 2 of 3"
+        // The bar under them still goes to the next Space, which starts on its first page.
+        t.flicks(-80, 0)
+        assert t.open_space() == "Plans" && !t.shows("Next page")
+        t.flicks(80, 0)
+        assert t.open_space() == "Den" && t.page() == "Page 1 of 3"
+        // One page has nothing to turn to, and the Tree isn't a page.
+        t.tap("Tree")
+        let (x, y) = t.find("Best repo") ?? (0.0, 0.0)
+        t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+        assert !phone_slides(t.h)
+        t.send(ui.engine.EV_BLUR, 0, 0, "")
+        t.tap("Home")
+        assert t.world(den())
+        let (x, y) = t.find("Plan the trip") ?? (0.0, 0.0)
+        t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+        assert !phone_slides(t.h)
+        assert phone_close(t.h)
+    }
+}
+
+test "a page follows the finger with the next one beside it, and goes the rest of the way by itself" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        let (x, y, w, _) = t.place("Best repo")
+        t.moving(ui.engine.EV_DOWN, ((x + 20.0) * 16.0).to_i32(), ((y + 20.0) * 16.0).to_i32())
+        assert phone_slides(t.h)
+        t.moving(EV_SLIDE, -100 * 16, 0)
+        // What is off the screen of a page doesn't count, so the first one gets narrower.
+        let (sx, _, sw, _) = t.place("Best repo")
+        assert sx + sw == x + w - 100.0 && t.place("Notes app").0 == 390.0 - 100.0 + SIDE
+        t.moving(EV_SLIDE, -80 * 16, 0)
+        t.moving(EV_SLIDE, 0, 1)
+        assert t.page() == "Page 2 of 3"
+        let last = t.place("Notes app").0
+        assert last > SIDE && last < 390.0 - 100.0
+        for _ in 0..60 { t.moving(ui.engine.EV_TICK, 0, 0); let now = t.place("Notes app").0; assert now <= last && now >= SIDE; last = now }
+        assert last == SIDE && !t.shows("Best repo")
+        // Past the first page it gives way a little, and comes back.
+        t.tap("Home")
+        t.moving(ui.engine.EV_DOWN, 100 * 16, 200 * 16)
+        assert phone_slides(t.h)
+        t.moving(EV_SLIDE, 100 * 16, 0)
+        let by = t.place("Best repo").0 - x
+        assert by > 10.0 && by < 60.0
+        // The system took the finger away.
+        t.moving(EV_SLIDE, 0, 2)
+        for _ in 0..60 { t.moving(ui.engine.EV_TICK, 0, 0) }
+        assert t.place("Best repo").0 == x && t.page() == "Page 1 of 3"
+        // The dots turn it the same way, and another finger finds it in its place.
+        let (nx, ny) = t.find("Next page") ?? (0.0, 0.0)
+        t.moving(ui.engine.EV_DOWN, (nx * 16.0).to_i32(), (ny * 16.0).to_i32())
+        t.moving(ui.engine.EV_UP, (nx * 16.0).to_i32(), (ny * 16.0).to_i32())
+        assert t.place("Notes app").0 > SIDE
+        t.moving(ui.engine.EV_DOWN, 100 * 16, 700 * 16)
+        assert t.place("Notes app").0 == SIDE
+        assert phone_close(t.h)
+    }
+}
+
+test "Edit Home adds, removes and moves, and only Done saves it" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 1000 * 16, "")
+        t.tap("Edit Home")
+        assert phone_sheets(t.h) == 1 && t.shows("Today") && t.shows("Page 2") && t.shows("Remove Page 2") && t.shows("New page") && t.shows("Reset Home")
+        t.tap("Remove 'Best repo' from Home")
+        assert !t.shows("Remove 'Best repo' from Home")
+        // Cancel forgets it.
+        t.tap("Cancel")
+        assert t.action().is_empty() && t.shows("Best repo")
+        // Done without a change asks nothing of the server.
+        t.tap("Edit Home")
+        t.tap("Done")
+        assert t.action().is_empty() && phone_sheets(t.h) == 0
+        t.tap("Edit Home")
+        t.tap("Remove 'Best repo' from Home")
+        t.tap("Arrange 'Plan the trip'")
+        assert t.lines().0 == ["Move down", "Move to Page 2", "Move to Page 3", "Small", "Wide*", "Tall"]
+        t.tap("Arrange 'Plan the trip'")
+        t.menu_pick("Move down")
+        assert t.top("Arrange 'Weather'") < t.top("Arrange 'Plan the trip'")
+        t.tap("Arrange 'Weather'")
+        // A widget is as high as it needs to be.
+        assert t.lines().0 == ["Move down", "Move to Page 2", "Move to Page 3", "Small", "Wide*"]
+        t.tap("Arrange 'Plan the trip'")
+        t.menu_pick("Small")
+        t.tap("Arrange 'Plan the trip'")
+        t.menu_pick("Move to Page 2")
+        t.tap("Remove Page 3")
+        assert !t.shows("Page 3")
+        t.tap("Done")
+        assert t.action() == saves("[{\"title\":\"Today\",\"items\":[${item("w1", "widget", "wide")}]},{\"title\":\"\",\"items\":[${item("app", "thing", "tile")},${item("plain", "thread", "tall")},${item("fav", "thing", "tile")},${item("star", "thread", "tile")}]}]") && t.action().is_empty()
+        // It shows before the server has answered.
+        assert t.page() == "Page 1 of 2" && !t.shows("Best repo") && !t.shows("Plan the trip")
+        t.tap("Next page")
+        assert t.shows("Plan the trip")
+        assert phone_close(t.h)
+    }
+}
+
+test "a new page gets what is picked in the Space, and an empty one isn't kept" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        t.tap("Edit Home")
+        assert t.shows("Page 1") && !t.shows("Remove Page 1") && !t.shows("Reset Home")
+        t.tap("New page")
+        t.tap("New page")
+        t.tap("Add to Page 2")
+        assert phone_sheets(t.h) == 2 && t.shows("Add to Home") && t.shows("Widgets") && t.shows("Threads") && t.shows("Things") && !t.shows("Cancel")
+        // What is on any page has its mark. A widget is not a Thing as well, and another Space has no part in this.
+        assert t.chosen("Weather") && t.chosen("Plan the trip") && !t.chosen("Read me") && t.count("Weather") == 1 && t.count("Countdown") == 1 && !t.shows("Somewhere else")
+        t.tap("Search this Space")
+        assert t.field().contains("\"label\":\"Search this Space\"")
+        t.write("pack")
+        assert t.shows("Packing list") && !t.shows("Read me") && !t.shows("Threads")
+        t.tap("Packing list")
+        t.write("nothing like it")
+        assert t.drawn().contains("Nothing matches")
+        t.tap("Clear search")
+        t.tap("Read me")
+        t.tap("Hotel booking")
+        assert t.chosen("Packing list") && t.chosen("Read me") && !t.chosen("Hotel booking")
+        // While a finger slides it away, what is under it shows.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Edit Home") && t.world("{\"host\":{\"peek\":false}}")
+        t.tap("Done")
+        assert phone_sheets(t.h) == 1 && t.action().is_empty() && t.top("Page 2") < t.top("Arrange 'Packing list'") && t.top("Arrange 'Packing list'") < t.top("Arrange 'Read me'")
+        t.tap("Done")
+        assert t.action() == saves("[{\"title\":\"\",\"items\":[${item("w1", "widget", "wide")},${item("w2", "widget", "wide")},${item("star", "thread", "tile")}]},{\"title\":\"\",\"items\":[${item("w3", "widget", "wide")},${item("plain", "thread", "tile")}]}]")
+        assert t.page() == "Page 1 of 2"
+        // Reset brings back the one that follows the favorites.
+        t.tap("Edit Home")
+        t.to_end()
+        t.tap("Reset Home")
+        assert !t.shows("Page 2") && !t.shows("Reset Home")
+        t.tap("Done")
+        assert t.action() == saves("[]") && t.shows("Hotel booking") && !t.shows("Next page")
+        assert phone_close(t.h)
+    }
+}
+
+test "Home can be left empty, and one the server doesn't take comes back" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        t.tap("Edit Home")
+        for s in ["Weather", "Countdown", "Plan the trip", "Hotel booking"] { t.tap("Remove '$s' from Home") }
+        t.tap("Done")
+        let body = t.action()
+        // Not the same as one that was never arranged.
+        assert body == saves("[{\"title\":\"\",\"items\":[]}]") && t.drawn().contains("Nothing on Home yet")
+        assert t.world("{\"host\":{\"notice\":\"You can't change this Space\",\"failed\":$body}}") && t.world(den()) && t.shows("Plan the trip") && t.shows("You can't change this Space")
+        // While the server is away, the sheet stays open with what was done.
+        t.tap("Edit Home")
+        t.tap("Remove 'Weather' from Home")
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.tap("Done")
+        assert t.action().is_empty() && phone_sheets(t.h) == 1 && t.shows("Couldn't reach the server") && !t.shows("Arrange 'Weather'")
+        // The Space goes while the sheet is open.
+        assert t.world("{\"host\":{\"link\":\"live\"}}") && t.world(den().replace("{\"id\":\"den\",\"name\":\"Den\",\"parent\":\"\",\"icon\":\"home\"},", "").replace("\"den\"", "\"plans\"")) && phone_sheets(t.h) == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "what this person can't see stays on Home for the others" {
+    provide { ui.WindowHost } {
+        let hidden = item("secret", "thing", "tile")
+        let t = Host.at_home("[{\"title\":\"\",\"items\":[${item("app", "thing", "tile")},$hidden,${item("plain", "thread", "tile")}]}]")
+        t.tap("Edit Home")
+        t.tap("Arrange 'Read me'")
+        t.menu_pick("Move up")
+        t.tap("Done")
+        assert t.action() == saves("[{\"title\":\"\",\"items\":[${item("plain", "thread", "tile")},${item("app", "thing", "tile")},$hidden]}]")
+        assert phone_close(t.h)
+    }
+}
+
+/// Puts a finger on the handle of `label` and moves it down by `by` points, without letting go.
+fn Host.drags(mut t: Host, label: str, by: i32) needs { ui.WindowHost } {
+    let (x, y) = t.find("Arrange '$label'") ?? (0.0, 0.0)
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    // The sheet stays where it is.
+    assert !phone_lowers(t.h)
+    for _ in 0..8 { t.send(ui.engine.EV_SCROLL, 0, by * 2, "") }
+}
+fn Host.lets_go(mut t: Host) needs { ui.WindowHost } { t.send(EV_LIFT, 0, 0, ""); t.send(ui.engine.EV_BLUR, 0, 0, ""); t.frame() }
+
+test "a row of Edit Home is dragged by its handle, also to another page" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        t.tap("Edit Home")
+        let was = [t.top("Arrange '$s'") for s in ["Plan the trip", "Best repo", "Weather"]]
+        t.drags("Plan the trip", 60)
+        // The others make room at once, and the one that is held has no handle of its own.
+        assert !t.shows("Arrange 'Plan the trip'") && t.drawn().contains("Plan the trip") && t.top("Arrange 'Best repo'") == was[0] && t.top("Arrange 'Weather'") == was[2]
+        t.lets_go()
+        assert t.top("Arrange 'Plan the trip'") == was[1]
+        while !t.url().is_empty() { }
+        // It goes on without the finger, which moves nothing any more.
+        t.now += 16_666_667
+        t.last = phone_event(t.h, ui.engine.EV_SCROLL, ui.engine.WHEEL_MOMENTUM_MASK, 900, 40 * 16, t.now, true, [])
+        assert t.top("Arrange 'Plan the trip'") == was[1] && t.top("Arrange 'Weather'") == was[2]
+        // All the way back up.
+        t.drags("Plan the trip", -200)
+        t.lets_go()
+        assert t.top("Arrange 'Plan the trip'") == was[0]
+        // Past the name of the next page.
+        t.drags("Weather", 120)
+        t.lets_go()
+        assert t.top("Arrange 'Weather'") > t.top("Page 2")
+        t.tap("Done")
+        assert t.action() == saves("[{\"title\":\"Today\",\"items\":[${item("star", "thread", "wide")},${item("repo", "thing", "tile")}]},{\"title\":\"\",\"items\":[${item("w1", "widget", "wide")},${item("app", "thing", "tile")},${item("plain", "thread", "tall")},${item("fav", "thing", "tile")}]},{\"title\":\"\",\"items\":[${item("w3", "widget", "wide")}]}]")
+        assert phone_close(t.h)
+    }
+}
+
+test "a row that is held at the end of the list scrolls it" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home(PAGES)
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 420 * 16, "")
+        t.update(.EditHome)
+        t.frame()
+        t.drags("Plan the trip", 330)
+        for _ in 0..120 { t.frame() }
+        assert t.shows("New page")
+        t.lets_go()
+        t.tap("Done")
+        // It went to the end of the last page.
+        assert t.action().ends_with("{\"title\":\"\",\"items\":[${item("w3", "widget", "wide")},${item("star", "thread", "wide")}]}]}")
+        assert phone_close(t.h)
+    }
+}
+
+test "a finger that stays puts something on Home or takes it off" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        t.stays("Plan the trip")
+        assert t.lines().0 == ["Remove from Home", "Edit Home", "Remove from Favorites", "Rename", "Move to…", "Archive"]
+        t.stays("Plan the trip")
+        t.menu_pick("Remove from Home")
+        assert t.action() == saves("[{\"title\":\"\",\"items\":[${item("w1", "widget", "wide")},${item("w2", "widget", "wide")},${item("fav", "thing", "tile")}]}]") && !t.shows("Plan the trip")
+        // It is still a favorite.
+        t.tap("Tree")
+        assert t.shows("Plan the trip") && t.top("Favorites") < t.top("Plan the trip")
+        t.stays("Plan the trip")
+        t.menu_pick("Add to Home")
+        assert t.action().ends_with("${item("fav", "thing", "tile")},${item("star", "thread", "tile")}]}]}") && t.drawn().contains("Added to Home")
+        t.stays("Read me")
+        t.menu_pick("Add to Home")
+        assert t.action().ends_with("${item("star", "thread", "tile")},${item("plain", "thread", "tile")}]}]}") && t.drawn().contains("Added to Home")
+        t.stays("Read me")
+        t.menu_pick("Remove from Home")
+        assert !t.action().contains("plain")
+        // Between what is on Home, it opens the sheet for that.
+        t.tap("Home")
+        t.send(EV_HOLD, 4 * 16, 300 * 16, "")
+        t.frame()
+        assert phone_sheets(t.h) == 1 && t.shows("New page")
+        t.tap("Cancel")
+        // A widget is a Thing too, or only what a folder also shows here.
+        while !t.url().is_empty() { }
+        let (_, y) = t.find("Look again") ?? (0.0, 0.0)
+        t.send(EV_HOLD, 300 * 16, ((y - 40.0) * 16.0).to_i32(), "")
+        assert t.lines().0 == ["Remove from Home", "Edit Home", "Add to Favorites", "Share", "Move to…"]
+        let (_, y, _, h) = t.place("Look again")
+        t.send(EV_HOLD, 300 * 16, ((y + h + 40.0) * 16.0).to_i32(), "")
+        t.menu_pick("Remove from Home")
+        assert !t.action().contains("w2") && !t.drawn().contains("12 days")
+        assert phone_close(t.h)
+    }
+}
+
+test "what was just made shows, because the Tree has everything" {
+    provide { ui.WindowHost } {
+        let t = Host.at_home()
+        t.creates(1)
+        t.tap("Folder name")
+        t.write("Receipts")
+        t.tap("Create folder")
+        let body = t.action()
+        assert t.chosen("Home") && t.world("{\"host\":{\"done\":$body,\"made\":\"new\"}}") && t.chosen("Tree")
+        assert phone_close(t.h)
+    }
+}
+
+test "Home and its sheets fit every phone and text size, with everything large enough for a finger" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                let t = Host.at_home(PAGES)
+                assert t.world("{\"host\":{\"text_scale\":$scale,\"home_h\":34}}")
+                t.send(ui.engine.EV_RESIZE, w * 16, 844 * 16, "")
+                let wide = w.to_f32()
+                let bar = t.bar()
+                for s in ["Previous page", "Next page"] { let at = t.place(s); assert at.2 >= TOUCH && at.3 >= TOUCH && at.1 >= bar.1 && at.1 + at.3 <= t.place("Home").1 && apart(at, t.place("Tree")) }
+                for on in [["Plan the trip", "Best repo", "Look again"], ["Notes app", "Read me", "Hotel booking"]] {
+                    if on[0] == "Notes app" { t.tap("Next page") }
+                    let all = [t.place(s) for s in on]
+                    for i in 0..all.len() {
+                        assert all[i].0 >= SIDE && all[i].0 + all[i].2 <= wide - SIDE + 0.1 && all[i].2 >= TOUCH && all[i].3 >= TOUCH
+                        for k in 0..i { assert apart(all[i], all[k]) }
+                        if scale != "1.0" && on[i] != "Look again" { assert all[i].2 == wide - SIDE * 2.0 }
+                    }
+                }
+                t.to_end()
+                assert t.place("Edit Home").1 + t.place("Edit Home").3 <= bar.1 && t.place("Edit Home").3 >= TOUCH
+                t.tap("Edit Home")
+                let rows = ["Remove 'Plan the trip' from Home", "Arrange 'Plan the trip'", "Remove Today", "Add to Today", "Done", "Cancel"]
+                for i in 0..rows.len() { let at = t.place(rows[i]); assert at.2 >= TOUCH && at.3 >= TOUCH && at.0 >= 0.0 && at.0 + at.2 <= wide + 0.1; for k in 0..i { assert apart(at, t.place(rows[k])) } }
+                t.tap("Add to Today")
+                for s in ["Weather", "Search this Space", "Done"] { let at = t.place(s); assert at.3 >= TOUCH && at.0 >= 0.0 && at.0 + at.2 <= wide }
+                assert phone_close(t.h)
+            }
+        }
+    }
+}

@@ -301,8 +301,10 @@ fn App.go_to_space(mut a: App, id: str) {
 pub fn App.waits_in(a: App, id: str) -> bool {
     a.world.threads.any({ s => needs_you(s) && a.world.inside(s.workspace, id) }) || a.world.things.any({ t => a.world.waits(t) && a.world.inside(a.thing_home(t), id) })
 }
-/// Whether something in another Space waits.
+/// Whether this is another Space, and something in it waits.
 pub fn App.space_waits(a: App, id: str) -> bool { id != a.space && a.waits_in(id) }
+/// Whether something waits that the sidebar doesn't show.
+pub fn App.other_waits(a: App) -> bool { a.spaces().any({ id => a.space_waits(id) }) }
 
 // --- What the sidebar lists ---
 

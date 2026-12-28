@@ -4,8 +4,8 @@ namespace one.shell
 pub struct Failure { pub message: str }
 
 /// `role` is what the person may do in it, whichever way they got that. An older Core doesn't say.
-/// `icon` is one of `SPACE_ICONS`, or empty for the first letter of its name.
-pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str = "", icon: str = "" }
+/// `icon` is one of `SPACE_ICONS`, or empty for the usual one. `home` is what is on its Home, or empty when nobody chose that yet.
+pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str = "", icon: str = "", home: Vec<HomePage> = [] }
 /// `path` is the folder of a checkout. `rev` is which revision of the Thing this `toml` is.
 pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool
     /// Whether it has a screen written in Blood, which the Shell can run itself. As a web page it is at `url`.
@@ -346,7 +346,7 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         groups: read_groups(v)
         has_groups: v.get_first_view("groups") is .Some(_)
         workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role"), icon: text_at(r, "icon")
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role"), icon: text_at(r, "icon"), home: home_in(r, "home")
         })
         invites: each(v, "invites", |r| Invite { id: text_at(r, "id"), workspace: text_at(r, "workspace"), role: text_at(r, "role"), by: text_at(r, "by"), expires_at: count_at(r, "expires_at"), link: text_at(r, "link") })
         things: each(v, "things", |r| Thing {
@@ -497,6 +497,7 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         }
         "workspace.rename" => for x in mut w.workspaces { if x.id == id { x.name = text_at(action, "name") } }
         "workspace.icon" => for x in mut w.workspaces { if x.id == id { x.icon = text_at(action, "icon") } }
+        "workspace.home" => for x in mut w.workspaces { if x.id == id { x.home = home_in(action, "pages") } }
         "thing.rename" => for t in mut w.things { if t.id == id { t.name = text_at(action, "name") } }
         "workspace.delete" => {
             let gone = [x.id.clone() for x in w.workspaces if w.inside(x.id, id)]

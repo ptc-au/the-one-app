@@ -1,4 +1,4 @@
-/// The first screen with one Space at a time, and the bar with the Spaces that floats over it.
+/// The first screen with one Space at a time, the bar at its end, and the way to the other Spaces.
 namespace one.shell_ios
 
 /// Seven Spaces, of which only two have an icon. "Work" has a favorite of its own, one in a folder and one deeper down,
@@ -17,7 +17,7 @@ const SEVEN: str = r#"{"user":{"name":"Andre","is_owner":true},"workspaces":[
  {"id":"deep","workspace":"claims","title":"Match receipts","driver":"claude-code","status":"running","favorite":true,"messages":[]},
  {"id":"plain","workspace":"work","title":"Read me","driver":"codex","status":"idle","messages":[]},
  {"id":"trip","workspace":"plans","title":"Book the flights","driver":"codex","status":"idle","messages":[]}]}"#
-/// The same with only as many Spaces as the bar has room for.
+/// The same with only three Spaces.
 fn three() -> str { SEVEN.replace("{\"id\":\"d\",\"name\":\"Élan\",\"parent\":\"\"},{\"id\":\"e\",\"name\":\"Everything about the garden and the shed\",\"parent\":\"\"},{\"id\":\"f\",\"name\":\"Far\",\"parent\":\"\"},{\"id\":\"g\",\"name\":\"Gone fishing\",\"parent\":\"\"},", "") }
 /// The thread `title` waits for an answer.
 fn asks(json: str, title: str) -> str {
@@ -38,11 +38,11 @@ fn Host.bar(t: Host) -> (f32, f32, f32, f32) {
     std.hot.box_put<Phone>(t.h, move p)
     found
 }
-/// The place of the glass around the Spaces, or no width when it isn't there.
-fn Host.pill(t: Host) -> (f32, f32, f32, f32) {
+/// The place of the box around the two tabs, or no width when it isn't there.
+fn Host.tabs(t: Host) -> (f32, f32, f32, f32) {
     let p = std.hot.box_take<Phone>(t.h)
     let found = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
-    for s in p.surface.window.slab.shown.surfaces { if s.slot_id == PILL_SLOT { found = (s.rect.x, s.rect.y, s.rect.w, s.rect.h) } }
+    for s in p.surface.window.slab.shown.surfaces { if s.slot_id == TABS_SLOT { found = (s.rect.x, s.rect.y, s.rect.w, s.rect.h) } }
     std.hot.box_put<Phone>(t.h, move p)
     found
 }
@@ -69,27 +69,6 @@ fn Host.to_end(mut t: Host) needs { ui.WindowHost } {
 }
 fn apart(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool { a.0 + a.2 <= b.0 + 0.1 || b.0 + b.2 <= a.0 + 0.1 || a.1 + a.3 <= b.1 + 0.1 || b.1 + b.3 <= a.1 + 0.1 }
 
-test "one tap on the bar goes to another Space" {
-    provide { ui.WindowHost } {
-        let t = Host.docks(three())
-        assert t.first("Work").1 < 60.0 && t.shows("Read me") && t.shows("Claims") && t.chosen("Work") && !t.chosen("Plans") && !t.chosen("family")
-        for other in ["Book the flights", "Hotel booking", "All Spaces"] { assert !t.shows(other) }
-        // Every Space in the bar shows an icon (defaulting to square.stack when unset), never a letter.
-        assert t.has_icon("paperplane", "$T1") && t.has_icon("cup.and.saucer", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK) && t.shows("Search") && !t.shows("New Space") && !t.has_icon("plus", "$T1")
-        let (_, y, _, _) = t.bar()
-        t.tap("Plans")
-        assert t.first("Plans").1 < 60.0 && t.shows("Book the flights") && t.shows("Hotel booking") && t.chosen("Plans") && !t.chosen("Work")
-        for other in ["Read me", "Claims", "Favorites", "Back"] { assert !t.shows(other) }
-        assert !phone_deep(t.h) && t.bar().1 == y && t.saved().contains("\"workspace\":\"plans\"")
-        // It is the one that opens next time, also when it has nothing that waits.
-        let again = Host.open(t.saved())
-        assert again.world(three()) && again.open_space() == "Plans"
-        t.tap("family")
-        assert t.shows("Nothing in this Space yet") && t.first("family").1 < 60.0
-        assert phone_close(t.h) && phone_close(again.h)
-    }
-}
-
 test "the first Space to open is one where something waits, and one that is gone makes room for it" {
     provide { ui.WindowHost } {
         let t = Host.docks(SEVEN)
@@ -105,43 +84,6 @@ test "the first Space to open is one where something waits, and one that is gone
     }
 }
 
-test "a blue dot is on a Space where something waits, but not on the open one" {
-    provide { ui.WindowHost } {
-        let t = Host.docks(three())
-        assert t.dots() == 0 && t.value("Plans").is_empty()
-        assert t.world(asks(three(), "Book the flights")) && t.dots() == 1 && t.value("Plans") == "Needs you" && t.value("Work").is_empty()
-        t.tap("Plans")
-        assert t.dots() == 0 && t.value("Book the flights") == "Needs you" && t.value("Work").is_empty()
-        assert t.world(asks(three(), "Read me")) && t.dots() == 1 && t.value("Work") == "Needs you"
-        assert phone_close(t.h)
-    }
-}
-
-test "with many Spaces the last place opens the sheet with all of them" {
-    provide { ui.WindowHost } {
-        let t = Host.docks(SEVEN)
-        for s in ["Work", "family", "Plans", "Élan", "All Spaces"] { assert t.shows(s) }
-        assert !t.shows("Far") && !t.shows("Gone fishing") && !t.chosen("All Spaces") && t.dots() == 0
-        // One of those that have no place in the bar waits.
-        let waits = asks(SEVEN, "Book the flights").replace("\"id\":\"trip\",\"workspace\":\"plans\"", "\"id\":\"trip\",\"workspace\":\"f\"")
-        assert t.world(waits) && t.dots() == 1 && t.value("All Spaces") == "Needs you"
-        t.tap("All Spaces")
-        assert phone_sheets(t.h) == 1 && t.shows("New Space") && t.chosen("Work") && !t.chosen("Far") && t.value("Far") == "Needs you"
-        assert t.has_icon("checkmark", "$T1") && t.top("Work") < t.top("family") && t.top("Far") < t.top("Gone fishing")
-        t.tap("Far")
-        assert phone_sheets(t.h) == 0 && t.open_space() == "Far" && t.shows("Book the flights") && t.chosen("All Spaces") && t.dots() == 0
-        t.tap("All Spaces")
-        // Its name isn't cut off on a narrow phone with large text, and a long one of a Space stays in its row.
-        assert t.world("{\"host\":{\"text_scale\":2}}")
-        t.send(ui.engine.EV_RESIZE, 320 * 16, 760 * 16, "")
-        assert t.shows("Spaces") && t.shows("Done")
-        for s in ["Work", "Everything about the garden and the shed", "Far"] { let (x, _, w, h) = t.place(s); assert x >= 0.0 && x + w <= 320.0 && h >= TOUCH }
-        t.tap("New Space")
-        assert t.shows("Create Space") && !t.shows("Inside")
-        assert phone_close(t.h)
-    }
-}
-
 test "a new Space is made from the menu next to New thread, and opens when it is there" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
@@ -152,7 +94,7 @@ test "a new Space is made from the menu next to New thread, and opens when it is
         let body = t.action()
         assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}" && t.open_space() == "Work"
         assert t.world("{\"host\":{\"done\":$body,\"made\":\"trips\"}}")
-        assert t.world(three().replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\"},")) && t.open_space() == "Trips" && t.chosen("Trips")
+        assert t.world(three().replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\"},")) && t.open_space() == "Trips" && t.first("Trips").1 < 60.0
         assert phone_close(t.h)
     }
 }
@@ -162,7 +104,7 @@ test "favorites from every folder of the Space are tiles at its top" {
         let t = Host.docks(three())
         let (deep, long, db) = (t.place("Match receipts"), t.place("A favorite with quite a long name to it"), t.place("old.db"))
         // Two next to each other, then the third.
-        assert t.top("Settings") < t.top("Favorites") && t.top("Favorites") < deep.1 && long.1 == deep.1 && deep.0 + deep.2 <= long.0 && db.0 == deep.0 && db.1 >= long.1 + long.3
+        assert t.top("Space settings") < t.top("Favorites") && t.top("Favorites") < deep.1 && long.1 == deep.1 && deep.0 + deep.2 <= long.0 && db.0 == deep.0 && db.1 >= long.1 + long.3
         assert deep.0 == SIDE && long.0 + long.2 == 390.0 - SIDE && db.1 + db.3 < t.top("Read me") && t.top("Read me") < t.top("Best repo") && t.top("Best repo") < t.top("Claims") && !t.shows("Folders")
         // Its own ones are not in the list as well.
         assert t.count("A favorite with quite a long name to it") == 1 && t.value("Match receipts") == "Working"
@@ -171,111 +113,12 @@ test "favorites from every folder of the Space are tiles at its top" {
         t.tap("Back")
         assert t.open_space() == "Work" && t.shows("Favorites")
         // The menu of a tile, which has no Archive button behind it.
-        t.holds("old.db", "old.db", ["Remove from Favorites", "Share", "Move to…"], 0)
+        t.holds("old.db", "old.db", ["Remove from Favorites", "Remove from Home", "Share", "Move to…"], 0)
         assert t.action() == "{\"action\":\"thing.favorite\",\"id\":\"db\",\"favorite\":false}" && !t.shows("old.db")
         let (x, y) = t.find("Match receipts") ?? (0.0, 0.0)
         t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
         assert !phone_slides(t.h)
         t.send(ui.engine.EV_BLUR, 0, 0, "")
-        assert phone_close(t.h)
-    }
-}
-
-test "everything has its own place and is large enough for a finger, at every width and text size" {
-    provide { ui.WindowHost } {
-        for w in [320i32, 375, 390, 430] {
-            for scale in ["1.0", "1.5", "2.0"] {
-                for json in [SEVEN.clone(), three()] {
-                    let t = Host.docks(json)
-                    assert t.world(asks(json, "Book the flights"))
-                    t.send(ui.engine.EV_RESIZE, w * 16, 760 * 16, "")
-                    assert t.world("{\"host\":{\"text_scale\":$scale}}")
-                    t.send(ui.engine.EV_RESIZE, w * 16, 760 * 16, "")
-                    let wide = w.to_f32()
-                    let bar = t.bar()
-                    assert bar.0 == 12.0 && bar.2 == wide - 24.0 && bar.1 + bar.3 <= 760.0 - DOCK_UP
-                    // The bar is as wide as its Spaces, with every button in it and none over another.
-                    let pill = t.pill()
-                    let names = [x.clone() for x in ["Work", "family", "Plans", "Élan", "Everything about the garden and the shed", "Far", "Gone fishing", "All Spaces"] if t.within(x, pill)]
-                    assert names.len() >= 3 && names.contains("All Spaces") == json.contains("Gone fishing")
-                    let orb = t.place("Search")
-                    assert pill.0 == bar.0 && orb.2 == bar.3 && orb.3 == bar.3 && std.f32.abs(orb.0 + orb.2 - (wide - DOCK_SIDE)) < 0.1 && pill.0 + pill.2 + DOCK_APART <= orb.0 + 0.1
-                    if !json.contains("Gone fishing") { assert pill.2 <= 3.0 * DOCK_EACH * bar.3 / DOCK_H + 2.0 * (DOCK_GAP + DOCK_PAD) + 0.1 }
-                    let places = [t.place(s) for s in names]
-                    for i in 0..places.len() {
-                        let at = places[i]
-                        assert at.2 >= TOUCH && at.3 >= TOUCH && at.0 >= pill.0 && at.0 + at.2 <= pill.0 + pill.2 + 0.1 && at.1 >= bar.1 && at.1 + at.3 <= bar.1 + bar.3
-                        for k in 0..i { assert apart(at, places[k]) }
-                    }
-                    // The header and the favorites.
-                    let title = t.first("Work")
-                    let top = [title, t.place("New thread"), t.place("Create"), t.place("Space settings"), t.place("Settings")]
-                    assert title.0 + title.2 <= top[1].0 && title.3 >= TOUCH && title.2 >= TOUCH && top[1].0 + TOUCH + 1.0 == top[2].0
-                    for i in 1..top.len() { assert top[i].2 >= TOUCH && top[i].3 >= TOUCH && top[i].0 + top[i].2 <= wide; for k in 0..i { assert apart(top[i], top[k]) } }
-                    let tiles = [t.place(s) for s in ["A favorite with quite a long name to it", "Match receipts", "old.db"]]
-                    for i in 0..tiles.len() { assert tiles[i].2 >= 120.0 && tiles[i].3 >= TOUCH && tiles[i].0 >= SIDE && tiles[i].0 + tiles[i].2 <= wide - SIDE + 0.1; for k in 0..i { assert apart(tiles[i], tiles[k]) } }
-                    assert scale == "1.5" || (tiles[0].1 == tiles[1].1) == (scale == "1.0")
-                    // The end of the list comes out from under the bar.
-                    t.to_end()
-                    let last = t.place("Archived (1)")
-                    assert last.3 >= TOUCH && last.1 + last.3 < bar.1 && t.place("Expand Claims").1 < last.1 && !t.shows("Shared with")
-                    assert phone_close(t.h)
-                }
-            }
-        }
-    }
-}
-
-test "four Spaces each have a button on the narrowest phone and five on a usual one, and a long name doesn't push the header" {
-    provide { ui.WindowHost } {
-        let five = SEVEN.replace("{\"id\":\"f\",\"name\":\"Far\",\"parent\":\"\"},{\"id\":\"g\",\"name\":\"Gone fishing\",\"parent\":\"\"},", "")
-        let t = Host.docks(five)
-        t.send(ui.engine.EV_RESIZE, 320 * 16, 568 * 16, "")
-        let long = "Everything about the garden and the shed"
-        assert t.shows("All Spaces") && t.shows("Plans") && !t.shows("Élan") && !t.shows(long)
-        let four = five.replace("{\"id\":\"d\",\"name\":\"Élan\",\"parent\":\"\"},", "")
-        assert t.world(four) && !t.shows("All Spaces") && t.shows("Plans")
-        t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
-        assert t.world(five) && !t.shows("All Spaces") && t.shows("Élan")
-        for s in ["Work", "family", "Plans", "Élan", long.clone()] { assert t.place(s).2 >= TOUCH }
-        assert t.world(four)
-        t.send(ui.engine.EV_RESIZE, 320 * 16, 568 * 16, "")
-        assert t.place(long).2 >= TOUCH
-        t.tap(long)
-        for scale in ["1.0", "2.0"] {
-            assert t.world("{\"host\":{\"text_scale\":$scale,\"link\":\"offline\"}}") && t.count("Offline") == 1
-            t.send(ui.engine.EV_RESIZE, 320 * 16, 568 * 16, "")
-            for name in ["New thread", "Create", "Space settings", "Settings", "Offline"] { let (x, _, w, _) = t.place(name); assert w > 0.0 && x >= 0.0 && x + w <= 320.0 }
-        }
-        assert phone_close(t.h)
-    }
-}
-
-test "the bar is only on the first screen, and makes room there for a search" {
-    provide { ui.WindowHost } {
-        let t = Host.docks(three())
-        assert t.bar().2 > 0.0
-        for page in ["Read me", "Claims", "Settings"] {
-            t.tap(page)
-            assert t.bar().2 == 0.0 && !t.shows("Plans")
-            // It is there as soon as a finger slides the page away.
-            assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
-            t.tap("Back")
-            assert t.bar().2 > 0.0
-        }
-        t.tap("New thread")
-        assert t.bar().2 == 0.0
-        assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
-        t.tap("Back")
-        t.tap("Search")
-        // The Spaces are gone, and the field is where they were, next to the way out.
-        assert t.bar().2 > 0.0 && t.pill().2 == 0.0 && !t.shows("Plans") && t.shows("Cancel search") && t.shows("Read me")
-        // Pulling down puts the keyboard away.
-        t.send(ui.engine.EV_MOVE, 100 * 16, 300 * 16, "")
-        t.send(ui.engine.EV_SCROLL, 0, 20 * 16, "")
-        t.send(EV_LIFT, 0, 0, "")
-        t.wait(500)
-        assert t.pill().2 > 0.0 && t.field().is_empty()
         assert phone_close(t.h)
     }
 }
@@ -293,67 +136,7 @@ test "a search on the first screen looks in every Space and in the archive" {
         // A Space that is found opens, and the search is over.
         t.write("fishing")
         t.tap("Gone fishing")
-        assert t.open_space() == "Gone fishing" && t.shows("Far away file") && t.pill().2 > 0.0 && t.field().is_empty() && !t.shows("Cancel search")
-        assert phone_close(t.h)
-    }
-}
-
-test "what lies under the bar can't be opened or swiped through it" {
-    provide { ui.WindowHost } {
-        let rows = std.text.join(["{\"id\":\"r$i\",\"workspace\":\"work\",\"title\":\"Row $i\",\"driver\":\"codex\",\"status\":\"idle\",\"messages\":[]}," for i in 0..20u64], "")
-        let t = Host.docks(three().replace("\"threads\":[", "\"threads\":[$rows"))
-        let ((x, y, w, h), (bx, by, bw, bh)) = (t.place("Work"), t.bar())
-        // Between two Spaces and at the rim, where a finger that stays opens all of them.
-        for (at, up) in [(x + w + 2.0, y + h / 2.0), (bx + 2.0, by + bh / 2.0)] {
-            t.press(at, up)
-            assert !phone_deep(t.h) && t.open_space() == "Work" && phone_sheets(t.h) == 0
-        }
-        // Next to the way to search, between that and the Spaces, beside the bar and under it.
-        for (at, up) in [(bx + bw - bh - 4.0, by + bh / 2.0), (bx + bw / 2.0, by + 1.5), (bx + bw / 2.0, by + bh + 4.0), (4.0, by + bh / 2.0)] {
-            t.press(at, up)
-            assert !phone_deep(t.h) && t.open_space() == "Work" && t.bar().2 > 0.0
-            assert !phone_holds(t.h, (at * 16.0).to_i32(), (up * 16.0).to_i32())
-        }
-        // Right over it a row opens.
-        t.press(200.0, by - DOCK_FADE - 4.0)
-        assert phone_deep(t.h)
-        assert phone_close(t.h)
-    }
-}
-
-/// A finger that goes down on the bar and moves `by` points sideways, and lets go at `speed`.
-fn Host.flicks(mut t: Host, on: str, by: i32, speed: i32) needs { ui.WindowHost } {
-    let (x, y) = t.find(on) ?? (0.0, 0.0)
-    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
-    assert phone_slides(t.h)
-    for _ in 0..4 { t.send(EV_SLIDE, by * 4, 0, "") }
-    t.send(EV_SLIDE, speed, 1, "")
-    t.send(ui.engine.EV_BLUR, 0, 0, "")
-    t.frame()
-}
-
-test "a swipe on the bar goes to the next Space or the one before" {
-    provide { ui.WindowHost } {
-        let t = Host.docks(three())
-        t.flicks("Plans", -60, 0)
-        assert t.open_space() == "family" && t.url() == BUMP_URL
-        t.flicks("Work", -12, -500)
-        assert t.open_space() == "Plans"
-        // There is none after the last, and too little does nothing.
-        t.flicks("Work", -80, -500)
-        assert t.open_space() == "Plans"
-        t.flicks("Work", 20, 0)
-        assert t.open_space() == "Plans"
-        t.flicks("Work", 80, 100)
-        assert t.open_space() == "family"
-        // One that turns back goes nowhere.
-        t.flicks("Work", 80, -400)
-        assert t.open_space() == "family" && t.action().is_empty()
-        // The rows over it still slide to their Archive button.
-        t.tap("Work")
-        t.swipe("Read me", -60)
-        t.let_go(0)
-        assert t.shows("Archive 'Read me'") && t.open_space() == "Work"
+        assert t.open_space() == "Gone fishing" && t.shows("Far away file") && t.tabs().2 > 0.0 && t.field().is_empty() && !t.shows("Cancel search")
         assert phone_close(t.h)
     }
 }
@@ -386,7 +169,7 @@ test "the settings of a Space can rename, share and delete it" {
         t.write("Sam")
         t.tap("Done")
         assert t.field().is_empty() && t.bar().2 > 0.0 && t.action().is_empty()
-        t.tap("Plans")
+        t.visit("Plans")
         t.space_settings()
         assert t.typed("Space name") == "Plans" && t.typed("Add a person or group").is_empty()
         t.tap("Delete Space")
@@ -396,31 +179,240 @@ test "the settings of a Space can rename, share and delete it" {
     }
 }
 
-/// Whether what is called `label` is inside of `at`.
-fn Host.within(t: Host, label: str, at: (f32, f32, f32, f32)) -> bool {
-    let .Some((x, y)) = t.find(label) else { return false }
-    x >= at.0 && x <= at.0 + at.2 && y >= at.1 && y <= at.1 + at.3
+test "the name of the Space opens the sheet with all of them, and a tap there goes to one" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(SEVEN)
+        assert t.first("Work").1 < 60.0 && t.first("Work").3 >= TOUCH && t.shows("Read me") && t.has_icon("paperplane", "$T1") && t.has_icon("chevron.down", SPACE_LOOK)
+        for other in ["Book the flights", "Hotel booking", "Plans", "family", "Spaces", "New Space", "App settings"] { assert !t.shows(other) }
+        t.press(t.first("Work").0 + 20.0, t.top("Work"))
+        assert phone_sheets(t.h) == 1 && t.shows("Spaces") && t.chosen("Work") && !t.chosen("Far") && t.has_icon("checkmark", "$T1")
+        // All of them in their order, then the way to make one, and the settings.
+        let rows = ["Work", "family", "Plans", "Élan", "Everything about the garden and the shed", "Far", "Gone fishing", "New Space", "App settings"]
+        for i in 1..rows.len() { assert t.top(rows[i - 1]) < t.top(rows[i]) }
+        assert t.has_icon("cup.and.saucer", SPACE_LOOK) && t.has_icon("square.stack", SPACE_LOOK)
+        t.tap("Plans")
+        assert phone_sheets(t.h) == 0 && t.open_space() == "Plans" && t.first("Plans").1 < 60.0 && t.shows("Book the flights") && !t.shows("Read me") && !phone_deep(t.h)
+        // It is the one that opens next time, also when it has nothing that waits.
+        let again = Host.open(t.saved())
+        assert again.world(SEVEN) && again.open_space() == "Plans"
+        t.visit("family")
+        assert t.shows("Nothing in this Space yet") && t.first("family").1 < 60.0
+        t.visit("New Space")
+        assert t.shows("Create Space") && !t.shows("Inside")
+        assert phone_close(t.h) && phone_close(again.h)
+    }
 }
 
-test "the name of the Space and a finger that stays on the bar open all Spaces" {
+test "a dot next to the name says that another Space needs someone, and the sheet says which" {
     provide { ui.WindowHost } {
-        let t = Host.docks(three())
-        let (x, y, w, h) = t.first("Work")
-        t.press(x + w / 2.0, y + h / 2.0)
-        assert phone_sheets(t.h) == 1 && t.shows("Spaces") && t.shows("New Space")
+        let t = Host.docks(SEVEN)
+        assert t.dots() == 0 && t.value("Work") == "Switch Space"
+        assert t.world(asks(SEVEN, "Book the flights")) && t.dots() == 1 && t.value("Work") == "Another Space needs you"
+        t.press(t.first("Work").0 + 20.0, t.top("Work"))
+        assert t.value("Plans") == "Needs you" && t.value("Work").is_empty() && t.value("Far").is_empty()
         t.tap("Plans")
-        assert t.open_space() == "Plans" && phone_sheets(t.h) == 0
-        let (x, y) = t.find("family") ?? (0.0, 0.0)
-        assert phone_holds(t.h, (x * 16.0).to_i32(), (y * 16.0).to_i32())
-        t.hold("family")
-        t.frame()
-        // The Space under the finger doesn't open as well.
-        assert t.url() == BUMP_URL && phone_sheets(t.h) == 1 && t.shows("Spaces") && t.open_space() == "Plans"
+        assert t.dots() == 0 && t.value("Book the flights") == "Needs you" && t.value("Plans") == "Switch Space"
+        assert t.world(asks(SEVEN, "Read me")) && t.dots() == 1 && t.value("Plans") == "Another Space needs you"
         assert phone_close(t.h)
     }
 }
 
-test "a search is typed at the bottom, over the keyboard, and its results are over that" {
+test "with one network nothing says that there could be more" {
+    provide { ui.WindowHost } {
+        for list in ["[]", "[{\"server\":\"https://one.example.com\",\"name\":\"one.example.com\",\"active\":true}]"] {
+            let t = Host.docks(three())
+            assert t.world("{\"host\":{\"networks\":$list}}")
+            t.press(t.first("Work").0 + 20.0, t.top("Work"))
+            for gone in ["Networks", "Add server", "one.example.com", "Spaces in one.example.com"] { assert !t.shows(gone) && !t.drawn().contains(gone) }
+            t.tap("App settings")
+            assert t.shows("Settings") && t.shows("Add another server…") && !t.drawn().contains("Networks")
+            t.tap("Add another server…")
+            // It starts empty, and wants a token of its own.
+            assert t.shows("Add server") && t.typed("Server URL").is_empty() && t.field().contains("Server URL") && t.disabled("Sign in") && t.typed("Paste your token or invite link").is_empty()
+            t.tap("Cancel")
+            assert t.shows("Add another server…")
+            assert phone_close(t.h)
+        }
+    }
+}
+
+/// Signed in to two networks, of which the first is open.
+const TWO: str = "[{\"server\":\"https://one.example.com\",\"name\":\"Home lab\",\"active\":true},{\"server\":\"https://ptcau.app\",\"name\":\"ptcau.app\",\"active\":false}]"
+
+test "with more networks the sheet has those over the Spaces, and goes to another one" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three())
+        assert t.world("{\"host\":{\"networks\":$TWO}}")
+        t.tap("Read me")
+        t.tap("Message")
+        t.write("Half a thought")
+        t.tap("Back")
+        t.press(t.first("Work").0 + 20.0, t.top("Work"))
+        assert t.chosen("Home lab") && !t.chosen("ptcau.app") && t.drawn().contains("one.example.com") && t.drawn().contains("Spaces in Home lab")
+        let rows = ["Home lab", "ptcau.app", "Work", "family", "Plans", "New Space", "Add server", "App settings"]
+        for i in 1..rows.len() { assert t.top(rows[i - 1]) < t.top(rows[i]) }
+        // The one that is open stays.
+        t.tap("Home lab")
+        assert t.url().is_empty() && phone_sheets(t.h) == 0 && t.open_space() == "Work"
+        t.press(t.first("Work").0 + 20.0, t.top("Work"))
+        t.tap("ptcau.app")
+        assert t.url() == "$NETWORK_URL{\"op\":\"switch\",\"server\":\"https://ptcau.app\"}" && t.url().is_empty() && phone_sheets(t.h) == 0
+        // The host moves there. Until it answers, its name and the way back are at the top.
+        let other = TWO.replace("true", "no").replace("false", "true").replace("no}", "false}")
+        assert t.world("{\"host\":{\"server\":\"https://ptcau.app\",\"link\":\"connecting\",\"signed_in\":true,\"networks\":$other}}")
+        assert !t.shows("Read me") && t.first("ptcau.app").1 < 60.0 && t.value("ptcau.app") == "Switch Space" && !t.shows("Space settings")
+        t.tap("ptcau.app")
+        assert t.chosen("ptcau.app") && t.value("ptcau.app") == "Connecting" && !t.shows("Work") && t.shows("Home lab")
+        t.tap("Home lab")
+        assert t.url().contains("one.example.com")
+        assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"link\":\"connecting\",\"signed_in\":true,\"networks\":$TWO}}") && t.world(three())
+        // What was typed there and not sent is still there.
+        t.tap("Read me")
+        assert t.typed("Message") == "Half a thought"
+        assert phone_close(t.h)
+    }
+}
+
+test "another server is added next to the first, and one is removed after a yes" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three())
+        assert t.world("{\"host\":{\"networks\":$TWO,\"signed_in\":true}}")
+        t.visit("Add server")
+        t.write("https://three.example.com")
+        assert t.disabled("Sign in")
+        t.tap("Paste your token or invite link")
+        t.write("tok")
+        // News from the network that is open doesn't close it.
+        assert t.world(asks(three(), "Read me")) && t.shows("Add server")
+        t.tap("Sign in")
+        assert t.url() == "$SIGN_IN_URL{\"server\":\"https://three.example.com\",\"token\":\"tok\"}"
+        assert t.world(three()) && t.shows("Signing in…")
+        assert t.world("{\"host\":{\"server\":\"https://three.example.com\",\"link\":\"connecting\",\"signed_in\":true}}") && t.world(three())
+        assert phone_sheets(t.h) == 0 && t.open_space() == "Work"
+        // One that doesn't answer says so, and leaves what was typed.
+        t.visit("Add server")
+        t.write("nowhere")
+        t.tap("Paste your token or invite link")
+        t.write("tok")
+        t.tap("Sign in")
+        assert !t.url().is_empty() && t.world("{\"host\":{\"refused\":\"Couldn't reach the server\"}}") && t.words().contains("Couldn't reach the server") && t.typed("Server URL") == "nowhere"
+        t.tap("Cancel")
+        t.app_settings()
+        while !t.url().is_empty() { }
+        assert t.shows("Add another server…") && t.count("Add another server…") == 1
+        t.tap("Remove 'ptcau.app'")
+        t.yes("Remove 'ptcau.app'?", "Remove")
+        assert t.url() == "$NETWORK_URL{\"op\":\"remove\",\"server\":\"https://ptcau.app\"}"
+        assert phone_close(t.h)
+    }
+}
+
+test "someone who is signed out of one network can go to another" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three())
+        assert t.world("{\"host\":{\"networks\":$TWO,\"signed_out\":true}}") && t.shows("Sign in to the One App")
+        t.tap("Switch network")
+        assert t.shows("ptcau.app") && !t.shows("New Space") && t.place("ptcau.app").3 >= TOUCH
+        t.tap("ptcau.app")
+        assert t.url().contains("switch")
+        assert phone_close(t.h)
+    }
+}
+
+test "everything has its own place and is large enough for a finger, at every width and text size" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            for scale in ["1.0", "1.5", "2.0"] {
+                for tab in [Tab.Tree, .Home] {
+                    let t = Host.docks(SEVEN)
+                    t.update(.Show { tab })
+                    assert t.world(asks(SEVEN, "Book the flights"))
+                    assert t.world("{\"host\":{\"text_scale\":$scale}}")
+                    t.send(ui.engine.EV_RESIZE, w * 16, 760 * 16, "")
+                    let wide = w.to_f32()
+                    let bar = t.bar()
+                    assert bar.0 == DOCK_SIDE && bar.2 == wide - DOCK_SIDE * 2.0 && bar.1 + bar.3 <= 760.0 - DOCK_UP
+                    // What makes something is on the left, next to the two tabs, which share the rest.
+                    let tabs = t.tabs()
+                    let row = [t.place("New thread"), t.place("Create"), t.place("Home"), t.place("Tree")]
+                    assert row[0].0 >= bar.0 && tabs.0 + tabs.2 <= bar.0 + bar.2 + 0.1 && row[1].0 + row[1].2 + DOCK_APART <= tabs.0 + DOCK_PAD && std.f32.abs(row[2].2 - row[3].2) < 0.1
+                    for at in row { assert at.1 >= bar.1 && at.1 + at.3 <= bar.1 + bar.3 + 0.1 }
+                    // The header: the name with its arrow, and the two buttons at the right.
+                    let top = [t.first("Work"), t.place("Search"), t.place("Space settings")]
+                    assert top[0].0 == SIDE && top[1].0 + TOUCH == top[2].0 && t.dots() == 1
+                    let all = [top[0], top[1], top[2], row[0], row[1], row[2], row[3]]
+                    for i in 0..all.len() { assert all[i].2 >= TOUCH && all[i].3 >= TOUCH && all[i].0 >= 0.0 && all[i].0 + all[i].2 <= wide; for k in 0..i { assert apart(all[i], all[k]) } }
+                    let tiles = [t.place(s) for s in ["A favorite with quite a long name to it", "Match receipts", "old.db"]]
+                    for i in 0..tiles.len() { assert tiles[i].2 >= 120.0 && tiles[i].3 >= TOUCH && tiles[i].0 >= SIDE && tiles[i].0 + tiles[i].2 <= wide - SIDE + 0.1; for k in 0..i { assert apart(tiles[i], tiles[k]) } }
+                    assert scale == "1.5" || (tiles[0].1 == tiles[1].1) == (scale == "1.0")
+                    // The end of the page comes out from under the bar.
+                    t.to_end()
+                    let last = t.place(if tab == .Tree { "Archived (1)" } else { "Edit Home" })
+                    assert last.3 >= TOUCH && last.1 + last.3 < bar.1
+                    // The sheet with the Spaces.
+                    assert t.world("{\"host\":{\"networks\":$TWO}}")
+                    t.update(.Open { sheet: .Spaces })
+                    t.frame()
+                    for s in ["Home lab", "ptcau.app", "Work", "Everything about the garden and the shed", "New Space", "Add server", "App settings"] {
+                        if t.place(s).3 < TOUCH { t.to_end() }
+                        let at = t.place(s)
+                        assert at.0 >= 0.0 && at.0 + at.2 <= wide && at.3 >= TOUCH
+                    }
+                    assert t.place("Done").3 >= TOUCH
+                    assert phone_close(t.h)
+                }
+            }
+        }
+    }
+}
+
+test "a long name doesn't push the header" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(SEVEN)
+        let long = "Everything about the garden and the shed"
+        t.visit(long)
+        for scale in ["1.0", "2.0"] {
+            assert t.world("{\"host\":{\"text_scale\":$scale,\"link\":\"offline\"}}") && t.count("Offline") == 1
+            t.send(ui.engine.EV_RESIZE, 320 * 16, 568 * 16, "")
+            for name in [long.clone(), "Search", "Space settings", "Offline"] { let (x, _, w, _) = t.first(name); assert w > 0.0 && x >= 0.0 && x + w <= 320.0 }
+            assert apart(t.first(long), t.place("Search"))
+        }
+        assert phone_close(t.h)
+    }
+}
+
+test "the bar is only on the first screen, and leaves it to a search" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three())
+        assert t.bar().2 > 0.0 && t.chosen("Tree") && !t.chosen("Home")
+        for page in ["Read me", "Claims"] {
+            t.tap(page)
+            assert t.bar().2 == 0.0 && !t.shows("Tree")
+            // It is there as soon as a finger slides the page away.
+            assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
+            // The page of a folder has the buttons that make something at its top.
+            if page == "Claims" { assert t.shows("New thread") && t.top("Create") < 60.0 }
+            t.tap("Back")
+            assert t.bar().2 > 0.0
+        }
+        t.tap("New thread")
+        assert t.bar().2 == 0.0 && t.shows("Message")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
+        t.tap("Back")
+        t.tap("Search")
+        // Before anything is typed, the threads of every Space are there.
+        assert t.bar().2 == 0.0 && t.shows("Cancel search") && t.shows("Book the flights") && t.shows("Match receipts") && !t.shows("Work")
+        // Pulling down puts the keyboard away.
+        t.send(ui.engine.EV_MOVE, 100 * 16, 300 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, 20 * 16, "")
+        t.send(EV_LIFT, 0, 0, "")
+        t.wait(500)
+        assert t.tabs().2 > 0.0 && t.field().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "a search is typed at the top, and everything it finds is over the keyboard" {
     provide { ui.WindowHost } {
         for w in [320i32, 375, 390, 430] {
             for scale in ["1.0", "1.5", "2.0"] {
@@ -429,18 +421,76 @@ test "a search is typed at the bottom, over the keyboard, and its results are ov
                 // What the keyboard leaves of the screen.
                 t.send(ui.engine.EV_RESIZE, w * 16, 460 * 16, "")
                 t.tap("Search")
-                let (field, out, bar) = (t.place("Search"), t.place("Cancel search"), t.bar())
-                assert field.0 >= DOCK_SIDE && field.3 >= TOUCH && field.0 + field.2 < out.0 && out.2 == bar.3 && out.3 == bar.3 && std.f32.abs(out.0 + out.2 - (w.to_f32() - DOCK_SIDE)) < 0.1
-                assert field.1 >= bar.1 && out.1 + out.3 <= 460.0 - DOCK_UP + 0.1 && field.1 > 300.0
+                let (field, out) = (t.place("Search"), t.place("Cancel search"))
+                assert out.2 >= TOUCH && out.3 >= TOUCH && out.0 >= 0.0 && out.0 + out.2 <= field.0 + 0.1 && field.3 >= TOUCH && std.f32.abs(field.0 + field.2 - (w.to_f32() - SIDE)) < 0.1 && field.1 + field.3 < 80.0
                 t.write("old plan")
                 let (row, clear) = (t.place("Restore 'Old plan'"), t.place("Clear search"))
-                assert row.1 + row.3 <= bar.1 && row.3 >= TOUCH && clear.2 >= TOUCH && clear.0 + clear.2 <= t.place("Cancel search").0
+                assert row.1 > field.1 + field.3 && row.1 + row.3 <= 460.0 && row.3 >= TOUCH && clear.2 >= TOUCH && clear.0 + clear.2 <= w.to_f32()
                 t.tap("Restore 'Old plan'")
                 assert t.action().contains("\"id\":\"arch\"")
                 t.tap("Cancel search")
-                assert t.pill().2 > 0.0 && t.field().is_empty() && t.open_space() == "Work"
+                assert t.tabs().2 > 0.0 && t.field().is_empty() && t.open_space() == "Work"
                 assert phone_close(t.h)
             }
         }
+    }
+}
+
+test "what lies under the bar can't be opened or swiped through it" {
+    provide { ui.WindowHost } {
+        let rows = std.text.join(["{\"id\":\"r$i\",\"workspace\":\"work\",\"title\":\"Row $i\",\"driver\":\"codex\",\"status\":\"idle\",\"messages\":[]}," for i in 0..20u64], "")
+        let t = Host.docks(three().replace("\"threads\":[", "\"threads\":[$rows"))
+        let ((bx, by, bw, bh), tabs) = (t.bar(), t.tabs())
+        // Between the two boxes, at the rim, beside the bar and under it.
+        for (at, up) in [(tabs.0 - 4.0, by + bh / 2.0), (bx + bw / 2.0 + 40.0, by + 1.5), (bx + bw / 2.0, by + bh + 4.0), (4.0, by + bh / 2.0)] {
+            t.press(at, up)
+            assert !phone_deep(t.h) && t.open_space() == "Work" && t.bar().2 > 0.0
+        }
+        assert !phone_holds(t.h, ((tabs.0 - 4.0) * 16.0).to_i32(), ((by + 20.0) * 16.0).to_i32())
+        // Right over it a row opens.
+        t.press(200.0, by - DOCK_FADE - 4.0)
+        assert phone_deep(t.h)
+        assert phone_close(t.h)
+    }
+}
+
+/// A finger that goes down on the bar and moves `by` points sideways, and lets go at `speed`.
+fn Host.flicks(mut t: Host, by: i32, speed: i32) needs { ui.WindowHost } {
+    let (x, y) = t.find("Tree") ?? (0.0, 0.0)
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    assert phone_slides(t.h)
+    for _ in 0..4 { t.send(EV_SLIDE, by * 4, 0, "") }
+    t.send(EV_SLIDE, speed, 1, "")
+    t.send(ui.engine.EV_BLUR, 0, 0, "")
+    t.frame()
+}
+
+test "a swipe on the bar goes to the next Space or the one before, and a finger that stays opens all of them" {
+    provide { ui.WindowHost } {
+        let t = Host.docks(three())
+        t.flicks(-60, 0)
+        assert t.open_space() == "family" && t.url() == BUMP_URL
+        t.flicks(-12, -500)
+        assert t.open_space() == "Plans" && t.url() == BUMP_URL
+        // There is none after the last, and too little does nothing.
+        t.flicks(-80, -500)
+        t.flicks(20, 0)
+        assert t.open_space() == "Plans"
+        t.flicks(80, 100)
+        assert t.open_space() == "family" && t.url() == BUMP_URL
+        // One that turns back goes nowhere.
+        t.flicks(80, -400)
+        assert t.open_space() == "family" && t.action().is_empty() && t.chosen("Tree")
+        t.hold("Home")
+        t.frame()
+        // The tab under the finger doesn't open as well.
+        assert t.url() == BUMP_URL && phone_sheets(t.h) == 1 && t.shows("Spaces")
+        t.tap("Work")
+        assert t.chosen("Tree")
+        // The rows over it still slide to their Archive button.
+        t.swipe("Read me", -60)
+        t.let_go(0)
+        assert t.shows("Archive 'Read me'") && t.open_space() == "Work"
+        assert phone_close(t.h)
     }
 }

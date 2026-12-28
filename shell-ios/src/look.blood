@@ -17,7 +17,7 @@ pub const FILL3: u32 = 0x3a3a3a
 pub const LINE: u32 = 0x1c1c1c
 /// Around what floats or takes input, and nothing else.
 pub const RIM: u32 = 0x292929
-/// The bar with the Spaces, which floats over the first screen, and the edge around it.
+/// The bar at the end of the first screen and what is on Home, and the edge around those.
 pub const DOCK: u32 = 0x141414
 pub const DOCK_RIM: u32 = 0x262626
 pub const T1: u32 = 0xededed
@@ -28,7 +28,7 @@ pub const BAD: u32 = 0xf2857b
 /// Lines added. Never "all good".
 pub const GOOD: u32 = 0x7cc596
 /// Links, and the status words that say something waits for a person.
-pub const BLUE: u32 = 0x82b4e6
+pub const BLUE: u32 = 0x60a5fa
 /// The star of a favorite model.
 pub const STAR: u32 = 0xe5c07b
 

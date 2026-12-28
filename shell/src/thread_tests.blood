@@ -86,9 +86,8 @@ test "Archived opens for each workspace by itself, and restores" {
     provide { ui.WindowHost } { host_press(mut a, show) }
     assert a.archived_open == ["one"] && place_of(a, row_id("gone-old-9")) is .None
     for id in ["old-1", "old-2", "old-db"] { assert place_of(a, row_id("gone-$id").child("open").child("face").child("mark")) is .Some(_) && place_of(a, row_id("gone-$id").child("end")) is .None }
-    // It is open on the page of the workspace too, and after a restart.
+    // It is still open after a restart.
     send(mut a, .Pick { id: "one" })
-    assert place_of(a, page_in(a, "things").child("archived").child("gone-old-db")) is .Some(_)
     assert again(a, { mut _w => () }).archived_open == ["one"]
     // The button only shows under the pointer, and only restores.
     a.todo = []

@@ -1,4 +1,5 @@
-/// The first screen, which shows one Space at a time as the desktop's sidebar does, and the page of a folder in it.
+/// The first screen, which shows one Space at a time: its Home, which `home.blood` draws, or its Tree, as the desktop's sidebar
+/// has it. And the search over all of them, and the page of a folder.
 namespace one.shell_ios
 
 /// Left and right of what a list holds, whose rows add their own `ROW_PAD`. So a pressed row stands out a little past
@@ -32,54 +33,91 @@ fn root(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     if a.outside() { welcome(a, mut v); return }
     let space = a.space_ix()
-    let blank = space is .None
-    v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-        let (name, symbol, going) = match space { .Some(i) => (a.world.workspaces[i].name.clone(), space_symbol(a.world.workspaces[i].icon), !a.doing("gone/${a.world.workspaces[i].id}").is_empty()), .None => ("the One App", "", false) }
-        let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
-        let all = a.w - SIDE - 4.0 - (if blank { TOUCH } else { MAKE_W + TOUCH * 2.0 })
-        // On a narrow phone a name gets smaller, and then its icon makes room, before any of it is cut off.
-        let usual = up_to(v, SPACE_NAME, BAR_MOST)
-        let least = v.measure_text(name, font(v, up_to(v, SPACE_LEAST, BAR_MOST), ui.FACE_SEMIBOLD)) + 1.0
-        let mark_w = (SPACE_ICON + 8.0) * z
-        let before = if symbol.is_empty() || (least > all - mark_w && least <= all) { 0.0 } else { mark_w }
-        let room = all - before
-        let size = std.num.clamp(usual * (room - 1.0) / std.num.max(v.measure_text(name, font(v, usual, ui.FACE_SEMIBOLD)), 1.0), up_to(v, SPACE_LEAST, BAR_MOST), usual)
-        let wide = std.num.min(v.measure_text(name, font(v, size, ui.FACE_SEMIBOLD)) + 1.0, room)
-        // Says when the server isn't there, unless the page below does. A long name or large text leaves no room for it beside the name.
-        let mark = if going { "Deleting…" } else if blank || a.link == .Live || a.link == .SignIn { "" } else { link_name(a.link) }
-        let tint = if going { T2 } else { link_tone(a.link) }
-        let beside = wide + v.measure_text(mark, font(v, 14.0)) + 20.0 <= room
-        // The gear itself ends at the margin, not the space around it that takes a finger.
-        v.row("head", ui.Box { w: .Fill, h: px(48.0 * z), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if blank { line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD) }
-            else {
-                // The way to every Space.
-                v.stack("name", ui.Box { w: px(std.num.max(before + wide, TOUCH)), h: px(TOUCH) }) { mut v =>
-                    press(mut v, name, ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .Open { sheet: .Spaces })
-                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                        v.decorative()
-                        if before > 0.0 { v.row("mark", ui.Box { w: px(before), h: .Hug }) { mut v => icon(mut v, "i", symbol, SPACE_ICON * z, T1) } }
-                        line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD)
-                    }
-                }
-            }
-            v.space()
-            if beside && !mark.is_empty() { say(mut v, "s", mark, tint, 14.0); v.spacer("mg", px(8.0), px(1.0)) }
-            if space is .Some(i) { make_buttons(mut v); options_button(mut v, a.world.workspaces[i]) }
-            icon_button(mut v, "settings", "gearshape", "Settings", .Go { place: .Settings, id: "" })
-        }
-        if !beside && !mark.is_empty() { v.row("away", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => say(mut v, "s", mark, tint, 14.0) } }
-    }
-    banners(a, mut v, blank)
+    v.col("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => if a.seeking() { search_head(a, mut v) } else { space_head(a, mut v, space) } }
+    banners(a, mut v, space is .None)
     refresh_row(a, mut v)
     let .Some(at) = space else { v.scroll("tree", list_box(a)) { mut v => nothing_yet(a, mut v) }; return }
-    if !a.search.trim().is_empty() { v.scroll("tree", list_box(a)) { mut v => results(a, mut v, w) }; return }
+    if a.seeking() { v.scroll("search", list_box(a)) { mut v => if a.search.trim().is_empty() { latest(a, mut v, w) } else { results(a, mut v, w) } }; return }
+    if a.tab == .Home { home(a, mut v, at, w); return }
     v.scroll("space-${a.world.workspaces[at].id}", list_box(a)) { mut v => inside_of(a, mut v, at, w) }
 }
+
+/// The open Space, which is the way to the others, then the search and the settings of the Space.
+fn space_head(a: App, mut v: ui.View<Msg>, space: Option<u64>) {
+    // With more than one network, the way to the others stays when this one has nothing to show.
+    let blank = space is .None && !a.many_networks()
+    let (name, symbol, going) = match space { .Some(i) => (a.world.workspaces[i].name.clone(), space_symbol(a.world.workspaces[i].icon), !a.doing("gone/${a.world.workspaces[i].id}").is_empty()), .None => (if blank { "the One App" } else { a.network_name(a.server) }, "", false) }
+    let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
+    let waits = a.waits_elsewhere()
+    // The arrow behind the name, and the dot next to it.
+    let after = if blank { 0.0 } else { 20.0 * z + (if waits { DOT + 6.0 } else { 0.0 }) }
+    let all = a.w - SIDE - 4.0 - after - (if space is .None { TOUCH } else { TOUCH * 2.0 })
+    // On a narrow phone a name gets smaller, and then its icon makes room, before any of it is cut off.
+    let usual = up_to(v, SPACE_NAME, BAR_MOST)
+    let least = v.measure_text(name, font(v, up_to(v, SPACE_LEAST, BAR_MOST), ui.FACE_SEMIBOLD)) + 1.0
+    let mark_w = (SPACE_ICON + 8.0) * z
+    let before = if symbol.is_empty() || (least > all - mark_w && least <= all) { 0.0 } else { mark_w }
+    let room = all - before
+    let size = std.num.clamp(usual * (room - 1.0) / std.num.max(v.measure_text(name, font(v, usual, ui.FACE_SEMIBOLD)), 1.0), up_to(v, SPACE_LEAST, BAR_MOST), usual)
+    let wide = std.num.min(v.measure_text(name, font(v, size, ui.FACE_SEMIBOLD)) + 1.0, room)
+    // Says when the server isn't there, unless the page below does. A long name or large text leaves no room for it beside the name.
+    let mark = if going { "Deleting…" } else if space is .None || a.link == .Live || a.link == .SignIn { "" } else { link_name(a.link) }
+    let tint = if going { T2 } else { link_tone(a.link) }
+    let beside = wide + v.measure_text(mark, font(v, 14.0)) + 20.0 <= room
+    // The last icon itself ends at the margin, not the space around it that takes a finger.
+    v.row("head", ui.Box { w: .Fill, h: px(48.0 * z), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        if blank { line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD) }
+        else {
+            v.stack("name", ui.Box { w: px(std.num.max(before + wide + after, TOUCH)), h: px(TOUCH) }) { mut v =>
+                press(mut v, name, ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .Open { sheet: .Spaces })
+                v.describe(0, if waits { "Another Space needs you" } else { "Switch Space" })
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    if before > 0.0 { v.row("mark", ui.Box { w: px(before), h: .Hug }) { mut v => icon(mut v, "i", symbol, SPACE_ICON * z, T1) } }
+                    line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD)
+                    v.row("arrow", ui.Box { w: px(20.0 * z), h: .Hug, justify: .End }) { mut v => icon(mut v, "i", "chevron.down", 13.0 * z, T2) }
+                    if waits { v.spacer("dot-gap", px(6.0), px(1.0)); blue_dot(mut v) }
+                }
+            }
+        }
+        v.space()
+        if beside && !mark.is_empty() { say(mut v, "s", mark, tint, 14.0); v.spacer("mg", px(8.0), px(1.0)) }
+        if space is .Some(i) { icon_button(mut v, "search", "magnifyingglass", "Search", .Type { field: .Search }); options_button(mut v, a.world.workspaces[i]) }
+        // Without a Space there is no way to the others, which has this otherwise.
+        else { icon_button(mut v, "settings", "gearshape", "App settings", .Go { place: .Settings, id: "" }) }
+    }
+    if !beside && !mark.is_empty() { v.row("away", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => say(mut v, "s", mark, tint, 14.0) } }
+}
+
 /// How large the name of the open Space is, how small it gets to fit, and its icon.
-const SPACE_NAME: f32 = 26.0
+const SPACE_NAME: f32 = 24.0
 const SPACE_LEAST: f32 = 17.0
-const SPACE_ICON: f32 = 23.0
+const SPACE_ICON: f32 = 21.0
+
+/// Whether the first screen is searched. What was typed stays there without the keyboard too.
+fn App.seeking(a: App) -> bool { a.typing == .Search || !a.search.is_empty() }
+
+/// What is typed to search, in the place of the Space, and the way back to that.
+fn search_head(a: App, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { w: .Fill, h: px(48.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)), align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        icon_button(mut v, "leave", "chevron.left", "Cancel search", .LeaveSearch)
+        field(a, mut v, "f", "Search", a.search, a.w - SIDE - 4.0 - TOUCH, .Search)
+    }
+}
+
+/// Before anything is typed: the threads of every Space, those that need someone first and then the newest.
+fn latest(a: App, mut v: ui.View<Msg>, w: f32) {
+    let (needs, working, rest) = a.ranked()
+    let left = SHOWN
+    for group in [needs, working, rest] {
+        for i in group {
+            if left == SHOWN { caption(mut v, "latest", "Threads") }
+            if left == 0 { return }
+            left -= 1
+            thread_row(a, mut v, a.world.threads[i], w, a.world.path(a.world.threads[i].workspace))
+        }
+    }
+}
 
 /// The icon at the start of a row, in a box that keeps the words of all rows in one line.
 fn lead(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) { v.row("lead", ui.Box { w: px(ROW_LEAD), h: .Hug }) { mut v => inside(mut v) } }
@@ -147,12 +185,12 @@ fn results(a: App, mut v: ui.View<Msg>, w: f32) {
 fn found_row(mut v: ui.View<Msg>, key: str, name: str, place: str, kind: str, w: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
     list_row(mut v, key, name, std.text.join([x.clone() for x in [kind.clone(), place.clone()] if !x.is_empty()], ", "), if place.is_empty() { 52.0 } else { 62.0 }, move msg) { mut v => { lead(mut v, mark); found_words(mut v, name, place, kind, w - ROW_LEAD) } }
 }
-fn found_words(mut v: ui.View<Msg>, name: str, place: str, kind: str, w: f32) {
+fn found_words(mut v: ui.View<Msg>, name: str, place: str, kind: str, w: f32, rgb: u32 = EDGE) {
     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         v.row("a", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             line(mut v, "n", name, w - 14.0 - v.measure_text(kind, font(v, 13.0)), T1, BODY, ui.FACE_MEDIUM)
             v.space()
-            if !kind.is_empty() { say(mut v, "k", kind, EDGE, 13.0) }
+            if !kind.is_empty() { say(mut v, "k", kind, rgb, 13.0) }
         }
         if !place.is_empty() { line(mut v, "p", place, w, T2, 14.0) }
     }
@@ -394,20 +432,12 @@ fn App.things_in(a: App, id: str) -> Vec<u64> {
     out
 }
 
-/// Everything in a Space or folder: its widgets, the favorites from anywhere in it, one list of its threads, Things and folders, and its
-/// archive. Who it is shared with is in its settings.
+/// Everything in a Space or folder: the favorites from anywhere in it, one list of its threads, Things and folders, and its archive.
+/// Its widgets are on Home, and who it is shared with is in its settings.
 fn inside_of(a: App, mut v: ui.View<Msg>, at: u64, w: f32) {
     let x = a.world.workspaces[at]
     let empty = true
-    for i in 0..a.world.widgets.len() {
-        if a.world.widgets[i].workspace != x.id { continue }
-        empty = false
-        v.row_at("widget-row", i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: 0.0 } }) { mut v => card(mut v, a, i, w) }
-    }
-    let (needs, working, rest) = a.ranked()
-    let starred: Vec<u64> = []
-    for group in [needs, working, rest] { for i in group { let s = a.world.threads[i]; if s.favorite && a.world.inside(a.world.thread_home(s), x.id) { starred.push(i) } } }
-    let starred_things = [i for i in 0..a.world.things.len() if a.world.things[i].favorite && a.world.inside(a.world.thing_home(a.world.things[i]), x.id)]
+    let (starred, starred_things) = a.starred(x.id)
     let has_favorites = !starred.is_empty() || !starred_things.is_empty()
     if has_favorites {
         empty = false

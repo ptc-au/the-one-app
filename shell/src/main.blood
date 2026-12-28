@@ -57,7 +57,7 @@ fn App.look_at(mut a: App, args: Args) {
         }
         "thread" => { let id = a.liveliest(); a.update(.PickThread { id }, mut cmds) }
         "device" => { let id = ""; for t in a.world.things { if t.kind == DEVICE && (id.is_empty() || t.asks()) { id = t.id.clone() } }; if !id.is_empty() { a.update(.OpenThing { id }, mut cmds) } }
-        "home" => { let id = a.world.home(); a.update(.Pick { id }, mut cmds) }
+        "home" => { let id = if a.space.is_empty() { a.world.home() } else { a.space.clone() }; a.update(.Pick { id }, mut cmds) }
         "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
@@ -110,6 +110,7 @@ fn run(args: Args) -> u8
     if !args.demo { app.prefs = read_prefs() }
     // Only a window that is really used remembers what is open in it.
     let keeps = !args.demo && !args.widgets && args.shot.is_empty()
+    if keeps { app.networks = read_networks() }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
     let data = std.sys.Env.var("ONE_DATA_DIR") ?? ""
     if !data.is_empty() { app.token_path = "$data/owner.token" }
@@ -311,7 +312,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         watch.is_out = false
                         if posts > 0 { continue }
                         watch.next = now + RETRY_NS
-                        if ans.status == 200 { known = true; watch.restart(); app.sign_on(app.server.clone(), person_in(ans.text)); app.kept = read_state(app.server, app.user_id); kept = "" } else if take_snapshot(mut app, ans, mut watch.since) { changed = true }
+                        if ans.status == 200 { known = true; watch.restart(); app.sign_on(app.server.clone(), person_in(ans.text)); if keeps && app.add_network() { save_networks(app.networks) }; app.kept = read_state(app.server, app.user_id); kept = "" } else if take_snapshot(mut app, ans, mut watch.since) { changed = true }
                         continue
                     }
                     if ans.job is .Favicon { thing, url, side } {
@@ -327,6 +328,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     if ans.job is .SignOut {
                         if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
                             drop_token(app.server)
+                            app.drop_network(app.server)
+                            if keeps { save_networks(app.networks) }
                             app.sign_off()
                             watch.restart()
                         } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
@@ -344,6 +347,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                             app.sign_on(server, person_in(ans.text))
                             if keeps && (is_other || app.user_id != was) { app.kept = read_state(server, app.user_id); kept = "" }
                             known = true
+                            if keeps && app.add_network() { save_networks(app.networks) }
                             if is_other && !save_server(server) { app.notice = "The server's address could not be saved on this computer. You will need it again next time." }
                         }
                         if app.took_token(ans.status, ans.text) && !save_token(app.server, token) { app.notice = "You are signed in, but the token could not be saved on this computer. You will need it again next time." }
@@ -901,7 +905,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
     moved
 }
 
-/// Opens the app itself on the first Space, from the window with only the widgets. It stays open when this one closes.
+/// Opens the app itself on the Home of its Space, from the window with only the widgets. It stays open when this one closes.
 fn open_app(demo: bool) -> bool needs { std.sys.Process } {
     let own = std.sys.Process.self_path() ?? return false
     start_away(own, if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] })
@@ -1173,6 +1177,15 @@ fn save_server(server: str) -> bool needs { std.sys.Env, std.sys.Fs } {
         std.sys.Fs.write("${prefs_path().0}/server", std.bytes.of_str(server))?
         true
     } catch { _ => false }
+}
+
+/// The servers that this computer signed in to. Their tokens aren't in it.
+fn read_networks() -> Vec<Network> needs { std.sys.Env, std.sys.Fs } { networks_in(try { std.sys.Fs.read_text("${prefs_path().0}/networks.json")? } catch { _ => "" }) }
+fn save_networks(all: Vec<Network>) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    try {
+        std.sys.Fs.make_dir_all(prefs_path().0)?
+        std.os.replace_file("${prefs_path().0}/networks.json", std.bytes.of_str(networks_text(all)), .Synced)?
+    } catch { _ => () }
 }
 
 /// Where this computer keeps the token it signs in with. Only the person whose computer it is can read it.

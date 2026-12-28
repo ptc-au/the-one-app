@@ -1,0 +1,110 @@
+/// The networks that this computer signed in to, and going from one to another.
+namespace one.shell
+
+const ELSEWHERE: str = "https://one.example"
+/// Signed in on this computer, and to one more network.
+fn two_networks() -> App {
+    let a = live_app()
+    a.networks = networks_in("[{\"server\":\"http://127.0.0.1:8780\",\"name\":\"\"},{\"server\":\"$ELSEWHERE\",\"name\":\"\"}]")
+    a
+}
+fn tokens_asked(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for x in a.todo { if x is .UseToken { server, token } { out.push((server.clone(), token.clone())) } }; out }
+
+test "the saved networks are read back as they were, and never have a token in them" {
+    let all: Vec<Network> = [Network { server: "http://127.0.0.1:8780", name: "This computer" }, Network { server: ELSEWHERE, name: "Work \"HQ\"" }]
+    assert networks_in(networks_text(all)) == all && !networks_text(all).contains("token")
+    // A damaged file, an address that can't be one, and one that is there twice.
+    for text in ["", "{", "null", "7", "{\"server\":\"x\"}"] { assert networks_in(text).is_empty() }
+    assert networks_in("[{\"server\":\"ftp://a\"},{\"server\":\"https://a.example/\"},{\"server\":\"https://a.example\"},{}]") == [Network { server: "https://a.example", name: "a.example" }]
+    assert network_name("http://localhost:9000") == "This computer" && network_name("https://One.Example:444") == "one.example:444"
+}
+
+test "a server is remembered once it let the person in, and forgotten when they sign out" {
+    let a = live_app()
+    assert a.add_network() && !a.add_network() && a.networks == [Network { server: "http://127.0.0.1:8780", name: "This computer" }]
+    a.sign_on(ELSEWHERE, "u2")
+    assert a.add_network() && a.networks.len() == 2 && a.server == ELSEWHERE
+    a.drop_network(ELSEWHERE)
+    a.sign_off()
+    assert [x.server.clone() for x in a.networks] == ["http://127.0.0.1:8780"]
+}
+
+test "one network shows nothing about networks, and two show which one this is" {
+    let a = live_app()
+    let _ = a.add_network()
+    assert !switcher_labels(mut a).contains("Networks") && !switcher_labels(mut a).contains("This computer") && switcher_labels(mut a).contains("Add server…")
+    let b = two_networks()
+    assert switcher_labels(mut b) == ["Networks", "This computer", "one.example", "Spaces", "Global", "Andre", "Family", "PTC", "New Space", "Space settings", "App settings", "Add server…"]
+    let rows = b.menu_choices()
+    assert rows[1].on && rows[1].msg is .None && !rows[2].on && rows[2].msg is .Some(_)
+    // The demo has no server to go to.
+    assert !switcher_labels(mut demo_app()).contains("Add server…")
+}
+
+test "going to another network uses the token this computer has for it, and keeps what is on screen until it is let in" {
+    let a = two_networks()
+    send(mut a, .PickThread { id: "s1" })
+    a.todo = []
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "one.example") }
+    assert tokens_asked(a) == [(ELSEWHERE.clone(), "")] && a.menu is .None && a.token_busy && a.server == "http://127.0.0.1:8780" && a.areas[a.at].owner == "s1" && !a.needs_token()
+    // A second press while it is on its way does nothing.
+    send(mut a, .PickNetwork { server: ELSEWHERE })
+    assert tokens_asked(a).len() == 1
+    a.sign_on(ELSEWHERE, "u2")
+    assert a.took_token(200, "{\"id\":\"u2\"}") && a.server == ELSEWHERE && a.networks.len() == 2 && a.switching.is_empty() && !a.needs_token() && !a.token_busy
+    // The one it is on already is no other one.
+    a.todo = []
+    send(mut a, .PickNetwork { server: ELSEWHERE })
+    assert tokens_asked(a).is_empty()
+}
+
+test "a network that wants a new token asks for one, and one that doesn't answer changes nothing" {
+    for status in [NO_TOKEN, 401u64] {
+        let a = two_networks()
+        send(mut a, .PickNetwork { server: ELSEWHERE })
+        assert !a.took_token(status, "") && a.needs_token() && a.server_text == .Some(ELSEWHERE) && !a.token_problem.is_empty() && !a.token_busy
+        // Cancel goes back to the network that is still open.
+        send(mut a, .KeepServer)
+        assert !a.needs_token() && a.server == "http://127.0.0.1:8780" && a.link == .Live && a.token_problem.is_empty()
+    }
+    let b = two_networks()
+    send(mut b, .PickNetwork { server: ELSEWHERE })
+    assert !b.took_token(0, "") && !b.needs_token() && b.notice == "one.example: The server didn't answer." && b.token_problem.is_empty() && b.switching.is_empty()
+}
+
+test "after signing out, the other networks are one press away" {
+    let a = two_networks()
+    a.drop_network(a.server.clone())
+    a.sign_off()
+    assert a.needs_token() && outline_of(a).contains("Your networks") && outline_of(a).contains("one.example")
+    send(mut a, .PickNetwork { server: ELSEWHERE })
+    assert tokens_asked(a) == [(ELSEWHERE.clone(), "")]
+    // The one that has no token left isn't offered again, and with no other network there is nothing to show.
+    assert !a.took_token(NO_TOKEN, "") && !outline_of(a).contains("Your networks")
+    let b = live_app()
+    let _ = b.add_network()
+    b.sign_off()
+    assert !outline_of(b).contains("Your networks")
+}
+
+test "Add server asks for an address, and says what it is for" {
+    let a = two_networks()
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "Add server…") }
+    assert a.needs_token() && a.server_text == .Some("") && outline_of(a).contains("Add server") && !outline_of(a).contains("Change server")
+    send(mut a, .KeepServer)
+    assert !a.needs_token() && !a.adding_server
+    send(mut a, .ChangeServer)
+    assert outline_of(a).contains("Change server")
+}
+
+test "Space settings and App settings are one press from the switcher" {
+    let a = live_app()
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "Space settings") }
+    assert a.menu is .Some(m) && m.kind == .Workspace && m.workspace == "ptc" && a.menu_choices().any({ x => x.label == "Change icon…" })
+    a.menu = .None
+    provide { ui.WindowHost } { pick_in_switcher(mut a, "App settings") }
+    assert a.areas[a.at].current() is .Some(.Settings) && a.menu is .None
+    // Whoever can't change a Space has nothing to set in it.
+    for w in mut a.world.workspaces { w.role = "viewer" }
+    assert !switcher_labels(mut a).contains("Space settings") && switcher_labels(mut a).contains("App settings")
+}

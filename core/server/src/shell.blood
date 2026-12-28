@@ -336,7 +336,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { place })? } catch { e => fail store_fault(e) } {
                 if w.id != place { continue }
                 named.insert(w.id.clone(), true)
-                workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", true, .None, open_set))
+                workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", true, .None, open_set, "[]"))
             }
         }
         if is_th {
@@ -367,7 +367,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                 .Some(w) => w,
                 .None => try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) },
             }
-            workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", w.is_private, role, open_set))
+            workspaces.push(shell_workspace(w.id, w.name, w.icon, w.parent_id ?? "", w.is_private, role, open_set, w.home_json))
             if !(who.caller is .Agent { .. }) && role >= .Admin && invites_by_ws.get_view(n.id) is .Some(inv_list) {
                 for inv in inv_list.view_of() {
                     let by = one.core.world.Caller.User { user_id: inv.created_by.clone() }
@@ -662,10 +662,17 @@ priv fn exports(code: str, name: str) -> bool {
 
 /// `kind` is `workspace` for a top-level Space and `folder` for what is inside one, which then has a `parent`. A
 /// Folder whose parent this person can't open has none here: for them it stands on its own.
-priv fn shell_workspace(id: str, name: str, icon: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>) -> str {
+priv fn shell_workspace(id: str, name: str, icon: str, parent: str, is_private: bool, role: one.core.world.Role, open: Map<str, bool>, home_json: str) -> str {
     let shown = if open.contains(parent) { parent.clone() } else { "" }
     let kind = if shown.is_empty() { "workspace" } else { "folder" }
-    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"icon\":${quoted(icon)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"
+    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"icon\":${quoted(icon)},\"kind\":${quoted(kind)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())},\"home\":${home_or_empty(home_json)}}"
+}
+
+/// The stored pages, or `[]` when they aren't a JSON array, because one bad row would break the whole snapshot.
+priv fn home_or_empty(home_json: str) -> str {
+    if home_json == "[]" { return "[]" }
+    let v = try { std.json.Value.parse(home_json)? } catch { std.json.Bad { .. } => return "[]" }
+    if v.is_array() { home_json.clone() } else { "[]" }
 }
 
 /// A conversation is a workspace type that nothing goes inside and that some driver runs.
@@ -947,6 +954,10 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
         "workspace.icon" => {
             let n = c.need_folder(who.caller, id, .Editor)?
             c.set_icon(who.caller, n, need_text(body, "icon")?)?
+        },
+        "workspace.home" => {
+            let n = c.need_folder(who.caller, id, .Editor)?
+            c.set_home(n, body)?
         },
         "workspace.delete" => {
             let _ = c.need_folder(who.caller, id, .Admin)?

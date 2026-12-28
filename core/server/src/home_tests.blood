@@ -1,0 +1,87 @@
+namespace one.core.server
+
+/// The Home Screen a workspace has in the snapshot of `token`, as JSON, or `"missing"`.
+priv fn home_pages_of(token: str, id: str) -> str needs { http.App } { raw_at(find(snap(token), "workspaces", "id", id), "home", "missing") }
+
+/// A list of `count` copies of `one`.
+priv fn list_of(one: str, count: u64) -> str { json_list([one.clone() for _ in 0..count]) }
+
+test "an editor arranges the Home Screen of a workspace, and everyone in it sees the pages" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (ptc, family) = (workspace_named(owner, "ptc"), workspace_named(owner, "family"))
+                let (ed, sam, vi) = (join(owner, ptc, "editor", "ed@example.com"), join(owner, ptc, "member", "sam@example.com"), join(owner, ptc, "viewer", "vi@example.com"))
+                for w in list_in(snap(owner), "workspaces") { assert raw_at(w, "home", "missing") == "[]" }
+
+                // Fields this version doesn't know stay, and so do pages without a title or items.
+                let pages = "[{\"title\":\"Café \\\"1\\\"\",\"items\":[{\"id\":\"a\",\"kind\":\"widget\",\"size\":\"medium\",\"x\":3},{\"id\":\"b\"}]},{\"items\":[]},{\"color\":\"red\"}]"
+                let rev = int_at(snap(vi), "rev")
+                assert act(ed, "workspace.home", ptc, "\"pages\": ${pages}").text == "{\"ok\":true}"
+                assert int_at(snap(vi), "rev") != rev
+                for token in [owner.clone(), ed.clone(), sam.clone(), vi.clone()] { assert home_pages_of(token, ptc) == pages }
+                assert home_pages_of(owner, family) == "[]"
+                // Another name leaves it alone.
+                assert act(ed, "workspace.rename", ptc, "\"name\":\"PTC\"").status == 200 && home_pages_of(vi, ptc) == pages
+
+                // Only an editor or more changes it.
+                for token in [sam.clone(), vi.clone()] { assert act(token, "workspace.home", ptc, "\"pages\":[]").status == 403 }
+                assert act(ed, "workspace.home", "nope", "\"pages\":[]").status == 404 && act(ed, "workspace.home", family, "\"pages\":[]").status == 404
+                assert act(owner, "workspace.home", id_of(act(owner, "thread.new", ptc, "").json), "\"pages\":[]").status == 400
+
+                let item = "{\"id\":\"a\"}"
+                let bads: Vec<(str, str)> = [
+                    ("", "'pages' must be a list"), ("\"pages\":null", "'pages' must be a list"), ("\"pages\":{}", "'pages' must be a list"), ("\"pages\":\"[]\"", "'pages' must be a list"),
+                    ("\"pages\":[1]", "each page"), ("\"pages\":[{\"title\":1}]", "'title' must be text"), ("\"pages\":[{\"items\":{}}]", "'items' must be a list"),
+                    ("\"pages\":[{\"items\":[\"a\"]}]", "each item"), ("\"pages\":[{\"items\":[{}]}]", "'id' must be text"), ("\"pages\":[{\"items\":[{\"id\":\"\"}]}]", "can't be empty"),
+                    ("\"pages\":[{\"items\":[{\"id\":\"a\",\"size\":2}]}]", "'size' must be text"), ("\"pages\":[", ""),
+                    ("\"pages\":${list_of("{}", 13)}", "at most 12 pages"), ("\"pages\":[{\"items\":${list_of(item, 49)}}]", "at most 48 items"),
+                    ("\"pages\":[{\"title\":\"${"a".repeat(65_536 - 13)}\"}]", "too big"),
+                ]
+                for (bad, why) in bads {
+                    let r = act(ed, "workspace.home", ptc, bad)
+                    assert r.status == 400 && r.text.contains(why)
+                }
+                assert home_pages_of(owner, ptc) == pages
+
+                // As much as fits.
+                for most in [list_of("{\"items\":${list_of(item, 48)}}", 12), "[{\"title\":\"${"a".repeat(65_536 - 14)}\"}]"] {
+                    assert act(owner, "workspace.home", ptc, "\"pages\":${most}").status == 200 && home_pages_of(vi, ptc) == most
+                }
+                assert act(owner, "workspace.home", ptc, "\"pages\":[]").status == 200 && home_pages_of(vi, ptc) == "[]"
+
+                // What isn't a list in the database doesn't break the snapshot.
+                for broken in ["", "{}", "[{", "null"] {
+                    app.with_core(|mut c: Core| { try { c.store.set_workspace_home(ptc, broken)? } catch { e => fail store_fault(e) }; c.changed() })?
+                    assert home_pages_of(owner, ptc) == "[]"
+                }
+            }
+        }
+    }
+}
+
+test "someone who only sees a Thing in a workspace doesn't get its Home Screen" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (ptc, family) = (workspace_named(owner, "ptc"), workspace_named(owner, "family"))
+                let vi = join(owner, family, "viewer", "vi@example.com")
+                let link = new_named(owner, ptc, "link", "Docs", "")
+                assert act(owner, "share.set", link, "\"name\":\"vi@example.com\",\"role\":\"viewer\"").status == 200
+                assert act(owner, "workspace.home", ptc, "\"pages\":[{\"title\":\"Secret plans\"}]").status == 200
+                assert seen_in(vi, "things", link) && text_at(find(snap(vi), "workspaces", "id", ptc), "role") == .Some("none")
+                assert home_pages_of(vi, ptc) == "[]" && home_pages_of(owner, ptc).contains("Secret plans")
+            }
+        }
+    }
+}

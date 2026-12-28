@@ -6,7 +6,10 @@ pub struct Failure { pub message: str }
 
 /// `kind` is "workspace" for a Space, which is at the top, and "folder" for a folder in one. `icon` is one of `SPACE_ICONS`, or
 /// empty for the usual one. Only a Space has one.
-pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace", icon: str = "" }
+pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace", icon: str = "", home: Vec<HomePage> = [] }
+/// One page of a Space's Home, and what is on it. `kind` is "widget", "thing" or "thread", and `size` "tile", "wide" or "tall".
+@derive(Eq) pub struct HomePage { title: str = "", items: Vec<HomeItem> = [] }
+@derive(Eq) pub struct HomeItem { id: str, kind: str, size: str = "tile" }
 pub fn Workspace.is_folder(w: Workspace) -> bool { w.kind == FOLDER }
 const FOLDER: str = "folder"
 /// What people call it, in the middle of a sentence.
@@ -131,6 +134,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
         is_owner: match v.get_first_view("user") { .Some(u) => flag_or(u, "is_owner", true), .None => true }
         workspaces: each(v, "workspaces", |r| Workspace {
             id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), kind: kind_of(r), icon: text_at(r, "icon")
+            home: each(r, "home", |p| HomePage { title: text_at(p, "title"), items: each(p, "items", |x| HomeItem { id: text_at(x, "id"), kind: text_at(x, "kind"), size: text_at(x, "size") }) })
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         threads: each(v, "threads", |r| read_thread(r))

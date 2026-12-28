@@ -205,9 +205,9 @@ test "a folder is made in the Space that was picked" {
 test "pages turn on the way in and out, but not with less motion or a finger" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("ptc")
+        t.visit("ptc")
         // Another Space is no other page.
-        assert phone_turn(t.h) == 0 && t.count("ptc") == 2
+        assert phone_turn(t.h) == 0 && t.open_space() == "ptc"
         let (x, y) = t.find("Claims") ?? (0.0, 0.0)
         let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
         t.moving(ui.engine.EV_DOWN, a, b)
@@ -282,7 +282,7 @@ test "the page to sign in says where, and Settings has rows as wide as their car
         assert phone_close(t.h)
         let t = Host.team()
         assert t.world("{\"host\":{\"signed_in\":true}}")
-        t.tap("Settings")
+        t.app_settings()
         for row in ["Change server", "Sign out"] { let (x, _, w, h) = t.place(row); assert x == SIDE + CARD && w == 390.0 - (SIDE + CARD) * 2.0 && h == 52.0 }
         assert phone_close(t.h)
     }

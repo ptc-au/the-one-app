@@ -489,6 +489,39 @@ pub fn Core.set_icon(mut c: Core, caller: one.core.world.Caller, n: Node, raw: s
     c.announce(caller, "thing.updated", n.id, n.type_id, ["icon"])
 }
 
+/// The limits on a workspace's Home Screen. The bytes are of the JSON as it's stored.
+priv const MAX_HOME_PAGES: u64 = 12
+priv const MAX_HOME_ITEMS: u64 = 48
+priv const MAX_HOME_BYTES: u64 = 65_536
+
+/// The `pages` of `body` as compact JSON, checked. Fields it doesn't know are kept, so a newer Shell can add some.
+priv fn home_pages(body: std.json.Value) -> str fails { Fault } {
+    let .Some(pages) = body.get_first_view("pages") else { fail bad_request("'pages' must be a list") }
+    if !pages.is_array() { fail bad_request("'pages' must be a list") }
+    if pages.len() > MAX_HOME_PAGES { fail bad_request("a Home Screen can have at most ${MAX_HOME_PAGES} pages") }
+    for page in items(body, "pages")? {
+        if !page.is_object() { fail bad_request("each page must be an object") }
+        let _ = maybe_text_at(page, "title")?
+        let on_page = items(page, "items")?
+        if on_page.len() > MAX_HOME_ITEMS { fail bad_request("a Home Screen page can have at most ${MAX_HOME_ITEMS} items") }
+        for item in on_page {
+            if !item.is_object() { fail bad_request("each item on a page must be an object") }
+            if need_text(item, "id")?.is_empty() { fail bad_request("an item's 'id' can't be empty") }
+            for key in ["kind", "size"] { let _ = maybe_text_at(item, key)? }
+        }
+    }
+    let json = pages.encode()
+    if json.len() > MAX_HOME_BYTES { fail bad_request("this Home Screen is too big to save") }
+    json
+}
+
+/// Saves the pages of a workspace's Home Screen. An empty list brings back the automatic layout.
+pub fn Core.set_home(mut c: Core, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
+    let json = home_pages(body)?
+    try { c.store.set_workspace_home(n.id, json)? } catch { e => fail store_fault(e) }
+    c.changed()
+}
+
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
 /// where it goes. When people who see it now could lose it, because it goes to another Space or into a private workspace, it
 /// takes the admin role where it is. A workspace that changes Space, or goes in or out of a private one, takes the admin role on itself,

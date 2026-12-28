@@ -810,6 +810,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     }
     if action == "thread.favorite" || action == "thing.favorite" { a.favorite_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
+    if action == "workspace.home" { a.home_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "link.new" { a.link_made(id, problem, made); return }
     if action == "link.save" { a.link_saved(id, problem); return }
     if action == "workspace.new" && a.move_made(id, problem, made) { return }

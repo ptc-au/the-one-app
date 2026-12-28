@@ -873,6 +873,7 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
     let w = page_w(room)
     if a.world.workspaces.is_empty() { no_workspaces(a, mut v, w); return }
     let .Some(at) = a.world.workspace_ix(workspace) else { return }
+    if a.is_space(a.world.workspaces[at]) { home(a, mut v, group, at, room); return }
     v.scroll("things", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
             let (chat, thing) = ("+ New thread", "+ New Thing")
@@ -885,13 +886,6 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 if beside { make_buttons(mut v, a, group, workspace) }
             }
             if !beside { v.row("make", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => make_buttons(mut v, a, group, workspace) } }
-            // Once, on the first Space, and not again on every page.
-            if workspace == a.world.home() && a.to_connect() is .Some((label, msg)) {
-                v.col("connect", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0, bottom: 6.0 } }) { mut v =>
-                    say(mut v, "t", CONNECT, T1, 15.0, SANS_SEMIBOLD)
-                    v.row("go", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "connect", label, .Main, msg.clone()) }
-                }
-            }
             // What has a card needs no row as well.
             let cards = [i for i in 0..a.world.widgets.len() if a.world.widgets[i].workspace == workspace && !a.world.needs_mac(i)]
             let carded = [a.world.widgets[i].id.clone() for i in cards]
@@ -910,6 +904,15 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
             if a.world.workspace_ix(up) is .Some(p) { place_list(a, mut v, group, "up", "From ${a.world.workspaces[p].name}", up, [], w) }
             archived(a, mut v, workspace, w)
         }
+    }
+}
+
+/// How to get a computer that agents can work on, while there is none.
+fn connect_hint(a: App, mut v: ui.View<Msg>) {
+    let .Some((label, msg)) = a.to_connect() else { return }
+    v.col("connect", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        say(mut v, "t", CONNECT, T1, 15.0, SANS_SEMIBOLD)
+        v.row("go", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "connect", label, .Main, msg.clone()) }
     }
 }
 

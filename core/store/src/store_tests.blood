@@ -2,7 +2,9 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what the versions after 3 added.
-priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon;"
+priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE workspaces DROP COLUMN home_json;"
+/// Takes away what version 10 added.
+priv const NO_HOME: str = "ALTER TABLE workspaces DROP COLUMN home_json;"
 /// The columns that versions 4 to 7 had.
 priv const PINS: str = "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1; ALTER TABLE things ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1;"
 
@@ -636,7 +638,7 @@ test "a favorite is one until someone takes that back, and it's no new revision"
 test "a database from version 3 or 7 loses its pins and keeps its favorites" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
         // As version 7 made them, with `pinned` between other columns.
-        let as_7 = "ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE things DROP COLUMN created_by_thread; ${PINS} ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE workspaces ADD COLUMN icon TEXT NOT NULL DEFAULT ''; ALTER TABLE things ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE things ADD COLUMN created_by_thread TEXT; UPDATE workspaces SET favorite = 1, icon = 'rocket' WHERE name = 'loved'; UPDATE workspaces SET pinned = 0 WHERE name = 'plain'; UPDATE things SET favorite = 1, created_by_thread = 'c1' WHERE name = 'loved'; UPDATE things SET pinned = 0, archived_at = 1 WHERE name = 'plain';"
+        let as_7 = "${NO_HOME} ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE things DROP COLUMN created_by_thread; ${PINS} ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE workspaces ADD COLUMN icon TEXT NOT NULL DEFAULT ''; ALTER TABLE things ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0; ALTER TABLE things ADD COLUMN created_by_thread TEXT; UPDATE workspaces SET favorite = 1, icon = 'rocket' WHERE name = 'loved'; UPDATE workspaces SET pinned = 0 WHERE name = 'plain'; UPDATE things SET favorite = 1, created_by_thread = 'c1' WHERE name = 'loved'; UPDATE things SET pinned = 0, archived_at = 1 WHERE name = 'plain';"
         let olds: Vec<(i64, str)> = [(3, AS_3.clone()), (7, as_7)]
         for (version, before) in olds {
             let tmp = std.r#test.TempDir.with_prefix("one-store")?
@@ -687,7 +689,7 @@ test "a database from version 5 keeps its Things and people" {
             let w = root(mut old, "w")?
             ids.push(thing(mut old, w, "note")?.id.clone())
             ids.push(person(mut old, "kim")?.id.clone())
-            script(mut old, "${PINS} ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 5;")?
+            script(mut old, "${PINS} ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ${NO_HOME} UPDATE schema_version SET version = 5;")?
         }
         Store.close(move old)
         assert made is .Ok
@@ -708,7 +710,7 @@ test "a database from version 6 keeps its workspaces, which have no icon yet" {
             let w = root(mut old, "w")?
             let _ = child(mut old, w, "below")?
             for one in old.list_workspaces()? { before.push(one.clone()) }
-            script(mut old, "${PINS} ALTER TABLE workspaces DROP COLUMN icon; UPDATE schema_version SET version = 6;")?
+            script(mut old, "${PINS} ALTER TABLE workspaces DROP COLUMN icon; ${NO_HOME} UPDATE schema_version SET version = 6;")?
         }
         Store.close(move old)
         assert made is .Ok
@@ -820,7 +822,7 @@ test "a database from version 8 has its Spaces at the top, and no Home around th
         let old = Store.open(dir)?
         let made = try {
             let o = old_home(mut old)?
-            script(mut old, "UPDATE schema_version SET version = 8;")?
+            script(mut old, "${NO_HOME} UPDATE schema_version SET version = 8;")?
             o
         }
         Store.close(move old)
@@ -884,8 +886,9 @@ test "a Home in version 8 that holds no Spaces stays, and without one of the own
                         made_at(mut old, into, 4)?
                     }
                 }
-                script(mut old, "UPDATE schema_version SET version = 8;")?
-                (home.id.clone(), t.id.clone(), into, all_paths(mut old)?)
+                let before = all_paths(mut old)?
+                script(mut old, "${NO_HOME} UPDATE schema_version SET version = 8;")?
+                (home.id.clone(), t.id.clone(), into, before)
             }
             Store.close(move old)
             let (home, t, into, before) = made?
@@ -894,5 +897,55 @@ test "a Home in version 8 that holds no Spaces stays, and without one of the own
             if stays { assert all_paths(mut s)? == before && s.get_thing(t)?.workspace_id == home }
             else { assert (try s.get_workspace(home)) is .Err(.NotFound) && s.get_thing(t)?.workspace_id == into }
         }
+    }
+}
+
+test "a database from version 9 keeps its workspaces, which have no Home Screen pages yet" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let pages = "[{\"title\":\"Work\",\"items\":[{\"id\":\"a\"}]}]"
+        let before: Vec<Workspace> = []
+        let old = Store.open(dir)?
+        let made = try {
+            // A top-level "Home" is only taken apart on the way from version 8 to 9.
+            let home = root(mut old, "Home")?
+            let _ = child(mut old, home, "below")?
+            for one in old.list_workspaces()? { before.push(one.clone()) }
+            script(mut old, "${NO_HOME} UPDATE schema_version SET version = 9;")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        let s = Store.open(dir)?
+        let kept = try {
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 10 && SCHEMA_VERSION == 10
+            assert before.len() == 2 && before.all({ w => w.home_json == "[]" }) && s.list_workspaces()? == before
+            s.set_workspace_home(before[0].id, pages)?
+        }
+        Store.close(move s)
+        assert kept is .Ok
+        // Opening it again leaves the pages as they are.
+        let again = Store.open(dir)?
+        defer Store.close(move again)
+        assert again.get_workspace(before[0].id)?.home_json == pages && again.get_workspace(before[1].id)?.home_json == "[]"
+    }
+}
+
+test "a workspace keeps its Home Screen pages until they are set again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        assert w.home_json == "[]"
+        let pages = "[{\"items\":[]}]"
+        s.set_workspace_home(w.id, pages)?
+        // Saving its other settings from an older copy leaves them alone.
+        w.name = "renamed"
+        s.update_workspace(w)?
+        assert s.get_workspace(w.id)?.name == "renamed" && s.get_workspace(w.id)?.home_json == pages
+        s.set_workspace_home(w.id, "[]")?
+        assert s.get_workspace(w.id)?.home_json == "[]" && (try s.set_workspace_home("nope", "[]")) is .Err(.NotFound)
+        assert s.create_workspace(NewWorkspace { name: "new", kind: "folder", home_json: pages.clone() })?.home_json == pages
     }
 }

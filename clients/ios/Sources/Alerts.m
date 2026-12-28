@@ -109,7 +109,13 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
 #pragma mark What is new
 
 - (void)follow:(NSString *)server {
-    if (![server isEqual:[kept() stringForKey:kServer]]) { [self forget]; [kept() setObject:server forKey:kServer]; }
+    NSString *before = [kept() stringForKey:kServer];
+    if (![server isEqual:before]) {
+        // Nothing looks at that one any more while the phone is locked.
+        if (before.length) keychainOpenWhileLocked(before, NO);
+        [self forget];
+        [kept() setObject:server forKey:kServer];
+    }
     // A new token starts out closed.
     if (self.isOn) keychainOpenWhileLocked(server, YES);
 }

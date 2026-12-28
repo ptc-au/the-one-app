@@ -175,6 +175,12 @@ pub enum Msg {
     NameDone
     /// Gives a Space an icon, or its first letter back when `icon` is empty.
     SpaceIcon { id: str, icon: str }
+    /// Something is done to the Home of a Space.
+    Home { space: str, ask: HomeAsk }
+    /// Goes on with another server that this computer has signed in to.
+    PickNetwork { server: str }
+    /// Asks for the address of a server that this computer doesn't know yet, and how to get in.
+    AddServer
     NameStop
     /// Saves what a question is about, and then goes ahead.
     SaveFirst
@@ -661,9 +667,9 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+/// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` is the switcher at the top of the sidebar, `HomeAdd` has what can go on page `tab` of the Home of `workspace`, `HomeItem` what can be done with `about` on it, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, SpaceIcon, Picks, Spaces, Loose, GroupPeople }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, SpaceIcon, Picks, Spaces, Loose, GroupPeople, HomeAdd, HomeItem }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
@@ -706,6 +712,11 @@ pub struct App {
     old_stars: Vec<(str, bool)> = []
     /// The icons that Spaces had, until Core has the new ones.
     old_icons: Vec<(str, str)> = []
+    /// The Homes that Spaces had, until Core has the new ones.
+    old_homes: Vec<(str, Vec<HomePage>)> = []
+    /// The Space whose Home is being edited, and how that was before each change, for Undo.
+    home_edit: str = ""
+    home_past: Vec<Vec<HomePage>> = []
     /// The new addresses of links that are on their way to Core.
     link_saves: Vec<LinkSave> = []
     /// When Escape was last pressed while an agent worked.
@@ -714,6 +725,11 @@ pub struct App {
     cuts: Vec<Cut> = []
     /// The person asked for the screen that has the address of the server.
     picking_server: bool = false
+    /// It is to add one, and not to change where this window goes.
+    adding_server: bool = false
+    /// The servers that this computer signed in to, and the one it is on its way to.
+    networks: Vec<Network> = []
+    switching: str = ""
     /// Where this computer's own server keeps the token of its owner.
     token_path: str = "~/.local/share/one-v2/owner.token"
     rail: bool = true
@@ -1171,7 +1187,9 @@ pub fn App.tend(mut a: App) {
     a.finished.retain({ id => !shown.contains(ViewRef.Chat { thread: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
-    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || (m.kind == .SpaceIcon && a.world.workspace_ix(m.workspace) is .None)) { a.menu = .None }
+    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || ((m.kind == .SpaceIcon || m.kind == .HomeAdd || m.kind == .HomeItem) && a.world.workspace_ix(m.workspace) is .None)) { a.menu = .None }
+    // Editing ends where the Home is no longer looked at.
+    if !a.home_edit.is_empty() && !a.shows_view(.Things { workspace: a.home_edit.clone() }) { a.home_edit = ""; a.home_past = [] }
     // Since when each card is there to be read. One that comes up under a click that was meant for another is not pressed.
     for c in mut a.chats {
         let card = if shown.contains(ViewRef.Chat { thread: c.thread.clone() }) && a.world.thread_ix(c.thread) is .Some(i) { card_of(a.world.threads[i], c) } else { "" }
@@ -1657,6 +1675,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.areas[a.at].focus(group)
         }
         .Show { view } => {
+            a.menu = .None
             if view is .Settings { a.go_way(.Settings) } else { a.areas[a.at].show(view) }
         }
         .Add { group, view } => { a.menu = .None; a.areas[a.at].focus(group); a.areas[a.at].show(view, true) }
@@ -2196,6 +2215,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(a.naming_field())
         }
         .NameDone => a.name_done()
+        .Home { space, ask } => a.home_ask(space, move ask, mut cmds)
         .SpaceIcon { id, icon } => { a.menu = .None; a.set_icon(id, icon); a.focus_box(mut cmds) }
         .NameStop => { a.naming = .None; a.focus_box(mut cmds) }
         .Ask { ask } => a.question = .Some(move ask)
@@ -2247,8 +2267,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Favorite { id, on } => a.set_favorite(id, on)
         .Keep { id } => a.save_page(id, false)
         .TryAgain => { a.why = ""; a.todo.push(.Retry) }
-        .ChangeServer => { a.menu = .None; a.picking_server = true; a.token_problem = ""; a.server_text = .None; a.wants_keys = true }
-        .KeepServer => { a.picking_server = false; a.token_problem = ""; a.server_text = .None; a.token = Edit {}; a.wants_keys = true }
+        .PickNetwork { server } => a.pick_network(server)
+        .AddServer => { a.take(.ChangeServer, mut cmds); a.adding_server = true; a.server_text = .Some("") }
+        .ChangeServer => { a.menu = .None; a.picking_server = true; a.adding_server = false; a.token_problem = ""; a.server_text = .None; a.wants_keys = true }
+        .KeepServer => { a.picking_server = false; a.adding_server = false; a.token_problem = ""; a.server_text = .None; a.token = Edit {}; a.wants_keys = true }
         .SplitHere => { let g = a.areas[a.at].focused; if a.areas[a.at].pane(g) is .Some(p) { a.split(g, p.active, .Horizontal) } }
         .TermHere => a.toggle_term(mut cmds)
         .CodeHere => a.toggle_code(mut cmds)
@@ -2513,6 +2535,7 @@ fn App.name_done(mut a: App) {
     if (name.is_empty() && !by_address) || n.asked { return }
     let missing = if by_address && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
     if !missing.is_empty() { a.naming = .Some(Naming { problem: missing, ..n }); return }
+    if n.kind == HOME_PAGE { a.name_page(n.parent, n.place, name); return }
     a.naming = .Some(Naming { asked: true, problem: "", ..n.clone() })
     if n.kind == BRANCH || n.kind == WORKTREE {
         if a.repo_ix(n.parent) is .Some(i) { a.repos[i].problem = ""; a.repos[i].note = ""; a.ask_repo(i, if n.kind == BRANCH { .NewBranch { name } } else { .NewWorktree { name } }) } else { a.naming = .None }
@@ -2529,6 +2552,8 @@ fn App.name_done(mut a: App) {
 /// The kind of a `Naming` for a new Space, and for a folder inside of one.
 pub const SPACE: str = "space"
 pub const FOLDER: str = "folder"
+/// A page of the Home of `parent`. Its number is the `place`.
+pub const HOME_PAGE: str = "home-page"
 /// The kind of a `Naming` that gives a workspace another name.
 pub const RENAME: str = "rename"
 /// And a Thing.

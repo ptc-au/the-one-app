@@ -1,0 +1,345 @@
+/// The Home of a Space: what is on it, how its pages stand, and changing it.
+namespace one.shell
+
+fn ptc_home(a: App) -> Vec<HomePage> { a.world.workspaces[a.world.workspace_ix("ptc") ?? 0].home.clone() }
+fn give_home(mut a: App, id: str, pages: Vec<HomePage>) { for w in mut a.world.workspaces { if w.id == id { w.home = pages.clone() } } }
+/// A page with these Things on it, each on a small tile.
+fn page_of(title: str, ids: Vec<str>) -> HomePage { HomePage { title: title.clone(), items: [HomeItem { id: id.clone(), kind: "thing", size: "tile" } for id in ids] } }
+fn ids_on(p: HomePage) -> Vec<str> { [x.id.clone() for x in p.items] }
+/// The item `i` of page `n`, wherever its row is.
+fn item_box(a: App, n: u64, i: u64) -> ui.Id {
+    for line in 0..12u64 { for row in 0..12u64 {
+        let id = page_in(a, "things").child("pages-$line").child("page-$n").child("row-$row").child("item-$i")
+        if place_of(a, id) is .Some(_) { return id }
+    } }
+    ui.Id.none()
+}
+fn page_box(a: App, n: u64) -> Option<ui.Rect> { for line in 0..12u64 { if place_of(a, page_in(a, "things").child("pages-$line").child("page-$n")) is .Some(r) { return .Some(r) } }; .None }
+fn ask_home(mut a: App, move ask: HomeAsk) { send(mut a, .Home { space: "ptc", ask }) }
+/// The Home of PTC with three pages, being looked at.
+fn three_pages() -> App {
+    let a = live_app()
+    give_home(mut a, "ptc", [page_of("One", ["gh", "mail"]), page_of("Two", ["repo"]), page_of("Three", ["trips"])])
+    send(mut a, .Pick { id: "ptc" })
+    a
+}
+
+// --- Reading it ---
+
+test "the pages of a Home are read as Core sends them, and written the same way" {
+    let text = "[{\"title\":\"Work\",\"items\":[{\"id\":\"checks\",\"kind\":\"widget\",\"size\":\"wide\"},{\"id\":\"s1\",\"kind\":\"thread\",\"size\":\"tall\"}]},{\"title\":\"\",\"items\":[]}]"
+    let w = World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"A\",\"home\":$text}],\"threads\":[],\"things\":[]}")?
+    let pages = w.workspaces[0].home.clone()
+    assert pages.len() == 2 && pages[0].title == "Work" && pages[0].items[1] == HomeItem { id: "s1", kind: "thread", size: "tall" } && pages[1].items.is_empty()
+    assert home_json(pages) == text
+}
+
+test "a Home that is missing, empty or half there is no trouble" {
+    let w = World.parse("{\"workspaces\":[{\"id\":\"a\",\"name\":\"A\"},{\"id\":\"b\",\"name\":\"B\",\"home\":[]},{\"id\":\"c\",\"name\":\"C\",\"home\":null},{\"id\":\"d\",\"name\":\"D\",\"home\":\"x\"},{\"id\":\"e\",\"name\":\"E\",\"home\":[{},{\"items\":[{\"kind\":\"thing\"},{\"id\":\"gh\"},7]}]}],\"threads\":[],\"things\":[]}")?
+    for i in 0..4 { assert w.workspaces[i].home.is_empty() }
+    assert w.workspaces[4].home.len() == 2 && w.workspaces[4].home[0].items.is_empty() && ids_on(w.workspaces[4].home[1]) == ["gh"]
+}
+
+fn tile_for(a: App, kind: str, id: str) -> Option<Tile> { a.home_tile("ptc", HomeItem { id: id.clone(), kind: kind.clone() }) }
+
+test "what is on a Home is found by its kind, and what is gone is left out" {
+    let a = live_app()
+    assert tile_for(a, "widget", "checks") is .Some(.Widget { .. }) && tile_for(a, "thing", "gh") is .Some(.Thing { .. }) && tile_for(a, "thread", "s1") is .Some(.Thread { .. })
+    // This Thing is a widget, so it shows as one. Without a kind it is found too.
+    assert tile_for(a, "thing", "checks") is .Some(.Widget { .. }) && tile_for(a, "", "s1") is .Some(.Thread { .. }) && tile_for(a, "link", "gh") is .Some(.Thing { .. })
+    assert tile_for(a, "thing", "nope") is .None && tile_for(a, "thread", "gh") is .None
+    // It is in another Space.
+    assert tile_for(a, "thing", "groceries") is .None && tile_for(a, "thread", "s8") is .None
+}
+
+// --- The usual one ---
+
+test "a Home that nobody arranged has the widgets and favorites of the Space" {
+    let a = live_app()
+    give_home(mut a, "ptc", [])
+    for t in mut a.world.things { t.favorite = t.id == "gh" || t.id == "groceries" }
+    for s in mut a.world.threads { s.favorite = s.id == "s6" }
+    let pages = a.home_pages("ptc")
+    assert pages.len() == 1 && ids_on(pages[0]) == ["checks", "waiting", "s6", "gh"]
+    assert [x.size.clone() for x in pages[0].items] == ["tall", "tall", "tall", "tile"]
+    // Nothing is sent for it: it is only how an empty one looks.
+    send(mut a, .Pick { id: "ptc" })
+    assert sent(a).is_empty() && place_of(a, item_box(a, 0, 3)) is .Some(_)
+}
+
+test "without favorites a Home has what is right in the Space, and a new Space says that it is empty" {
+    let a = live_app()
+    assert ids_on(a.home_pages("andre")[0]) == ["notes", "reminders", "imessage", "shell-svc", "macbook-air"]
+    // The threads used last come first, and there are never too many.
+    let one = flat_app()
+    let has = one.home_pages("one")[0].items.clone()
+    assert has[2].kind == "thread" && [x.id.clone() for x in has if x.kind == "thread"].len() == 4 && has.len() <= 2 + HOME_USUAL
+    a.world.workspaces.push(Workspace { id: "new", name: "New", parent: "", private: false })
+    a.settle()
+    send(mut a, .Pick { id: "new" })
+    assert a.home_pages("new").is_empty() && says_none(mut a, "new")
+    for name in ["thread", "thing"] { assert place_of(a, page_in(a, "things").child("inside").child("make").child(name)) is .Some(_) }
+    // Someone who may only look gets no way to make anything.
+    for w in mut a.world.workspaces { if w.id == "new" { w.role = "viewer" } }
+    assert place_of(a, page_in(a, "things").child("inside").child("make")) is .None && outline_of(a).contains("Read only")
+}
+
+test "the copy of a widget at the top isn't on Home twice" {
+    let a = live_app()
+    give_home(mut a, "ptc", [])
+    let copy = a.world.widgets[0].clone()
+    a.world.widgets.push(Widget { id: "home:checks", workspace: "ptc", ..copy })
+    assert ids_on(a.home_pages("ptc")[0]).len() == ids_on(live_usual(a)).len() && !ids_on(a.home_pages("ptc")[0]).contains("home:checks")
+}
+fn live_usual(a: App) -> HomePage { let b = App.start(a.world.clone()); b.world.widgets.retain({ w => !w.id.starts_with(COPY) }); b.usual_home("ptc")[0].clone() }
+
+// --- How it stands ---
+
+test "as many pages stand side by side as have room" {
+    assert home_across(1176.0, 3).0 == 3 && home_across(800.0, 3).0 == 2 && home_across(600.0, 3).0 == 1 && home_across(3000.0, 2).0 == 2 && home_across(100.0, 3).0 == 1
+    assert home_across(2000.0, 1) == (1, PAGE_ALONE) && home_across(400.0, 1) == (1, 360.0)
+    for room in 200..2400 { for n in 1..13u64 {
+        let (across, w) = home_across(room.to_f32(), n)
+        assert across >= 1 && across <= n && w * across.to_f32() + PAGE_GAP * (across - 1).to_f32() <= std.num.max(room.to_f32() - 40.0, 120.0) && (across == 1 || w >= PAGE_MIN)
+    } }
+}
+
+test "pages stand beside each other in a wide window, and under each other in a narrow one" {
+    let a = three_pages()
+    let at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
+    assert at[0].y == at[1].y && at[1].y == at[2].y && at[0].x + at[0].w < at[1].x && at[1].x + at[1].w < at[2].x && at[2].x + at[2].w <= a.w
+    // They end together, however much is on each.
+    assert at[0].h == at[1].h && at[1].h == at[2].h
+    a.w = 860.0
+    a.h = 1600.0
+    at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
+    assert at[0].x == at[1].x && at[1].x == at[2].x && at[0].y + at[0].h < at[1].y && at[1].y + at[1].h < at[2].y && at[0].x >= RAIL_W && at[0].x + at[0].w <= a.w
+    // In between, two stand beside each other and the third goes under them.
+    a.w = 1100.0
+    at = [page_box(a, n) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for n in 0..3u64]
+    assert at[0].y == at[1].y && at[2].y > at[0].y + at[0].h && at[2].x == at[0].x
+}
+
+test "items fill a row before the next one starts, and keep their order" {
+    assert home_rows([1, 1, 1, 1, 1], 4) == [(0u64, 4u64), (4, 5)] && home_rows([2, 2, 4, 1, 2, 2], 4) == [(0u64, 2u64), (2, 3), (3, 5), (5, 6)] && home_rows([], 4).is_empty()
+    let (widget, thing) = (Tile.Widget { i: 0 }, Tile.Thing { i: 0 })
+    assert home_span(thing, "tile", 4) == 1 && home_span(thing, "tall", 6) == 3 && home_span(thing, "wide", 6) == 6
+    // A widget needs room, and a size from a newer version is a small one.
+    assert home_span(widget, "tile", 4) == 2 && home_span(widget, "wide", 4) == 4 && home_span(thing, "medium", 4) == 1 && home_span(widget, "medium", 6) == 3
+}
+
+test "nothing on a Home lies over anything else, at any width" {
+    let a = demo_app()
+    a.h = 3000.0
+    send(mut a, .Pick { id: "ptc" })
+    for w in [640.0f32, 860.0, 1100.0, 1440.0, 2200.0] {
+        a.w = w
+        let all: Vec<ui.Rect> = []
+        for n in 0..3u64 { for i in 0..ptc_home(a)[n].items.len() { let r = place_of(a, item_box(a, n, i)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; assert r.w > 0.0 && r.x + r.w <= w; all.push(r) } }
+        for i in 0..all.len() { for j in 0..i { assert all[i].x >= all[j].x + all[j].w || all[j].x >= all[i].x + all[i].w || all[i].y >= all[j].y + all[j].h || all[j].y >= all[i].y + all[i].h } }
+    }
+}
+
+// --- Getting there and going on ---
+
+test "Home is one press away in the sidebar, and a press on a tile opens what it is" {
+    let a = three_pages()
+    send(mut a, .PickThread { id: "s1" })
+    let row = ui.key("root").child("frame").child("rail").child("start").child("home")
+    assert a.lit() == "s1" && place_of(a, row) is .Some(r) && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("make")) is .Some(m) && r.y < m.y
+    provide { ui.WindowHost } { host_press(mut a, row) }
+    assert a.areas[a.at].owner == "ptc" && a.lit() == "ptc"
+    for (n, i, id) in [(0u64, 1u64, "mail"), (1, 0, "repo"), (2, 0, "trips")] {
+        send(mut a, .Pick { id: "ptc" })
+        provide { ui.WindowHost } { host_press(mut a, item_box(a, n, i).child("open")) }
+        assert a.areas[a.at].owner == id
+    }
+    // A thread opens as a chat.
+    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "s6", kind: "thread", size: "wide" }] }])
+    send(mut a, .Pick { id: "ptc" })
+    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("open")) }
+    assert a.areas[a.at].current() == .Some(ViewRef.Chat { thread: "s6" })
+}
+
+test "what waits says so on its tile" {
+    let a = live_app()
+    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "s2", kind: "thread", size: "tile" }, HomeItem { id: "s1", kind: "thread", size: "wide" }, HomeItem { id: "gh", kind: "thing", size: "tile" }] }])
+    send(mut a, .Pick { id: "ptc" })
+    let face = [item_box(a, 0, i).child("open").child("face") for i in 0..3u64]
+    assert place_of(a, face[0].child("in").child("chip").child("says")) is .Some(_) && place_of(a, face[1].child("state")) is .Some(_) && place_of(a, face[2].child("in").child("chip").child("says")) is .None
+    assert outline_of(a).contains("Cut memory on Windows, Needs you")
+}
+
+// --- Changing it ---
+
+test "Edit Home shows how, and every change goes to Core at once" {
+    let a = three_pages()
+    let head = page_in(a, "things").child("head")
+    assert place_of(a, head.child("done")) is .None
+    provide { ui.WindowHost } { host_press(mut a, head.child("edit")) }
+    assert a.home_edit == "ptc" && place_of(a, head.child("edit")) is .None && place_of(a, head.child("done")) is .Some(_) && place_of(a, head.child("undo")) is .None
+    a.todo = []
+    // The × takes it off, and doesn't open it.
+    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("corner").child("x")) }
+    assert a.areas[a.at].owner == "ptc" && ids_on(ptc_home(a)[0]) == ["mail"]
+    assert sent(a) == "{\"action\":\"workspace.home\",\"id\":\"ptc\",\"pages\":${home_json(ptc_home(a))}}\n"
+    // A press on an item is its menu now.
+    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 0).child("change")) }
+    assert a.menu is .Some(m) && m.kind == .HomeItem && m.about == "thing:mail" && m.tab == 0
+    a.menu = .None
+    provide { ui.WindowHost } { host_press(mut a, head.child("done")) }
+    assert a.home_edit.is_empty() && place_of(a, head.child("edit")) is .Some(_)
+}
+
+test "anything in the Space that isn't on Home can be added to a page" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    let menu = Menu { kind: .HomeAdd, group: a.areas[a.at].focused, tab: 1, workspace: "ptc" }
+    let labels = [x.label.clone() for x in menu_rows(a, menu, a.areas[a.at].panes()[0])]
+    for x in ["Widgets", "Checks", "Agent Board", "Things", "Linux Box", "Threads", "Fix DeviceLink grants"] { assert labels.contains(x) }
+    // What is on it already, or is in another Space, isn't there.
+    for x in ["GitHub", "Gmail", "Groceries", "Plan the camping trip"] { assert !labels.contains(x) }
+    send(mut a, .OpenMenu { menu })
+    send(mut a, .MenuText { text: "devicelink" })
+    send(mut a, .MenuRun)
+    assert a.menu is .None && ptc_home(a)[1].items == [HomeItem { id: "repo", kind: "thing", size: "tile" }, HomeItem { id: "s1", kind: "thread", size: "tall" }]
+    assert sent(a).contains("\"workspace.home\"")
+}
+
+test "an item can go earlier or later, get another size, and go to another page or a new one" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    ask_home(mut a, .Shift { page: 0, key: "thing:mail", later: false })
+    assert ids_on(ptc_home(a)[0]) == ["mail", "gh"]
+    // It is the first one now, so its menu only has the other way.
+    let rows = menu_rows(a, Menu { kind: .HomeItem, group: 1, tab: 0, workspace: "ptc", about: "thing:mail" }, a.areas[a.at].panes()[0])
+    let has = [x.label.clone() for x in rows]
+    assert !has.contains("Earlier") && has.contains("Later") && has.contains("To Two") && has.contains("To Three") && !has.contains("To One") && has.contains("To a new page") && rows.any({ x => x.label == "Small" && x.on })
+    ask_home(mut a, .Size { page: 0, key: "thing:mail", size: "wide" })
+    assert ptc_home(a)[0].items[0].size == "wide"
+    ask_home(mut a, .Move { page: 0, key: "thing:mail", to: 2 })
+    assert ids_on(ptc_home(a)[0]) == ["gh"] && ids_on(ptc_home(a)[2]) == ["trips", "mail"] && ptc_home(a)[2].items[1].size == "wide"
+    ask_home(mut a, .Move { page: 2, key: "thing:mail", to: 3 })
+    assert ptc_home(a).len() == 4 && ids_on(ptc_home(a)[3]) == ["mail"]
+    // Nothing happens when it isn't there any more.
+    let was = ptc_home(a)
+    ask_home(mut a, .Remove { page: 0, key: "thing:mail" })
+    ask_home(mut a, .Move { page: 9, key: "thing:mail", to: 0 })
+    assert ptc_home(a) == was
+}
+
+test "pages can be added, named and removed, and an empty one goes when editing ends" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    ask_home(mut a, .NewPage)
+    assert ptc_home(a).len() == 4 && page_box(a, 3) is .Some(_)
+    ask_home(mut a, .NamePage { page: 1 })
+    assert a.naming is .Some(n) && n.kind == HOME_PAGE && n.name == "Two" && outline_of(a).contains("Name this page")
+    send(mut a, .NameText { text: "  Code " })
+    send(mut a, .NameDone)
+    assert a.naming is .None && ptc_home(a)[1].title == "Code" && outline_of(a).contains("Code")
+    ask_home(mut a, .RemovePage { page: 0 })
+    assert [p.title.clone() for p in ptc_home(a)] == ["Code", "Three", ""]
+    ask_home(mut a, .Edit { on: false })
+    assert [p.title.clone() for p in ptc_home(a)] == ["Code", "Three"] && a.home_edit.is_empty()
+}
+
+test "Undo takes back every change, one at a time, and Reset goes back to the usual Home" {
+    let a = three_pages()
+    let first = ptc_home(a)
+    ask_home(mut a, .Edit { on: true })
+    ask_home(mut a, .RemovePage { page: 0 })
+    let second = ptc_home(a)
+    ask_home(mut a, .Reset)
+    assert ptc_home(a).is_empty() && a.home_pages("ptc") == a.usual_home("ptc") && sent(a).ends_with("\"pages\":[]}\n")
+    let undo = page_in(a, "things").child("head").child("undo")
+    provide { ui.WindowHost } { host_press(mut a, undo) }
+    assert ptc_home(a) == second
+    provide { ui.WindowHost } { host_press(mut a, undo) }
+    assert ptc_home(a) == first && place_of(a, undo) is .None
+}
+
+test "a change to another Home while one is edited is not in its Undo" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    let first = ptc_home(a)
+    send(mut a, .Home { space: "andre", ask: .NewPage })
+    assert a.home_past.is_empty()
+    ask_home(mut a, .RemovePage { page: 0 })
+    ask_home(mut a, .Undo)
+    assert ptc_home(a) == first && a.home_past.is_empty()
+}
+
+test "the first change to the usual Home keeps the rest of it" {
+    let a = live_app()
+    give_home(mut a, "andre", [])
+    send(mut a, .Pick { id: "andre" })
+    send(mut a, .Home { space: "andre", ask: .Remove { page: 0, key: "thing:imessage" } })
+    assert ids_on(a.world.workspaces[a.world.workspace_ix("andre") ?? 0].home[0]) == ["notes", "reminders", "shell-svc", "macbook-air"]
+}
+
+test "the menu of a thread or a Thing puts it on Home, or takes it off" {
+    let a = three_pages()
+    let pane = a.areas[a.at].panes()[0].clone()
+    let row = Menu { kind: .Row, group: 1, thread: "s6" }
+    let choice = menu_rows(a, row, pane).find_index({ x => x.label == "Add to Home" }) ?? 0
+    if menu_rows(a, row, pane)[choice].msg is .Some(msg) { send(mut a, msg.clone()) }
+    assert ids_on(ptc_home(a)[0]) == ["gh", "mail", "s6"] && menu_rows(a, row, pane).any({ x => x.label == "Remove from Home" })
+    let thing = Menu { kind: .Thing, group: 1, about: "trips" }
+    choice = menu_rows(a, thing, pane).find_index({ x => x.label == "Remove from Home" }) ?? 0
+    if menu_rows(a, thing, pane)[choice].msg is .Some(msg) { send(mut a, msg.clone()) }
+    assert ptc_home(a)[2].items.is_empty()
+    // The page that is left empty doesn't show.
+    assert page_box(a, 2) is .None && page_box(a, 1) is .Some(_)
+    // Whoever can only look can't do either.
+    for w in mut a.world.workspaces { w.role = "viewer" }
+    assert !menu_rows(a, row, pane).any({ x => x.label.contains("Home") }) && place_of(a, page_in(a, "things").child("head").child("edit")) is .None
+    a.todo = []
+    ask_home(mut a, .NewPage)
+    assert sent(a).is_empty()
+}
+
+test "a Home that Core refuses goes back to how it was, also after two changes in a row" {
+    let a = three_pages()
+    let was = ptc_home(a)
+    ask_home(mut a, .Remove { page: 0, key: "thing:gh" })
+    ask_home(mut a, .Remove { page: 0, key: "thing:mail" })
+    a.answered("workspace.home", "ptc", "You can't do that here.", "")
+    assert a.notice == "You can't do that here." && ptc_home(a) != was
+    a.answered("workspace.home", "ptc", "You can't do that here.", "")
+    assert ptc_home(a) == was && a.old_homes.is_empty()
+    ask_home(mut a, .Remove { page: 0, key: "thing:gh" })
+    a.answered("workspace.home", "ptc", "", "")
+    assert ids_on(ptc_home(a)[0]) == ["mail"] && a.old_homes.is_empty()
+}
+
+test "a Home never gets more than Core takes" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    for _ in 0..20 { ask_home(mut a, .NewPage) }
+    assert ptc_home(a).len() == HOME_PAGES && a.notice.contains("12 pages")
+    give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "x$i", kind: "thing" } for i in 0..HOME_ITEMS] }])
+    ask_home(mut a, .Add { page: 0, kind: "thing", id: "gh" })
+    assert ptc_home(a)[0].items.len() == HOME_ITEMS && a.notice.contains("48 items")
+}
+
+test "editing ends when Home is left, and what is gone stays saved until it is removed" {
+    let a = three_pages()
+    ask_home(mut a, .Edit { on: true })
+    send(mut a, .PickThread { id: "s1" })
+    a.tend()
+    assert a.home_edit.is_empty()
+    a.world.things.retain({ t => t.id != "gh" })
+    a.settle()
+    ask_home(mut a, .Size { page: 0, key: "thing:mail", size: "wide" })
+    assert ids_on(ptc_home(a)[0]) == ["gh", "mail"]
+}
+
+test "the demo has a Home with pages side by side, and changing it works without a server" {
+    let a = demo_app()
+    send(mut a, .Pick { id: "ptc" })
+    assert ptc_home(a).len() == 3 && page_box(a, 0) is .Some(x) && page_box(a, 2) is .Some(y) && x.y == y.y
+    for p in ptc_home(a) { for x in p.items { assert a.home_tile("ptc", x) is .Some(_) && " tile wide tall ".contains(" ${x.size} ") } }
+    a.world.pretend(node("{\"action\":\"workspace.home\",\"id\":\"ptc\",\"pages\":[{\"title\":\"A\",\"items\":[{\"id\":\"gh\",\"kind\":\"thing\",\"size\":\"tile\"}]}]}"), NOW)
+    assert ptc_home(a) == [page_of("A", ["gh"])]
+}

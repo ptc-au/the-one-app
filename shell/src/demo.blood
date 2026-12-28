@@ -8,7 +8,10 @@ pub const DEMO: str = r#"{
  {"id":"global","name":"Global","icon":"globe","parent":"","private":false},
  {"id":"andre","name":"Andre","icon":"home","parent":"","private":true},
  {"id":"family","name":"Family","icon":"heart","parent":"","private":false},
- {"id":"ptc","name":"PTC","icon":"briefcase","parent":"","private":false},
+ {"id":"ptc","name":"PTC","icon":"briefcase","parent":"","private":false,"home":[
+   {"title":"Today","items":[{"id":"waiting","kind":"widget","size":"tall"},{"id":"checks","kind":"widget","size":"tall"},{"id":"mail","kind":"thing","size":"tile"},{"id":"standup","kind":"thing","size":"tile"},{"id":"claims-app","kind":"thing","size":"tile"},{"id":"gh","kind":"thing","size":"tile"},{"id":"s2","kind":"thread","size":"wide"}]},
+   {"title":"the One App","items":[{"id":"s1","kind":"thread","size":"tall"},{"id":"s6","kind":"thread","size":"tall"},{"id":"repo","kind":"thing","size":"tile"},{"id":"term","kind":"thing","size":"tile"},{"id":"builds","kind":"thing","size":"tile"},{"id":"builds-db","kind":"thing","size":"tile"},{"id":"agents","kind":"thing","size":"tile"},{"id":"skill","kind":"thing","size":"tile"},{"id":"grant-ts","kind":"thing","size":"tile"},{"id":"seal-blood","kind":"thing","size":"tile"}]},
+   {"title":"Claims","items":[{"id":"s3","kind":"thread","size":"wide"},{"id":"trips","kind":"thing","size":"tile"},{"id":"claims-app","kind":"thing","size":"tile"}]}]},
  {"id":"one","name":"the One App","parent":"ptc","private":false},
  {"id":"claims","name":"Claims","parent":"ptc","private":false},
  {"id":"links","name":"Links & CI","parent":"one","private":false},
