@@ -7,17 +7,23 @@ namespace one.shell
 /// The Group of the person alone. Its Dock is the one that always shows.
 pub const YOU: str = "You"
 
-/// A page has this many columns, and a cell and the room between two are this wide.
+/// A page has this many columns, with this between two cells. It is as wide as there is room for, up to `PAGE_MAX`.
 const COLUMNS: u64 = 4
-const CELL: f32 = 83.0
+const CELL_H: f32 = 84.0
+const CELL_LEAST: f32 = 78.0
 const CELL_GAP: f32 = 16.0
-const PAGE_W: f32 = 4.0 * CELL + 3.0 * CELL_GAP
-const PAGE_GAP: f32 = 56.0
+const PAGE_W: f32 = 380.0
+const PAGE_MAX: f32 = 448.0
+const PAGE_GAP: f32 = 40.0
 /// The bar with the Groups.
 const TOP_H: f32 = 56.0
 const APP_SIDE: f32 = 56.0
-const CARD_BG: u32 = 0x17171a
-const CARD_PAD: f32 = 14.0
+/// The line at the top of a widget, and what is between two of its parts, or on either side of the line between two of its rows.
+const CARD_HEAD: f32 = 16.0
+const CARD_GAP: f32 = 8.0
+const ROW_GAP: f32 = 2.0
+/// The search of the App Library, with the room around it.
+const SEEK_H: f32 = 54.0
 /// How often a widget asks for news at the most.
 const WIDGET_MS: u64 = 30_000
 
@@ -352,6 +358,7 @@ fn home_view(a: App, mut v: ui.View<Msg>, pane: u64, r: Rect) {
     v.col("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         home_bar(a, mut v, r)
         let high = std.num.max(r.h - TOP_H - (if split { STRIP_H } else { 0.0 }), 0.0)
+        if a.library && a.feeds.home is .Some(_) { library_seek(a, mut v, r.w) }
         if a.feeds.home is .None {
             let why = a.feeds.problem(HOME_FEED)
             v.col("wait", ui.Box { w: .Fill, h: px(high), align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
@@ -366,6 +373,9 @@ fn home_view(a: App, mut v: ui.View<Msg>, pane: u64, r: Rect) {
     }
 }
 
+const LOCK_W: f32 = 17.0
+/// Behind the Group that shows.
+const PILL_ON: u32 = 0x3e3e46
 /// The Groups in the middle, and the App Library and Search on the right.
 fn home_bar(a: App, mut v: ui.View<Msg>, r: Rect) {
     let left = if r.x == 0.0 { a.lights_w(12.0) } else { 12.0 }
@@ -377,12 +387,16 @@ fn home_bar(a: App, mut v: ui.View<Msg>, r: Rect) {
             let st = v.style(ui.Style { radius: 17.0, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(tone(DOCK)), pad: ui.Insets.all(3.0) })
             v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.row("groups", ui.Box { style: st, w: .Hug, h: px(34.0), gap: 2.0, align: .Center }) { mut v =>
-                    let most = std.num.max((r.w - ends * 2.0) / groups.len().to_f32() - 34.0, 24.0)
+                    // All of them are as wide as the widest, when there is room for that.
+                    let most = std.num.max((r.w - ends * 2.0) / groups.len().to_f32() - 6.0, 40.0)
+                    let wide: f32 = 76.0
+                    for g in groups { wide = std.num.max(wide, text_w(mut v, g.name, 13.0, SANS_SEMIBOLD) + 28.0 + (if g.read_only { LOCK_W } else { 0.0 })) }
+                    wide = std.num.min(wide, most)
                     for g in groups {
                         let on = g.name == shown
-                        let look = ui.Style { radius: 14.0, bg: if on { .Some(tone(FILL3)) } else { .None }, hover_bg: .Some(tone(if on { FILL3 } else { FILL })) }
-                        press(mut v, "group-${g.name}", if g.read_only { "${g.name}, read only" } else { g.name.clone() }, look, ui.Box { w: .Hug, h: px(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }, on, .Some(.PickGroup { name: g.name.clone() })) { mut v =>
-                            line(mut v, "n", g.name, std.num.min(text_w(mut v, g.name, 13.0, SANS_MEDIUM), most), if on { T1 } else { T2 }, 13.0, SANS_MEDIUM)
+                        let look = ui.Style { radius: 14.0, bg: if on { .Some(tone(PILL_ON)) } else { .None }, hover_bg: .Some(tone(if on { PILL_ON } else { FILL })) }
+                        press(mut v, "group-${g.name}", if g.read_only { "${g.name}, read only" } else { g.name.clone() }, look, ui.Box { w: px(wide), h: px(28.0), gap: 5.0, align: .Center, justify: .Center }, on, .Some(.PickGroup { name: g.name.clone() })) { mut v =>
+                            line(mut v, "n", g.name, std.num.min(text_w(mut v, g.name, 13.0, SANS_SEMIBOLD), wide - 12.0 - (if g.read_only { LOCK_W } else { 0.0 })), if on { WHITE } else { T2 }, 13.0, SANS_SEMIBOLD)
                             if g.read_only { icon(mut v, a, "lock", "lock-simple", 12.0, T2) }
                         }
                     }
@@ -417,30 +431,34 @@ fn draw_pages(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
 fn page_rows(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.HomePage>, w: f32, ends: bool) {
     let room = if ends { w } else { w + 32.0 }
     let across = std.num.min(pages_across(room), all.len())
-    let wide = std.num.min(PAGE_W, std.num.max(room - 32.0, 120.0))
-    let cell = (wide - 3.0 * CELL_GAP) / 4.0
+    let wide = std.num.clamp((room - 32.0 - PAGE_GAP * (across - 1).to_f32()) / across.to_f32(), 120.0, PAGE_MAX)
     let n: u64 = 0
     while n < all.len() {
+        let end = std.num.min(n + across, all.len())
+        // The widgets of pages side by side start at the same height, also when only one page has a title.
+        let titled = all[n..end].any({ p => !p.title.is_empty() })
         v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap: PAGE_GAP, justify: .Center, pad: ui.Insets { left: 0.0, top: if n == 0 { 0.0 } else { PAGE_GAP / 2.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
             for i in n..n + across {
                 // The last row starts where the ones above it do.
                 if i >= all.len() { v.spacer("gap-$i", px(wide), px(1.0)); continue }
-                draw_home_page(a, mut v, pane, all[i], wide, cell)
+                draw_home_page(a, mut v, pane, all[i], wide, titled)
             }
         }
         n += across
     }
 }
 
-fn draw_home_page(a: App, mut v: ui.View<Msg>, pane: u64, p: one.core.plugins.HomePage, wide: f32, cell: f32) {
+fn draw_home_page(a: App, mut v: ui.View<Msg>, pane: u64, p: one.core.plugins.HomePage, wide: f32, titled: bool) {
     let (places, rows) = place_items([cells_of(t) for t in p.items])
-    v.col("page-${p.index}", ui.Box { w: px(wide), h: .Hug, gap: 10.0 }) { mut v =>
-        if !p.title.is_empty() { line(mut v, "title", p.title, wide, T2, 13.0, SANS_SEMIBOLD) }
-        v.stack("grid", ui.Box { w: px(wide), h: px(std.num.max(rows.to_f32() * (cell + CELL_GAP) - CELL_GAP, 1.0)) }) { mut v =>
+    let cell = (wide - 3.0 * CELL_GAP) / 4.0
+    let tall = std.num.clamp(cell, CELL_LEAST, CELL_H)
+    v.col("page-${p.index}", ui.Box { w: px(wide), h: .Hug, gap: 8.0 }) { mut v =>
+        if titled { v.row("top", ui.Box { w: .Fill, h: px(line_h(13.0)), pad: ui.Insets.xy(4.0, 0.0) }) { mut v => if !p.title.is_empty() { line(mut v, "title", p.title, wide - 8.0, T2, 13.0, SANS_SEMIBOLD) } } }
+        v.stack("grid", ui.Box { w: px(wide), h: px(std.num.max(rows.to_f32() * (tall + CELL_GAP) - CELL_GAP, 1.0)) }) { mut v =>
             for i in 0..p.items.len() {
                 let t = p.items[i]
                 let (cw, ch) = cells_of(t)
-                let at = Rect { x: places[i].0.to_f32() * (cell + CELL_GAP), y: places[i].1.to_f32() * (cell + CELL_GAP), w: cw.to_f32() * (cell + CELL_GAP) - CELL_GAP, h: ch.to_f32() * (cell + CELL_GAP) - CELL_GAP }
+                let at = Rect { x: places[i].0.to_f32() * (cell + CELL_GAP), y: places[i].1.to_f32() * (tall + CELL_GAP), w: cw.to_f32() * (cell + CELL_GAP) - CELL_GAP, h: ch.to_f32() * (tall + CELL_GAP) - CELL_GAP }
                 let menu = Menu { kind: if t.kind == "widget" { .Widget } else { .App }, group: pane, tab: spot_number(p.index, i), workspace: p.group.clone(), about: t.id.clone() }
                 put(mut v, "item-$i", at, ui.StyleId.none()) { mut v => if t.kind == "widget" { draw_card(a, mut v, t, at, menu) } else { draw_app(a, mut v, t, at.w, at.h, menu) } }
             }
@@ -459,106 +477,223 @@ fn draw_app(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, w: f32, h
     }, .None, if menu.about.is_empty() { .None } else { .Some(menu.clone()) })
 }
 
-/// A widget, as its Plugin draws it.
+/// What the header of a widget says at its right, from the title that its Plugin starts with: that title, when it is another word than
+/// the header has already, and the badge beside it.
+pub struct Headline { says: str = "", late: bool = false, badge: std.json.Value = std.json.Value.Null }
+
+/// The parts of a widget from top to bottom, without the columns around them.
+fn flat_parts(node: std.json.Value, depth: u64, mut out: Vec<std.json.Value>) {
+    if depth > DEPTH_MAX || out.len() >= PARTS_MAX { return }
+    if !is_column(node) { if !node.is_null() && text_at(node, "type") != "divider" { out.push(node.clone()) }; return }
+    for x in each(node, "children", |x| x.clone()) { flat_parts(x, depth + 1, mut out) }
+}
+/// Takes the title from the first of those parts, when that has nothing but a title and a badge.
+pub fn take_headline(mut all: Vec<std.json.Value>, word: str) -> Headline {
+    let out = Headline {}
+    if all.is_empty() { return out }
+    let first: Vec<std.json.Value> = if text_at(all[0], "type") == "row" { each(all[0], "children", |x| x.clone()) } else { [all[0].clone()] }
+    first.retain({ x => text_at(x, "type") != "spacer" })
+    if first.is_empty() || first.len() > 2 || text_at(first[0], "style") != "title" || (first.len() == 2 && !is_pill(first[1])) { return out }
+    let says = text_at(first[0], "text")
+    if lower(says) != lower(word) { out.says = says; out.late = text_at(first[0], "color") == "danger" }
+    if first.len() == 2 { out.badge = first[1].clone() }
+    all = all[1..].to_vec()
+    out
+}
+
+/// A widget: a line in the colour of its app, and under it what its Plugin draws, as much of that as fits whole.
 fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect, menu: Menu) {
-    let st = v.style(ui.Style { radius: 18.0, bg: .Some(tone(CARD_BG)), pad: ui.Insets.all(CARD_PAD), clip_children: true })
-    let room = r.w - CARD_PAD * 2.0
-    v.stack("card", ui.Box { style: st, w: px(r.w), h: px(r.h) }) { mut v =>
-        let found = a.card_ix(t.id, t.size)
-        let has = found is .Some(i) && !a.feeds.widgets[i].layout.is_null()
-        if has && found is .Some(i) {
-            v.scope("in", |move msg: Msg| -> Msg { if msg is .Act { action, .. } { .PressWidget { id: t.id.clone(), size: t.size.clone(), action: action.clone(), input: "" } } else { move msg } }) { mut v =>
-                let left = PARTS_MAX
-                part(mut v, a, t.id, a.feeds.widgets[i].layout, room, 0, mut left)
+    let st = v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..card_face() })
+    let (room, high) = (r.w - CARD_PAD * 2.0, r.h - CARD_PAD * 2.0 - CARD_HEAD - CARD_GAP)
+    let look = a.widget_look(t.id, t.name)
+    let word = if look.word.is_empty() { tile_name(t) } else { look.word.clone() }
+    let found = a.card_ix(t.id, t.size)
+    let all: Vec<std.json.Value> = []
+    let has = found is .Some(i) && !a.feeds.widgets[i].layout.is_null()
+    if has && found is .Some(i) { flat_parts(a.feeds.widgets[i].layout, 0, mut all) }
+    let top = take_headline(mut all, word)
+    v.stack("card", ui.Box { style: st, w: px(r.w), h: px(r.h) }) { mut v => v.col("in", ui.Box { w: px(room), h: .Fill, gap: CARD_GAP }) { mut v =>
+        v.row("head", ui.Box { w: px(room), h: px(CARD_HEAD), gap: 6.0, align: .Center }) { mut v =>
+            // Any other widget than those of a known kind has the icon of its app.
+            if look.words.is_empty() { app_icon(mut v, a, "i", look.symbol, word, 14.0) } else { art_image(mut v, a, "i", Art { glyph: look.glyph.clone(), side: ART_HEAD, rgb: look.tint }, 14.0) }
+            let end = if top.badge.is_null() { 0.0 } else { pill_w(mut v, top.badge) + 6.0 }
+            let name = word.upper()
+            let wide = std.num.min(text_w(mut v, name, 11.0, SANS_SEMIBOLD), room - 20.0 - end)
+            line(mut v, "n", name, wide, look.tint, 11.0, SANS_SEMIBOLD)
+            v.space()
+            // A title that is all there is stands in the middle of the widget.
+            let rest = room - wide - 32.0 - end
+            if !top.says.is_empty() && !all.is_empty() && rest >= WRAP_MIN { line(mut v, "says", top.says, std.num.min(text_w(mut v, top.says, 12.0), rest), if top.late { BAD } else { T2 }, 12.0) }
+            if !top.badge.is_null() { pill(mut v, top.badge) }
+        }
+        if has {
+            if all.is_empty() { card_note(mut v, if top.says.is_empty() { "Nothing here yet" } else { top.says }, room, high) } else {
+                v.scope("parts", |move msg: Msg| -> Msg { if msg is .Act { action, .. } { .PressWidget { id: t.id.clone(), size: t.size.clone(), action: action.clone(), input: "" } } else { move msg } }) { mut v => card_parts(a, mut v, t.id, all, room, high, look) }
             }
         } else {
             let is_new = a.feeds.home is .Some(h) && !h.widgets.any({ x => x.id == t.id })
             let why = if !t.available { "This widget isn't in any of your Plugins." } else if is_new { "Its data shows once the pull request is merged." } else if found is .Some(i) { a.feeds.widgets[i].problem.clone() } else { "" }
-            v.col("wait", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-                line(mut v, "n", tile_name(t), room, T1, 13.0, SANS_SEMIBOLD)
-                prose(mut v, "t", if why.is_empty() { "Loading" } else { why }, room, 12.0, SANS, T2)
-                if t.available && !is_new && !why.is_empty() { button(mut v, "again", "Try again", .Plain, .AskWidget { id: t.id.clone(), size: t.size.clone() }) }
+            let again = t.available && !is_new && !why.is_empty()
+            v.col("wait", ui.Box { w: px(room), h: .Hug, gap: 10.0 }) { mut v =>
+                card_note(mut v, if why.is_empty() { "Loading" } else { why }, room, high - (if again { 40.0 } else { 0.0 }))
+                if again { button(mut v, "again", "Try again", .Plain, .AskWidget { id: t.id.clone(), size: t.size.clone() }) }
             }
         }
-    }
+    } }
     hear(mut v) { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), ..menu.clone() } }) } else { ui.Reply.Pass } }
 }
+/// Words that have a widget to themselves: that there is nothing, or why.
+fn card_note(mut v: ui.View<Msg>, text: str, room: f32, high: f32) { draw_words(mut v, "note", broken(mut v, text, room, 13.0, SANS).split("\n"), std.num.max((high / line_h(13.0)).to_u64(), 1), room, T2, 13.0, SANS) }
 
-/// Every app there is, by the Group it is from, and then the widgets.
-/// A widget has the symbol of the first app of its Plugin.
-fn App.widget_symbol(a: App, id: str) -> str { match a.home_apps().find({ t => t.id.split(":")[0] == id.split(":")[0] }) { .Some(t) => t.icon.clone(), .None => "" } }
+/// Whether a part is one of a list, with a line between it and the next.
+fn is_item(node: std.json.Value) -> bool { text_at(node, "type") == "row_item" || (text_at(node, "type") == "row" && each(node, "children", |x| text_at(x, "type")).contains("row_item")) }
+/// How many of these heights fit under each other, with the room between them.
+pub fn fits_whole(all: Vec<(f32, bool)>, high: f32) -> u64 {
+    let used: f32 = 0.0
+    for i in 0..all.len() {
+        used += all[i].0 + (if i == 0 { 0.0 } else { between(all[i - 1].1, all[i].1) })
+        if used > high + 0.5 { return i }
+    }
+    all.len()
+}
+fn between(above: bool, below: bool) -> f32 { if above && below { ROW_GAP * 2.0 + 1.0 } else { CARD_GAP } }
+
+fn card_parts(a: App, mut v: ui.View<Msg>, id: str, all: Vec<std.json.Value>, room: f32, high: f32, look: AppLook) {
+    let sizes = [(part_h(mut v, x, room, 0), is_item(x)) for x in all]
+    let n = fits_whole(sizes, high)
+    let left = PARTS_MAX
+    v.col("c", ui.Box { w: px(room), h: .Hug }) { mut v =>
+        for i in 0..n {
+            if i > 0 { v.col("gap-$i", ui.Box { w: .Fill, h: px(between(sizes[i - 1].1, sizes[i].1)), justify: .Center }) { mut v => if sizes[i - 1].1 && sizes[i].1 { hairline(mut v, "l") } } }
+            // An event has a bar in the colour of the calendar before it.
+            if look.symbol == "calendar" && text_at(all[i], "type") == "row_item" {
+                let bar = v.style(ui.Style { radius: 1.5, bg: .Some(tone(look.tint)) })
+                v.row_ix(i, ui.Box { w: px(room), h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                    v.rect("bar", ui.Box { style: bar, w: px(3.0), h: px(sizes[i].0 - ROW_PAD * 2.0 - 2.0) })
+                    part(mut v, a, id, all[i], room - 12.0, 0, mut left, look.tint)
+                }
+            } else { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => part(mut v, a, id, all[i], room, 0, mut left, look.tint) } }
+        }
+        // A long text that comes first is cut where the widget ends, and not left out.
+        if n == 0 && text_at(all[0], "type") == "text" { let (size, face, rgb) = text_look(all[0]); draw_words(mut v, "cut", text_lines(mut v, all[0], room), std.num.max((high / line_h(size)).to_u64(), 1), room, rgb, size, face) }
+    }
+}
+
+// --- The App Library ---
+
+const LIBRARY_W: f32 = 920.0
+/// A Group with more apps than this has them by kind.
+const FEW_APPS: u64 = 8
+const SPOT: f32 = 92.0
+/// The kinds of apps, and what in a name or symbol says so. The last one is for all the others.
+const APP_KINDS: [(str, str); 4] = [
+    ("Productivity", "task checklist todo calendar clock automation note reminder document pencil schedule project board")
+    ("Communication", "mail envelope message chat bubble phone contact channel video person directory")
+    ("Finance", "receipt claim expense finance budget dollar creditcard invoice")
+    ("Other", "")
+]
+fn app_kind(t: one.core.plugins.HomeTile) -> u64 {
+    let says = lower("${t.name} ${t.icon}")
+    for i in 0..APP_KINDS.len() - 1 { if APP_KINDS[i].1.split(" ").any({ word => says.contains(word) }) { return i } }
+    APP_KINDS.len() - 1
+}
+
+/// Apps that belong together: those of a Group, or of one kind in it.
+pub struct Shelf { name: str, group: str, apps: Vec<one.core.plugins.HomeTile> }
+
+/// The shelves of the App Library, with only what is looked for.
+pub fn App.shelves(a: App) -> Vec<Shelf> {
+    let out: Vec<Shelf> = []
+    let .Some(h) = a.feeds.home else { return out }
+    let query = lower(a.library_text.trim())
+    let names = [g.name.clone() for g in h.groups]
+    for t in h.app_library { if !names.contains(t.from_group) { names.push(t.from_group.clone()) } }
+    for g in names {
+        let apps = [t.clone() for t in h.app_library if t.from_group == g && (query.is_empty() || lower("${tile_name(t)} $g").contains(query))]
+        let title = if g.is_empty() { "Other" } else { g.clone() }
+        if apps.is_empty() { continue }
+        if apps.len() <= FEW_APPS { out.push(Shelf { name: title, group: g.clone(), apps }); continue }
+        for i in 0..APP_KINDS.len() {
+            let some = [t.clone() for t in apps if app_kind(t) == i]
+            if !some.is_empty() { out.push(Shelf { name: "$title, ${lower(APP_KINDS[i].0)}", group: g.clone(), apps: some }) }
+        }
+    }
+    out
+}
+
+/// The search over the App Library.
+fn library_seek(a: App, mut v: ui.View<Msg>, w: f32) {
+    let wide = std.num.min(w - 32.0, 360.0)
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(tone(FILL)), pad: ui.Insets { left: 11.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    v.row("seek", ui.Box { w: .Fill, h: px(SEEK_H), justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => v.row("in", ui.Box { style: st, w: px(wide), h: px(34.0), align: .Center }) { mut v =>
+        icon(mut v, a, "i", "magnifying-glass")
+        v.stack("f", ui.Box { w: px(wide - 31.0), h: px(34.0) }) { mut v => entry(mut v, "field", "Search apps", a.library_text, 34.0, 13.0, FILL, 8.0) { move text => Msg.LibraryText { text } } }
+    } }
+}
+
+/// Every app there is, in a card for each Group, and one with the widgets.
 fn library(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
     let .Some(h) = a.feeds.home else { return }
-    let cell: f32 = 96.0
-    let across = std.num.clamp(((w - 64.0) / cell).to_u64(), 2, 10)
-    let wide = across.to_f32() * cell
-    let shown = a.shown_group()
-    let from: Vec<str> = []
-    for t in h.app_library { if !from.contains(t.from_group) { from.push(t.from_group.clone()) } }
-    v.col("library", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-        v.col("in", ui.Box { w: px(wide), h: .Hug, gap: 8.0 }) { mut v =>
-            if from.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(200.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", "No apps yet. Add a Plugin in Settings.", T2) } }
-            for g in from {
-                let apps = [t.clone() for t in h.app_library if t.from_group == g]
-                v.row("from-$g", ui.Box { w: .Fill, h: px(30.0), align: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", g, T2, 12.0, SANS_MEDIUM) }
-                let n: u64 = 0
-                while n < apps.len() {
-                    v.row("apps-$g-$n", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in n..std.num.min(n + across, apps.len()) {
-                        let menu = Menu { kind: .App, group: pane, workspace: shown.clone(), about: apps[i].id.clone() }
-                        v.col(apps[i].id, ui.Box { w: px(cell), h: px(cell) }) { mut v => draw_app(a, mut v, apps[i], cell, cell, menu) }
-                    } }
-                    n += across
-                }
-            }
-            if !h.widgets.is_empty() {
-                v.row("widgets", ui.Box { w: .Fill, h: px(38.0), align: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Widgets", T2, 12.0, SANS_MEDIUM) }
-                for x in h.widgets {
-                    let menu = Menu { kind: .Widget, group: pane, workspace: shown.clone(), about: x.id.clone() }
-                    v.row("widget-${x.id}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                        app_icon(mut v, a, "icon", a.widget_symbol(x.id), x.name, 24.0, true)
-                        line(mut v, "n", x.name, std.num.max(wide - 160.0, 60.0))
-                        v.space()
-                        quiet(mut v, "add", "Add", .OpenHere { menu })
-                    }
-                }
-            }
+    let query = lower(a.library_text.trim())
+    let shelves = a.shelves()
+    let widgets = [x.clone() for x in h.widgets if query.is_empty() || lower("${x.name} ${x.group}").contains(query)]
+    let all = std.num.min(w - 32.0, LIBRARY_W)
+    let columns: u64 = if all >= 720.0 { 2 } else { 1 }
+    let wide = (all - CELL_GAP * (columns - 1).to_f32()) / columns.to_f32()
+    let across = std.num.max(((wide - CARD_PAD) / SPOT).to_u64(), 2)
+    if shelves.is_empty() && widgets.is_empty() {
+        v.row("none", ui.Box { w: .Fill, h: px(200.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", if query.is_empty() { "No apps yet. Add a Plugin in Settings." } else { "Nothing called \"${a.library_text.trim()}\"" }, T2) }
+        return
+    }
+    // Each goes in the column that is the shortest so far. The widgets are the last one.
+    let tall: Vec<f32> = [0.0 for _ in 0..columns]
+    let place: Vec<u64> = []
+    for i in 0..shelves.len() + 1 {
+        let at: u64 = 0
+        for c in 1..columns { if tall[c] < tall[at] { at = c } }
+        place.push(at)
+        tall[at] += CELL_GAP + 50.0 + (if i < shelves.len() { ((shelves[i].apps.len() + across - 1) / across).to_f32() * SPOT } else { widgets.len().to_f32() * 40.0 })
+    }
+    v.row("library", ui.Box { w: .Fill, h: .Hug, gap: CELL_GAP, justify: .Center }) { mut v =>
+        for c in 0..columns { v.col_ix(c, ui.Box { w: px(wide), h: .Hug, gap: CELL_GAP }) { mut v =>
+            for i in 0..shelves.len() { if place[i] == c { draw_shelf(a, mut v, pane, shelves[i], wide, across) } }
+            if place[shelves.len()] == c && !widgets.is_empty() { draw_widget_list(a, mut v, pane, widgets, wide) }
+        } }
+    }
+}
+fn shelf_face(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { pad: ui.Insets { left: CARD_PAD / 2.0, top: 14.0, right: CARD_PAD / 2.0, bottom: 8.0 }, ..card_face() }) }
+fn draw_shelf(a: App, mut v: ui.View<Msg>, pane: u64, s: Shelf, wide: f32, across: u64) {
+    let spot = (wide - CARD_PAD) / across.to_f32()
+    let st = shelf_face(mut v)
+    v.col("shelf-${s.name}", ui.Box { style: st, w: px(wide), h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(18.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            line(mut v, "t", s.name, std.num.min(text_w(mut v, s.name, 13.0, SANS_SEMIBOLD), wide - 60.0), T1, 13.0, SANS_SEMIBOLD)
+            if a.home_groups().any({ g => g.name == s.group && g.read_only }) { icon(mut v, a, "lock", "lock-simple", 12.0, T2) }
+        }
+        let n: u64 = 0
+        while n < s.apps.len() {
+            v.row_ix(n, ui.Box { w: .Fill, h: .Hug }) { mut v => for i in n..std.num.min(n + across, s.apps.len()) {
+                let menu = Menu { kind: .App, group: pane, workspace: a.shown_group(), about: s.apps[i].id.clone() }
+                v.col(s.apps[i].id, ui.Box { w: px(spot), h: px(SPOT - 6.0) }) { mut v => draw_app(a, mut v, s.apps[i], spot, SPOT - 6.0, menu) }
+            } }
+            n += across
         }
     }
 }
-
-// --- App icons ---
-
-/// The symbol that a Plugin names for an app, the glyph the Shell has for it, and its colour.
-pub const APP_LOOKS: [(str, str, u32); 21] = [
-    ("receipt", "receipt-fill", 0x1fa855), ("checklist", "check", 0x2f7bf6), ("clock.arrow.circlepath", "zap", 0x8b5cf6), ("envelope", "tray", 0x2b8cf0), ("calendar", "scroll", 0xe5484d)
-    ("house", "home", 0x5b6cf0), ("cloud", "cloud", 0xf38020), ("apple.logo", "laptop", 0x6b7280), ("rectangle.stack", "stack", 0x5b5bd6), ("person.2", "users", 0xf08a24)
-    ("chart.bar", "gauge", 0x12a594), ("chart.pie", "gauge", 0xe0407b), ("note.text", "file-text", 0xd9a514), ("message", "chat-circle", 0x1fa855), ("folder", "folder", 0x2b8cf0)
-    ("globe", "globe-simple", 0x0ea5b7), ("terminal", "terminal-window", 0x3f3f46), ("key", "key", 0xd9a514), ("person", "user", 0xf08a24), ("book", "book-open", 0xb4632d), ("heart", "heart", 0xe0407b)
-]
-/// The colours of the apps whose symbol the Shell doesn't have. Each shows the first letter of its name.
-const LETTER_TONES: [u32; 6] = [0x5b5bd6, 0x12a594, 0xf08a24, 0xe0407b, 0x2b8cf0, 0x8b5cf6]
-fn letter_tone(name: str) -> u32 { let n: u64 = 0; for i in 0..name.len() { n += name.byte(i).to_u64() * (i + 1) }; LETTER_TONES[n % LETTER_TONES.len()] }
-
-/// The icon of an app: a square with round corners, filled with its colour.
-pub fn app_icon(mut v: ui.View<Msg>, a: App, key: str, symbol: str, name: str, side: f32, lit: bool = true) {
-    let look = APP_LOOKS.to_vec().find({ x => symbol == x.0 || symbol.starts_with("${x.0}.") })
-    let fill = if !lit { 0x1c1c1eu32 } else if look is .Some(x) { x.2 } else { letter_tone(name) }
-    let st = v.style(ui.Style { radius: side * 0.235, bg: .Some(tone(fill)) })
-    v.row(key, ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v =>
-        let ink = if lit { WHITE } else { EDGE }
-        if look is .Some(x) && lit { glyph(mut v, a, "g", x.1, side * 0.52, WHITE); return }
-        let first = name.trim()
-        let end: u64 = if first.is_empty() { 0 } else { 1 }
-        while end > 0 && !first.is_char_boundary(end) { end += 1 }
-        say(mut v, "l", first[0..end].clone(), ink, side * 0.46, SANS_SEMIBOLD)
+fn draw_widget_list(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.HomeWidget>, wide: f32) {
+    let st = shelf_face(mut v)
+    v.col("widgets", ui.Box { style: st, w: px(wide), h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(18.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Widgets", T1, 13.0, SANS_SEMIBOLD) }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in 0..all.len() {
+            let x = all[i]
+            let menu = Menu { kind: .Widget, group: pane, workspace: a.shown_group(), about: x.id.clone() }
+            if i > 0 { hairline(mut v, "line-$i") }
+            v.row("widget-${x.id}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center }) { mut v =>
+                app_icon(mut v, a, "icon", a.widget_look(x.id, x.name).symbol, x.name, 24.0, true)
+                line(mut v, "n", x.name, std.num.max(wide - 140.0, 60.0))
+                v.space()
+                quiet(mut v, "add", "Add", .OpenHere { menu })
+            }
+        } }
     }
-}
-/// An icon at any size, from the picture that is nearest to it.
-fn glyph(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32, rgb: u32) {
-    match a.icons.get_view("$name:$rgb:${if size < 18.0 { 16u64 } else { 48u64 }}") { .Some(id) => v.image(key, ui.Size { w: size, h: size }, id), .None => v.spacer(key, px(size), px(size)) }
-}
-/// The icon of the app with this id.
-fn draw_glyph(mut v: ui.View<Msg>, a: App, key: str, id: str, side: f32) {
-    let tile = a.app_tile(id)
-    match tile { .Some(t) => app_icon(mut v, a, key, t.icon, tile_name(t), side), .None => app_icon(mut v, a, key, "", id_name(id), side, false) }
 }

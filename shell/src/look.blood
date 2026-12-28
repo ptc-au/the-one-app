@@ -193,8 +193,8 @@ pub fn broken(mut v: ui.View<Msg>, s: str, room: f32, size: f32, face: u8) -> st
 pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, MONO) }
 
 pub fn icon(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32 = 16.0, rgb: u32 = T2) {
-    let side: u64 = if size < 14.0 { 12 } else if size < 24.0 { 16 } else { 48 }
-    let at = if side == 48 { size } else { side.to_f32() }
+    let side: u64 = if size < 14.0 { 12 } else { 16 }
+    let at = side.to_f32()
     match a.icons.get_view("$name:$rgb:$side") {
         .Some(id) => v.image(key, ui.Size { w: at, h: at }, id)
         .None => v.spacer(key, px(at), px(at))
@@ -407,6 +407,17 @@ pub fn draw_thing_mark(mut v: ui.View<Msg>, a: App, key: str, t: Thing) {
     match a.favicon_of(t.id) { .Some(id) => v.image(key, ui.Size { w: MARK_W, h: MARK_W }, id), .None => draw_mark(mut v, a, key, t.mark()) }
 }
 
+/// The face of a card: a dark surface over the window, with a thin light edge.
+pub const CARD_BG: u32 = 0x151519
+pub const CARD_ROUND: f32 = 20.0
+pub const CARD_PAD: f32 = 16.0
+fn card_face() -> ui.Style { ui.Style { radius: CARD_ROUND, squircle: true, bg: .Some(tone(CARD_BG)), border_w: 1.0, border: .Some(mix(WHITE, 0.09, CARD_BG)), clip_children: true } }
+/// A hairline between two rows of a card.
+fn hairline(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(mix(WHITE, 0.06, CARD_BG)) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: px(1.0) })
+}
+
 /// Every mark in colour, each of which takes one picture. The two at the end of the drivers come as pictures of their own.
 pub fn mark_pairs() -> Vec<(str, u32)> {
     let all: Vec<Mark> = [driver_mark("claude-code"), driver_mark("codex"), driver_mark("acp")]
@@ -421,7 +432,7 @@ pub fn mark_pairs() -> Vec<(str, u32)> {
 /// The marks that are pictures.
 pub const MARK_PICTURES: [(str, str); 2] = [("antigravity", ANTIGRAVITY_PNG), ("opencode", OPENCODE_PNG)]
 
-/// The white of a glyph on an app icon.
+/// The white of a glyph on a tile.
 pub const WHITE: u32 = 0xffffff
 
 /// Every other icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
@@ -446,8 +457,8 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["robot", "gear-six", "magnifying-glass", "squares-four"] { out.push((name.clone(), T1)) }
     for name in ["check", "arrow-u-down-left"] { out.push((name.clone(), GOOD)) }
     out.push(("globe-simple", BLUE))
-    // White on an app, and grey on a screen that asks for it.
-    for (_, name, _) in APP_LOOKS { for rgb in [WHITE, T2] { if !out.contains((name.clone(), rgb)) { out.push((name.clone(), rgb)) } } }
+    // Grey on a screen that asks for it. On an app they come from `all_art`.
+    for x in APP_LOOKS { if !out.contains((x.line.clone(), T2)) { out.push((x.line.clone(), T2)) } }
     for (_, _, name, _) in PARTS { if !out.contains((name.clone(), WHITE)) { out.push((name.clone(), WHITE)) } }
     out
 }
@@ -455,30 +466,30 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
 /// Whether an icon is also drawn at 12 points, and not only at 16.
 pub fn drawn_small(name: str, rgb: u32) -> bool { " caret-down caret-right x check plus arrow-up arrow-down lock-simple ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check") }
 
-/// Whether an icon is also drawn as large as on an app: the white ones, and those of the Dock.
-pub fn drawn_large(name: str, rgb: u32) -> bool { rgb == WHITE || (rgb == T1 && (name == "robot" || name == "gear-six")) }
-
+/// How much of a square of an atlas is covered. It averages every pixel there, so thin lines stay whole at any size.
+fn coverage(atlas: image.Image, x: f32, y: f32, side: f32) -> f32 {
+    let sum: f32 = 0.0
+    for j in 0..4u64 { for i in 0..4u64 {
+        let (sx, sy) = ((x + (i.to_f32() + 0.5) / 4.0 * side).to_u64(), (y + (j.to_f32() + 0.5) / 4.0 * side).to_u64())
+        sum += atlas.pixels[(sy * atlas.w.to_u64() + sx) * 4].to_f32()
+    } }
+    sum / 16.0 / 255.0
+}
 /// One tinted icon as RGBA, cut from the coverage atlas.
 pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32, side: u64) -> Vec<u8> {
-    // Averages every pixel of the cell that a small one covers, so thin lines stay whole at any size.
     let out = Vec.with_capacity<u8>(side * side * 4)
     let left = (at % ICON_COLS) * ICON_CELL
     let top = (at / ICON_COLS) * ICON_CELL
     let step = ICON_CELL.to_f32() / side.to_f32()
     for y in 0..side {
         for x in 0..side {
-            let sum: f32 = 0.0
-            for j in 0..4u64 { for i in 0..4u64 {
-                let sx = ((x.to_f32() + (i.to_f32() + 0.5) / 4.0) * step).to_u64()
-                let sy = ((y.to_f32() + (j.to_f32() + 0.5) / 4.0) * step).to_u64()
-                sum += atlas.pixels[((top + sy) * atlas.w.to_u64() + left + sx) * 4].to_f32()
-            } }
+            let cover = coverage(atlas, left.to_f32() + x.to_f32() * step, top.to_f32() + y.to_f32() * step, step)
             out.push((rgb / 65536).to_u8())
             out.push((rgb / 256 % 256).to_u8())
             out.push((rgb % 256).to_u8())
             // Thin dark lines on a light button fade out, so black ink covers more: what is left bare is squared twice.
-            let bare = 1.0 - sum / 16.0 / 255.0
-            let cover = if rgb == BG { 1.0 - bare * bare * bare * bare } else { 1.0 - bare }
+            let bare = 1.0 - cover
+            if rgb == BG { cover = 1.0 - bare * bare * bare * bare }
             out.push((cover * 255.0 + 0.5).to_u8())
         }
     }

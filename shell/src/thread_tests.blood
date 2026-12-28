@@ -30,13 +30,17 @@ test "every mark that is drawn is loaded, and the window has slots to spare" {
     }
     let pairs = icon_pairs()
     assert pairs.contains(("lock-simple", T2)) && drawn_small("lock-simple", T2)
-    for (symbol, _, _) in APP_LOOKS { assert pairs.contains((tree_icon(symbol), T2)) }
+    for x in APP_LOOKS {
+        assert pairs.contains((tree_icon(x.symbol), T2))
+        // Each app has a glyph, and a kind of widget has it in its colour too.
+        assert GLYPH_NAMES.to_vec().contains(x.glyph) && all_art().any({ y => y.glyph == x.glyph && y.side == ART_BIG && y.rgb == WHITE })
+        assert x.words.is_empty() || all_art().any({ y => y.glyph == x.glyph && y.side == ART_HEAD && y.rgb == x.tint })
+    }
     for name in ["planet", "plus", "nothing"] { assert pairs.contains((tree_icon(name), T2)) }
     // Twice for the icons that are also drawn small, and room for thumbnails and pages.
     let small: u64 = 0
-    let large: u64 = 0
-    for (name, rgb) in icon_pairs() { if drawn_small(name, rgb) { small += 1 }; if drawn_large(name, rgb) { large += 1 } }
-    assert icon_pairs().len() + small + has.len() + MARK_PICTURES.len() + FAVICONS + large <= 190
+    for (name, rgb) in icon_pairs() { if drawn_small(name, rgb) { small += 1 } }
+    assert icon_pairs().len() + small + has.len() + MARK_PICTURES.len() + FAVICONS + all_art().len() <= 190
 }
 
 test "threads act on Core by their own names" {

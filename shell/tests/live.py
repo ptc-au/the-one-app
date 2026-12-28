@@ -674,11 +674,11 @@ try:
     def go(id): look_for(name_of(id))
     def is_open(id, seconds=3): return until(lambda: remembered().get("open") == id, seconds)
     def is_in(): return max(pixel(*slot(0))) > 30  # the Dock is there, and not the page to sign in with
-    # The Dock: the Agent, Settings, and then the apps.
-    def slot(n): return 720 + int((n - (len(home["dock"]) + 1) / 2) * 56), 858
+    # The Dock: the Agent, the apps, and then Settings.
+    def slot(n): return 720 + int((n - (len(home["dock"]) + 1) / 2) * 54), 858
     def dock(what):
         """Presses something in the Dock."""
-        click(*slot((["agent", "settings"] + [t["id"] for t in home["dock"]]).index(what)))
+        click(*slot(["agent", *(t["id"] for t in home["dock"]), "settings"].index(what)))
     def open_menu(a, b):
         """Opens the menu of what is there. Blood's window doesn't tell about the right button on X11, and Ctrl and a click is the same."""
         x("mousemove", a, b)
@@ -1459,13 +1459,13 @@ try:
         check("and Alt and Up goes back", is_open("c-one-app"))
 
     if PART == "home":
-        GROUPS = {"You": (643, 28), "Family": (708, 28), "PTC": (771, 28)}
-        TASKS, NOTES, BOARD = (550, 295), (351, 495), (787, 720)  # two apps on the first page of You, and one on the second
+        GROUPS = {"You": (641, 28), "Family": (718, 28), "PTC": (790, 28)}
+        TASKS = 533, 324  # an app on the first page of You, and a widget on that of PTC
         def tray(): return subprocess.run(["import", "-window", "root", "-crop", "440x76+500+820", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
         def page(group="You", index=0): return next(p for p in home["pages"] if (p["group"], p["index"]) == (group, index))
         def on(p): return [t["id"] for t in p["items"]]
         def is_card(a, b): return like(pixel(a, b), CARD_BG)
-        CARD_BG = (24, 24, 26)
+        CARD_BG = (21, 21, 25)
         away()
         shot("home-you")
         check("two pages stand side by side, with their widgets", is_card(600, 200) and is_card(1100, 100) and like(pixel(715, 300), (0, 0, 0)), (pixel(600, 200), pixel(1100, 100), pixel(715, 300)))
@@ -1494,12 +1494,12 @@ try:
         open_menu(*TASKS)
         key("Up", "Return")
         check("and goes off it", until(lambda: len(edits) == 2, 3) and on(page()) == [x for x in want if x != "one/automations"], (edits[1:], on(page())))
-        open_menu(*slot(3))
+        open_menu(*slot(2))
         shot("dock-menu")
         key("Up", "Return")
         check("an app goes out of the Dock", until(lambda: len(edits) == 3, 3) and edits[2] == ("You", "SetDock", {"ids": ["ptc/claims", "one/automations", "one/google:gmail"]}), edits[2:])
         time.sleep(.6)
-        drag(slot(4), slot(2))
+        drag(slot(3), slot(1))
         check("and is dragged to another place in it", until(lambda: len(edits) == 4, 3) and edits[3] == ("You", "SetDock", {"ids": ["one/google:gmail", "ptc/claims", "one/automations"]}), edits[3:])
         away()
         shot("dock-changed")
@@ -1521,7 +1521,7 @@ try:
         away()
         shot("library")
         n = len(on(page())) + len(on(page(index=1)))
-        click(1172, 552)  # Add, after the first widget, which asks for a size
+        click(671, 420)  # Add, after the first widget, which asks for a size
         shot("library-add")
         key("Down", "Return")
         check("a widget comes from the App Library", until(lambda: len(edits) == 5, 3) and edits[4][1] in ("SetPage", "AddPage"), edits[4:])
@@ -1597,7 +1597,7 @@ try:
         time.sleep(.6)
         away()
         shot("activity")
-        check("and has them at the right", like(pixel(1300, 700), (20, 20, 20)), pixel(1300, 700))
+        check("and has them at the right", like(pixel(1300, 700), (24, 24, 29)), pixel(1300, 700))
         click(1203, HEAD // 2)
 
         # Who works for the channel has a chat of its own.
@@ -1684,7 +1684,7 @@ try:
         time.sleep(2)
         away()
         shot("previewed")
-        check("and shows Home with it beside the changes, without running it", line_at(719) and like(pixel(300, 330), (24, 24, 26)) and all(t["id"] != "ptc/claims:camera" for t in home["app_library"]), (pixel(719, 22), pixel(300, 330)))
+        check("and shows Home with it beside the changes, without running it", line_at(719) and like(pixel(600, 330), (21, 21, 25)) and all(t["id"] != "ptc/claims:camera" for t in home["app_library"]), (pixel(719, 22), pixel(600, 330)))
         click(651, 187)
         check("Merge PR merges what was looked at", until(lambda: len(merged) == 1, 4) and {k: merged[0][k] for k in ("owner", "repo", "branch", "commit", "number")} == {"owner": "ptc", "repo": "claims", "branch": "receipt-camera", "commit": "9c1e40d7ab", "number": "12"}, merged)
         got = lambda: [a for a in actions + [{"path": a[1], **a[2]} for a in changes()] if "signature" in a]

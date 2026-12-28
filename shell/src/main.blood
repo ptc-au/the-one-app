@@ -742,8 +742,8 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
-        for side in [12u64, 16u64, 48u64] {
-            if (side == 12 && !drawn_small(name, rgb)) || (side == 48 && !drawn_large(name, rgb)) { continue }
+        for side in [12u64, 16u64] {
+            if side == 12 && !drawn_small(name, rgb) { continue }
             let key = "$name:$rgb:$side"
             if a.icons.contains(key) { continue }
             let dots = (side.to_f32() * a.scale).round().to_u64()
@@ -752,6 +752,16 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
             let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), dots, dots) }
             a.icons.insert(key, id)
         }
+    }
+    let glyphs = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(GLYPH_ATLAS).view_of(), .Standard)?.view_of(), image.Caps {})? } catch {
+        _ => { std.sys.Stdio.eprintln("one-shell: the icons of apps could not be read"); return }
+    }
+    for x in all_art() {
+        let dots = (x.side.to_f32() * a.scale).round().to_u64()
+        let id = ui.ImageId.none()
+        let px = art_pixels(glyphs, x, dots)
+        let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), dots, dots) }
+        a.icons.insert(x.key(), id)
     }
 }
 

@@ -18,6 +18,7 @@ pub enum Msg {
     PickGroup { name: str }
     /// Shows every app of the Group in place of its pages.
     Library { on: bool }
+    LibraryText { text: str }
     /// Opens the Agent: the channel that was used last, or the first one.
     GoAgent
     /// Opens an app of a Plugin, here or beside what is on screen.
@@ -629,6 +630,8 @@ pub struct App {
     /// The Group whose pages show, and whether its App Library shows in their place.
     group: str = YOU
     library: bool = false
+    /// What is looked for in the App Library.
+    library_text: str = ""
     /// The app of the Dock that is being moved, and how far.
     dock_drag: Option<(str, f32)> = .None
     /// The part of Settings that shows.
@@ -1258,7 +1261,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// not the focused one before, and it keeps it.
 fn is_field_text(msg: Msg) -> bool {
     match msg {
-        .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        .LibraryText { .. } | .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
         _ => false
     }
 }
@@ -1285,7 +1288,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewGroup => { a.menu = .None; a.naming = .Some(Naming { kind: GROUP, parent: "" }); cmds.focus(a.naming_field()) }
         .GoHome => a.go_way(.Home)
         .PickGroup { name } => { a.menu = .None; a.group = move name; a.library = false; a.go_way(.Home) }
-        .Library { on } => { a.menu = .None; a.library = on; a.go_way(.Home) }
+        .Library { on } => { a.menu = .None; a.library = on; a.library_text = ""; a.go_way(.Home); a.wants_find = on }
+        .LibraryText { text } => a.library_text = move text
         .GoAgent => { a.go_agent(); a.focus_box(mut cmds) }
         .OpenTile { id, beside } => { a.menu = .None; a.open_tile(id, beside); a.focus_box(mut cmds) }
         .EditHome { group, edit } => { a.menu = .None; a.edit_home(group, edit) }
