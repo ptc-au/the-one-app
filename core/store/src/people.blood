@@ -58,12 +58,13 @@ pub fn Store.update_user(mut s: Store, u: User) needs { std.sys.Fs } fails { Sto
         [txt(std.text.lower(u.email)), txt(std.text.lower(u.username)), txt(u.name), flag(u.is_owner), opt_txt(u.oidc_sub), txt(u.id)])?
 }
 
-/// Takes a person out of the network: their sign-ins, roles, places in groups and open invites go. Revoke their devices first.
+/// Takes a person out of the network: their sign-ins, saved logins, roles, places in groups and open invites go. Revoke their devices first.
 pub fn Store.remove_user(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     begin(mut s)?
     errdefer rollback(mut s)
     write_one(mut s, "UPDATE users SET removed_at = ? WHERE id = ?", [int(now_ms()), txt(id)])?
     let _ = write(mut s, "DELETE FROM auth_sessions WHERE user_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM vault_secrets WHERE group_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM roles WHERE party_type = 'user' AND party_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM group_members WHERE member_type = 'user' AND member_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM invites WHERE created_by = ? AND used_by IS NULL", [txt(id)])?

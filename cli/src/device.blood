@@ -36,7 +36,7 @@ priv const ENROLLED_FILE: str = "device.json"
 priv const TRUST_FILE: str = "trust.json"
 priv const POLICY_FILE: str = "policy.json"
 priv const REPLAY_FILE: str = "replay.json"
-priv const KNOWN_PROGRAMS: [str; 8] = ["claude", "codex", "opencode", "agy", "git", "bash", "zsh", "sh"]
+priv const KNOWN_PROGRAMS: [str; 11] = ["claude", "codex", "opencode", "agy", "pi", "varlock", "op", "git", "bash", "zsh", "sh"]
 /// Below the home folder, where keys and sign-ins are. A folder that holds one of these is closed too.
 priv const SECRET_FOLDERS: [str; 15] = [
     ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".mozilla", ".config/gcloud", ".config/gh", ".config/op",

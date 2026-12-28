@@ -29,7 +29,10 @@ pub fn EphemeralVault.get_once(mut v: EphemeralVault, task_id: str, site: str, n
 }
 
 /// Wipes all logins of a task. Call it when the task ends, however it ends.
-pub fn EphemeralVault.drop_task(mut v: EphemeralVault, task_id: str) { wipe(mut v.logins, { login => login.task_id == task_id }) }
+pub fn EphemeralVault.drop_task(mut v: EphemeralVault, task_id: str) { v.drop_tasks({ id => id == task_id }) }
+
+/// Wipes all logins of the tasks whose id `is_over` says yes to.
+pub fn EphemeralVault.drop_tasks(mut v: EphemeralVault, is_over: |str| -> bool) { wipe(mut v.logins, { login => is_over(login.task_id) }) }
 
 /// Wipes every login whose time is over. The other calls do this too, so this is only for when none of them come.
 pub fn EphemeralVault.drop_expired(mut v: EphemeralVault, now_ms: i64) { wipe(mut v.logins, { login => login.expires_at <= now_ms }) }

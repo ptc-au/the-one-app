@@ -1,0 +1,120 @@
+namespace one.core.server
+
+// Logins: the cookies of one site, which a person's own device took from their browser. "Just once" gives them to one task and
+// keeps them in memory only. "Save login" keeps them sealed in the person's own part of the vault.
+//
+// Either way a login comes sealed to the vault's key, so nobody on the way can read it, and signed by an active device of the
+// person, so a stolen sign-in isn't enough to plant one.
+
+/// The `mode` of a `KeepLogin`.
+priv const ONCE: str = "once"
+priv const SAVE: str = "save"
+/// How long a "Just once" login lasts when nobody says that its task ended.
+priv const LOGIN_MS: i64 = 3_600_000
+priv const MAX_LOGIN: u64 = 1_048_576
+priv const MAX_TASK_ID: u64 = 128
+
+priv struct TakenLogin { who: Who, site: str, task_id: str, sealed: one.core.vault.SealedSecret, cookies: str }
+
+/// `GET /api/vault/key`: what a device seals a login of the caller to, and the fields that go in with it.
+pub fn Core.vault_address(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    json_ok("{\"public_key\":${quoted(c.vault_key.public_hex())},\"owner_key_id\":${quoted(c.vault_key_id())},\"group_id\":${quoted(who.user_id)},\"plugin_key\":${quoted(BROWSER_KEY)}}")
+}
+
+/// `POST /api/vault/ephemeral` with `{ signed, sealed_hex }`: gives a login to one task. `signed` is a
+/// `KeepLogin` with the mode `once`, and says for which task and site.
+pub fn Core.keep_login_once(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let login = c.take_login(req, ONCE)?
+    c.logins.put_once(task_key(login.who.user_id, need_task(login.task_id)?), login.site, login.cookies, LOGIN_MS, now_ms()) catch { _ => fail bad_request("the login is empty") }
+    c.audit(login.who.caller, "login.once", login.site)?
+    json_ok("{\"ok\":true,\"site\":${quoted(login.site)},\"expires_at\":${now_ms() + LOGIN_MS}}")
+}
+
+/// `POST /api/vault/secret` with the same, signed with the mode `save`: keeps a login for its person.
+pub fn Core.save_login(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let login = c.take_login(req, SAVE)?
+    c.keep_saved(login.who, login.sealed)?
+}
+
+/// `POST /api/vault/ephemeral/promote` with `{ task_id, site }`: saves a login that a task has now. The task keeps its own copy
+/// until it ends.
+pub fn Core.promote_login(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let (task_id, site) = (need_task(need_text(body, "task_id")?)?, need_text(body, "site")?)
+    let meta = one.core.vault.SecretMeta { owner_key_id: c.vault_key_id(), group_id: who.user_id.clone(), plugin_key: BROWSER_KEY, name: site.clone(), kind: one.core.vault.SESSION, account_label: site.clone(), updated_at: now_ms() }
+    let vault = one.core.vault.Vault {}
+    let public_key = c.vault_key.public_key.clone()
+    let sealed = c.logins.promote_to_vault(task_key(who.user_id, task_id), site, public_key, meta, mut vault, now_ms()) catch {
+        one.core.vault.VaultError.NotFound => fail not_found("this task has no login for ${site}"),
+        e => fail vault_fault(e),
+    }
+    c.keep_saved(who, sealed)?
+}
+
+/// `DELETE /api/vault/ephemeral/<task_id>`: wipes the logins that the caller gave to a task. The task's own agent can do this too,
+/// once it's done.
+pub fn Core.end_task(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let task_id = need_task(req.param(0) ?? "")?
+    if !may_use_task(who.caller, task_id) { fail forbidden("an agent can only end its own task") }
+    c.logins.drop_task(task_key(who.user_id, task_id))
+    done()
+}
+
+/// The cookies that the caller, or an agent of theirs, gave to this task for `site`. Never answer a request with it.
+pub fn Core.login_of_task(mut c: Core, caller: one.core.world.Caller, task_id: str, site: str) -> str needs { std.sys.Clock } fails { Fault } {
+    let missing = not_found("nobody signed this task in to ${site}")
+    if !may_use_task(caller, task_id) { fail missing }
+    c.logins.get_once(task_key(person_of(caller), task_id), site, now_ms()) catch { _ => fail missing }
+}
+
+/// Wipes what anyone gave to the thread `id`: its turn ended, or it's gone.
+pub fn Core.forget_logins(mut c: Core, id: str) { c.logins.drop_tasks({ task => task.ends_with("/${id}") }) }
+
+/// Reads a login that a device sent. Everything is checked before the signature is used up.
+priv fn Core.take_login(mut c: Core, req: http.Request, mode: str) -> TakenLogin needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let CheckedCommand { command, .. } = c.check_signed(who.user_id, raw_at(body, "signed", "null"))?
+    let .KeepLogin { mode: signed_for, site, task_id, sealed_hash } = command.command else { fail bad_request("that signed command isn't a login") }
+    if !is_host_name(site) { fail bad_request("'${site}' isn't the name of a site") }
+    if signed_for != mode { fail bad_request("this login was signed for '${signed_for}', not '${mode}'") }
+    let sealed_hex = need_text(body, "sealed_hex")?
+    if sealed_hex.len() > 2 * (MAX_LOGIN + one.core.crypto.SEAL_OVERHEAD) { fail Fault { status: 413, message: "this login is too large" } }
+    if one.core.crypto.sha256_hex(std.bytes.of_str(sealed_hex)) != sealed_hash { fail bad_request("this isn't the login that was signed") }
+    let sealed = one.core.vault.SealedSecret {
+        owner_key_id: c.vault_key_id(), group_id: who.user_id.clone(), plugin_key: BROWSER_KEY, name: site.clone(), kind: one.core.vault.SESSION,
+        account_label: site.clone(), updated_at: now_ms(), sealed_hex,
+    }
+    let cookies = one.core.vault.open_secret(c.vault_key.secret_key, sealed) catch { _ => fail bad_request("this login isn't sealed for you and ${site}") }
+    c.use_command(command)?
+    TakenLogin { who, site: site.clone(), task_id: task_id.clone(), sealed, cookies }
+}
+
+priv fn Core.keep_saved(mut c: Core, who: Who, sealed: one.core.vault.SealedSecret) -> http.Response needs { Base } fails { Fault } {
+    let kept = c.keep_sealed(sealed)?
+    c.audit(who.caller, "login.save", kept.id)?
+    json_ok(std.json.encode<one.core.vault.SecretStatus>(one.core.vault.safe_status([sealed.clone()])[0]))
+}
+
+/// Tasks are kept by person, so nobody can read or end someone else's.
+priv fn task_key(user_id: str, task_id: str) -> str { "${user_id}/${task_id}" }
+
+priv fn may_use_task(caller: one.core.world.Caller, task_id: str) -> bool {
+    match caller { .Agent { thread_id, .. } => thread_id == task_id, _ => true }
+}
+
+priv fn need_task(id: str) -> str fails { Fault } {
+    if id.is_empty() || id.len() > MAX_TASK_ID || std.bytes.of_str(id).any({ b => b <= ' ' || b == '/' || b == 0x7f }) { fail bad_request("'task_id' must be the id of a task") }
+    id.clone()
+}
+
+/// Whether `site` is written as browsers write the host of an address: `www.example.com`.
+priv fn is_host_name(site: str) -> bool {
+    site.len() <= 253 && site.split(".").len() > 1 && !site.split(".").any({ label => label.is_empty() || label.starts_with("-") || label.ends_with("-") || !std.bytes.of_str(label).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' }) })
+}

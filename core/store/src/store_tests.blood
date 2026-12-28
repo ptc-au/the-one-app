@@ -1018,7 +1018,7 @@ priv fn device_of(mut s: Store, u: User, name: str, w: Workspace) -> Device need
 
 /// What versions 11 and 12 make of the database that the next test starts with.
 priv fn check_v12(mut s: Store, before: Vec<Workspace>, owner: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
-    assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 12 && SCHEMA_VERSION == 12
+    assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 13 && SCHEMA_VERSION == 13
     // Every Space is as it was, except that ptc is out of the archive.
     let after = s.list_workspaces()?
     assert after.len() == before.len()
@@ -1101,7 +1101,7 @@ test "a database from version 10 gets its groups, shuts out old keys, and its ba
             assert copy.query("SELECT 1 FROM sqlite_schema WHERE name IN ('repos', 'group_plugins', 'vault_secrets')")?.rows.is_empty() && copy.query("SELECT 1 FROM groups")?.rows.is_empty()
             assert int_at(copy.query("SELECT count(*) FROM devices WHERE length(pub_sign_key) = 64 AND status != 'revoked'")?.rows[0], 0) == 2
         }
-        // Restored somewhere else, it opens and becomes version 12 in the same way.
+        // Restored somewhere else, it opens and becomes version 13 in the same way.
         let restored = std.path.join(tmp.path(), "restored")
         std.sys.Fs.make_dir_all(restored)?
         let _ = std.sys.Fs.copy_file(backup, std.path.join(restored, DB_FILE))?
@@ -1111,7 +1111,7 @@ test "a database from version 10 gets its groups, shuts out old keys, and its ba
     }
 }
 
-test "on the way to version 12 an owner's Space can have their name, a group that's there is used, and what's missing stays missing" {
+test "on the way to version 13 an owner's Space can have their name, a group that's there is used, and what's missing stays missing" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-store")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1190,7 +1190,7 @@ test "a version 11 database keeps its repos and pins, and gets room for secrets"
         }
         let s = Store.open(tmp.path())?
         defer Store.close(move s)
-        assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 12
+        assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 13
         assert [p.pin.clone() for p in s.list_group_plugins(team)?] == [pin] && s.list_repos()?[0].id == repo && s.list_vault_secrets(team)?.is_empty()
         assert std.sys.Fs.list(std.path.join(tmp.path(), BACKUPS_DIR))?[0].name.starts_with("one-v11-")
     }
@@ -1216,5 +1216,46 @@ test "a group keeps one secret of each name for a Plugin" {
         assert (try s.delete_vault_secret(team, "ptc/claims", "XERO_TOKEN")) is .Err(.NotFound) && (try s.get_vault_secret(team, "ptc/claims", "XERO_TOKEN")) is .Err(.NotFound)
         s.delete_group(team)?
         assert s.list_vault_secrets(team)?.is_empty() && s.list_vault_secrets(family)?.len() == 1
+    }
+}
+
+test "a person, a Thing and the network can have secrets too, which go when they do" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let sam = s.create_user(NewUser { email: "sam@example.com", username: "sam", name: "Sam" })?.id
+        let space = s.create_workspace(NewWorkspace { parent_id: .None, name: "Sam", kind: "workspace" })?.id
+        let account = s.create_thing(NewThing { workspace_id: space, thing_type: SERVER_ENCRYPTED, name: "Account" }, sam)?.id
+        for id in [sam.clone(), account.clone(), NETWORK.clone()] {
+            let _ = s.set_vault_secret(NewVaultSecret { group_id: id.clone(), plugin_key: "core", name: "x", kind: "session", owner_key_id: "k", sealed_hex: "aa", updated_at: 1 })?
+            assert s.list_vault_secrets(id)?.len() == 1
+        }
+        s.remove_user(sam)?
+        s.purge_thing(account)?
+        assert s.list_vault_secrets(sam)?.is_empty() && s.list_vault_secrets(account)?.is_empty() && s.list_vault_secrets(NETWORK)?.len() == 1
+    }
+}
+
+test "a database from version 12 keeps the secrets of its groups" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let team = ""
+        let kept: Vec<VaultSecret> = []
+        {
+            let old = Store.open(tmp.path())?
+            defer Store.close(move old)
+            team = old.create_group("PTC", .None)?.id
+            script(mut old, "DROP TABLE vault_secrets")?
+            script(mut old, VAULT_SCHEMA.replace("group_id TEXT NOT NULL", "group_id TEXT NOT NULL REFERENCES groups(id)"))?
+            let _ = old.set_vault_secret(NewVaultSecret { group_id: team.clone(), plugin_key: "ptc/claims", name: "XERO", kind: "secret", owner_key_id: "k", sealed_hex: "aa", updated_at: 5 })?
+            kept = old.list_vault_secrets(team)?
+            script(mut old, "UPDATE schema_version SET version = 12")?
+        }
+        let s = Store.open(tmp.path())?
+        defer Store.close(move s)
+        assert kept.len() == 1 && s.list_vault_secrets(team)? == kept
+        let _ = s.set_vault_secret(NewVaultSecret { group_id: NETWORK, plugin_key: "core", name: "x", kind: "secret", owner_key_id: "k", sealed_hex: "aa", updated_at: 1 })?
+        assert select(mut s, "SELECT 1 FROM sqlite_schema WHERE name = 'group_secrets'", [])?.is_empty()
     }
 }

@@ -1178,7 +1178,10 @@ pub fn Core.submit_secret(mut c: Core, who: Who, id: str, body: std.json.Value) 
         fail not_found("nobody is asking for this secret any more")
     }
     check_secret_rules(allow)?
-    try { c.store.put_server_secret(c.key, thing_id, text_or(n.config(), "subtype", "api-key"), std.bytes.of_str(value), allow)? } catch { e => fail store_fault(e) }
+    let subtype = text_or(n.config(), "subtype", "api-key")
+    if subtype == OAUTH_SECRET { c.put_oauth(thing_id, value, "", allow)? } else {
+        try { c.store.put_server_secret(c.key, thing_id, subtype, std.bytes.of_str(value), allow)? } catch { e => fail store_fault(e) }
+    }
     let _ = c.write("DELETE FROM secret_requests WHERE thing_id = ?", [text(thing_id)])?
     c.audit(who.caller, "secret.submit", thing_id)?
     c.announce_secret(who.caller, thing_id)?

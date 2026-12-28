@@ -112,7 +112,7 @@ fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand)
             }
             "{}"
         },
-        .ScheduledPrompt { .. } | .InstallDeviceService { .. } | .SyncAgentContext { .. } => fail Failure { message: "this device can't do that yet" },
+        .ScheduledPrompt { .. } | .InstallDeviceService { .. } | .SyncAgentContext { .. } | .KeepLogin { .. } => fail Failure { message: "this device can't do that yet" },
     }
 }
 

@@ -1,0 +1,297 @@
+namespace one.core.server
+
+// "Just once" and "Save login", and where OAuth's tokens are kept.
+
+priv const COOKIES: str = "[{\"name\":\"session-id\",\"value\":\"tok-7c1e-very-secret\",\"domain\":\".amazon.com.au\"}]"
+/// The part of `COOKIES` that nobody else may see.
+priv const TOKEN: str = "tok-7c1e-very-secret"
+priv const SHOP: str = "www.amazon.com.au"
+
+/// The files below `dir` that have `secret` in them, as it is, as hex or as base64.
+priv fn files_with(dir: str, secret: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let bytes = std.bytes.of_str(secret)
+    // Base64 of text that starts one or two bytes earlier looks different.
+    let forms: Vec<str> = []
+    forms.push(secret.clone())
+    forms.push(one.core.crypto.to_hex(bytes))
+    for skip in 0u64..3u64 { let part = std.enc.base64_str(bytes.view_of()[skip..bytes.len()], .UrlNoPad); forms.push(part[0..part.len() - 2].clone()) }
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir { for f in files_with(path, secret)? { found.push(f.clone()) }; continue }
+        let there = std.sys.Fs.read(path)?
+        if forms.any({ form => std.bytes.find(there, 0, there.len(), std.bytes.of_str(form)) < there.len() }) { found.push(path) }
+    }
+    found
+}
+
+/// What the vault holds for an `oauth2` Thing.
+priv fn oauth_kept(app: AppServer, id: str) -> str needs { Base } fails { Fault } {
+    app.with_core(|mut c: Core| -> str { c.own_secret(id, OAUTH_KEY, OAUTH_SECRET)? ?? "" })?
+}
+
+/// Someone's computer: its id on the server and its key.
+priv struct LoginDevice { id: str, key: one.core.crypto.KeyPair }
+
+priv fn login_device(owner: str, token: str, name: str) -> LoginDevice needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let key = one.core.crypto.sign_keypair()
+    let id = enroll_test_device(token, name, key)
+    assert act(owner, "grant.approve", id, "").status == 200
+    LoginDevice { id, key }
+}
+
+/// A login as `one chrome-host` sends it. `sealed_for` is the site in the seal, and `site` the one in the signature.
+priv fn login_body(token: str, d: LoginDevice, mode: str, site: str, task_id: str, sealed_for: str, at: i64) -> str needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError, one.core.vault.VaultError } {
+    let to = get("/api/vault/key", token).json
+    let vault = one.core.vault.Vault {}
+    let meta = one.core.vault.SecretMeta {
+        owner_key_id: text_or(to, "owner_key_id", ""), group_id: text_or(to, "group_id", ""), plugin_key: text_or(to, "plugin_key", ""), name: sealed_for.clone(), kind: one.core.vault.SESSION, account_label: "", updated_at: at,
+    }
+    let sealed = vault.seal_and_store(one.core.crypto.from_hex(text_or(to, "public_key", ""))?, meta, COOKIES)?.sealed_hex.clone()
+    let command = one.core.device_link.SignedCommand {
+        device_id: d.id.clone(), author_pub_key: d.key.public_hex(), grant_id: "", grant_sig: "", nonce: one.core.crypto.random_hex(16), issued_at_ms: at, payload_sig: "",
+        command: .KeepLogin { mode: mode.clone(), site: site.clone(), task_id: task_id.clone(), sealed_hash: one.core.crypto.sha256_hex(std.bytes.of_str(sealed)) },
+    }
+    command.payload_sig = one.core.crypto.sign_detached_hex(d.key.secret_hex(), command.signing_bytes())?
+    "{\"signed\":${std.json.encode<one.core.device_link.SignedCommand>(command)},\"sealed_hex\":${quoted(sealed)}}"
+}
+
+priv fn good_login(token: str, d: LoginDevice, mode: str, task_id: str) -> str needs { http.App, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError, one.core.vault.VaultError } {
+    login_body(token, d, mode, SHOP, task_id, SHOP, now_ms())?
+}
+
+/// The cookies that a task has for the shop, or `""`.
+priv fn login_in(app: AppServer, caller: one.core.world.Caller, task_id: str) -> str needs { std.sys.Clock } {
+    app.with_core(|mut c: Core| -> str { c.login_of_task(caller, task_id, SHOP) ?? "" })
+}
+
+priv fn person(token: str) -> one.core.world.Caller needs { http.App } { .User { user_id: id_of(get("/api/auth/me", token).json) } }
+
+/// The agent of a thread, that works for `who`.
+priv fn agent_of(thread: str, who: one.core.world.Caller) -> one.core.world.Caller { .Agent { thread_id: thread.clone(), user_id: person_of(who) } }
+
+test "Just once: a task has the login until it ends, and it's never on disk" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = "${tmp.path()}/data"
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = login_device(owner, owner, "Mac")?
+                let kim = person(owner)
+                let kept = post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, "task-1")?)
+                assert kept.status == 200 && !kept.text.contains(TOKEN) && (int_at(kept.json, "expires_at") ?? 0) > now_ms()
+                assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, "task-2")?).status == 200
+
+                // As often as the task needs it, and nothing else has it.
+                for _ in 0..3 { assert login_in(app, kim, "task-1") == COOKIES }
+                assert login_in(app, kim, "task-3") == ""
+                for path in ["/api/vault/status", "/api/shell/snapshot", "/api/vault/key", "/api/home"] { assert !get(path, owner).text.contains(TOKEN) }
+                assert files_with(data, TOKEN)?.is_empty() && files_with(data, SHOP)? == files_with(data, "login.once")?
+
+                assert send(.Delete, "/api/vault/ephemeral/task-1", owner, "").status == 200
+                assert login_in(app, kim, "task-1") == "" && login_in(app, kim, "task-2") == COOKIES
+                assert post("/api/vault/ephemeral/promote", owner, "{\"task_id\":\"task-1\",\"site\":${quoted(SHOP)}}").status == 404
+                // Ending it again is fine.
+                assert send(.Delete, "/api/vault/ephemeral/task-1", owner, "").status == 200
+
+                // Nobody ended this one, but its time is over.
+                app.with_core(|mut c: Core| { c.logins.drop_expired(now_ms() + LOGIN_MS - 60_000) })
+                assert login_in(app, kim, "task-2") == COOKIES
+                app.with_core(|mut c: Core| { c.logins.drop_expired(now_ms() + LOGIN_MS) })
+                assert login_in(app, kim, "task-2") == ""
+                assert files_with(data, TOKEN)?.is_empty() && get("/api/vault/status", owner).text == "{\"secrets\":[]}"
+            }
+        }
+    }
+}
+
+test "Just once: a login is only for its person's own task, and goes when the thread does" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let sam = join(owner, family, "admin", "sam@example.com")
+                let (mac, sams) = (login_device(owner, owner, "Mac")?, login_device(owner, sam, "Sam's")?)
+                let chat = id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Chat\"").json)
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
+                let kim = person(owner)
+
+                assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, chat)?).status == 200
+                assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, "task-1")?).status == 200
+                assert login_in(app, agent_of(chat, kim), chat) == COOKIES
+                // Another person, another thread's agent, and this agent in another task.
+                assert login_in(app, person(sam), chat) == "" && login_in(app, agent_of("other", kim), chat) == "" && login_in(app, agent_of(chat, kim), "task-1") == ""
+
+                // An agent can't give itself a login, save one or end another task. Sam ending the same task leaves Kim's.
+                assert post("/api/vault/ephemeral", agent, good_login(owner, mac, ONCE, chat)?).status == 403 && get("/api/vault/key", agent).status == 403
+                assert post("/api/vault/ephemeral/promote", agent, "{\"task_id\":${quoted(chat)},\"site\":${quoted(SHOP)}}").status == 403
+                assert send(.Delete, "/api/vault/ephemeral/task-1", agent, "").status == 403 && send(.Delete, "/api/vault/ephemeral/${chat}", sam, "").status == 200
+                assert login_in(app, kim, chat) == COOKIES && login_in(app, kim, "task-1") == COOKIES
+                assert send(.Delete, "/api/vault/ephemeral/${chat}", agent, "").status == 200 && login_in(app, kim, chat) == ""
+
+                // When a thread is deleted, what anyone gave it goes too.
+                assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, chat)?).status == 200 && post("/api/vault/ephemeral", sam, good_login(sam, sams, ONCE, chat)?).status == 200
+                assert send(.Delete, "/api/things/${chat}", owner, "").status == 200
+                assert login_in(app, kim, chat) == "" && login_in(app, person(sam), chat) == "" && login_in(app, kim, "task-1") == COOKIES
+
+                // So does what someone gave and saved when they are taken out.
+                let who = person(sam)
+                assert post("/api/vault/ephemeral", sam, good_login(sam, sams, ONCE, "task-9")?).status == 200 && post("/api/vault/secret", sam, good_login(sam, sams, SAVE, "")?).status == 200
+                assert post("/api/people/remove", owner, "{\"user_id\":${quoted(person_of(who))}}").status == 200
+                assert login_in(app, who, "task-9") == "" && login_in(app, kim, "task-1") == COOKIES
+                assert app.with_core(|mut c: Core| -> u64 { c.store.list_vault_secrets(person_of(who))?.len() })? == 0
+            }
+        }
+    }
+}
+
+test "Save login: the database only has it sealed, whether it was saved right away or later" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = "${tmp.path()}/data"
+        let (owner, sam, kim) = ("", "", "")
+        {
+            let app = start_test_server(tmp.path())?
+            defer AppServer.close(move app)
+            owner = owner_token(tmp.path())?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                    kim = person_of(person(owner))
+                    let mac = login_device(owner, owner, "Mac")?
+                    for is_later in [false, true] {
+                        let saved = if is_later {
+                            assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, "task-1")?).status == 200
+                            post("/api/vault/ephemeral/promote", owner, "{\"task_id\":\"task-1\",\"site\":${quoted(SHOP)}}")
+                        } else { post("/api/vault/secret", owner, good_login(owner, mac, SAVE, "")?) }
+                        assert saved.status == 200 && !saved.text.contains(TOKEN) && !saved.text.contains("sealed")
+
+                        let rows = app.with_core(|mut c: Core| -> Vec<one.core.store.VaultSecret> { c.store.list_vault_secrets(kim)? })?
+                        assert rows.len() == 1 && rows[0].name == SHOP && rows[0].kind == "session"
+                        // X-Wing adds its own 1136 bytes, and only the vault's key opens it.
+                        assert one.core.crypto.from_hex(rows[0].sealed_hex)?.len() > one.core.crypto.SEAL_OVERHEAD + COOKIES.len()
+                        assert (try one.core.vault.open_secret(one.core.crypto.box_keypair().secret_key, sealed_of(rows[0]))) is .Err(.OpenFailed)
+                        assert app.with_core(|mut c: Core| -> Option<str> { c.own_secret(kim, BROWSER_KEY, SHOP)? })? == .Some(COOKIES.clone())
+                        assert files_with(data, TOKEN)?.is_empty() && !files_with(data, rows[0].sealed_hex)?.is_empty()
+
+                        let status = get("/api/vault/status", owner)
+                        let row = list_in(status.json, "secrets")[0].clone()
+                        assert text_or(row, "group", "") == "You" && text_or(row, "name", "") == SHOP && bool_at(row, "configured") == .Some(true)
+                        assert !status.text.contains(TOKEN) && !status.text.contains(rows[0].sealed_hex[0..64])
+                        // Nobody else hears of it.
+                        assert get("/api/vault/status", sam).text == "{\"secrets\":[]}"
+                        let mine = "{\"site\":${quoted(SHOP)}}"
+                        if !is_later { assert send(.Delete, "/api/vault/secret", sam, mine).status == 404 && send(.Delete, "/api/vault/secret", owner, mine).status == 200 && get("/api/vault/status", owner).text == "{\"secrets\":[]}" }
+                    }
+                    // The task goes on with its copy, and the saved one outlives it.
+                    assert login_in(app, person(owner), "task-1") == COOKIES
+                }
+            }
+        }
+        // A restart forgets the first and keeps the second.
+        assert files_with(data, TOKEN)?.is_empty()
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        assert login_in(app, .User { user_id: kim.clone() }, "task-1") == ""
+        assert app.with_core(|mut c: Core| -> Option<str> { c.own_secret(kim, BROWSER_KEY, SHOP)? })? == .Some(COOKIES.clone())
+    }
+}
+
+test "a login only counts when the person's own device signed exactly this one, once" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "sam@example.com")
+                let (mac, sams) = (login_device(owner, owner, "Mac")?, login_device(owner, sam, "Sam's")?)
+                let (once, save) = ("/api/vault/ephemeral", "/api/vault/secret")
+                let good = good_login(owner, mac, ONCE, "t")?
+                assert post(once, "", good).status == 401 && post(save, owner, good).status == 400
+                assert post(once, owner, good).status == 200 && post(once, owner, good).status == 409
+                assert post(once, owner, good_login(owner, mac, SAVE, "t")?).status == 400
+                // Someone else's device, a made-up key, and one that was sent by somebody else.
+                assert post(once, owner, good_login(owner, LoginDevice { id: mac.id.clone(), key: sams.key.clone() }, ONCE, "t")?).status == 403
+                assert post(once, owner, good_login(owner, LoginDevice { id: mac.id.clone(), key: one.core.crypto.sign_keypair() }, ONCE, "t")?).status == 403
+                assert post(once, sam, good_login(owner, mac, ONCE, "t")?).status == 404
+                // Sealed for another site or person, or swapped after it was signed.
+                assert post(once, owner, login_body(owner, mac, ONCE, SHOP, "t", "evil.example", now_ms())?).status == 400
+                assert post(once, sam, good_login(owner, sams, ONCE, "t")?).status == 400
+                let other = text_or(object_of(good_login(owner, mac, ONCE, "t")?), "sealed_hex", "")
+                assert post(once, owner, "{\"signed\":${raw_at(object_of(good_login(owner, mac, ONCE, "t")?), "signed", "")},\"sealed_hex\":${quoted(other)}}").status == 400
+                assert post(once, owner, login_body(owner, mac, ONCE, SHOP, "t", SHOP, now_ms() - 301_000)?).status == 403
+                for site in ["", "localhost", "https://www.amazon.com.au", "WWW.amazon.com.au", "a..b", "a.b/c", "a.b:1", "-a.b"] { assert post(once, owner, login_body(owner, mac, ONCE, site, "t", SHOP, now_ms())?).status == 400 }
+                for task in ["", "a/b", "a b", "t".repeat(129)] { assert post(once, owner, good_login(owner, mac, ONCE, task)?).status == 400 }
+                // A device that was shut out can't any more.
+                assert act(owner, "grant.revoke", mac.id, "").status == 200 && post(once, owner, good_login(owner, mac, ONCE, "t")?).status == 403
+            }
+        }
+    }
+}
+
+test "OAuth's tokens and client are only in the vault, sealed, and Safari and Chrome both get back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = "${tmp.path()}/data"
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                // What used to be read from disk isn't any more.
+                std.sys.Fs.write("${data}/google-oauth.json", std.bytes.of_str("{\"client_id\":\"old\",\"client_secret\":\"old\"}"))?
+                assert get("/api/oauth/google/start", owner).status == 400
+                assert post("/api/oauth/google/client", owner, "{\"client_id\":\"client-id-1\",\"client_secret\":\"client-secret-1\"}").status == 200
+                app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com" })
+                // Chrome on this computer, then an iPhone, which comes in at the public address.
+                for (host, back) in [("localhost:8780", "http%3A%2F%2Flocalhost%3A8780%2Fapi"), ("one.example.com", "https%3A%2F%2Fone.example.com%2Fapi")] {
+                    let start = http.call(.Get, "/api/oauth/google/start?redirect=1", "Host: ${host}\r\nAuthorization: Bearer ${owner}\r\n")
+                    let url = start.header("location") ?? ""
+                    assert start.status == 302 && url.contains("redirect_uri=${back}") && url.contains("client_id=client-id-1") && !url.contains("client-secret-1")
+                    http.ClientStubCtrl.clear_routes()
+                    http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"access-token-1\",\"refresh_token\":\"refresh-token-1\",\"expires_in\":3600}")
+                    http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
+                    // The browser that comes back isn't signed in to this server.
+                    let done = http.call(.Get, "/api/oauth/google/callback?code=x&state=${url.split("&state=")[1].split("&")[0]}", "Host: ${host}\r\n")
+                    assert done.status == 200 && body_text(done).contains("Google account connected")
+                }
+                let id = id_of(find(snap(owner), "things", "name", "Google account"))
+                assert access_token_of(app.core, id)? == std.bytes.of_str("access-token-1")
+                let row = app.with_core(|mut c: Core| -> one.core.store.VaultSecret { c.store.get_vault_secret(id, OAUTH_KEY, OAUTH_SECRET)? })?
+                assert row.kind == "oauth" && row.account_label == "kim@gmail.com"
+                assert app.with_core(|mut c: Core| -> Vec<u8> { c.store.open_server_secret(c.key, id)? })?.is_empty()
+                for secret in ["client-secret-1", "access-token-1", "refresh-token-1"] {
+                    assert files_with(data, secret)?.is_empty() && !get("/api/vault/status", owner).text.contains(secret) && !get("/api/shell/snapshot", owner).text.contains(secret)
+                }
+            }
+        }
+    }
+}
+
+test "a secret in the environment can be a 1Password reference" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let op = "${tmp.path()}/op"
+        std.sys.Fs.write(op, std.bytes.of_str("#!/bin/sh\n[ \"$1 $2 $3\" = 'read --no-newline op://one/google/client-id' ] || exit 1\nprintf client-id-1\n"))?
+        let chmod = std.sys.command("chmod")
+        for word in ["755", op.clone()] { std.sys.arg(mut chmod, word) }
+        let _ = std.sys.run_bytes(chmod, 100)?
+        assert read_from_1password(op, "op://one/google/client-id")? == "client-id-1"
+        assert (try read_from_1password(op, "op://one/google/nope")) is .Err(_) && (try read_from_1password("${tmp.path()}/none", "op://a/b/c")) is .Err(_)
+    }
+}

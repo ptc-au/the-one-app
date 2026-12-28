@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 93] = [
+priv const ROUTES: [str; 97] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -64,6 +64,10 @@ priv const ROUTES: [str; 93] = [
     "GET /api/vault/status",
     "POST /api/vault/secret",
     "DELETE /api/vault/secret",
+    "GET /api/vault/key",
+    "POST /api/vault/ephemeral",
+    "POST /api/vault/ephemeral/promote",
+    "DELETE /api/vault/ephemeral/{task_id}",
     "GET /p/{owner}/{repo}/{app}",
     "GET /p/{owner}/{repo}/{app}/*rest",
     "POST /relay/connect",
@@ -266,6 +270,10 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /api/devices/dispatch" => c.dispatch(req)?,
         "POST /api/vault/secret" => c.set_secret(req)?,
         "DELETE /api/vault/secret" => c.revoke_secret(req)?,
+        "GET /api/vault/key" => c.vault_address(req)?,
+        "POST /api/vault/ephemeral" => c.keep_login_once(req)?,
+        "POST /api/vault/ephemeral/promote" => c.promote_login(req)?,
+        "DELETE /api/vault/ephemeral/{task_id}" => c.end_task(req)?,
         "POST /relay/connect" => c.relay_connect(req)?,
         "POST /relay/send" => c.relay_send(req)?,
         "GET /relay/poll/{device}" => mail_json(c.take_mail(req)?),

@@ -97,6 +97,10 @@ pub enum DeviceCommand {
     WorktreeOp { repo: str, action: WorktreeAction },
     PtyInput { pty_id: str, data_hex: str },
     PtyResize { pty_id: str, rows: u16, cols: u16 },
+    /// Has the server keep a login that this device took from a browser. No device runs this one: it's how the server knows
+    /// that the person's own device sent the login. `mode` is `once`, for the task `task_id` only, or `save`. `sealed_hash`
+    /// is the SHA-256 of the sealed login as hex.
+    KeepLogin { mode: str, site: str, task_id: str, sealed_hash: str },
 }
 
 /// The service that only the owner and trusted publishers may use. No grant can open it.
@@ -129,6 +133,7 @@ pub fn DeviceCommand.scope(c: DeviceCommand) -> CommandScope {
         },
         .PtyInput { .. } => CommandScope { service: "pty", method: "input" },
         .PtyResize { .. } => CommandScope { service: "pty", method: "resize" },
+        .KeepLogin { .. } => CommandScope { service: DEVICE_ADMIN_SERVICE.clone(), method: "keep_login" },
     }
 }
 

@@ -1444,13 +1444,13 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
             provide { Routes(move app.core.share()) } {
                 assert get("/api/oauth/google/start", "").status == 401
                 let unset = get("/api/oauth/google/start", owner)
-                assert unset.status == 400 && unset.text.contains("google-oauth.json") && unset.text.contains("GOOGLE_ACCOUNT_CLIENT_ID")
+                assert unset.status == 400 && unset.text.contains("one connect google") && unset.text.contains("GOOGLE_ACCOUNT_CLIENT_ID")
                 let family = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "family"))
                 let sam = join(owner, family, "admin", "sam@example.com")
                 let client = "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}"
                 assert post("/api/oauth/google/client", sam, client).status == 403
                 assert post("/api/oauth/google/client", owner, client).status == 200
-                assert std.sys.Fs.stat("${tmp.path()}/data/google-oauth.json")?.mode & 0o777 == 0o600
+                assert files_with("${tmp.path()}/data", "my-secret")?.is_empty()
                 assert get("/api/oauth/google/start?redirect=https://evil.example/", owner).status == 400
 
                 let url = text_or(get("/api/oauth/google/start", owner).json, "url", "")
@@ -1488,22 +1488,21 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 assert bool_at(saved, "private") == .Some(true)
                 assert !get("/api/things/${id}", owner).text.contains("first")
                 assert get("/api/things/${id}", sam).status == 404
-                let kept = app.with_core(|mut c: Core| -> str { std.text.from_utf8_lossy(c.store.open_server_secret(c.key, id)?) })?
+                let kept = oauth_kept(app, id)?
                 assert text_at(object_of(kept), "refresh_token") == .Some("again")
                 assert text_at(object_of(kept), "email") == .Some("kim<b>@gmail.com")
                 let hosts = app.with_core(|mut c: Core| -> Vec<str> { [r.host.clone() for r in c.store.get_server_encrypted(id)?.allow_rules()] })?
                 assert hosts == ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
 
                 // Code gets the access token and nothing else.
-                assert access_token_in(app.core, id, std.bytes.of_str(kept))? == std.bytes.of_str("first")
+                assert access_token_of(app.core, id)? == std.bytes.of_str("first")
                 let old = std.json.decode<GoogleTokens>(kept)?
                 old.expires_at = 0
-                app.with_core(|mut c: Core| { c.put_google_tokens(id, old, [])? })?
+                app.with_core(|mut c: Core| { c.put_oauth(id, std.json.encode<GoogleTokens>(old), old.email, [])? })?
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"second\",\"expires_in\":3600}")
-                let ended = app.with_core(|mut c: Core| -> Vec<u8> { c.store.open_server_secret(c.key, id)? })?
-                assert access_token_in(app.core, id, ended)? == std.bytes.of_str("second")
-                let now = app.with_core(|mut c: Core| -> str { std.text.from_utf8_lossy(c.store.open_server_secret(c.key, id)?) })?
+                assert access_token_of(app.core, id)? == std.bytes.of_str("second")
+                let now = oauth_kept(app, id)?
                 assert text_at(object_of(now), "access_token") == .Some("second") && text_at(object_of(now), "refresh_token") == .Some("again")
 
                 // Connecting again uses the same Thing.

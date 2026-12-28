@@ -1,7 +1,11 @@
 namespace one.core.server
 
-// The secrets of Plugins. They're sealed with `vault.key` as soon as they arrive, and nothing here gives one out again: only a
-// request that a Plugin's code makes to one of its own hosts gets it.
+// The secrets of Plugins, and those that Core keeps itself. They're sealed with `vault.key` as soon as they arrive, and nothing
+// here gives one out again: only a request that a Plugin's code makes to one of its own hosts gets it.
+
+/// The `plugin_key`s of what Core keeps itself. No Plugin can have one, since those have a `/`.
+priv const OAUTH_KEY: str = "oauth"
+priv const BROWSER_KEY: str = "browser"
 
 /// A row as `one.core.vault` has it.
 priv fn sealed_of(s: one.core.store.VaultSecret) -> one.core.vault.SealedSecret {
@@ -11,18 +15,51 @@ priv fn sealed_of(s: one.core.store.VaultSecret) -> one.core.vault.SealedSecret 
     }
 }
 
-/// `GET /api/vault/status`: which secrets the Plugins of the caller's groups need or have, and never what's in them.
+/// Which key secrets are sealed to now.
+pub fn Core.vault_key_id(c: Core) -> str needs { one.core.crypto.Sodium } { one.core.crypto.sha256_hex(c.vault_key.public_key)[0..16].clone() }
+
+/// Seals a secret and keeps it in place of the one before.
+pub fn Core.seal_secret(mut c: Core, group_id: str, plugin: str, name: str, kind: str, account_label: str, value: str) -> one.core.store.VaultSecret needs { Base } fails { Fault } {
+    let meta = one.core.vault.SecretMeta { owner_key_id: c.vault_key_id(), group_id: group_id.clone(), plugin_key: plugin.clone(), name: name.clone(), kind: kind.clone(), account_label: account_label.clone(), updated_at: now_ms() }
+    let vault = one.core.vault.Vault {}
+    c.keep_sealed(vault.seal_and_store(c.vault_key.public_key, meta, value) catch { e => fail vault_fault(e) })?
+}
+
+priv fn vault_fault(e: one.core.vault.VaultError) -> Fault {
+    match e {
+        .Invalid => bad_request("a secret needs a 'name', a 'value' and a 'kind' of secret, oauth or session, and the value can't be in its name or label"),
+        _ => Fault { status: 500, message: "this server can't seal a secret" },
+    }
+}
+
+/// Keeps a secret that is sealed already.
+pub fn Core.keep_sealed(mut c: Core, s: one.core.vault.SealedSecret) -> one.core.store.VaultSecret needs { Base } fails { Fault } {
+    try { c.store.set_vault_secret(one.core.store.NewVaultSecret {
+        group_id: s.group_id.clone(), plugin_key: s.plugin_key.clone(), name: s.name.clone(), kind: s.kind.clone(), account_label: s.account_label.clone(),
+        owner_key_id: s.owner_key_id.clone(), sealed_hex: s.sealed_hex.clone(), updated_at: s.updated_at,
+    })? } catch { e => fail store_fault(e) }
+}
+
+/// Opens a secret that Core keeps itself, or gives `.None` when there is none.
+pub fn Core.own_secret(mut c: Core, group_id: str, plugin: str, name: str) -> Option<str> needs { Base } fails { Fault } {
+    let found = try { c.store.get_vault_secret(group_id, plugin, name)? } catch { one.core.store.StoreError.NotFound => return .None, e => fail store_fault(e) }
+    .Some(one.core.vault.open_secret(c.vault_key.secret_key, sealed_of(found)) catch { _ => fail Fault { status: 500, message: "this server's key doesn't open '${name}': give it again" } })
+}
+
+/// `GET /api/vault/status`: which secrets the Plugins of the caller's groups need or have and which logins they saved, and never
+/// what's in them.
 priv fn vault_status(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
-    let (v, groups, stored) = app.with_core(|mut c: Core| -> (Viewer, Vec<one.core.store.Group>, Vec<one.core.store.VaultSecret>) {
+    let (v, groups, stored, logins) = app.with_core(|mut c: Core| -> (Viewer, Vec<one.core.store.Group>, Vec<one.core.store.VaultSecret>, Vec<one.core.store.VaultSecret>) {
         let v = c.viewer(req)?
         let groups = c.groups_of(v.who.user_id)?
         let stored: Vec<one.core.store.VaultSecret> = []
         for g in groups { for s in (try { c.store.list_vault_secrets(g.id)? } catch { e => fail store_fault(e) }) { stored.push(s.clone()) } }
-        (v, groups, stored)
+        let logins = try { c.store.list_vault_secrets(v.who.user_id)? } catch { e => fail store_fault(e) }
+        (v, groups, stored, logins)
     })?
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
-    let rows: Vec<str> = []
+    let rows = [secret_row(one.core.federation.YOU, s.plugin_key, one.core.vault.safe_status([sealed_of(s)])[0]) for s in logins]
     for g in groups {
         for s in stored { if s.group_id == g.id { rows.push(secret_row(g.name, s.plugin_key, one.core.vault.safe_status([sealed_of(s)])[0])) } }
     }
@@ -53,43 +90,42 @@ priv fn Core.vault_place(mut c: Core, body: std.json.Value) -> (one.core.store.G
 }
 
 /// `POST /api/vault/secret` with `{ group, plugin, name, value, kind, account_label }`, where `plugin` is `<owner>/<repo>`: keeps a
-/// secret in place of the one before. `kind` is `secret`, `oauth` or `session`.
+/// secret in place of the one before. `kind` is `secret`, `oauth` or `session`. With `signed`, it's a login that someone saves for
+/// themselves: see `Core.save_login`.
 pub fn Core.set_secret(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    if body_object(req)?.get_first_view("signed").is_some() { return c.save_login(req)? }
     let who = c.need_owner(req)?
     let body = body_object(req)?
     let (group, plugin) = c.vault_place(body)?
     let owner = plugin.split("/")[0].clone()
     let repo = c.known_repo(owner, after(plugin, "${owner}/"))?
     if !c.plugins_in(group.id)?.any({ p => p.repo_id == repo.id }) { fail not_found("'${group.name}' has no Plugin ${plugin}") }
-    let meta = one.core.vault.SecretMeta {
-        owner_key_id: one.core.crypto.sha256_hex(c.vault_key.public_key)[0..16].clone(), group_id: group.id.clone(), plugin_key: plugin.clone(), name: need_text(body, "name")?,
-        kind: text_or(body, "kind", one.core.vault.SECRET), account_label: text_or(body, "account_label", ""), updated_at: now_ms(),
-    }
-    let vault = one.core.vault.Vault {}
-    let sealed = vault.seal_and_store(c.vault_key.public_key, meta, need_text(body, "value")?) catch {
-        one.core.vault.VaultError.Invalid => fail bad_request("a secret needs a 'name', a 'value' and a 'kind' of secret, oauth or session, and the value can't be in its name or label"),
-        _ => fail Fault { status: 500, message: "this server can't seal a secret" },
-    }
-    let kept = try { c.store.set_vault_secret(one.core.store.NewVaultSecret {
-        group_id: sealed.group_id.clone(), plugin_key: sealed.plugin_key.clone(), name: sealed.name.clone(), kind: sealed.kind.clone(), account_label: sealed.account_label.clone(),
-        owner_key_id: sealed.owner_key_id.clone(), sealed_hex: sealed.sealed_hex.clone(), updated_at: sealed.updated_at,
-    })? } catch { e => fail store_fault(e) }
+    let kept = c.seal_secret(group.id, plugin, need_text(body, "name")?, text_or(body, "kind", one.core.vault.SECRET), text_or(body, "account_label", ""), need_text(body, "value")?)?
     c.audit(who.caller, "vault.set", kept.id)?
-    json_ok(std.json.encode<one.core.vault.SecretStatus>(one.core.vault.safe_status([sealed])[0]))
+    json_ok(std.json.encode<one.core.vault.SecretStatus>(one.core.vault.safe_status([sealed_of(kept)])[0]))
 }
 
-/// `DELETE /api/vault/secret` with `{ group, plugin, name }`: forgets a secret.
+/// `DELETE /api/vault/secret` with `{ group, plugin, name }`: forgets a secret. With `{ site }`, it's a login that the caller saved.
 pub fn Core.revoke_secret(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
-    let who = c.need_owner(req)?
     let body = body_object(req)?
+    if maybe_text_at(body, "site")? is .Some(site) {
+        let who = c.signed_in(req)?
+        need_person(who)?
+        return c.forget_secret(who, who.user_id, BROWSER_KEY, site, "you have no saved login for ${site}")?
+    }
+    let who = c.need_owner(req)?
     let (group, plugin) = c.vault_place(body)?
     let name = need_text(body, "name")?
+    c.forget_secret(who, group.id, plugin, name, "'${group.name}' has no secret '${name}' for ${plugin}")?
+}
+
+priv fn Core.forget_secret(mut c: Core, who: Who, group_id: str, plugin: str, name: str, missing: str) -> http.Response needs { Base } fails { Fault } {
     try {
-        let old = c.store.get_vault_secret(group.id, plugin, name)?
-        c.store.delete_vault_secret(group.id, plugin, name)?
+        let old = c.store.get_vault_secret(group_id, plugin, name)?
+        c.store.delete_vault_secret(group_id, plugin, name)?
         c.audit(who.caller, "vault.revoke", old.id)?
     } catch {
-        one.core.store.StoreError.NotFound => fail not_found("'${group.name}' has no secret '${name}' for ${plugin}"),
+        one.core.store.StoreError.NotFound => fail not_found(missing),
         Fault { status, message } => fail Fault { status, message },
         _ => fail Fault { status: 500, message: "the database refused it" },
     }

@@ -48,6 +48,10 @@ Accounts
   one login                         Sign this computer in to --server, with a token it asks for
   one connect google [--open]       Sign in to Google, and open the page with --open
       --client-id ID  --client-secret SECRET
+  one chrome-install                Let the Chrome extension sign tasks in to sites, through this device
+      --extension-id ID             Another build of the extension than the usual one
+      --data-dir DIR                The device's folder
+  one chrome-host                   What Chrome runs for the extension, on stdin and stdout
 
 Backups
   one backup                        Copy a server's databases, also while it runs, and check the copies
@@ -134,6 +138,8 @@ priv fn commands() -> Vec<Command> {
         Command { name: "backup", values: "data-dir out" },
         Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
+        Command { name: "chrome-install", values: "data-dir extension-id" },
+        Command { name: "chrome-host", most: 1, values: "data-dir extension-id" },
         Command { name: "move-to-repos", values: "data-dir repos-dir starters" },
     ]
 }
@@ -178,12 +184,14 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
         },
         "device sign-helpers" => return sign_own_helpers(a)?,
         "backup" => return back_up(a)?,
+        "chrome-install" => return chrome_install(a)?,
         _ => if name == "device" { a.check_device_server()? },
     }
     // `Args.server_url` makes sure that plain http stays on this computer or inside Tailscale.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         if a.command == "move-to-repos" { return move_to_repos(a)? }
         if a.command == "login" { return login(a)? }
+        if a.command == "chrome-host" { return chrome_host(a)? }
         let s = match a.get("code") { .Some(code) => a.sign_in_with_code(code)?, .None => a.server()? }
         provide { LiveApi(s.url.clone(), s.token) } { run_online(a, s.url)? }
     }
