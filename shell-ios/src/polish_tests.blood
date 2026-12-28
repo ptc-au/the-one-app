@@ -35,7 +35,7 @@ test "sheets rise and sink over the page of a new thread, which came in from the
         t.tap("Back")
         t.creates(0)
         t.tap("Thread settings")
-        let (names, n) = t.offers("Space")
+        let (names, n) = t.offers("Location")
         assert names[names.len() - 1] == "New Space" && phone_sheets(t.h) == 1
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":$n,\"choice\":${names.len() - 1}}}"))
         assert phone_turn(t.h) == TURN_UP && phone_sheets(t.h) == 2
@@ -129,7 +129,7 @@ test "going back from a new workspace goes on typing the first message" {
         t.write("Book the flights")
         t.tap("Thread settings")
         assert t.field().is_empty()
-        t.takes("Space", "New Space")
+        t.takes("Location", "New Space")
         assert t.shows("Create Space") && t.draft().is_empty()
         t.tap("Cancel")
         assert t.field().is_empty()
@@ -326,7 +326,7 @@ test "an agent that a device lost keeps its name" {
         assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\"", "\"title\":\"Read me\",\"driver\":\"opencode\""))
         t.tap("Read me")
         t.tap("Thread settings")
-        assert t.value("Agent") == "OpenCode"
+        assert t.value("Model") == "Default, OpenCode"
         assert phone_close(t.h)
     }
 }

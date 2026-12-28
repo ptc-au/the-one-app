@@ -137,6 +137,9 @@ fn run(args: Args) -> u8
     let pictures = std.sync.Channel.unbounded<Picture>()
     let big = std.sync.Channel.unbounded<(str, u64)>()
     let small = std.sync.Channel.unbounded<Small>()
+    let pty_asks = std.sync.Channel.unbounded<PtyAsk>()
+    let pty_starts = std.sync.Channel.unbounded<PtyStart>()
+    let pty_said = std.sync.Channel.unbounded<PtySaid>()
     // Whoever puts something in a channel for the window rings the bell, and the window waits for the other end of it.
     let ends = try { Option.Some(std.os.unix_pair_nonblocking()?) } catch { _ => Option<(std.os.Fd, std.os.Fd)>.None }
     let (ear, hand) = match move ends { .Some((a, b)) => (std.os.into_raw(move a), std.os.into_raw(move b)), .None => (-1i32, -1i32) }
@@ -152,7 +155,9 @@ fn run(args: Args) -> u8
         let picker = fork { pick_loop(picks, picked, bell) }
         let painter = fork { picture_loop(shots, pictures, bell) }
         let shrinker = fork { thumb_loop(big, small, bell) }
-        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, shots, pictures, big, small)
+        let typist = fork { pty_loop(server, token, pty_asks, pty_starts, jobs, pty_said, bell) }
+        let listeners = fork { pty_readers(pty_starts, pty_said, bell) }
+        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, shots, pictures, big, small, pty_asks, pty_said)
         jobs.close()
         far_jobs.close()
         icon_jobs.close()
@@ -162,6 +167,11 @@ fn run(args: Args) -> u8
         picks.close()
         shots.close()
         big.close()
+        pty_asks.close()
+        // The shells on other computers are told to end before nobody listens to them any more.
+        std.tasks.Task.join_ok(move typist)
+        pty_starts.close()
+        std.tasks.Task.cancel(move listeners)
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move far_worker)
         std.tasks.Task.join_ok(move icon_worker)
@@ -186,6 +196,9 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move big)
     std.sync.Channel.release(move small)
+    std.sync.Channel.release(move pty_asks)
+    std.sync.Channel.release(move pty_starts)
+    std.sync.Channel.release(move pty_said)
     for fd in [ear, hand] { if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) } }
     code
 }
@@ -201,7 +214,7 @@ const HOST_NAP_MS: u64 = 1_900
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>, pty_asks: std.sync.Channel<PtyAsk>, pty_said: std.sync.Channel<PtySaid>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -342,6 +355,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                             watch.restart()
                             let is_other = server != app.server
                             let was = app.user_id.clone()
+                            // The one before can still end the shells that are open, and nobody else.
+                            if is_other || (!was.is_empty() && person_in(ans.text) != was) { for pty in app.far_ptys() { let _ = pty_asks.try_send(.Close { pty: pty.clone() }) } }
+                            let _ = pty_asks.try_send(.Token { server: server.clone(), token: token.clone() })
                             // What the one before had open is theirs.
                             if keeps && app.link != .Connecting { keep_state(app, mut kept) }
                             app.sign_on(server, person_in(ans.text))
@@ -436,7 +452,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     if ok { app.world.close_folder(device, path) } else { app.new_folder = NewFolder { device, problem: "It could not be removed from the settings of this computer" } }
                 }
                 // What is open is written down now, because nothing of it is left once Core ended the token.
-                .SignOut => { if keeps && app.link != .Connecting { keep_state(app, mut kept) }; match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
+                .SignOut => { if keeps && app.link != .Connecting { keep_state(app, mut kept) }; for pty in app.far_ptys() { let _ = pty_asks.try_send(.Close { pty: pty.clone() }) }; let _ = pty_asks.try_send(.Then { job: .SignOut }) }
                 .UseToken { server, token } => {
                     if token.is_empty() { token = read_token(server) }
                     if token.is_empty() { let _ = app.took_token(NO_TOKEN, ""); continue }
@@ -471,8 +487,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 .Term { id, input } => if app.term_ix(id) is .Some(t) {
                     let actions: Vec<ui.terminal.PaneAction> = []
                     app.terms[t].pane.handle_input(input, now, mut actions)
-                    term_actions(mut app.terms[t], mut ptys, mut r, win, move actions, now)
+                    term_actions(mut app.terms[t], mut ptys, pty_asks, mut r, win, move actions, now)
                 }
+                .Pty { ask } => { let _ = pty_asks.try_send(move ask) }
                 .Paste { into } => {
                     let text = clipboard(mut r, win)
                     if into is .Draft { thread } {
@@ -570,8 +587,16 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         for seen in app.areas[app.at].visible() {
             if seen.1 is .Terminal { id } && app.term_ix(id) is .Some(i) {
                 let place = app.rect_of(seen.0)
-                let size = (place.w, std.num.max(place.h - app.band(), 1.0))
-                if !app.terms[i].started {
+                let size = (place.w, std.num.max(place.h - app.band() - app.terms[i].strip_h(), 1.0))
+                if app.terms[i].is_far() {
+                    if app.terms[i].far.stage == .New && app.link == .Live {
+                        app.terms[i].started = true
+                        let early: Vec<ui.terminal.PaneAction> = []
+                        app.terms[i].fit(size.0, size.1, now, mut early)
+                        if app.open_far(i) is .Some(ask) { let _ = pty_asks.try_send(ask) }
+                        changed = true
+                    }
+                } else if !app.terms[i].started {
                     app.terms[i].started = true
                     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
                     let early: Vec<ui.terminal.PaneAction> = []
@@ -590,7 +615,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 let actions: Vec<ui.terminal.PaneAction> = []
                 if app.terms[i].w != size.0 || app.terms[i].h != size.1 { app.terms[i].fit(size.0, size.1, now, mut actions); changed = true }
                 if app.terms[i].beat(now, mut actions) { changed = true }
-                term_actions(mut app.terms[i], mut ptys, mut r, win, move actions, now)
+                term_actions(mut app.terms[i], mut ptys, pty_asks, mut r, win, move actions, now)
                 if app.terms[i].is_due(now) { due = true }
             }
         }
@@ -604,6 +629,20 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             match picked.try_recv() {
                 .Ok(got) => {
                     if got.page is .Some((key, at)) && !got.none { web.upload(app, key, at, got.paths) } else if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone(), page: got.page.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
+                    changed = true
+                }
+                .Err(_) => break
+            }
+        }
+        loop {
+            match pty_said.try_recv() {
+                .Ok(said) => {
+                    if said is .Read { run, bytes } && !bytes.is_empty() && app.far_ix(run) is .Some(t) {
+                        let actions: Vec<ui.terminal.PaneAction> = []
+                        app.terms[t].pane.feed(bytes.view_of(), now, mut actions)
+                        term_actions(mut app.terms[t], mut ptys, pty_asks, mut r, win, move actions, now)
+                    }
+                    app.pty_said(move said)
                     changed = true
                 }
                 .Err(_) => break
@@ -625,7 +664,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 if !bytes.is_empty() {
                     let actions: Vec<ui.terminal.PaneAction> = []
                     app.terms[t].pane.feed(bytes.view_of(), now, mut actions)
-                    term_actions(mut app.terms[t], mut ptys, mut r, win, move actions, now)
+                    term_actions(mut app.terms[t], mut ptys, pty_asks, mut r, win, move actions, now)
                     changed = true
                 }
                 if ended { app.end_term(id); changed = true }
@@ -696,6 +735,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
     }
     if keeps && app.link != .Connecting { keep_state(app, mut kept) }
     Vec.drain_with(move ptys) { move p => end_pty(move p) }
+    for pty in app.far_ptys() { let _ = pty_asks.try_send(.Close { pty: pty.clone() }) }
     web.stop()
     blood.stop()
     result
@@ -1000,17 +1040,17 @@ fn copy(mut r: ui.app.Runner<Win, Msg>, win: Win, text: str) needs { ui.WindowHo
     if !text.is_empty() { let _ = ui.engine.host_clipboard_write(r.window_handle(win), text) }
 }
 
-fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>, win: Win, move actions: Vec<ui.terminal.PaneAction>, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+fn term_actions(mut t: Term, mut ptys: Vec<Pty>, asks: std.sync.Channel<PtyAsk>, mut r: ui.app.Runner<Win, Msg>, win: Win, move actions: Vec<ui.terminal.PaneAction>, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
     let at = pty_ix(ptys, t.id)
     for act in move actions {
         match move act {
-            .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
-            .ResizePty { size, pixels } => if at is .Some(p) { try { ptys[p].shell.resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
+            .SendBytes(bytes) => if t.is_far() { if t.far_send(bytes.view_of()) is .Some(ask) { let _ = asks.try_send(ask) } } else if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
+            .ResizePty { size, pixels } => if t.is_far() { if t.far_resize() is .Some(ask) { let _ = asks.try_send(ask) } } else if at is .Some(p) { try { ptys[p].shell.resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
             .CopyText(text) => copy(mut r, win, text)
             .RequestPaste => {
                 let more: Vec<ui.terminal.PaneAction> = []
                 t.pane.handle_input(.Paste(clipboard(mut r, win)), now, mut more)
-                for m in move more { match move m { .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
+                for m in move more { match move m { .SendBytes(bytes) => if t.is_far() { if t.far_send(bytes.view_of()) is .Some(ask) { let _ = asks.try_send(ask) } } else if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
             }
             _ => ()
         }
@@ -1081,7 +1121,9 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
         a.file_answered(id, action, "", text_at(got, "version"), rev)
         return
     }
-    a.answered(action, id, "", text_at(v, match action { "share.invite" => "code", "member.signin_link" => "signin_link", "auth.connect-code" => if id == TO_CONNECT { "device_command" } else { "signin_link" }, _ => "id" }))
+    a.answered(action, id, "", text_at(v, match action { "share.invite" => "code", "oauth.start" => "url", "member.signin_link" => "signin_link", "auth.connect-code" => if id == TO_CONNECT { "device_command" } else { "signin_link" }, _ => "id" }))
+    // Last, because an answer without a problem takes the notice away.
+    if !text_at(v, "open_thing").is_empty() { a.open_setup(text_at(v, "open_thing")); a.tend() }
 }
 
 /// The whole of a tool that was cut short in the snapshot.

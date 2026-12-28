@@ -23,7 +23,7 @@ pub fn App.keep(a: App) -> str {
     // Without the tickets, which are secret and don't last.
     let web = ["{\"key\":${t.key},\"workspace\":${quoted(t.workspace)},\"thing\":${quoted(t.thing)},\"title\":${quoted(t.title)},\"url\":${quoted(display_url(t.url))}}" for t in a.web if !t.closing]
     let blood = ["{\"key\":${t.key},\"thing\":${quoted(t.thing)}}" for t in a.blood]
-    let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)}}" for t in a.terms]
+    let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)},\"device\":${quoted(t.far.device)}}" for t in a.terms]
     let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
     let setups = ["{\"workspace\":${quoted(x.workspace)},\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)},\"mode\":${quoted(x.mode)},\"device\":${quoted(x.device)},\"cwd\":${quoted(x.cwd)}}" for x in a.setups]
     let recalls = ["{\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)}}" for x in a.recalls]
@@ -148,7 +148,7 @@ pub fn App.restore(mut a: App, text: str) {
         let url = with_ticket(t.url, home)
         a.web.push(WebTab { address: display_url(url), typing: url.is_empty(), url, ..t.clone() })
     }
-    for (id, dir) in each(v, "terms", |x| (text_at(x, "id"), text_at(x, "dir"))) { a.make_term(id, dir) }
+    for (id, dir, device) in each(v, "terms", |x| (text_at(x, "id"), text_at(x, "dir"), text_at(x, "device"))) { a.make_term(id, dir, device) }
     for (key, thing) in each(v, "blood", |x| (count_at(x, "key"), text_at(x, "thing"))) {
         if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].has_blood_ui && a.blood_ix(key) is .None { a.blood.push(BloodTab { key, thing: thing.clone() }) }
     }

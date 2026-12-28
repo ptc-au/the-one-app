@@ -4,7 +4,7 @@ namespace one.cli
 
 /// What this device is doing now.
 linear struct Work {
-    turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper>
+    turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, remote_ptys: Vec<RemotePty>, helpers: Vec<Helper>
     /// The models each driver's agent offered, and whether the server has them.
     models: Vec<OfferedModels>, is_catalog_sent: bool
     /// Agents whose turn is over and that are on their way out.
@@ -28,11 +28,11 @@ linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, listing: Vec.new_linear(), retries: Map.new(), places: Map.new(), told_places: Map.new(), to_tend: [] } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], remote_ptys: Vec.new_linear(), helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, listing: Vec.new_linear(), retries: Map.new(), places: Map.new(), told_places: Map.new(), to_tend: [] } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
-    let Work { turns, terminals, helpers, leaving, marks, programs, listing, .. } = move w
+    let Work { turns, terminals, remote_ptys, helpers, leaving, marks, programs, listing, .. } = move w
     one.core.device_link.stop_marked(marks)
     Vec.drain_with(move turns) { move t =>
         let Turn { run, .. } = move t
@@ -52,6 +52,10 @@ fn Work.stop(move w: Work) needs { Hands } {
     }
     Vec.drain_with(move listing) { move run => one.core.device_link.CommandRun.stop(move run) }
     one.core.device_link.PtyManager.close_all(move terminals)
+    Vec.drain_with(move remote_ptys) { move t =>
+        let RemotePty { program, .. } = move t
+        let _ = pty.Pty.close(move program)
+    }
 }
 
 priv const MAX_FILE: u64 = 4_194_304

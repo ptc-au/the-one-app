@@ -59,8 +59,8 @@ export type LayoutTree =
   | { type: "progress"; value: number }
   | { type: "spacer" };
 
-/** `open` is a URL, or a connection's name and an optional query to open its page. */
-export type ActionResult = { open: string } | void;
+/** `open` is a URL or connection page; `open_thing` opens a connected Thing's screen directly in the Shell. */
+export type ActionResult = { open: string } | { open_thing: string } | void;
 
 declare global {
   interface Uint8Array {

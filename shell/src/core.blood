@@ -39,7 +39,9 @@
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
 ///   member.signin_link                        id is the member; the answer's `signin_link` signs them in once. Only for the owner
-///   widget.action {tap}                       id is the widget
+///   widget.action {tap}                       id is the widget; the answer can have an `open`, a page, or an `open_thing`, the id of a Thing
+/// `GET /api/oauth/google/start?thing_id=<id>` says at which `url` to sign the account of that Thing in, and `POST
+/// /api/oauth/google/client` takes the `{"client_id", "client_secret"}` that Google gave the owner.
 /// `POST /api/threads/{id}/rewind` with `{"keep_count"}` takes away every message after the first so many. `POST /api/people/remove`
 /// with `{"user_id"}`, `POST /api/groups` with `{"name"}`, `DELETE /api/groups/{id}`, `POST /api/groups/{id}/members` with `{"user_id"}`
 /// and `DELETE /api/groups/{id}/members/{user}` are for the owner of the network. `POST /api/workspaces/{id}/share` takes
@@ -50,6 +52,7 @@
 ///   file_write {text, version, revision?}     refused when the file has another version or revision by now; `result` has the new ones
 /// `GET /api/shell/blood-ui?thing=<id>` is the code of a Thing's Blood screen: `{"ui_code", "wasm_url", "owner_trusted"}`, or 404.
 /// `POST /things/{id}/blood-ui/call` takes a `{"method", "input"}` of that screen; the answer has the `result` or an `error`.
+/// `/api/shell/pty/` has the terminals on other computers, see `PtyAsk`.
 /// `GET /api/auth/me` says whose token it is, or 401.
 /// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
 /// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
@@ -244,6 +247,8 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .Action { action, id, body } if action == "group.take" => http.ClientRequest.delete("$server/api/groups/${path_part(id)}/members/${path_part(user_in(body))}")
         .Action { action, id, body } if action == "share.group" => http.ClientRequest.post("$server/api/workspaces/${path_part(id)}/share").with_json_body(body)
         .Action { action, .. } if action == "auth.connect-code" => http.ClientRequest.post("$server/api/auth/connect-code").with_json_body("{}")
+        .Action { action, id, .. } if action == "oauth.start" => http.ClientRequest.get("$server/api/oauth/google/start?thing_id=${path_part(id)}")
+        .Action { action, body, .. } if action == "oauth.client" => http.ClientRequest.post("$server/api/oauth/google/client").with_json_body(body)
         .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
         .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }

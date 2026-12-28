@@ -1,0 +1,215 @@
+/// What a Thing needs before it works: a computer to run on, or a Google account.
+namespace one.shell
+
+const REMINDERS: str = "# Mine\ncode_file = \"service.ts\"\nlists = [\"Home\"]\n\n[helper]\nname = \"reminders\"\nplatform = \"macos\"\n"
+
+fn service_app(toml: str, device: str = "") -> App {
+    let a = live_app()
+    a.world.things.push(Thing { id: "rem", workspace: "andre", kind: "device-service", name: "Apple Reminders", url: "", toml: toml.clone(), rev: .Some(4), device: device.clone(), private: true })
+    a.settle()
+    a
+}
+/// The answer of Core to a press on a widget.
+fn tapped(mut a: App, answer: str) { take_action(mut a, "widget.action", "checks", 200, answer) }
+fn detail_in(a: App) -> ui.Id { view_in(a).child("page").child("detail").child("in") }
+
+test "a widget that needs a Thing opens its page" {
+    let a = service_app(REMINDERS)
+    send(mut a, .Pick { id: "ptc" })
+    tapped(mut a, "{\"ok\":true,\"open_thing\":\"rem\"}")
+    assert a.areas[a.at].current() == .Some(ViewRef.Unit { thing: "rem" }) && a.shows_detail("rem") && a.notice.is_empty()
+    // Beside a thread, the chat stays in sight.
+    send(mut a, .PickThread { id: "s3" })
+    tapped(mut a, "{\"open_thing\":\"rem\"}")
+    assert a.here_thread() == "s3" && a.areas[a.at].current() == .Some(ViewRef.Unit { thing: "rem" })
+    let before = a.areas[a.at].views().len()
+    tapped(mut a, "{\"open_thing\":\"gone\"}")
+    assert !a.notice.is_empty() && a.areas[a.at].views().len() == before
+}
+
+test "a widget that needs a Thing opens it from its own page too" {
+    let a = service_app(REMINDERS)
+    a.world.things.push(Thing { id: "remw", workspace: "andre", kind: "widget", name: "Reminders", url: "", toml: "", device: "", private: true })
+    a.world.widgets.push(Widget { id: "remw", workspace: "andre", title: "Reminders", layout: node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"Choose your Mac in Apple Reminders to see your reminders.\"},{\"type\":\"button\",\"title\":\"Choose Mac\",\"action\":\"choose_mac\"}]}") })
+    a.settle()
+    send(mut a, .OpenThing { id: "remw" })
+    a.todo = []
+    let card = detail_in(a).child("widget").index(a.world.widgets.len() - 1)
+    provide { ui.WindowHost } { host_press(mut a, card.child("c").index(1).child("b")) }
+    assert sent(a).contains("\"action\":\"widget.action\",\"id\":\"remw\",\"tap\":\"choose_mac\"")
+    tapped(mut a, "{\"open_thing\":\"rem\"}")
+    assert a.areas[a.at].current() == .Some(ViewRef.Unit { thing: "rem" })
+}
+
+test "every button of a widget that isn't set up counts as one" {
+    for tap in ["retry", "choose_mac", "connect"] { assert needs_setup(node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"Connect Google to see your mail.\"},{\"type\":\"button\",\"title\":\"Go\",\"action\":\"$tap\"}]}")) }
+    assert !needs_setup(node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"Connect Google to see your mail.\"},{\"type\":\"button\",\"title\":\"Go\",\"action\":\"open:1\"}]}"))
+}
+
+test "another computer in a unit file leaves the rest as it was" {
+    let one = with_device(REMINDERS, "mac-1") ?? ""
+    let v = toml.parse(one)?
+    // On top, and not in the table under it.
+    assert v.get_str("device") == .Some("mac-1") && v.get("helper") is .Some(helper) && helper.get_str("platform") == .Some("macos") && helper.get_str("device") is .None
+    assert one.contains("# Mine\n") && one.contains("code_file = \"service.ts\"\n") && one.contains("lists = [\"Home\"]\n") && one.contains("name = \"reminders\"\n")
+    let two = with_device(one, "mac \"2\"") ?? ""
+    assert toml.parse(two)?.get_str("device") == .Some("mac \"2\"") && !two.contains("mac-1") && two.contains("lists = [\"Home\"]\n")
+    assert with_device("", "m") is .Some(_) && with_device("a = [", "m") is .None
+}
+
+test "a service for a Mac offers the Macs of the person, and any other one every computer" {
+    assert platform_of(REMINDERS) == "macos" && platform_of("platform = \"linux\"\n") == "linux" && platform_of("").is_empty() && platform_of("a = [").is_empty()
+    let a = service_app(REMINDERS)
+    let t = a.world.things[a.world.thing_ix("rem") ?? 0].clone()
+    // The Mac Studio still waits to be let in.
+    assert [d.id.clone() for d in a.homes_for(t)] == ["macbook-air"]
+    t.toml = ""
+    assert [d.id.clone() for d in a.homes_for(t)] == ["linux-box", "macbook-air"]
+    for x in mut a.world.things { let was = x.machine.clone(); if x.id == "macbook-air" && was is .Some(m) { x.machine = .Some(Machine { is_owner: false, ..m.clone() }) } }
+    assert [d.id.clone() for d in a.homes_for(t)] == ["linux-box"]
+}
+
+test "picking a Mac saves it at once and keeps the config" {
+    let a = service_app(REMINDERS)
+    send(mut a, .OpenThing { id: "rem" })
+    assert place_of(a, detail_in(a).child("runner")) is .Some(_) && outline_of(a).contains("Choose a Mac")
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, detail_in(a).child("runner").child("pick")) }
+    let rows = a.menu_choices()
+    assert rows.len() == 1 && rows[0].label == "MacBook Air" && rows[0].note == "Online" && !rows[0].on
+    let .Some(pick) = rows[0].msg.clone() else { assert false; return }
+    send(mut a, pick)
+    assert a.menu is .None && a.todo.len() == 1 && a.todo[0] is .Core { action, id, body } && action == RUN_ON && id == "rem"
+    let body = std.json.Value.parse(sent(a))?
+    assert text_at(body, "action") == "thing.save" && text_at(body, "id") == "rem" && number_at(body, "revision") == .Some(4)
+    let saved = toml.parse(text_at(body, "toml"))?
+    assert saved.get_str("device") == .Some("macbook-air") && saved.get_str("code_file") == .Some("service.ts") && saved.get("helper") is .Some(_)
+    // It shows right away, and the page stays the page.
+    assert a.shows_detail("rem") && a.world.things[a.world.thing_ix("rem") ?? 0].device == "macbook-air" && a.menu_choices().is_empty()
+    take_action(mut a, RUN_ON, "rem", 200, "{\"ok\":true}")
+    assert a.shows_detail("rem") && a.placing.is_empty() && a.units[a.unit_ix("rem") ?? 0].problem.is_empty()
+    // The same one again is no change.
+    a.todo = []
+    send(mut a, .RunOn { thing: "rem", device: "macbook-air" })
+    assert a.todo.is_empty()
+}
+
+test "a Mac that Core refuses says why on the page" {
+    let a = service_app(REMINDERS)
+    send(mut a, .OpenThing { id: "rem" })
+    send(mut a, .RunOn { thing: "rem", device: "macbook-air" })
+    take_action(mut a, RUN_ON, "rem", 409, "{\"error\":\"Someone else changed this.\"}")
+    assert a.placing.is_empty() && a.units[a.unit_ix("rem") ?? 0].problem == "Someone else changed this." && a.shows_detail("rem")
+}
+
+test "without a Mac, a service for one asks to connect it" {
+    let a = service_app(REMINDERS)
+    a.world.devices.retain({ d => d.os != "macos" })
+    send(mut a, .OpenThing { id: "rem" })
+    assert place_of(a, detail_in(a).child("runner").child("connect")) is .Some(_) && outline_of(a).contains("Connect a Mac")
+}
+
+// --- Google ---
+
+fn google_app(o: Option<OAuth>) -> App {
+    let a = live_app()
+    a.world.is_owner = true
+    a.world.things.push(Thing { id: "goo", workspace: "andre", kind: "server-encrypted", name: "Google account", url: "", toml: "subtype = \"oauth2\"\n", device: "", private: true, oauth: o.clone() })
+    a.settle()
+    send(mut a, .OpenThing { id: "goo" })
+    a.todo = []
+    a
+}
+const BACK: str = "https://one.example.com/api/oauth/google/callback"
+fn google_in(a: App) -> ui.Id { detail_in(a).child("google") }
+fn core_asks(a: App) -> Vec<str> { [match job { .Core { action, body, .. } => "$action $body", _ => "" } for job in a.todo if job is .Core { .. }] }
+
+test "a snapshot says how far a Google account is, and an older one says nothing" {
+    let o = read_oauth(node("{\"oauth\":{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":true,\"email\":\"me@example.com\",\"redirect_uri\":\"$BACK\"}}")) ?? OAuth { configured: false, connected: false }
+    assert o.configured && o.connected && o.email == "me@example.com" && o.redirect_uri == BACK
+    assert read_oauth(node("{}")) is .None && read_oauth(node("{\"oauth\":null}")) is .None
+    let a = google_app(.None)
+    assert a.shows_detail("goo") && place_of(a, google_in(a)) is .None
+}
+
+test "a Google account without a client asks for one, saves it and goes on to sign in" {
+    let a = google_app(.Some(OAuth { configured: false, connected: false, redirect_uri: BACK }))
+    let said = outline_of(a)
+    assert said.contains("Add a Google OAuth client from Google Cloud Console to connect your account.") && said.contains("Redirect URI") && said.contains(BACK) && said.contains(GOOGLE_SAVE)
+    provide { ui.WindowHost } { host_press(mut a, google_in(a).child("uri").child("row").child("copy")) }
+    assert a.todo.len() == 1 && a.todo[0] is .CopyText { text } && text == BACK
+    a.todo = []
+    send(mut a, .GoogleSave { thing: "goo" })
+    assert a.todo.is_empty() && !a.google.problem.is_empty()
+    send(mut a, .GoogleClient { thing: "goo", text: " id-1 " })
+    a.insert(.GoogleSecret { thing: "goo" }, "hush-hush")
+    assert a.google.client == " id-1 " && a.google.problem.is_empty()
+    // Nobody can read it off the screen, or find it on the disk.
+    assert !outline_of(a).contains("hush") && !a.keep().contains("hush")
+    provide { ui.WindowHost } { host_press(mut a, google_in(a).child("do").child("go")) }
+    assert core_asks(a) == ["oauth.client {\"client_id\":\"id-1\",\"client_secret\":\"hush-hush\"}"] && a.google.secret.text.is_empty() && a.google.busy
+    // A second press while that is on its way does nothing.
+    send(mut a, .GoogleSave { thing: "goo" })
+    assert a.todo.len() == 1
+    a.todo = []
+    take_action(mut a, "oauth.client", "goo", 200, "{\"ok\":true}")
+    assert core_asks(a).len() == 1 && core_asks(a)[0].starts_with("oauth.start ")
+    a.todo = []
+    take_action(mut a, "oauth.start", "goo", 200, "{\"ok\":true,\"url\":\"https://accounts.google.com/o\"}")
+    assert a.todo.len() == 1 && a.todo[0] is .OpenOutside { url } && url == "https://accounts.google.com/o" && a.google.waits
+}
+
+test "a client that Core refuses says why, and what was typed can be sent again" {
+    let a = google_app(.Some(OAuth { configured: false, connected: false, redirect_uri: BACK }))
+    send(mut a, .GoogleClient { thing: "goo", text: "id-1" })
+    a.insert(.GoogleSecret { thing: "goo" }, "x")
+    send(mut a, .GoogleSave { thing: "goo" })
+    a.todo = []
+    take_action(mut a, "oauth.client", "goo", 403, "{\"error\":\"Only the owner can do that.\"}")
+    assert a.google.problem == "Only the owner can do that." && !a.google.busy && a.google.client == "id-1" && a.todo.is_empty()
+    assert outline_of(a).contains("Only the owner can do that.")
+}
+
+test "a secret never goes over an open network, and doesn't wait out of sight" {
+    let a = google_app(.Some(OAuth { configured: false, connected: false }))
+    a.server = "http://one.example.com"
+    send(mut a, .GoogleClient { thing: "goo", text: "id-1" })
+    a.insert(.GoogleSecret { thing: "goo" }, "x")
+    send(mut a, .GoogleSave { thing: "goo" })
+    assert a.todo.is_empty() && a.google.problem.contains("https")
+    send(mut a, .Pick { id: "ptc" })
+    assert a.google.secret.text.is_empty()
+}
+
+test "a Google account with a client only has to sign in, and shows it once the person is back" {
+    let a = google_app(.Some(OAuth { configured: true, connected: false }))
+    let said = outline_of(a)
+    assert said.contains("Sign in once to power Gmail, Google Calendar, and Google Drive widgets.") && said.contains("Sign in with Google") && !said.contains("Client ID")
+    provide { ui.WindowHost } { host_press(mut a, google_in(a).child("do").child("go")) }
+    assert core_asks(a).len() == 1 && core_asks(a)[0].starts_with("oauth.start ")
+    a.todo = []
+    take_action(mut a, "oauth.start", "goo", 200, "{\"url\":\"javascript:alert(1)\"}")
+    assert a.todo.is_empty() && !a.google.problem.is_empty()
+    send(mut a, .GoogleSignIn { thing: "goo" })
+    a.todo = []
+    take_action(mut a, "oauth.start", "goo", 200, "{\"url\":\"https://accounts.google.com/o\"}")
+    assert a.google.waits && outline_of(a).contains("Finish signing in")
+    a.todo = []
+    a.front = false
+    send(mut a, .Resized { info: ui.WindowInfo { focused: true, w: a.w, h: a.h, scale: a.scale } })
+    assert a.todo.len() == 1 && a.todo[0] is .Retry && !a.google.waits
+}
+
+test "a connected Google account says whose it is" {
+    let a = google_app(.Some(OAuth { configured: true, connected: true, email: "me@example.com" }))
+    let said = outline_of(a)
+    assert said.contains("Connected as me@example.com") && said.contains("Reconnect Google") && !said.contains("Client ID") && place_of(a, google_in(a).child("state").child("on")) is .Some(_)
+    let b = google_app(.Some(OAuth { configured: true, connected: true }))
+    assert outline_of(b).contains("Connected") && !outline_of(b).contains("Connected as")
+}
+
+test "only the owner is asked for a client" {
+    let a = google_app(.Some(OAuth { configured: false, connected: false, redirect_uri: BACK }))
+    a.world.is_owner = false
+    assert !outline_of(a).contains("Client ID") && outline_of(a).contains("The owner of this network")
+}

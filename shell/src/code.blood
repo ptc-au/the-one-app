@@ -277,6 +277,16 @@ fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
 
 // --- Links to files ---
 
+/// Opens the page of a Thing that a widget needs. A thread keeps its chat in sight, as with `open_web`.
+fn App.open_setup(mut a: App, thing: str) {
+    if a.world.thing_ix(thing) is .None { a.notice = "You can't open what this needs. Ask its owner to share it with you."; return }
+    a.menu = .None
+    let view = ViewRef.Unit { thing: thing.clone() }
+    if a.here_thread().is_empty() { a.own(view) }
+    if a.areas[a.at].current() != .Some(view.clone()) { a.areas[a.at].show(view) }
+    a.wants_keys = true
+}
+
 /// A click on a link: a web page opens in a tab, and a file in the Code tab of the thread that names it.
 fn App.open_link(mut a: App, url: str) {
     if is_web(url) { a.open_web("", url.clone(), url); return }

@@ -1,0 +1,219 @@
+namespace one.cli
+
+// Terminals that this device's owner opens here from the Shell, on any of their devices.
+//
+// Each runs the owner's own shell. The loop reads what it prints as soon as it's there, and hands it to the task that sends it
+// to `/relay/pty`. Each terminal has one such request on its way at a time, and what it prints meanwhile goes in the next, so
+// a single key shows at once and a lot of output goes in few requests.
+
+/// What the ops of these terminals start with.
+const PTY_OPS: str = "device.pty."
+/// Those that the server doesn't wait for an answer to.
+const PTY_NEWS: [str; 3] = ["device.pty.input", "device.pty.resize", "device.pty.close"]
+/// The most output one request has. A program that prints faster than the server takes it has to wait.
+priv const MAX_PTY_OUT: u64 = 65_536
+/// The most that can wait for a program that doesn't read what's typed.
+priv const MAX_PTY_IN: u64 = 1_048_576
+/// How long a shell gets to end by itself, so that it can save its history.
+priv const PTY_GRACE_MS: i64 = 1_000
+priv const PTY_RETRY_MS: i64 = 1_000
+
+/// A request for the task that sends output, and what the server said. `status` is 0 when no answer came.
+struct PtyPush { pty_id: str, body: str }
+struct PtyPushed { pty_id: str, status: u16 }
+
+linear struct RemotePty {
+    id: str
+    program: pty.Pty
+    /// Typed, and not read by the program yet.
+    input: std.bytes.Bytes
+    /// Printed, and in no request yet.
+    output: std.bytes.Bytes
+    /// The request that the server doesn't have yet, whether it's on its way, and when to try it again.
+    unsent: Option<str>, is_sending: bool, retry_at: i64
+    /// Whether the program ended and all it printed is in a request.
+    is_done: bool
+    /// When the program closed the terminal, if it did.
+    eof_at: Option<i64>
+    /// When the program is killed, for a terminal that nobody wants any more.
+    kill_at: Option<i64>
+    /// Wakes the loop when there is output.
+    waker: Option<std.sync.WaitSource>
+}
+
+/// `device.pty.open` with `{ pty_id, cwd, cols, rows }`: starts a shell in a folder where threads may work too.
+fn Work.open_remote_pty(mut w: Work, d: Device, args: std.json.Value) -> str needs { Hands } fails { Failure } {
+    let id = text_at(args, "pty_id")
+    if id.is_empty() || w.remote_pty(id).is_some() { fail Failure { message: "the server gave this terminal no id of its own" } }
+    let asked = d.full_folder(text_at(args, "cwd"))
+    let cwd = if !asked.is_empty() { asked } else if (try d.in_folder(d.policy.worktree_dir)) is .Ok(_) { d.policy.worktree_dir.clone() } else { d.home.clone() }
+    let _ = d.in_folder(cwd)?
+    let (rows, cols) = pty_size(args)?
+    let program = try { one.core.device_link.spawn_shell(cwd, rows, cols)? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't start a shell in ${cwd}" },
+        e => fail host_failure(e),
+    }
+    set_nonblocking(program)
+    w.remote_ptys.push_linear(RemotePty { id: id.clone(), program: move program, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), unsent: .None, is_sending: false, retry_at: 0, is_done: false, eof_at: .None, kill_at: .None, waker: .None })
+    "{\"id\":${quoted(id)},\"cwd\":${quoted(cwd)}}"
+}
+
+/// So that a program that doesn't read can't hold up the loop.
+priv fn set_nonblocking(program: pty.Pty) needs { std.os.Libc } {
+    let .PosixFd(fd) = program.wait_handle() else { return }
+    try { let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)? | std.os.O_NONBLOCK)? } catch { std.os.Errno { .. } => () }
+}
+
+priv fn pty_size(args: std.json.Value) -> (u16, u16) fails { Failure } {
+    let (rows, cols) = (int_at(args, "rows"), int_at(args, "cols"))
+    if rows < 1 || cols < 1 || rows > 1000 || cols > 1000 { fail Failure { message: "a terminal has 1 to 1000 rows and columns" } }
+    (rows.to_u16(), cols.to_u16())
+}
+
+priv fn Work.remote_pty(w: Work, id: str) -> Option<u64> { w.remote_ptys.find_index({ t => t.id == id && t.kill_at is .None }) }
+
+priv fn Work.need_remote_pty(w: Work, args: std.json.Value) -> u64 fails { Failure } {
+    w.remote_pty(text_at(args, "pty_id")) ?? fail Failure { message: "there is no such terminal" }
+}
+
+fn Work.type_in_pty(mut w: Work, args: std.json.Value) needs { Hands } fails { Failure } {
+    let i = w.need_remote_pty(args)?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text_at(args, "data")), .Standard) ?? fail Failure { message: "what was typed isn't base64" }
+    if w.remote_ptys[i].input.len() + bytes.len() > MAX_PTY_IN { fail Failure { message: "the program doesn't read what's typed" } }
+    w.remote_ptys[i].input.push_bytes(bytes)
+    w.remote_ptys[i].write()
+}
+
+fn Work.resize_remote_pty(mut w: Work, args: std.json.Value) needs { Hands } fails { Failure } {
+    let i = w.need_remote_pty(args)?
+    let (rows, cols) = pty_size(args)?
+    w.remote_ptys[i].program.resize(pty.WinSize.new(rows, cols)) catch { std.sys.IoError { .. } => fail Failure { message: "can't resize the terminal" } }
+}
+
+/// Has a terminal end. `tend_ptys` sees to it that it does.
+fn Work.end_remote_pty(mut w: Work, id: str) needs { Hands } { if w.remote_pty(id) is .Some(i) { w.remote_ptys[i].hang_up() } }
+
+priv fn RemotePty.hang_up(mut t: RemotePty) needs { Hands } {
+    if t.kill_at is .Some(_) { return }
+    // It fails when the program ended already.
+    t.program.signal(.Hangup) ?? ()
+    t.kill_at = .Some(now_ms() + PTY_GRACE_MS)
+}
+
+/// Gives the program as much of what was typed as it takes now.
+priv fn RemotePty.write(mut t: RemotePty) needs { Hands } {
+    while !t.input.is_empty() {
+        let n = t.program.write_some(t.input.view_of()) catch { std.sys.IoError { kind, .. } => {
+            if kind != .WouldBlock { t.input.clear() }
+            return
+        } }
+        t.input.consume(n)
+    }
+}
+
+/// Takes what the program printed, as far as there is room.
+priv fn RemotePty.read(mut t: RemotePty) needs { Hands } {
+    while t.output.len() < MAX_PTY_OUT && t.eof_at is .None {
+        // After a program ends, a terminal can say that it broke instead of that it's over.
+        let n = t.program.read_within(mut t.output, std.time.millis(0)) catch { std.sys.IoError { kind, .. } => if kind == .TimedOut || kind == .WouldBlock { return } else { 0 } }
+        if n == 0 { t.eof_at = .Some(now_ms()) }
+    }
+}
+
+/// Puts what there is to send in `unsent`, unless something is in there. `ended` is from before the last `read`, or the
+/// last output could be missing.
+priv fn RemotePty.pack(mut t: RemotePty, ended: Option<pty.ExitStatus>) needs { std.sys.Clock } {
+    if t.unsent is .Some(_) || t.is_done { return }
+    let has_room = t.output.len() < MAX_PTY_OUT
+    // Something it started can hold on to the terminal, and a program can close it and go on. Neither keeps it open.
+    let is_over = has_room && (ended.is_some() || (t.eof_at is .Some(at) && now_ms() - at >= PTY_GRACE_MS))
+    if t.output.is_empty() && !is_over { return }
+    let code = match ended {
+        .Some(.Exited(n)) => "${n}",
+        .Some(.Signaled(n)) => "${n + 128}",
+        _ => "null",
+    }
+    t.unsent = .Some("{\"id\":${quoted(t.id)},\"data\":\"${std.enc.base64_str(t.output.view_of(), .Standard)}\",\"closed\":${is_over},\"exit_code\":${if is_over { code } else { "null" }}}")
+    t.is_done = is_over
+    t.output.clear()
+}
+
+/// Reads and writes all terminals, ends those that are over, and gives what to send to the server.
+fn Work.tend_ptys(mut w: Work, mut slot: std.sync.IoSlot, is_online: bool) -> Vec<PtyPush> needs { Hands, std.sys.Poll } {
+    let out: Vec<PtyPush> = []
+    let i: u64 = 0
+    while i < w.remote_ptys.len() {
+        if w.remote_ptys[i].kill_at is .Some(at) {
+            if w.remote_ptys[i].program.try_wait() is .None && now_ms() < at {
+                // Whatever it still prints must not keep it from ending.
+                w.remote_ptys[i].output.clear()
+                w.remote_ptys[i].read()
+                i += 1
+                continue
+            }
+            if w.remote_ptys[i].waker is .Some(source) { let _ = slot.remove(source) ?? false }
+            let RemotePty { program, .. } = w.remote_ptys.remove(i) catch { std.NotFound => return out }
+            let _ = pty.Pty.kill_and_close(move program)
+            continue
+        }
+        w.remote_ptys[i].write()
+        let ended = w.remote_ptys[i].program.try_wait()
+        w.remote_ptys[i].read()
+        if is_online && !w.remote_ptys[i].is_sending && now_ms() >= w.remote_ptys[i].retry_at {
+            w.remote_ptys[i].pack(ended)
+            if w.remote_ptys[i].unsent is .Some(body) {
+                w.remote_ptys[i].is_sending = true
+                out.push(PtyPush { pty_id: w.remote_ptys[i].id.clone(), body: body.clone() })
+            }
+        }
+        w.remote_ptys[i].watch(mut slot)
+        i += 1
+    }
+    out
+}
+
+/// Has the loop wake up for this terminal's output, while there is room for it.
+priv fn RemotePty.watch(mut t: RemotePty, mut slot: std.sync.IoSlot) needs { std.sys.Poll } {
+    let is_wanted = t.output.len() < MAX_PTY_OUT && t.eof_at is .None
+    if t.waker is .Some(source) {
+        if !is_wanted { let _ = slot.remove(source) ?? false; t.waker = .None }
+        return
+    }
+    let .PosixFd(raw) = t.program.wait_handle() else { return }
+    if !is_wanted { return }
+    let fd = std.os.from_raw(raw)
+    t.waker = match try slot.io(fd.borrow(), std.sys.Interest.of(.Readable)) { .Ok(source) => .Some(source), .Err(_) => .None }
+    // The terminal keeps it.
+    let _ = std.os.into_raw(move fd)
+}
+
+/// What the loop waits for: `others`, and the output of these terminals.
+fn Work.pty_wakers(w: Work, others: [std.sync.WaitSource]) -> Vec<std.sync.WaitSource> {
+    let out = others.to_vec()
+    for t in w.remote_ptys { if t.waker is .Some(source) { out.push(source) } }
+    out
+}
+
+/// Whether a terminal has something to do that doesn't wake the loop.
+fn Work.is_pty_waiting(w: Work) -> bool { w.remote_ptys.find_index({ t => t.kill_at is .Some(_) || t.eof_at is .Some(_) || !t.input.is_empty() }).is_some() }
+
+/// Takes what the server said to a terminal's output. A 404 is that nobody wants the terminal any more.
+fn Work.heard_of_pty(mut w: Work, p: PtyPushed) needs { Hands } {
+    let i = w.remote_pty(p.pty_id) ?? return
+    w.remote_ptys[i].is_sending = false
+    if p.status >= 200 && p.status < 300 {
+        w.remote_ptys[i].unsent = .None
+        if w.remote_ptys[i].is_done { w.remote_ptys[i].hang_up() }
+    } else if p.status == 404 {
+        w.remote_ptys[i].hang_up()
+    } else {
+        w.remote_ptys[i].retry_at = now_ms() + PTY_RETRY_MS
+    }
+}
+
+/// Ends the terminals that the server has closed or forgotten, and gives what to tell it about those that are gone here, as
+/// after a restart. `known` has the ids of those it takes for open.
+fn Work.match_ptys(mut w: Work, known: Vec<str>) -> Vec<PtyPush> needs { Hands } {
+    for i in 0..w.remote_ptys.len() { if !known.contains(w.remote_ptys[i].id) { w.remote_ptys[i].hang_up() } }
+    [PtyPush { pty_id: id.clone(), body: "{\"id\":${quoted(id)},\"data\":\"\",\"closed\":true,\"exit_code\":null}" } for id in known if w.remote_pty(id) is .None]
+}

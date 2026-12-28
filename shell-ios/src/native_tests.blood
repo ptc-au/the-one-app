@@ -51,7 +51,7 @@ test "the page of a Mac's app says where it runs, and picks the Mac" {
         let t = Host.kinds()
         t.update(.Go { place: .Thing, id: "cal" })
         t.frame()
-        assert t.value("Mac") == "MacBook Air" && t.shows("Online") && !t.shows("Space")
+        assert t.value("Mac") == "MacBook Air" && t.shows("Online") && !t.shows("Location")
         t.update(.Go { place: .Thing, id: "msg" })
         t.frame()
         assert t.value("Mac") == "Choose" && t.shows("Not set up")
@@ -80,10 +80,10 @@ test "other Things say what matters about them in rows" {
         t.frame()
         for s in ["Path", "/srv/app", "Remote", "git@example.com:app.git", "Branch", "main", "Device", "Linux Box", "Code repository", "New thread in this repo"] { assert t.shows(s) }
         // What everything has says nothing about this one.
-        for s in ["Type", "Space"] { assert !t.shows(s) }
+        for s in ["Type", "Location"] { assert !t.shows(s) }
         t.update(.Go { place: .Thing, id: "db" })
         t.frame()
-        assert t.shows("Engine") && t.shows("SQLite") && t.shows("Database") && !t.shows("Type") && !t.shows("Space")
+        assert t.shows("Engine") && t.shows("SQLite") && t.shows("Database") && !t.shows("Type") && !t.shows("Location")
         t.update(.Go { place: .Thing, id: "daily" })
         t.frame()
         for s in ["Repeats", "0 9 * * *", "Time zone", "Australia/Sydney", "Prompt", "Sum up", "Agent", "Codex"] { assert t.shows(s) }
@@ -100,7 +100,7 @@ test "instructions, skills and text files are pages to read" {
         let t = Host.kinds()
         t.update(.Go { place: .Thing, id: "rules" })
         t.frame()
-        assert t.shows("Rules") && t.shows("Be kind") && !t.shows("Space")
+        assert t.shows("Rules") && t.shows("Be kind") && !t.shows("Location")
         t.update(.Go { place: .Thing, id: "skill" })
         t.frame()
         assert t.shows("Push first") && t.url().is_empty()
@@ -331,14 +331,16 @@ test "a new thread shows its settings over the keyboard of the smallest iPhone" 
         t.creates(0)
         // 667 points, less the time, and the keyboard with its row of words.
         t.send(ui.engine.EV_RESIZE, 375 * 16, 387 * 16, "")
-        for name in ["Model", "Effort", "Access", "Send", "Message"] {
+        for name in ["Model", "Access", "Send", "Message"] {
             let (x, y, w, h) = t.place(name)
             assert y >= 0.0 && y + h <= 387.0 && x >= FOOT_SIDE && x + w <= 375.0 - FOOT_SIDE && h >= TOUCH
         }
-        // A menu moves nothing and leaves the keyboard up.
+        // A menu moves nothing and leaves the keyboard up, which is there again after a sheet.
         let before = t.place("Model")
+        t.takes("Access", "Ask first")
+        assert t.place("Model").1 == before.1 && t.field().contains("Message")
         t.takes("Effort", "High")
-        assert t.place("Model") == before && t.field().contains("Message") && t.value("Effort") == "High"
+        assert t.place("Model").1 == before.1 && t.field().contains("Message") && t.value("Model").ends_with("High effort")
         assert phone_close(t.h)
     }
 }

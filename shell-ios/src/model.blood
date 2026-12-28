@@ -16,11 +16,17 @@ const FOLDER: str = "folder"
 pub fn space_word(is_folder: bool) -> str { if is_folder { "folder" } else { "Space" } }
 /// `path` is the folder or file it is about, and `revision` says which of its changes this is. Only one of the kind
 /// "device" has a `computer`. `signature_note` is what the server says is wrong with the signature of instructions or a skill, or empty.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = "" }
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = ""
+    /// How the account in it signs in, such as "oauth2", or empty for any other Thing. `oauth_configured` is whether the server has
+    /// an OAuth client, `oauth_connected` whether someone signed in, and `oauth_redirect_uri` what the client must allow.
+    oauth_subtype: str = "", oauth_configured: bool = false, oauth_connected: bool = false, oauth_email: str = "", oauth_redirect_uri: str = ""
+}
 /// The computer behind a device Thing. `status` is "pending" until the network's owner approves it, then "active". `folders` are
 /// where agents may work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
 pub struct Device { id: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
 pub const DEVICE_KIND: str = "device"
+/// Whether it keeps a Google account, which is the only kind that a server signs in to.
+pub fn Thing.is_google(t: Thing) -> bool { t.oauth_subtype == "oauth2" }
 pub fn Device.waits(d: Device) -> bool { d.status == "pending" }
 pub struct Helper { name: str, driver: str, status: str }
 /// A secret a thread asked for. The value never comes back here.
@@ -158,6 +164,7 @@ fn kind_of(r: std.json.Value) -> str {
 }
 
 fn read_thing(r: std.json.Value) -> Thing {
+    let oauth = match r.get_first_view("oauth") { .Some(o) => o.to_owned(), .None => std.json.Value.Null }
     Thing {
         id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
         url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
@@ -165,6 +172,8 @@ fn read_thing(r: std.json.Value) -> Thing {
         runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
         favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
         computer: if text_at(r, "type") == DEVICE_KIND { Option.Some(read_device(r)) } else { Option.None }
+        oauth_subtype: text_at(oauth, "subtype"), oauth_configured: flag_at(oauth, "configured"), oauth_connected: flag_at(oauth, "connected")
+        oauth_email: text_at(oauth, "email"), oauth_redirect_uri: text_at(oauth, "redirect_uri")
     }
 }
 

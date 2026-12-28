@@ -539,7 +539,7 @@ test "Stop and a new start each free a thread that runs nowhere" {
             provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), HELPER_ASKS_CLAUDE, "")?
-                    let c = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, open_threads } => { assert open_threads.is_empty(); connection }, _ => fail Failure { message: "not online" } }
+                    let c = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, open_threads, .. } => { assert open_threads.is_empty(); connection }, _ => fail Failure { message: "not online" } }
                     b.d.shell_user = text_at(get("/api/auth/me")?, "id")
                     let w = Work.new()
                     defer Work.stop(move w)

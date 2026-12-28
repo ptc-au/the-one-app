@@ -1,0 +1,177 @@
+/// Terminals whose shell runs on another computer.
+namespace one.shell
+
+/// A thread on the MacBook, with its terminal beside it.
+fn away_app() -> App {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].cwd = "~/claims"
+    a.todo = []
+    send(mut a, .TermHere)
+    a
+}
+/// What goes to the shells, as the address and the body of each.
+fn pty_posts(a: App) -> str { std.text.join([match job { .Pty { ask } => match ask.post() { .Some((what, body)) => "$what $body", .None => "" }, _ => "" } for job in a.todo if job is .Pty { .. }], "\n") }
+/// The window starts the shell, and Core has it.
+fn far_open(mut a: App) -> u64 {
+    let _ = a.open_far(0)
+    a.terms[0].started = true
+    let run = a.terms[0].far.run
+    a.pty_said(.Opened { run, pty: "p1", cwd: "/Users/me/claims" })
+    run
+}
+fn tab_in(a: App) -> u64 { match a.areas[a.at].pane(a.areas[a.at].focused) { .Some(p) => p.active, .None => 0 } }
+fn view_in(a: App) -> ui.Id { a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none() }
+
+test "the terminal of a thread on another computer runs there, in the folder of the thread" {
+    let a = away_app()
+    assert a.notice.is_empty() && a.terms.len() == 1
+    // `~` is another folder there, so it goes as it is.
+    assert a.terms[0].far.device == "macbook-air" && a.terms[0].dir == "~/claims" && a.terms[0].far.stage == .New
+    assert view_name(a, .Terminal { id: a.terms[0].id.clone() }) == "Terminal · MacBook Air"
+    assert place_of(a, view_in(a).child("term").child("wait")) is .Some(_)
+    let ask = a.open_far(0) ?? PtyAsk.Close { pty: "" }
+    assert a.terms[0].far.stage == .Opening
+    let size = a.terms[0].pane.term.size()
+    assert ask.post() == .Some(("open", "{\"device\":\"macbook-air\",\"cwd\":\"~/claims\",\"cols\":${size.cols},\"rows\":${size.rows}}"))
+}
+
+test "a thread on this computer still has its terminal here" {
+    let a = live_app()
+    a.here = "linux-box"
+    for s in mut a.world.threads { if s.id == "s1" { s.device = "linux-box" } }
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .TermHere)
+    assert a.terms.len() == 1 && !a.terms[0].is_far() && a.far_from("s1").is_empty() && a.far_from("s3") == "macbook-air"
+    // Once it is known which computer this is, a folder of the same name here isn't the one of the thread.
+    let i = thread_at(a, "s3")
+    a.world.threads[i].cwd = "/same"
+    a.folders.push(("/same", true))
+    assert a.far_from("s3") == "macbook-air"
+    a.here = ""
+    assert a.far_from("s3").is_empty()
+}
+
+test "every way to a second terminal stays on that computer, and a scratch one is here" {
+    let a = away_app()
+    let group = a.areas[a.at].focused
+    send(mut a, .Split { group, tab: tab_in(a), axis: .Vertical })
+    assert a.terms.len() == 2 && a.terms.all({ t => t.far.device == "macbook-air" && t.dir == "~/claims" })
+    send(mut a, .AddTerminal { group: a.areas[a.at].focused })
+    assert a.terms.len() == 3 && a.terms[2].far.device == "macbook-air"
+    send(mut a, .NewTerminal)
+    assert a.terms.len() == 4 && !a.terms[3].is_far()
+}
+
+test "what is typed waits for the shell, and then goes to it in base64" {
+    let a = away_app()
+    assert a.open_far(0) is .Some(_)
+    assert a.terms[0].far_send(b"ls") is .None && a.terms[0].far_send(b"\r") is .None
+    let run = a.terms[0].far.run
+    a.pty_said(.Opened { run, pty: "p1", cwd: "/x" })
+    assert a.terms[0].far.stage == .Open && pty_posts(a) == "input {\"id\":\"p1\",\"data\":\"bHMN\"}"
+    assert (a.terms[0].far_send(b"\x00\xff\x1b") ?? PtyAsk.Close { pty: "" }).post() == .Some(("input", "{\"id\":\"p1\",\"data\":\"AP8b\"}"))
+    // Its size only goes when it is another one.
+    assert a.terms[0].far_resize() is .None
+    let actions: Vec<ui.terminal.PaneAction> = []
+    a.terms[0].fit(1147.0, 856.0, 1_000_000_000, mut actions)
+    let size = a.terms[0].pane.term.size()
+    assert (a.terms[0].far_resize() ?? PtyAsk.Close { pty: "" }).post() == .Some(("resize", "{\"id\":\"p1\",\"cols\":${size.cols},\"rows\":${size.rows}}"))
+    assert a.terms[0].far_resize() is .None
+}
+
+test "a size that changed while the shell started goes to it" {
+    let a = away_app()
+    assert a.open_far(0) is .Some(_)
+    let actions: Vec<ui.terminal.PaneAction> = []
+    a.terms[0].fit(1147.0, 856.0, 1_000_000_000, mut actions)
+    a.pty_said(.Opened { run: a.terms[0].far.run, pty: "p1", cwd: "/x" })
+    assert pty_posts(a).starts_with("resize {\"id\":\"p1\",")
+}
+
+test "reading a shell decodes its chunks in order" {
+    let got = read_pty("{\"ok\":true,\"seq\":7,\"chunks\":[\"aGk=\",\"/wA=\"],\"closed\":false,\"exit_code\":null}") ?? PtyRead { seq: 0, bytes: [], closed: true, code: .None }
+    assert got.seq == 7 && got.bytes == [104u8, 105u8, 255u8, 0u8] && !got.closed && got.code is .None
+    let end = read_pty("{\"seq\":8,\"chunks\":[],\"closed\":true,\"exit_code\":3}") ?? PtyRead { seq: 0, bytes: [], closed: false, code: .None }
+    assert end.closed && end.code == .Some(3) && end.bytes.is_empty()
+    assert read_pty("{\"seq\":8,\"chunks\":[\"*\"]}") is .None && read_pty("no") is .None && read_pty("{}") is .None
+}
+
+test "a shell that can't start says why in its pane, and Retry starts over" {
+    let a = away_app()
+    assert a.open_far(0) is .Some(_)
+    let run = a.terms[0].far.run
+    a.pty_said(.Failed { run, problem: "MacBook Air is offline." })
+    assert a.terms[0].far.stage == .Failed && a.terms[0].far.problem == "MacBook Air is offline." && a.notice.is_empty()
+    let id = a.terms[0].id.clone()
+    let retry = view_in(a).child("term").child("wait").child("retry")
+    provide { ui.WindowHost } { host_press(mut a, retry) }
+    assert a.terms.len() == 1 && a.terms[0].id == id && a.terms[0].far.stage == .New && a.terms[0].far.device == "macbook-air" && a.terms[0].dir == "~/claims"
+    // An answer about the one before changes nothing.
+    assert a.open_far(0) is .Some(_)
+    a.pty_said(.Failed { run, problem: "old" })
+    assert a.terms[0].far.stage == .Opening && a.terms[0].far.problem.is_empty()
+}
+
+test "closing the tab ends the shell, also one that is still on its way" {
+    let a = away_app()
+    let _ = far_open(mut a)
+    assert a.far_ptys() == ["p1"]
+    let group = a.areas[a.at].focused
+    // Out of sight it goes on.
+    send(mut a, .TermHere)
+    assert a.terms.len() == 1 && pty_posts(a).is_empty()
+    send(mut a, .TermHere)
+    group = a.areas[a.at].focused
+    send(mut a, .CloseTab { group, tab: tab_in(a) })
+    assert a.terms.is_empty() && pty_posts(a) == "close {\"id\":\"p1\"}"
+    let b = away_app()
+    assert b.open_far(0) is .Some(_)
+    let run = b.terms[0].far.run
+    group = b.areas[b.at].focused
+    send(mut b, .CloseTab { group, tab: tab_in(b) })
+    assert b.terms.is_empty() && pty_posts(b).is_empty()
+    b.pty_said(.Opened { run, pty: "p2", cwd: "/x" })
+    assert pty_posts(b) == "close {\"id\":\"p2\"}"
+}
+
+test "a shell that the person ends closes its tab, and any other end shows" {
+    let a = away_app()
+    let run = far_open(mut a)
+    let _ = a.terms[0].far_send(b"exit\r")
+    a.pty_said(.Ended { run, code: .Some(1), problem: "" })
+    assert a.terms.is_empty() && !a.has_term()
+    let b = away_app()
+    run = far_open(mut b)
+    b.pty_said(.Ended { run, code: .Some(127), problem: "" })
+    assert b.terms[0].far.stage == .Ended && b.terms[0].far.problem == "The terminal on MacBook Air ended." && b.far_ptys().is_empty()
+    assert b.terms[0].far_send(b"x") is .None && b.terms[0].strip_h() == FAR_STRIP_H
+    provide { ui.WindowHost } { host_press(mut b, view_in(b).child("strip").child("retry")) }
+    assert b.terms[0].far.stage == .New
+}
+
+test "a shell that can't be reached for a while stays, and says so" {
+    let a = away_app()
+    let run = far_open(mut a)
+    a.pty_said(.Lost { run, problem: "The server didn't answer." })
+    assert a.terms[0].far.stage == .Open && a.terms[0].far.lost && a.terms[0].strip_h() == 0.0 && place_of(a, view_in(a).child("strip")) is .Some(_)
+    a.pty_said(.Read { run, bytes: [] })
+    assert !a.terms[0].far.lost && a.terms[0].far.problem.is_empty() && place_of(a, view_in(a).child("strip")) is .None
+    a.pty_said(.Dropped { run, problem: "It is offline." })
+    assert a.notice == "What you typed didn't reach MacBook Air. It is offline."
+}
+
+test "a terminal on another computer comes back there" {
+    let a = away_app()
+    let b = live_app()
+    b.restore(a.keep())
+    b.settle()
+    assert b.terms.len() == 1 && b.terms[0].far.device == "macbook-air" && b.terms[0].dir == "~/claims" && b.terms[0].far.stage == .New
+}
+
+test "too many terminals on other computers say so" {
+    let a = away_app()
+    for k in 0..FAR_MAX { a.make_term("t$k", "~", "macbook-air"); a.terms[a.terms.len() - 1].far.stage = .Open }
+    assert a.open_far(0) is .None && a.terms[0].far.stage == .Failed && !a.terms[0].far.problem.is_empty()
+}

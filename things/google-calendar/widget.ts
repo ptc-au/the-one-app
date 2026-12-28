@@ -23,9 +23,8 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
   } catch (error) {
     const [short, ...lines] = problem(error);
     if (size === "bar") return bar(short);
-    // The Shell knows a widget that waits for setup by its "retry" button. Trying again can't help before Google is
-    // connected, so there it opens Google Calendar. Any other press just draws the widget again.
-    const press = short === "Not connected" ? { title: "Open Google Calendar", action: "retry" } : { title: "Try again", action: "again" };
+    // Trying again can't help before Google is connected. Any press but "connect" just draws the widget again.
+    const press = short === "Not connected" || short === "Signed out" ? { title: "Connect Google", action: "connect" } : { title: "Try again", action: "again" };
     return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: "caption" })), { type: "row", children: [{ type: "button", ...press }] }] };
   }
 }
@@ -130,7 +129,7 @@ async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
 }
 
 export async function onAction(action: string): Promise<ActionResult> {
-  if (action === "retry") return { open: "https://calendar.google.com/" };
+  if (action === "connect") return { open_thing: "account" };
   // The host only opens a lower-case https://.
   if (/^open:https:\/\//i.test(action)) return { open: `https://${action.slice(13)}` };
 }

@@ -31,7 +31,9 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
     let return_to = if redirect == "1" { "" } else { redirect.clone() }
     if !return_to.is_empty() && !is_on_this_computer(return_to) { fail bad_request("redirect must be 1 or an http address on 127.0.0.1") }
     let public_url = app.with_core(|mut c: Core| -> str { c.memory.public_url.clone() })
-    let redirect_uri = "${trusted_origin(req, public_url)?}/api/oauth/google/callback"
+    let origin = origin_of(req)?
+    let redirect_uri = google_redirect_uri(origin.text, public_url)
+        ?? fail bad_request("this server doesn't know the address '${origin.rp_id}'. Set ONE_PUBLIC_URL to the address people open it at.")
     let verifier = one.core.crypto.random_hex(32)
     let (client, state) = app.with_core(|mut c: Core| -> (GoogleClient, str) {
         let who = c.signed_in(req)?
@@ -53,22 +55,41 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
         url.push("&${pair.0}=")
         std.url.encode_component(mut url, pair.1)
     }
-    let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"url\":${quoted(url)}}") }
+    let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"ok\":true,\"url\":${quoted(url)}}") }
     (move res).with_header("Cache-Control", "no-store")
 }
 
 /// Whether a host name always means the computer that uses it.
 priv fn is_loopback_name(name: str) -> bool { name == "localhost" || (name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)) is .Ok(_)) }
 
-/// The address in the Host header, if it's one this server can have: this computer, a tailnet name or `public_url`.
-/// Anyone can send any other name, and Google would send the sign-in's code there.
-priv fn trusted_origin(req: http.Request, public_url: str) -> str fails { Fault } {
-    let origin = origin_of(req)?
-    let name = origin.rp_id
-    if is_loopback_name(name) || name.ends_with(".ts.net") { return origin.text.clone() }
+/// Where Google sends the browser back when the sign-in starts at `address`, such as `https://one.example.com`. `.None` when
+/// it isn't an address this server can have: this computer, a tailnet name or `public_url`. Anyone can put any other name in
+/// the Host header, and Google would send the sign-in's code there.
+priv fn google_redirect_uri(address: str, public_url: str) -> Option<str> {
+    let address = address.trim_matches("/")
+    let name = match try std.url.parse(address) { .Ok(u) => u.host.clone(), .Err(_) => return .None }
     let own = std.text.ascii_lower_str(public_url).trim_matches("/")
-    if own == "https://${after(origin.text, "https://")}" || own == "http://${after(origin.text, "https://")}" { return own }
-    fail bad_request("this server doesn't know the address '${name}'. Set ONE_PUBLIC_URL to the address people open it at.")
+    let host = after(after(address, "https://"), "http://")
+    let origin = if is_loopback_name(name) || name.ends_with(".ts.net") { address.clone() }
+        else if !host.is_empty() && (own == "https://${host}" || own == "http://${host}") { own }
+        else { return .None }
+    .Some("${origin}/api/oauth/google/callback")
+}
+
+/// How far connecting the account in `n` is, for the Shell. This goes to everyone who can see the Thing, so nothing of the
+/// client or the tokens may be in it.
+pub fn Core.oauth_json(mut c: Core, n: Node, asked_at: str) -> str needs { Base } fails { Fault } {
+    let is_configured = (try c.google_client()) is .Ok(_)
+    let secret: Option<Vec<u8>> = try { .Some(c.store.open_server_secret(c.key, n.id)?) } catch {
+        one.core.store.StoreError.NotFound => .None,
+        // There is one, but this server's key doesn't open it.
+        one.core.store.StoreError.SecretLocked => .Some([]),
+        e => fail store_fault(e),
+    }
+    let email = match secret { .Some(b) => text_or(object_of(std.text.from_utf8_lossy(b)), "email", ""), .None => "" }
+    let public_url = c.memory.public_url.clone()
+    let redirect_uri = google_redirect_uri(asked_at, public_url) ?? google_redirect_uri(public_url, public_url) ?? ""
+    "{\"subtype\":${quoted(OAUTH_SECRET)},\"configured\":${is_configured},\"connected\":${secret is .Some(_)},\"email\":${quoted(email)},\"redirect_uri\":${quoted(redirect_uri)}}"
 }
 
 /// `GET /api/oauth/google/callback`: where Google sends the browser back. `state` says who started this.
@@ -113,6 +134,7 @@ priv fn google_callback(app: AppServer, req: http.Request) -> http.Response need
 /// `POST /api/oauth/google/client` with `{ client_id, client_secret }`: sets this network's OAuth client.
 pub fn Core.set_google_client(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
+    need_person(who)?
     if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can set the Google client") }
     let body = body_object(req)?
     let client = GoogleClient { client_id: need_text(body, "client_id")?.trim(), client_secret: need_text(body, "client_secret")?.trim() }
@@ -121,6 +143,7 @@ pub fn Core.set_google_client(mut c: Core, req: http.Request) -> http.Response n
         std.sys.IoError { .. } => fail Fault { status: 500, message: "can't write ${GOOGLE_CLIENT_FILE}" },
     }
     c.audit(who.caller, "google.client", "")?
+    c.changed()
     done()
 }
 
@@ -160,6 +183,7 @@ pub fn Core.google_place(mut c: Core, caller: one.core.world.Caller, thing_id: s
 
 pub fn Core.put_google_tokens(mut c: Core, id: str, tokens: GoogleTokens, allow: Vec<one.core.crypto.AllowRule>) needs { Base } fails { Fault } {
     try { c.store.put_server_secret(c.key, id, OAUTH_SECRET, std.bytes.of_str(std.json.encode<GoogleTokens>(tokens)), allow)? } catch { e => fail store_fault(e) }
+    c.changed()
 }
 
 /// The access token out of an opened `oauth2` secret, asking Google for a new one when it's about to end. Text that

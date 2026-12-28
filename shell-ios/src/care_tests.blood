@@ -152,21 +152,21 @@ test "a new thread can be told its model and effort" {
         t.creates(0)
         t.write("Book the flights")
         // The agent's usual model has efforts too.
-        assert t.value("Model") == "Default (Opus), Claude Code" && t.value("Effort") == "Default"
+        assert t.value("Model") == "Default (Opus), Claude Code, Default effort"
         t.takes("Effort", "Low")
-        assert t.value("Model") == "Default (Opus), Claude Code" && t.value("Effort") == "Low"
+        assert t.value("Model") == "Default (Opus), Claude Code, Low effort"
         t.takes("Model", "Opus")
         t.takes("Effort", "High")
-        assert t.value("Model") == "Opus, Claude Code" && t.value("Effort") == "High"
+        assert t.value("Model") == "Opus, Claude Code, High effort"
         // What goes together stands together, and none of it closed the keyboard.
         let (x, y, w, _) = t.place("Model")
-        let (x2, y2, _, _) = t.place("Effort")
+        let (x2, y2, _, _) = t.place("Access")
         assert y == y2 && x2 == x + w + PILL_GAP && t.draft() == "Book the flights"
         // A model without efforts drops the one that was chosen.
         t.takes("Model", "Sonnet")
-        assert !t.shows("Effort")
+        assert t.value("Model") == "Sonnet, Claude Code"
         t.takes("Model", "Opus")
-        assert t.value("Effort") == "Default"
+        assert t.value("Model") == "Opus, Claude Code, Default effort"
         t.takes("Effort", "Low")
         t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
@@ -176,10 +176,10 @@ test "a new thread can be told its model and effort" {
         t.creates(0)
         t.takes("Model", "Opus")
         t.tap("Thread settings")
-        t.takes("Agent", "Codex")
+        t.takes("Model", "Default")
         t.tap("Done")
-        // The sheet for models has those of every agent, so there is still a way to it.
-        assert t.value("Model") == "Default, Codex" && !t.shows("Effort")
+        // One whose models nobody knows still has its default.
+        assert t.value("Model") == "Default, Codex"
         assert phone_close(t.h)
     }
 }
@@ -191,14 +191,14 @@ test "a workspace made for a new thread comes back to it, chosen" {
         t.write("Book the flights")
         t.tap("Thread settings")
         assert !t.shows("New Space")
-        t.takes("Space", "New Space")
+        t.takes("Location", "New Space")
         assert t.field().contains("Space name") && !t.shows("Inside") && t.disabled("Create Space")
         // While a finger slides it away, the settings show under it.
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create Space")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Model") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create Space")
         t.tap("Cancel")
-        assert t.shows("Agent") && t.value("Space") == "Home"
+        assert t.shows("Model") && t.value("Location") == "Home"
         assert !t.shows("New Space")
-        t.takes("Space", "New Space")
+        t.takes("Location", "New Space")
         t.write("Trips")
         t.tap("Create Space")
         let body = t.action()
@@ -208,8 +208,8 @@ test "a workspace made for a new thread comes back to it, chosen" {
         t.tap("Create Space")
         assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}")
         // Its name is there before a snapshot has it.
-        assert t.value("Space") == "Trips"
-        assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Space") == "Trips"
+        assert t.value("Location") == "Trips"
+        assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Location") == "Trips"
         // What was typed is still there, and goes on.
         t.tap("Done")
         assert t.draft() == "Book the flights" && t.shows("Trips · Linux Box")
@@ -225,11 +225,11 @@ test "leaving before the workspace is made keeps the one that was chosen" {
         t.creates(0)
         t.tap("Thread settings")
         assert !t.shows("New Space")
-        t.takes("Space", "New Space")
+        t.takes("Location", "New Space")
         t.write("Trips")
         t.tap("Create Space")
         t.tap("Cancel")
-        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Agent") && t.value("Space") == "Home"
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Model") && t.value("Location") == "Home"
         assert phone_close(t.h)
     }
 }
@@ -256,8 +256,9 @@ fn Host.offers(mut t: Host, setting: str) -> (Vec<str>, i64) needs { ui.WindowHo
     for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
     (each(v, "choices", |c| "${text_at(c, "label")}${if flag_at(c, "on") { "*" } else { "" }}"), number_at(v, "n") ?? -1)
 }
-/// Sets one, with its menu. The model, and where something goes, have a sheet instead.
+/// Sets one, with its menu. The model, and where something goes, have a sheet instead, and the effort is in that of the model.
 fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
+    if setting == "Effort" { t.tap("Model"); t.tap("$choice effort"); assert t.url().is_empty() && t.chosen("$choice effort"); t.tap("Done"); return }
     if setting == "Model" || setting == "Move to…" { t.tap(setting); assert t.url().is_empty(); t.tap(choice); return }
     let (names, n) = t.offers(setting)
     for i in 0..names.len() { if names[i].replace("*", "") == choice { assert t.world("{\"host\":{\"chosen\":$n,\"choice\":$i}}"); return } }
@@ -594,7 +595,7 @@ test "a new thread on a small iPhone on its side keeps what is typed in sight, a
             for label in ["Message", "Send", "Back"] { t.in_sight(label, h) }
             t.tap("Thread settings")
             t.send(ui.engine.EV_MOVE, 300 * 16, 90 * 16, "")
-            for label in ["Space", "Device", "Agent", "Model", "Access"] {
+            for label in ["Location", "Device", "Model", "Access"] {
                 for _ in 0..20 { if t.place(label).2 > 0.0 && t.place(label).1 + t.place(label).3 <= h { break }; t.send(ui.engine.EV_SCROLL, 0, -30 * 16, ""); t.frame() }
                 t.in_sight(label, h)
             }
@@ -626,7 +627,7 @@ test "a thread can start in the folder of a repo" {
         assert t.shows("app · Linux Box") && t.shows("/srv/app on Linux Box")
         t.write("Fix the tests")
         t.tap("Thread settings")
-        assert t.value("Device") == "Linux Box" && t.value("Space") == "Home" && t.value("Agent") == "Codex" && t.shows("Folder") && t.shows("/srv/app")
+        assert t.value("Device") == "Linux Box" && t.value("Location") == "Home" && t.value("Model") == "Default, Codex" && t.shows("Folder") && t.shows("/srv/app")
         t.tap("Done")
         t.tap("Send")
         let body = t.action()

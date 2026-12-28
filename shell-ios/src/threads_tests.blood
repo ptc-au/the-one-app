@@ -143,7 +143,7 @@ test "New thread: the message comes first, and Send makes the thread and sends i
         assert t.field().contains("Message") && t.field().contains("\"kind\":\"text\"") && t.value("Access") == "Full access, Never asks"
         t.write("Find the receipts")
         t.tap("Thread settings")
-        t.takes("Space", "Claims")
+        t.takes("Location", "Claims")
         t.tap("Done")
         assert t.draft() == "Find the receipts"
         t.tap("Send")
@@ -171,12 +171,12 @@ test "New thread: an agent that isn't ready says why, and a refusal gives the me
         t.creates(0)
         t.write("Find the receipts")
         t.tap("Thread settings")
-        t.takes("Agent", "Codex")
+        t.takes("Model", "Default")
         t.tap("Done")
         t.tap("Send")
         assert t.disabled("Send") && t.action().is_empty() && t.shows("Codex isn't signed in") && t.top("Codex isn't signed in") < t.top("Message")
         t.tap("Thread settings")
-        t.takes("Agent", "Claude Code")
+        t.takes("Model", "Opus")
         t.tap("Done")
         assert !t.shows("Codex isn't signed in") && !t.disabled("Send")
         t.takes("Access", "Ask first")
@@ -190,7 +190,7 @@ test "New thread: an agent that isn't ready says why, and a refusal gives the me
     }
 }
 
-test "thread settings: model, effort, access, agent, name and archive" {
+test "thread settings: model with its agent and effort, access, name and archive" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
@@ -201,7 +201,7 @@ test "thread settings: model, effort, access, agent, name and archive" {
         assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"effort\":\"high\"}"
         t.takes("Access", "Ask first")
         assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"mode\":\"approval-required\"}"
-        t.update(.Choose { slot: .Driver, id: "codex" })
+        t.takes("Model", "Default")
         assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"driver\":\"codex\"}"
         t.tap("Thread name")
         assert t.field().contains("\"kind\":\"line\"") && t.draft() == "Read me"

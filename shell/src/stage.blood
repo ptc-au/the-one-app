@@ -19,7 +19,7 @@ fn view_name(a: App, view: ViewRef) -> str {
         // Two checkouts in one place are told apart by where they are and their branch.
         .Diff { repo } => code_name(a, repo)
         .Archived { id } => match a.gone(id) { .Some(x) => x.title.clone(), .None => "Archived" }
-        .Terminal { id } => match a.world.thing_ix(id) { .Some(t) => a.world.things[t].name.clone(), .None => "Terminal" }
+        .Terminal { id } => a.term_name(id)
         .Things { workspace } => if a.world.workspaces.is_empty() { "Home" } else { a.place(workspace) }
         .Unit { thing } => a.unit_name(thing)
         .Settings => "Settings"
@@ -224,7 +224,7 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         .Web { key } => browser(a, mut v, key, w)
         .BloodUi { key } => blood_pane(a, mut v, key)
         .Diff { repo } => diff(a, mut v, repo, p.id, r)
-        .Terminal { id } => terminal(a, mut v, id)
+        .Terminal { id } => terminal(a, mut v, id, w)
         .Things { workspace } => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { things(a, mut v, p.id, workspace, w); bar_of(mut v, a, "things") } }
         .Unit { thing } => unit(a, mut v, thing, p.id, r)
         .Archived { id } => archived_page(a, mut v, id, p.id, r)
@@ -465,11 +465,13 @@ fn draw_page_dialog(a: App, mut v: ui.View<Msg>, key: u64) {
     }
 }
 
-fn terminal(a: App, mut v: ui.View<Msg>, id: str) {
+fn terminal(a: App, mut v: ui.View<Msg>, id: str, w: f32) {
     let .Some(i) = a.term_ix(id) else { return }
-    v.stack("term", ui.Box { w: .Fill, h: .Fill }) { mut v => if a.terms[i].started { ui.terminal.view_pane(a.terms[i].pane, mut v); draw_spare_cells(mut v, a.terms[i].pane, a.widths) } }
+    let stage = a.terms[i].far.stage
+    let has_shell = !a.terms[i].is_far() || stage == .Open || stage == .Ended
+    v.stack("term", ui.Box { w: .Fill, h: .Fill }) { mut v => if !has_shell { far_wait(a, mut v, a.terms[i], w) } else if a.terms[i].started { ui.terminal.view_pane(a.terms[i].pane, mut v); draw_spare_cells(mut v, a.terms[i].pane, a.widths) } }
     v.on_input { move ev =>
-        if a.covered() { return ui.Reply.Pass }
+        if a.covered() || stage == .Failed { return ui.Reply.Pass }
         match ev.kind {
             .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods, !a.is_mac) { return ui.Reply.Pass }
             .KeyUp { .. } | .Mods | .Leave | .Cancel => return ui.Reply.Pass
@@ -477,6 +479,7 @@ fn terminal(a: App, mut v: ui.View<Msg>, id: str) {
         }
         ui.Reply.Send(Msg.TermIn { id: id.clone(), ev: move ev })
     }
+    if stage == .Ended || a.terms[i].far.lost { far_strip(a, mut v, a.terms[i], w) }
 }
 
 /// How wide the list of changed files is. A pane less wide than `FILES_FROM` has them above the changes instead.

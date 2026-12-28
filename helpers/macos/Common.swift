@@ -176,8 +176,9 @@ final class Permission: @unchecked Sendable {
     }
 }
 
-/// Seconds a call waits for someone to answer the macOS prompt.
-let patience: TimeInterval = 30
+/// Seconds a call waits for someone to answer the macOS prompt. Core gives up on a device after 30, and calls to one
+/// helper wait for each other, so this is short enough that the caller hears about the prompt and not of a silent Mac.
+let patience: TimeInterval = 4
 
 /// A link to one pane of Privacy & Security in System Settings.
 func settings(_ anchor: String) -> String { "x-apple.systempreferences:com.apple.preference.security?\(anchor)" }

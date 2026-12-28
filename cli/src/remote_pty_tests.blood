@@ -1,0 +1,209 @@
+namespace one.cli
+
+// A real terminal, from the person's side of a real server to a shell on this computer.
+
+/// What a terminal printed after chunk `after`, up to the first answer with the wanted text in it, or until it closed.
+priv struct Seen { text: str, after: i64, closed: bool, exit_code: str }
+
+priv fn read_until(id: str, after: i64, want: str) -> Seen needs { Api, std.sys.Clock } fails { Failure } {
+    let seen = Seen { text: "", after, closed: false, exit_code: "" }
+    let until = now_ms() + 10_000
+    while now_ms() < until {
+        let got = get("/api/shell/pty/read?id=${id}&after=${seen.after}&wait=2000")?
+        for v in items_at(got, "chunks") { seen.text.push(std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(v.as_str() ?? ""), .Standard) ?? [])) }
+        seen.after = int_at(got, "seq")
+        seen.closed = bool_at(got, "closed")
+        seen.exit_code = match got.get_first_view("exit_code") { .Some(v) => v.encode(), .None => "" }
+        if seen.closed || (!want.is_empty() && seen.text.contains(want)) { return seen }
+    }
+    fail Failure { message: "no '${want}' in ${seen.text[0..std.num.min(seen.text.len(), 2000)]}" }
+}
+
+priv fn type_in(id: str, line: str) needs { Api } fails { Failure } {
+    let _ = post("/api/shell/pty/input", "{\"id\":${quoted(id)},\"data\":${quoted(std.enc.base64_str(std.bytes.of_str(line), .Standard))}}")?
+}
+
+priv fn open_in(device: str, cwd: str) -> std.json.Value needs { Api } fails { Failure } {
+    post("/api/shell/pty/open", "{\"device\":${quoted(device)},\"cwd\":${quoted(cwd)},\"cols\":100,\"rows\":30}")?
+}
+
+/// Why a terminal can't open there.
+priv fn no_terminal(device: str, cwd: str) -> str needs { Api } {
+    match try open_in(device, cwd) { .Ok(_) => "it opened", .Err(Failure { message }) => message.clone() }
+}
+
+/// The process number of a terminal's shell, and the last chunk it was in.
+priv fn pid_of(id: str, after: i64) -> (str, i64) needs { Api, std.sys.Clock } fails { Failure } {
+    type_in(id, "echo \"<$$$$>\"\n")?
+    let seen = read_until(id, after, ">\r\n")?
+    let parts = seen.text.split("\n<")
+    let pid = parts[parts.len() - 1].split(">")[0].clone()
+    if (std.text.parse_u64(pid) ?? 0) == 0 { fail Failure { message: "no process number in ${seen.text}" } }
+    (pid, seen.after)
+}
+
+/// Whether a process ends within three seconds.
+priv fn is_gone(pid: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..60 {
+        let look = std.sys.command("/bin/sh")
+        for word in ["-c", "kill -0 ${pid}"] { std.sys.arg(mut look, word) }
+        if (try std.sys.run_bytes(look, 1000)) is .Ok(ran) && !(ran.status is .Code { code: 0 }) { return true }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
+}
+
+test "a person's terminal is a real shell on their device, only in its folders, and ends with it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes, one.core.server.IconSite.None, http.DnsLookup } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.path.resolve(tmp.path())?
+        sh(root, "mkdir project home secret && ln -s ../secret project/way-out")?
+        let vars = [("HOME", "${root}/home"), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh"), ("ONE_TOKEN", "very-secret")]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.Stdio.Capture } { provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            let dir = "${root}/device"
+            let d = Device.open(dir, "")?
+            save(dir, POLICY_FILE, PolicyFile { roots: [d.policy.worktree_dir.clone(), "${root}/project"], programs: [] })?
+            let app = start_server(root)?
+            defer one.core.server.AppServer.close(move app)
+            let token = std.sys.Fs.read_text("${root}/data/owner.token")?.trim()
+            let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let (srv, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(100) })?
+            defer handle.release()
+            let server = "http://127.0.0.1:${srv.port()}"
+            let stop = handle.share()
+            defer stop.release()
+            let said = scope {
+                let person = fork { use_device(server, token, root, d.policy.worktree_dir, stop) }
+                let ran = try app.answer_on(move srv, signals)
+                let said = std.tasks.Task.join_ok(move person)
+                if ran is .Err(e) { said = "${said} ${e.message}" }
+                said
+            }
+            assert said == "done"
+        } }
+    }
+}
+
+/// Opens terminals and uses them. Gives the process number of the shell in one that's still open.
+priv fn use_terminals(root: str, worktrees: str) -> str needs { Api, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let device: str = ""
+    for _ in 0..100 {
+        let devices = items_at(get("/api/devices")?, "devices")
+        if !devices.is_empty() {
+            device = text_at(devices[0], "id")
+            if text_at(devices[0], "status") == "pending" { decide_device(device, true)? }
+            if bool_at(devices[0], "online") { break }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+
+    // Only where policy.json lets threads work, also through a link.
+    for cwd in ["/etc", "${root}/secret", "${root}/project/way-out", "${root}/project/../secret", "~"] {
+        let why = no_terminal(device, cwd)
+        if why != one.core.device_link.FOLDER_NOT_ALLOWED { fail Failure { message: "in ${cwd}: ${why}" } }
+    }
+    if !no_terminal(device, "${root}/project/nope").contains("there is no folder") { fail Failure { message: "it opened in no folder" } }
+    let usual = open_in(device, "")?
+    if text_at(usual, "cwd") != worktrees { fail Failure { message: "it opened in ${text_at(usual, "cwd")}" } }
+
+    // The shell has the size, the folder and the variables it should, and none of the device's own sign-in.
+    let made = open_in(device, "${root}/project")?
+    let id = text_at(made, "id")
+    if text_at(made, "cwd") != "${root}/project" { fail Failure { message: "it opened in ${text_at(made, "cwd")}" } }
+    type_in(id, "echo \"[$$(stty size)] [$$(pwd)] [$$TERM] [$$ONE_TOKEN]\"\n")?
+    let first = read_until(id, 0, "[]\r\n")?
+    if !first.text.contains("[30 100] [${root}/project] [xterm-256color] []") { fail Failure { message: first.text } }
+    let _ = post("/api/shell/pty/resize", "{\"id\":${quoted(id)},\"cols\":120,\"rows\":40}")?
+    type_in(id, "echo \"[$$(stty size)]\"\n")?
+    let after = read_until(id, first.after, "[40 120]\r\n")?.after
+
+    // A key shows at once.
+    let start = now_ms()
+    type_in(id, "z")?
+    after = read_until(id, after, "z")?.after
+    let echo_ms = now_ms() - start
+    dbg("a key shows after ${echo_ms} ms")
+    if echo_ms > 500 { fail Failure { message: "a key took ${echo_ms} ms" } }
+    type_in(id, "\u{15}")?
+
+    // More than the server keeps.
+    type_in(id, "head -c 3000000 /dev/zero | tr '\\0' x; echo; echo $$((41 + 1))-done\n")?
+    let long = read_until(id, after, "42-done")?
+    if !long.text.contains("xxxxxxxxxx") { fail Failure { message: "the long output is missing" } }
+
+    // A paste that the program is slow to read arrives whole.
+    type_in(id, "stty -echo -icanon; sleep 0.5; head -c 200000 | wc -c; stty sane\n")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    type_in(id, "y".repeat(100_000))?
+    type_in(id, "y".repeat(100_000))?
+    after = read_until(id, long.after, "200000\r\n")?.after
+
+    // Closing one ends its shell. What a shell says when it ends by itself arrives too.
+    let (pid, _) = pid_of(id, after)?
+    let _ = post("/api/shell/pty/close", "{\"id\":${quoted(id)}}")?
+    if !is_gone(pid) { fail Failure { message: "the closed shell still runs" } }
+    let short = text_at(open_in(device, "${root}/project")?, "id")
+    type_in(short, "echo last words; exit 3\n")?
+    let end = read_until(short, 0, "")?
+    if end.exit_code != "3" || !end.text.contains("\nlast words") { fail Failure { message: "ended with ${end.exit_code}: ${end.text}" } }
+    pid_of(text_at(usual, "id"), 0)?.0.clone()
+}
+
+/// Runs the device, uses it from the person's side and stops the server. Gives `"done"`, or what went wrong.
+priv fn use_device(server: str, token: str, root: str, worktrees: str, stop: http.ServerHandle) -> str
+    needs { http.Client, Hands, FileModes, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+{
+    defer stop.shutdown()
+    provide { LiveApi(server.clone(), token.clone()) } {
+        scope {
+            let device = fork { try run_device(DaemonConfig { dir: "${root}/device", helpers_dir: "", server: server.clone(), name: "Box", once: false, allow_shell_prompts: false }) }
+            let used = try use_terminals(root, worktrees)
+            // Revoking it ends the device too, whatever went wrong before.
+            for v in items_at(get("/api/devices") ?? std.json.object().finish(), "devices") { let _ = try decide_device(text_at(v, "id"), false) }
+            let ended = std.tasks.Task.join_ok(move device)
+            match used {
+                .Err(Failure { message }) => message.clone(),
+                .Ok(pid) => if !(ended is .Err(_)) { "the device went on" } else if !is_gone(pid) { "the last shell still runs" } else { "done" },
+            }
+        }
+    }
+}
+
+test "a device opens terminals only for its owner, and matches them with the server's when it connects" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", tmp.path().clone()), ("PATH", "/usr/bin:/bin")])?) } {
+            let d = Device.open("${tmp.path()}/device", "")?
+            let w = Work.new()
+            defer Work.stop(move w)
+            let ask = Request { id: "r", op: "device.pty.open", args: std.json.Value.parse("{\"pty_id\":\"one\",\"cwd\":\"\",\"cols\":80,\"rows\":24}")?, user_id: "kim", expires_at_ms: 0 }
+            let to = Asker.Plugin { request_id: "r", op: ask.op.clone() }
+            // Without trust in the server, and for anyone else.
+            assert (try w.start_request(d, ask, to)) is .Err(Failure { message }) && message.contains("--allow-shell-prompts")
+            d.shell_user = "sam"
+            assert (try w.start_request(d, ask, to)) is .Err(Failure { message }) && message.contains("only takes")
+            assert w.remote_ptys.is_empty()
+
+            d.shell_user = "kim"
+            assert w.start_request(d, ask, to)? is .Some(_) && w.remote_ptys.len() == 1
+            // No two have the same id.
+            assert (try w.start_request(d, ask, to)) is .Err(_) && w.remote_ptys.len() == 1
+
+            // The server still has it, and one that this device lost in a restart.
+            let lost = w.match_ptys(["one", "two"])
+            assert lost.len() == 1 && lost[0].pty_id == "two" && lost[0].body == "{\"id\":\"two\",\"data\":\"\",\"closed\":true,\"exit_code\":null}"
+            assert w.remote_ptys[0].kill_at is .None
+            // The server forgot it, so it ends.
+            assert w.match_ptys([]).is_empty() && w.remote_ptys[0].kill_at is .Some(_)
+            let slot = std.sync.IoSlot.new()
+            defer { std.sync.IoSlot.close(move slot) ?? () }
+            for _ in 0..200 { if w.remote_ptys.is_empty() { break }; let _ = w.tend_ptys(mut slot, true); std.sys.Clock.sleep(std.time.millis(10)) }
+            assert w.remote_ptys.is_empty()
+        }
+    }
+}

@@ -680,7 +680,7 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
         p.field_text = text.clone()
         p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .ThingName | .ThingPlace => .MakeThing, .JoinName => .Type { field: .JoinEmail }, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .ThingName | .ThingPlace => .MakeThing, .JoinName => .Type { field: .JoinEmail }, .GoogleId => .Type { field: .GoogleSecret }, .GoogleSecret => .SetUpGoogle, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -742,7 +742,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .ThingName => "thing-name", .ThingPlace => "thing-place", .Find => "find", _ => "search" }
+    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .ThingName => "thing-name", .ThingPlace => "thing-place", .GoogleId => "google-id", .GoogleSecret => "google-secret", .Find => "find", _ => "search" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -827,7 +827,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.sheet == .AddHome { FIND_HOME } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .ThingName => ("line", "Name"), .ThingPlace => ("url", p.app.place_hint()), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.sheet == .AddHome { FIND_HOME } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .ThingName => ("line", "Name"), .ThingPlace => ("url", p.app.place_hint()), .GoogleId => ("url", "Client ID"), .GoogleSecret => ("secret", "Client Secret"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

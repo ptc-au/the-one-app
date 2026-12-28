@@ -16,6 +16,8 @@ pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path
     machine: Option<Machine> = .None
     /// Why agents don't follow these instructions or this skill, when that is so.
     signature_note: str = ""
+    /// How far it is, when it is a Google account. An older server doesn't say.
+    oauth: Option<OAuth> = .None
 }
 /// A computer that was connected. `status` is `pending` until the network's owner lets it in, then `active`. `drivers` are the
 /// agents that can work on it, and `folders` where they may. Core only sends the folders to who has a say over it, and
@@ -353,7 +355,7 @@ pub fn World.parse(text: str) -> World fails { Failure } {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
             path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
-            favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
+            favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note"), oauth: read_oauth(r)
             machine: if text_at(r, "type") == DEVICE { Option.Some(Machine {
                 os: text_at(r, "os"), arch: text_at(r, "arch"), status: text_at(r, "status"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
                 drivers: words_at(r, "drivers"), folders: words_at(r, "folders"), is_owner: flag_at(r, "is_owner")

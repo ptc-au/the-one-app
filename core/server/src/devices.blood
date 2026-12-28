@@ -215,6 +215,7 @@ pub fn Core.revoke(mut c: Core, caller: one.core.world.Caller, token: str, d: on
     try { c.store.revoke_device(d.id, token)? } catch { e => fail store_fault(e) }
     c.hub.remove(d.id)
     let _ = c.memory.connections.remove(d.id)
+    c.shut_ptys_of(d.id)
     c.audit(caller, "grant.revoke", d.id)?
     if d.status != "revoked" { c.announce(caller, "thing.deleted", d.id, one.core.store.DEVICE, []) }
     c.fail_turns_on(d.id)?
@@ -295,7 +296,7 @@ pub fn Core.own_device(mut c: Core, user_id: str, id: str) -> one.core.store.Dev
 ///
 /// `{ device_id }` answers with a `challenge`. `{ device_id, challenge, signature }` answers with a
 /// `connection`, where `signature` is the device's Ed25519 signature over `one-relay-connect:<challenge>`, and the
-/// device's `open_threads`.
+/// device's `open_threads` and `ptys`, the terminals it should still have.
 pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
@@ -317,7 +318,7 @@ pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs
     c.adopt_starters(d)
     c.send_waiting()?
     let open = c.open_threads(d)?
-    json_ok("{\"connection\":${connection},\"open_threads\":${json_list([quoted(id) for id in open])}}")
+    json_ok("{\"connection\":${connection},\"open_threads\":${json_list([quoted(id) for id in open])},\"ptys\":${json_list([quoted(id) for id in c.open_ptys(d.id)])}}")
 }
 
 /// A number nobody can guess. The top bit stays 0, because JSON readers take it as a signed number, and `CORE_CONNECTION`

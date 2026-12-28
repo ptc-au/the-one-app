@@ -417,8 +417,9 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         } else { "" }
         // Only for what tells agents what to do, since that counts only while its signature does.
         let signature = if shape.is_signed { ",\"signature_note\":${quoted(c.signature_note(who, n)?)}" } else { "" }
+        let oauth = if n.type_id == one.core.store.SERVER_ENCRYPTED && text_or(config, "subtype", "") == OAUTH_SECRET { ",\"oauth\":${c.oauth_json(n, asked_at)?}" } else { "" }
         let shown_toml = shell_toml(n, config, is_secret)
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(shown_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}}")
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(shown_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}${oauth}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let wplace = n.parent_id ?? ""
@@ -888,7 +889,7 @@ priv fn call_named(app: AppServer, caller: one.core.world.Caller, id: str, actio
     call_thing(app, caller, id, tool, input)?
 }
 
-/// Presses a widget's button. It draws itself again, and may name a page to open.
+/// Presses a widget's button. It draws itself again, and may name a page or a Thing to open.
 priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response needs { Hosted } fails { Fault } {
     let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Viewer)? })?
     let answer = object_of(call_thing(app, who.caller, id, "on_action", object_of("{\"id\":${quoted(tap)},\"size\":${quoted(widget_size(n))}}"))?)
@@ -901,7 +902,18 @@ priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response
         .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.address_from(who, id, to)? })?),
         .None => "null",
     }
-    json_ok("{\"ok\":true,\"open\":${open}}")
+    let open_thing = match text_at(answer, "open_thing") {
+        .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.thing_from(who, id, to)? })?),
+        .None => "null",
+    }
+    json_ok("{\"ok\":true,\"open\":${open},\"open_thing\":${open_thing}}")
+}
+
+/// The Thing behind a widget's `open_thing`: a connection's name, or a Thing's id.
+pub fn Core.thing_from(mut c: Core, who: Who, widget: str, to: str) -> str needs { Base } fails { Fault } {
+    if c.connection(widget, to)? is .Some(conn) { return c.need(who.caller, conn.to_thing, .Viewer)?.id.clone() }
+    if c.live_thing(to)? is .None || c.role(who.caller, to)? < .Viewer { fail not_found("nothing is connected as '${to}'") }
+    to.clone()
 }
 
 /// The address behind a widget's `open`: a web address as it is, or a connection's name with an optional path or

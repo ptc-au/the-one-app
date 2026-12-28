@@ -98,8 +98,11 @@ priv fn recover_thread(d: Device, id: str) needs { Api, std.sys.Fs, std.sys.Cloc
 /// A poll to make. Each one gets exactly one answer in `Mailbox.answers`.
 priv struct Ask { device_id: str, connection: i64, wait_ms: u64 }
 
-/// Between the loop and the task that waits at the server for commands.
-priv linear struct Mailbox { asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Result<std.json.Value, Failure>> }
+/// Between the loop and the tasks that wait for the server: one for commands, one that sends what terminals print.
+priv linear struct Mailbox {
+    asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Result<std.json.Value, Failure>>
+    pushes: std.sync.Channel<PtyPush>, pushed: std.sync.Channel<PtyPushed>
+}
 
 priv fn Mailbox.ask(m: Mailbox, d: Device, connection: i64, wait_ms: u64) {
     let _ = m.asks.try_send(Ask { device_id: d.trust.device_id.clone(), connection, wait_ms })
@@ -118,11 +121,23 @@ priv fn make_polls(asks: std.sync.Receiver<Ask>, answers: std.sync.Sink<Result<s
     }
 }
 
-/// Runs the loop beside the task that waits for commands, so neither holds up the other.
+/// Sends what terminals print, one after another, until its scope is cancelled.
+priv fn make_pushes(pushes: std.sync.Receiver<PtyPush>, pushed: std.sync.Sink<PtyPushed>, bell: std.sync.InboxSignal) needs { Mail, std.tasks.Tasks } {
+    loop {
+        let push = pushes.recv() ?? return
+        let status = match try Mail.push(push.body) { .Ok(r) => r.status, .Err(_) => 0 }
+        if pushed.try_send(PtyPushed { pty_id: push.pty_id.clone(), status }) is .Err(_) { return }
+        let _ = bell.signal()
+    }
+}
+
+/// Runs the loop beside the tasks that wait for the server, so none holds up another.
 priv fn run_with_mail(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher) needs { Daemon } fails { Failure } {
-    let m = Mailbox { asks: std.sync.Channel.unbounded<Ask>(), answers: std.sync.Channel.unbounded<Result<std.json.Value, Failure>>() }
+    let m = Mailbox { asks: std.sync.Channel.unbounded<Ask>(), answers: std.sync.Channel.unbounded<Result<std.json.Value, Failure>>(), pushes: std.sync.Channel.unbounded<PtyPush>(), pushed: std.sync.Channel.unbounded<PtyPushed>() }
     defer {
-        let Mailbox { asks, answers } = move m
+        let Mailbox { asks, answers, pushes, pushed } = move m
+        std.sync.Channel.release(move pushes)
+        std.sync.Channel.release(move pushed)
         std.sync.Channel.release(move asks)
         std.sync.Channel.release(move answers)
     }
@@ -136,16 +151,22 @@ priv fn run_with_mail(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: st
     let bell = slot.inbox_signal(inbox) ?? fail Failure { message: "can't wait for commands" }
     let asks = std.sync.Channel.with_receiver<Ask, std.sync.Receiver<Ask>>(m.asks, |r: std.sync.Receiver<Ask>| -> std.sync.Receiver<Ask> { r.share() })
     let answers = m.answers.sink()
+    let pushes = std.sync.Channel.with_receiver<PtyPush, std.sync.Receiver<PtyPush>>(m.pushes, |r: std.sync.Receiver<PtyPush>| -> std.sync.Receiver<PtyPush> { r.share() })
+    let pushed = m.pushed.sink()
     defer {
         std.sync.InboxSignal.release(move bell)
         std.sync.Receiver.release(move asks)
         std.sync.Sink.release(move answers)
+        std.sync.Receiver.release(move pushes)
+        std.sync.Sink.release(move pushed)
     }
     let ended = scope {
         let waiting = fork { make_polls(asks, answers, bell) }
+        let sending = fork { make_pushes(pushes, pushed, bell) }
         let ended = try run_loop(cfg, mut d, mut w, signals, m, mut slot, wakers)
         // A poll can still have most of its time to go.
         std.tasks.Task.cancel(move waiting)
+        std.tasks.Task.cancel(move sending)
         ended
     }
     ended?
@@ -178,14 +199,16 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
                 },
             }
         }
+        while m.pushed.try_recv() is .Ok(p) { w.heard_of_pty(p) }
         if connection is .None && now_ms() >= connect_at {
             let said = match d.connect(cfg.server, cfg.name)? {
-                .Online { connection: made, open_threads } => {
+                .Online { connection: made, open_threads, ptys } => {
                     w.close_left_open(d, open_threads)
                     let allowed = try d.allow_shell(cfg)
                     match allowed {
                         .Ok(_) => {
                             connection = .Some(made)
+                            for push in move w.match_ptys(ptys) { let _ = m.pushes.try_send(move push) }
                             w.is_catalog_sent = false
                             w.told_places = Map.new()
                             tend_all = true
@@ -219,9 +242,10 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
 
         w.pump(d, 0)?
         for done in w.finished_calls(d, 0) { send_answer(d, connection ?? 0, done.to, done.result) }
+        for push in move w.tend_ptys(mut slot, connection.is_some()) { let _ = m.pushes.try_send(move push) }
         let until = if !w.to_tend.is_empty() { 0 } else { w.next_look(if connection is .None { std.num.min(tend_at, connect_at) } else { tend_at }) }
         try {
-            let _ = std.sync.wait_any(mut slot, wakers, .Some(std.sync.wait_clock_ns() + std.num.max(until - now_ms(), 0).to_u64() * 1_000_000))?
+            let _ = std.sync.wait_any(mut slot, w.pty_wakers(wakers), .Some(std.sync.wait_clock_ns() + std.num.max(until - now_ms(), 0).to_u64() * 1_000_000))?
         } catch { _ => fail Failure { message: "can't wait for commands" } }
         let is_told_to_stop = try std.sys.Signals.try_recv(signals)
         if is_told_to_stop is .Ok(.Some(_)) {
@@ -233,7 +257,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
 
 /// When to look at what runs here again, at the latest `by`. None of it can wake the loop itself.
 priv fn Work.next_look(w: Work, by: i64) -> i64 needs { std.sys.Clock } {
-    let ms = if !w.calls.is_empty() { CALL_POLL_MS } else if !w.turns.is_empty() { TURN_STEP_MS } else if !w.open_terminals.is_empty() || !w.leaving.is_empty() || !w.listing.is_empty() { SLOW_STEP_MS } else { return by }
+    let ms = if !w.calls.is_empty() { CALL_POLL_MS } else if !w.turns.is_empty() { TURN_STEP_MS } else if w.is_pty_waiting() { TURN_STEP_MS } else if !w.open_terminals.is_empty() || !w.leaving.is_empty() || !w.listing.is_empty() { SLOW_STEP_MS } else { return by }
     std.num.min(by, now_ms() + ms)
 }
 
@@ -268,22 +292,28 @@ fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Clo
 /// Whether an agent is at work that doesn't wait for a person.
 fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => t.approvals.is_empty() && t.questions.is_empty() }).is_some() }
 
-/// Runs the commands in the answer to a poll, and says whether there were any.
+/// Runs the commands in the answer to a poll, and says whether one of them can have changed a thread.
 fn take_mail(mut d: Device, mut w: Work, connection: i64, answer: std.json.Value) -> bool needs { Api, Hands, std.sys.Stdio } {
-    let envelopes = items_at(answer, "envelopes")
-    for v in envelopes {
-        let told = try handle(mut d, mut w, connection, v)
-        if told is .Err(Failure { message }) { log("Refused a command: ${message}") }
+    let is_for_threads = false
+    for v in items_at(answer, "envelopes") {
+        match try handle(mut d, mut w, connection, v) {
+            .Ok(is_for_thread) => { if is_for_thread { is_for_threads = true } },
+            .Err(Failure { message }) => { is_for_threads = true; log("Refused a command: ${message}") },
+        }
     }
-    !envelopes.is_empty()
+    is_for_threads
 }
 
-/// Checks and runs one envelope. Fails when it's refused, before anything ran.
-fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) needs { Api, Hands, std.sys.Stdio } fails { Failure } {
+/// Checks and runs one envelope, and says whether it can have changed a thread. What people do in a terminal can't, and looking
+/// through all threads for every key would be slow. Fails when it's refused, before anything ran.
+fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) -> bool needs { Api, Hands, std.sys.Stdio } fails { Failure } {
     let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
     // A folder that was just allowed counts from the next message on.
     if d.refresh_policy() { w.is_catalog_sent = false }
-    if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, connection, r) }
+    if read_request(e.from_device, d.unseal(e)?)? is .Some(r) {
+        serve_request(d, mut w, connection, r)
+        return !r.op.starts_with(PTY_OPS)
+    }
     let now = now_ms()
     let Incoming { command, reply_to, refusal, always, message } = d.read_envelope(e, now)?
     if !refusal.is_empty() {
@@ -315,9 +345,10 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
         .DeviceToolCall { service, method, args_json } => if has_word(OWN_SERVICES, service) { try w.run(d, command.command) } else {
             // `finished_calls` has the answer later.
             let queued = try w.call_helper(service, method, args_json, 0, to)
-            if queued is .Err(f) { Result<str, Failure>.Err(f.clone()) } else { return }
+            if queued is .Err(f) { Result<str, Failure>.Err(f.clone()) } else { return true }
         },
         _ => try w.run(d, command.command),
     }
     send_answer(d, connection, to, result)
+    true
 }

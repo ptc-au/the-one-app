@@ -240,10 +240,12 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     let note = a.pages.get_view("note")
     let kind = kind_label(t.kind)
     let about = a.pages.get_view("about")
-    let under = if !a.doing("gone/$id").is_empty() { "Deleting…" } else if kind.lower() == t.name.trim().lower() { "" } else { kind.clone() }
+    let under = if !a.doing("gone/$id").is_empty() { "Deleting…" } else if t.is_google() || kind.lower() == t.name.trim().lower() { "" } else { kind.clone() }
     nav_bar(a, mut v, t.name, under, false, TOUCH) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
     v.scroll("unit-${t.id}", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(12.0))
+        // There is nothing else to know about one.
+        if t.is_google() { google_card(a, mut v, t); return }
         if !t.signature_note.is_empty() && (t.kind == "agents-md" || t.kind == "agent-skill") { signature_warning(a, mut v, t.signature_note) }
         // What a skill is for, over the skill itself.
         if about is .Some(p) { sheet_of(a, mut v, "about", "about", p, chat_room(a)); v.spacer("about-gap", px(1.0), px(16.0)) }
@@ -273,6 +275,52 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     }
 }
 
+/// Whether a Google account is connected, and the way to connect it. A server without an OAuth client needs that first.
+fn google_card(a: App, mut v: ui.View<Msg>, t: Thing) {
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(DOCK)), pad: ui.Insets.all(CARD) })
+    let w = a.w - (SIDE + CARD) * 2.0
+    let busy = a.google.busy && a.google.thing == t.id
+    v.col("google", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        if t.oauth_connected {
+            v.row("state", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                icon(mut v, "i", "checkmark.circle.fill", 20.0, GOOD)
+                prose(mut v, "t", if t.oauth_email.is_empty() { "Connected" } else { "Connected as ${t.oauth_email}" }, w - 32.0, GOOD, BODY, ui.FACE_MEDIUM)
+            }
+            google_button(mut v, "Reconnect Google", .Plain, .ConnectGoogle, w, busy, true)
+            return
+        }
+        if t.oauth_configured {
+            prose(mut v, "note", "Sign in once to power Gmail, Google Calendar, and Google Drive widgets.", w, T2, 15.0)
+            google_button(mut v, "Sign in with Google", .Accent, .ConnectGoogle, w, busy, true)
+            return
+        }
+        prose(mut v, "note", "Add a Google OAuth client from Google Cloud Console to connect your account.", w, T2, 15.0)
+        if !t.oauth_redirect_uri.is_empty() {
+            v.row("redirect", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                let room = w - 12.0 - 33.0 - v.measure_text("Copy", font(v, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM))
+                v.col("t", ui.Box { w: px(room), h: .Hug, gap: 4.0 }) { mut v =>
+                    say(mut v, "n", "Redirect URI", T2, 13.0, ui.FACE_MEDIUM)
+                    prose(mut v, "v", t.oauth_redirect_uri, room, T1, 13.0, ui.FACE_MONO)
+                }
+                button(mut v, "copy", "Copy", .Plain, .CopyText { text: t.oauth_redirect_uri.clone() })
+            }
+        }
+        v.col("id", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            say(mut v, "c", "Client ID", T2, 13.0, ui.FACE_MEDIUM)
+            field(a, mut v, "f", "Client ID", a.google.client_id, w, .GoogleId, 48.0, "1234.apps.googleusercontent.com")
+        }
+        v.col("secret", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            say(mut v, "c", "Client Secret", T2, 13.0, ui.FACE_MEDIUM)
+            field(a, mut v, "f", "Client Secret", dots(a.google.client_secret), w, .GoogleSecret, 48.0, "Paste it here")
+        }
+        google_button(mut v, "Save & Sign in with Google", .Accent, .SetUpGoogle, w, busy, a.can_set_up_google())
+    }
+}
+
+fn google_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, w: f32, busy: bool, on: bool) {
+    v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if busy { "Opening Google…" } else { label.clone() }, weight, move msg, on && !busy, "", 1.0, "", w - 24.0) }
+}
+
 /// Says over instructions or a skill what is wrong with their signature.
 fn signature_warning(a: App, mut v: ui.View<Msg>, note: str) {
     let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
@@ -290,7 +338,7 @@ fn App.facts_of(a: App, t: Thing) -> Vec<(str, str)> {
     for x in t.facts() { out.push(x.clone()) }
     if t.private { out.push(("Value", "Hidden")) }
     // One that says nothing about itself still belongs somewhere. What is mostly text is just empty then.
-    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Space", a.world.path(t.workspace))) }
+    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Location", a.world.path(t.workspace))) }
     out
 }
 

@@ -87,19 +87,17 @@ test "the model, effort and access of a new thread are set in its composer" {
         t.creates(0)
         t.write("Find the receipts")
         // What nobody picked says what it comes to.
-        assert t.value("Model") == "Default (Claude Opus 5.6), Claude Code" && t.words_at(t.place("Model")) == ["Opus 5.6"] && t.words_at(t.place("Effort")) == ["Effort"]
-        let id = field_id(t)
+        assert t.value("Model") == "Default (Claude Opus 5.6), Claude Code, Default effort" && t.words_at(t.place("Model")) == ["Opus 5.6", " · Default"] && !t.shows("Effort")
         t.takes("Effort", "High")
-        assert t.words_at(t.place("Effort")) == ["High"] && field_id(t) == id
+        assert t.words_at(t.place("Model")) == ["Opus 5.6", " · High"] && t.draft() == "Find the receipts"
         // A model of another agent brings that along.
         t.tap("Model")
         assert phone_sheets(t.h) == 1 && t.field().is_empty()
         t.tap("GPT X")
-        assert phone_sheets(t.h) == 0 && t.draft() == "Find the receipts" && t.value("Model") == "GPT X, Codex" && t.has_icon("one-provider-codex", "native")
-        // One effort is no choice.
+        assert phone_sheets(t.h) == 0 && t.draft() == "Find the receipts" && t.value("Model") == "GPT X, Codex, Default effort" && t.has_icon("one-provider-codex", "native")
         t.takes("Effort", "Low")
         t.takes("Model", "GPT Y")
-        assert !t.shows("Effort")
+        assert t.value("Model") == "GPT Y, Codex, Low effort"
         t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"gpt-y\",\"effort\":\"low\"}"
         assert phone_close(t.h)
@@ -118,7 +116,7 @@ test "the same composer sets a thread that is there already" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.creates(0)
-        let names = ["Message", "Model", "Effort", "Access", "Send", "Thread settings", "Back"]
+        let names = ["Message", "Model", "Access", "Send", "Thread settings", "Back"]
         let on_new = [t.place(n) for n in names]
         t.tap("Back")
         t.tap("Read me")
@@ -129,12 +127,12 @@ test "the same composer sets a thread that is there already" {
         t.takes("Effort", "Low")
         assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"effort\":\"low\"}"
         t.takes("Model", "Sonnet")
-        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"model\":\"sonnet\"}" && t.value("Model") == "Sonnet, Claude Code" && !t.field().is_empty()
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"model\":\"sonnet\",\"effort\":\"\"}" && t.value("Model") == "Sonnet, Claude Code" && !t.field().is_empty()
         assert phone_close(t.h)
     }
 }
 
-test "the Space and the device of a new thread are in its settings, at the top" {
+test "the settings of a new thread are four rows, with its location and device at the top" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(TEAM.replace("\"online\":false", "\"online\":true"))
@@ -143,8 +141,9 @@ test "the Space and the device of a new thread are in its settings, at the top" 
         t.tap("Thread settings")
         assert phone_sheets(t.h) == 1 && t.field().is_empty() && !t.shows("Archive thread") && !t.shows("Thread name") && !t.shows("Folder")
         let last: f32 = 0.0
-        for name in ["Space", "Device", "Agent", "Model", "Effort", "Access"] { assert t.top(name) > last && t.place(name).3 >= TOUCH; last = t.top(name) }
-        t.takes("Space", "Claims")
+        for name in ["Location", "Device", "Model", "Access"] { assert t.top(name) > last && t.place(name).3 >= TOUCH; last = t.top(name) }
+        for gone in ["Space", "Agent", "Effort"] { assert !t.shows(gone) }
+        t.takes("Location", "Claims")
         t.takes("Device", "MacBook Air")
         t.tap("Done")
         // Back to typing, with the page saying where it is now.
@@ -207,7 +206,7 @@ test "a new thread that is refused says why over the message, which is back" {
         t.write("And more")
         assert t.world("{\"host\":{\"notice\":\"Linux Box is busy\",\"failed\":$body}}")
         assert t.spots() == [(Place.New, "")] && phone_sheets(t.h) == 0 && t.shows(WELCOME) && !t.shows("Working")
-        assert t.draft() == "Find the receipts\n\nAnd more" && t.value("Effort") == "Low" && t.count("Linux Box is busy") == 1
+        assert t.draft() == "Find the receipts\n\nAnd more" && t.value("Model") == "Default (Opus), Claude Code, Low effort" && t.count("Linux Box is busy") == 1
         assert t.top("Linux Box is busy") > t.top(WELCOME) && t.top("Linux Box is busy") < t.top("Message") && t.place("Dismiss").3 >= TOUCH
         t.tap("Dismiss")
         assert !t.shows("Linux Box is busy")
@@ -319,10 +318,10 @@ test "everything in the composer is in reach at every width and text size, for a
             t.write("Find the receipts")
             t.send(ui.engine.EV_RESIZE, w * 16, 387 * 16, "")
             let row: Vec<(f32, f32, f32, f32)> = []
-            for name in ["Model", "Effort", "Access", "Stop", "Send"] {
+            for name in ["Model", "Access", "Stop", "Send"] {
                 let at = t.place(name)
-                // Effort is the one that can go, and only what runs can stop.
-                if at.2 == 0.0 { assert name == "Effort" || (name == "Stop" && !runs); continue }
+                // Only what runs can stop.
+                if at.2 == 0.0 { assert name == "Stop" && !runs; continue }
                 row.push(at)
             }
             for i in 0..row.len() {
@@ -330,9 +329,11 @@ test "everything in the composer is in reach at every width and text size, for a
                 let end = if i + 1 < row.len() { row[i + 1].0 } else { w.to_f32() - FOOT_SIDE }
                 if !(wide >= TOUCH && h >= TOUCH && x >= FOOT_SIDE && x + wide <= end && y == row[0].1 && y + h <= 387.0) { dbg("$w $scale $bold $runs $i $x $y $wide $h $end"); assert false }
             }
-            // The words that say what it runs as and may do are whole.
+            // What it runs on and what it may do stay readable. An effort that was picked is always there, another where it fits.
             let (model, access) = (t.words_at(t.place("Model")), t.words_at(t.place("Access")))
-            if model != ["Opus"] || access != ["Full access"] { dbg("$w $scale $bold $runs ${std.text.join(model, "|")} ${std.text.join(access, "|")}"); assert false }
+            let whole = if runs { model == ["Opus", " · High"] } else { model == ["Opus"] || model == ["Opus", " · Default"] }
+            if !whole || (access != ["Full access"] && access != ["Full"]) { dbg("$w $scale $bold $runs ${std.text.join(model, "|")} ${std.text.join(access, "|")}"); assert false }
+            assert t.value("Access") == "Full access, Never asks"
             let (_, top, _, high) = t.place("Message")
             assert high >= TOUCH && top + high <= row[0].1 && top >= bar_h(2.0)
             for name in ["Back", "Thread settings"] { let (x, y, wide, h) = t.place(name); assert wide >= TOUCH && h >= TOUCH && x >= 0.0 && x + wide <= w.to_f32() && y >= 0.0 }
@@ -341,14 +342,14 @@ test "everything in the composer is in reach at every width and text size, for a
     }
 }
 
-test "a phone wide enough shows the effort as well" {
+test "an effort nobody picked shows where there is room for it" {
     provide { ui.WindowHost } {
-        for w in [375i32, 390, 430] {
+        for (w, words) in [(320i32, "Opus"), (430, "Opus · Default")] {
             let t = Host.team()
             t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
             t.update(.NewThread)
             t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
-            assert t.shows("Effort") && t.place("Effort").1 == t.place("Model").1
+            assert std.text.join(t.words_at(t.place("Model")), "") == words && t.value("Model").ends_with("Default effort")
             assert phone_close(t.h)
         }
     }

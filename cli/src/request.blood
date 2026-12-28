@@ -2,6 +2,8 @@ namespace one.cli
 
 // A plugin's `ctx.device` call. Core sends it as a `request` and waits for the answer at `POST /relay/reply`.
 //
+// Terminals that people open in the Shell come the same way: see `RemotePty`.
+//
 // Nobody signs these, so this device takes them only on the terms it takes prompts typed in the Shell: from Core,
 // for its own owner, on a server its owner chose to trust (see `Device.allow_shell`).
 
@@ -28,8 +30,13 @@ fn read_request(from: str, text: str) -> Option<Request> fails { Failure } {
 }
 
 /// Runs a request and sends back how it went, now or once it's done. A refusal is an answer too, so the server doesn't
-/// wait for nothing.
+/// wait for nothing. Only what a person does in a terminal gets none, since the server doesn't wait for that.
 fn serve_request(d: Device, mut w: Work, connection: i64, r: Request) needs { Api, Hands, std.sys.Stdio } {
+    if has_word(PTY_NEWS, r.op) {
+        let done = try w.start_request(d, r, Asker.Plugin { request_id: "", op: "" })
+        if done is .Err(Failure { message }) { log("${r.op}: ${message}") }
+        return
+    }
     let to = Asker.Plugin { request_id: r.id.clone(), op: r.op.clone() }
     match try w.start_request(d, r, to) {
         .Ok(.None) => (),
@@ -49,6 +56,7 @@ fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> 
 /// Gives the answer as JSON, or `.None` when `finished_calls` will have it.
 fn Work.start_request(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str> needs { Hands } fails { Failure } {
     if is_too_late(r.expires_at_ms) { fail too_late() }
+    if d.shell_user.is_empty() && r.op.starts_with(PTY_OPS) { fail Failure { message: "this device doesn't open terminals from this server. Start it with --allow-shell-prompts to allow them." } }
     if d.shell_user.is_empty() { fail Failure { message: "this device doesn't take plugins' calls from this server. Start it with --allow-shell-prompts to allow them." } }
     if r.user_id != d.shell_user { fail Failure { message: "this device only takes plugins' calls for its owner" } }
     match r.op {
@@ -57,6 +65,10 @@ fn Work.start_request(mut w: Work, d: Device, r: Request, to: Asker) -> Option<s
             w.call_helper(text_at(r.args, "helper"), text_at(r.args, "method"), if params == "null" { "{}" } else { params }, r.expires_at_ms, to)?
             .None
         },
+        "device.pty.open" => .Some(w.open_remote_pty(d, r.args)?),
+        "device.pty.input" => { w.type_in_pty(r.args)?; .None },
+        "device.pty.resize" => { w.resize_remote_pty(r.args)?; .None },
+        "device.pty.close" => { w.end_remote_pty(text_at(r.args, "pty_id")); .None },
         "device.files.list" => .Some(list_files(d, text_at(r.args, "path"))?),
         "policy.allow_folder" => .Some("{\"ok\":true,\"folder\":${quoted(d.allow_folder(text_at(r.args, "path"))?)}}"),
         "repo.changes" | "repo.files" | "repo.read" | "repo.write" | "repo.commit" | "repo.fetch" | "repo.pull" | "repo.push" | "repo.discard" | "repo.worktree" | "repo.branches" | "repo.commits" | "repo.branch_diff" | "repo.show" | "repo.checkout" | "repo.worktree_remove" => w.start_repo(d, r, to)?,

@@ -1034,6 +1034,8 @@ fn App.draft_most(a: App) -> f32 { std.num.min(DRAFT_MAX_H, a.h - bar_h(a.text_s
 /// One line in the host's text view: its text, and 12 points over and under it.
 fn one_line_h(v: ui.View<Msg>) -> f32 { 24.0 + 20.0 * std.num.max(zoom(v), 1.0) }
 
+/// Whether what is typed only shows as dots.
+fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token || f == .GoogleSecret }
 /// Whether it looks for something in a list, and stands still over it.
 fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
 
@@ -1052,17 +1054,17 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, w
     // And a way to clear it at its end.
     let tail = if which.seeks() && ((on && which != .Search) || !text.is_empty()) { TOUCH } else { 0.0 }
     // Only whole dots, so none is cut at the edge.
-    let text = if which == .Secret || which == .Token { dots_in(text, w - 26.0, v.measure_text("••••••••", f) / 8.0) } else { text.clone() }
+    let text = if which.hides() { dots_in(text, w - 26.0, v.measure_text("••••••••", f) / 8.0) } else { text.clone() }
     let start = text[0..text.floor_char_boundary(std.num.min(text.len(), 600))].clone()
     let long = which == .Draft
     let shown = if long && !on { first_lines(wrap(start, w - 30.0, |t| v.measure_text(t, f)), FIELD_LINES) } else { "" }
     // On a card it is a hole in it. The composer draws its own box.
-    let hole = which == .Secret || which == .Reply
+    let hole = which == .Secret || which == .Reply || which == .GoogleId || which == .GoogleSecret
     let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
     v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
         press(mut v, label, look, 0, .Type { field: which })
         // Blood draws it as a button, so VoiceOver has to be told that this takes text. The host's own text view says so itself.
-        let holds = if text.is_empty() { "" } else if which == .Secret || which == .Token { "Filled in" } else { start.clone() }
+        let holds = if text.is_empty() { "" } else if which.hides() { "Filled in" } else { start.clone() }
         let says = if on { holds } else if holds.is_empty() { TEXT_FIELD.clone() } else { "$holds, $TEXT_FIELD" }
         if !says.is_empty() { v.describe(0, says) }
         if lead > 0.0 { v.row("glass", ui.Box { w: .Fill, h: one, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => { v.decorative(); icon(mut v, "i", "magnifyingglass", glass, T2) } } }
@@ -1141,8 +1143,8 @@ fn round_button(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: Optio
 }
 
 /// One setting in the composer. `said` is all of it for VoiceOver, `word` what there is room for. `mark` is the agent whose sign goes
-/// before that, and `opens` whether it has the arrow of a menu.
-struct Pill { slot: Slot, name: str, word: str, said: str, mark: str = "", opens: bool = true }
+/// before that, `effort` what goes after it, and `opens` whether it has the arrow of a menu.
+struct Pill { slot: Slot, name: str, word: str, said: str, mark: str = "", effort: str = "", opens: bool = true }
 const PILL_GAP: f32 = 4.0
 const PILL_PAD: f32 = 9.0
 const PILL_H: f32 = 30.0
@@ -1151,33 +1153,47 @@ const PILL_MARK: f32 = 15.0
 const PILL_ARROW: f32 = 13.0
 
 fn pill_font(v: ui.View<Msg>) -> f32 { up_to(v, 13.0, BAR_MOST) }
-fn pill_extra(v: ui.View<Msg>, x: Pill) -> f32 { PILL_PAD * 2.0 + (if x.mark.is_empty() { 0.0 } else { PILL_MARK * std.num.clamp(zoom(v), 1.0, BAR_MOST) + 5.0 }) + (if x.opens { PILL_ARROW } else { 0.0 }) }
-fn pill_w(mut v: ui.View<Msg>, x: Pill) -> f32 { std.num.max(v.measure_text(x.word, font(v, pill_font(v), ui.FACE_MEDIUM)) + 2.0 + pill_extra(v, x), TOUCH) }
+fn pill_extra(mut v: ui.View<Msg>, x: Pill) -> f32 {
+    let mark = if x.mark.is_empty() { 0.0 } else { PILL_MARK * std.num.clamp(zoom(v), 1.0, BAR_MOST) + 5.0 }
+    let effort = if x.effort.is_empty() { 0.0 } else { v.measure_text(after_model(x.effort), font(v, pill_font(v), ui.FACE_MEDIUM)) + 1.0 }
+    PILL_PAD * 2.0 + mark + effort + (if x.opens { PILL_ARROW } else { 0.0 })
+}
+fn pill_w(mut v: ui.View<Msg>, x: Pill) -> f32 { std.num.max(v.measure_text(x.word, font(v, pill_font(v), ui.FACE_MEDIUM)) + 2.0 + pill_extra(mut v, x), TOUCH) }
 
-/// The settings that people change most, as many as fit in `room`, or in `spare` more when nothing else helps: which model, how hard it thinks, and what it may do by itself. What it
-/// may do always shows in full. The effort goes first, and then the model gives way. The settings of the thread have all of them.
+/// What a thread runs on, in the same words wherever it shows. `effort` is empty when there is none to pick.
+struct Runs { model: str, effort: str, said: str }
+fn App.runs(a: App, s: Thread) -> Runs {
+    let choices = model_choices(a, s.driver, s.device)
+    let full = match choices.find_index({ c => c.id == s.model }) { .Some(i) => choices[i].name.clone(), .None => s.model.clone() }
+    let word = if s.model.is_empty() { usual_model(a, s.driver, s.device) } else { full.clone() }
+    // While its computer hasn't said which models it has, an effort that is set still shows.
+    let thinks = !a.efforts(s.driver, s.device, s.model).is_empty() || (!s.effort.is_empty() && a.models(s.driver, s.device).is_empty())
+    Runs {
+        model: if word.is_empty() { driver_label(s.driver) } else { brief_model(s.driver, word) }
+        effort: if thinks { effort_word(s.effort) } else { "" }
+        said: "$full, ${driver_label(s.driver)}${if thinks { ", ${effort_label(s.effort)} effort" } else { "" }}"
+    }
+}
+fn after_model(effort: str) -> str { " · $effort" }
+
+/// The two settings that people change most, in `room`, or in `spare` more when nothing else helps: what it runs on, and what it
+/// may do by itself. An effort that was picked always shows. When there is no room, first the arrow goes, then what it may do gets a
+/// shorter word, then the agent's mark goes, and only then the name of the model is cut.
 fn pills(a: App, mut v: ui.View<Msg>, s: Thread, room: f32, spare: f32, on: bool) {
     let (mode, modes) = a.thread_picks(s, .Mode)
     let note = match modes.find_index({ c => c.id == mode }) { .Some(i) => modes[i].note.clone(), .None => "" }
     let access = Pill { slot: .Mode, name: "Access", word: mode_word(mode), said: if note.is_empty() { mode_label(mode) } else { "${mode_label(mode)}, $note" }, opens: false }
-    let models = a.thread_picks(s, .Model).1
-    let model = match models.find_index({ c => c.id == s.model }) { .Some(i) => models[i].name.clone(), .None => s.model.clone() }
-    let word = if s.model.is_empty() { usual_model(a, s.driver, s.device) } else { model.clone() }
-    let which = Pill { slot: .Model, name: "Model", word: if word.is_empty() { driver_label(s.driver) } else { brief_model(s.driver, word) }, said: "$model, ${driver_label(s.driver)}", mark: s.driver.clone() }
-    let effort = Pill { slot: .Effort, name: "Effort", word: effort_word(s.effort), said: effort_label(s.effort) }
+    let runs = a.runs(s)
+    let which = Pill { slot: .Model, name: "Model", word: runs.model.clone(), said: runs.said.clone(), mark: s.driver.clone(), effort: runs.effort.clone() }
     let left = room - pill_w(mut v, access) - PILL_GAP
-    let thinks = a.thread_picks(s, .Effort).1.len() > 2
-    // The arrows are the first to go, from all of them at once.
-    let both = pill_w(mut v, which) + PILL_GAP + pill_w(mut v, effort)
-    if thinks && both > left { which.opens = false; effort.opens = false; if both - PILL_ARROW * 2.0 > left { thinks = false; which.opens = true } }
-    if !thinks && pill_w(mut v, which) > left { which.opens = false }
-    // At the largest text on the smallest phone the name of the model goes before all else but the access.
+    if s.effort.is_empty() && pill_w(mut v, which) > left { which.effort = "" }
+    if pill_w(mut v, which) > left { which.opens = false }
     if pill_w(mut v, which) > left { left += spare }
+    if pill_w(mut v, which) > left { left += pill_w(mut v, access); access.word = mode_brief(mode); left -= pill_w(mut v, access) }
     if pill_w(mut v, which) > left { which.mark = "" }
     let wide = std.num.min(pill_w(mut v, which), left)
     pill(mut v, which, wide, on)
-    if thinks { v.spacer("g1", px(PILL_GAP), px(1.0)); pill(mut v, effort, pill_w(mut v, effort), on) }
-    v.spacer("g2", px(PILL_GAP), px(1.0))
+    v.spacer("gap", px(PILL_GAP), px(1.0))
     pill(mut v, access, pill_w(mut v, access), on)
 }
 
@@ -1192,7 +1208,8 @@ fn pill(mut v: ui.View<Msg>, x: Pill, w: f32, on: bool) {
             let st = v.style(ui.Style { radius: PILL_H * z / 2.0, bg: .Some(tone(SEL)), border_w: if is_sharp(v) { 1.0 } else { 0.0 }, border: .Some(shade(v, RIM)) })
             v.row("in", ui.Box { style: st, w: .Fill, h: px(PILL_H * z), align: .Center, justify: .Center }) { mut v =>
                 if !x.mark.is_empty() { provider_icon(mut v, "p", x.mark, PILL_MARK * z); v.spacer("a", px(5.0), px(1.0)) }
-                line(mut v, "t", x.word, std.num.max(w - pill_extra(v, x), 0.0), if on { T1 } else { T2 }, pill_font(v), ui.FACE_MEDIUM)
+                line(mut v, "t", x.word, std.num.max(w - pill_extra(mut v, x), 0.0), if on { T1 } else { T2 }, pill_font(v), ui.FACE_MEDIUM)
+                if !x.effort.is_empty() { say(mut v, "e", after_model(x.effort), T2, pill_font(v), ui.FACE_MEDIUM) }
                 if x.opens { v.spacer("b", px(4.0), px(1.0)); icon(mut v, "c", "chevron.down", 9.0, EDGE) }
             }
         }
@@ -1201,7 +1218,8 @@ fn pill(mut v: ui.View<Msg>, x: Pill, w: f32, on: bool) {
 
 /// The shortest words for these that still say what they do.
 fn mode_word(mode: str) -> str { match mode { "auto-accept-edits" => "Accept edits", "approval-required" => "Ask", "" => mode_label(DEFAULT_MODE), _ => mode_label(mode) } }
-fn effort_word(effort: str) -> str { match effort { "" => "Effort", "medium" => "Med", "xhigh" => "Extra", _ => effort_label(effort) } }
+fn mode_brief(mode: str) -> str { match mode { "full-access" => "Full", "auto-accept-edits" => "Edits", _ => mode_word(mode) } }
+fn effort_word(effort: str) -> str { match effort { "medium" => "Med", "xhigh" => "Extra", _ => effort_label(effort) } }
 
 // --- Sheets ---
 
@@ -1210,7 +1228,7 @@ struct Choice { id: str, name: str, note: str, symbol: str = "" }
 /// What people call a choice that is not in the list any more, such as an agent that its device lost.
 fn App.word_for(a: App, slot: Slot, id: str) -> str {
     if id.is_empty() { return "Default" }
-    match slot { .Driver => driver_label(id), .Mode => mode_label(id), .Effort => effort_label(id), .Device => a.world.device_name(id), _ => id.clone() }
+    match slot { .Driver => driver_label(id), .Mode => mode_label(id), .Device => a.world.device_name(id), _ => id.clone() }
 }
 
 /// Where a setting stands, for the menu of its choices.
@@ -1232,8 +1250,36 @@ fn choice(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, w: f32, on: bool =
             v.space()
             if slot == .Driver { provider_icon(mut v, "p", now) }
             line(mut v, "v", shown, w - 40.0 - (if slot == .Driver { ROW_ICON + 8.0 } else { 0.0 }) - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)), T2, BODY)
-            // Where a Thing can go is a sheet of its own, and so are the models.
-            if slot == .Model || (slot == .Workspace && a.sheet == .Closed) { icon(mut v, "c", "chevron.right", 12.0, EDGE) } else { arrows(mut v) }
+            // Where something that is there already can go is a sheet of its own.
+            if a.moves_by(slot) { icon(mut v, "c", "chevron.right", 12.0, EDGE) } else { arrows(mut v) }
+        }
+    }
+}
+
+/// What the thread runs on, which opens the sheet for models. The value goes under its name when there is no room next to it.
+fn runs_row(a: App, mut v: ui.View<Msg>, s: Thread, w: f32) {
+    let runs = a.runs(s)
+    let effort = if runs.effort.is_empty() { "" } else { after_model(runs.effort) }
+    let after = v.measure_text(effort, font(v, BODY)) + 1.0
+    let around = ROW_ICON + 8.0 + after + 8.0 + 12.0
+    let beside = w - v.measure_text("Model", font(v, BODY, ui.FACE_MEDIUM)) - 16.0
+    let fits = around + v.measure_text(runs.model, font(v, BODY)) + 1.0 <= beside
+    v.stack("set-Model", ui.Box { w: .Fill, h: tall(v, if fits { 54.0 } else { 76.0 }) }) { mut v =>
+        press(mut v, "Model", ui.Style { pressed_bg: .Some(tone(SEL)) }, 0, .Pick { slot: .Model })
+        v.describe(0, runs.said)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 4.0, justify: .Center }) { mut v =>
+            v.decorative()
+            if !fits { say(mut v, "n", "Model", T1, BODY, ui.FACE_MEDIUM) }
+            v.row("in", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                if fits { say(mut v, "n", "Model", T1, BODY, ui.FACE_MEDIUM); v.space() }
+                provider_icon(mut v, "p", s.driver)
+                v.spacer("a", px(8.0), px(1.0))
+                line(mut v, "v", runs.model, std.num.max((if fits { beside } else { w }) - around, 0.0), T2)
+                if !effort.is_empty() { say(mut v, "e", effort, T2) }
+                if !fits { v.space() }
+                v.spacer("b", px(8.0), px(1.0))
+                icon(mut v, "c", "chevron.right", 12.0, EDGE)
+            }
         }
     }
 }
@@ -1362,9 +1408,6 @@ const CHIP_H: f32 = 52.0
 
 // --- Models ---
 
-/// Whether any agent there has models to pick from.
-fn App.has_models(a: App, device: str) -> bool { a.drivers(device).any({ d => !a.models(d, device).is_empty() }) }
-
 /// One line of the sheet for models. An empty `id` is the agent's default, which can't be a favorite.
 struct ModelRow { driver: str, id: str, name: str }
 /// The favorites, which have no `driver`, or the models of one agent.
@@ -1405,12 +1448,60 @@ fn best_first(found: Vec<(u64, ModelRow)>) -> Vec<ModelRow> {
     out
 }
 
-/// Every model of every agent, with a search over them.
+/// How hard the model thinks that is set now, over the list of them. A tap counts at once and leaves the sheet open, so that a
+/// model can follow. It has as many lines as its words need.
+fn effort_strip(a: App, mut v: ui.View<Msg>, w: f32) {
+    let (now, choices) = a.picks(.Effort)
+    if choices.len() < 2 { return }
+    let size = up_to(v, 13.0, BAR_MOST)
+    let need = [std.num.max(v.measure_text(effort_word(c.id), font(v, size, ui.FACE_SEMIBOLD)) + 14.0, TOUCH) for c in choices]
+    let n = choices.len()
+    let lines: u64 = 1
+    while lines < n && !rows_fit(need, (n + lines - 1) / lines, w) { lines += 1 }
+    let each = (n + lines - 1) / lines
+    v.col("effort", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: SIDE, top: 2.0, right: SIDE, bottom: 6.0 } }) { mut v =>
+        say(mut v, "cap", "Effort", T2, up_to(v, 13.0, BAR_MOST), ui.FACE_MEDIUM)
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(FILL)) })
+        v.col("strip", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+            for l in 0..lines { v.row_ix(l, ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+                let (from, end) = (l * each, std.num.min((l + 1) * each, n))
+                let taken: f32 = 0.0
+                for i in from..end { taken += need[i] }
+                let more = (w - taken) / (end - from).to_f32()
+                for i in from..end { effort_cell(mut v, choices[i], choices[i].id == now, need[i] + more, size) }
+            } }
+        }
+    }
+}
+fn rows_fit(need: Vec<f32>, each: u64, w: f32) -> bool {
+    let used: f32 = 0.0
+    for i in 0..need.len() {
+        if i % each == 0 { used = 0.0 }
+        used += need[i]
+        if used > w { return false }
+    }
+    true
+}
+fn effort_cell(mut v: ui.View<Msg>, c: Choice, on: bool, w: f32, size: f32) {
+    v.stack("effort-${c.id}", ui.Box { w: px(w), h: .Fill, pad: ui.Insets.zero() }) { mut v =>
+        press(mut v, "${c.name} effort", ui.Style { radius: 12.0 }, if on { ui.SELECTED } else { 0u8 }, .Choose { slot: .Effort, id: c.id.clone() })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { radius: 9.0, bg: .Some(tone(FILL3, if on { 1.0 } else { 0.0 })) })
+            v.row("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", effort_word(c.id), if on { T1 } else { T2 }, size, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }) }
+        }
+    }
+}
+
+/// What a thread runs on: how hard it thinks, and every model of every agent with a search over them. A tap on a model takes it and
+/// goes back.
 fn models_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     let (driver, model, _) = a.model_now()
-    sheet_head(a, mut v, "Model", "", Act { word: "Cancel", msg: .Back })
+    sheet_head(a, mut v, "Model", "", Act { word: "Done", msg: .Back })
     find_field(a, mut v, "Search models", w)
+    // A search needs the room over the keyboard for what it finds.
+    if a.typing != .Find { effort_strip(a, mut v, w) }
     v.scroll("models", list_box(a)) { mut v =>
         let groups = a.model_groups()
         if groups.is_empty() { none_yet(mut v, "Nothing matches"); return }
@@ -1718,22 +1809,18 @@ fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Thread) {
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(FILL)), pad: ui.Insets.xy(CARD, 0.0) })
         v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             let w = w - CARD * 2.0
-            let rows: Vec<(Slot, str)> = []
-            if fresh { rows.push((.Workspace, "Space")) }
-            if !a.world.computers().is_empty() { rows.push((.Device, "Device")) }
-            rows.push((.Driver, "Agent"))
-            if a.has_models(s.device) || !s.model.is_empty() { rows.push((.Model, "Model")) }
-            if a.picks(.Effort).1.len() > 1 { rows.push((.Effort, "Effort")) }
-            rows.push((.Mode, "Access"))
-            for i in 0..rows.len() { if i > 0 { rule(mut v, "r$i", FILL3) }; choice(a, mut v, rows[i].0, rows[i].1, w) }
+            choice(a, mut v, .Workspace, "Location", w)
+            rule(mut v, "r1", FILL3)
+            if !a.world.computers().is_empty() { choice(a, mut v, .Device, "Device", w); rule(mut v, "r2", FILL3) }
+            runs_row(a, mut v, s, w)
+            rule(mut v, "r3", FILL3)
+            choice(a, mut v, .Mode, "Access", w)
         }
-        if fresh && s.cwd.is_empty() { return }
-        v.spacer("gap1", px(1.0), px(16.0))
-        if fresh { v.col("folder", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => detail(mut v, "Folder", home_path(s.cwd), w - CARD * 2.0) }; return }
-        v.col("where", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            detail(mut v, "Space", a.world.path(s.workspace), w - CARD * 2.0)
-            if !s.cwd.is_empty() { rule(mut v, "r", FILL3); detail(mut v, "Runs in", s.cwd, w - CARD * 2.0) }
+        if !s.cwd.is_empty() {
+            v.spacer("gap1", px(1.0), px(16.0))
+            v.col("folder", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => if fresh { detail(mut v, "Folder", home_path(s.cwd), w - CARD * 2.0) } else { detail(mut v, "Runs in", s.cwd, w - CARD * 2.0) } }
         }
+        if fresh { return }
         v.spacer("gap2", px(1.0), px(16.0))
         v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "archive", "Archive thread", .Archive, BAD) }
     }

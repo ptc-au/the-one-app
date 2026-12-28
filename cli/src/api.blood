@@ -8,15 +8,18 @@ service Api {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure }
 }
 
-/// Waits at the server for a device's commands. Its own service, since it runs on another thread than all else.
+/// What a device does with its server on threads of their own, so that the loop never waits for it.
 shareable service Mail {
-    /// The answer comes with the first command, or after `wait_ms` without one.
+    /// Waits for a device's commands. The answer comes with the first one, or after `wait_ms` without one.
     fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure }
+    /// Sends what a person's terminal printed.
+    fn push(body: str) -> Reply fails { Failure }
 }
 
 layer LiveApi(move server: str, move token: str): Api, Mail needs { http.Client } {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { send_live(server, token, method, path, body, http.ClientTimeout.default())? }
     fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure } { send_live(server, token, .Get, poll_path(device_id, connection, wait_ms), "", poll_timeout(wait_ms))? }
+    fn push(body: str) -> Reply fails { Failure } { send_live(server, token, .Post, "/relay/pty", body, http.ClientTimeout.default())? }
 }
 
 fn poll_path(device_id: str, connection: i64, wait_ms: u64) -> str { "/relay/poll/${device_id}?connection=${connection}&wait=${wait_ms}" }

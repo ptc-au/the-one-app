@@ -25,7 +25,7 @@ pub const T2: u32 = 0xa0a0a0
 /// The third ink. Too faint on `FILL`.
 pub const EDGE: u32 = 0x858585
 pub const BAD: u32 = 0xf2857b
-/// Lines added. Never "all good".
+/// Lines added, and an account that is connected. Nothing else says "all good".
 pub const GOOD: u32 = 0x7cc596
 /// Links, and the status words that say something waits for a person.
 pub const BLUE: u32 = 0x60a5fa
@@ -268,17 +268,17 @@ pub fn switch_row(mut v: ui.View<Msg>, name: str, spoken: str, under: str, lit: 
     }
 }
 
-@derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
+@derive(Copy, Eq) pub enum Weight { Main, Accent, Plain, Danger }
 
-/// A button's fill, its fill under a finger, and its words. A main one that can't be pressed is darker than a plain one
+/// A button's fill, its fill under a finger, and its words. `Accent` is a main one that goes to another service. A main one that can't be pressed is darker than a plain one
 /// that can, with an edge around it, so it is still a button on a card.
 fn colours(weight: Weight, on: bool = true) -> (u32, u32, u32) {
-    if !on { return if weight == .Main { (BUBBLE, BUBBLE, EDGE) } else { (FILL, FILL, T2) } }
-    match weight { .Main => (T1, 0xc8c8c8, BG), .Plain => (FILL, FILL3, T1), .Danger => (FILL, FILL3, BAD) }
+    if !on { return if weight == .Main || weight == .Accent { (BUBBLE, BUBBLE, EDGE) } else { (FILL, FILL, T2) } }
+    match weight { .Main => (T1, 0xc8c8c8, BG), .Accent => (BLUE, 0x4a8be0, BG), .Plain => (FILL, FILL3, T1), .Danger => (FILL, FILL3, BAD) }
 }
 
 /// The edge around a button, which only a main one that can't be pressed has.
-fn edge_of(weight: Weight, on: bool) -> f32 { if weight == .Main && !on { 1.0 } else { 0.0 } }
+fn edge_of(weight: Weight, on: bool) -> f32 { if (weight == .Main || weight == .Accent) && !on { 1.0 } else { 0.0 } }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg, on: bool = true) {
     let (bg, over, fg) = colours(weight, on)
@@ -324,8 +324,8 @@ pub fn card_row(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u
 
 /// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
 /// `spoken` is what VoiceOver reads when the label alone isn't clear. `lit` is under 1 for one that can be pressed in a
-/// moment: it has its own colours by then, only dimmer, and takes no taps yet.
-pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0, why: str = "") {
+/// moment: it has its own colours by then, only dimmer, and takes no taps yet. A label wider than `room` gets smaller, unless that is 0.
+pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0, why: str = "", room: f32 = 0.0) {
     let (bg, over, fg) = colours(weight, on)
     let dim = on && lit < 1.0
     let fill = if dim && weight == .Main { mix(bg, lit) } else { tone(bg) }
@@ -335,7 +335,10 @@ pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Ms
         if !why.is_empty() { v.describe(0, why) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let st = v.style(ui.Style { color: .Some(ink), font: font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD) })
+            let size = up_to(v, BODY, BUTTON_MOST)
+            let wide = v.measure_text(label, font(v, size, ui.FACE_SEMIBOLD))
+            if room > 0.0 && wide > room { size *= room / wide }
+            let st = v.style(ui.Style { color: .Some(ink), font: font(v, size, ui.FACE_SEMIBOLD) })
             v.text("t", label, st)
         }
     }

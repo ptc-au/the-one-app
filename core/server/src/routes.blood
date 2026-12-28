@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 72] = [
+priv const ROUTES: [str; 78] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -60,6 +60,12 @@ priv const ROUTES: [str; 72] = [
     "POST /relay/live",
     "POST /relay/catalog",
     "POST /relay/places",
+    "POST /relay/pty",
+    "POST /api/shell/pty/open",
+    "POST /api/shell/pty/input",
+    "POST /api/shell/pty/resize",
+    "POST /api/shell/pty/close",
+    "GET /api/shell/pty/read",
     "GET /fonts/{name}",
     "GET /signin",
     "GET /invite",
@@ -120,7 +126,11 @@ priv fn offset_in(req: http.Request) -> Option<i64> {
 
 /// Whether a route never waits for a plugin, a device or a website. What a device needs for its answer must be here,
 /// or a pool full of calls that wait for devices would keep the answers out.
-priv fn is_quick(route: str) -> bool { route == "GET /health" || route.contains(" /relay/") }
+priv fn is_quick(route: str) -> bool {
+    route == "GET /health" || route.contains(" /relay/")
+        // So that typing in a terminal never waits for a worker.
+        || route == "POST /api/shell/pty/input" || route == "POST /api/shell/pty/resize" || route == "POST /api/shell/pty/close"
+}
 
 priv fn method_named(name: str) -> http.Method {
     match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, "OPTIONS" => .Options, _ => .Get }
@@ -152,6 +162,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "GET /api/oauth/google/start" => google_start(app, req)?,
         "GET /api/oauth/google/callback" => google_callback(app, req)?,
         "POST /relay/reply" => relay_reply(app, req)?,
+        "POST /api/shell/pty/open" => open_pty(app, req)?,
         "GET /api/shell/snapshot" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
             snapshot(app, who, req)?
@@ -229,6 +240,12 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /relay/live" => c.relay_live(req)?,
         "POST /relay/catalog" => c.relay_catalog(req)?,
         "POST /relay/places" => c.relay_places(req)?,
+        "POST /relay/pty" => c.relay_pty(req)?,
+        "POST /api/shell/pty/input" => c.type_in_pty(req)?,
+        "POST /api/shell/pty/resize" => c.resize_pty(req)?,
+        "POST /api/shell/pty/close" => c.close_pty(req)?,
+        // On a real server `LongPolls` answers this one.
+        "GET /api/shell/pty/read" => c.read_pty(req, true)? ?? done(),
         "GET /api/shell/thread/{id}/message/{seq}" => c.thread_message(req)?,
         "POST /api/threads/{id}/rewind" => c.rewind_thread(req)?,
         "GET /api/shell/blood-ui" => c.blood_ui_source(req)?,

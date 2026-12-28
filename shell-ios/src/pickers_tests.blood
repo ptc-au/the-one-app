@@ -45,12 +45,12 @@ test "the sheet for models has every agent with its mark, and a search over all 
         assert t.shows("GPT X")
         // Another agent's model brings its agent along, and the message is as it was.
         t.tap("GPT X")
-        assert t.value("Model") == "GPT X, Codex" && t.field().contains("Message")
+        assert t.value("Model") == "GPT X, Codex, Default effort" && t.field().contains("Message")
         // What was typed there is gone the next time, and it was never the search of the first page.
         t.tap("Model")
         assert t.typed("Search models").is_empty() && t.shows("Gemini Pro")
-        t.tap("Cancel")
-        assert t.shows("Send") && t.value("Model") == "GPT X, Codex"
+        t.tap("Done")
+        assert t.shows("Send") && t.value("Model") == "GPT X, Codex, Default effort"
         assert phone_close(t.h)
     }
 }
@@ -85,29 +85,28 @@ test "each agent keeps its own model and effort for a new thread" {
         t.tap("Thread settings")
         t.takes("Model", "Claude Opus 5.6")
         t.takes("Effort", "High")
-        t.takes("Agent", "Codex")
-        assert t.value("Model") == "Default" && !t.shows("Effort")
         t.takes("Model", "GPT X")
+        assert t.value("Model") == "GPT X, Codex, Default effort"
         t.takes("Effort", "Low")
-        t.takes("Agent", "Claude Code")
-        assert t.value("Model") == "Claude Opus 5.6" && t.value("Effort") == "High"
-        t.takes("Agent", "Codex")
-        assert t.value("Model") == "GPT X" && t.value("Effort") == "Low"
+        t.takes("Model", "Claude Opus 5.6")
+        assert t.value("Model") == "Claude Opus 5.6, Claude Code, High effort"
+        t.takes("Model", "GPT X")
+        assert t.value("Model") == "GPT X, Codex, Low effort"
         // It is still so after a restart, which leaves the page as it was. A model that is gone since is left out.
         let saved = t.saved()
         let again = Host.agents(saved)
         again.tap("Thread settings")
-        assert again.value("Agent") == "Codex" && again.value("Model") == "GPT X" && again.value("Effort") == "Low"
-        again.takes("Agent", "Claude Code")
-        assert again.value("Agent") == "Claude Code" && again.value("Model") == "Claude Opus 5.6" && again.value("Effort") == "High"
+        assert again.value("Model") == "GPT X, Codex, Low effort"
+        again.takes("Model", "Claude Opus 5.6")
+        assert again.value("Model") == "Claude Opus 5.6, Claude Code, High effort"
         again.tap("Done")
         again.tap("Back")
         assert again.world(agents().replace("\"opus\"", "\"opus-2\""))
         again.creates(0)
         again.tap("Thread settings")
-        assert again.value("Model") == "Default (Claude Opus 5.6)"
+        assert again.value("Model") == "Default (Claude Opus 5.6), Claude Code, High effort"
         // The default takes it back.
-        again.takes("Agent", "Codex")
+        again.takes("Model", "GPT X")
         again.tap("Model")
         again.tap("Search models")
         again.write("codex")
@@ -117,7 +116,7 @@ test "each agent keeps its own model and effort for a new thread" {
     }
 }
 
-test "an open thread gets its model back when it goes back to an agent" {
+test "an open thread gets its effort back when it goes back to an agent" {
     provide { ui.WindowHost } {
         let t = Host.agents()
         t.tap("Plan")
@@ -128,30 +127,133 @@ test "an open thread gets its model back when it goes back to an agent" {
         assert t.action().contains("\"effort\":\"high\"")
         // One of another agent is one change, so the server never has a model without its agent.
         t.takes("Model", "GPT X")
-        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"codex\",\"model\":\"gpt-x\"}" && t.action().is_empty() && t.value("Agent") == "Codex"
-        t.takes("Agent", "Claude Code")
-        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"claude-code\",\"model\":\"opus\",\"effort\":\"high\"}" && t.value("Model") == "Claude Opus 5.6"
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"codex\",\"model\":\"gpt-x\"}" && t.action().is_empty() && t.value("Model") == "GPT X, Codex, Default effort"
+        t.takes("Model", "Claude Opus 5.6")
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"claude-code\",\"model\":\"opus\",\"effort\":\"high\"}" && t.value("Model") == "Claude Opus 5.6, Claude Code, High effort"
         // The one it has already asks nothing.
         t.takes("Model", "Claude Opus 5.6")
-        t.takes("Agent", "Claude Code")
-        assert t.action().is_empty() && t.value("Model") == "Claude Opus 5.6"
+        assert t.action().is_empty() && t.value("Model") == "Claude Opus 5.6, Claude Code, High effort"
+        // One that can't think any harder takes the effort away in the same change, as the server would keep it.
+        t.takes("Model", "Claude Haiku 5.5")
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"model\":\"haiku\",\"effort\":\"\"}" && t.value("Model") == "Claude Haiku 5.5, Claude Code"
         assert phone_close(t.h)
-        // What it had before this phone ever set it comes back as well.
+        // The effort it had before this phone ever set it comes back as well.
         let t = Host.agents()
-        assert t.world(agents().replace("STATUS", "idle").replace("\"title\":\"Plan\",", "\"title\":\"Plan\",\"model\":\"haiku\","))
+        assert t.world(agents().replace("STATUS", "idle").replace("\"title\":\"Plan\",", "\"title\":\"Plan\",\"model\":\"opus\",\"effort\":\"low\","))
         t.tap("Plan")
         t.tap("Thread settings")
-        t.takes("Agent", "Codex")
-        t.takes("Agent", "Claude Code")
-        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"codex\"}" && t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"claude-code\",\"model\":\"haiku\"}"
+        t.takes("Model", "GPT Y")
+        t.takes("Model", "Claude Opus 5.6")
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"codex\",\"model\":\"gpt-y\"}" && t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"claude-code\",\"model\":\"opus\",\"effort\":\"low\"}"
         assert phone_close(t.h)
         // Not while a turn runs, and then nothing is remembered either.
         let t = Host.agents("", "running")
         t.tap("Plan")
         t.tap("Thread settings")
         t.takes("Model", "GPT X")
-        assert t.action().is_empty() && t.shows("Stop the turn first") && t.value("Agent") == "Claude Code" && t.saved().contains("\"preferences\":[]")
+        assert t.action().is_empty() && t.shows("Stop the turn first") && t.value("Model") == "Default (Claude Opus 5.6), Claude Code, Default effort" && t.saved().contains("\"preferences\":[]")
         assert phone_close(t.h)
+    }
+}
+
+test "one sheet sets the agent, model and effort, from the composer and from the settings" {
+    provide { ui.WindowHost } {
+        for open in [false, true] { for from_settings in [false, true] {
+            let t = Host.agents()
+            if open { t.tap("Plan") } else { t.creates(0) }
+            if from_settings { t.tap("Thread settings") }
+            let under = if from_settings { 1 } else { 0 }
+            t.tap("Model")
+            // The effort of what is set now is over the models. A tap on one counts at once and leaves the sheet open.
+            assert phone_sheets(t.h) == under + 1 && t.chosen("Default effort") && t.top("Search models") < t.top("Low effort") && t.top("Low effort") < t.top("Claude Opus 5.6")
+            t.tap("High effort")
+            assert phone_sheets(t.h) == under + 1 && t.chosen("High effort") && !t.chosen("Default effort")
+            if open { assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"effort\":\"high\"}" }
+            // A tap on a model brings its agent and goes back.
+            t.tap("GPT X")
+            assert phone_sheets(t.h) == under && t.value("Model") == "GPT X, Codex, Default effort" && t.has_icon("one-provider-codex", "native")
+            if open { assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"driver\":\"codex\",\"model\":\"gpt-x\"}" }
+            t.tap("Model")
+            t.tap("Low effort")
+            t.tap("Done")
+            assert phone_sheets(t.h) == under && t.value("Model") == "GPT X, Codex, Low effort"
+            if open { assert t.action() == "{\"action\":\"thread.set\",\"id\":\"t\",\"effort\":\"low\"}" }
+            // A model without efforts has none to pick, and says nothing about it.
+            t.takes("Model", "Zen 3")
+            assert t.value("Model") == "Zen 3, OpenCode"
+            t.tap("Model")
+            assert !t.shows("Default effort") && !t.shows("Effort")
+            assert phone_close(t.h)
+        } }
+    }
+}
+
+test "the search for a model has the room of the efforts" {
+    provide { ui.WindowHost } {
+        let t = Host.agents()
+        t.creates(0)
+        t.tap("Model")
+        assert t.shows("High effort")
+        t.tap("Search models")
+        assert !t.shows("High effort") && t.shows("GPT X")
+        assert phone_close(t.h)
+    }
+}
+
+test "the settings of a thread are four rows, and its location opens the places it can go" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Read me")
+        t.tap("Thread settings")
+        let last: f32 = 0.0
+        for name in ["Location", "Device", "Model", "Access"] { assert t.top(name) > last && t.place(name).3 >= TOUCH; last = t.top(name) }
+        for gone in ["Space", "Agent", "Effort"] { assert !t.shows(gone) }
+        assert t.value("Location") == "Home"
+        t.tap("Location")
+        assert phone_sheets(t.h) == 2 && t.url().is_empty() && t.shows("Move 'Read me'")
+        t.tap("Cancel")
+        assert phone_sheets(t.h) == 1 && t.shows("Archive thread") && t.action().is_empty()
+        t.tap("Location")
+        t.tap("Claims")
+        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"doc\",\"workspace\":\"claims\"}" && phone_sheets(t.h) == 1 && t.value("Location") == "Claims"
+        assert phone_close(t.h)
+    }
+}
+
+test "every effort, and the settings, are in reach at every width and text size" {
+    provide { ui.WindowHost } {
+        let ids = ["low", "medium", "high", "xhigh", "max"]
+        let names = ["Default effort", "Low effort", "Medium effort", "High effort", "Extra high effort", "Max effort"]
+        let words = ["Default", "Low", "Med", "High", "Extra", "Max"]
+        let all = std.text.join(["\"$x\"" for x in ids], ",")
+        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for bold in [false, true] {
+            let t = Host.agents()
+            t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
+            assert t.world(agents().replace("STATUS", "idle").replace("[\"low\",\"high\"]", "[$all]")) && t.world("{\"host\":{\"text_scale\":$scale,\"bold\":$bold}}")
+            t.creates(0)
+            t.tap("Thread settings")
+            for name in ["Location", "Device", "Model", "Access", "Done"] {
+                let (x, y, wide, h) = t.place(name)
+                assert wide >= TOUCH && h >= TOUCH && x >= 0.0 && x + wide <= w.to_f32() && y >= 0.0 && y + h <= 667.0
+            }
+            t.tap("Model")
+            t.tap("Extra high effort")
+            let end = (0.0f32, 0.0f32)
+            for i in 0..names.len() {
+                let (x, y, wide, h) = t.place(names[i])
+                // One after the other, on as many lines as it takes, and none of them cut.
+                assert wide >= TOUCH && h >= TOUCH && x >= SIDE - 0.5 && x + wide <= w.to_f32() - SIDE + 0.5 && (y > end.1 || x >= end.0 - 0.5)
+                assert t.words_at((x, y, wide, h)) == [words[i].clone()]
+                end = (x + wide, y)
+            }
+            // The models still have most of the sheet.
+            assert end.1 + TOUCH <= 667.0 / 2.0
+            t.tap("Done")
+            assert t.value("Model").ends_with("Extra high effort") && t.place("Model").3 >= TOUCH
+            let shown = t.words_at(t.place("Model"))
+            assert shown[shown.len() - 1] == " · Extra"
+            assert phone_close(t.h)
+        } } }
     }
 }
 

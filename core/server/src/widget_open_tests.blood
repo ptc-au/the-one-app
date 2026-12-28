@@ -1,0 +1,45 @@
+namespace one.core.server
+
+priv fn tap_thing(token: str, widget: str, to: str) -> Reply needs { http.App } {
+    post("/api/shell/action", token, "{\"action\":\"widget.action\",\"id\":${quoted(widget)},\"tap\":${quoted("thing:${to}")}}")
+}
+
+test "a widget's button opens the Thing it's connected to, for those who may see it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let seen = snap(owner)
+                let widget = id_of(find(seen, "things", "name", "Welcome"))
+                let account = id_of(find(seen, "things", "name", "Made here"))
+                let sam = join(owner, id_of(find(seen, "workspaces", "name", "ptc")), "member", "sam@example.com")
+
+                // By the connection's name, and by the Thing's id.
+                for to in ["key", account.clone()] {
+                    let got = tap_thing(owner, widget, to)
+                    assert got.status == 200 && got.text == "{\"ok\":true,\"open\":null,\"open_thing\":${quoted(account)}}"
+                }
+                // A button that opens nothing.
+                assert post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(widget)},\"tap\":\"go\"}").text == "{\"ok\":true,\"open\":null,\"open_thing\":null}"
+
+                let missing = tap_thing(owner, widget, "nope")
+                assert missing.status == 404 && missing.text.contains("nothing is connected as 'nope'")
+
+                // Sam may press the button, but may not see what it's connected to.
+                assert tap_thing(sam, widget, "key").status == 404
+                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(widget)},\"name\":\"sam\",\"role\":\"viewer\"}").status == 200
+                assert post("/api/shell/action", sam, "{\"action\":\"widget.action\",\"id\":${quoted(widget)},\"tap\":\"go\"}").status == 200
+                for to in ["key", account.clone()] {
+                    let got = tap_thing(sam, widget, to)
+                    assert got.status == 404 && !got.text.contains("Made here")
+                }
+                assert post("/api/shell/action", owner, "{\"action\":\"share.set\",\"id\":${quoted(account)},\"name\":\"sam\",\"role\":\"viewer\"}").status == 200
+                assert tap_thing(sam, widget, "key").status == 200
+            }
+        }
+    }
+}

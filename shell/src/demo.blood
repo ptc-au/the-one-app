@@ -35,7 +35,7 @@ pub const DEMO: str = r#"{
  {"id":"mail","workspace":"ptc","type":"link","name":"Gmail","url":"https://mail.google.com/","toml":"[unit]\ntype = \"link\"\nname = \"Gmail\"\n\n[link]\nurl = \"https://mail.google.com/\"\n"},
  {"id":"notes","workspace":"andre","type":"file","name":"Leave ideas.md","url":"","toml":"blob = \"demo\"\nsize = 175\nmime = \"text/markdown\"\n\n[unit]\ntype = \"file\"\nname = \"Leave ideas.md\"\n","private":true},
  {"id":"groceries","workspace":"family","type":"server-service","name":"Groceries","url":"/things/groceries/","toml":"[unit]\ntype = \"server-service\"\nname = \"Groceries\"\n"},
- {"id":"reminders","workspace":"andre","type":"device-service","name":"Reminders","device":"macbook-air","url":"","toml":"[unit]\ntype = \"device-service\"\nname = \"Reminders\"\n"},
+ {"id":"reminders","workspace":"andre","type":"device-service","name":"Reminders","device":"macbook-air","url":"","toml":"lists = []\n\n[unit]\ntype = \"device-service\"\nname = \"Reminders\"\n\n[helper]\nplatform = \"macos\"\n"},
  {"id":"imessage","workspace":"andre","type":"device-service","name":"iMessage","device":"macbook-air","url":"","toml":"[unit]\ntype = \"device-service\"\nname = \"iMessage\"\n"},
  {"id":"shell-svc","workspace":"andre","type":"device-service","name":"Shell","device":"linux-box","url":"","toml":"[unit]\ntype = \"device-service\"\nname = \"Shell\"\n"},
  {"id":"trips","workspace":"claims","type":"database","name":"claims.db","url":"","toml":"[unit]\ntype = \"database\"\nname = \"claims.db\"\n"},

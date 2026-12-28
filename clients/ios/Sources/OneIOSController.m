@@ -79,6 +79,8 @@ static NSString *const kEarlier = @"one-ios:earlier:";
 static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:join:";
 /// The same for a saved network to switch to, to remove or to rename; see `network:`.
 static NSString *const kNetwork = @"one-ios:network:";
+/// The same for a Google account to connect; see `google:`.
+static NSString *const kGoogle = @"one-ios:google:";
 /// Where the saved networks are in the defaults.
 static NSString *const kNetworks = @"one.networks";
 
@@ -328,6 +330,8 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     /// Stops on their way, which never wait for `_posting`.
     NSMutableSet<NSURLSessionTask *> *_stops;
     BOOL _introduced, _readAgain, _live;
+    /// Google's page is open in Safari, so the first snapshot after that must come in full.
+    BOOL _atGoogle;
     /// Goes up when what the icons were asked for is forgotten.
     NSUInteger _iconsFor;
     NSString *_problem;
@@ -606,7 +610,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     [self poll:kQuietSeconds];
     // Blood counts on from here, but its clock stands still while the phone sleeps.
     if (_introduced) [self news:@{@"now": [self now]}];
-    [self read];
+    if (_atGoogle) { _atGoogle = NO; [self readAnew]; } else [self read];
 }
 
 - (void)stop {
@@ -721,6 +725,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             else if ([url hasPrefix:kInvite]) [self seeInvite:jsonAfter(url, kInvite)];
             else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
             else if ([url hasPrefix:kNetwork]) [self network:jsonAfter(url, kNetwork)];
+            else if ([url hasPrefix:kGoogle]) [self google:jsonAfter(url, kGoogle)];
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
             else if ([url hasPrefix:kFile]) [self readFile:jsonAfter(url, kFile)];
@@ -1408,9 +1413,10 @@ static void (^moreTime(void))(void) {
     _reading = nil;
     id answer = jsonOf(data);
     if (status >= 200 && status < 300) {
-        NSString *page = textIn(answer, @"open"), *action = textIn(jsonOf(body), @"action"), *made = textIn(answer, @"id");
+        NSString *page = textIn(answer, @"open"), *openThing = textIn(answer, @"open_thing"), *action = textIn(jsonOf(body), @"action"), *made = textIn(answer, @"id");
         // Blood knows which Thing the page is of, and so what to call it.
         if (page.length) [self news:@{@"page": page}];
+        if (openThing.length) [self news:@{@"open_thing": openThing}];
         if (made.length && [action isEqual:@"thread.new"]) [self news:@{@"created": made}];
         NSMutableDictionary *news = [@{@"done": [self sent:body]} mutableCopy];
         if ([action isEqual:@"workspace.new"]) news[@"made"] = made;
@@ -1702,22 +1708,75 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
 
 /// Sends what a web page asks for. Blood knows nothing of it, so it goes past `_outbox`, and `then` hears the answer or what went wrong.
 - (void)act:(NSDictionary *)action then:(void (^)(id answer, NSString *wrong))then {
-    NSMutableURLRequest *request = [self request:@"/api/shell/action"];
-    if (!request) { then(nil, kUnsafe); return; }
-    request.HTTPMethod = @"POST";
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:action options:0 error:nil];
-    request.timeoutInterval = 60;
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    void (^done)(void) = moreTime();
     __weak OneIOSController *weak = self;
+    [self ask:@"/api/shell/action" with:action then:^(id answer, NSString *wrong) { [weak readAnew]; then(answer, wrong); }];
+}
+
+/// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong.
+- (void)ask:(NSString *)path with:(NSDictionary *)body then:(void (^)(id answer, NSString *wrong))then {
+    NSMutableURLRequest *request = [self request:path];
+    if (!request) { then(nil, kUnsafe); return; }
+    request.timeoutInterval = 60;
+    if (body) {
+        request.HTTPMethod = @"POST";
+        request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    }
+    void (^done)(void) = moreTime();
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
         id answer = jsonOf(data);
         BOOL took = status >= 200 && status < 300;
-        [weak readAnew];
         then(took ? answer : nil, took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server");
         done();
     }] resume];
+}
+
+/// `{"op":"start","thing":".."}` opens Google's page to sign in. `{"op":"setup","thing":"..","client_id":"..","client_secret":".."}` gives the
+/// server that OAuth client first. The secret goes nowhere else.
+- (void)google:(NSDictionary *)asked {
+    NSString *op = textIn(asked, @"op"), *thing = textIn(asked, @"thing"), *server = _server;
+    if (!thing.length) return;
+    if ([op isEqual:@"start"]) { [self signInAtGoogle:thing]; return; }
+    if (![op isEqual:@"setup"]) return;
+    NSDictionary *client = @{@"client_id": textIn(asked, @"client_id") ?: @"", @"client_secret": textIn(asked, @"client_secret") ?: @""};
+    __weak OneIOSController *weak = self;
+    [self ask:@"/api/oauth/google/client" with:client then:^(id answer, NSString *wrong) {
+        (void)answer;
+        OneIOSController *me = weak;
+        if (!me || ![me->_server isEqual:server]) return;
+        if (wrong) { [me leftGoogle:thing wrong:wrong]; return; }
+        // The server has it now, so the form can go.
+        [me readAnew];
+        [me signInAtGoogle:thing];
+    }];
+}
+
+/// Google refuses to sign anyone in inside a web view, so this goes to Safari. What came of it is in the snapshot that `start` asks for.
+- (void)signInAtGoogle:(NSString *)thing {
+    NSString *server = _server;
+    __weak OneIOSController *weak = self;
+    [self ask:[@"/api/oauth/google/start?thing_id=" stringByAppendingString:[self escaped:thing]] with:nil then:^(id answer, NSString *wrong) {
+        OneIOSController *me = weak;
+        if (!me || ![me->_server isEqual:server]) return;
+        NSURL *url = [NSURL URLWithString:textIn(answer, @"url") ?: @""];
+        if (wrong || ![url.scheme.lowercaseString isEqual:@"https"]) { [me leftGoogle:thing wrong:wrong ?: @"Couldn't open Google"]; return; }
+        me->_atGoogle = YES;
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
+            OneIOSController *still = weak;
+            if (!still) return;
+            if (!opened) still->_atGoogle = NO;
+            [still leftGoogle:thing wrong:opened ? nil : @"Couldn't open Safari"];
+        }];
+    }];
+}
+
+/// Tells Blood that Google's page is open, or why it isn't.
+- (void)leftGoogle:(NSString *)thing wrong:(NSString *)wrong {
+    if (wrong) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
+    NSMutableDictionary *news = [@{@"google": thing} mutableCopy];
+    news[@"notice"] = wrong;
+    [self news:news];
 }
 
 /// Gets the snapshot again in full. One that was asked for before a change doesn't have it.

@@ -303,7 +303,7 @@ fn Keys.command(k: Keys, device_id: str, command: one.core.device_link.DeviceCom
 // --- Getting in ---
 
 /// How a try to get online went.
-enum Link { Online { connection: i64, open_threads: Vec<str> }, Pending { message: str }, Unreachable { message: str } }
+enum Link { Online { connection: i64, open_threads: Vec<str>, ptys: Vec<str> }, Pending { message: str }, Unreachable { message: str } }
 
 /// Asks to join, unless this device already did on this server.
 fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
@@ -352,7 +352,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
     let challenge = text_at(asked_json, "challenge")
     let signature = d.keys.sign(std.bytes.of_str("one-relay-connect:${challenge}"))
     let answer = post("/relay/connect", "{\"device_id\":${id},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}") catch { Failure { message } => return .Unreachable { message } }
-    .Online { connection: int_at(answer, "connection"), open_threads: [v.as_str() ?? "" for v in items_at(answer, "open_threads")] }
+    .Online { connection: int_at(answer, "connection"), open_threads: [v.as_str() ?? "" for v in items_at(answer, "open_threads")], ptys: [v.as_str() ?? "" for v in items_at(answer, "ptys")] }
 }
 
 // --- Envelopes ---

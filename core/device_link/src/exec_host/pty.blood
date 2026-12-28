@@ -47,15 +47,7 @@ pub fn PtyManager.open(
     check_size(rows, cols)?
     let path = policy.program_path(program)?
     let dir = policy.approved_dir(cwd)?
-    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
-    for (name, value) in std.sys.Env.vars() {
-        if name != "TERM" && name != "COLORTERM" && SERVER_SECRETS.find_index({ s => s == name }).is_none() { env.push((name.clone(), value.clone())) }
-    }
-    let child = pty.Pty.spawn(path, args, pty.SpawnOptions {
-        cwd: move dir,
-        env: .Clear(move env),
-        size: pty.WinSize.new(rows, cols),
-    })?
+    let child = spawn_in(path, args, dir, rows, cols)?
     let id = "pty-${m.next_id}"
     m.next_id += 1
     m.sessions.push_linear(PtySession {
@@ -65,6 +57,21 @@ pub fn PtyManager.open(
         raw: std.bytes.Bytes.new(),
     })
     id
+}
+
+/// Starts the person's own shell in a new terminal, as a login shell. The caller checked that they may have one in `dir`.
+pub fn spawn_shell(dir: str, rows: u16, cols: u16) -> pty.Pty needs { pty.PtySys, std.sys.Env } fails { HostError, std.sys.IoError } {
+    check_size(rows, cols)?
+    let own = std.sys.Env.var("SHELL") ?? ""
+    spawn_in(if std.path.is_abs(own) { own } else { "/bin/sh" }, ["-l"], dir, rows, cols)?
+}
+
+priv fn spawn_in(path: str, args: [str], dir: str, rows: u16, cols: u16) -> pty.Pty needs { pty.PtySys, std.sys.Env } fails { std.sys.IoError } {
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+    for (name, value) in std.sys.Env.vars() {
+        if name != "TERM" && name != "COLORTERM" && SERVER_SECRETS.find_index({ s => s == name }).is_none() { env.push((name.clone(), value.clone())) }
+    }
+    pty.Pty.spawn(path, args, pty.SpawnOptions { cwd: dir.clone(), env: .Clear(move env), size: pty.WinSize.new(rows, cols) })?
 }
 
 /// Types `bytes` into the terminal.

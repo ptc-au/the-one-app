@@ -8,7 +8,7 @@ namespace one.shell_ios
 /// `id` says which workspace, thread or Thing.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace, GoogleId, GoogleSecret }
 @derive(Copy, Eq, Show) pub enum Sheet { Closed, Setup, Space, Spaces, EditHome, AddHome, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
 /// The two ways to look at a Space: what someone put on its pages, and everything in it.
 @derive(Copy, Eq, Show) pub enum Tab { Home, Tree }
@@ -149,6 +149,10 @@ pub enum Msg {
     Restore { id: str }
     SecretSave
     SecretDecline
+    /// Opens Google's page to sign in to the account of the open Thing.
+    ConnectGoogle
+    /// Saves the OAuth client that was typed on that page, and then does the same.
+    SetUpGoogle
     /// Lets a computer in, or shuts it out after a yes.
     Approve { device: str }
     Revoke { device: str }
@@ -185,6 +189,10 @@ pub const JOIN_URL: str = "one-ios:join:"
 pub const NOTIFY_URL: str = "one-ios:notify:"
 /// Followed by `{"op":"switch","server":".."}` to use another network that is signed in to, or with "remove" to forget one.
 pub const NETWORK_URL: str = "one-ios:network:"
+/// Followed by `{"op":"start","thing":".."}`: opens Google's page to sign in, in Safari, because Google refuses one inside an app. With
+/// `{"op":"setup","thing":"..","client_id":"..","client_secret":".."}` the server gets that OAuth client first. Once the page is
+/// open, or can't be, `{"host":{"google":".."}}` comes back with the Thing.
+pub const GOOGLE_URL: str = "one-ios:google:"
 pub const RECONNECT_URL: str = "one-ios:reconnect"
 pub const SIGN_OUT_URL: str = "one-ios:sign-out"
 /// Followed by `{"n":1,"title":"..","message":"..","button":"..","danger":true}`: a question before something that is
@@ -281,6 +289,8 @@ pub struct ModelRef { driver: str, model: str }
 pub struct Making { home: str = "", kind: str = "", name: str = "", place: str = "", device: str = "", problem: str = "" }
 /// The types a person can make, besides a link, which is a browser tab.
 pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
+/// What is typed on the page of a Google account, which is the Thing `thing`. `busy` is whether the host is at it. None of it is ever saved here.
+pub struct Google { thing: str = "", client_id: str = "", client_secret: str = "", busy: bool = false }
 /// A network this phone is signed in to.
 pub struct Network { server: str, name: str, active: bool }
 /// The row of Home that a finger drags in the sheet for that: where it is among the others, and how high its top is on the screen.
@@ -412,6 +422,7 @@ pub struct App {
     secret_for: str = ""
     /// The secret was sent. It stays until the server has it.
     saving: bool = false
+    google: Google = Google {}
     typing: Field = .Nothing
     /// What happens after a yes to the question numbered `asked`.
     asking: Option<Msg> = Option.None
@@ -578,6 +589,8 @@ fn Reply.blank(r: Reply) -> bool { !r.picks.any({ x => !x.is_empty() }) && !r.ow
 ///   peek        whether a swipe from the left edge is under way
 ///   back        that swipe went all the way
 ///   page        the address that an action of a widget opens
+///   open_thing  the Thing that an action of a widget opens
+///   google      the Thing whose Google page is open now, or couldn't be opened; see `GOOGLE_URL`
 ///   invite      what an invite is for; see `INVITE_URL`
 ///   interrupted the system took the finger off the screen
 ///   background  the app goes to the background, so what waits for Undo goes out now
@@ -709,6 +722,9 @@ fn App.hear(mut a: App, host: std.json.Value) {
     if host.get_first_view("invite") is .Some(got) { a.saw_invite(got) }
     let page = text_at(host, "page")
     if !page.is_empty() { a.open_page(page) }
+    let thing = text_at(host, "open_thing")
+    if !thing.is_empty() { if a.world.thing_ix(thing) is .Some(_) { a.go(.Thing, thing) } else { a.tell("You don't have access to that yet", .App) } }
+    if !a.google.thing.is_empty() && text_at(host, "google") == a.google.thing { a.google.busy = false }
     if host.get_first_view("file") is .Some(got) {
         let key = "${text_at(got, "id")}/${text_at(got, "contents")}"
         let _ = a.reading.remove(key)
@@ -914,6 +930,7 @@ pub fn App.settle(mut a: App, live: bool) {
         }
     }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
+    if live { a.check_google() }
     // The question that was being answered is gone.
     if a.typing == .Reply && a.inquiry_card() != a.reply.card { a.typing = .Nothing }
     if live {
@@ -1092,8 +1109,45 @@ fn App.drop_secret(mut a: App) {
     if a.typing == .Secret { a.typing = .Nothing }
 }
 
+/// Drops the OAuth client that was typed once the server has it, or its page is gone.
+fn App.check_google(mut a: App) {
+    if a.google.thing.is_empty() { return }
+    let .Some(i) = a.world.thing_ix(a.google.thing) else { a.drop_google(); return }
+    if a.here_id() != a.google.thing { a.drop_google(); return }
+    if !a.world.things[i].oauth_configured { return }
+    a.google.client_id = ""
+    a.google.client_secret = ""
+    if a.typing == .GoogleId || a.typing == .GoogleSecret { a.typing = .Nothing }
+}
+
+fn App.drop_google(mut a: App) {
+    a.google = Google {}
+    if a.typing == .GoogleId || a.typing == .GoogleSecret { a.typing = .Nothing }
+}
+
+/// Whether the host can be asked for Google's page now. `op` is what for, and `rest` what goes with that.
+fn App.ask_google(mut a: App, op: str, rest: str) {
+    let id = a.here_id()
+    if a.here() != .Thing || a.google.busy || !a.reachable() { return }
+    a.google.thing = id.clone()
+    a.google.busy = true
+    a.typing = .Nothing
+    if a.topic == .App { a.notice = "" }
+    a.urls.push("$GOOGLE_URL{\"op\":\"$op\",\"thing\":${quoted(id)}$rest}")
+}
+
+fn App.set_up_google(mut a: App) {
+    let (id, secret) = (a.google.client_id.trim(), a.google.client_secret.trim())
+    if id.is_empty() { a.typing = .GoogleId; return }
+    if secret.is_empty() { a.typing = .GoogleSecret; return }
+    a.ask_google("setup", ",\"client_id\":${quoted(id)},\"client_secret\":${quoted(secret)}")
+}
+/// Whether both parts of the OAuth client are typed.
+pub fn App.can_set_up_google(a: App) -> bool { !a.google.busy && !a.google.client_id.trim().is_empty() && !a.google.client_secret.trim().is_empty() }
+
 fn App.open_thread(mut a: App, id: str) {
     a.leave_settings()
+    a.drop_google()
     a.unswipe()
     a.unpull()
     a.drop_secret()
@@ -1211,7 +1265,7 @@ fn App.leave_settings(mut a: App) {
 }
 
 /// The sheet that is under the open one, which goes back to it.
-pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Thing || a.sheet == .AddHome { a.under } else { .Closed } }
+pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Move || a.sheet == .Thing || a.sheet == .AddHome { a.under } else { .Closed } }
 /// Whether the sheet for a new workspace goes back to the settings of a new thread.
 pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .Setup }
 /// The sheet whose settings are on screen. The ones for models and for moving have none of their own, and while a finger slides a
@@ -1495,6 +1549,9 @@ fn App.take_icon(mut a: App, icon: str) {
     if icon != a.world.workspaces[i].icon && !a.act("workspace.icon", id, ",\"icon\":${quoted(icon)}") { return }
     a.world.workspaces[i].icon = icon.clone()
 }
+
+/// Whether this setting moves the Thing or thread that is open, which has a sheet with a search instead of a menu.
+fn App.moves_by(a: App, slot: Slot) -> bool { let on = a.set_on(); slot == .Workspace && (on == .Closed || (on == .Setup && a.shown().place == .Thread)) }
 
 /// Opens the choices of a setting where it stands.
 fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
@@ -1792,6 +1849,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.typing = field
             a.advance_at = 0
             if field == .Secret { a.secret_for = a.ask_id() ?? "" }
+            if field == .GoogleId || field == .GoogleSecret { a.google.thing = a.here_id() }
         }
         .Send => if a.here() == .New { a.start() } else { let text = a.draft(); if a.say_to_thread(text) { let id = a.thread.clone(); let _ = a.drafts.remove(id) } }
         .Retry => {
@@ -1844,7 +1902,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.fresh.cwd = cwd
         }
         // These can have a great many choices, so they are a list to search instead of a menu.
-        .Pick { slot } => if slot == .Model { a.open_sheet(.Models) } else if slot == .Workspace && a.sheet == .Closed { a.update(.MoveTo { id: a.here_id() }) } else { a.picking = .Some(slot) }
+        .Pick { slot } => if slot == .Model { a.open_sheet(.Models) } else if a.moves_by(slot) { a.update(.MoveTo { id: a.here_id() }) } else { a.picking = .Some(slot) }
         .Choose { slot, id } => a.choose(slot, id)
         .TakeModel { driver, model } => a.take_model(driver, model)
         .StarModel { driver, model } => {
@@ -1881,6 +1939,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.drop_secret()
             if a.reachable() { let id = a.thread.clone(); a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
         }
+        .ConnectGoogle => a.ask_google("start", "")
+        .SetUpGoogle => a.set_up_google()
         .Approve { device } => { let _ = a.act("grant.approve", device, "") }
         .Revoke { device } => {
             if a.world.device_ix(device) is .None { return }
@@ -2147,7 +2207,7 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.unpull()
     // The keyboard comes back when the last sheet closes.
     if a.sheet == .Closed { a.resume = typing }
-    a.under = if sheet == .AddHome || (sheet == .Space && (a.sheet == .Setup || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
+    a.under = if sheet == .AddHome || (sheet == .Space && (a.sheet == .Setup || a.sheet == .Spaces)) || (sheet == .Move && a.sheet == .Setup) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
     a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.icon = ""; a.above = a.open_workspace(); a.typing = .Space }
@@ -2322,16 +2382,10 @@ fn App.choose(mut a: App, slot: Slot, id: str) {
         if a.starting { return }
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
-            .Driver => {
-                a.fresh.driver = id.clone()
-                let (model, effort) = a.preferred(id, a.fresh.device)
-                a.fresh.model = model
-                a.fresh.effort = effort
-            }
             .Device => { if id != a.fresh.device { a.fresh.cwd = "" }; a.fresh.device = id.clone() }
             .Effort => a.fresh.effort = id.clone()
-            // The sheet for models sets this one; see `App.take_model`.
-            .Model => ()
+            // The sheet for models sets these together; see `App.take_model`.
+            .Model | .Driver => ()
             _ => a.fresh.mode = id.clone()
         }
         a.fit_fresh()
@@ -2428,15 +2482,17 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
     if slot == .Device && a.world.device_ix(id) is .Some(_) && !a.world.is_online(id) { a.tell("${a.world.device_name(id)} is offline", .Thread); return }
     match slot {
         .Device => { a.core("thread.handoff", thread, ",\"device\":${quoted(id)}"); a.world.threads[i].device = id.clone() }
-        .Driver => {
-            if id == a.world.threads[i].driver { return }
-            let (model, effort) = a.preferred(id, a.world.threads[i].device)
-            let _ = a.switch_agent(id, model, effort)
+        .Model => {
+            // The server keeps the effort, so one that this model doesn't have goes with the same change.
+            let s = a.world.threads[i]
+            let drops = !s.effort.is_empty() && !a.efforts(s.driver, s.device, id).contains(s.effort)
+            a.core("thread.set", thread, ",\"model\":${quoted(id)}${if drops { ",\"effort\":\"\"" } else { "" }}")
+            a.world.threads[i].model = id.clone()
+            if drops { a.world.threads[i].effort = "" }
         }
-        .Model => { a.core("thread.set", thread, ",\"model\":${quoted(id)}"); a.world.threads[i].model = id.clone() }
         .Effort => { a.core("thread.set", thread, ",\"effort\":${quoted(id)}"); a.world.threads[i].effort = id.clone() }
         .Mode => { a.core("thread.set", thread, ",\"mode\":${quoted(id)}"); a.world.threads[i].mode = id.clone() }
-        .Workspace | .Role | .Create => ()
+        .Driver | .Workspace | .Role | .Create => ()
     }
     if slot == .Model || slot == .Effort { a.prefer(a.world.threads[i].driver.clone(), a.world.threads[i].model.clone(), a.world.threads[i].effort.clone()) }
     // The change is only on screen, so the same snapshot again must count as news.
@@ -2545,7 +2601,7 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone(), .ThingName => a.making.name.clone(), .ThingPlace => a.making.place.clone()
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone(), .ThingName => a.making.name.clone(), .ThingPlace => a.making.place.clone(), .GoogleId => a.google.client_id.clone(), .GoogleSecret => a.google.client_secret.clone()
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
@@ -2562,6 +2618,8 @@ pub fn App.type_text(mut a: App, text: str) {
         .Space => a.space = text.clone()
         .ThingName => a.making.name = text.clone()
         .ThingPlace => { a.making.place = text.clone(); a.making.problem = "" }
+        .GoogleId => a.google.client_id = text.clone()
+        .GoogleSecret => a.google.client_secret = text.clone()
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
         .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }
         .JoinName => if a.joining.clone() is .Some(j) { a.joining = .Some(Joining { name: text.clone(), ..j }) }

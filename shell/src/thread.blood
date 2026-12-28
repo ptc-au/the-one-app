@@ -840,6 +840,8 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if action == "file.read" { a.file_unread(id, problem); return }
     if action == "thing.revert" { a.reverted(id, problem); return }
     if a.unit_ix(id) is .Some(u) && a.units[u].file && (action == "thing.save" || action == "file.write") { a.file_answered(id, action, problem, made); return }
+    if action == RUN_ON { a.runs_on(id, problem); return }
+    if action == "oauth.start" || action == "oauth.client" { a.google_said(action, id, problem, made); return }
     if action == "thing.save" && a.unit_ix(id) is .Some(u) {
         a.units[u].problem = problem.clone()
         // Saved, so there is nothing left to lose.
@@ -1318,9 +1320,11 @@ fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if !back.is_empty() { for id in back { a.areas[a.at].show(.Terminal { id: id.clone() }) }; a.wants_keys = true; return }
     for view in a.areas[a.at].views() { if view is .Terminal { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
     let guest = a.guest_folder()
-    let far = if guest.is_empty() { a.far_device() } else if far_thread(guest).is_empty() { "" } else { "another computer" }
-    if !far.is_empty() { a.notice = "This thread works on $far, so its folder can't be opened here"; return }
     let view = a.fresh_term()
-    if !guest.is_empty() && view is .Terminal { id } { a.make_term(id, guest) }
+    // The thread in this pane isn't the one that the place belongs to, and may be on another computer.
+    if !guest.is_empty() && view is .Terminal { id } && a.areas[a.at].current() is .Some(open) && open is .Chat { thread } {
+        let (device, dir) = a.term_place(thread)
+        a.make_term(id, if device.is_empty() { guest } else { dir }, device)
+    }
     a.areas[a.at].show(view)
 }

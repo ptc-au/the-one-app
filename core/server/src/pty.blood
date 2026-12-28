@@ -1,0 +1,240 @@
+namespace one.core.server
+
+// Terminals on a person's own devices, for the Shell.
+//
+// The device runs the program and posts what it prints to `/relay/pty`. Core keeps the last of that in memory, and the
+// Shell reads it with a request that waits. Keys, sizes and the end go the other way, as requests to the device that
+// nobody waits for.
+
+/// How many terminals one person can have at once.
+priv const MAX_PTYS: u64 = 16
+/// How much output a terminal keeps for whoever reads it later. The oldest goes first.
+priv const PTY_KEEPS_BYTES: u64 = 524_288
+priv const PTY_KEEPS_CHUNKS: u64 = 8_192
+/// The most base64 one request can bring, about 192 KB.
+priv const MAX_PTY_TEXT: u64 = 262_144
+/// A terminal ends when nobody read or typed for this long.
+priv const PTY_IDLE_MS: i64 = 1_800_000
+/// How long the end of a terminal can still be read.
+priv const PTY_CLOSED_MS: i64 = 60_000
+
+priv const PTY_READ_ROUTE: str = "GET /api/shell/pty/read"
+
+/// Some output. `data` is base64 of `bytes` bytes.
+priv struct PtyChunk { seq: u64, data: str, bytes: u64 }
+
+priv struct PtySession {
+    id: str,
+    user_id: str,
+    device_id: str,
+    cwd: str,
+    /// Whether the device said that it's running.
+    is_open: bool = false,
+    /// The number of the last chunk.
+    seq: u64 = 0,
+    /// Oldest first.
+    chunks: Vec<PtyChunk>,
+    closed: bool = false,
+    exit_code: Option<i64> = .None,
+    /// When someone last read or typed, and when it closed.
+    used_at: i64,
+    closed_at: i64 = 0,
+}
+
+priv fn PtySession.push(mut s: PtySession, data: str, bytes: u64) {
+    s.seq += 1
+    s.chunks.push(PtyChunk { seq: s.seq, data: data.clone(), bytes })
+    let (kept, from) = (0u64, s.chunks.len())
+    while from > 0 && s.chunks.len() - from < PTY_KEEPS_CHUNKS && (kept == 0 || kept + s.chunks[from - 1].bytes <= PTY_KEEPS_BYTES) {
+        from -= 1
+        kept += s.chunks[from].bytes
+    }
+    if from == 0 { return }
+    let first = s.chunks[from].seq
+    s.chunks.retain({ (chunk: PtyChunk) -> bool => chunk.seq >= first })
+}
+
+priv fn pty_size(body: std.json.Value) -> (i64, i64) {
+    (std.num.clamp(int_at(body, "cols") ?? 80, 20, 400), std.num.clamp(int_at(body, "rows") ?? 24, 5, 200))
+}
+
+/// The base64 in `body`, and how many bytes it stands for.
+priv fn pty_data(body: std.json.Value) -> (str, u64) fails { Fault } {
+    let data = need_text(body, "data")?
+    if data.len() > MAX_PTY_TEXT { fail Fault { status: 413, message: "that's too much at once: send at most ${MAX_PTY_TEXT} characters" } }
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)? } catch { std.Malformed { .. } => fail bad_request("'data' must be base64") }
+    (data, bytes.len())
+}
+
+/// `POST /api/shell/pty/open` with `{ device, cwd, cols, rows }`: starts the person's own shell on their device, in a folder
+/// that the device lets threads work in. `cwd` can be empty for the device's usual one.
+priv fn open_pty(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let (id, asked) = app.with_core(|mut c: Core| -> (str, AskedDevice) {
+        let who = c.signed_in(req)?
+        need_person(who)?
+        let body = body_object(req)?
+        let d = c.pty_device(who, need_text(body, "device")?)?
+        if [s.id.clone() for s in c.memory.ptys if s.user_id == who.user_id && !s.closed].len() >= MAX_PTYS {
+            fail Fault { status: 429, message: "you already have ${MAX_PTYS} terminals open: close one first" }
+        }
+        let id = one.core.crypto.random_hex(16)
+        let (cwd, size) = (text_or(body, "cwd", "").trim(), pty_size(body))
+        let scope = one.core.plugin_host.Scope { plugin_id: "", thing_id: "", actor: who.user_id.clone(), caller: caller_info(who.caller) }
+        let args = object_of("{\"pty_id\":${quoted(id)},\"cwd\":${quoted(cwd)},\"cols\":${size.0},\"rows\":${size.1}}")
+        let asked = c.post_request(d, scope, "device.pty.open", args, DEVICE_WAIT_MS)?
+        // The first output can come before the device's answer.
+        c.memory.ptys.push(PtySession { id: id.clone(), user_id: who.user_id.clone(), device_id: d.id.clone(), cwd, chunks: [], used_at: now_ms() })
+        c.audit(who.caller, "pty.open", d.id)?
+        (id, asked)
+    })?
+    let answer = try { said_by_device(app, asked)? } catch {
+        f => {
+            // It may have started after all, when only its answer didn't get here.
+            app.with_core(|mut c: Core| { c.forget_pty(id) })
+            fail f
+        },
+    }
+    app.with_core(|mut c: Core| -> http.Response {
+        let i = c.pty_at(id)?
+        c.memory.ptys[i].is_open = true
+        c.memory.ptys[i].cwd = text_or(object_of(answer), "cwd", c.memory.ptys[i].cwd)
+        json_ok("{\"ok\":true,\"id\":${quoted(id)},\"cwd\":${quoted(c.memory.ptys[i].cwd)}}")
+    })?
+}
+
+/// The device to open a terminal on: one of the person's own, by its id or name, that is on.
+priv fn Core.pty_device(mut c: Core, who: Who, wanted: str) -> one.core.store.Device needs { Base } fails { Fault } {
+    if c.find_device(who.user_id, wanted)? is .Some(d) {
+        if !c.is_online(d.id) { fail offline(d.name) }
+        return d
+    }
+    let .Some(other) = c.known_device(wanted)? else { fail not_found("there is no device '${wanted}'") }
+    if other.user_id != who.user_id { fail forbidden("only the person whose device it is can open a terminal on it") }
+    fail forbidden("'${other.name}' is ${other.status}, so it can't open a terminal")
+}
+
+priv fn Core.pty_at(c: Core, id: str) -> u64 fails { Fault } {
+    for i in 0..c.memory.ptys.len() { if c.memory.ptys[i].id == id { return i } }
+    fail not_found("there is no terminal '${id}'")
+}
+
+/// Where the caller's own terminal is in the list. This counts as using it.
+priv fn Core.own_pty(mut c: Core, req: http.Request, id: str) -> u64 needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let i = c.pty_at(id)?
+    if c.memory.ptys[i].user_id != who.user_id { fail forbidden("that's someone else's terminal") }
+    c.memory.ptys[i].used_at = now_ms()
+    i
+}
+
+/// Tells a terminal's device something, without waiting for an answer.
+priv fn Core.tell_pty(mut c: Core, i: u64, op: str, args: str) needs { Base } fails { Fault } {
+    let (id, user_id, device_id) = (c.memory.ptys[i].id.clone(), c.memory.ptys[i].user_id.clone(), c.memory.ptys[i].device_id.clone())
+    let d = c.own_device(user_id, device_id)?
+    if !c.is_online(d.id) { fail offline(d.name) }
+    let _ = c.post_to(d, "{\"type\":\"request\",\"request_id\":${quoted(one.core.crypto.random_hex(16))},\"op\":${quoted(op)},\"args\":{\"pty_id\":${quoted(id)}${args}},\"thing_id\":\"\",\"user_id\":${quoted(user_id)},\"agent_thread\":\"\",\"expires_at_ms\":${now_ms() + DEVICE_WAIT_MS}}")?
+}
+
+priv fn Core.need_open_pty(c: Core, i: u64) fails { Fault } { if c.memory.ptys[i].closed { fail conflict("this terminal is closed") } }
+
+/// `POST /api/shell/pty/input` with `{ id, data }`: types the bytes in `data`, which is base64.
+pub fn Core.type_in_pty(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let body = body_object(req)?
+    let i = c.own_pty(req, need_text(body, "id")?)?
+    let (data, _) = pty_data(body)?
+    c.need_open_pty(i)?
+    c.tell_pty(i, "device.pty.input", ",\"data\":${quoted(data)}")?
+    done()
+}
+
+/// `POST /api/shell/pty/resize` with `{ id, cols, rows }`.
+pub fn Core.resize_pty(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let body = body_object(req)?
+    let i = c.own_pty(req, need_text(body, "id")?)?
+    c.need_open_pty(i)?
+    let size = pty_size(body)
+    c.tell_pty(i, "device.pty.resize", ",\"cols\":${size.0},\"rows\":${size.1}")?
+    done()
+}
+
+/// `POST /api/shell/pty/close` with `{ id }`: ends the terminal and what runs in it.
+pub fn Core.close_pty(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let id = need_text(body_object(req)?, "id")?
+    let _ = c.own_pty(req, id)?
+    c.end_pty(id)
+    done()
+}
+
+/// `GET /api/shell/pty/read?id=&after=&wait=`: the output after chunk number `after`. `.None` when there is nothing new, unless
+/// `is_over` says that the wait is.
+pub fn Core.read_pty(mut c: Core, req: http.Request, is_over: bool) -> Option<http.Response> needs { Base } fails { Fault } {
+    let i = c.own_pty(req, query_value(req, "id") ?? fail bad_request("'id' is missing"))?
+    let after = std.text.parse_u64(query_value(req, "after") ?? "0") ?? fail bad_request("'after' must be a number")
+    let (seq, closed) = (c.memory.ptys[i].seq, c.memory.ptys[i].closed)
+    if !is_over && !closed && seq <= after { return .None }
+    let chunks = json_list([quoted(chunk.data) for chunk in c.memory.ptys[i].chunks if chunk.seq > after])
+    let exit_code = match c.memory.ptys[i].exit_code { .Some(n) => "${n}", .None => "null" }
+    .Some(json_ok("{\"ok\":true,\"seq\":${seq},\"chunks\":${chunks},\"closed\":${closed},\"exit_code\":${exit_code}}").with_header("Cache-Control", "no-store"))
+}
+
+/// `POST /relay/pty` with `{ id, data, closed, exit_code }`: what a device's terminal printed, or that it ended. A 404 tells the
+/// device that nobody wants the terminal any more.
+pub fn Core.relay_pty(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let i = c.pty_at(need_text(body, "id")?)?
+    let _ = c.own_device(who.user_id, c.memory.ptys[i].device_id.clone())?
+    if c.memory.ptys[i].closed { fail not_found("that terminal is closed") }
+    if !text_or(body, "data", "").is_empty() {
+        let (data, bytes) = pty_data(body)?
+        c.memory.ptys[i].push(data, bytes)
+    }
+    if bool_at(body, "closed") ?? false {
+        c.memory.ptys[i].exit_code = int_at(body, "exit_code")
+        c.shut_pty(i)
+    }
+    c.memory.pty_changes += 1
+    done()
+}
+
+/// Marks a terminal as closed, for whoever reads it.
+priv fn Core.shut_pty(mut c: Core, i: u64) needs { std.sys.Clock } {
+    c.memory.ptys[i].closed = true
+    c.memory.ptys[i].closed_at = now_ms()
+    c.memory.pty_changes += 1
+}
+
+/// Closes a terminal and has its device end it. A device that isn't there does that when it connects again.
+priv fn Core.end_pty(mut c: Core, id: str) needs { Base } {
+    let .Ok(i) = (try c.pty_at(id)) else { return }
+    if c.memory.ptys[i].closed { return }
+    let _ = try c.tell_pty(i, "device.pty.close", "")
+    c.shut_pty(i)
+}
+
+priv fn Core.forget_pty(mut c: Core, id: str) needs { Base } {
+    c.end_pty(id)
+    c.memory.ptys.retain({ (s: PtySession) -> bool => s.id != id })
+}
+
+/// Closes all terminals of a device that can't be reached any more.
+pub fn Core.shut_ptys_of(mut c: Core, device_id: str) needs { std.sys.Clock } {
+    for i in 0..c.memory.ptys.len() { if c.memory.ptys[i].device_id == device_id && !c.memory.ptys[i].closed { c.shut_pty(i) } }
+}
+
+/// The terminals that Core thinks a device has. The device ends the others when it connects.
+pub fn Core.open_ptys(c: Core, device_id: str) -> Vec<str> { [s.id.clone() for s in c.memory.ptys if s.device_id == device_id && s.is_open && !s.closed] }
+
+/// Closes the terminals of devices that went quiet and those that nobody uses, and forgets those that closed a while ago.
+pub fn Core.sweep_ptys(mut c: Core) needs { Base } {
+    if c.memory.ptys.is_empty() { return }
+    let now = now_ms()
+    c.memory.ptys.retain({ (s: PtySession) -> bool => !s.closed || now - s.closed_at < PTY_CLOSED_MS })
+    for i in 0..c.memory.ptys.len() {
+        if c.memory.ptys[i].closed { continue }
+        if !c.is_online(c.memory.ptys[i].device_id) { c.shut_pty(i) }
+        else if now - c.memory.ptys[i].used_at >= PTY_IDLE_MS { c.end_pty(c.memory.ptys[i].id.clone()) }
+    }
+}

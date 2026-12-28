@@ -631,12 +631,13 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         .Text { .. } => ()
         // A right click leaves the caret and what is picked alone.
         .Down { button, .. } => if button != .Left { return .Pass }
-        .Move | .Up { .. } | .Cancel => if into is .Secret { .. } || into is .Token { return .Pass }
+        .Move | .Up { .. } | .Cancel => if into is .Secret { .. } || into is .Token || into is .GoogleSecret { .. } { return .Pass }
         _ => return .Pass
     }
     match into {
         .Secret { thread } => .Send(.Secret { thread: thread.clone(), ev: move ev })
         .Token => .Send(.Token { ev: move ev })
+        .GoogleSecret { thing } => .Send(.GoogleSecret { thing: thing.clone(), ev: move ev })
         .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
         .Note { thing } | .Source { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })

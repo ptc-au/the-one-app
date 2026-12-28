@@ -25,6 +25,15 @@ pub enum Msg {
     Add { group: u64, view: ViewRef }
     AddBrowser { group: u64 }
     AddTerminal { group: u64 }
+    /// Picks the computer that a device service runs on.
+    RunOn { thing: str, device: str }
+    /// Signing a Google account in, and the OAuth client it needs for that.
+    GoogleSignIn { thing: str }
+    GoogleSave { thing: str }
+    GoogleClient { thing: str, text: str }
+    GoogleSecret { thing: str, ev: ui.InputEvent }
+    /// Starts the shell of a terminal on another computer once more.
+    TermAgain { id: str }
     /// A scratch terminal in a place of its own.
     NewTerminal
     PickTab { group: u64, tab: u64 }
@@ -360,7 +369,7 @@ pub enum Msg {
 }
 
 /// Which text a paste or an edit is for.
-@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str } }
+@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str }, GoogleSecret { thing: str } }
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
 /// A `safe` one loses nothing that can't be brought back.
@@ -462,6 +471,8 @@ pub enum Do {
     Exchange { server: str, code: str }
     Join { server: str, body: str }
     Term { id: str, input: ui.terminal.PaneInput }
+    /// Something about a shell on another computer.
+    Pty { ask: PtyAsk }
     /// The answer comes back as an insert into the box that asked.
     Paste { into: Field }
     CopyText { text: str }
@@ -532,6 +543,8 @@ pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool 
     rest: f32 = 0.0
     /// Whether its shell only waits for a command. One that runs something, or that nobody can tell of, is not.
     idle: bool = false
+    /// The computer it is on, when that is another one.
+    far: Far = Far {}
 }
 
 /// A unit file being edited. `base` is what Core had when it was read. `note` is the text inside it, for a unit that is
@@ -667,9 +680,9 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` is the switcher at the top of the sidebar, `HomeAdd` has what can go on page `tab` of the Home of `workspace`, `HomeItem` what can be done with `about` on it, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+/// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` is the switcher at the top of the sidebar, `HomeAdd` has what can go on page `tab` of the Home of `workspace`, `HomeItem` what can be done with `about` on it, `Loose` is for a row that is no Thing, and `Runner` has the computers that the device service `about` can run on. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, SpaceIcon, Picks, Spaces, Loose, GroupPeople, HomeAdd, HomeItem }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, SpaceIcon, Picks, Spaces, Loose, GroupPeople, HomeAdd, HomeItem, Runner }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
@@ -735,6 +748,9 @@ pub struct App {
     rail: bool = true
     /// Whether the window is the one that the person uses.
     front: bool = true
+    google: GoogleForm = GoogleForm {}
+    /// The device service that is on its way to another computer.
+    placing: str = ""
     /// The threads that waited for the person at the last look. Nothing before the first one.
     needing: Option<Vec<str>> = .None
     /// The folders that someone opened, and those that are open because what is on screen is in them.
@@ -1169,6 +1185,7 @@ pub fn App.tend(mut a: App) {
     let owners = [x.owner.clone() for x in a.areas]
     a.tucked.retain({ x => owners.contains(x.0) && !held.contains(ViewRef.Terminal { id: x.1.clone() }) })
     let tucked = [x.1.clone() for x in a.tucked]
+    for t in a.terms { if t.far.stage == .Open && !held.contains(ViewRef.Terminal { id: t.id.clone() }) && !tucked.contains(t.id) { a.todo.push(.Pty { ask: .Close { pty: t.far.pty.clone() } }) } }
     a.terms.retain({ t => held.contains(ViewRef.Terminal { id: t.id.clone() }) || tucked.contains(t.id) })
     a.units.retain({ u => held.contains(ViewRef.Unit { thing: u.thing.clone() }) })
     a.repos.retain({ r => held.contains(ViewRef.Diff { repo: home_of(r.dir) }) })
@@ -1176,7 +1193,7 @@ pub fn App.tend(mut a: App) {
     a.chats.retain({ c => a.world.thread_ix(c.thread) is .Some(_) || !c.draft.text.trim().is_empty() })
     for r in held {
         match r {
-            .Terminal { id } => if a.term_ix(id) is .None { let dir = a.work_dir(); a.make_term(id, dir) }
+            .Terminal { id } => if a.term_ix(id) is .None { let (device, dir) = if a.world.thing_ix(id) is .Some(_) { ("", a.work_dir()) } else { a.term_place(a.here_thread()) }; a.make_term(id, dir, device) }
             .Unit { thing } => if a.unit_ix(thing) is .None && a.world.thing_ix(thing) is .Some(i) { let u = editor_of(a.world.things[i]); u.preview = a.is_locked(thing) && a.can_preview(thing); a.units.push(move u) }
             .Diff { repo } => if a.repo_ix(repo) is .None { a.repos.push(Repo { dir: repo.clone() }) }
             .Chat { thread } => if a.chat_ix(thread) is .None { a.chats.push(Chat { thread: thread.clone() }) }
@@ -1186,6 +1203,8 @@ pub fn App.tend(mut a: App) {
     a.read_files()
     a.finished.retain({ id => !shown.contains(ViewRef.Chat { thread: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
+    if !a.google.secret.text.is_empty() && !shown.contains(ViewRef.Unit { thing: a.google.thing.clone() }) { a.google.secret = Edit {} }
+    if a.google.waits && a.world.thing_ix(a.google.thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected && !a.google.again { a.google.waits = false }
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
     if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || ((m.kind == .SpaceIcon || m.kind == .HomeAdd || m.kind == .HomeItem) && a.world.workspace_ix(m.workspace) is .None)) { a.menu = .None }
     // Editing ends where the Home is no longer looked at.
@@ -1239,7 +1258,8 @@ pub fn Term.beat(mut t: Term, now: u64, mut actions: Vec<ui.terminal.PaneAction>
 /// Whether a terminal has something to do very soon.
 pub fn Term.is_due(t: Term, now: u64) -> bool { t.pane.next_tick_deadline_ns(now) is .Some(at) && at <= now + 100_000_000 }
 
-fn App.make_term(mut a: App, id: str, dir: str) {
+/// `device` is the computer that it runs on, or empty for this one.
+fn App.make_term(mut a: App, id: str, dir: str, device: str = "") {
     let pane = ui.terminal.PaneState.new(10, 100, .Dark)
     pane.set_custom_theme(terminal_theme(), .Dark)
     pane.set_metrics(a.cell, 11.5)
@@ -1247,7 +1267,7 @@ fn App.make_term(mut a: App, id: str, dir: str) {
     pane.bold_face = MONO
     pane.italic_face = MONO
     pane.bold_italic_face = MONO
-    a.terms.push(Term { id: id.clone(), dir: dir.clone(), pane: move pane })
+    a.terms.push(Term { id: id.clone(), dir: dir.clone(), pane: move pane, far: Far { device: device.clone() } })
 }
 
 /// Terminal colours that sit on the Shell's own background.
@@ -1578,7 +1598,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// not the focused one before, and it keeps it.
 fn is_field_text(msg: Msg) -> bool {
     match msg {
-        .CommitText { .. } | .Address { .. } | .FindText { .. } | .ChatFind { .. } | .LookFor { .. } | .DialogText { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        .CommitText { .. } | .Address { .. } | .FindText { .. } | .ChatFind { .. } | .LookFor { .. } | .DialogText { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
         _ => false
     }
 }
@@ -1614,7 +1634,14 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if a.renaming is .Some(_) && !keeps_rename(msg) { a.commit_rename() }
     match move msg {
         .Tick => ()
-        .Resized { info } => { a.front = info.focused; a.w = info.w; a.h = info.h; a.scale = info.scale }
+        .Resized { info } => {
+            // Back from the browser, where they may have signed in at Google.
+            if info.focused && !a.front && a.google.waits { a.google.waits = false; a.todo.push(.Retry) }
+            a.front = info.focused
+            a.w = info.w
+            a.h = info.h
+            a.scale = info.scale
+        }
         // The button under the pointer goes with it, and so does its name.
         .Rail => { a.rail = !a.rail; a.tip = "" }
         .Fold { id } => {
@@ -1691,6 +1718,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let view = a.fresh_term()
             a.areas[a.at].show(view, true)
         }
+        .TermAgain { id } => a.reopen_far(id)
+        .RunOn { thing, device } => a.run_on(thing, device)
+        .GoogleSignIn { thing } => a.google_start(thing)
+        .GoogleSave { thing } => a.google_client(thing)
+        .GoogleClient { thing, text } => { let form = a.google_form(thing); a.google = GoogleForm { client: text, problem: "", ..form } }
+        .GoogleSecret { thing, ev } => a.edit(.GoogleSecret { thing }, move ev, mut cmds)
         .NewTerminal => { a.menu = .None; let view = a.fresh_term(); a.own(view); a.wants_keys = true }
         .PickTab { group, tab } => { a.menu = .None; a.areas[a.at].activate(group, tab); a.focus_box(mut cmds) }
         .CloseTab { group, tab } => { a.menu = .None; if !a.loses(group, tab, .CloseTab { group, tab }) { a.close_tab(group, tab) } }
@@ -2582,7 +2615,11 @@ fn App.split(mut a: App, group: u64, tab: u64, axis: Axis) {
         a.web[a.web.len() - 1].home = home
     }
     if t.view is .BloodUi { key } && a.blood_ix(key) is .Some(i) { let thing = a.blood[i].thing.clone(); view = .BloodUi { key: a.make_blood(thing) } }
-    if t.view is .Terminal { .. } { view = a.fresh_term() }
+    if t.view is .Terminal { id } {
+        view = a.fresh_term()
+        // It is on the same computer as the one beside it.
+        if a.term_ix(id) is .Some(i) && a.terms[i].is_far() && view is .Terminal { id: other } { let (dir, device) = (a.terms[i].dir.clone(), a.terms[i].far.device.clone()); a.make_term(other, dir, device) }
+    }
     a.areas[a.at].copy_beside(group, axis, view)
 }
 
@@ -2755,6 +2792,7 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
         .Draft { thread } => if a.chat_ix(thread) is .Some(c) { f(mut a.chats[c].draft) } else { .Nothing }
         .Code { repo } => if a.repo_ix(repo) is .Some(n) { a.repos[n].file_problem = ""; f(mut a.repos[n].code) } else { .Nothing }
         .Token => { a.token_problem = ""; f(mut a.token) }
+        .GoogleSecret { thing } => { let form = a.google_form(thing); a.google = GoogleForm { problem: "", ..form }; f(mut a.google.secret) }
     }
 }
 
@@ -2786,7 +2824,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     let wide = ev.rect.w
     let typed = ev.kind is .Text { .. } || ev.kind is .Key { .. }
     let ask = match into {
-        .Toml { .. } | .Secret { .. } | .Token => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
+        .Toml { .. } | .Secret { .. } | .Token | .GoogleSecret { .. } => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
         .Code { repo } if a.types_doc(repo) => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
@@ -2795,11 +2833,11 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     if typed { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
+        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Code { repo } => a.save_code(repo) }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {
-            if into is .Secret { .. } || into is .Token { return }
+            if into is .Secret { .. } || into is .Token || into is .GoogleSecret { .. } { return }
             let picked = ""
             let _ = a.with_edit(into) { mut e => picked = e.selection(); if ask == .Cut { e.insert("") }; .Nothing }
             a.todo.push(.CopyText { text: picked })

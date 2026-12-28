@@ -24,5 +24,6 @@ config = { url = "https://mail.google.com/" }
 id = "widget"
 type = "widget"
 title = "Gmail"
-connect = [{ as = "service", to = "service" }]
+# `account` is only there so a press can open its screen. Without an `allow`, the widget's code can't use the account.
+connect = [{ as = "service", to = "service" }, { as = "account", to = "../google-account#account" }]
 config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 120 }

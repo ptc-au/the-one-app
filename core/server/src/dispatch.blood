@@ -18,7 +18,8 @@ namespace one.core.server
 // While a thread's device is at work, a message nobody signed stays here until that turn ends, so that a person can
 // still take it back. A signed one goes right away, because a device refuses it once it's old.
 // - `{ type: "request", request_id, op, args, thing_id, user_id, agent_thread, expires_at_ms }`: a plugin's
-//   `ctx.device` call. The device answers with `POST /relay/reply`. After `expires_at_ms` nobody waits for the answer.
+//   `ctx.device` call, or a terminal for the Shell (see `open_pty`). The device answers with `POST /relay/reply`. After
+//   `expires_at_ms` nobody waits for the answer.
 
 /// The sender of Core's own envelopes. Devices have UUIDs, so none can have this id.
 priv const CORE_SENDER: str = "core"

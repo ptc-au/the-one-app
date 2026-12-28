@@ -158,7 +158,7 @@ export default {
               const detail = firstLine(error.message);
               throw new Error(reason === detail ? reason : `That didn't work. ${reason} (${detail})`);
             }
-            return { open: result?.open ?? null, tree: await show(call, size) };
+            return { open: result?.open ?? null, open_thing: result?.open_thing ?? null, tree: await show(call, size) };
           },
         },
       },

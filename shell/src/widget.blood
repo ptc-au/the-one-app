@@ -172,8 +172,11 @@ fn setup_row(mut v: ui.View<Msg>, n: u64, all: bool) {
 
 pub fn setup_word(n: u64, all: bool) -> str { "$n ${if all { "" } else { "more " }}${if n == 1 { "widget needs" } else { "widgets need" }} setup" }
 
+/// What the button of a widget that isn't set up does: it tries again, or opens what it needs.
+const SETUP_TAPS: [str; 4] = ["retry", "choose_mac", "connect", "token"]
+
 /// Whether a widget has nothing to show until someone connects or sets up what it is about. Such a widget draws what to
-/// do and a button to try again, and no rows. One that worked before and stopped is news, so that isn't one.
+/// do and one of those buttons, and no rows. One that worked before and stopped is news, so that isn't one.
 pub fn needs_setup(layout: std.json.Value) -> bool {
     let (said, tries) = ("", false)
     gather(layout, 0, mut said, mut tries)
@@ -190,12 +193,12 @@ pub fn World.needs_mac(w: World, i: u64) -> bool {
     said.contains("your mac")
 }
 
-/// All that a widget says in small letters, and whether it has a button to try again.
+/// All that a widget says in small letters, and whether it has the button of one that isn't set up.
 fn gather(node: std.json.Value, depth: u64, mut said: str, mut tries: bool) {
     if depth > DEPTH_MAX { return }
     match text_at(node, "type") {
         "text" => { said.push(lower(text_at(node, "text"))); said.push("\n") }
-        "button" => if text_at(node, "action") == "retry" { tries = true }
+        "button" => { let tap = text_at(node, "action"); if SETUP_TAPS.any({ x => x == tap }) { tries = true } }
         _ => ()
     }
     let .Some(rows) = node.get_first_view("children") else { return }

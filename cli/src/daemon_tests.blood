@@ -110,6 +110,7 @@ done
 layer Script(dir: str): Api, Mail needs { std.sys.Fs, std.sys.Clock } {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { play(dir, path, body) }
     fn next(device_id: str, connection: i64, wait_ms: u64) -> Reply fails { Failure } { play(dir, poll_path(device_id, connection, wait_ms), "") }
+    fn push(body: str) -> Reply fails { Failure } { play(dir, "/relay/pty", body) }
 }
 
 priv fn note(dir: str, what: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -192,6 +193,7 @@ layer Held(server: str, dir: str): Api, Mail needs { http.Client, std.sys.Fs, st
         sh(dir, "(sleep 0.3; date +%s%3N > killed; kill -TERM $$PPID) > /dev/null 2>&1 &") ?? ()
         send_live(server, "", .Get, poll_path(device_id, connection, wait_ms), "", poll_timeout(wait_ms))?
     }
+    fn push(body: str) -> Reply fails { Failure } { play(dir, "/relay/pty", body) }
 }
 
 test "a poll says how long it can wait, and SIGTERM ends the device while one is held" {

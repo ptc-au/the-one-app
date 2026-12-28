@@ -47,7 +47,7 @@ export default {
       ],
       methods: {
         render: { permission: 'read', handler: ({ size }, { call: { thing } }) => ({ type: 'text', text: size + ': ' + thing.config.text }) },
-        on_action: { permission: 'read', handler: ({ id }) => ({ open: null, tree: { type: 'text', text: 'tapped ' + id } }) },
+        on_action: { permission: 'read', handler: ({ id }) => ({ open: null, open_thing: id.startsWith('thing:') ? id.slice(6) : null, tree: { type: 'text', text: 'tapped ' + id } }) },
       },
     });
     ctx.thing.register({

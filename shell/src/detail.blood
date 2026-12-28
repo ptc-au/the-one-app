@@ -70,13 +70,17 @@ fn detail_page(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, room: f32) {
                 let place = "In ${a.path_of(a.thing_home(t))}"
                 line(mut v, "place", place, std.num.min(text_w(mut v, place, 12.5), w), T2, 12.5)
             }
+            let picks = can && t.kind == "device-service"
+            if t.oauth is .Some(o) { google_card(a, mut v, t, o, group, w) }
+            if picks { runner_card(a, mut v, t, group, w) }
             for i in 0..a.world.widgets.len() { if a.world.widgets[i].id == t.id && !a.world.needs_mac(i) { card(mut v, a, i, w); break } }
             let facts = facts_of(t.toml, t.is_encrypted())
             if t.is_encrypted() {
                 facts = [("Value", if t.kind == "e2e-encrypted" { "Only its devices can read it" } else { "Hidden. Only the server can use it" })]
                 for x in facts_of(t.toml, true) { facts.push(x.clone()) }
             }
-            if !t.device.is_empty() {
+            // The card over them says it already.
+            if picks { facts.retain({ x => x.0 != "Device" }) } else if !t.device.is_empty() {
                 facts.retain({ x => x.0 != "Device" })
                 let online = a.world.devices.any({ d => d.id == t.device && d.online })
                 facts = with_first(("Runs on", "${a.world.device_name(t.device)}${if online { "" } else { ", offline" }}"), facts)

@@ -1,0 +1,181 @@
+/// What a Thing needs before it works, at the top of its page: the computer that a device service runs on, and the Google
+/// account that the Google widgets share.
+namespace one.shell
+
+/// How far a Google account is, as Core says it. `redirect_uri` is what its OAuth client has to have at Google.
+pub struct OAuth { configured: bool, connected: bool, email: str = "", redirect_uri: str = "" }
+pub fn read_oauth(r: std.json.Value) -> Option<OAuth> {
+    let v = r.get_first_view("oauth")?
+    if !v.is_object() { return .None }
+    .Some(OAuth { configured: flag_at(v, "configured"), connected: flag_at(v, "connected"), email: text_at(v, "email"), redirect_uri: text_at(v, "redirect_uri") })
+}
+
+/// What the person does on the page of the Google account `thing`. The secret of the client is only here until it is sent.
+/// `busy` while Core answers, and it `waits` while they sign in in their browser.
+pub struct GoogleForm { thing: str = "", client: str = "", secret: Edit = Edit {}, problem: str = "", busy: bool = false, waits: bool = false
+    /// It was connected before too.
+    again: bool = false
+}
+
+/// The form of a page. One of another page starts empty.
+fn App.google_form(a: App, thing: str) -> GoogleForm { if a.google.thing == thing { a.google.clone() } else { GoogleForm { thing: thing.clone() } } }
+
+/// Asks Core where to sign in. The answer opens in the person's own browser.
+fn App.google_start(mut a: App, thing: str) {
+    let form = a.google_form(thing)
+    if form.busy { return }
+    let why = if a.link == .Demo { "The demo doesn't sign in." } else if a.link != .Live { NO_SERVER } else { "" }
+    a.google = GoogleForm { problem: why.clone(), busy: why.is_empty(), waits: false, ..form }
+    if why.is_empty() { a.core("oauth.start", thing, "") }
+}
+/// Gives Core the OAuth client, and signs in with it once Core has it. The secret goes there and nowhere else.
+fn App.google_client(mut a: App, thing: str) {
+    let form = a.google_form(thing)
+    if form.busy { return }
+    let id: str = form.client.trim().clone()
+    let secret: str = form.secret.text.trim().clone()
+    let why = if id.is_empty() || secret.is_empty() { "Fill in the client ID and the client secret." } else if a.link == .Demo { "The demo doesn't sign in." } else if a.link != .Live { NO_SERVER } else if !safe_for_secrets(a.server) { "Not sent: secrets need an https connection." } else { "" }
+    if !why.is_empty() { a.google = GoogleForm { problem: why.clone(), ..form }; return }
+    a.google = GoogleForm { secret: Edit {}, problem: "", busy: true, ..form }
+    a.todo.push(.Core { action: "oauth.client", id: thing.clone(), body: "{\"client_id\":${quoted(id)},\"client_secret\":${quoted(secret)}}" })
+}
+/// Core took the client, or says where to sign in. `url` is that address.
+fn App.google_said(mut a: App, action: str, thing: str, problem: str, url: str) {
+    if a.google.thing != thing { return }
+    a.google.busy = false
+    a.google.problem = problem.clone()
+    if !problem.is_empty() { return }
+    if action == "oauth.client" {
+        if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { a.world.things[i].oauth = .Some(OAuth { configured: true, ..o.clone() }) }
+        a.google_start(thing)
+        return
+    }
+    if !is_web(url) { a.google.problem = "The server didn't say where to sign in."; return }
+    a.google.waits = true
+    a.google.again = a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected
+    a.todo.push(.OpenOutside { url: url.clone() })
+}
+
+/// Where the widgets of Google and what they need stand. Everything under the name of the page.
+fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, group: u64, w: f32) {
+    let form = a.google_form(t.id)
+    let can = a.may_change(t.id)
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
+    let room = w - 28.0
+    let sign_in = Msg.GoogleSignIn { thing: t.id.clone() }
+    v.col("google", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        if o.connected {
+            let again = if form.busy { "Opening" } else { "Reconnect Google" }
+            v.row("state", ui.Box { w: .Fill, h: px(30.0), gap: 9.0, align: .Center }) { mut v =>
+                dot(mut v, "on", GOOD)
+                line(mut v, "t", if o.email.is_empty() { "Connected" } else { "Connected as ${o.email}" }, room - 16.0 - (if can { button_w(mut v, again) + 9.0 } else { 0.0 }), T1, 13.0, SANS_MEDIUM)
+                v.space()
+                if can { if form.busy { dim_button(mut v, "go", again) } else { button(mut v, "go", again, .Plain, sign_in) } }
+            }
+        } else if o.configured {
+            prose(mut v, "t", "Sign in once to power Gmail, Google Calendar, and Google Drive widgets.", room, 13.0)
+            if can { v.row("do", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v => if form.busy { dim_button(mut v, "go", "Opening your browser") } else { button(mut v, "go", "Sign in with Google", .Main, sign_in) } } }
+        } else if !a.world.is_owner {
+            prose(mut v, "t", "The owner of this network has to add a Google OAuth client before anyone can sign in.", room, 13.0)
+        } else {
+            prose(mut v, "t", "Add a Google OAuth client from Google Cloud Console to connect your account.", room, 13.0)
+            if !o.redirect_uri.is_empty() { v.col("uri", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                say(mut v, "cap", "Redirect URI", T2, 12.0)
+                let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), pad: ui.Insets { left: FIELD_PAD, top: 0.0, right: 1.0, bottom: 0.0 } })
+                let shown = a.copied == REDIRECT
+                let end = std.num.max(button_w(mut v, "Copy"), button_w(mut v, "Copied"))
+                v.row("row", ui.Box { style: back, w: .Fill, h: px(32.0), gap: 8.0, align: .Center }) { mut v =>
+                    line(mut v, "v", o.redirect_uri, room - FIELD_PAD - 9.0 - end, T1, 12.0, MONO)
+                    v.space()
+                    quiet(mut v, "copy", if shown { "Copied" } else { "Copy" }, .CopyText { key: REDIRECT, text: o.redirect_uri.clone() })
+                }
+            } }
+            v.col("client", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                say(mut v, "cap", "Client ID", T2, 12.0)
+                v.stack("id", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+                    let id = t.id.clone()
+                    entry(mut v, "field", "Client ID", form.client, 32.0, 13.0, BG, 8.0) { move text => Msg.GoogleClient { thing: id.clone(), text } }
+                    v.on_key(.Enter, ui.Mods {}, .GoogleSave { thing: t.id.clone() })
+                }
+            }
+            v.col("secret", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                say(mut v, "cap", "Client Secret", T2, 12.0)
+                secret_box(mut v, "field", "Client Secret", "Client Secret", form.secret, room, a.google_secret_id(group) == .Some(a.keys), .GoogleSecret { thing: t.id.clone() })
+            }
+            v.row("do", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v =>
+                let ready = !form.busy && !form.client.trim().is_empty() && !form.secret.text.trim().is_empty()
+                if ready { button(mut v, "go", GOOGLE_SAVE, .Main, .GoogleSave { thing: t.id.clone() }) } else { dim_button(mut v, "go", if form.busy { "Saving" } else { GOOGLE_SAVE }) }
+            }
+        }
+        if !form.problem.is_empty() { prose(mut v, "problem", form.problem, room, 12.5, SANS, BAD) } else if form.waits { prose(mut v, "waits", "Finish signing in in your browser. This page follows by itself.", room, 12.5, SANS, T2) }
+    }
+}
+const GOOGLE_SAVE: str = "Save & Sign in with Google"
+/// `App.copied` after the redirect address was copied.
+const REDIRECT: str = "google-redirect"
+/// The box of the client secret in a pane, which draws its own caret.
+fn App.google_secret_id(a: App, group: u64) -> Option<ui.Id> { .Some((a.areas[a.at].view_id(group)?).child("page").child("detail").child("in").child("google").child("secret").child("field")) }
+
+/// The system that a device service needs, or empty when any will do.
+pub fn platform_of(text: str) -> str {
+    let v = try { toml.parse(text)? } catch { _ => return "" }
+    let own = v.get_str("platform") ?? ""
+    let name = if own.is_empty() && v.get("helper") is .Some(helper) { helper.get_str("platform") ?? "" } else { own }
+    if name == "darwin" || name == "mac" { "macos" } else { name }
+}
+/// A unit file with another computer in it. Everything else stays as it was.
+pub fn with_device(text: str, device: str) -> Option<str> {
+    try { .Some(toml.edit(text, [.Set { path: "device", raw_value: device.clone(), as_string: true }])?) } catch { _ => .None }
+}
+
+/// The person's own computers that a device service can run on.
+pub fn App.homes_for(a: App, t: Thing) -> Vec<Device> {
+    let wants = platform_of(t.toml)
+    [d.clone() for d in a.world.computers() if a.world.is_own_device(d.id) && (wants.is_empty() || d.os == wants) && !a.world.things.any({ x => x.id == d.id && x.machine is .Some(m) && m.status == "revoked" })]
+}
+/// Moves a device service to another computer, right away.
+fn App.run_on(mut a: App, thing: str, device: str) {
+    a.menu = .None
+    let .Some(i) = a.world.thing_ix(thing) else { return }
+    if !a.may_change(thing) || a.world.things[i].device == device || a.placing == thing { return }
+    let .Some(text) = with_device(a.world.things[i].toml, device) else { a.notice = "The config of ${a.world.things[i].name} can't be read. Fix it with Edit config first."; return }
+    if a.unit_ix(thing) is .Some(u) { a.units[u].problem = "" }
+    let rev = match a.world.things[i].rev { .Some(n) => ",\"revision\":$n", .None => "" }
+    a.todo.push(.Core { action: RUN_ON, id: thing.clone(), body: "{\"action\":\"thing.save\",\"id\":${quoted(thing)},\"toml\":${quoted(text)}$rev}" })
+    a.world.things[i].device = device.clone()
+    a.placing = thing.clone()
+}
+/// What the save of another computer is called here. For Core it is a `thing.save` like any other.
+const RUN_ON: str = "thing.run_on"
+fn App.runs_on(mut a: App, thing: str, problem: str) {
+    a.placing = ""
+    if problem.is_empty() { return }
+    if a.unit_ix(thing) is .Some(u) { a.units[u].problem = problem.clone() } else { a.notice = problem.clone() }
+}
+
+fn runner_rows(a: App, thing: str, mut out: Vec<Choice>) {
+    let .Some(i) = a.world.thing_ix(thing) else { return }
+    let t = a.world.things[i]
+    for d in a.homes_for(t) { out.push(with_mark(Mark { name: device_icon(d.os) }, Choice { label: d.name.clone(), note: if d.online { "Online" } else { "Offline" }, on: d.id == t.device, msg: .Some(.RunOn { thing: thing.clone(), device: d.id.clone() }) })) }
+}
+
+/// Which computer a device service runs on, with the others one press away.
+fn runner_card(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, w: f32) {
+    let is_mac = platform_of(t.toml) == "macos"
+    let word = if is_mac { "Mac" } else { "Device" }
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    let now = a.world.devices.find_index({ d => d.id == t.device })
+    v.row("runner", ui.Box { style: st, w: .Fill, h: px(44.0), gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "k", word, T1, 13.0, SANS_MEDIUM)
+        v.space()
+        if a.homes_for(t).is_empty() && now is .None {
+            let go = if is_mac { "Connect a Mac" } else { "Connect a computer" }
+            button(mut v, "connect", go, .Plain, .Connect { on: true })
+            return
+        }
+        let online = now is .Some(n) && a.world.devices[n].online
+        if now is .Some(_) { dot(mut v, "state", if online { ONLINE } else { EDGE }); say(mut v, "s", if online { "Online" } else { "Offline" }, T2, 12.0) }
+        let name = if now is .Some(n) { a.world.devices[n].name.clone() } else if is_mac { "Choose a Mac" } else { "Choose a device" }
+        choose(mut v, a, "pick", word, name, T1, Menu { kind: .Runner, group, about: t.id.clone() }, std.num.max(w - 190.0, 60.0))
+    }
+}

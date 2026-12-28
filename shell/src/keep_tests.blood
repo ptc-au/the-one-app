@@ -463,13 +463,11 @@ test "Code is the folder of the thread, with a list of files in half a window" {
     assert a.menu is .None && a.repos[0].at == 7
 }
 
-test "a folder on another computer shows through Core, and gets no terminal here" {
+test "a folder on another computer shows through Core" {
     let a = live_app()
     send(mut a, .PickThread { id: "s3" })
     assert a.far_device() == "MacBook Air"
-    for x in menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0]) { if x.label == "Terminal" { assert x.msg is .None && !x.note.is_empty() }; if x.label == "Code" { assert x.msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "thread:s3" } } }
-    send(mut a, .TermHere)
-    assert a.terms.is_empty() && !a.notice.is_empty()
+    for x in menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0]) { if x.label == "Terminal" { assert x.msg is .Some(m) && m is .AddTerminal { .. } }; if x.label == "Code" { assert x.msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "thread:s3" } } }
 }
 
 test "signing out asks first, and only shows with a token" {

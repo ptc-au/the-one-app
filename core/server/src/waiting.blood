@@ -19,9 +19,11 @@ pub struct Changes {
     rev: std.sync.Atomic<u64>,
     /// `RelayHub.changes`.
     mail: std.sync.Atomic<u64>,
+    /// `Memory.pty_changes`.
+    ptys: std.sync.Atomic<u64>,
 }
 
-pub fn Changes.new() -> Changes { Changes { rev: std.sync.Atomic.new<u64>(0), mail: std.sync.Atomic.new<u64>(0) } }
+pub fn Changes.new() -> Changes { Changes { rev: std.sync.Atomic.new<u64>(0), mail: std.sync.Atomic.new<u64>(0), ptys: std.sync.Atomic.new<u64>(0) } }
 
 /// Goes up with every change that a snapshot could show, also when the server restarts. It counts the rows written to
 /// both databases, so new code only has to call `changed` for what it keeps in memory.
@@ -33,11 +35,12 @@ pub fn Core.changed(mut c: Core) { c.memory.changes += 1 }
 /// Wakes the requests that wait, if anything changed since the last call.
 priv fn publish_changes(core: std.sync.Shared<std.sync.Mutex<Core>>) {
     let wake = std.sync.Shared.with_mutex<Core, http.OffloadWake>(core, |mut c: Core| -> http.OffloadWake {
-        let (rev, mail) = (c.world_rev(), c.hub.changes())
+        let (rev, mail, ptys) = (c.world_rev(), c.hub.changes(), c.memory.pty_changes)
         let is_new = std.sync.Shared.with<Changes, bool>(c.changes, |known: Changes| -> bool {
-            if known.rev.load(.Acquire) == rev && known.mail.load(.Acquire) == mail { return false }
+            if known.rev.load(.Acquire) == rev && known.mail.load(.Acquire) == mail && known.ptys.load(.Acquire) == ptys { return false }
             known.rev.store(rev, .Release)
             known.mail.store(mail, .Release)
+            known.ptys.store(ptys, .Release)
             true
         })
         if is_new { c.wake.share() } else { http.OffloadWake.none() }
@@ -75,7 +78,8 @@ pub struct Waiting {
     req: http.Request,
     body: http.CompletedBody,
     until_ns: u64,
-    /// The `rev` (snapshot) or `device_rev` (`/relay/poll`) that is no news to it, or `.None` when nobody looked yet.
+    /// The `rev` (snapshot), `device_rev` (`/relay/poll`) or `pty_changes` (a terminal) that is no news to it, or `.None`
+    /// when nobody looked yet.
     seen: Option<u64>,
     /// For `/relay/poll/{device}`, the device id so we can skip unchanged devices in O(1).
     device_id: str = "",
@@ -86,6 +90,7 @@ priv struct PollState {
     ready: Vec<http.OffloadResult<http.Outcome>>,
     last_rev: u64,
     last_mail: u64,
+    last_ptys: u64,
     earliest_until_ns: u64,
     has_unseen: bool,
 }
@@ -103,7 +108,7 @@ pub fn LongPolls.new(app: AppServer, move server: http.ServerHandle) -> LongPoll
         core: app.core.share(),
         changes: changes_of(app.core),
         state: std.sync.Shared.new_mutex<PollState>(PollState {
-            list: [], ready: [], last_rev: 0, last_mail: 0, earliest_until_ns: NO_DEADLINE, has_unseen: false,
+            list: [], ready: [], last_rev: 0, last_mail: 0, last_ptys: 0, earliest_until_ns: NO_DEADLINE, has_unseen: false,
         }),
         server: move server,
     }
@@ -119,7 +124,7 @@ pub fn LongPolls.close(move p: LongPolls) needs { std.sys.Fs, std.sys.Process } 
 
 /// Sits between the server and its pool of workers. A snapshot that has to wait only goes to the pool once there is news or
 /// its time is up. `/relay/poll` never goes there, because a pool full of calls that wait for devices would keep the
-/// devices from getting them.
+/// devices from getting them. Neither does reading a terminal, or a few open ones would take all workers.
 priv layer WaitingLane(polls: LongPolls): http.WorkerLane needs { Base, http.WorkerLane } {
     fn is_active() -> bool { http.WorkerLane.is_active() }
     fn is_closed() -> bool { http.WorkerLane.is_closed() }
@@ -170,8 +175,8 @@ pub fn LongPolls.wait_or_submit(
 ) -> Result<(), (http.Overloaded, http.Request)> needs { Base, http.WorkerLane } {
     let route = ROUTES[meta.route_id.to_u64()]
     let wait = wait_ns(req)
-    if route == POLL_ROUTE {
-        let device_id = req.param(0) ?? ""
+    if route == POLL_ROUTE || route == PTY_READ_ROUTE {
+        let device_id = if route == POLL_ROUTE { req.param(0) ?? "" } else { "" }
         let until_ns = std.sys.Clock.now() + wait
         let one = Waiting { meta, req: move req, body: move body, until_ns, seen: .None, device_id }
         std.sync.Shared.with_mutex<PollState, ()>(polls.state, |mut st: PollState| {
@@ -227,8 +232,8 @@ pub fn LongPolls.wait_or_submit(
 /// Answers those that have waited enough, and gives how many answers it put in `out`.
 pub fn LongPolls.answer_ready(polls: LongPolls, reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 needs { Base, http.WorkerLane } {
     let before = out.len()
-    let (rev, mail) = std.sync.Shared.with<Changes, (u64, u64)>(polls.changes, |n: Changes| -> (u64, u64) {
-        (n.rev.load(.Acquire), n.mail.load(.Acquire))
+    let (rev, mail, ptys) = std.sync.Shared.with<Changes, (u64, u64, u64)>(polls.changes, |n: Changes| -> (u64, u64, u64) {
+        (n.rev.load(.Acquire), n.mail.load(.Acquire), n.ptys.load(.Acquire))
     })
     let now_ns = std.sys.Clock.now()
     let stopping = polls.server.is_stopping()
@@ -236,12 +241,13 @@ pub fn LongPolls.answer_ready(polls: LongPolls, reactor_id: u64, mut out: Vec<ht
         let ready = if st.ready.is_empty() { [] } else { std.mem.replace(mut st.ready, []) }
         if st.list.is_empty() { return (move ready, [], st.last_mail) }
         // O(1) idle fast path: nothing changed, nothing unseen, nothing timed out, not stopping.
-        if !stopping && !st.has_unseen && rev == st.last_rev && mail == st.last_mail && now_ns < st.earliest_until_ns {
+        if !stopping && !st.has_unseen && rev == st.last_rev && mail == st.last_mail && ptys == st.last_ptys && now_ns < st.earliest_until_ns {
             return (move ready, [], st.last_mail)
         }
         let prev_mail = st.last_mail
         st.last_rev = rev
         st.last_mail = mail
+        st.last_ptys = ptys
         st.earliest_until_ns = NO_DEADLINE
         st.has_unseen = false
         (move ready, std.mem.replace(mut st.list, []), prev_mail)
@@ -251,11 +257,17 @@ pub fn LongPolls.answer_ready(polls: LongPolls, reactor_id: u64, mut out: Vec<ht
 
     let kept: Vec<Waiting> = []
     let check_polls: Vec<Waiting> = []
+    let check_ptys: Vec<Waiting> = []
     let wake_snaps: Vec<Waiting> = []
     let mail_changed = mail != last_mail
     for w in move all {
-        let is_poll = ROUTES[w.meta.route_id.to_u64()] == POLL_ROUTE
+        let route = ROUTES[w.meta.route_id.to_u64()]
+        let is_poll = route == POLL_ROUTE
         let is_over = now_ns >= w.until_ns || stopping
+        if route == PTY_READ_ROUTE {
+            if w.seen == .Some(ptys) && !is_over { kept.push(move w) } else { check_ptys.push(move w) }
+            continue
+        }
         if is_poll {
             if w.seen.is_some() && !mail_changed && !is_over {
                 kept.push(move w)
@@ -277,7 +289,7 @@ pub fn LongPolls.answer_ready(polls: LongPolls, reactor_id: u64, mut out: Vec<ht
     }
 
     let to_workers: Vec<Waiting> = []
-    if !check_polls.is_empty() || !wake_snaps.is_empty() {
+    if !check_polls.is_empty() || !check_ptys.is_empty() || !wake_snaps.is_empty() {
         let core_touched = false
         let (polls_kept, snaps_workers, batch_out) = std.sync.Shared.with_mutex<Core, (Vec<Waiting>, Vec<Waiting>, Vec<http.OffloadResult<http.Outcome>>)>(
             polls.core,
@@ -303,6 +315,19 @@ pub fn LongPolls.answer_ready(polls: LongPolls, reactor_id: u64, mut out: Vec<ht
                             p_kept.push(move w)
                         },
                         .Ok(envelopes) => b_out.push(http.OffloadResult { conn, value: .Reply(mail_json(envelopes)) }),
+                        .Err(f) => b_out.push(http.OffloadResult { conn, value: .Reply(refusal(f)) }),
+                    }
+                }
+                for w in move check_ptys {
+                    core_touched = true
+                    let conn = w.meta.conn_id
+                    let found = try c.read_pty(w.req, now_ns >= w.until_ns || stopping)
+                    match move found {
+                        .Ok(.Some(res)) => b_out.push(http.OffloadResult { conn, value: .Reply(move res) }),
+                        .Ok(.None) => {
+                            w.seen = .Some(c.memory.pty_changes)
+                            p_kept.push(move w)
+                        },
                         .Err(f) => b_out.push(http.OffloadResult { conn, value: .Reply(refusal(f)) }),
                     }
                 }

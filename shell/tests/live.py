@@ -5,13 +5,13 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import hashlib, http.server, json, os, pathlib, re, signal, struct, subprocess, sys, tempfile, threading, time, tomllib, urllib.parse, zlib
+import base64, fcntl, hashlib, http.server, json, os, pathlib, pty, re, signal, struct, subprocess, sys, tempfile, termios, threading, time, tomllib, urllib.parse, zlib
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders", "review")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders", "review", "setup")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -106,6 +106,31 @@ let from=null,moves=0;d.onmousedown=e=>{from=e.clientX;moves=0};onmousemove=()=>
 d.onmouseenter=()=>{d.style.background='rgb(0,120,255)'}</script>"""
 
 
+class Shell:
+    """A shell on another computer, as Core has it: what it wrote, in numbered chunks."""
+    def __init__(self, cols, rows):
+        self.chunks, self.code = [], None
+        self.fd, far = pty.openpty()
+        self.size(cols, rows)
+        self.of = subprocess.Popen(["/bin/sh"], stdin=far, stdout=far, stderr=far, start_new_session=True, cwd=TMP, env={"PATH": os.environ["PATH"], "PS1": "far$ ", "TERM": "xterm-256color"},
+                                   preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        os.close(far)
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def size(self, cols, rows): fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def listen(self):
+        while True:
+            try: got = os.read(self.fd, 65536)
+            except OSError: got = b""  # its last program ended
+            if not got: break
+            self.chunks.append(base64.b64encode(got).decode())
+        self.code = self.of.wait()
+
+ptys, pty_asks = {}, []  # the shells by id, and everything that was asked of them
+pty_problem = []  # why the next one can't start
+
+
 class Core(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -161,6 +186,16 @@ class Core(http.server.BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"ok": True, "thing_id": thing, "hash": hashlib.sha256(code.encode()).hexdigest(), "ui_code": code, "wasm_url": f"/things/{thing}/blood-ui/", "owner_trusted": thing != "claims-app"}).encode())
         if self.path.startswith("/api/shell/thing/") and self.path.endswith("/history"):
             return self.reply(200, json.dumps({"ok": True, "revisions": revisions}).encode())
+        if self.path.startswith("/api/shell/pty/read?"):
+            asked = urllib.parse.parse_qs(self.path.partition("?")[2])
+            one, after, end = ptys.get(asked["id"][0]), int(asked["after"][0]), time.time() + int(asked["wait"][0]) / 1000
+            if not one: return self.reply(404, b'{"ok":false,"error":"there is no terminal"}')
+            while len(one.chunks) <= after and one.code is None and time.time() < end: time.sleep(.01)
+            seq = len(one.chunks)
+            return self.reply(200, json.dumps({"ok": True, "seq": seq, "chunks": one.chunks[after:seq], "closed": one.code is not None, "exit_code": one.code}).encode())
+        if self.path == "/api/oauth/google/start?thing_id=google":
+            actions.append({"action": "START"})
+            return self.reply(200, b'{"ok":true,"url":"https://accounts.example.com/signin"}')
         if self.path == "/plan.zip":
             self.send_response(200)
             for k, v in (("Content-Type", "application/zip"), ("Content-Disposition", "attachment; filename=plan.zip"), ("Content-Length", "2")): self.send_header(k, v)
@@ -203,6 +238,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/auth/invite":
             actions.append({**body, "action": "JOIN"})
             return self.reply(200, json.dumps({"token": GOOD, "user": "u2"}).encode())
+        if self.path == "/api/oauth/google/client":
+            actions.append({**body, "action": "CLIENT"})
+            next(t for t in world["things"] if t["id"] == "google")["oauth"]["configured"] = True
+            return self.reply(200, b'{"ok":true}')
         if self.path == "/api/auth/connect-code":
             actions.append({"action": "CODE"})
             at = f"http://127.0.0.1:{core.server_port}"
@@ -210,6 +249,19 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/auth/exchange-code":
             actions.append({**body, "action": "EXCHANGE"})
             return self.reply(200, json.dumps({"ok": True, "token": GOOD, "user": {"id": "u1", "name": "Andre"}}).encode())
+        if self.path.startswith("/api/shell/pty/"):
+            what = self.path.rsplit("/", 1)[1]
+            pty_asks.append((what, body))
+            if what == "open":
+                if pty_problem: return self.reply(502, json.dumps({"ok": False, "error": pty_problem.pop()}).encode())
+                made = f"pty{len(ptys)}"
+                ptys[made] = Shell(body["cols"], body["rows"])
+                return self.reply(200, json.dumps({"ok": True, "id": made, "cwd": body["cwd"]}).encode())
+            one = ptys[body["id"]]
+            if what == "input": os.write(one.fd, base64.b64decode(body["data"]))
+            if what == "resize": one.size(body["cols"], body["rows"])
+            if what == "close" and one.code is None: os.killpg(one.of.pid, signal.SIGHUP)
+            return self.reply(200, b'{"ok":true}')
         if self.path != "/api/shell/action": return self.reply(404, b"{}")  # not the Shell: a port gets used again
         actions.append(body)
         if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
@@ -247,9 +299,11 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "thing.save":
             thing = next(t for t in world["things"] if t["id"] == body["id"])
             if thing["type"] in ("agents-md", "agent-skill") and list(tomllib.loads(body["toml"])) != ["signed"]: return self.reply(400, json.dumps({"ok": False, "error": "a device of the owner has to sign this"}).encode())
-            if body.get("revision", thing["revision"]) != thing["revision"]: return self.reply(409, json.dumps({"ok": False, "error": "Someone else changed this."}).encode())
-            thing.update(toml=body["toml"], revision=thing["revision"] + 1)
+            if body.get("revision", thing.get("revision")) != thing.get("revision"): return self.reply(409, json.dumps({"ok": False, "error": "Someone else changed this."}).encode())
+            thing.update(toml=body["toml"], revision=thing.get("revision", 1) + 1)
+            if thing["type"] == "device-service": thing["device"] = tomllib.loads(body["toml"]).get("device", "")
             if thing["type"] == "link": thing["url"] = tomllib.loads(body["toml"])["url"]
+        if what == "widget.action" and PART == "setup": return self.reply(200, json.dumps({"ok": True, "open": None, "open_thing": {"choose_mac": "reminders", "connect": "google"}[body["tap"]]}).encode())
         if what == "thing.revert": put(next(t for t in world["things"] if t["id"] == body["id"]), next(r for r in revisions if r["revision"] == body["revision"])["text"])
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
         if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
@@ -376,6 +430,18 @@ if PART == "review":  # two commits, the newer one not pushed, and a system that
     teller = pathlib.Path(TMP, "path/notify-send")
     teller.write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s|" "$a"; done >> {TOLD}\necho >> {TOLD}\n'); teller.chmod(0o755)
     env["PATH"] = f"{teller.parent}:{env['PATH']}"
+if PART == "setup":  # a browser that writes down which page it is asked to open
+    WEB = pathlib.Path(TMP, "web")
+    (pathlib.Path(TMP) / "path").mkdir()
+    opener = pathlib.Path(TMP, "path/xdg-open")
+    opener.write_text(f'#!/bin/sh\necho "$1" >> {WEB}\n'); opener.chmod(0o755)
+    env["PATH"] = f"{opener.parent}:{env['PATH']}"
+    world["devices"].append({"id": "mac-mini", "name": "Mac mini", "os": "macos", "online": False})
+    world["things"].append({"id": "google", "workspace": "andre", "type": "server-service", "name": "Google account", "device": "", "url": "", "private": False, "toml": '[unit]\ntype = "server-service"\nname = "Google account"\n',
+                            "oauth": {"subtype": "google", "configured": False, "connected": False, "email": "", "redirect_uri": "https://one.example.com/api/oauth/google/callback"}})
+    for id, name, text, label, tap in (("remw", "Reminders widget", "Choose the Mac your reminders are on.", "Choose Mac", "choose_mac"), ("mailw", "Mail widget", "Connect Google to see your mail.", "Connect Google", "connect")):
+        world["things"].append({"id": id, "workspace": "andre", "type": "widget", "name": name, "device": "", "url": "", "private": False, "toml": f'[unit]\ntype = "widget"\nname = "{name}"\n'})
+        world["widgets"].append({"id": id, "workspace": "andre", "title": name, "layout": {"type": "column", "children": [{"type": "text", "text": text}, {"type": "button", "label": label, "action": tap}]}})
 if PART == "rescue":  # three changed files, one of them new
     FOLDER = pathlib.Path(TMP, "code")
     FOLDER.mkdir()
@@ -1932,11 +1998,52 @@ try:
         next(s for s in world["threads"] if s["id"] == "s3")["device"] = "other-box"
         time.sleep(4)
         go("s3")
+        # Its terminal runs there. The first time that computer can't be reached.
+        pty_problem.append("'Other Box' is offline")
         key("ctrl+j")
-        time.sleep(1)
+        until(lambda: pty_asks, 4)
+        time.sleep(.8)
         away()
-        shot("same-system")
-        check("no terminal opens here for a thread on another Linux computer", alone())
+        shot("far-terminal-problem")
+        where = next(s for s in world["threads"] if s["id"] == "s3").get("cwd", "")
+        opens = lambda: [b for w, b in pty_asks if w == "open"]
+        check("a terminal for a thread on another computer is asked of that one", [(b["device"], b["cwd"]) for b in opens()] == [("other-box", where)] and not ptys, pty_asks)
+        retry = find((35, 35, 35), HALF + 40, 300, 1440 - HALF - 80, 400)
+        check("a terminal that can't start offers to try again", bool(retry), retry)
+        if retry: click(retry[0] + 20, retry[1] - 14)
+        check("and then it starts", until(lambda: "pty0" in ptys, 4), pty_asks)
+        wrote = pathlib.Path(TMP, "far")
+        time.sleep(1)
+        type_text("stty size > far", enter=True)
+        until(lambda: wrote.exists() and wrote.read_text(), 4)
+        shot("far-terminal")
+        size = opens()[-1] if opens() else {}
+        check("what is typed goes to the shell there, which has the size of the pane", wrote.exists() and wrote.read_text().split() == [str(size.get("rows")), str(size.get("cols"))] and size["rows"] > 30, (wrote.exists() and wrote.read_text(), size))
+        check("and what it writes shows", bool(find((241, 241, 240), HALF + 4, 50, 300, 60, 40)))
+        x("windowsize", window, 1200, 700)
+        check("another size of the window goes there too", until(lambda: any(w == "resize" for w, _ in pty_asks), 5), pty_asks[-3:])
+        x("windowsize", window, 1440, 900)
+        time.sleep(1.5)
+        type_text("exit", enter=True)
+        check("a shell there that ends closes its pane", until(lambda: ptys["pty0"].code is not None, 4) and until(alone, 4))
+        key("ctrl+j")
+        check("the next one is new", until(lambda: "pty1" in ptys, 4), pty_asks[-2:])
+        time.sleep(1)
+        # Ctrl+W is for the shell in it.
+        click(1424, 16)
+        check("closing its pane ends the shell there", until(lambda: ("close", {"id": "pty1"}) in pty_asks and ptys["pty1"].code is not None, 4), pty_asks[-2:])
+        key("ctrl+j")
+        until(lambda: "pty2" in ptys, 4)
+        time.sleep(1)
+        check("and so does closing the window", close() and until(lambda: ptys["pty2"].code is not None, 4), pty_asks[-2:])
+        wm.terminate(); wm.wait()
+        shell = start()
+        window = find_window()
+        check("the terminal comes back on that computer", until(lambda: "pty3" in ptys, 6) and opens()[-1]["device"] == "other-box", pty_asks[-2:])
+        away()
+        shot("far-terminal-back")
+        click(1424, 16)
+        time.sleep(.5)
 
         # A Thing gets another name.
         key("ctrl+k")
@@ -3242,6 +3349,48 @@ try:
         x("windowfocus", window)
         time.sleep(1)
         shot("review-end")
+
+    if PART == "setup":
+        google = next(t for t in world["things"] if t["id"] == "google")["oauth"]
+        def press(): return find((35, 35, 35), 533, 130, 640, 120)  # the button of the widget on its page
+
+        # The button of a widget that isn't set up opens what it needs.
+        go("remw"); away(); shot("setup-widget")
+        at = press()
+        if at: click(at[0] + 20, at[1] - 12)
+        check("the button of a widget opens the Thing it needs", until(lambda: is_lit("reminders"), 4), (at, sent("widget.action")))
+        # The Mac that a device service runs on.
+        away(); shot("setup-mac")
+        click(1110, 153)
+        shot("setup-mac-menu")
+        key("Down", "Down", "Return")
+        until(lambda: sent("thing.save"), 4)
+        got = [tomllib.loads(a["toml"]) for a in sent("thing.save")]
+        check("another Mac is saved, and the rest of the config stays", got == [{"device": "mac-mini", "lists": [], "unit": {"type": "device-service", "name": "Reminders"}, "helper": {"platform": "macos"}}], got)
+        time.sleep(4)  # as Core has it now
+        away(); shot("setup-mac-offline")
+        check("and its page says that this one is offline", bool(find((133, 133, 133), 960, 146, 80, 14)) and not find((56, 189, 248), 960, 146, 80, 14))
+
+        go("mailw"); away()
+        at = press()
+        if at: click(at[0] + 20, at[1] - 12)
+        check("and so does the one for Google", until(lambda: is_lit("google"), 4), (at, sent("widget.action")))
+        # The client of Google, and then the sign-in in a browser.
+        away(); shot("setup-google")
+        click(850, 271)
+        type_text("client-1")
+        click(850, 334)
+        type_text("hush")
+        away(); shot("setup-google-filled")
+        click(640, 376)
+        check("the client goes to Core", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
+        check("and the browser opens to sign in", until(lambda: WEB.exists(), 4) and WEB.read_text().split() == ["https://accounts.example.com/signin"], WEB.exists() and WEB.read_text())
+        time.sleep(3)
+        away(); shot("setup-google-signin")
+        google.update(connected=True, email="sam@example.com")
+        time.sleep(4)
+        away(); shot("setup-google-connected")
+        check("once they signed in it says so, with a green dot", bool(find((124, 197, 150), 540, 140, 20, 30)))
 
     core.shutdown()
     core.server_close()

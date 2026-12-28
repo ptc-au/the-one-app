@@ -8,6 +8,9 @@ const SOON_MS = 12 * 3_600_000;
 /** The menu bar is short, so its text is too. */
 const bar = (s: string): LayoutTree => ({ type: "text", text: [...s].length > 36 ? `${[...s].slice(0, 35).join("").trimEnd()}…` : s });
 
+/** The service hasn't been given a Mac yet. */
+const NO_MAC = /has no Mac to run on/;
+
 /** What went wrong and what to do about it: first for the menu bar, then line by line on a card. */
 function problem(error: any): string[] {
   const message = String(error?.message ?? error).split("\n")[0].replace(/^(\w*Error: )+/, "");
@@ -16,11 +19,13 @@ function problem(error: any): string[] {
   const mac = !name || /^[0-9a-f-]{20,}$/.test(name) ? "Your Mac" : name;
   if (state) return ["Offline", `${mac} ${state === "didn't answer" ? "isn't answering" : "is offline"}. Wake it and check the One App is running there.`];
   if (/\boffline\b|\bnot connected\b/.test(message)) return ["Offline", "Your Mac is offline. Wake it and check the One App is running there."];
-  if (/has no Mac to run on/.test(message)) return ["Not set up", "Choose your Mac in Apple Calendar to see today's events."];
+  if (NO_MAC.test(message)) return ["Not set up", "Choose your Mac in Apple Calendar to see today's events."];
   if (/isn't installed on your Mac|has no tool or method|nothing is connected as/.test(message)) {
     return ["Not set up", "To see today's events, open the One App on your Mac and ask any agent to set up Apple Calendar."];
   }
-  if (/^macOS /.test(message)) return ["Needs access", "Allow access to Calendar on your Mac: System Settings, Privacy & Security, Calendars."];
+  // Core puts the Mac's name in front, as in "MacBook Air: macOS is asking on the Mac's screen whether ...".
+  if (/\bmacOS is asking\b/.test(message)) return ["Needs access", "Click Allow on your Mac for Calendar access, then tap Try again."];
+  if (/\bmacOS (?:doesn't let|said no)\b/.test(message)) return ["Needs access", "Allow access to Calendar on your Mac: System Settings, Privacy & Security, Calendars."];
   if (/needs '\w+'/.test(message)) return ["No access", "You don't have access. Ask its owner to share it with you."];
   return ["Not loaded", "Calendar didn't load"];
 }
@@ -31,9 +36,10 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
   } catch (error) {
     const [short, ...lines] = problem(error);
     if (size === "bar") return bar(short);
-    // Any press draws the widget again, so this button needs no answer of its own.
-    const again: LayoutTree = { type: "row", children: [{ type: "button", title: short === "Not set up" ? "Refresh" : "Try again", action: "retry" }] };
-    return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: "caption" })), again] };
+    // Any press draws the widget again, so "retry" needs no answer of its own.
+    const press = NO_MAC.test(String((error as any)?.message ?? error)) ? { title: "Choose Mac", action: "choose_mac" }
+      : { title: short === "Not set up" ? "Refresh" : "Try again", action: "retry" };
+    return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: "caption" })), { type: "row", children: [{ type: "button", ...press }] }] };
   }
 }
 
@@ -156,6 +162,7 @@ async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
 }
 
 export async function onAction(action: string): Promise<ActionResult> {
+  if (action === "choose_mac") return { open_thing: "service" };
   // The host only opens a lower-case https://.
   if (/^open:https:\/\//i.test(action)) return { open: `https://${action.slice(13)}` };
 }

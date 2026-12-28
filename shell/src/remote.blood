@@ -1,0 +1,305 @@
+/// A terminal whose shell runs on another computer. Core passes on what is typed there, and what the shell answers.
+///
+/// `POST /api/shell/pty/open` with `{"device", "cwd", "cols", "rows"}` starts one; the answer has its `id` and the `cwd` it is in.
+/// `POST /api/shell/pty/input` takes `{"id", "data"}`, with the bytes in base64. `POST /api/shell/pty/resize` takes
+/// `{"id", "cols", "rows"}`, and `POST /api/shell/pty/close` the `{"id"}`.
+/// `GET /api/shell/pty/read?id=<id>&after=<seq>&wait=<ms>` waits for what the shell says after `seq`: `{"seq", "chunks", "closed",
+/// "exit_code"}`, with each chunk in base64.
+namespace one.shell
+
+/// `New` until there is a connection to Core. `Failed` never got a shell, and `Ended` had one.
+@derive(Copy, Eq, Show) pub enum FarStage { New, Opening, Open, Failed, Ended }
+
+/// The computer that the shell of a terminal is on. Without a `device`, that is this one.
+pub struct Far { device: str = "", stage: FarStage = .New
+    /// Counts the shells, so that an answer about an older one changes nothing. `pty` is what Core calls it.
+    run: u64 = 0, pty: str = ""
+    /// Why there is no shell, or why nothing comes from it while `lost`.
+    problem: str = "", lost: bool = false
+    /// What was typed before the shell was there.
+    early: Vec<u8> = []
+    /// The size that the shell was last told.
+    cols: u64 = 0, rows: u64 = 0
+    /// Whether anything was typed that can end a shell.
+    entered: bool = false
+}
+
+/// What the window asks for. All of it goes to one task, in this order.
+pub enum PtyAsk {
+    Open { run: u64, device: str, cwd: str, cols: u64, rows: u64 }
+    Input { run: u64, pty: str, bytes: Vec<u8> }
+    Resize { pty: str, cols: u64, rows: u64 }
+    Close { pty: str }
+    /// Another server and token to use from now on.
+    Token { server: str, token: str }
+    /// Something for Core that has to come after everything before it.
+    Then { job: Job }
+}
+/// A shell to start, with where and as whom.
+pub struct PtyStart { server: str, token: str, run: u64, body: str }
+/// What became of it.
+pub enum PtySaid {
+    Opened { run: u64, pty: str, cwd: str }
+    Failed { run: u64, problem: str }
+    Read { run: u64, bytes: Vec<u8> }
+    /// Nothing comes from it any more. It is asked again.
+    Lost { run: u64, problem: str }
+    Ended { run: u64, code: Option<i64>, problem: str }
+    /// Something typed didn't get there.
+    Dropped { run: u64, problem: str }
+}
+
+/// How many terminals on other computers can be open. Each has a question out to Core all the time.
+pub const FAR_MAX: u64 = 16
+/// How long Core may wait for the shell to say something. For a shell to start, it waits 30 seconds for the computer.
+const PTY_WAIT_MS: u64 = 15_000
+/// The most that goes in one question.
+const PTY_INPUT_MAX: u64 = 32_768
+/// The line under a terminal that says what is wrong with it.
+pub const FAR_STRIP_H: f32 = 42.0
+
+pub fn Term.is_far(t: Term) -> bool { !t.far.device.is_empty() }
+/// How much of its pane a terminal doesn't get. One that is only lost keeps its size, because its shell would hear of another.
+pub fn Term.strip_h(t: Term) -> f32 { if t.far.stage == .Ended { FAR_STRIP_H } else { 0.0 } }
+
+/// Passes on what was typed. Before the shell is there it waits, and after it ended there is nobody to tell.
+pub fn Term.far_send(mut t: Term, bytes: [u8]) -> Option<PtyAsk> {
+    if bytes.len == 0 { return .None }
+    match t.far.stage {
+        .New | .Opening => { for b in bytes { t.far.early.push(b) }; .None }
+        .Open => {
+            for b in bytes { if b == 13 || b == 4 { t.far.entered = true } }
+            .Some(.Input { run: t.far.run, pty: t.far.pty.clone(), bytes: [b for b in bytes] })
+        }
+        _ => .None
+    }
+}
+/// Tells the shell its size, when that is another one.
+pub fn Term.far_resize(mut t: Term) -> Option<PtyAsk> {
+    let size = t.pane.term.size()
+    if t.far.stage != .Open || (size.cols == t.far.cols && size.rows == t.far.rows) { return .None }
+    t.far.cols = size.cols
+    t.far.rows = size.rows
+    .Some(.Resize { pty: t.far.pty.clone(), cols: size.cols, rows: size.rows })
+}
+
+/// The computer that a terminal of a thread has to run on, or empty when that is this one.
+pub fn App.far_from(a: App, thread: str) -> str {
+    let .Some(i) = a.world.thread_ix(thread) else { return "" }
+    if a.has_repo || a.is_sample() || !a.runs_far(thread) { return "" }
+    // Until this computer is one of them, a folder that is here says more than a name.
+    if !a.world.devices.any({ d => d.id == a.here }) && a.is_folder(full_path(a, a.world.threads[i].cwd)) { return "" }
+    a.world.threads[i].device.clone()
+}
+/// Where a terminal of a thread runs: the computer, if that is another one, and the folder there. That one is as the thread
+/// has it, because `~` is another folder there. Without one, that computer picks its usual one.
+fn App.term_place(a: App, thread: str) -> (str, str) {
+    let device = a.far_from(thread)
+    if device.is_empty() { return ("", a.work_dir()) }
+    (device, match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].cwd.clone(), .None => "" })
+}
+
+pub fn App.far_ix(a: App, run: u64) -> Option<u64> { if run == 0 { .None } else { a.terms.find_index({ t => t.far.run == run }) } }
+
+/// The question that starts the shell of a terminal, which has its size by now.
+pub fn App.open_far(mut a: App, i: u64) -> Option<PtyAsk> {
+    if [t.id.clone() for t in a.terms if t.far.stage == .Opening || t.far.stage == .Open].len() >= FAR_MAX {
+        a.terms[i].far.stage = .Failed
+        a.terms[i].far.problem = "$FAR_MAX terminals on other computers are open. Close one first."
+        return .None
+    }
+    let size = a.terms[i].pane.term.size()
+    let run = a.next_key
+    a.next_key += 1
+    a.terms[i].far.run = run
+    a.terms[i].far.stage = .Opening
+    a.terms[i].far.cols = size.cols
+    a.terms[i].far.rows = size.rows
+    .Some(.Open { run, device: a.terms[i].far.device.clone(), cwd: a.terms[i].dir.clone(), cols: size.cols, rows: size.rows })
+}
+
+/// Starts over after there was no shell, or it ended.
+fn App.reopen_far(mut a: App, id: str) {
+    let .Some(i) = a.term_ix(id) else { return }
+    if a.terms[i].far.stage != .Failed && a.terms[i].far.stage != .Ended { return }
+    let (dir, device) = (a.terms[i].dir.clone(), a.terms[i].far.device.clone())
+    a.terms.retain({ t => t.id != id })
+    a.make_term(id, dir, device)
+    a.wants_keys = true
+}
+
+/// The shells on other computers that run now.
+pub fn App.far_ptys(a: App) -> Vec<str> { [t.far.pty.clone() for t in a.terms if t.far.stage == .Open] }
+
+/// Something about a shell on another computer. What it wrote is for the window to draw.
+pub fn App.pty_said(mut a: App, move said: PtySaid) {
+    match move said {
+        .Opened { run, pty, .. } => {
+            // Its tab closed while it was on its way.
+            let .Some(i) = a.far_ix(run) else { a.todo.push(.Pty { ask: .Close { pty } }); return }
+            a.terms[i].far.stage = .Open
+            a.terms[i].far.pty = pty.clone()
+            let early = std.mem.take(mut a.terms[i].far.early)
+            if a.terms[i].far_resize() is .Some(ask) { a.todo.push(.Pty { ask }) }
+            if a.terms[i].far_send(early.view_of()) is .Some(ask) { a.todo.push(.Pty { ask }) }
+        }
+        .Failed { run, problem } => if a.far_ix(run) is .Some(i) { a.terms[i].far.stage = .Failed; a.terms[i].far.problem = problem; a.terms[i].far.early = [] }
+        .Read { run, .. } => if a.far_ix(run) is .Some(i) { a.terms[i].far.lost = false; a.terms[i].far.problem = "" }
+        .Lost { run, problem } => if a.far_ix(run) is .Some(i) { a.terms[i].far.lost = true; a.terms[i].far.problem = problem }
+        .Ended { run, code, problem } => if a.far_ix(run) is .Some(i) {
+            // The person ended it, as with a shell on this computer.
+            if problem.is_empty() && code is .Some(_) && a.terms[i].far.entered { let id = a.terms[i].id.clone(); a.end_term(id); return }
+            a.terms[i].far.stage = .Ended
+            a.terms[i].far.lost = false
+            a.terms[i].far.pty = ""
+            a.terms[i].far.problem = if !problem.is_empty() { problem } else { "The terminal on ${a.world.device_name(a.terms[i].far.device)} ended." }
+        }
+        .Dropped { run, problem } => if a.far_ix(run) is .Some(i) { a.notice = "What you typed didn't reach ${a.world.device_name(a.terms[i].far.device)}. $problem" }
+    }
+}
+
+/// What a terminal is called. One on another computer says which.
+fn App.term_name(a: App, id: str) -> str {
+    if a.world.thing_ix(id) is .Some(t) { return a.world.things[t].name.clone() }
+    if a.term_ix(id) is .Some(i) && a.terms[i].is_far() { return "Terminal · ${a.world.device_name(a.terms[i].far.device)}" }
+    "Terminal"
+}
+
+/// In the place of a terminal that has no shell yet: that it is on its way, or why it isn't.
+fn far_wait(a: App, mut v: ui.View<Msg>, t: Term, w: f32) {
+    let room = std.num.clamp(w - 48.0, 60.0, 420.0)
+    v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        if t.far.stage != .Failed { say(mut v, "t", "Connecting to ${a.world.device_name(t.far.device)}…", T2); return }
+        prose(mut v, "t", t.far.problem, std.num.min(text_w(mut v, t.far.problem) + 2.0, room), 13.0, SANS, T2)
+        button(mut v, "retry", "Retry", .Plain, .TermAgain { id: t.id.clone() })
+    }
+}
+/// Under a terminal whose shell is gone, or can't be reached for a while.
+fn far_strip(a: App, mut v: ui.View<Msg>, t: Term, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let ended = t.far.stage == .Ended
+    v.row("strip", ui.Box { style: st, w: .Fill, h: px(FAR_STRIP_H), gap: 8.0, align: .Center }) { mut v =>
+        let text = if ended { t.far.problem.clone() } else { "Connecting to ${a.world.device_name(t.far.device)} again… ${t.far.problem}" }
+        line(mut v, "t", text, w - 30.0 - (if ended { button_w(mut v, "Retry") } else { 0.0 }), T2)
+        v.space()
+        if ended { button(mut v, "retry", "Retry", .Plain, .TermAgain { id: t.id.clone() }) }
+    }
+}
+
+/// What Core said the shell wrote since the last time.
+pub struct PtyRead { seq: u64, bytes: Vec<u8>, closed: bool, code: Option<i64> }
+pub fn read_pty(text: str) -> Option<PtyRead> {
+    try {
+        let v = std.json.Value.parse(text)?
+        let seq = number_at(v, "seq") ?? return .None
+        let bytes: Vec<u8> = []
+        for x in words_at(v, "chunks") { for b in std.enc.base64_decode_vec(std.bytes.of_str(x).view_of(), .Standard)? { bytes.push(b) } }
+        .Some(PtyRead { seq: std.num.max(seq, 0).to_u64(), bytes: move bytes, closed: flag_at(v, "closed"), code: number_at(v, "exit_code") })
+    } catch { _ => .None }
+}
+
+/// The address and the body of something that is asked of a shell.
+pub fn PtyAsk.post(ask: PtyAsk) -> Option<(str, str)> {
+    match ask {
+        .Open { device, cwd, cols, rows, .. } => .Some(("open", "{\"device\":${quoted(device)},\"cwd\":${quoted(cwd)},\"cols\":$cols,\"rows\":$rows}"))
+        .Input { pty, bytes, .. } => .Some(("input", "{\"id\":${quoted(pty)},\"data\":\"${std.enc.base64_str(bytes.view_of(), .Standard)}\"}"))
+        .Resize { pty, cols, rows } => .Some(("resize", "{\"id\":${quoted(pty)},\"cols\":$cols,\"rows\":$rows}"))
+        .Close { pty } => .Some(("close", "{\"id\":${quoted(pty)}}"))
+        _ => .None
+    }
+}
+
+/// Asks Core one thing about a shell. A status of 0 is no answer.
+fn ask_pty(move req: http.ClientRequest, token: str, ms: u64) -> (u64, str) needs { http.Client } {
+    if !token.is_empty() { req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return (0, "") } }
+    req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 1000, idle_ms: ms })
+    try { let resp = http.Client.execute(req)?; (resp.status.to_u64(), std.text.from_utf8_lossy(resp.body.view_of())) } catch { _ => (0, "") }
+}
+fn did(status: u64) -> bool { status >= 200 && status < 300 }
+
+/// Says to the shells what the window asks, one thing after the other, so that letters arrive as they were typed.
+pub fn pty_loop(first: str, token: str, asks: std.sync.Channel<PtyAsk>, starts: std.sync.Channel<PtyStart>, jobs: std.sync.Channel<Job>, said: std.sync.Channel<PtySaid>, bell: Bell) needs { http.Client, std.os.Libc } {
+    let using = token.clone()
+    let server = first.clone()
+    // Taken from the queue already, but not a part of what was typed before it.
+    let next: Option<PtyAsk> = .None
+    loop {
+        let ask = match std.mem.take(mut next) { .Some(x) => x, .None => try { asks.recv()? } catch { _ => return } }
+        if ask is .Token { server: there, token: other } { server = there.clone(); using = other.clone(); continue }
+        if ask is .Then { job } { match jobs.try_send(job.clone()) { _ => () }; continue }
+        let .Some((what, body)) = ask.post() else { continue }
+        if ask is .Open { run, .. } { match starts.try_send(PtyStart { server: server.clone(), token: using.clone(), run, body }) { _ => () }; continue }
+        let url = "$server/api/shell/pty/$what"
+        if ask is .Input { run, pty, bytes } {
+            // Whatever was typed while the last question was out goes together.
+            let all = bytes.clone()
+            while all.len() < PTY_INPUT_MAX && next is .None {
+                match asks.try_recv() {
+                    .Ok(x) => if x is .Input { pty: same, bytes: more, .. } && same == pty { for b in more { all.push(b) } } else { next = .Some(x.clone()) }
+                    .Err(_) => break
+                }
+            }
+            let at: u64 = 0
+            while at < all.len() {
+                let end = std.num.min(at + PTY_INPUT_MAX, all.len())
+                let part = PtyAsk.Input { run, pty: pty.clone(), bytes: all.slice(at, end) }
+                let (status, text) = ask_pty(http.ClientRequest.post(url).with_json_body((part.post() ?? break).1), using, 15_000)
+                // Whoever reads from it hears that it is gone.
+                if !did(status) { if status != 404 && status != 409 { match said.try_send(.Dropped { run, problem: refusal(status, text) }) { _ => () }; bell.ring() }; break }
+                at = end
+            }
+            continue
+        }
+        // Nobody waits for these, and closing the window least of all.
+        let _ = ask_pty(http.ClientRequest.post(url).with_json_body(body), using, 3_000)
+    }
+}
+
+/// Starts shells and listens to them, each on a task of its own.
+pub fn pty_readers(starts: std.sync.Channel<PtyStart>, said: std.sync.Channel<PtySaid>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc, std.sys.Clock } {
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..FAR_MAX { all.push_linear(fork { hear_ptys(starts, said, bell) }) }
+        Vec.drain_with(move all) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+fn hear_ptys(starts: std.sync.Channel<PtyStart>, said: std.sync.Channel<PtySaid>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc, std.sys.Clock } {
+    loop { let s = try { starts.recv()? } catch { _ => return }; hear_pty(s, said, bell) }
+}
+
+/// One shell, from its start to its end.
+fn hear_pty(s: PtyStart, said: std.sync.Channel<PtySaid>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc, std.sys.Clock } {
+    let (status, text) = ask_pty(http.ClientRequest.post("${s.server}/api/shell/pty/open").with_json_body(s.body), s.token, 35_000)
+    let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+    let pty = text_at(v, "id")
+    if !did(status) || pty.is_empty() {
+        match said.try_send(.Failed { run: s.run, problem: if did(status) { "The server sent something that can't be read." } else { refusal(status, text) } }) { _ => () }
+        bell.ring()
+        return
+    }
+    match said.try_send(.Opened { run: s.run, pty: pty.clone(), cwd: text_at(v, "cwd") }) { _ => () }
+    bell.ring()
+    let after: u64 = 0
+    let lost = false
+    while !std.tasks.scope_cancelled() {
+        let begun = std.sys.Clock.now()
+        let (status, text) = ask_pty(http.ClientRequest.get("${s.server}/api/shell/pty/read?id=${path_part(pty)}&after=$after&wait=$PTY_WAIT_MS"), s.token, PTY_WAIT_MS + 10_000)
+        if std.tasks.scope_cancelled() { return }
+        if did(status) && read_pty(text) is .Some(got) {
+            after = got.seq
+            let quiet = got.bytes.is_empty()
+            if !quiet || lost { match said.try_send(.Read { run: s.run, bytes: got.bytes.clone() }) { _ => () } }
+            if got.closed { match said.try_send(.Ended { run: s.run, code: got.code, problem: "" }) { _ => () }; bell.ring(); return }
+            if !quiet || lost { bell.ring() }
+            lost = false
+            // A server that doesn't wait would be asked without end.
+            if quiet && std.sys.Clock.now() - begun < 500_000_000 { try { std.tasks.sleep(std.time.millis(500))? } catch { _ => return } }
+            continue
+        }
+        let why = if did(status) { "The server sent something that can't be read." } else { refusal(status, text) }
+        if status >= 400 && status < 500 && status != 408 && status != 429 { match said.try_send(.Ended { run: s.run, code: .None, problem: if status == 404 { "" } else { why } }) { _ => () }; bell.ring(); return }
+        if !lost { lost = true; match said.try_send(.Lost { run: s.run, problem: why }) { _ => () }; bell.ring() }
+        try { std.tasks.sleep(std.time.millis(1500))? } catch { _ => return }
+    }
+}

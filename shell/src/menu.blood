@@ -42,10 +42,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     let out: Vec<Choice> = []
     match m.kind {
         .New => {
-            // Core can look at a folder on another computer, but a terminal only runs here.
-            let far = a.far_device()
             if !a.here_thread().is_empty() { out.push(with_mark(thing_mark("repo", ""), act("Code", .Add { group, view: .Diff { repo: a.code_dir() } }))) }
-            out.push(with_mark(thing_mark("terminal", ""), if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This thread works on $far" } }))
+            out.push(with_mark(thing_mark("terminal", ""), act("Terminal", .AddTerminal { group })))
             out.push(with_mark(thing_mark("browser-profile", ""), act("Browser", .AddBrowser { group })))
             out.push(with_mark(Mark { name: "square-split-horizontal" }, act("Same again", .SplitHere)))
             // Anything else of the Space. The ones on screen already have a pane.
@@ -254,6 +252,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(with_mark(thing_mark("folder", ""), act("Folder", .Name { kind: FOLDER, workspace: home.clone() })))
             out.push(a.connect_choice())
         }
+        .Runner => runner_rows(a, m.about, mut out)
         .Archived => {
             out.push(act("Open", .OpenArchived { id: m.about.clone() }))
             if a.can_restore(m.about) { out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false })) }

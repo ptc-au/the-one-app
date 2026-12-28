@@ -1,0 +1,250 @@
+namespace one.core.server
+
+priv fn b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .Standard) }
+
+/// The output in an answer to a read, as text.
+priv fn printed(r: Reply) -> str {
+    let out: str = ""
+    if r.json.get_first_view("chunks") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(v) && v.as_str() is .Some(s) { out.push(std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard) ?? [])) }
+        }
+    }
+    out
+}
+
+/// A terminal that's open already, without a device that said so.
+priv fn add_pty(app: AppServer, email: str, device: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Fault } {
+    app.with_core(|mut c: Core| -> str {
+        let user_id = try { c.store.get_user_by_email(email)?.id.clone() } catch { e => fail store_fault(e) }
+        let id = one.core.crypto.random_hex(16)
+        c.memory.ptys.push(PtySession { id: id.clone(), user_id, device_id: device.clone(), cwd: "/work", is_open: true, chunks: [], used_at: now_ms() })
+        id
+    })?
+}
+
+priv fn read_pty_of(token: str, id: str, more: str) -> Reply needs { http.App } { get("/api/shell/pty/read?id=${id}${more}", token) }
+
+priv fn print_in(token: str, id: str, text: str) -> u16 needs { http.App } { post("/relay/pty", token, "{\"id\":${quoted(id)},\"data\":${quoted(b64(text))},\"closed\":false,\"exit_code\":null}").status }
+
+test "a terminal belongs to one person, keeps the last of its output, and ends with its device" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"chat\",\"name\":\"Fix it\",\"toml\":\"driver = \\\"d\\\"\"}").json)
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
+                let box = start_device(owner, "Box")?
+                let away = enroll_test_device(owner, "Away", one.core.crypto.sign_keypair())
+
+                // Who may open one, and where.
+                let on_box = "{\"device\":${quoted(box.id)},\"cwd\":\"/work\"}"
+                assert post("/api/shell/pty/open", "", on_box).status == 401
+                assert post("/api/shell/pty/open", agent, on_box).status == 403
+                assert post("/api/shell/pty/open", sam, on_box).status == 403
+                assert post("/api/shell/pty/open", owner, "{\"device\":\"nope\"}").status == 404
+                assert post("/api/shell/pty/open", owner, "{}").status == 400
+                assert post("/api/shell/pty/open", owner, "{\"device\":${quoted(away)}}").status == 403
+                assert act(owner, "grant.approve", away, "").status == 200
+                assert post("/api/shell/pty/open", owner, "{\"device\":${quoted(away)}}").status == 503
+                assert opened_envelopes(owner, box.id, box.line, box.box_key)?.is_empty()
+
+                let id = add_pty(app, TEST_OWNER, box.id)?
+                // Nobody else gets anything out of it or into it.
+                for (token, status) in [("", 401u16), (sam.clone(), 403u16), (agent.clone(), 403u16)] {
+                    assert read_pty_of(token, id, "").status == status
+                    assert post("/api/shell/pty/input", token, "{\"id\":${quoted(id)},\"data\":\"bHM=\"}").status == status
+                    assert post("/api/shell/pty/resize", token, "{\"id\":${quoted(id)},\"cols\":100,\"rows\":30}").status == status
+                    assert post("/api/shell/pty/close", token, "{\"id\":${quoted(id)}}").status == status
+                }
+                assert print_in(sam, id, "fake") == 404 && print_in(agent, id, "fake") == 403
+                for path in ["input", "resize", "close"] { assert post("/api/shell/pty/${path}", owner, "{\"id\":\"nope\",\"data\":\"\"}").status == 404 }
+                assert read_pty_of(owner, "nope", "").status == 404 && print_in(owner, "nope", "x") == 404
+
+                // Keys and sizes go to the device as they are, but no size that makes no sense.
+                assert post("/api/shell/pty/input", owner, "{\"id\":${quoted(id)},\"data\":\"bHMK\"}").text == "{\"ok\":true}"
+                assert post("/api/shell/pty/input", owner, "{\"id\":${quoted(id)},\"data\":\"not base64!\"}").status == 400
+                assert post("/api/shell/pty/resize", owner, "{\"id\":${quoted(id)},\"cols\":9999,\"rows\":1}").status == 200
+                let got = opened_envelopes(owner, box.id, box.line, box.box_key)?
+                assert got.len() == 2 && text_at(got[0], "op") == .Some("device.pty.input") && text_at(got[1], "op") == .Some("device.pty.resize")
+                assert raw_at(got[0], "args", "") == "{\"pty_id\":${quoted(id)},\"data\":\"bHMK\"}"
+                assert raw_at(got[1], "args", "") == "{\"pty_id\":${quoted(id)},\"cols\":400,\"rows\":5}"
+
+                // Reading goes on from where the last answer ended.
+                assert read_pty_of(owner, id, "").text == "{\"ok\":true,\"seq\":0,\"chunks\":[],\"closed\":false,\"exit_code\":null}"
+                assert print_in(owner, id, "one ") == 200 && print_in(owner, id, "two") == 200
+                let all = read_pty_of(owner, id, "&after=0")
+                assert int_at(all.json, "seq") == .Some(2) && printed(all) == "one two"
+                assert printed(read_pty_of(owner, id, "&after=1")) == "two" && printed(read_pty_of(owner, id, "&after=2")) == ""
+
+                // What a terminal prints is no news for a snapshot.
+                let rev = int_at(snap(owner), "rev")
+                assert print_in(owner, id, "three") == 200 && int_at(snap(owner), "rev") == rev
+
+                // Only the last 512 KB stay.
+                let chunk = "0123456789abcdef".repeat(4096)
+                for _ in 0..12 { assert print_in(owner, id, chunk) == 200 }
+                let kept = read_pty_of(owner, id, "&after=0")
+                assert int_at(kept.json, "seq") == .Some(15) && printed(kept).len() == 8 * 65_536
+                assert post("/relay/pty", owner, "{\"id\":${quoted(id)},\"data\":${quoted("AAAA".repeat(70_000))}}").status == 413
+                for _ in 0..9000 { assert print_in(owner, id, "x") == 200 }
+                assert printed(read_pty_of(owner, id, "&after=0")).len() == 8_192
+
+                // The end can be read for a while, and nothing goes in or out after it.
+                assert post("/relay/pty", owner, "{\"id\":${quoted(id)},\"data\":${quoted(b64("bye"))},\"closed\":true,\"exit_code\":3}").status == 200
+                let last = read_pty_of(owner, id, "&after=9015")
+                assert printed(last) == "bye" && bool_at(last.json, "closed") == .Some(true) && int_at(last.json, "exit_code") == .Some(3)
+                assert post("/api/shell/pty/input", owner, "{\"id\":${quoted(id)},\"data\":\"bHMK\"}").status == 409
+                assert print_in(owner, id, "late") == 404
+                assert post("/api/shell/pty/close", owner, "{\"id\":${quoted(id)}}").status == 200
+                assert opened_envelopes(owner, box.id, box.line, box.box_key)?.is_empty()
+                app.with_core(|mut c: Core| { c.memory.ptys[0].closed_at -= PTY_CLOSED_MS; c.sweep_ptys() })
+                assert read_pty_of(owner, id, "").status == 404
+
+                // Closing one tells its device, and so does leaving it alone for long.
+                let (closed, idle) = (add_pty(app, TEST_OWNER, box.id)?, add_pty(app, TEST_OWNER, box.id)?)
+                assert post("/api/shell/pty/close", owner, "{\"id\":${quoted(closed)}}").status == 200
+                app.with_core(|mut c: Core| { c.memory.ptys[1].used_at -= PTY_IDLE_MS; c.sweep_ptys() })
+                assert [raw_at(e, "args", "") for e in opened_envelopes(owner, box.id, box.line, box.box_key)?] == ["{\"pty_id\":${quoted(closed)}}", "{\"pty_id\":${quoted(idle)}}"]
+                for one in [closed, idle] { assert bool_at(read_pty_of(owner, one, "").json, "closed") == .Some(true) }
+
+                // A device hears which it should still have.
+                let open = add_pty(app, TEST_OWNER, box.id)?
+                let challenge = text_or(post("/relay/connect", owner, "{\"device_id\":${quoted(box.id)}}").json, "challenge", "")
+                let signature = one.core.crypto.sign_detached_hex(box.key.secret_hex(), std.bytes.of_str("one-relay-connect:${challenge}"))?
+                let back = post("/relay/connect", owner, "{\"device_id\":${quoted(box.id)},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}")
+                assert raw_at(back.json, "ptys", "") == "[${quoted(open)}]"
+
+                // One that goes away takes its terminals with it, and so does one that's revoked.
+                let line = (int_at(back.json, "connection") ?? 0).to_u64()
+                app.with_core(|mut c: Core| { c.hub.disconnect(box.id, line, now_ms()); c.sweep_ptys() })
+                assert bool_at(read_pty_of(owner, open, "").json, "closed") == .Some(true)
+                let _ = connect_test_device(owner, box.id, box.key)?
+                let other = add_pty(app, TEST_OWNER, box.id)?
+                assert act(owner, "grant.revoke", box.id, "").status == 200
+                assert bool_at(read_pty_of(owner, other, "").json, "closed") == .Some(true)
+                assert post("/api/shell/pty/open", owner, on_box).status == 403
+            }
+        }
+    }
+}
+
+test "opening a terminal waits for its device, and reading one wakes up with its output" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let device = provide { Services(move app.core.share()) } { provide { Routes(move app.core.share()) } { start_device(owner, "Box")? } }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(WAIT_STEP_MS) })?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork { use_terminal(port, owner, device, stop) }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert seen == [
+            "device.pty.open cwd /work 80x24", "open 200 /real/work",
+            "refused 400 no folder like that", "forgotten",
+            "keys device.pty.input", "woke",
+            "printed hi", "woke",
+            "timed out 200 1 []", "on time",
+            "twenty readers, search 200", "at once",
+            "closed true", "woke",
+            "stopping 200", "at once",
+        ]
+    }
+}
+
+/// Opens a terminal while playing its device, which says `answer`. Gives what the device was asked and what the person got.
+priv fn open_while(port: u16, owner: str, device: TestDevice, answer: str) -> (std.json.Value, Reply) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    scope {
+        let opening = fork { call_over_socket(port, "POST", "/api/shell/pty/open", owner, "{\"device\":\"Box\",\"cwd\":\"/work\"}") }
+        let asked = empty_object()
+        for _ in 0..5 {
+            // The end of an earlier terminal can come first.
+            for e in open_all(call_over_socket(port, "GET", "/relay/poll/${device.id}?connection=${device.line}&wait=2000", owner, "").json, device.box_key) ?? [] {
+                if text_at(e, "op") == .Some("device.pty.open") { asked = e.clone() }
+            }
+            if text_at(asked, "op").is_some() { break }
+        }
+        let _ = call_over_socket(port, "POST", "/relay/reply", owner, "{\"device_id\":${quoted(device.id)},\"request_id\":${quoted(text_or(asked, "request_id", ""))},${answer}}")
+        (asked, std.tasks.Task.join_ok(move opening))
+    }
+}
+
+priv fn use_terminal(port: u16, owner: str, device: TestDevice, stop: http.ServerHandle) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    let out: Vec<str> = []
+    let (asked, opened) = open_while(port, owner, device, "\"ok\":true,\"result\":{\"cwd\":\"/real/work\"}")
+    let args = object_of(raw_at(asked, "args", "{}"))
+    out.push("${text_or(asked, "op", "")} cwd ${text_or(args, "cwd", "")} ${int_at(args, "cols") ?? 0}x${int_at(args, "rows") ?? 0}")
+    out.push("open ${opened.status} ${text_or(opened.json, "cwd", "")}")
+    let id = id_of(opened.json)
+
+    let (no, refused) = open_while(port, owner, device, "\"ok\":false,\"error\":\"no folder like that\"")
+    out.push("refused ${refused.status} ${text_or(refused.json, "error", "")}")
+    let gone = text_or(object_of(raw_at(no, "args", "{}")), "pty_id", "")
+    out.push(if call_over_socket(port, "GET", "/api/shell/pty/read?id=${gone}", owner, "").status == 404 { "forgotten" } else { "kept" })
+    // It hears that its terminal isn't wanted, whether it has one or not.
+    let _ = call_over_socket(port, "GET", "/relay/poll/${device.id}?connection=${device.line}", owner, "")
+
+    let (mail, keys_ms) = while_waiting(port, owner, "/relay/poll/${device.id}?connection=${device.line}&wait=20000", ("/api/shell/pty/input", "{\"id\":${quoted(id)},\"data\":\"bHMK\"}"))
+    let keys = open_all(mail.json, device.box_key) ?? []
+    out.push("keys ${if keys.is_empty() { "none" } else { text_or(keys[0], "op", "") }}")
+    out.push(woke(keys_ms))
+
+    let read = "/api/shell/pty/read?id=${id}"
+    let (got, ms) = while_waiting(port, owner, "${read}&after=0&wait=20000", ("/relay/pty", "{\"id\":${quoted(id)},\"data\":${quoted(b64("hi"))},\"closed\":false,\"exit_code\":null}"))
+    out.push("printed ${printed(got)}")
+    out.push(woke(ms))
+
+    let start = std.sys.Clock.now()
+    let quiet = call_over_socket(port, "GET", "${read}&after=1&wait=400", owner, "")
+    out.push("timed out ${quiet.status} ${int_at(quiet.json, "seq") ?? 0} ${raw_at(quiet.json, "chunks", "")}")
+    out.push(if ms_since(start) >= 400 && ms_since(start) < 1500 { "on time" } else { "${ms_since(start)} ms" })
+
+    // More of them than there are workers.
+    scope {
+        let readers = Vec.new_linear()
+        for _ in 0..20 { readers.push_linear(fork { call_over_socket(port, "GET", "${read}&after=1&wait=1500", owner, "") }) }
+        std.sys.Clock.sleep(std.time.millis(200))
+        let start = std.sys.Clock.now()
+        out.push("twenty readers, search ${call_over_socket(port, "GET", "/api/shell/search?q=x", owner, "").status}")
+        out.push(if ms_since(start) < 1000 { "at once" } else { "${ms_since(start)} ms" })
+        Vec.drain_with(move readers) { move r => let _ = std.tasks.Task.join_ok(move r) }
+    }
+
+    let (end, end_ms) = while_waiting(port, owner, "${read}&after=1&wait=20000", ("/api/shell/pty/close", "{\"id\":${quoted(id)}}"))
+    out.push("closed ${bool_at(end.json, "closed") ?? false}")
+    out.push(woke(end_ms))
+
+    // Whoever still reads when the server stops gets an answer.
+    let (_, last) = open_while(port, owner, device, "\"ok\":true,\"result\":{\"cwd\":\"/work\"}")
+    scope {
+        let reading = fork { timed_get(port, "/api/shell/pty/read?id=${id_of(last.json)}&wait=20000", owner) }
+        std.sys.Clock.sleep(std.time.millis(200))
+        let start = std.sys.Clock.now()
+        stop.shutdown()
+        let ended = std.tasks.Task.join_ok(move reading)
+        out.push("stopping ${ended.reply.status}")
+        out.push(if ms_since(start) < 1000 { "at once" } else { "${ms_since(start)} ms" })
+    }
+    out
+}
