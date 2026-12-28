@@ -229,19 +229,18 @@ test "Share asks before it lets in everyone, makes an admin, or changes you" {
 
 test "the arrow keys and Enter work in a menu" {
     let a = live_app()
-    send(mut a, .Pick { id: "one" })
     let g = a.areas[a.at].focused
     send(mut a, .OpenMenu { menu: Menu { kind: .New, group: g } })
     let rows = a.menu_choices()
     let last = rows.len() - 1
-    assert last > 3
+    assert last >= 2
     let none = ui.Mods {}
     type_keys(mut a, [(.Down, none)], "")
     assert a.menu_at == .Some(0u64)
     type_keys(mut a, [(.Up, none)], "")
     assert a.menu_at == .Some(last)
     type_keys(mut a, [(.Down, none), (.Down, none), (.Enter, none)], "")
-    assert a.menu is .None && views_here(a).contains("[things] | [")
+    assert a.menu is .None && a.areas[a.at].panes().len() == 2
     // Rows that can't be used are passed over, and Escape closes it.
     let s = thread_at(a, "s1")
     a.world.devices[1].online = false
@@ -262,39 +261,6 @@ test "an archived thread can be brought back" {
     assert a.undo is .None && sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"s4\"}\n"
 }
 
-test "a new Space, folder or Thing asks for a name" {
-    let a = live_app()
-    send(mut a, .Pick { id: "one" })
-    assert a.found("new space")[0].msg is .Name { kind } && kind == SPACE
-    send(mut a, .Name { kind: SPACE })
-    send(mut a, .NameDone)
-    assert a.todo.is_empty()
-    send(mut a, .NameText { text: " Trips " })
-    send(mut a, .NameDone)
-    send(mut a, .NameDone)
-    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}\n"
-    a.answered("workspace.new", "", "Not now", "")
-    a.todo = []
-    // A folder goes in the one that is open.
-    send(mut a, .NameStop)
-    assert a.found("new folder")[0].msg is .Name { kind } && kind == FOLDER
-    send(mut a, .Name { kind: FOLDER })
-    send(mut a, .NameText { text: " Trips " })
-    send(mut a, .NameDone)
-    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"one\",\"name\":\"Trips\"}\n"
-    // What Core says about it shows in the same place, and nothing typed is lost.
-    a.answered("workspace.new", "one", "You can't do that here.", "")
-    assert a.naming is .Some(n) && n.problem == "You can't do that here." && n.name == " Trips " && !n.asked
-    a.todo = []
-    send(mut a, .Name { kind: "mcp-server" })
-    send(mut a, .NameText { text: "Docs" })
-    send(mut a, .NameDone)
-    assert a.todo.is_empty() && a.naming is .Some(m) && !m.problem.is_empty()
-    send(mut a, .NamePlace { text: "example.com" })
-    send(mut a, .NameDone)
-    assert sent(a).contains("\"type\":\"mcp-server\",\"name\":\"Docs\",\"config\":{\"transport\":\"http\",\"url\":\"https://example.com\"}")
-}
-
 fn turn_of(id: str) -> Turn { Turn { id: id.clone(), role: "user", text: id.clone() } }
 
 test "a short snapshot keeps the messages from before" {
@@ -306,7 +272,7 @@ test "a short snapshot keeps the messages from before" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     assert a.active_thread() == .Some("s1")
-    send(mut a, .Pick { id: "one" })
+    send(mut a, .GoHome)
     assert a.active_thread() == .Some("")
 }
 

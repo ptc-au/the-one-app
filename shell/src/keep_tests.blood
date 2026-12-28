@@ -20,14 +20,13 @@ test "tabs, panes and drafts are back after a restart" {
     let a = live_app()
     a.w = 1440.0
     send(mut a, .PickThread { id: "s3" })
-    send(mut a, .Show { view: .Things { workspace: "claims" } })
+    send(mut a, .Show { view: .Settings })
     a.insert(.Draft { thread: "s3" }, "half \"written\"\nmessage")
     send(mut a, .PickThread { id: "s5" })
     send(mut a, .TermHere)
     a.insert(.Draft { thread: "s5" }, "another one")
-    send(mut a, .Rail)
     let b = again(a) { mut _w => () }
-    assert b.areas.len() == a.areas.len() && b.areas[b.at].owner == "s5" && !b.rail && b.workspace == a.workspace
+    assert b.areas.len() == a.areas.len() && b.areas[b.at].owner == "s5"
     for x in a.areas {
         let .Some(i) = b.area_ix(x.owner) else { assert false; return }
         assert shape(b.areas[i]) == shape(x) && b.areas[i].focused == x.focused && b.areas[i].next == x.next
@@ -73,22 +72,12 @@ test "unsaved edits come back, and nobody's work is lost" {
     assert c.units[0].note.text == mine && c.units[0].theirs is .Some(t) && t.1 == .Some(8)
 }
 
-test "a new thread with something written in it comes back, and a secret never does" {
+test "a secret is never kept" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     let i = a.chat_ix("s1") ?? 0
     a.chats[i].secret = Edit.of("hunter2", false)
     assert !a.keep().contains("hunter2")
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    let .Some(f) = a.fresh.clone() else { assert false; return }
-    assert again(a) { mut _w => () }.fresh is .None
-    a.insert(.Draft { thread: f.id.clone() }, "start here")
-    let b = again(a) { mut _w => () }
-    assert b.fresh is .Some(g) && g.id == f.id && chat_of(b, f.id).draft.text == "start here" && b.areas[b.at].owner == f.id
-    // Sending it asks Core for the thread.
-    b.todo = []
-    send(mut b, .Send { thread: f.id })
-    assert sent(b).contains("thread.new")
 }
 
 // --- Editor ---
@@ -174,23 +163,6 @@ fn five_widgets() -> App {
     a
 }
 
-test "all five widgets show, over as many rows as it takes" {
-    for (w, h) in [(1440.0f32, 900.0f32), (960.0f32, 640.0f32)] {
-        let a = five_widgets()
-        a.w = w
-        a.h = h
-        send(mut a, .Pick { id: "root" })
-        let page = page_in(a, "things").child("pages-0").child("page-0")
-        let all: Vec<ui.Rect> = []
-        for i in 0..5u64 { for row in 0..5u64 { if place_of(a, page.child("row-$row").child("item-$i").child("widget").index(i + 5)) is .Some(r) { all.push(r) } } }
-        assert all.len() == 5
-        for i in 0..5 {
-            assert all[i].x >= RAIL_W && all[i].x + all[i].w <= w && all[i].y + all[i].h <= h
-            for j in 0..i { assert all[i].x >= all[j].x + all[j].w || all[i].y >= all[j].y + all[j].h }
-        }
-    }
-}
-
 test "the menu bar has each widget once" {
     let a = five_widgets()
     let ids = [ui.key("widgets").child("widget").index(i) for i in 0..10u64]
@@ -199,7 +171,7 @@ test "the menu bar has each widget once" {
     assert seen == 5
 }
 
-test "what was archived or deleted can be brought back from its workspace" {
+test "what was archived or deleted can be brought back" {
     let a = live_app()
     a.world.archived_threads = [Thread { id: "old", workspace: "one", title: "Old one", driver: "codex", device: "", updated_at: NOW - 90_000_000 }]
     // Core says what was deleted, on whichever computer that was.
@@ -209,11 +181,6 @@ test "what was archived or deleted can be brought back from its workspace" {
     a.h = 2000.0
     assert [x.id.clone() for x in a.put_away("one")] == ["gh", "old"] && a.put_away("ptc").is_empty()
     assert a.put_away("one")[0].title == "GitHub" && a.put_away("one")[0].at == NOW
-    send(mut a, .Pick { id: "one" })
-    let part = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("archived")
-    assert place_of(a, part) is .Some(_) && place_of(a, part.child("gone-old")) is .None
-    send(mut a, .ShowArchived { workspace: "one" })
-    assert place_of(a, part.child("gone-old").child("end").child("back")) is .Some(_) && place_of(a, part.child("gone-gh").child("end").child("back")) is .Some(_)
     a.todo = []
     send(mut a, .Unarchive { id: "old" })
     assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old\"}\n"
@@ -222,46 +189,21 @@ test "what was archived or deleted can be brought back from its workspace" {
     assert sent(a) == "{\"action\":\"thing.restore\",\"id\":\"gh\"}\n"
 }
 
-test "a deleted Thing is Core's to remember, and a deleted workspace is still kept here" {
+test "a deleted Thing is Core's to remember" {
     let a = live_app()
     send(mut a, .DeleteThing { id: "gh" })
     send(mut a, .Confirm)
-    assert sent(a).contains("thing.delete") && a.deleted.is_empty() && !a.keep().contains("GitHub")
-    send(mut a, .DeleteWorkspace { id: "claims" })
-    send(mut a, .Confirm)
-    a.world.workspaces.retain({ x => x.id != "claims" })
-    a.settle()
-    let up = a.deleted[0].workspace.clone()
-    assert [x.id.clone() for x in a.put_away(up)] == ["claims"]
-    let b = again(a) { mut _w => () }
-    assert [x.id.clone() for x in b.put_away(up)] == ["claims"]
-    // Once Core lists it, it is there once.
-    b.world.archived_things = [b.deleted[0].clone()]
-    b.settle()
-    assert b.deleted.is_empty() && b.put_away(up).len() == 1
+    assert sent(a).contains("thing.delete") && !a.keep().contains("GitHub")
 }
 
 test "the demo brings back what was deleted in it" {
     let w = World.parse(DEMO)?
     w.archived_things = []
     let things = w.things.len()
-    let spaces = w.workspaces.len()
-    let inside: u64 = 0
-    for t in w.things { if t.workspace == "claims" { inside += 1 } }
-    for (action, id) in [("thing.delete", "gh"), ("workspace.delete", "claims")] { w.pretend(std.json.Value.parse("{\"action\":\"$action\",\"id\":\"$id\"}")?, NOW) }
-    assert w.things.len() == things - 1 - inside && !w.threads.any({ s => s.workspace == "claims" }) && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "links"
-    for id in ["gh", "claims"] { w.pretend(std.json.Value.parse("{\"action\":\"thing.restore\",\"id\":\"$id\"}")?, NOW) }
-    assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_) && w.threads.any({ s => s.workspace == "claims" })
-}
-
-test "a question counts what is really there" {
-    let a = live_app()
-    send(mut a, .DeleteWorkspace { id: "ptc" })
-    assert a.question is .Some(q) && q.body.contains("5 folders, 6 threads and ")
-    a.question = .None
-    a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
-    send(mut a, .DeleteWorkspace { id: "bare" })
-    assert a.question is .Some(q) && q.body == "It's empty. $TO_ARCHIVE" && q.safe
+    w.pretend(std.json.Value.parse("{\"action\":\"thing.delete\",\"id\":\"gh\"}")?, NOW)
+    assert w.things.len() == things - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "links"
+    w.pretend(std.json.Value.parse("{\"action\":\"thing.restore\",\"id\":\"gh\"}")?, NOW)
+    assert w.things.len() == things && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_)
 }
 
 test "deleting a Thing warns about what isn't saved in it" {
@@ -328,10 +270,9 @@ test "a thread that finished out of sight has a dot until it is opened" {
     send(mut a, .PickThread { id: "s2" })
     for s in mut a.world.threads { if s.id == "s5" { s.status = "idle" } }
     a.settle()
-    let news = row_id("thread-s5").child("open").child("face").child("news")
-    assert a.finished == ["s5"] && place_of(a, news) is .Some(_)
+    assert a.finished == ["s5"]
     send(mut a, .PickThread { id: "s5" })
-    assert a.finished.is_empty() && place_of(a, news) is .None
+    assert a.finished.is_empty()
 }
 
 test "Back keeps what is written for a question with that question" {
@@ -387,16 +328,6 @@ test "a picker opens above what is written" {
     assert card.y + card.h <= box.y && card.y + card.h >= box.y - 12.0
 }
 
-test "a row's menu opens under its own button" {
-    let a = live_app()
-    send(mut a, .Pick { id: "one" })
-    let row = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("here").child("row-term")
-    let .Some(at) = place_of(a, row) else { assert false; return }
-    // Nothing was ever under the pointer before this press.
-    provide { ui.WindowHost } { host_press(mut a, row.child("end").child("more"), 0, .Some(row)) }
-    assert a.menu is .Some(m) && m.kind == .Thing && m.about == "term" && m.x > at.x + at.w / 2.0 && m.y is .Some(y) && y > at.y
-}
-
 test "words are found in a chat, from the newest up" {
     let a = live_app()
     send(mut a, .PickThread { id: "s3" })
@@ -412,18 +343,6 @@ test "words are found in a chat, from the newest up" {
     assert a.found_in("s3").is_empty() && chat_of(a, "s3").pick is .None
     send(mut a, .ChatFindOff { thread: "s3" })
     assert chat_of(a, "s3").find is .None
-}
-
-test "Alt and the arrows go through the threads of the sidebar" {
-    let a = flat_app()
-    let all = a.rail_threads()
-    assert all.len() == a.threads_in("one").len()
-    send(mut a, .PickThread { id: all[0].clone() })
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Down, ui.Mods { opt: true })
-    assert a.areas[a.at].owner == all[1]
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Up, ui.Mods { opt: true })
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Up, ui.Mods { opt: true })
-    assert a.areas[a.at].owner == all[all.len() - 1]
 }
 
 test "Code is the folder of the thread, with a list of files in half a window" {
@@ -459,8 +378,8 @@ test "a folder on another computer shows through Core" {
 
 test "signing out asks first, and only shows with a token" {
     let a = live_app()
-    send(mut a, .Show { view: .Settings })
-    let row = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("settings").child("in").child("who").child("out")
+    send(mut a, .Section { part: .Agent })
+    let row = part_in(a).child("who").child("out")
     assert place_of(a, row) is .None
     a.has_token = true
     assert place_of(a, row) is .Some(_)

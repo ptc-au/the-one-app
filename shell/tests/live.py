@@ -5,43 +5,79 @@ usage: live.py SHELL_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, and Mesa's software Vulkan driver (lvp)
 """
-import base64, fcntl, hashlib, http.server, json, os, pathlib, pty, re, signal, struct, subprocess, sys, tempfile, termios, threading, time, tomllib, urllib.parse, zlib
+import base64, copy, fcntl, hashlib, http.server, json, os, pathlib, pty, re, signal, struct, subprocess, sys, tempfile, termios, threading, time, tomllib, urllib.parse, zlib
 
 SHELL = os.path.abspath(sys.argv[1])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders", "review", "setup")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "bar", "agent", "settings", "apps", "fit", "ask", "far", "none", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "review", "setup")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
 LVP = "/usr/share/vulkan/icd.d/lvp_icd.json"
 
-demo = (REPO / "shell/src/demo.blood").read_text()
+# The folder that the demo works in is one of its own here, whatever this computer has under that name.
+WORK = pathlib.Path(TMP, "the-one-app-v2")
+WORK.mkdir()
+demo = (REPO / "shell/src/demo.blood").read_text().replace("~/the-one-app-v2", str(WORK))
 world = json.JSONDecoder().raw_decode(demo[demo.index("{"):])[0]
-if PART != "folders":  # here "the One App" is a Space of its own, and no computer waits
-    next(w for w in world["workspaces"] if w["id"] == "one")["parent"] = ""
-    world["things"] = [t for t in world["things"] if t["id"] != "mac-studio"]
-    world["devices"] = [d for d in world["devices"] if d["id"] != "mac-studio"]
 actions, deny = [], threading.Event()
 missing = []  # what was asked of a thread that is gone
 searches = []  # what was looked for inside messages and documents
+asks = []  # each question of Home, the Agent and Settings, and each app that was used: how, where and what
+
+# What Home, the channels and the Plugins are in the demo, which is what this Core has too.
+feeds = (REPO / "shell/src/demo_feeds.blood").read_text()
+def raw(after):
+    """The first text in raw quotes after some words."""
+    start = feeds.index('"', feeds.index("r#", feeds.index(after)))
+    return feeds[start + 1:feeds.index('"#', start)]
+def ago(text): return json.loads(re.sub(r"@(\d+)", lambda m: str(int(time.time() * 1000) - int(m[1])), text))
+def rows_of(name): return [re.findall(r'"([^"]*)"', row) for row in re.findall(r"\(([^()]*)\)", feeds[feeds.index(" = [", feeds.index("const " + name)):feeds.index("\n]" if name == "DEMO_APPS" else "\n\n", feeds.index("const " + name))])]
+APPS, WIDGETS = rows_of("DEMO_APPS"), rows_of("DEMO_WIDGETS")
+def tile(group, item):
+    id, _, size = item.partition("|")
+    if size: return next({"kind": "widget", "id": id, "group": group, "from_group": of, "name": name, "icon": "", "size": size, "url": "", "available": True} for i, name, of in WIDGETS if i == id)
+    return next({"kind": "app", "id": id, "group": group, "from_group": of, "name": name, "icon": icon, "size": "", "url": "", "available": True} for i, name, icon, of in APPS if i == id)
+home = {
+    "groups": [{"name": n, "owner": o, "repo": r, "path": "home.blood", "read_only": n == "PTC"} for n, o, r in (("You", "andre", "personal"), ("Family", "family", "home"), ("PTC", "ptc", "home"))],
+    "dock": [tile("You", x) for x in ("ptc/claims", "one/tasks", "one/automations", "one/google:gmail")],
+    "pages": [{"group": g, "index": int(n), "title": t, "items": [tile(g, x) for x in items.split(" ")]} for g, n, t, items in re.findall(r'demo_page\("(\w+)", (\d), "(\w*)", "([^"]+)"\)', feeds)],
+    "app_library": [tile(of, id) for id, _, _, of in APPS],
+    "widgets": [{"id": id, "group": of, "name": name, "sizes": ["small", "medium", "large"], "refresh_seconds": 60} for id, name, of in WIDGETS], "faults": [], "revision": "r1"}
+channels = json.loads(raw("const DEMO_CHANNELS").replace("NEW", ""))["channels"]
+said_in = {c["id"]: ago(raw(f'"{c["id"]}" =>')) for c in channels}  # what each channel shows, with the steps of its agent
+plugins, secrets = json.loads(raw("const DEMO_PLUGINS")), ago(raw("const DEMO_SECRETS"))
+# An app that only says what is on its screen, so that the Shell draws it.
+SCREEN = {"apps/claims/app.blood": 'App { id: "ptc/claims", name: "Claims", icon: "receipt", kind: .Blood, entry: "apps/claims/screen.blood", worker: "", access: .Group }', "apps/claims/screen.blood": """
+@derive(std.Json)
+pub struct State { said: str = "Two to finish", note: str = "" }
+pub fn open(_init: str) -> State { State {} }
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.kind {
+        .Input => s.note = event.text.clone()
+        .Press => return [UiCall { method: "send", input: "{\\"note\\":${std.json.encode<str>(s.note)}}" }]
+        .Result => s.said = "Sent"
+        .Failed => s.said = event.text.clone()
+        _ => ()
+    }
+    []
+}
+pub fn draw(s: State) -> UiNode {
+    .Col { gap: 16, pad: 24, children: [.Text { text: s.said.clone(), size: .Title }, .Input { id: "note", value: s.note.clone(), placeholder: "Note" }, .Button { id: "send", label: "Send claim", kind: .Primary }] }
+}
+"""}
 icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
 def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 # The icon of a website: 32 by 32 of one colour that nothing else has.
 ICON = b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(PINK) * 32) * 32)) + _part(b"IEND", b"")
-if PART == "review":  # two folders, one in the other, with the thread that needs an answer in the inner one
-    world["workspaces"] += [{"id": "clients", "name": "Clients", "parent": "one", "private": False}, {"id": "acme", "name": "Acme", "parent": "clients", "private": False}]
-    next(s for s in world["threads"] if s["id"] == "s2")["workspace"] = "acme"
-    next(s for s in world["threads"] if s["id"] == "s1")["secret"] = None
-    next(s for s in world["threads"] if s["id"] == "s1")["status"] = "idle"
 snapshots = []  # when each was asked for, the mark it had, the thread it was for, the time zone, and how long Core could wait
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
 REVOKED = set()  # tokens that Core took once and doesn't any more
 OTHER = "tok-other-1234"  # and the one of someone else
 files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania", "grant-ts": "// Checks a grant.\nexport const check = (g: Grant) => g.owner !== \"\" && g.n >= 1;\n"}  # the text of files, by Thing
-SLOW_NEW = threading.Event()  # makes thread.new take a second
 now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
 world["archived_threads"] = []
@@ -139,8 +175,68 @@ class Core(http.server.BaseHTTPRequestHandler):
         self.reply(401, json.dumps({"ok": False, "error": "sign in first"}).encode())
         return True
 
+    def asked(self):
+        """What the window sent along."""
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+    def tell(self, body, status=200): self.reply(status, json.dumps(body).encode())
+
+    def feed(self, how):
+        """Home, the Agent and Settings."""
+        path, body = self.path.split("?")[0], {} if how == "GET" else self.asked()
+        asks.append((how, self.path, body))
+        at = [urllib.parse.unquote(x) for x in path.split("/")[2:]]
+        if deny.is_set() and how != "GET": return self.tell({"ok": False, "error": "Viewers can't do that here."}, 403)
+        if path == "/api/home": return self.tell(home)
+        if path == "/api/home/edit":
+            edit_home(body["group"], body["edit"])
+            return self.tell(home)
+        if path == "/api/plugins": return self.tell(plugins)
+        if at[-1] == "prs": return self.tell({"prs": [{"number": "12", "branch": "receipt-camera", "base": "main", "title": "Snap receipts with the camera", "head_sha": "9c1e40d7ab", "status": "open"}] if at[2] == "claims" and not merged else []})
+        if path == "/api/plugins/preview":
+            look = copy.deepcopy(home)
+            look["app_library"].append({**tile("PTC", "ptc/claims"), "id": "ptc/claims:camera", "name": "Snap receipt"})
+            next(p for p in look["pages"] if p["group"] == "PTC")["items"].append(look["app_library"][-1])
+            return self.tell({"preview": True, **{k: body[k] for k in ("group", "owner", "repo", "branch")}, "commit": "9c1e40d7ab", "base": "e07c5d1f3a", "home": look})
+        if path == "/api/plugins/merge":
+            merged.append(body)
+            home["app_library"].append({**tile("PTC", "ptc/claims"), "id": "ptc/claims:camera", "name": "Snap receipt"})
+            next(p for p in home["pages"] if p["group"] == "PTC")["items"].append(home["app_library"][-1])
+            next(p for p in plugins["git"] if (p["owner"], p["repo"]) == (body["owner"], body["repo"])).update(commit="b20f6cc918", running_commit="b20f6cc918", pin="unsigned")
+            return self.tell({"ok": True, "owner": body["owner"], "name": body["repo"], "branch": "main", "commit": "b20f6cc918", "tree": "1f", "groups": ["PTC"]})
+        if at[0] == "plugins" and at[-1] == "call":
+            if body["method"] == "widget": return self.tell({"result": json.loads(raw(f'"{body["widget"]}" =>') if f'"{body["widget"]}" =>' in feeds else raw('        _ => r#"{"type"'))})
+            return self.tell({"result": {"left": 1} if body["method"] == "send" else {"ok": True}})
+        if path == "/api/vault/status": return self.tell(secrets)
+        if path == "/api/vault/secret": return self.tell({"ok": True})
+        if path == "/api/federation": return self.tell({"user_id": "", "groups": [], "files": [
+            {"owner": "ptc", "repo": "claims", "group": "PTC", "path": path, "item_id": f"ptc/claims:{path}", "plugin_id": "apps", "content": code, "read_only": True} for path, code in SCREEN.items()], "faults": [], "revision": "r1"})
+        if path == "/api/channels" and how == "POST":
+            made = f"made{len(channels)}"
+            channels.append({"id": made, "name": body["name"], "provider": body["provider"], "model": body.get("model", ""), "effort": "", "device": "linux-box", "status": "idle", "status_items": []})
+            said_in[made] = {"messages": [], "has_earlier": False, "watches": []}
+            world["threads"].append({"id": made, "workspace": "one", "title": body["name"], "private": False, "driver": body["provider"], "device": "linux-box", "model": body.get("model", ""), "effort": "", "mode": body.get("mode") or "full-access",
+                                     "cwd": "", "status": "idle", "updated_at": now_ms(), "messages": [], "approvals": [], "subagents": [], "secret": None})
+            return self.tell({"ok": True, "id": made})
+        if path == "/api/channels": return self.tell({"channels": channels})
+        if at[0] == "groups": return self.tell({"ok": True})
+        if at[0] == "channels" and at[1] in said_in:
+            said = said_in[at[1]]
+            if how == "GET": return self.tell({**said, "messages": [m for m in said["messages"] if m["role"] != "activity" or "include_activity=1" in self.path]})
+            if at[2] == "send": said["messages"].append({"id": f"u{now_ms()}", "role": "user", "body": body["text"], "meta": {}, "created_at": now_ms()})
+            if at[-1] == "undo": next(m for m in said["messages"] if m.get("action", {}).get("id") == at[3])["action"]["undone"] = True
+            if at[2] == "fresh": return self.tell({"ok": True, "dropped": []})
+            return self.tell({"ok": True})
+        self.tell({}, 404)
+
+    def is_feed(self): return any(self.path.startswith("/api/" + x) for x in ("home", "channels", "plugins", "vault", "federation", "groups/"))
+
+    def do_DELETE(self):
+        if not self.locked(): self.feed("DELETE")
+
     def do_GET(self):
         if self.locked(): return
+        if self.is_feed(): return self.feed("GET")
         if self.path == "/api/auth/invite?code=in-42": return self.reply(200, b'{"workspace":"Family","role":"member"}')
         if self.path == "/api/auth/me": return self.reply(200, b'{"id":"u2","name":"Sam"}' if self.headers.get("Authorization") == f"Bearer {OTHER}" else b'{"id":"u1","name":"Andre"}')
         if self.path.split("?")[0] == "/api/shell/snapshot":
@@ -199,6 +295,7 @@ class Core(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.locked(): return
+        if self.is_feed(): return self.feed("POST")
         if self.path == "/api/rpc": return self.rpc(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         if self.path.endswith("/blood-ui/call"):
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -240,36 +337,16 @@ class Core(http.server.BaseHTTPRequestHandler):
         actions.append(body)
         if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
         what, thread = body["action"], next((s for s in world["threads"] if s["id"] == body["id"]), None)
-        if what == "thread.new":
-            if SLOW_NEW.is_set(): time.sleep(1)
-            made = f"new{len(sent('thread.new'))}"
-            world["threads"].append({"id": made, "workspace": body["id"], "title": body["title"], "private": False, "driver": body["driver"], "device": "linux-box", "model": "", "effort": "",
-                                      "mode": body.get("mode", "full-access"), "cwd": body.get("cwd", ""), "status": "idle", "updated_at": now_ms(), "messages": [], "approvals": [], "subagents": [], "secret": None})
-            return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
-        if what == "workspace.new":
-            world["workspaces"].append({"id": "made", "name": body["name"], "icon": body.get("icon", ""), "parent": body["id"], "private": False})
-            return self.reply(200, b'{"ok":true,"id":"made"}')
-        if what == "thing.new" and body["type"] == "link":
-            made, url = f"link-{len(sent('thing.new'))}", body["config"]["url"]
-            world["things"].append({"id": made, "workspace": body["id"], "type": "link", "name": body["name"], "url": url, "toml": f'url = "{url}"\n', "revision": 1, "device": "", "private": False, "favorite": body.get("favorite", False)})
-            return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
         if what in ("thread.unarchive", "thing.restore"):
             of, back = archived[body["id"]]
             world[of].append(back)
             for key_ in ("archived_threads", "archived_things"): world[key_] = [s for s in world[key_] if s["id"] != body["id"]]
             return self.reply(200, b'{"ok":true}')
-        if what in ("thread.favorite", "thing.favorite"): next(t for t in world[what.split(".")[0] + "s"] if t["id"] == body["id"])["favorite"] = body["favorite"]
-        if what == "thing.move": next(o for o in world["things"] + world["threads"] if o["id"] == body["id"])["workspace"] = body["workspace"]
         if what == "grant.approve": next(t for t in world["things"] if t["id"] == body["id"]).update(status="active", online=True)
         if what == "grant.revoke":
             for of in ("things", "devices"): world[of][:] = [d for d in world[of] if d["id"] != body["id"]]
         if what == "device.allow_folder": next(t for t in world["things"] if t["id"] == body["id"])["folders"].append(body["path"])
-        if what == "workspace.rename": next(w for w in world["workspaces"] if w["id"] == body["id"])["name"] = body["name"]
-        if what == "workspace.icon": next(w for w in world["workspaces"] if w["id"] == body["id"])["icon"] = body["icon"]
-        if what == "workspace.home": next(w for w in world["workspaces"] if w["id"] == body["id"])["home"] = body["pages"]
-        if what in ("thing.delete", "workspace.delete"):
-            of = what.split(".")[0] + "s"
-            put_by(of, next(t for t in world[of] if t["id"] == body["id"]))
+        if what == "thing.delete": put_by("things", next(t for t in world["things"] if t["id"] == body["id"]))
         if what == "thing.save":
             thing = next(t for t in world["things"] if t["id"] == body["id"])
             if thing["type"] in ("agents-md", "agent-skill") and list(tomllib.loads(body["toml"])) != ["signed"]: return self.reply(400, json.dumps({"ok": False, "error": "a device of the owner has to sign this"}).encode())
@@ -313,11 +390,30 @@ class Core(http.server.BaseHTTPRequestHandler):
 
 
 def put_by(of, gone):
-    """Archives a thread, a Thing or a workspace."""
+    """Archives a thread or a Thing."""
     world[of].remove(gone)
     archived[gone["id"]] = (of, gone)
     if of == "threads": world["archived_threads"].append(gone)
     if of == "things": world["archived_things"].insert(0, {"id": gone["id"], "title": gone["name"], "type_id": gone["type"], "workspace_id": gone["workspace"], "archived_at": now_ms()})
+
+
+merged = []  # the pull requests that are in
+edits = []  # each change of Home: the Group, and what changed
+
+
+def edit_home(group, edit):
+    """What `POST /api/home/edit` does to Home."""
+    (what, given), = edit.items()
+    edits.append((group, what, given))
+    known = {t["id"]: t for t in home["app_library"]}
+    if what == "SetDock": home["dock"] = [{**known[id], "group": "You"} for id in given["ids"]]
+    if what == "SetPage":
+        page = next(p for p in home["pages"] if (p["group"], p["index"]) == (group, given["index"]))
+        old = {t["id"]: t for t in page["items"]}
+        page["items"] = []
+        for item in given["page"]["items"]:
+            (kind, i), = item.items()
+            page["items"].append(old.get(i["id"]) or ({**known[i["id"]], "group": group} if kind == "App" else tile(group, f"{i['id']}|{i['size'].lower()}")))
 
 
 def put(thing, text):
@@ -355,7 +451,9 @@ env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
 WEB = pathlib.Path(TMP, "web")
 BIN = pathlib.Path(TMP, "path")
 BIN.mkdir()
-(BIN / "xdg-open").write_text(f'#!/bin/sh\necho "$1" >> {WEB}\n'); (BIN / "xdg-open").chmod(0o755)
+# Nothing here may start a real browser, which would use the profile of whoever runs this.
+for name in ("xdg-open", "google-chrome", "google-chrome-stable"):
+    (BIN / name).write_text(f'#!/bin/sh\necho "$1" >> {WEB}\n'); (BIN / name).chmod(0o755)
 env["PATH"] = f"{BIN}:{env['PATH']}"
 def opened(): return [u.removeprefix(env["ONE_SERVER_URL"]) for u in WEB.read_text().split()] if WEB.exists() else []
 if PART == "signin": del env["ONE_SERVER_TOKEN"]
@@ -416,6 +514,16 @@ if PART == "setup":
     for id, name, text, label, tap in (("remw", "Reminders widget", "Choose the Mac your reminders are on.", "Choose Mac", "choose_mac"), ("mailw", "Mail widget", "Connect Google to see your mail.", "Connect Google", "connect")):
         world["things"].append({"id": id, "workspace": "andre", "type": "widget", "name": name, "device": "", "url": "", "private": False, "toml": f'[unit]\ntype = "widget"\nname = "{name}"\n'})
         world["widgets"].append({"id": id, "workspace": "andre", "title": name, "layout": {"type": "column", "children": [{"type": "text", "text": text}, {"type": "button", "label": label, "action": tap}]}})
+if PART == "apps":  # a page that is somewhere else
+    home["app_library"].append({**tile("PTC", "ptc/finance"), "id": "ptc/wiki", "name": "Wiki", "url": "https://wiki.example.com/"})
+    home["dock"].append({**home["app_library"][-1], "group": "You"})
+if PART == "settings":  # what the branch of a pull request changed
+    FOLDER = WORK
+    git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-qb", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@localhost")
+    (FOLDER / "camera.blood").write_text("one()\n"); git("add", "."); git("commit", "-qm", "one")
+    git("checkout", "-qb", "receipt-camera"); (FOLDER / "camera.blood").write_text("one()\nsnap()\n"); git("commit", "-qam", "Snap receipts")
+    next(s for s in world["threads"] if s.get("branch") == "receipt-camera")["cwd"] = str(FOLDER)
 if PART == "rescue":  # three changed files, one of them new
     FOLDER = pathlib.Path(TMP, "code")
     FOLDER.mkdir()
@@ -427,7 +535,7 @@ if PART == "rescue":  # three changed files, one of them new
     for name in ("a.ts", "b.ts"): (FOLDER / name).write_text("one()\n")
     git("add", "."); git("commit", "-qm", "one")
     for name in ("a.ts", "b.ts", "new.ts"): (FOLDER / name).write_text("one()\nmore()\n")
-def start(): return subprocess.Popen([SHELL, *([] if PART == "ask" else ["--repo", str(FOLDER)]), "--size", "1440x900"], env=env)
+def start(): return subprocess.Popen([SHELL, *([] if PART in ("ask", "far", "none") else ["--repo", str(FOLDER)]), "--size", "1440x900"], env=env)
 # What `one device` keeps for the computer it runs on.
 pathlib.Path(TMP, "device.json").write_text(json.dumps({"server": env["ONE_SERVER_URL"], "device_id": "linux-box"}))
 # The first test key of RFC 8032.
@@ -498,8 +606,8 @@ def find_window():
     until(lambda: x("search", "--name", "the One App"), 10)
     found = x("search", "--name", "the One App")
     x("windowmove", found, 0, 0)
-    x("windowfocus", found)
     time.sleep(3)
+    x("windowfocus", found)  # one that isn't on screen yet can't have it, and then the keys go to what is under the mouse
     return found
 
 
@@ -525,17 +633,15 @@ try:
     window = find_window()
     check("the window opens", bool(window))
 
-    # Where things are at 1440 by 900. The Shell starts with one pane, on the thread that needs an answer.
-    START, HEAD, STRIP = 265, 40, 32  # where the panes start, and how high the header of a single pane is and the ones in a split
-    HALF = 853  # where the right pane starts when two share the room evenly
+    # Where things are at 1440 by 900. The channels are left of a thread, and the Dock is under everything.
+    START, HEAD, STRIP = 233, 40, 32  # where the panes of the Agent start, and how high the header of a single pane is and the ones in a split
+    HALF = 837  # where the right pane starts when two share the room evenly
+    FOOT = 820  # where the panes end, over the Dock
     SEL, LINE = (31, 31, 31), (28, 28, 28)
     BAD, BLUE, WHITE = (242, 133, 123), (130, 180, 230), (255, 255, 255)
-    BOX, TOOLS, CARD = 826, 866, 763  # the message box, the row under it, and the buttons of a card above it
-    ROW, TILE = 30, 52
-    STOP = 1156  # always left of Send
-    COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 191)  # in a chat, once it is scrolled to its end
-    THING_AT = (411, 320)  # ship-a-release on Home, on its icon
-    UNDO, AGENT, REVOKE = (1393, 868), (1255, 106), (1248, 188)
+    BOX, TOOLS, CARD = 746, 786, 683  # the message box, the row under it, and the buttons of a card above it
+    STOP = 1140  # always left of Send
+    COPY, UNQUEUE, MORE = (1175, 520), (1173, 677), (549, 191)  # in a chat, once it is scrolled to its end
 
     def like(a, b): return len(a) == 3 and all(abs(p - q) <= 3 for p, q in zip(a, b))
     def is_split(start, top=0): return like(pixel(start + 100, top + STRIP - 1), LINE)
@@ -548,7 +654,7 @@ try:
     def key(*names):
         x("key", *names)
         time.sleep(.4)
-    def away(): x("mousemove", 270, 898); time.sleep(.2)
+    def away(): x("mousemove", 20, 898); time.sleep(.2)
     def remembered():
         """What the Shell remembers, which it writes down right after each press."""
         time.sleep(.5)
@@ -556,100 +662,38 @@ try:
         try: return json.loads(all[-1].read_text())
         except (IndexError, ValueError): return {}
     def thread_of(id): return next(s for s in world["threads"] if s["id"] == id)
-    def spaces(): return [w["id"] for w in world["workspaces"] if not w["parent"]]
-    def space_of(id):
-        while (up := next((w["parent"] for w in world["workspaces"] if w["id"] == id), "")): id = up
-        return id
-    def inside(id, space):
-        while id and id != space: id = next((w["parent"] for w in world["workspaces"] if w["id"] == id), "")
-        return id == space
-    def home_of(id): return next((x["workspace"] for x in world["threads"] + world["things"] if x["id"] == id), id)
     def waits(s): return bool(s.get("ask") or s.get("secret") or s["approvals"] or s.get("questions") or s["status"] in ("waiting", "needs-approval", "needs-input"))
-    def is_shut(id, now):
-        """Folders are closed, but for the ones someone opened and the way to what is on screen."""
-        return id not in now.get("unfolded", []) and (id == now.get("open") or not inside(now.get("workspace") or home_of(now.get("open", "s1")), id))
-    def spots():
-        """Where each thing in the sidebar is."""
-        now = remembered()
-        space = now.get("space") or ("ptc" if PART == "folders" else "one")
-        out, at = {}, HEAD
-        def add(id, x_=95):
-            nonlocal at
-            out[id] = (x_, at + ROW // 2)
-            at += ROW
-        threads = lambda w: sorted((s for s in world["threads"] if s["workspace"] == w), key=lambda s: -s["updated_at"])
-        things = lambda w: [t for t in world["things"] if t["workspace"] == w]
-        here = threads(space) + things(space)
-        add(space)  # its Home
-        add("new")
-        add("search")
-        at += 8
-        stars = [x_ for x_ in here if x_.get("favorite")]
-        if stars:
-            across = min(max(len(stars), 2), 4)
-            wide = (248 - 6 * (across - 1)) // across
-            for n, s in enumerate(stars): out[s["id"]] = (8 + n % across * (wide + 6) + wide // 2, at + n // across * (TILE + 6) + TILE // 2)
-            at += ((len(stars) - 1) // across + 1) * (TILE + 6) - 6 + 8
-        top = at
-        for x_ in here:
-            if not x_.get("favorite"): add(x_["id"])
-        below = [w for w in world["workspaces"] if w["parent"] == space]
-        def folder(w):
-            add(w["id"])
-            if is_shut(w["id"], now): return
-            for x_ in threads(w["id"]) + things(w["id"]): add(x_["id"])
-            for c in world["workspaces"]:
-                if c["parent"] == w["id"]: folder(c)
-        for w in below: folder(w)
-        loose = [a["owner"] for a in now.get("areas", []) if a["owner"].startswith(("blood-", "term-", "code:")) and inside(a["workspace"], space)]
-        if loose and (stars or at > top):
-            out["line"] = (130, at + 7)
-            at += 15
-        for id in loose: add(id)
-        old = sorted([(s["updated_at"], s["id"]) for s in world["archived_threads"] if inside(s["workspace"], space) and s["title"] != "New thread"] + [(t["archived_at"], t["id"]) for t in world["archived_things"] if inside(t["workspace_id"], space)], reverse=True)
-        if old:
-            at += 8
-            add("archived")
-            if space in now.get("archived", []):
-                for _, id in old: add(id)
-        return out
-
-    def row(id): return spots()[id][1]
-    def place(id):
-        """Where the row of something is, after going to the Space it is in."""
-        if id not in spots():
-            for _ in range(2):  # as it was left, and then all of it
-                key(f"ctrl+{spaces().index(space_of(home_of(id))) + 1}")
-                if id in spots(): break
-        way, up = [], home_of(id)
-        while up and up not in spaces(): way, up = [up] + way, next((w["parent"] for w in world["workspaces"] if w["id"] == up), "")
-        for folder in way:  # the arrow at the end of a closed one opens it
-            if id != folder and is_shut(folder, remembered()): click(241, spots()[folder][1])
-        return spots()[id]
-    def go(id): click(*place(id))
-    def is_lit(id):
-        at = spots().get(id)
-        return bool(at) and like(pixel(at[0] - 22 if at[0] != 95 and at[1] > HEAD else 12, at[1]), SEL)
-    def row_menu(id, n):
-        """Row `n` of the menu of something in the sidebar."""
-        x("mousemove", *place(id))
+    def name_of(id):
+        """What to look for to find something."""
+        if any(c["id"] == id for c in channels): return "#" + next(c["name"] for c in channels if c["id"] == id)
+        return next(s["title"] if "title" in s else s["name"] for s in world["threads"] + world["things"] if s["id"] == id)
+    def look_for(what):
+        """Opens the first thing that the search finds."""
+        key("ctrl+k")
+        type_text(what, enter=True)
+    def go(id): look_for(name_of(id))
+    def is_open(id, seconds=3): return until(lambda: remembered().get("open") == id, seconds)
+    def is_in(): return max(pixel(*slot(0))) > 30  # the Dock is there, and not the page to sign in with
+    # The Dock: the Agent, Settings, and then the apps.
+    def slot(n): return 720 + int((n - (len(home["dock"]) + 1) / 2) * 56), 858
+    def dock(what):
+        """Presses something in the Dock."""
+        click(*slot((["agent", "settings"] + [t["id"] for t in home["dock"]]).index(what)))
+    def open_menu(a, b):
+        """Opens the menu of what is there. Blood's window doesn't tell about the right button on X11, and Ctrl and a click is the same."""
+        x("mousemove", a, b)
         time.sleep(.3)
-        x("click", 3)
+        x("keydown", "ctrl", "click", 1, "keyup", "ctrl")
         time.sleep(.5)
-        shot(f"row-menu-{id}-{n}")
+    def channel_menu(n, place):
+        """Row `n` of the menu of the channel in this place of the list."""
+        open_menu(90, 60 + 33 * place)
+        shot(f"channel-menu-{n}")
         key(*["Down"] * (n + 1), "Return")
-    def beside(id): row_menu(id, 2 if any(s["id"] == id for s in world["threads"]) else 3)
-    def switcher(n, networks=0):
-        """Row `n` of the switcher at the top left: the Spaces, New Space, Space settings, App settings and Add server. The networks are above those."""
-        click(60, HEAD // 2)
-        time.sleep(.4)
-        shot(f"switcher-{n}")
-        click(110, HEAD + 17 + 30 * n + (9 if n > len(spaces()) else 0) + (48 + 30 * networks if networks else 0))
-        time.sleep(.4)
     def title():
         """What the header says is on screen."""
         away()
-        return subprocess.run(["import", "-window", "root", "-crop", f"200x26+{START + 6}+7", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+        return subprocess.run(["import", "-window", "root", "-crop", f"200x26+6+7", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
     def drop(start, end):
         """Drags, and stays over the place for a moment before letting go."""
         x("mousemove", *start, "mousedown", 1)
@@ -672,28 +716,34 @@ try:
         shot(f"split-menu-{n}")
         key(*["Down"] * (n + 1), "Return")
 
-    def new_thing(n):
-        """Row `n` of the menu of New Thing: Terminal, File, Link and on."""
-        click(219, HEAD // 2)
-        key(*["Down"] * (n + 1), "Return")
-    def close_row(id):
-        """The cross of something loose in the sidebar."""
-        x("mousemove", *place(id))
-        time.sleep(.4)
-        click(241, row(id))
-
+    def undo():
+        """Presses Undo, which is over the message box when there is one."""
+        at = find((163, 163, 163), 1375, 300, 40, 500, 40)
+        if at: click(at[0] + 6, at[1] - 4)
+    def section(n):
+        """A part of Settings: Plugins, Devices, Accounts & Secrets, Agent or Groups."""
+        dock("settings")
+        click(70, 65 + 38 * n)
+        time.sleep(.5)
+    def sign_out(networks=1):
+        """The button is under the networks, in Settings, Agent."""
+        section(3)
+        click(1185, 337 + 36 * networks)
+        key("Return")
     def dark(a, b): return max(pixel(a, b)) < 12  # behind a dialog
     def no_computers():
         world["devices"].clear()
         world["things"][:] = [t for t in world["things"] if t["type"] != "device"]
-    def member(n, of, workspace=False):
-        """How far down the Share sheet of `of` people the one in place `n` is. A workspace also has a row for invites."""
-        return 429 + 42 * n - 21 * (of - 3) - 22 * workspace
+    def member(n, of):
+        """How far down the Share sheet of `of` people the one in place `n` is."""
+        return 411 + 42 * n - 21 * (of - 3)
 
     if PART == "panes":
         shot("start")
-        check("it starts with one full pane, on the thread that needs an answer", alone() and is_lit("s1"))
+        check("it starts on Home", alone() and is_open("home"))
         # No click first: the field has the keyboard.
+        go("s1")
+        time.sleep(1)
         shot("secret")
         type_text("s3 cret!", enter=True)
         got = sent("secret.submit")
@@ -708,7 +758,7 @@ try:
         go("builds")
         check("a page opens in the person's own browser", until(lambda: opened() == ["/things/builds/"], 5), opened())
         away()
-        check("and nothing opens here", alone() and is_lit("s1"))
+        check("and nothing opens here", alone() and is_open("s1"))
 
         # The thread's own panes: a terminal goes beside the chat.
         new_pane(1)
@@ -741,7 +791,7 @@ try:
         time.sleep(1.5)
         away()
         shot("two-terminals")
-        third = HALF + 293 + 1
+        third = HALF + 302
         check("Split right puts another one beside it", is_dim(HALF) and is_focused(third))
         out = pathlib.Path(TMP, "both.txt")
         for at in (HALF, third):
@@ -756,16 +806,15 @@ try:
         check("dragging the line resizes the panes", until(lambda: line_at(HALF - 122), 4) and not line_at(HALF - 1))
         drag((HALF - 121, 500), (HALF - 1, 500))
 
-        # Back in a workspace, everything is as it was.
-        go("andre")
+        # Back from Home, everything is as it was.
+        look_for("Home")
         away()
-        shot("andre")
-        check("a workspace has its own panes", alone())
+        check("Home has its own panes", alone() and is_open("home"))
         go("s1")
         time.sleep(2)
         away()
         shot("split-again")
-        check("and the thread has its split again", is_focused(START) and is_dim(HALF) and is_dim(third))
+        check("and the thread has its split again, with the same pane in use", is_dim(START) and is_dim(HALF) and is_focused(third))
         pane_menu(1440, 2)  # Close pane, after both splits
         time.sleep(.5)
         away()
@@ -792,11 +841,11 @@ try:
         shot("discard")
         key("Escape")
         away()
-        check("closing it unsaved asks first", is_lit("skill"))
+        check("closing it unsaved asks first", is_open("skill"))
         key("ctrl+w")
         click(811, 480)
         away()
-        check("and Discard goes back to the thread", is_lit("s1") and len(sent("thing.save")) == 1)
+        check("and Discard goes back Home", is_open("home") and len(sent("thing.save")) == 1)
 
         # A terminal goes beside the chat.
         go("s1")
@@ -811,7 +860,7 @@ try:
         check("typing goes to the new terminal at once", out.exists() and out.read_text() == "Aa_1 Aa_2\n")
         out = pathlib.Path(TMP, "where.txt")
         type_text(f"pwd > {out}", enter=True)
-        check("it is in the thread's own folder", out.exists() and out.read_text().strip() == os.path.expanduser("~/the-one-app-v2"), out.exists() and out.read_text())
+        check("it is in the thread's own folder", out.exists() and out.read_text().strip() == str(WORK), out.exists() and out.read_text())
         out = pathlib.Path(TMP, "tokens.txt")
         type_text(f"echo ${{ONE_TOKEN-none}} ${{ONE_SERVER_TOKEN-none}} > {out}", enter=True)
         check("its shell doesn't have the Shell's tokens", out.exists() and out.read_text() == "none none\n", out.exists() and out.read_text())
@@ -835,35 +884,31 @@ try:
         deny.clear()
         key("Escape")
 
-        # A new thread from the menu of the Space, then another driver for it.
-        key("ctrl+4")
-        place("one")
-        x("mousemove", 60, HEAD // 2)
-        time.sleep(.3)
-        shot("workspace-hover")
-        x("click", 3)
-        time.sleep(.4)
-        shot("new-thread-menu")
-        key("Down", "Return")
-        time.sleep(1.5)
-        got = sent("thread.new")
-        check("the menu of a Space starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
-        click(600, TOOLS)
+        # A new channel, then another agent for it.
+        key("ctrl+n")
+        type_text("Windows")
+        shot("new-channel")
+        key("Return")
+        time.sleep(2)
+        got = [a[2] for a in asks if a[:2] == ("POST", "/api/channels")]
+        check("Ctrl+N makes a channel", [(a["name"], a["provider"]) for a in got] == [("Windows", "claude-code")] and is_open("made4"), got)
+        click(544, TOOLS)
         shot("driver-menu")
         type_text("gpt")  # the search goes over the models of every agent
         shot("model-search")
         key("Return")
         got = sent("thread.set")
-        check("a driver can be picked with the keys", [(a["id"], a.get("driver")) for a in got] == [("new1", "codex")], got)
-        world["threads"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
+        check("a driver can be picked with the keys", [(a["id"], a.get("driver")) for a in got] == [("made4", "codex")], got)
+        go("s3")
+        thread_of("s3").update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
         time.sleep(3)
         shot("running")
         click(STOP, TOOLS)
         got = sent("thread.stop")
-        check("Stop reaches Core", [a["id"] for a in got] == ["new1"], got)
-        world["threads"][-1].update(status="running", live={"text": "The heap is the big one, and I have", "thinking": ""})
+        check("Stop reaches Core", [a["id"] for a in got] == ["s3"], got)
+        thread_of("s3").update(status="running", live={"text": "The heap is the big one, and I have", "thinking": ""})
         time.sleep(3)
-        click(838, BOX)
+        click(822, BOX)
         key("Escape")
         shot("escape-once")
         check("one Escape stops nothing", len(sent("thread.stop")) == 1, sent("thread.stop"))
@@ -871,61 +916,29 @@ try:
         key("Escape")
         check("nor does another one much later", len(sent("thread.stop")) == 1, sent("thread.stop"))
         key("Escape")
-        world["threads"][-1].update(live=None)
+        thread_of("s3").update(live=None)
         time.sleep(2)
         away()
         shot("escape-twice")
-        check("two in a row do, and what was written stays", bool(find((237, 237, 237), 480, 215, 260, 40, 20)))
-        world["threads"][-1].update(status="needs-input")
+        check("two in a row do, and what was written stays", bool(find((237, 237, 237), 464, 215, 260, 40, 20)))
+        thread_of("s3").update(status="needs-input")
         time.sleep(3)
         key("ctrl+period")
-        check("and so does Ctrl+. right away, also while it waits for an answer", [a["id"] for a in sent("thread.stop")] == ["new1"] * 3, sent("thread.stop"))
+        check("and so does Ctrl+. right away, also while it waits for an answer", [a["id"] for a in sent("thread.stop")] == ["s3"] * 3, sent("thread.stop"))
         time.sleep(1)
         shot("stopped")
 
     if PART == "tabs":
-        go("one")
-        away()
-        shot("workspace")
-        check("the name of the Space opens its page", is_lit("one"))
-        click(193, HEAD // 2)  # Share
-        shot("share-workspace")
-        check("a sheet darkens all the rest", like(pixel(1430, 700), (0, 0, 0)) and near(pixel(12, row("one")), (8, 8, 8)))
-        key("Escape")
-        away()
-        check("Escape closes Share", is_lit("one"))
-
-        def loose(): return [id for id in spots() if id.startswith("term-")]
-
-        for _ in range(3):
-            new_thing(0)
-            time.sleep(1)
-        for w in (1440, 720, 820):
-            x("windowsize", window, w, 900)
-            time.sleep(1)
-            shot(f"loose-{w}")
-        x("windowsize", window, 1440, 900)
-        time.sleep(1)
-        check("each new terminal has a row of its own, under a line", len(loose()) == 3 and is_lit(loose()[-1]) and "line" in spots(), spots())
-        while loose():
-            was = len(loose())
-            close_row(loose()[-1])
-            if not until(lambda: len(loose()) < was, 6): break
-        away()
-        shot("last-closed")
-        check("their crosses close them, and the last one goes back to the Space", not loose() and "line" not in spots() and is_lit("one"), spots())
-
         # Split down, and drag panes around.
-        new_thing(0)
-        time.sleep(1)
-        pane_menu(1440, 1, split=False)  # Split down, after Split right
+        go("s1")
+        pane_menu(1440, 3, split=False)  # Split down, after Rename, Share and Split right
         time.sleep(2)
         away()
         shot("split-down")
-        low = 450
-        check("Split down puts another terminal below", is_focused(START, low) and line_at(1300, low - 1), pixel(1300, low - 1))
+        low = 410
+        check("Split down puts another pane below", is_focused(START, low) and line_at(1300, low - 1), pixel(1300, low - 1))
         x("mousemove", START + 60, low + STRIP // 2, "mousedown", 1)
-        for at in ((900, 460), (1000, 300), (1420, 200)):
+        for at in ((900, 420), (1000, 300), (1420, 200)):
             x("mousemove", *at)
             time.sleep(.2)
         shot("dragging")
@@ -940,80 +953,55 @@ try:
         away()
         shot("dropped")
         check("a pane dropped at a side goes there", line_at(HALF - 1) and is_focused(HALF) and not line_at(600, low - 1))
-        pane_menu(1440, 2)
-        away()
-        check("Close pane closes it", until(alone, 6))
-
-        # A row of the sidebar, dropped at the side of a pane. It keeps its place in the list.
-        go("s1")
-        drop(place("s6"), (1400, 500))
-        away()
-        shot("row-dropped")
-        check("a thread dropped at a side is split", line_at(HALF - 1) and is_focused(HALF) and is_dim(START) and is_lit("s6"))
         key("ctrl+Tab")
         away()
-        check("Ctrl+Tab goes to the other pane", is_focused(START) and is_dim(HALF) and is_lit("s1"))
+        check("Ctrl+Tab goes to the other pane", is_focused(START) and is_dim(HALF))
         go("s7")
         away()
-        check("another thread is by itself", alone() and is_lit("s7"))
+        check("another thread is by itself", alone() and is_open("s7"))
         go("s1")
         away()
         check("and going back brings the split", line_at(HALF - 1) and is_focused(START))
         key("ctrl+Tab", "ctrl+w")
         away()
         check("Ctrl+W closes a pane", until(alone, 6))
-        go("s2")
-        drop(place("s7"), (850, 480))
-        away()
-        shot("row-dropped-middle")
-        check("in the middle of a pane, a row just opens", alone() and is_lit("s7"))
 
-        # A Thing opens from anywhere in its row.
-        x("windowsize", window, 820, 900)
+        # Another channel goes beside this one from the menu of Split.
+        go("c-claims")
+        new_pane(3)  # after Code, Terminal and Same again
         time.sleep(1)
-        world["things"][:] = [t for t in world["things"] if t["id"] in ("gh", "skill")]
-        for t in world["things"]: t["workspace"] = "one"  # out of their folders, on the page of the Space
-        world["workspaces"][:] = [w for w in world["workspaces"] if w["parent"] != "one"]
-        world["widgets"].clear()
-        time.sleep(4)
-        go("one")
-        time.sleep(.5)
         away()
-        shot("things")
-        x("mousemove", *THING_AT)
-        time.sleep(.4)
-        shot("thing-hover")
-        click(*THING_AT)
-        key("ctrl+End")
-        type_text("One more line.")
-        key("ctrl+s")
-        got = sent("thing.save")
-        check("a skill's row opens it", [a["id"] for a in got] == ["skill"], got)
+        shot("two-channels")
+        check("a channel opens beside another one", line_at(HALF - 1) and is_focused(HALF) and is_dim(START))
 
-        # A new Space, from the search.
-        key("ctrl+k")
-        type_text("new space", enter=True)
-        type_text("Trips")
-        shot("new-space")
-        key("Return")
-        time.sleep(3)
-        got = sent("workspace.new")
-        away()
-        shot("made")
-        check("a new Space opens once it is there", [(a["id"], a["name"]) for a in got] == [("", "Trips")] and is_lit("made"), got)
+        # A scratch terminal on Home, in windows of different sizes.
+        look_for("Home")
+        key("ctrl+j")
+        time.sleep(1.5)
+        for w in (1440, 720, 820):
+            x("windowsize", window, w, 900)
+            time.sleep(1)
+            shot(f"home-terminal-{w}")
+        x("windowsize", window, 1440, 900)
+        time.sleep(1)
+        out = pathlib.Path(TMP, "typed.txt")
+        type_text(f"echo hi > {out}", enter=True)
+        check("a terminal opens beside Home", until(out.exists, 4) and is_dim(0) and is_focused(720) and is_open("home"))
 
     if PART == "chat":
         PY = "def grow(xs):\n    out = []\n    for x in xs:\n        if x > 1:\n            out.append(x * 2)\n    return out"
-        DENY, ALWAYS, ALLOW = 903, 1025, 1174
+        DENY, ALWAYS, ALLOW = 887, 1009, 1158
 
         # An approval.
-        def says(id, rgb): return bool(find(rgb, 180, row(id) - 8, 70, 16, 30))
-        check("a thread that needs an answer says so in blue", says("s2", BLUE))
+        def says(rgb):
+            """Whether what is open, in its row under the channels, has a dot of this colour."""
+            return bool(find(rgb, 205, 180, 24, 24, 30))
         thread_of("s2")["approvals"].append({"id": "a2", "tool": "shell", "kind": "command", "title": "Restart it", "command": "\n".join(f"echo step {n}" for n in range(40)), "detail": "", "at": now_ms()})
         time.sleep(3)
         go("s2")
         time.sleep(1.2)
         shot("approval")
+        check("a thread that needs an answer says so in blue", says(BLUE))
         x("mousemove", ALLOW, CARD, "click", "--repeat", 2, "--delay", 60, 1)
         time.sleep(.8)
         got = sent("thread.approve")
@@ -1025,8 +1013,8 @@ try:
         check("and the next one takes a press of its own", [(a["request"], a["allow"]) for a in got][1:] == [("a2", False)], got)
         time.sleep(1.5)
         check("a press on Allow or Deny is for that one time", not any(a.get("always") for a in got), got)
-        check("then nothing is asked of you", not says("s2", BLUE))
-        check("a failed step shows in red", bool(find(BAD, START, 45, 1170, 700)))
+        check("then nothing is asked of you", not says(BLUE))
+        check("a failed step shows in red", bool(find(BAD, START, 45, 1200, 600)))
         shot("approved")
         thread_of("s2").update(status="needs-input", approvals=[{"id": "a3", "tool": "shell", "kind": "command", "title": "Run the tests", "command": "make test", "detail": "", "at": now_ms()}])
         time.sleep(3)
@@ -1064,7 +1052,7 @@ try:
         deny.set()
         type_text("keep this text", enter=True)
         shot("refused")
-        check("a refused message says so above the box", bool(find(BAD, 480, 750, 60, 50, 40)))
+        check("a refused message says so above the box", bool(find(BAD, 460, 660, 90, 60, 40)))
         deny.clear()
         key("Return")
         time.sleep(1)
@@ -1076,12 +1064,12 @@ try:
         thread["messages"].append({"id": "py", "role": "assistant", "kind": "text", "at": now_ms(), "text": f"Run this:\n\n```python\n{PY}\n```"})
         time.sleep(3)
         shot("code")
-        x("mousemove", 850, 690)
+        x("mousemove", 834, 610)
         time.sleep(.4)
         shot("code-hover")
         click(*COPY)
         shot("copied")
-        x("mousemove", 838, BOX, "click", 1)
+        x("mousemove", 822, BOX, "click", 1)
         key("ctrl+v")
         shot("pasted")
         type_text("", enter=True)
@@ -1098,12 +1086,12 @@ try:
         time.sleep(3)
         shot("queued")
         CHIP = (17, 17, 17)
-        working = find((160, 160, 160), 508, 560, 80, 230, 30)
-        check("what waits is below what the agent is doing", bool(working) and bool(find(CHIP, 1020, working[1] + 12, 120, 780 - working[1], 1)) and not find(CHIP, 1020, 560, 120, working[1] - 570, 1), working)
+        working = find((160, 160, 160), 492, 480, 80, 230, 30)
+        check("what waits is below what the agent is doing", bool(working) and bool(find(CHIP, 1004, working[1] + 12, 120, 700 - working[1], 1)) and not find(CHIP, 1004, 480, 120, working[1] - 490, 1), working)
         click(*UNQUEUE)
         got = sent("thread.unqueue")
         check("a queued message can be taken back", [(a["id"], a["message_id"]) for a in got] == [("s2", "m10")], got)
-        x("mousemove", 838, BOX, "click", 1)
+        x("mousemove", 822, BOX, "click", 1)
         type_text("One more thing")
         shot("stop-and-send")
         click(STOP, TOOLS)
@@ -1122,55 +1110,43 @@ try:
         time.sleep(3)
 
         # The pickers under the box.
-        click(709, TOOLS)
+        click(693, TOOLS)
         shot("mode-picker")
         key("Up", "Return")
         got = sent("thread.set")
         check("a mode can be picked with the keys", [(a["id"], a.get("mode")) for a in got] == [("s2", "approval-required")], got)
-        click(560, TOOLS)
+        click(544, TOOLS)
         shot("model-picker")
         key("Escape")
         shot("picker-closed")
         check("Escape closes a picker", len(sent("thread.set")) == 1 and len(sent("thread.stop")) == 1)
-        click(690, TOOLS)
+        click(674, TOOLS)
         shot("folder-picker")
         key("Escape")
 
-        # A new thread, typed into at once while Core is slow.
-        SLOW_NEW.set()
-        before = len(sent("thread.send"))
-        x("mousemove", *place("new"), "click", 1)
-        type_text("fix the build now", enter=True)
-        check("typing works before Core has the thread", bool(until(lambda: len(sent("thread.send")) == before + 1, 6)), sent("thread.send"))
-        got = sent("thread.new")
-        last = sent("thread.send")[-1]
-        check("New thread makes one thread and keeps every letter", len(got) == 1 and (last["id"], last["text"]) == ("new1", "fix the build now"), (got, last))
-        time.sleep(1)
-        shot("new-thread")
-        check("and it is named after its first message", [a["title"] for a in sent("thread.rename")] == ["fix the build now"], sent("thread.rename"))
-
+        go("s3")
         # One question waits at Core until something is new, so an idle window asks nothing else.
         for s in world["threads"]: s["status"] = "idle"
         time.sleep(2)
         time.sleep(1)
-        check("the question that waits is about the open thread, with the last mark and the time zone", snapshots[-1][1] != "" and snapshots[-1][2] == "new1" and snapshots[-1][3] is not None and snapshots[-1][4] >= 10, snapshots[-1])
+        check("the question that waits is about the open thread, with the last mark and the time zone", snapshots[-1][1] != "" and snapshots[-1][2] == "s3" and snapshots[-1][3] is not None and snapshots[-1][4] >= 10, snapshots[-1])
         snapshots.clear()
         time.sleep(6)
         check("an idle chat is left alone", len(snapshots) <= 1, snapshots)
-        world["threads"][-1].update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
+        thread_of("s3").update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
         time.sleep(3)
         snapshots.clear()
         end, n = time.time() + 4, 0
         while time.time() < end:
             n += 1
-            world["threads"][-1]["live"] = {"text": "Looking at the build " + "and on " * n, "thinking": ""}
+            thread_of("s3")["live"] = {"text": "Looking at the build " + "and on " * n, "thinking": ""}
             time.sleep(.05)
         shot("streaming")
         check("a running one is followed several times a second, and never more often than it shows", 12 <= len(snapshots) <= 36, len(snapshots))
-        world["threads"][-1].update(status="failed", live=None, error="The build machine is offline.")
+        thread_of("s3").update(status="failed", live=None, error="The build machine is offline.")
         time.sleep(2)
         shot("failed")
-        check("a failed thread says so in red, and why", says("new1", BAD) and bool(find(BAD, 480, 60, 740, 740, 40)))
+        check("a failed thread says so in red, and why", says(BAD) and bool(find(BAD, 464, 60, 740, 660, 40)))
 
     if PART == "long":
         def link(n): return f"[line {n}](http://127.0.0.1:{core.server_port}/line{n})"
@@ -1179,7 +1155,7 @@ try:
         time.sleep(3)
         go("s3")
         time.sleep(1)
-        def last(left=START, w=1170, top=500, h=270): return find(BLUE, left, top, w, h, 24)
+        def last(left=START, w=1200, top=420, h=270): return find(BLUE, left, top, w, h, 24)
         for w in (1440, 960):
             x("windowsize", window, w, 900)
             time.sleep(1.5)
@@ -1193,26 +1169,26 @@ try:
         key("ctrl+backslash")
         time.sleep(1.5)
         shot("long-split")
-        at = last(w=340), last(START + 348, 340)
+        at = last(w=355), last(START + 366, 355)
         check("line 500 shows in both halves of a narrow split", all(at), at)
         key("ctrl+w")
         x("windowsize", window, 1440, 900)
         time.sleep(1)
 
         # Scrolled up, it offers a way back and stays where it is.
-        x("mousemove", 840, 400, "click", "--repeat", 20, 4)
+        x("mousemove", 824, 400, "click", "--repeat", 20, 4)
         time.sleep(1)
         shot("scrolled-up")
         check("scrolled up, the end is out of sight", not last())
         thread_of("s3")["messages"].append({"id": "3", "role": "assistant", "kind": "text", "text": "One more " + link(501), "at": now_ms()})
         time.sleep(3)
-        check("and new text doesn't move it", not last(top=50, h=720))
-        click(852, 772)  # in the middle, above the message box
+        check("and new text doesn't move it", not last(top=50, h=640))
+        click(836, 692)  # in the middle, above the message box
         time.sleep(.8)
         shot("jumped")
         check("Jump to latest goes to the end", bool(last()))
         key("Prior")
-        check("Page Up scrolls the chat", not last(top=640, h=130))
+        check("Page Up scrolls the chat", not last(top=560, h=130))
         key("ctrl+End")
         check("and End goes back", bool(last()))
 
@@ -1223,135 +1199,108 @@ try:
         thread_of("s3")["messages"] = [{"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "at": now_ms() - 4000, "tool": tool}]
         time.sleep(3)
         shot("step-closed")
-        red = find(BAD, 480, 50, 740, 60, 30)
+        red = find(BAD, 464, 50, 740, 60, 30)
         check("a failed step says so in red", bool(red))
-        click(520, 75)
+        click(504, 75)
         shot("step-open")
-        check("an open step stays where it was", bool(find(BAD, 480, 50, 740, 60, 30)))
+        check("an open step stays where it was", bool(find(BAD, 464, 50, 740, 60, 30)))
         click(*MORE)
         time.sleep(1.5)
         shot("step-full")
-        check("the rest of the output can be shown, and the step still stays", near(pixel(840, 700), (17, 17, 17)) and bool(find(BAD, 480, 50, 740, 60, 30)), pixel(840, 700))
+        check("the rest of the output can be shown, and the step still stays", near(pixel(824, 640), (17, 17, 17)) and bool(find(BAD, 464, 50, 740, 60, 30)), pixel(824, 640))
 
     if PART == "manage":
-        # Rename and archive, from a thread's own menu.
-        RENAME, ARCHIVE = 3, 7  # after Favorites, Home and Open in split; then Share and Move
-        row_menu("s3", RENAME)
-        type_text("Receipts", enter=True)
+        # Rename and archive, from the menu of a channel in the list.
+        RENAME, ARCHIVE = 2, 6  # after Open and Open in split; then Start fresh, Share and where else it can run
+        go("c-family")
+        channel_menu(RENAME, 3)
+        type_text("Home life", enter=True)
         got = sent("thread.rename")
-        check("a thread can be renamed in the rail, its old name picked", [(a["id"], a["title"]) for a in got] == [("s3", "Receipts")], got)
-        # A click anywhere else keeps the new name, as Enter does.
-        row_menu("s3", RENAME)
-        type_text("All receipts")
-        shot("renaming")
-        click(95, row("search") + 22)
-        time.sleep(1)
-        got = sent("thread.rename")
-        check("a click elsewhere keeps the new name", [a["title"] for a in got] == ["Receipts", "All receipts"], got)
-        row_menu("s4", ARCHIVE)
+        check("a channel can be renamed, its old name picked", [(a["id"], a["title"]) for a in got] == [("c-family", "Home life")], got)
+        channel_menu(ARCHIVE, 1)
         time.sleep(1.5)
         shot("archived")
         got = sent("thread.archive")
-        check("and archived", [a["id"] for a in got] == ["s4"], got)
-        click(*UNDO)
+        check("and archived", [a["id"] for a in got] == ["c-claims"], got)
+        undo()
         time.sleep(2)
         got = sent("thread.unarchive")
         shot("undone")
-        check("and Undo brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["threads"]), got)
+        check("and Undo brings it back", [a["id"] for a in got] == ["c-claims"] and any(s["id"] == "c-claims" for s in world["threads"]), got)
 
         # A website's own icon, in front of its Thing. One that has none isn't asked for again.
-        at = place("gh")
-        check("a link has the icon of its website", until(lambda: like(pixel(38, at[1]) if at[0] == 95 else pixel(at[0], at[1] - 9), PINK), 6), (at, icons))
-        check("and each site is asked for once", sorted(icons) == sorted(set(icons)) and {"gh", "claims-app"} <= set(icons), icons)
+        key("ctrl+k")
+        type_text("GitHub")
+        shot("search-icon")
+        check("a link has the icon of its website", until(lambda: bool(find(PINK, 420, 150, 80, 300)), 6), icons)
+        check("and each site is asked for once", sorted(icons) == sorted(set(icons)) and "gh" in icons, icons)
+        key("Escape")
 
-        # Archived, at the end of a workspace in the sidebar.
-        row_menu("s2", ARCHIVE - 1)  # one that is busy can't move, so the keys go past that row
-        time.sleep(1.5)
-        check("Archived is closed until it is pressed", "s2" not in spots() and "archived" in spots())
-        go("archived")
-        x("mousemove", 95, row("s2"))
-        time.sleep(.4)
-        shot("rail-archived")
-        click(225, row("s2"))
-        time.sleep(2)
-        got = sent("thread.unarchive")
-        check("and its Restore button brings a thread back", [a["id"] for a in got] == ["s4", "s2"] and not is_lit("s2"), got)
+        # What was archived is found by its name, and opening it doesn't restore it.
         gone = next(t for t in world["things"] if t["id"] == "repo")
         world["things"].remove(gone)
         archived["repo"] = ("things", gone)
         world["archived_things"].append({"id": "repo", "title": gone["name"], "type_id": "repo", "workspace_id": "one", "archived_at": now_ms()})
         time.sleep(4)
-        # A click only shows it. Restoring takes the button or the menu.
-        go("repo")
+        look_for(gone["name"])
         time.sleep(1)
         away()
         shot("archived-thing")
-        check("a click on something archived doesn't restore it", not sent("thing.restore") and is_lit("repo"), sent("thing.restore"))
-        x("mousemove", *place("repo"), "click", 3)
-        time.sleep(.6)
-        shot("archived-menu")
-        key("Down", "Down", "Return")  # Open is above Restore
+        check("the search opens something archived and doesn't restore it", not sent("thing.restore") and remembered().get("open") == "old:repo", (sent("thing.restore"), remembered().get("open")))
+        click(1396, 62)
         time.sleep(2)
         got = sent("thing.restore")
-        check("a right click restores a Thing", [a["id"] for a in got] == ["repo"], got)
+        check("and its button does", [a["id"] for a in got] == ["repo"], got)
 
         # A code file opens as code: its words have colours.
         go("grant-ts")
         time.sleep(1.5)
         away()
         shot("code-file")
-        check("a code file has colours", bool(find((159, 178, 232), START, HEAD, 600, 200, 60)))
+        check("a code file has colours", bool(find((159, 178, 232), 0, HEAD, 900, 200, 60)))
         key("ctrl+w")
 
         # Search.
         key("ctrl+k")
-        type_text("receipts")
+        type_text("receipts to")
         shot("search")
         key("Return")
         time.sleep(.8)
         away()
-        check("Ctrl+K finds a thread and Enter opens it", is_lit("s3"))
-        check("and only its row is lit", [r for r in spots() if is_lit(r)] == ["s3"])
-        go("search")
-        shot("search-empty")
-        key("Escape")
-
-        # The sidebar and Settings, by key.
-        key("ctrl+b")
-        away()
-        shot("no-rail")
-        check("Ctrl+B hides the sidebar", pixel(12, 700) == (0, 0, 0))
-        key("ctrl+b")
+        check("Ctrl+K finds a thread and Enter opens it", is_open("s3"))
         before = title()
         key("ctrl+comma")
         time.sleep(.4)
         away()
         shot("settings")
         check("Ctrl+, opens Settings", alone() and title() != before)
-        click(*AGENT)
+        section(3)
+        shot("settings-agent")
+        click(1185, 104)
         shot("usual-agent")
         key("Down", "Down", "Return")
         time.sleep(.6)
         kept = pathlib.Path(TMP, "shell.json")
         check("a preference is kept on this computer", kept.exists() and json.loads(kept.read_text())["driver"] == "antigravity", kept.exists() and kept.read_text())
-        go("one")
 
         # Sharing: add someone, then take them out again. Everyone, or an admin, asks first.
-        click(193, HEAD // 2)
-        click(600, 540 + 21)
+        go("c-general")
+        pane_menu(1440, 3, split=False)  # after Activity, Start fresh and Rename
+        shot("share")
+        click(600, 477)
         type_text("Sam")
-        click(957, 540 + 21)
+        click(957, 499)  # the groups to pick from are gone, and what is left is in the middle again
         time.sleep(1.5)
         shot("share-added")
         got = sent("share.add")
-        check("a person can be added", [(a["id"], a["name"], a["role"]) for a in got] == [("one", "Sam", "editor")], got)
-        click(940, member(4, 5, True))
+        check("a person can be added", [(a["id"], a["name"], a["role"]) for a in got] == [("c-general", "Sam", "editor")], got)
+        click(940, member(0, 1))
         shot("share-remove")
         key("Up", "Return")
         time.sleep(1.5)
         got = sent("share.remove")
-        check("and removed", [(a["id"], a["name"]) for a in got] == [("one", "Sam")], got)
-        click(600, 540 + 21)
+        check("and removed", [(a["id"], a["name"]) for a in got] == [("c-general", "Sam")], got)
+        click(600, 498)
         type_text("Everyone here", enter=True)
         shot("share-everyone")
         check("sharing with everyone asks first", len(sent("share.add")) == 1)
@@ -1362,7 +1311,7 @@ try:
         go("linux-box")
         away()
         shot("device")
-        button = find((242, 133, 123), START, 200, 1170, 600, 20)
+        button = find((242, 133, 123), 0, 200, 1440, 600, 20)
         click(button[0] + 4, button[1] - 4)
         shot("revoke")
         check("Revoke asks first", not sent("grant.revoke"))
@@ -1381,9 +1330,9 @@ try:
 
         # The search still opens from inside it.
         key("ctrl+k")
-        type_text("receipts", enter=True)
+        type_text("receipts to", enter=True)
         away()
-        check("Ctrl+K works in a terminal", is_lit("s3") and alone())
+        check("Ctrl+K works in a terminal", is_open("s3") and alone())
 
     if PART == "care":
         # What an approval would run can't hide a thing, and breaks between words.
@@ -1406,16 +1355,9 @@ try:
         time.sleep(1)
         shot("deleted")
         check("and then does it", [a["id"] for a in sent("thing.delete")] == ["skill"], sent("thing.delete"))
-        click(*UNDO)
+        undo()
         time.sleep(1)
-        go("one")
         check("and Undo brings it back", any(t["id"] == "skill" for t in world["things"]), actions)
-        key("ctrl+k")
-        type_text("rename space", enter=True)
-        shot("rename-workspace")
-        type_text("One", enter=True)
-        check("a Space can be renamed", [(a["id"], a["name"]) for a in sent("workspace.rename")] == [("one", "One")], sent("workspace.rename"))
-
         # A change with long lines.
         go(next(t["id"] for t in world["things"] if t["type"] == "repo"))
         time.sleep(3)
@@ -1446,7 +1388,7 @@ try:
         for of in ("threads", "things", "widgets"): world[of].clear()
         time.sleep(4)
         shot("nothing-left")
-        go("one")
+        look_for("Home")
         shot("fresh")
         x("windowsize", window, 1440, 900)
         time.sleep(1)
@@ -1459,12 +1401,14 @@ try:
         type_text("half a message")
         go("s2")
         type_text("another one")
-        beside("skill")
+        go("skill")
+        new_pane(1)  # after Terminal: Same again
+        time.sleep(1)
         key("ctrl+End")
         type_text("Not saved yet.")
         away()
         shot("before-restart")
-        check("a skill is open beside the chat", line_at(HALF - 1) and is_lit("skill"))
+        check("a skill is open in two panes", line_at(719) and is_open("skill"))
         check("it closes with work that isn't saved", close(), shell.returncode)
         wm.terminate()
         kept = list(pathlib.Path(TMP).glob("open-*.json"))
@@ -1473,11 +1417,12 @@ try:
         window = find_window()
         away()
         shot("after-restart")
-        check("the same panes and tab are open again", line_at(HALF - 1) and is_focused(HALF) and is_lit("skill"))
+        check("the same panes and tab are open again", line_at(719) and is_focused(720) and is_open("skill"))
         click(1100, 400)
         key("ctrl+s")
         got = sent("thing.save")
         check("the edit is still there, and saves over the text it was made on", len(got) == 1 and "Not saved yet." in got[0]["toml"] and got[0]["revision"] == 1, got)
+        key("ctrl+w")
         key("ctrl+w")
         go("s1")
         type_text("!", enter=True)
@@ -1500,39 +1445,111 @@ try:
         shot("save-conflict")
         check("saving never covers what someone else wrote", "Theirs." in skill["toml"], sent("thing.save")[1:])
 
-        # Find in a chat, and going from thread to thread by key.
+        # Find in a chat, and going from channel to channel by key.
         go("s2")
         key("ctrl+f")
         type_text("segment heap")
         shot("find-in-chat")
         key("Escape")
+        go("c-claims")
         key("alt+Down")
-        away()
-        check("Alt and Down goes to the next thread", is_lit("s6"))
+        check("Alt and Down goes to the next channel", is_open("c-general"))
         key("alt+Up", "alt+Up")
-        away()
         shot("previous-thread")
-        check("and Alt and Up goes back", is_lit("s1"))
+        check("and Alt and Up goes back", is_open("c-one-app"))
 
     if PART == "home":
-        # Five widgets on one page, which Core also sends as copies in the top workspace.
+        GROUPS = {"You": (643, 28), "Family": (708, 28), "PTC": (771, 28)}
+        TASKS, NOTES, BOARD = (550, 295), (351, 495), (787, 720)  # two apps on the first page of You, and one on the second
+        def tray(): return subprocess.run(["import", "-window", "root", "-crop", "440x76+500+820", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+        def page(group="You", index=0): return next(p for p in home["pages"] if (p["group"], p["index"]) == (group, index))
+        def on(p): return [t["id"] for t in p["items"]]
+        def is_card(a, b): return like(pixel(a, b), CARD_BG)
+        CARD_BG = (24, 24, 26)
+        away()
+        shot("home-you")
+        check("two pages stand side by side, with their widgets", is_card(600, 200) and is_card(1100, 100) and like(pixel(715, 300), (0, 0, 0)), (pixel(600, 200), pixel(1100, 100), pixel(715, 300)))
+        check("each widget is asked for once, in its size", sorted((a[2]["widget"], a[2]["input"]["size"]) for a in asks if a[1].endswith("/call")) == [("one/google:day", "medium"), ("one/google:inbox", "large"), ("one/tasks:today", "small"), ("ptc/claims:claims", "medium")], asks)
+        check("the button of the widget of Claims goes to its Plugin", not click(808, 208) and until(lambda: any(a[2].get("method") == "press" and a[1] == "/api/plugins/ptc/claims/call" for a in asks), 4), asks[-3:])
+
+        # The Dock is the same whatever Group is on screen, and wherever the person is.
+        away()
+        before = tray()
+        for group in ("Family", "PTC", "You"):
+            click(*GROUPS[group])
+            time.sleep(.5)
+            away()
+            shot(f"home-{group.lower()}")
+            check(f"the Dock stays as it is with {group}", tray() == before and remembered().get("group") == group, remembered().get("group"))
+
+        # Something moves on the page, goes off it, and into the Dock and out of it again. Each is one change at Core.
+        was = on(page())
+        open_menu(*TASKS)
+        shot("home-app-menu")
+        key("Up", "Up", "Return")  # Move forward
+        want = list(was)
+        want.remove("one/tasks")
+        want.insert(want.index("one/automations") + 1, "one/tasks")
+        check("an app moves on the page, in one change", until(lambda: len(edits) == 1, 3) and on(page()) == want and edits[0][:2] == ("You", "SetPage"), (edits, on(page())))
+        open_menu(*TASKS)
+        key("Up", "Return")
+        check("and goes off it", until(lambda: len(edits) == 2, 3) and on(page()) == [x for x in want if x != "one/automations"], (edits[1:], on(page())))
+        open_menu(*slot(3))
+        shot("dock-menu")
+        key("Up", "Return")
+        check("an app goes out of the Dock", until(lambda: len(edits) == 3, 3) and edits[2] == ("You", "SetDock", {"ids": ["ptc/claims", "one/automations", "one/google:gmail"]}), edits[2:])
+        time.sleep(.6)
+        drag(slot(4), slot(2))
+        check("and is dragged to another place in it", until(lambda: len(edits) == 4, 3) and edits[3] == ("You", "SetDock", {"ids": ["one/google:gmail", "ptc/claims", "one/automations"]}), edits[3:])
+        away()
+        shot("dock-changed")
+
+        # A Group that is only there to look at takes no change, and says why.
+        click(*GROUPS["PTC"])
+        time.sleep(.5)
+        open_menu(*TASKS)
+        shot("home-read-only")
+        key("Up", "Return")
+        time.sleep(1)
+        key("Escape")
+        check("a Group with a lock can't be changed", len(edits) == 4, edits[4:])
+
+        # The App Library has all of them, and puts something on Home.
+        click(*GROUPS["You"])
+        click(1331, 28)
+        time.sleep(.5)
+        away()
+        shot("library")
+        n = len(on(page())) + len(on(page(index=1)))
+        click(1172, 552)  # Add, after the first widget, which asks for a size
+        shot("library-add")
+        key("Down", "Return")
+        check("a widget comes from the App Library", until(lambda: len(edits) == 5, 3) and edits[4][1] in ("SetPage", "AddPage"), edits[4:])
+        key("Escape")
+        away()
+        check("Escape closes it", is_card(600, 200))
+
+        # A narrow window has the pages under each other.
+        x("windowsize", window, 760, 900)
+        time.sleep(1)
+        away()
+        shot("home-narrow")
+        check("in a narrow window the pages are under each other", is_card(300, 200) and like(pixel(740, 300), (0, 0, 0)) and is_card(400, 700), (pixel(300, 200), pixel(740, 300), pixel(400, 700)))
+        x("windowsize", window, 1440, 900)
+        time.sleep(1)
+
+        # The search finds apps and Groups.
+        look_for("Family")
+        check("the search goes to a Group", until(lambda: remembered().get("group") == "Family", 3), remembered().get("group"))
+        look_for("Finance")
+        check("and to an app", is_open("app:ptc/finance"), remembered().get("open"))
+
+    if PART == "bar":
+        # Five widgets of Things, which Core also sends as copies in the top workspace.
         layout = {"type": "row", "children": [{"type": "text", "text": "All good", "style": "title"}]}
         five = [{"id": f"w{n}", "workspace": "andre", "title": f"Widget {n}", "layout": layout} for n in range(1, 6)]
         world["widgets"][:] = [{**w, "id": "home:" + w["id"], "workspace": "one"} for w in five] + five
         time.sleep(3)
-        go("andre")
-        away()
-        shot("home-1440x900")
-        def cards(left, step): return [bands(left + 6 + step * n, HEAD, 640) for n in range(2)]  # just inside the edge, clear of the words
-        got = cards(START + (1175 - 720) // 2, 364)
-        check("all five widgets show at 1440 by 900", got == [3, 3], got)
-        x("windowsize", window, 960, 640)
-        time.sleep(1.5)
-        shot("home-960x640")
-        got = cards(START + 20, 332)
-        check("and at 960 by 640", got == [3, 3], got)
-        x("windowsize", window, 1440, 900)
-        time.sleep(1)
 
         # The small window for the menu bar has each of them once.
         x("windowunmap", window)
@@ -1562,77 +1579,192 @@ try:
         x("windowfocus", window)
         time.sleep(1)
 
-        # What was archived can be found long after, at the end of the sidebar.
-        world["widgets"].clear()
-        world["things"][:] = [t for t in world["things"] if t["workspace"] != "andre"]
-        gone = next(s for s in world["threads"] if s["id"] == "s4")
-        world["threads"].remove(gone)
-        gone["workspace"] = "andre"
-        archived["s4"] = ("threads", gone)
-        world["archived_threads"].append(gone)
-        time.sleep(4)
-        # Only the archive is left in it, and that keeps its row in the sidebar.
-        go("andre")
+    if PART == "agent":
+        posted = lambda end: [a for a in asks if a[0] == "POST" and a[1].endswith(end)]
+        dock("agent")
+        check("the Dock opens the Agent at a channel", is_open("c-one-app"), remembered().get("open"))
+        time.sleep(1)
         away()
-        check("a workspace with only an archive has a row for it", bool(find((133, 133, 133), 12, row("archived") - 8, 200, 16, 20)), spots())
-        go("archived")
+        shot("agent")
+        GREEN = (48, 209, 88)
+        spot = slot(0)
+        check("its dot is green while something works", bool(find(GREEN, spot[0] + 8, spot[1] - 26, 18, 18, 30)), pixel(spot[0] + 17, spot[1] - 17))
+        check("nothing of the steps is asked for", all("include_activity" not in a[1] for a in asks))
+
+        # Every step, only when asked for.
+        click(1203, HEAD // 2)
+        check("Activity asks for the steps", until(lambda: any(a[1] == "/api/channels/c-one-app?include_activity=1" for a in asks), 4))
+        time.sleep(.6)
+        away()
+        shot("activity")
+        check("and has them at the right", like(pixel(1300, 700), (20, 20, 20)), pixel(1300, 700))
+        click(1203, HEAD // 2)
+
+        # Who works for the channel has a chat of its own.
+        click(77, 88)
+        check("a press on a worker opens its chat", is_open("s9"), remembered().get("open"))
+        away()
+        shot("worker")
+
+        # Actions: one that can be undone, one that can't, and a site to sign in to.
+        go("c-claims")
+        time.sleep(1)
+        away()
+        shot("claims")
+        click(1129, 337)
+        check("a card to sign in opens the site in the person's own Chrome", until(lambda: opened() == ["https://login.xero.com"] or any("login.xero.com" in u for u in opened()), 4), opened())
+        click(1157, 136)
+        check("Undo asks Core, once", until(lambda: len(posted("/undo")) == 1, 4), posted("/undo"))
+        time.sleep(1.5)
+        click(1157, 136)
+        click(1140, 406)
+        away()
+        shot("undone")
+        check("and what is undone or can't be is only said", len(posted("/undo")) == 1, posted("/undo"))
+
+        # A message, and a fresh start.
+        click(838, BOX)
+        type_text("Use the day of the flight", enter=True)
+        got = posted("/c-claims/send")
+        check("a message goes to the channel", [a[2]["text"] for a in got] == ["Use the day of the flight"], got)
+        time.sleep(1.5)
+        away()
+        shot("sent")
+        thread_of("c-claims")["status"] = "idle"
+        time.sleep(5)
+        click(1131, HEAD // 2)
+        shot("fresh")
+        check("Start fresh asks Core", until(lambda: len(posted("/c-claims/fresh")) == 1, 4), asks[-3:])
+        go("c-one-app")
+        click(1131, HEAD // 2)
         time.sleep(.5)
-        x("mousemove", *spots()["s4"])
-        time.sleep(.4)
-        shot("archived-open")
-        click(224, row("s4"))
+        shot("fresh-asks")
+        check("and asks first while the agent works", not posted("/c-one-app/fresh"))
+        key("Return")
+        check("before it does", until(lambda: len(posted("/c-one-app/fresh")) == 1, 4))
+
+        # A new channel.
+        click(100, 258)
+        type_text("#Budget 2027", enter=True)
+        got = posted("/api/channels")
+        check("a new channel is made with the usual agent", [(a[2]["name"], a[2]["provider"]) for a in got] == [("Budget 2027", "claude-code")], got)
+        check("and opens", until(lambda: remembered().get("open") == channels[-1]["id"], 5), remembered().get("open"))
+        away()
+        shot("new-channel")
+
+        # Whatever is typed in the search can go to the Agent.
+        dock("settings")
+        key("ctrl+k")
+        type_text("Tell finance the taxi was mine")
+        shot("ask-agent")
+        key("Return")
+        got = posted(f"/{channels[-1]['id']}/send")
+        check("the search asks the Agent, in the last channel", [a[2]["text"] for a in got] == ["Tell finance the taxi was mine"] and is_open(channels[-1]["id"]), got)
+
+    if PART == "settings":
+        changes = lambda: [a for a in asks if a[0] != "GET" and not a[1].endswith("/call")]
+        section(0)
+        time.sleep(1)
+        click(285, 441)
+        time.sleep(.5)
+        away()
+        shot("core-plugins")
+        check("Core plugins fold open", bool(find((160, 160, 160), 236, 470, 80, 16, 60)))
+        click(285, 441)
+
+        # A pull request: how Home looks with it, beside what it changed, and then it goes in.
+        click(283, 130)
+        time.sleep(1.5)
+        away()
+        shot("plugin")
+        click(1370, 195)
+        check("what wasn't looked at can't be merged", not changes(), changes())
+        click(1288, 195)
+        check("Preview asks for the branch", until(lambda: [(a[1], a[2]["branch"]) for a in changes()] == [("/api/plugins/preview", "receipt-camera")], 4), changes())
         time.sleep(2)
         away()
-        shot("archived-restored")
-        got = sent("thread.unarchive")
-        check("and Restore brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["threads"]), got)
-
-        # Two pages side by side, and a tile that opens what it stands for.
-        tile = lambda id, kind="thing": {"id": id, "kind": kind, "size": "tile"}
-        one = next(w for w in world["workspaces"] if w["id"] == "one")
-        one["home"] = [{"title": "Now", "items": [tile("repo"), tile("term")]}, {"title": "Later", "items": [tile("s6", "thread"), tile("gh")]}]
-        time.sleep(3)
-        go("one")
-        time.sleep(.5)
+        shot("previewed")
+        check("and shows Home with it beside the changes, without running it", line_at(719) and like(pixel(300, 330), (24, 24, 26)) and all(t["id"] != "ptc/claims:camera" for t in home["app_library"]), (pixel(719, 22), pixel(300, 330)))
+        click(651, 187)
+        check("Merge PR merges what was looked at", until(lambda: len(merged) == 1, 4) and {k: merged[0][k] for k in ("owner", "repo", "branch", "commit", "number")} == {"owner": "ptc", "repo": "claims", "branch": "receipt-camera", "commit": "9c1e40d7ab", "number": "12"}, merged)
+        got = lambda: [a for a in actions + [{"path": a[1], **a[2]} for a in changes()] if "signature" in a]
+        check("and this computer signs what runs now", until(lambda: [(a["commit"], a["signer"], bool(a["signature"])) for a in got()] == [("b20f6cc918", "linux-box", True)], 5), got())
+        time.sleep(1.5)
         away()
-        shot("home-pages")
-        FIRST, SECOND, TOP = START + 20, START + 20 + 575, HEAD + 114  # where each page starts, and the first row on them
-        T1 = (237, 237, 237)
-        check("two pages stand side by side", bool(find(T1, FIRST + 14, TOP - 34, 60, 26, 30)) and bool(find(T1, SECOND + 14, TOP - 34, 60, 26, 30)) and like(pixel(FIRST + 300, TOP + 30), (9, 9, 9)) and like(pixel(FIRST + 567, TOP + 30), (0, 0, 0)))
-        click(SECOND + 55, TOP + 40)
-        check("a press on a tile opens it", until(lambda: is_lit("s6"), 5), remembered().get("open"))
-
-        # Edited in place: something goes off it, and something else comes on. Core has each at once.
-        go("one")
-        time.sleep(.5)
-        click(1375, HEAD + 33)  # Edit Home
-        away()
-        shot("home-edit")
-        click(FIRST + 14 + 82 - 14, TOP + 14)  # the cross of the first tile
+        shot("merged")
+        click(1424, STRIP // 2)  # the cross of the changes
         time.sleep(1)
-        ids = lambda: [[i["id"] for i in p["items"]] for p in one["home"]]
-        check("the cross takes it off the page", ids() == [["term"], ["s6", "gh"]] and sent("workspace.home")[-1]["id"] == "one", one["home"])
-        click(FIRST + 14 + 90 + 40, TOP + 40)  # Add
+        look_for("Snap receipt")
+        check("its new app is there right away", is_open("app:ptc/claims:camera"), remembered().get("open"))
+
+        # Devices.
+        section(1)
         time.sleep(.5)
-        type_text("release notes")
-        shot("home-add")
+        away()
+        shot("devices")
+        click(1210, 223)
+        check("a computer that waits opens to be approved", until(lambda: remembered().get("open") not in ("settings", "app:ptc/claims:camera"), 3), remembered().get("open"))
+        time.sleep(1)
+        shot("approve")
+        click(1096, 210)
+        time.sleep(1.5)
+        away()
+        shot("approved")
+        check("and Approve signs a grant for it", bool(sent("GRANT") or sent("grant.create") or [a for a in actions if "grant" in a["action"].lower() or "approve" in a["action"].lower()]), actions[-3:])
+        section(1)
+        click(1210, 316)
+        time.sleep(1)
+        shot("connect")
+        check("Connect shows a command with a code, over the page", len(sent("CODE")) == 1 and dark(300, 700), sent("CODE"))
         key("Escape")
-        click(FIRST + 14 + 90 + 40, TOP + 40)
-        time.sleep(.5)
-        type_text("the-one-app-v2", enter=True)
-        time.sleep(1)
-        check("Add puts something of the Space on it", ids() == [["term", "repo"], ["s6", "gh"]], one["home"])
-        click(1390, HEAD + 33)  # Done
-        time.sleep(3)
-        click(SECOND + 55, TOP + 40)
-        check("and after Done a press opens things again", until(lambda: is_lit("s6"), 5), remembered().get("open"))
-        go("one")
-        x("windowsize", window, 860, 900)
+
+        # Accounts and secrets.
+        section(2)
         time.sleep(1)
         away()
-        shot("home-narrow")
-        check("in a narrow window the pages are under each other", like(pixel(START + 540, TOP + 30), (9, 9, 9)) and bool(find(T1, FIRST + 14, TOP + 84 + 14 + 16, 80, 40, 30)))
-        x("windowsize", window, 1440, 900)
+        shot("accounts")
+        check("nothing secret is on screen or asked for", any(a[1] == "/api/vault/status" for a in asks) and not any("value" in s for s in secrets["secrets"]))
+        click(1235, 164)
+        time.sleep(.5)
+        shot("revoke-login")
+        check("Revoke asks first", not [a for a in asks if a[0] == "DELETE"])
+        key("Return")
+        check("and then forgets it", until(lambda: [a[2] for a in asks if a[0] == "DELETE"] == [{"site": "github.com"}], 4), asks[-3:])
+        click(1160, 164)
+        check("a login is made in the person's own Chrome", until(lambda: opened() == ["https://github.com"], 4), opened())
+
+        # Groups.
+        section(4)
+        time.sleep(.5)
+        away()
+        shot("groups")
+
+    if PART == "apps":
+        # The screen of an app that says what is on it, and the Shell draws that.
+        calls_of = lambda: [a for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]]
+        dock("ptc/claims")
+        check("an app opens from the Dock", is_open("app:ptc/claims"), remembered().get("open"))
+        WHITE_BUTTON = (237, 237, 237)
+        drawn = lambda: find(WHITE_BUTTON, 0, 150, 700, 200, 3)
+        check("it is built and drawn", until(drawn, 60))
+        away()
+        shot("app")
+        at = drawn() or (0, 0)
+        click(at[0] + 60, at[1] - 55)
+        type_text("For the taxi")
+        click(at[0] + 20, at[1] - 10)
+        check("a press in it reaches its Plugin, with what was typed", until(lambda: [(a[2]["app"], a[2]["method"], a[2]["input"]) for a in calls_of()] == [("ptc/claims", "send", {"note": "For the taxi"})], 5), calls_of())
+        time.sleep(1)
+        away()
+        shot("app-sent")
+        # A page that is somewhere else opens in the browser.
+        dock("ptc/wiki")
+        check("a page of someone else opens in the browser of the person", until(lambda: opened() == ["https://wiki.example.com/"], 4) and is_open("app:ptc/claims"), opened())
+        # An app that is in no Plugin any more says so.
+        dock("one/tasks")
+        time.sleep(2)
+        away()
+        shot("app-gone")
 
     if PART == "fit":
         # A terminal has the rows and columns of its pane: at once, and after each change.
@@ -1641,7 +1773,7 @@ try:
             type_text(f"clear; echo $(tput lines) $(tput cols) > {out}", enter=True)
             until(out.exists, 4)
             return tuple(map(int, out.read_text().split())) if out.exists() else (0, 0)
-        def fits(got, w, h, band=STRIP): return abs(got[0] - (h - band - 20) / 18) <= 1.5 and abs(got[1] - (w - 28) / 6.9) <= 2.5
+        def fits(got, w, h, band=STRIP): return abs(got[0] - (h - 80 - band - 20) / 18) <= 1.5 and abs(got[1] - (w - 28) / 6.9) <= 2.5
         go("s1")
         key("ctrl+j")
         time.sleep(1.5)
@@ -1655,16 +1787,20 @@ try:
         check("and after the window changes", fits(got, (1100 - START) // 2, 640), got)
         x("windowsize", window, 1440, 900)
         time.sleep(1)
-        new_thing(0)
+        click(21, HEAD // 2)  # Home
+        look_for("Open terminal")
         time.sleep(1.5)
+        click(705, STRIP // 2)  # the cross of Home, beside it
+        time.sleep(1)
         shot("terminal-alone")
+        click(START + 400, 400)
         out = pathlib.Path(TMP, "vim")
         type_text(f"vim -u NONE -c 'call writefile([&lines, &columns], \"{out}\")'", enter=True)
         until(out.exists, 4)
         time.sleep(.5)
         shot("terminal-vim")
         got = tuple(map(int, out.read_text().split())) if out.exists() else (0, 0)
-        check("vim fills a pane as high as the window", got[0] > 30 and fits(got, 1440 - START, 900, HEAD) and bool(find((90, 90, 90), START + 10, 780, 60, 90, 170)), got)
+        check("vim fills a pane as high as the window", got[0] > 30 and fits(got, 1440 - START, 900, HEAD) and bool(find((90, 90, 90), START + 10, 700, 60, 90, 170)), got)
         type_text(":q!", enter=True)
         pane_menu(1440, 0, split=False)  # Split right: Ctrl+\\ goes to the program in the terminal
         time.sleep(1.5)
@@ -1678,7 +1814,7 @@ try:
         def gap(w):
             """The widest empty place in the long line, between its first letter and the edge."""
             top = next((y for y in range(HEAD, 400) if (p := pixel(w - 14, y))[1] > p[0] + 8 and p[1] > p[2] + 4), 0)
-            left = next(n for n in range(START, w) if (p := pixel(n, top + 1))[1] > p[0] + 8) + 56  # past its number and the +
+            left = next(n for n in range(w) if (p := pixel(n, top + 1))[1] > p[0] + 8) + 56  # past its number and the +
             wide = w - 12 - left  # the 12 at the end stay empty, for the thumb
             out = subprocess.run(["import", "-window", "root", "-crop", f"{wide}x10+{left}+{top + 4}", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
             ink = [n for n in range(wide) if any(max(out[(y * wide + n) * 3:(y * wide + n) * 3 + 3]) > 55 for y in range(7))]
@@ -1711,7 +1847,7 @@ try:
 
         # Escape in a message box with nothing to stop keeps the keyboard there. Then undo by the word, and redo.
         go("s3")
-        x("mousemove", 838, BOX, "click", 1)
+        x("mousemove", 822, BOX, "click", 1)
         key("Escape")
         type_text("one two three")
         key("ctrl+z")
@@ -1738,21 +1874,23 @@ try:
         # Alt and a number with the keyboard outside the message box: 1 is the button on the left, 3 the one on the right.
         go("s2")
         time.sleep(1.2)
-        click(840, 420)
+        click(824, 420)
         key("alt+3")
         got = sent("thread.approve")
         check("Alt+3 allows with the keyboard anywhere", [(a["id"], a["request"], a["allow"]) for a in got] == [("s2", "a1", True)], got)
 
-        # An invite, from Share.
-        go("one")
-        click(193, HEAD // 2)
+        # An invite, from the Groups in Settings.
+        section(4)
+        shot("groups")
+        click(445, 384)
         shot("share-invite")
-        click(940, 605)
+        button = find((35, 35, 35), 850, 400, 140, 400, 3)
+        if button: click(button[0] + 20, button[1] - 10)
         time.sleep(1.2)
         away()
         shot("share-invited")
         got = sent("INVITE")
-        check("Share makes an invite", [(a["workspace"], a["role"], a["days"]) for a in got] == [("one", "editor", 7)], got)
+        check("someone can be invited", [(a["workspace"], a["role"], a["days"]) for a in got] == [("global", "editor", 7)], got)
         key("Escape")
 
         # The browser gets the address that a Thing has now.
@@ -1773,24 +1911,25 @@ try:
         go("skill")
         away()
         shot("editor-thumb")
-        check("a long text has a thumb", bool(thumb_at(1440, HEAD, 850)))
+        check("a long text has a thumb", bool(thumb_at(1440, HEAD, 770)))
         key("ctrl+f")
         type_text("needle")
         shot("editor-find")
-        first = blue(START, 130, 1170, 768)
+        first = blue(0, 130, 1430, 680)
         check("Ctrl+F finds in a text", bool(first), first)
         key("Return")
         shot("editor-find-next")
-        check("Enter goes to the next one", bool(blue(START, 130, 1170, 768)) and blue(START, 130, 1170, 768) != first)
+        check("Enter goes to the next one", bool(blue(0, 130, 1430, 680)) and blue(0, 130, 1430, 680) != first)
         key("Escape")
         key("ctrl+s")
         check("and nothing was typed in the text", not sent("thing.save"), sent("thing.save"))
 
-        x("windowsize", window, 960, 400)
+        x("windowsize", window, 960, 260)
         time.sleep(1.5)
+        go("s3")
         away()
-        shot("rail-thumb")
-        check("a sidebar that is cut off has a thumb", bool(thumb_at(264, 108, 246)))
+        shot("channels-thumb")
+        check("a list of channels that is cut off has a thumb", until(lambda: thumb_at(233, HEAD, 140), 4))
         x("windowsize", window, 1440, 900)
         time.sleep(1)
 
@@ -1799,18 +1938,18 @@ try:
         time.sleep(3)
         away()
         shot("changes")
-        check("a long change has a thumb", bool(thumb_at(1440, 90, 760)))
+        check("a long change has a thumb", bool(thumb_at(1440, 90, 680)))
         key("ctrl+f")
         # So fast that several letters come in one frame, and still it stops at the word.
         x("type", "--delay", 0, "needle")
         time.sleep(.8)
         shot("changes-find")
-        first = blue(712, 90, 60, 808)
+        first = blue(270, 90, 200, 700)
         check("Ctrl+F finds in changes", bool(first), first)
         key("Return")
         time.sleep(.6)
         shot("changes-find-next")
-        check("and goes on to the next file", bool(blue(712, 90, 60, 808)) and blue(712, 90, 60, 808) != first)
+        check("and goes on to the next file", bool(blue(270, 90, 200, 700)) and blue(270, 90, 200, 700) != first)
 
     if PART == "ask":
         # Stop is there from the moment a message goes, while Core still says the thread is idle.
@@ -1836,7 +1975,7 @@ try:
         key("ctrl+a")
         type_text("schtasks")
         shot("find-card")
-        check("and marks the word itself in the card that asks something", bool(find((98, 137, 176), 500, 670, 300, 60, 12)) and not find(BLUE, 480, 560, 30, 230, 12))
+        check("and marks the word itself in the card that asks something", bool(find((98, 137, 176), 500, 610, 300, 60, 12)) and not find(BLUE, 480, 560, 30, 230, 12))
         key("Escape")
 
         # Whoever may only look sees that at once, in place of the message box.
@@ -1853,6 +1992,55 @@ try:
         time.sleep(3)
         go("s2")
 
+        # A Thing gets another name.
+        key("ctrl+k")
+        type_text("ship-a-release", enter=True)
+        key("ctrl+k")
+        type_text("rename ship-a-release", enter=True)
+        shot("rename-thing")
+        type_text("Ship it", enter=True)
+        until(lambda: sent("PATCH"), 4)
+        got = sent("PATCH")
+        check("a Thing can be renamed", [(a["id"], a["name"]) for a in got] == [("skill", "Ship it")], got)
+        time.sleep(1.5)
+        away()
+        shot("renamed-thing")
+
+        # Their text next to yours, before you choose.
+        skill = next(t for t in world["things"] if t["id"] == "skill")
+        key("ctrl+End")
+        type_text(" Mine.")
+        skill.update(toml='name = "ship-a-release"\ntext = """\nTheirs.\n"""\n', revision=9)
+        time.sleep(4)
+        key("ctrl+s")
+        time.sleep(1)
+        click(1186, 69)
+        away()
+        shot("view-theirs")
+        check("what someone else wrote can be seen first", bool(find((143, 209, 158), START, 80, 1170, 300, 40)) and "Theirs." in skill["toml"])
+        key("ctrl+z")
+
+        # Stop takes back what the agent asked, at once.
+        is_asking = lambda: bool(find(BLUE, 205, 60 + 33 * 4 - 8, 24, 16, 30))  # after the four channels
+        allow = lambda: near(pixel(1180, CARD), (237, 237, 237))
+        s2 = next(s for s in world["threads"] if s["id"] == "s2")
+        go("s2")
+        time.sleep(1.2)
+        away()
+        check("a thread that waits for a yes has its card and says so", is_asking() and allow(), pixel(1180, CARD))
+        click(838, BOX)
+        key("Escape", "Escape")
+        check("Stop reaches Core", until(lambda: sent("thread.stop")[-1]["id"] == "s2", 1), sent("thread.stop"))
+        shot("stop-asked")
+        gone = until(lambda: not is_asking() and not allow(), 1)
+        check("the card and Needs you go at once, while Core still sends them", gone and bool(s2["approvals"]), (is_asking(), allow(), s2["approvals"]))
+        check("they stay away while Core catches up, and after", not until(lambda: is_asking() or allow(), 6) and not s2["approvals"], (is_asking(), allow(), s2["approvals"]))
+        shot("stop-asked-done")
+        before = len(sent("thread.send"))
+        type_text("Go on", enter=True)
+        check("and the message box is ready for the next message", until(lambda: [a["id"] for a in sent("thread.send")[before:]] == ["s2"], 3), sent("thread.send")[before:])
+
+    if PART == "far":
         # Another computer with the same system is still another computer.
         world["devices"].append({**next(d for d in world["devices"] if d["id"] == "linux-box"), "id": "other-box", "name": "Other Box"})
         next(s for s in world["threads"] if s["id"] == "s3")["device"] = "other-box"
@@ -1905,54 +2093,7 @@ try:
         click(1424, 16)
         time.sleep(.5)
 
-        # A Thing gets another name.
-        key("ctrl+k")
-        type_text("ship-a-release", enter=True)
-        key("ctrl+k")
-        type_text("rename ship-a-release", enter=True)
-        shot("rename-thing")
-        type_text("Ship it", enter=True)
-        until(lambda: sent("PATCH"), 4)
-        got = sent("PATCH")
-        check("a Thing can be renamed", [(a["id"], a["name"]) for a in got] == [("skill", "Ship it")], got)
-        time.sleep(1.5)
-        away()
-        shot("renamed-thing")
-
-        # Their text next to yours, before you choose.
-        skill = next(t for t in world["things"] if t["id"] == "skill")
-        key("ctrl+End")
-        type_text(" Mine.")
-        skill.update(toml='name = "ship-a-release"\ntext = """\nTheirs.\n"""\n', revision=9)
-        time.sleep(4)
-        key("ctrl+s")
-        time.sleep(1)
-        click(1186, 69)
-        away()
-        shot("view-theirs")
-        check("what someone else wrote can be seen first", bool(find((143, 209, 158), START, 80, 1170, 300, 40)) and "Theirs." in skill["toml"])
-        key("ctrl+z")
-
-        # Stop takes back what the agent asked, at once.
-        asks = lambda: bool(find(BLUE, 180, row("s2") - 8, 70, 16, 30))
-        allow = lambda: near(pixel(1190, CARD - 10), (237, 237, 237))
-        s2 = next(s for s in world["threads"] if s["id"] == "s2")
-        go("s2")
-        time.sleep(1.2)
-        away()
-        check("a thread that waits for a yes has its card and says so", asks() and allow(), pixel(1190, CARD - 10))
-        click(838, BOX)
-        key("Escape", "Escape")
-        check("Stop reaches Core", until(lambda: sent("thread.stop")[-1]["id"] == "s2", 1), sent("thread.stop"))
-        shot("stop-asked")
-        gone = until(lambda: not asks() and not allow(), 1)
-        check("the card and Needs you go at once, while Core still sends them", gone and bool(s2["approvals"]), (asks(), allow(), s2["approvals"]))
-        check("they stay away while Core catches up, and after", not until(lambda: asks() or allow(), 6) and not s2["approvals"], (asks(), allow(), s2["approvals"]))
-        shot("stop-asked-done")
-        before = len(sent("thread.send"))
-        type_text("Go on", enter=True)
-        check("and the message box is ready for the next message", until(lambda: [a["id"] for a in sent("thread.send")[before:]] == ["s2"], 3), sent("thread.send")[before:])
-
+    if PART == "none":
         # No computer at all.
         no_computers()
         next(s for s in world["threads"] if s["id"] == "s5").update(status="queued", queued=[{"id": "q", "text": "Then the relay"}])
@@ -1977,17 +2118,10 @@ try:
         away()
         shot("no-computer-connect")
         key("Escape")
-        go("andre")
-        time.sleep(.5)
+        section(1)
         away()
-        shot("no-computer-home")
-        go("ptc")
-        away()
-        shot("no-computer-workspace")
-        key("ctrl+n")
-        time.sleep(1)
-        away()
-        shot("no-computer-chat")
+        shot("no-computer-devices")
+        go("s5")
         key("ctrl+backslash")
         key("ctrl+backslash")
         time.sleep(1)
@@ -1996,14 +2130,14 @@ try:
     if PART == "desk":
         # A press on code takes the keyboard from the terminal next to it, for the search and what is typed there.
         go("s1")
-        beside("repo")
+        new_pane(0)
         time.sleep(3)
         key("ctrl+j")
         time.sleep(1.5)
         away()
         shot("code-and-terminal")
         typed = pathlib.Path(TMP, "typed.txt")
-        LOW = 450
+        LOW = 410
         check("the terminal opens below the code", is_focused(HALF, LOW) and is_dim(HALF) and is_dim(START))
         side = HALF
         type_text(f"cat > {typed}", enter=True)
@@ -2028,24 +2162,27 @@ try:
         type_text("exit", enter=True)
         time.sleep(1)
 
-        # Ctrl+Tab goes to the other pane from inside an editor, and Ctrl and a number to a Space.
-        go("s5")
-        beside("skill")
+        # Ctrl+Tab goes to the other pane from inside an editor, and Ctrl and a number to the Home of a Group.
+        go("skill")
+        new_pane(2)  # the first channel, after Terminal and Same again
         time.sleep(1)
-        check("the editor has the keyboard", is_dim(START) and is_focused(HALF))
+        away()
+        check("a channel opens beside an editor", is_dim(0) and is_focused(720))
+        key("ctrl+Tab")
         key("ctrl+Tab")
         away()
         shot("editor-ctrl-tab")
-        check("Ctrl+Tab goes from an editor to the chat", is_focused(START) and is_dim(HALF))
+        check("Ctrl+Tab goes from an editor to the chat", is_dim(0) and is_focused(720))
         key("ctrl+Tab")
         away()
-        check("and back", is_dim(START) and is_focused(HALF))
+        check("and back", is_focused(0) and is_dim(720))
         key("ctrl+3")
         away()
-        check("Ctrl+3 goes to the third Space", remembered().get("space") == "family" and alone())
-        key("ctrl+5")
+        shot("ptc")
+        check("Ctrl+3 goes to the third Group", until(lambda: remembered().get("group") == "PTC", 3) and is_open("home") and alone())
+        go("skill")
         away()
-        check("and Ctrl+5 back to the split", is_split(START) and is_split(HALF) and remembered().get("space") == "one")
+        check("and the split is still there", is_split(0) and is_split(720))
 
         # One chat in two panes: only the one you are in has the search.
         go("s2")
@@ -2055,19 +2192,9 @@ try:
         type_text("memory")
         away()
         shot("find-in-one-pane")
-        field = [bool(find((25, 25, 25), at, 42, 200, 28, 1)) for at in (506, 1094)]
+        field = [bool(find((25, 25, 25), at, 42, 200, 28, 1)) for at in (490, 1094)]
         check("the search shows in one of two panes on the same chat", line_at(HALF - 1) and field == [False, True], field)
         key("Escape")
-
-        # A new thread is the first of its workspace, there and in the sidebar.
-        go("one")
-        key("ctrl+n")
-        until(lambda: sent("thread.new"), 4)
-        time.sleep(3)
-        away()
-        shot("new-on-top")
-        first = [id for id in spots() if id in {s["id"] for s in world["threads"] if s["workspace"] == "one"}][0]
-        check("a new thread is the first of its workspace", first == "new1" and is_lit("new1"), first)
 
     if PART == "finish":
         thing = lambda id, kind, name, **more: {"id": id, "workspace": "one", "type": kind, "name": name, "url": "", "toml": "", "revision": 1, **more}
@@ -2079,7 +2206,6 @@ try:
         time.sleep(3)
 
         # The board, and not the workspace around it.
-        go("one")
         key("ctrl+k")
         type_text("Agent Board")
         shot("search-agent-board")
@@ -2119,7 +2245,7 @@ try:
         s2 = next(s for s in world["threads"] if s["id"] == "s2")
         s2.update(status="needs-approval", messages=[{"id": "u", "role": "user", "kind": "text", "text": "Build all three.", "at": now_ms()}, run("one"), run("two"), run("three")], approvals=[ask("one"), ask("two")])
         time.sleep(3)
-        x("mousemove", *place("s2"), "click", 1)
+        go("s2")
         until(lambda: near(pixel(1190, CARD - 10), (237, 237, 237)) or like(pixel(1190, CARD), (0, 0, 0)), .4)
         shot("approval-arming")
         time.sleep(1.2)
@@ -2132,36 +2258,19 @@ try:
         shot("approval-second")
         s2.update(status="idle", approvals=[], messages=s2["messages"][:1])
 
-        # The same new thread, however often it is asked for.
-        go("one")
-        for _ in range(2):
-            key("ctrl+n")
-            time.sleep(3)
-        away()
-        shot("new-once")
-        check("Ctrl+N goes back to the unused thread", len(sent("thread.new")) == 1 and is_lit("new1"), sent("thread.new"))
-        go("s1")
-        time.sleep(3)
-        shot("new-gone")
-        check("leaving it untouched takes it away", [a["id"] for a in sent("thread.archive")] == ["new1"] and "new1" not in spots(), sent("thread.archive"))
-        go("one")
-        key("ctrl+n")
-        until(lambda: "new2" in spots(), 5)
-        time.sleep(2)
-
-        # A thread whose folder is gone, and its row while its code or terminal is in front.
-        next(s for s in world["threads"] if s["id"] == "new2")["cwd"] = "/no/such/folder"
+        # A thread whose folder is gone.
+        go("s3")
+        thread_of("s3")["cwd"] = "/no/such/folder"
         time.sleep(3)
         new_pane(0)
         time.sleep(3)
         away()
         shot("folder-not-found")
-        check("the thread stays lit with its code in front", is_lit("new2"))
+        check("the thread stays open beside its code, also when the folder is gone", is_open("s3") and line_at(HALF - 1))
 
         # Instructions, on a computer that isn't connected.
         pathlib.Path(TMP, "keys.json").unlink()
         pathlib.Path(TMP, "device.json").unlink()
-        go("one")
         go("agents")
         time.sleep(1)
         key("ctrl+End")
@@ -2171,8 +2280,8 @@ try:
         time.sleep(.6)
         shot("instructions-not-connected")
         check("nothing unsigned is sent", not any(a["id"] == "agents" for a in sent("thing.save")), sent("thing.save"))
-        check("a press on the open row keeps the keyboard in the editor", bool(find((242, 133, 123), START, HEAD, 60, 40, 30)))
-        click(1360, HEAD + 24)
+        check("a press on the open row keeps the keyboard in the editor", bool(find((242, 133, 123), 5, HEAD, 60, 40, 30)))
+        click(1307, HEAD + 24)
         time.sleep(.6)
         away()
         shot("connect-a-computer")
@@ -2190,46 +2299,42 @@ try:
         check("a wrong one says so", bool(find(BAD, 500, 350, 440, 250, 30)) and not token())
         x("key", "ctrl+a")
         type_text(GOOD, enter=True)
-        check("a good one connects at once", until(lambda: is_lit("s1"), 6))
+        check("a good one connects at once", until(is_in, 6))
         shot("signed-in")
         check("and is kept for this person only", [(f.read_text(), f.stat().st_mode & 0o777) for f in token()] == [(GOOD, 0o600)], token())
-        click(700, BOX)
+        go("s1")
         check("it closes", close())
         wm.terminate(); wm.wait()
         shell = start()
         window = find_window()
-        check("the next start needs no token", until(lambda: is_lit("s1"), 6))
-        beside("skill")
-        key("ctrl+comma")
-        time.sleep(1)
+        check("the next start needs no token", until(is_in, 6))
+        go("s1")
+        new_pane(2)  # the same again
+        section(3)
         settings = title()
         shot("sign-out")
-        click(1247, 264)  # Sign out
-        key("Return")
-        check("signing out asks for a token again, and forgets the old one", until(lambda: not token() and not is_lit("s1"), 6), token())
+        sign_out()
+        check("signing out asks for a token again, and forgets the old one", until(lambda: not token() and not is_in(), 6), token())
         time.sleep(.6)
         shot("signed-out")
         type_text(GOOD, enter=True)
-        in_settings = lambda: near(pixel(12, 700), (9, 9, 9)) and title() == settings
+        in_settings = lambda: title() == settings
         check("a token signs in again, right where it was", until(in_settings, 6) and bool(token()))
-        key("ctrl+Tab")
+        go("s1")
         away()
         check("and what was open is still there", until(lambda: is_dim(START) and is_focused(HALF), 6))
         time.sleep(1)
         shot("signed-in-again")
 
         # Someone else signs in on the same server, and gets nothing of what the first one wrote.
-        world["threads"][0]["secret"] = None
+        thread_of("s1")["secret"] = None
         time.sleep(3)
         go("s1")
-        click(700 - 210, BOX)
+        click(500, BOX)
         type_text("only for Andre")
         away()
         shot("draft-andre")
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out()
         until(lambda: not token(), 6)
         time.sleep(.6)
         shot("signed-out-andre")
@@ -2242,13 +2347,10 @@ try:
         time.sleep(1)
         away()
         shot("sam")
-        check("they start without the tabs and drafts of the first one", alone() and is_lit("s1"))
+        check("they start without the tabs and drafts of the first one", alone() and is_open("s1"))
         kept = {f.name.rsplit("-", 1)[1]: f.read_text() for f in pathlib.Path(TMP).glob("open-*.json")}
         check("and nothing of it is written down for them", "u2.json" in kept and "only for Andre" not in kept["u2.json"], list(kept))
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out()
         until(lambda: not token(), 6)
         time.sleep(.6)
         type_text(GOOD, enter=True)
@@ -2258,10 +2360,7 @@ try:
         check("the first one gets it all back", any(c["text"] == "only for Andre" for c in kept["chats"]) and remembered().get("areas"), kept.get("chats"))
 
         # Another server, typed by hand.
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out()
         check("signing out works again", until(lambda: not token(), 6))
         time.sleep(.6)
         click(720, 473)
@@ -2271,23 +2370,20 @@ try:
         click(720, 400)
         type_text(GOOD, enter=True)
         saved = pathlib.Path(TMP, "server")
-        check("the server can be typed, and is kept with its token", until(lambda: is_lit("s1") and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
+        check("the server can be typed, and is kept with its token", until(lambda: is_in() and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
 
-        # Someone ends this session from elsewhere: nothing of the Space stays on screen.
+        # Someone ends this session from elsewhere: nothing of theirs stays on screen.
         REVOKED.add(GOOD)
         world["workspaces"][0]["name"] += " 2"  # ends the question that is still waiting
-        check("a session that was ended elsewhere goes back to signing in", until(lambda: near(pixel(12, 700), pixel(700, 700)) and not is_lit("s1"), 10))
+        check("a session that was ended elsewhere goes back to signing in", until(lambda: not is_in(), 10))
         time.sleep(1)
         shot("signed-out-elsewhere")
         REVOKED.clear()
         type_text(GOOD, enter=True)
-        check("and signing in again brings it back", until(lambda: is_lit("s1"), 8))
+        check("and signing in again brings it back", until(is_in, 8))
 
         # An invite instead of a token: the link is pasted, and a name and an email are all that is missing.
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out()
         until(lambda: not token(), 6)
         time.sleep(.6)
         subprocess.run(["xclip", "-selection", "clipboard"], input=f"http://localhost:{core.server_port}/invite?code=in-42".encode(), **quiet)
@@ -2304,10 +2400,7 @@ try:
         shot("invite-joined")
 
         # A link to sign in with needs nothing else.
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out()
         until(lambda: not token(), 6)
         time.sleep(.6)
         subprocess.run(["xclip", "-selection", "clipboard"], input=f"http://localhost:{core.server_port}/signin?code=si-42".encode(), **quiet)
@@ -2315,12 +2408,15 @@ try:
         subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])
         check("a pasted sign-in link signs in", until(lambda: in_settings() and bool(token()), 6) and [a["code"] for a in sent("EXCHANGE")] == ["si-42"], sent("EXCHANGE"))
 
-        # A second network, from the switcher. This computer remembers both, and goes from one to the other without a token.
+        # A second network, from Settings. This computer remembers both, and goes from one to the other without a token.
+        NET = (470, 300)  # the first network in Settings, Agent
         networks = lambda: [n["server"] for n in json.loads(pathlib.Path(TMP, "networks.json").read_text())]
         here, there = f"http://localhost:{core.server_port}", f"http://127.0.0.1:{core.server_port}"
         check("the server is remembered as a network", networks() == [here], networks())
         go("s1")
-        switcher(len(spaces()) + 3)
+        section(3)
+        shot("networks")
+        click(NET[0], NET[1] + 36)  # + Add network
         shot("add-server")
         click(720, 493)
         type_text(there)
@@ -2329,31 +2425,26 @@ try:
         check("Add server adds a second one", until(lambda: networks() == [here, there] and saved.read_text() == there and len(token()) == 2, 8), networks())
         time.sleep(2)
         shot("two-networks")
-        click(60, HEAD // 2)
-        time.sleep(.4)
-        shot("switcher-networks")
-        click(110, HEAD + 11 + 30)  # the first network
+        section(3)
+        shot("both-networks")
+        click(*NET)  # the first network
         check("a press on the other network goes there, without a token to type", until(lambda: saved.read_text() == here, 8), saved.read_text())
         time.sleep(1.5)
         away()
         shot("network-switched")
-        check("and what was open on it is back", until(lambda: is_lit("s1"), 6), remembered().get("open"))
+        check("and what was open on it is back", until(in_settings, 6), remembered().get("open"))
         check("the list of networks has no token in it", GOOD not in pathlib.Path(TMP, "networks.json").read_text() and [f.stat().st_mode & 0o777 for f in token()] == [0o600, 0o600])
         # One that ended its session asks for a token again, and the way back stays open.
         REVOKED.add(GOOD)
-        click(60, HEAD // 2)
-        time.sleep(.4)
-        click(110, HEAD + 11 + 60)
+        section(3)
+        click(NET[0], NET[1] + 36)
         time.sleep(1.5)
         shot("network-asks")
-        check("a network that wants a new token asks for it", near(pixel(12, 700), pixel(700, 700)) and saved.read_text() == here, saved.read_text())
+        check("a network that wants a new token asks for it", not is_in() and saved.read_text() == here, saved.read_text())
         REVOKED.clear()
         click(791, 576)  # Cancel
         # Signing out of one network leaves the way to the other.
-        key("ctrl+comma")
-        time.sleep(1)
-        click(1247, 264)  # Sign out
-        key("Return")
+        sign_out(2)
         until(lambda: len(token()) == 1, 6)
         time.sleep(.6)
         shot("signed-out-of-one")
@@ -2380,25 +2471,18 @@ try:
         key("Escape")
         key("ctrl+w")
         away()
-        check("so it closes without a question", not is_lit("skill") and alone())
+        check("so it closes without a question", not is_open("skill") and alone())
 
-        # A right click opens the menu of what is under the pointer.
-        POP = (24, 24, 24)
-        for what, at in (("thread", place("s3")), ("Thing", place("builds")), ("header", (START + 60, HEAD // 2))):
+        # Ctrl and a click opens the menu of what is under the pointer.
+        go("s3")
+        for what, at in (("channel", (90, 60)), ("header", (START + 60, HEAD // 2)), ("Dock", slot(2))):
             before = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
-            x("mousemove", *at)
-            time.sleep(.3)
-            x("click", 3)
-            time.sleep(.6)
-            shot(f"right-click-{what}")
+            open_menu(*at)
+            shot(f"menu-of-{what}")
             after = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
             changed = sum(before[n:n + 3] != after[n:n + 3] for n in range(0, len(before), 3))
-            check(f"a right click on a {what} opens its menu", changed > 8000, changed)
+            check(f"Ctrl and a click on a {what} opens its menu", changed > 8000, changed)
             key("Escape")
-        row_menu("s3", 3)  # Rename
-        time.sleep(.5)
-        shot("right-click-picked")
-        key("Escape")
 
         # Ctrl+J opens the terminal, and puts it away.
         go("s5")
@@ -2429,7 +2513,7 @@ try:
         click(HALF + 21, 93)
         away()
         shot("code-ticks")
-        click(HALF + 120, 874)
+        click(HALF + 120, 794)
         type_text("Only two", enter=True)
         check("a file that isn't ticked stays out of the commit", until(lambda: git("log", "-1", "--format=%s") == "Only two", 6) and git("status", "--porcelain").split() == ["M", "a.ts"], git("status", "--porcelain"))
         time.sleep(2)
@@ -2453,7 +2537,7 @@ try:
         time.sleep(3)
         away()
         shot("attachments")
-        click(1150 - 120, BOX)
+        click(838, BOX)
         type_text("Look here first")
         shot("send-now")
         click(STOP, TOOLS)
@@ -2466,7 +2550,7 @@ try:
 
         # A message that the search found, right where it is.
         said["s3"].update(status="idle", messages=[{"id": f"n{n}", "role": "user" if n % 2 == 0 else "assistant", "kind": "text", "at": now_ms(), "text": f"Note {n}. " + ("The ferry leaves at nine, and the ferry back is at five." if n in (6, 30) else "Something else entirely. " * 8)} for n in range(40)])
-        go("one")
+        go("s1")
         time.sleep(3)
         key("ctrl+k")
         type_text("ferry leaves")
@@ -2476,7 +2560,7 @@ try:
         time.sleep(1.5)
         away()
         shot("search-jump")
-        check("a message from the search is in view and marked", is_lit("s3") and bool(find((103, 143, 184), 290, 45, 1100, 740, 12)))
+        check("a message from the search is in view and marked", is_open("s3") and bool(find((103, 143, 184), 290, 45, 1100, 740, 12)))
         key("ctrl+f")
         key("ctrl+a")
         type_text("ferry")
@@ -2501,20 +2585,20 @@ try:
         time.sleep(4)
         away()
         shot("deleted")
-        check("a deleted Thing with unsaved text stays open", bool(find(BAD, 280, 50, 30, 36, 20)))
+        check("a deleted Thing with unsaved text stays open", bool(find(BAD, 5, 50, 30, 36, 20)))
         key("ctrl+w")
         shot("deleted-discard")
         click(876, 481)
         time.sleep(.5)
-        check("a deleted Thing goes once its text is discarded", not find(BAD, 280, 50, 30, 36, 20))
+        check("a deleted Thing goes once its text is discarded", not find(BAD, 5, 50, 30, 36, 20))
 
         # The last workspace is gone.
         keep = {k: world[k] for k in ("workspaces", "things", "threads", "members")}
         world.update(workspaces=[], things=[], threads=[], members=[])
         time.sleep(4)
         away()
-        shot("no-spaces")
-        check("no Spaces left says so in the middle", bool(find((240, 240, 240), 650, 380, 380, 140, 20)))
+        shot("nothing-left")
+        check("the window stays with nothing left in it", shell.poll() is None and bool(find((237, 237, 237), 0, 0, 1440, 820, 20)))
         world.update(keep)
         time.sleep(3)
 
@@ -2528,7 +2612,7 @@ try:
         shot("search-inside")
         key("Return")
         away()
-        check("and Enter goes to the thread that says it", until(lambda: is_lit("s3"), 3))
+        check("and Enter goes to the thread that says it", is_open("s3"))
 
         # A message with a file, and the name of one that starts with an @.
         said["s3"].update(cwd=str(FOLDER), device="linux-box")
@@ -2547,7 +2631,7 @@ try:
         check("a pasted file and an @ file go with the message", [a["text"] for a in got] == [f"Look at @src/main.ts now\n\nAttached: {TMP}/a plan.txt"], got)
         time.sleep(1)
         shot("attached-sent")
-        click(508, TOOLS)
+        click(492, TOOLS)
         time.sleep(1.5)
         shot("attach")
         type_text(str(FOLDER / "README.md"), enter=True)
@@ -2581,7 +2665,7 @@ try:
         key("ctrl+End")
         type_text("Hello")
         shot("code-typed")
-        switcher(len(spaces()) + 2)  # App settings
+        key("ctrl+comma")
         time.sleep(.5)
         shot("code-unsaved")
         check("Settings asks before it hides a file that isn't saved", bool(find((237, 237, 237), 860, 468, 50, 24)) and (FOLDER / "README.md").read_text() == "# Demo\n", pixel(866, 480))
@@ -2591,11 +2675,11 @@ try:
         click(HALF + 45, STRIP + 20)
         time.sleep(1.5)
         # The keyboard was in the chat, and one click brings it to the message of the commit for good.
-        click(700 - 210, BOX)
-        click(HALF + 150, 874)
+        click(500, BOX)
+        click(HALF + 150, 794)
         type_text("Edit note")
         shot("code-message")
-        click(1370, 874)
+        click(1370, 794)
         check("the message of a commit keeps every letter after a click in the chat", until(lambda: git("log", "-1", "--format=%s") == "Edit note", 8) and not any("dit note" in json.dumps(c) for c in remembered().get("chats", [])), git("log", "-1", "--format=%s"))
         check("Commit & push does both", until(lambda: git("ls-remote", "origin", "polish").startswith(git("rev-parse", "HEAD")), 8), git("log", "--oneline"))
         check("with every change in it", not git("status", "--porcelain"), git("status", "--porcelain"))
@@ -2603,24 +2687,6 @@ try:
         away()
         shot("code-committed")
         key("ctrl+w")
-
-        # A new thread in a worktree of its own, asked for with its first message.
-        go("one")
-        key("ctrl+n")
-        until(lambda: "new1" in spots(), 5)
-        next(s for s in world["threads"] if s["id"] == "new1")["cwd"] = str(FOLDER)
-        time.sleep(3)
-        shot("worktree-before")
-        at = find((160, 160, 160), 826, TOOLS - 8, 90, 16, 40)
-        click(at[0] if at else 850, TOOLS)
-        shot("worktree-menu")
-        key("Up", "Return")
-        time.sleep(1)
-        away()
-        shot("worktree-on")
-        click(838, BOX)
-        type_text("Try it", enter=True)
-        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("thread.new")] == [None, True] and sent("thread.new")[-1].get("prompt") == "Try it" and sent("thread.send")[-1]["text"] == "Try it", 6), sent("thread.new"))
 
         # Something renamed by someone else.
         go("builds")
@@ -2699,7 +2765,7 @@ try:
         key("ctrl+w")
 
         # What was decided stays in the chat.
-        click(1154, 763)
+        click(1154, CARD)
         check("Allow answers the request", until(lambda: len(sent("thread.approve")) == 1, 4), sent("thread.approve"))
         said["s3"]["messages"][2]["tool"].update(status="ok", ended_at=now_ms(), exit_code=0, approval="allowed")  # as Core tells it
         time.sleep(3)
@@ -2743,16 +2809,16 @@ try:
 
     if PART == "blood":
         def programs(): return subprocess.run(["pgrep", "-f", f"^{TMP}/blood-ui-cache/.*/pane "], capture_output=True, text=True).stdout.split()
-        def green(n): return near(pixel(START + 30, 700), (0, n, 0))
+        def green(n): return near(pixel(30, 700), (0, n, 0))
         def as_page(id): return f"/things/{id}/blood-ui/~ticket/" in opened()
         go("builds")
         time.sleep(1.2)
         shot("blood-building")
-        check("a Blood screen is built and drawn", until(lambda: green(90), 60), pixel(START + 30, 700))
+        check("a Blood screen is built and drawn", until(lambda: green(90), 60), pixel(30, 700))
         away()
         shot("blood-native")
         check("as a program of its own and not as a page", len(programs()) == 1 and not opened(), (programs(), opened()))
-        blue = find((0, 0, 255), START, HEAD, 500, 400)
+        blue = find((0, 0, 255), 0, HEAD, 500, 400)
         blue and click(blue[0] + 10, blue[1] - 5)
         check("a press in it reaches the Thing, signed in", until(lambda: calls == [("builds", "Bearer for-core-only", "add", [1, 2])], 4), calls)
         away()
@@ -2771,18 +2837,20 @@ try:
         check("a screen whose program ended says so", until(lambda: not green(90), 5) and not programs() and shell.poll() is None)
         time.sleep(.5)
         shot("blood-stopped")
-        click((START + 1440) // 2, 500)
+        click(720, 460)
         begun = time.time()
         check("Reload brings it back without another build", until(lambda: green(90), 4) and len(programs()) == 1, time.time() - begun)
 
         # Someone saves another version of it.
         screens["builds"] = screen(150)
         next(t for t in world["things"] if t["id"] == "builds")["revision"] += 1
-        check("a new version takes its place by itself", until(lambda: green(150), 40) and until(lambda: len(programs()) == 1, 3), pixel(START + 30, 700))
+        check("a new version takes its place by itself", until(lambda: green(150), 40) and until(lambda: len(programs()) == 1, 3), pixel(30, 700))
         x("key", "ctrl+w")
         check("closing the tab ends the program", until(lambda: not programs(), 5), programs())
 
         # What can't run here opens as a page.
+        next(t for t in world["things"] if t["id"] == "claims-app")["name"] = "Priya's page"  # there is an app called Claims too
+        time.sleep(3)
         go("claims-app")
         check("a screen by someone else opens as a web page", until(lambda: as_page("claims-app"), 15) and not programs(), opened())
         go("gh")
@@ -2793,305 +2861,12 @@ try:
         go("builds")
         check("and the first one still opens at once", until(lambda: green(150), 5))
 
-    if PART == "spaces":
-        # Everything saved in the Space is one list, with its folders below.
-        now = spots()
-        order = ["new", "search", "s5", "s1", "s2", "s6", "s7", "repo", "term", "links", "infra", "agent-docs"]
-        check("threads and Things are one list, over the folders", [id for id in sorted(now, key=lambda id: now[id][1]) if id != "one"] == order and "line" not in now, now)
-        check("Home is over all of it", now["one"][1] < now["new"][1], now)
-
-        # A favorite is a tile until it isn't one any more.
-        row_menu("s6", 0)
-        row_menu("repo", 0)
-        time.sleep(1)
-        away()
-        shot("favorites")
-        got = [(a["action"], a["id"], a["favorite"]) for a in actions if a["action"].endswith(".favorite")]
-        check("Add to Favorites tells Core of a thread and of a Thing", got == [("thread.favorite", "s6", True), ("thing.favorite", "repo", True)], got)
-        check("and makes both a tile", all(spots()[id][1] < row("s5") and near(pixel(spots()[id][0] - 40, spots()[id][1]), (17, 17, 17)) for id in ("s6", "repo")), spots())
-        go("s6")
-        away()
-        check("a tile opens what it stands for", is_lit("s6") and alone())
-        row_menu("repo", 0)
-        time.sleep(1)
-        away()
-        shot("favorite-removed")
-        check("Remove from Favorites gives it its row back", sent("thing.favorite")[-1] == {"action": "thing.favorite", "id": "repo", "favorite": False} and row("repo") > row("s7"), spots())
-
-        # The only button of a row is its menu.
-        x("mousemove", *place("s7"))
-        time.sleep(.4)
-        shot("row-hover")
-        check("a row has one button under the pointer", not find((163, 163, 163), 196, row("s7") - 8, 30, 16, 30) and bool(find((163, 163, 163), 230, row("s7") - 8, 22, 16, 40)))
-
-        # A scratch terminal is under a line of its own, and goes with its cross.
-        go("one")
-        new_thing(0)
-        time.sleep(1)
-        away()
-        shot("loose")
-        term = next((id for id in spots() if id.startswith("term-")), "")
-        check("a scratch terminal is below everything, under a line", bool(term) and row(term) > row("agent-docs") and like(pixel(*spots()["line"]), LINE) and is_lit(term), spots())
-        line = spots()["line"]
-        close_row(term)
-        until(lambda: term not in spots(), 6)
-        away()
-        shot("loose-closed")
-        check("its cross closes it, and the line goes too", term not in spots() and "line" not in spots() and not like(pixel(*line), LINE), spots())
-        check("and leaves nothing behind", not sent("thing.new"), sent("thing.new"))
-
-        # A link is made from its address, in the same row as any other Thing.
-        go("one")
-        new_thing(2)
-        time.sleep(.5)
-        type_text("example.com/docs")
-        key("Tab")
-        type_text("Docs")
-        shot("new-link")
-        key("Return")
-        check("a link is made from its address", until(lambda: "link-1" in spots(), 6) and "line" not in spots() and [(a["id"], a["type"], a["name"], a["config"]["url"]) for a in sent("thing.new")] == [("one", "link", "Docs", "https://example.com/docs")], (spots(), sent("thing.new")))
-        time.sleep(1)
-        away()
-        shot("link-made")
-        go("s7")
-        go("link-1")
-        check("and a press on it opens the browser", until(lambda: opened() == ["https://example.com/docs"], 5) and is_lit("s7"), opened())
-
-        # Ctrl+W only puts a thread away.
-        go("s7")
-        key("ctrl+w")
-        time.sleep(1)
-        away()
-        check("Ctrl+W leaves a thread where it is", not is_lit("s7") and "s7" in spots() and not sent("thread.archive"), spots())
-        check("nothing asks Core to pin or clear", not [a for a in actions if "pin" in a["action"] or "clear" in a["action"]], actions)
-        go("s6")
-        away()
-
-        # Another Space waits: the switcher has a dot, closed and open.
-        check("the switcher has a dot while another Space waits", bool(find(BLUE, 60, 12, 100, 16, 20)))
-        click(60, HEAD // 2)
-        time.sleep(.4)
-        shot("switcher")
-        check("and in it the Space that waits has one", bool(find(BLUE, 170, HEAD + 17 + 60 - 8, 40, 16, 20)) and not find(BLUE, 170, HEAD + 17 + 30 - 8, 40, 16, 20))
-        key("Escape")
-        switcher(2)
-        away()
-        shot("needs-you")
-        check("clicking the Space goes to it", remembered()["space"] == "family" and "s8" in spots())
-        key("ctrl+5")
-        away()
-        check("and Ctrl+5 goes back to what was open", remembered()["space"] == "one" and is_lit("s6"))
-
-        # What is typed while a secret is asked for could be the secret, so it isn't sent before the card is answered.
-        go("s1")
-        time.sleep(1)
-        click(700, BOX)
-        type_text("use staging", enter=True)
-        shot("held-for-secret")
-        check("Enter sends no message while a secret is asked for", not sent("thread.send") and not sent("secret.submit"), actions[-2:])
-        thread_of("s1")["secret"] = None
-        time.sleep(3)
-        click(700, BOX)
-        type_text("", enter=True)
-        check("and the message is still there to send after that", until(lambda: [a["text"] for a in sent("thread.send")] == ["use staging"], 5), actions[-2:])
-
-        # A right click on the name of the Space has its menu, and in there its icon.
-        key("ctrl+3")
-        time.sleep(.5)
-        def pill(): away(); return subprocess.run(["import", "-window", "root", "-crop", "18x18+15+11", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
-        def icon_grid():
-            x("mousemove", 60, HEAD // 2)
-            time.sleep(.3)
-            x("click", 3)
-            time.sleep(.5)
-            key(*["Down"] * 3, "Return")
-        heart = pill()
-        icon_grid()
-        shot("icon-grid")
-        click(207, 105)
-        rocket = pill()
-        shot("icon-changed")
-        got = sent("workspace.icon")
-        check("a press in the grid gives a Space its icon", [(a["id"], a["icon"]) for a in got] == [("family", "rocket")] and rocket != heart, got)
-        time.sleep(3)
-        check("and it stays once Core has it", pill() == rocket)
-        icon_grid()
-        key("Escape")
-        check("Escape leaves the grid without a change", pill() == rocket and len(sent("workspace.icon")) == 1)
-
-        # New Space in the switcher, with a name and maybe an icon. The name can still be typed after the icon was picked.
-        switcher(len(spaces()))
-        type_text("Supp")
-        click(886, 443)
-        type_text("liers")
-        shot("new-space")
-        key("Return")
-        time.sleep(1.5)
-        got = sent("workspace.new")
-        check("New Space in the switcher makes one", [(a["name"], a["id"], a["icon"]) for a in got] == [("Suppliers", "", "rocket")], got)
-
-    if PART == "folders":
-        # PTC has two folders in it, and the computers are rows like all else.
-        time.sleep(1)
-        away()
-        shot("folders")
-        now = spots()
-        check("a Space shows its folders, with only the one that is in use open", {"one", "claims", "linux-box", "mac-studio", "s1"} <= set(now) and "s3" not in now and remembered().get("space", "ptc") == "ptc", now)
-        check("a computer that waits says so in blue", bool(find(BLUE, 160, row("mac-studio") - 8, 95, 16, 20)))
-        check("one that is online has its own colour", bool(find((56, 189, 248), 10, row("linux-box") - 9, 24, 18, 25)))
-        go("linux-box")
-        away()
-        shot("folder-closed")
-        check("a folder that was in use stays open", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
-        click(241, row("one"))
-        away()
-        check("its arrow closes it, and it says that something in it waits", "s1" not in spots() and "one" in spots() and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)))
-        click(241, row("one"))
-        away()
-        shot("folder-open")
-        check("and opens it again", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
-        click(167, HEAD // 2)
-        away()
-        shot("folders-collapsed")
-        check("Collapse all closes it again", remembered()["unfolded"] == [] and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)), remembered()["unfolded"])
-
-        # Folders in folders, each with a line down from its mark to its last row.
-        def guide(at, first, last):
-            """Whether there is a line at `at` from the top of one row to the bottom of another, and none beside it."""
-            top, tall = row(first) - ROW // 2, row(last) - row(first) + ROW
-            out = subprocess.run(["import", "-window", "root", "-crop", f"3x{tall}+{at - 1}+{top}", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
-            return len(out) == tall * 9 and all(like(tuple(out[n * 9 + 3:n * 9 + 6]), LINE) and not like(tuple(out[n * 9:n * 9 + 3]), LINE) for n in range(tall))
-        go("agents")
-        go("linux-box")
-        away()
-        shot("folders-nested")
-        now = spots()
-        check("a folder in a folder opens on its own", {"agents", "seal-blood"} <= set(now) and not {"gh", "builds-db"} & set(now), now)
-        check("an open folder has a line down to its last row", guide(24, "s5", "seal-blood") and guide(38, "agents", "seal-blood"))
-        check("and none beside a closed one", not like(pixel(38, row("links") + 12), LINE) and not like(pixel(24, row("claims")), LINE))
-        x("mousemove", 150, row("agents") - ROW // 2 + 1, "click", 1)  # the very top of its row
-        time.sleep(1)
-        away()
-        check("the rows are where they are drawn", is_lit("agents"), remembered().get("open"))
-        click(167, HEAD // 2)
-
-        # Letting a computer in, and shutting it out.
-        go("mac-studio")
-        away()
-        shot("device-pending")
-        button = find((237, 237, 237), START + 500, 150, 600, 200, 4)
-        check("its page has a way to approve it", bool(button))
-        click(button[0] + 10, button[1] - 8)
-        time.sleep(1.5)
-        away()
-        shot("device-approved")
-        check("Approve tells Core", [a["id"] for a in sent("grant.approve")] == ["mac-studio"] and not find(BLUE, 160, row("mac-studio") - 8, 95, 16, 20), sent("grant.approve"))
-        go("linux-box")
-        time.sleep(.5)
-        away()
-        shot("device")
-
-        # A row goes to another place from its menu.
-        x("mousemove", *place("s7")); time.sleep(.3); x("click", 3); time.sleep(.5)
-        shot("thread-menu")
-        key("Escape")
-        key("ctrl+k")
-        type_text("new folder")
-        shot("new-folder-search")
-        key("Return")
-        type_text("Later")
-        shot("new-folder")
-        key("Return")
-        time.sleep(1.5)
-        got = sent("workspace.new")
-        check("a folder goes in the Space that is open", [(a["name"], a["id"]) for a in got] == [("Later", "ptc")], got)
-        away()
-        shot("folder-made")
-
-        # A command to connect a computer. Its page opens by itself once it asks.
-        key("ctrl+k")
-        type_text("connect a computer", enter=True)
-        time.sleep(1)
-        away()
-        shot("connect-a-computer")
-        check("a code is asked for once", len(sent("CODE")) == 1 and dark(300, 700), sent("CODE"))
-        new = {**next(t_ for t_ in world["things"] if t_["id"] == "mac-studio"), "id": "new-box", "device_id": "new-box", "name": "New Box", "status": "pending", "online": False}
-        world["things"].append(new)
-        check("the page of a new computer opens by itself", until(lambda: is_lit("new-box"), 6))
-        away()
-        shot("connected")
-
-        # The menu of models, over a terminal under the chat.
-        world["threads"][0]["secret"] = None
-        time.sleep(3)
-        go("s1")
-        key("ctrl+shift+g")
-        time.sleep(1.5)
-        click(560, 300)
-        key("ctrl+j")
-        time.sleep(2)
-        half = next((y for y in range(380, 600) if like(pixel(268, y), LINE) and like(pixel(830, y), LINE)), 0)
-        check("beside other panes the terminal goes under the chat", bool(half), half)
-        click(350, half - 34)
-        time.sleep(.6)
-        away()
-        shot("split-model-picker")
-        card = [y for y in range(0, 900, 2) if near(pixel(576, y), (24, 24, 24))]
-        check("the menu of models is whole, inside the window", bool(card) and card[0] >= 8 and card[-1] <= 892 and card[-1] > half - 60, card[:1] + card[-1:])
-        key("Right")  # the arrow goes on to the effort
-        time.sleep(.5)
-        shot("split-effort-picker")
-        key("Up", "Return")  # the last row
-        time.sleep(1)
-        check("and its last row, the highest effort, can be picked", bool(sent("thread.set")) and sent("thread.set")[-1].get("effort") == "max", sent("thread.set")[-1:])
-        key("ctrl+j")
-
-        # An answer shows by itself. The pointer never moves, and the thread isn't even open.
-        go("s7")
-        away()
-        time.sleep(1)
-        busy = next(s for s in world["threads"] if s["id"] == "s5")
-        spot = (222, row("s5"))
-        def words(): return subprocess.run(["import", "-window", "root", "-crop", f"90x20+165+{spot[1] - 10}", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
-        before = words()
-        busy.update(status="needs-approval", approvals=[{"id": "z", "title": "Run it", "detail": "ls", "kind": "command"}], updated_at=now_ms())
-        began = time.time()
-        check("what happens in a thread in the background shows within a moment", until(lambda: words() != before, 5) and time.time() - began < 1.6, round(time.time() - began, 2))
-        go("s5")
-        busy.update(status="running", approvals=[], partial="", live_text="")
-        away()
-        time.sleep(1.5)
-        def chat(): return subprocess.run(["import", "-window", "root", "-crop", "760x700+470+50", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
-        busy["messages"].append({"id": "late", "role": "assistant", "kind": "text", "text": "It all **passes** now.", "at": now_ms()})
-        busy.update(status="idle", updated_at=now_ms())
-        began = time.time()
-        check("an answer shows without the pointer moving", until(lambda: find((237, 237, 237), 470, 155, 200, 34, 12), 5) and time.time() - began < 1.6, round(time.time() - began, 2))
-        time.sleep(1)
-        still = chat()
-        x("mousemove", 700, 300)
-        away()
-        time.sleep(.5)
-        check("and nothing of it had to wait for the pointer", chat() == still)
-        shot("answered")
-
-        # A computer goes offline: the thread on it waits.
-        world["devices"][0]["online"] = False
-        next(t_ for t_ in world["things"] if t_["id"] == "linux-box")["online"] = False
-        busy.update(status="running")
-        time.sleep(3)
-        away()
-        shot("offline")
-
     if PART == "review":
         go("s1")
         away()
         shot("review-start")
-        check("the folders of the thread that was open before stay open", "acme" in spots())
-        click(241, row("clients"))  # its arrow
-        away()
-        check("a closed folder says that something in it waits", {"clients"} <= set(spots()) and "acme" not in spots() and bool(find(BLUE, 160, row("clients") - 8, 80, 16, 20)))
         # The menu of /, with the keys.
-        click(700, BOX)
+        click(838, BOX)
         type_text("/")
         shot("slash")
         type_text("mod", enter=True)
@@ -3128,16 +2903,12 @@ try:
         type_text("not saved")
         shot("review-typed")
         check("text that isn't saved is kept for the next start", until(lambda: any("not saved" in c["text"] for c in remembered().get("codes", [])), 5), remembered().get("codes"))
-        # The box gets the keyboard of a new thread, from the editor.
+        # The name of a new channel gets the keyboard, from the editor.
         key("ctrl+n")
-        time.sleep(1)
-        type_text("straight away")
-        shot("new-thread-typed")
-        check("Ctrl+N goes to the message box", (FOLDER / "plan.ts").read_text().startswith("one()") and any("straight away" in json.dumps(c) for c in [remembered()]) and not any("straight" in c["text"] for c in remembered().get("codes", [])))
-        # A row is dropped on a folder.
-        drop((95, row("s7")), (95, row("clients")))
-        got = sent("thing.move")
-        check("a row that is dropped on a folder goes in there", [(a["id"], a["workspace"]) for a in got] == [("s7", "clients")], got)
+        type_text("budget")
+        shot("new-channel")
+        key("Return")
+        check("Ctrl+N asks for the name of a new channel", until(lambda: any(c["name"] == "budget" for c in channels), 4) and (FOLDER / "plan.ts").read_text().startswith("one()") and not any("budget" in c["text"] for c in remembered().get("codes", [])), [c["name"] for c in channels])
         # Someone looks at another window.
         x("windowfocus", 1)
         time.sleep(1)
@@ -3150,37 +2921,27 @@ try:
 
     if PART == "setup":
         google = next(t for t in world["things"] if t["id"] == "google")["oauth"]
-        def press(): return find((35, 35, 35), 533, 130, 640, 120)  # the button of the widget on its page
+        def press(): return find((35, 35, 35), 400, 130, 640, 100)  # the button of the widget on its page
 
         # The button of a widget that isn't set up opens what it needs.
         go("remw"); away(); shot("setup-widget")
         at = press()
         if at: click(at[0] + 20, at[1] - 12)
-        check("the button of a widget opens the Thing it needs", until(lambda: is_lit("reminders"), 4), (at, sent("widget.action")))
-        # The Mac that a device service runs on.
+        check("the button of a widget opens the Thing it needs", is_open("reminders", 4), (at, sent("widget.action")))
         away(); shot("setup-mac")
-        click(1110, 153)
-        shot("setup-mac-menu")
-        key("Down", "Down", "Return")
-        until(lambda: sent("thing.save"), 4)
-        got = [tomllib.loads(a["toml"]) for a in sent("thing.save")]
-        check("another Mac is saved, and the rest of the config stays", got == [{"device": "mac-mini", "lists": [], "unit": {"type": "device-service", "name": "Reminders"}, "helper": {"platform": "macos"}}], got)
-        time.sleep(4)  # as Core has it now
-        away(); shot("setup-mac-offline")
-        check("and its page says that this one is offline", bool(find((133, 133, 133), 960, 146, 80, 14)) and not find((56, 189, 248), 960, 146, 80, 14))
 
         go("mailw"); away()
         at = press()
         if at: click(at[0] + 20, at[1] - 12)
-        check("and so does the one for Google", until(lambda: is_lit("google"), 4), (at, sent("widget.action")))
+        check("and so does the one for Google", is_open("google", 4), (at, sent("widget.action")))
         # The client of Google, and then the sign-in in a browser.
         away(); shot("setup-google")
-        click(850, 271)
+        click(717, 248)
         type_text("client-1")
-        click(850, 334)
+        click(717, 311)
         type_text("hush")
         away(); shot("setup-google-filled")
-        click(640, 376)
+        click(507, 353)
         check("the client goes to Core", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
         check("and the browser opens to sign in", until(lambda: opened() == ["https://accounts.example.com/signin"], 4), opened())
         time.sleep(3)
@@ -3188,7 +2949,7 @@ try:
         google.update(connected=True, email="sam@example.com")
         time.sleep(4)
         away(); shot("setup-google-connected")
-        check("once they signed in it says so, with a green dot", bool(find((124, 197, 150), 540, 140, 20, 30)))
+        check("once they signed in it says so, with a green dot", bool(find((124, 197, 150), 407, 125, 25, 30)))
 
     core.shutdown()
     core.server_close()

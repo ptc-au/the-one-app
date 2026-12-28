@@ -1,0 +1,362 @@
+/// Settings: the Plugins, the devices, the accounts and secrets, how agents start, and the Groups.
+namespace one.shell
+
+@derive(Copy, Eq) pub enum Part { Plugins, Devices, Accounts, Agent, Groups }
+/// The parts in their order, with their glyph and its colour.
+pub const PARTS: [(Part, str, str, u32); 5] = [
+    (.Plugins, "Plugins", "plugs-connected", 0x5b5bd6), (.Devices, "Devices", "laptop", 0x2b8cf0), (.Accounts, "Accounts & Secrets", "key", 0xd9a514), (.Agent, "Agent", "robot", 0x12a594), (.Groups, "Groups", "users-three-fill", 0xf08a24)
+]
+pub fn Part.icon(p: Part) -> str { for (x, _, glyph, _) in PARTS { if x == p { return glyph.clone() } }; "gear-six" }
+/// Other words that find it.
+fn Part.words(p: Part) -> str {
+    match p {
+        .Plugins => "settings core pull request merge preview git", .Devices => "settings connect computer mac linux iphone", .Accounts => "settings sign in vault password oauth google 1password chrome login"
+        .Agent => "settings provider model effort permissions network server sign out shortcuts archived", .Groups => "settings people family members share"
+    }
+}
+
+const NAV_W: f32 = 200.0
+/// A pane less wide than this has the parts in a row at the top.
+const NAV_FROM: f32 = 660.0
+const PICKS_W: f32 = 250.0
+const PICKS_FROM: f32 = 560.0
+
+fn settings(a: App, mut v: ui.View<Msg>, group: u64, w: f32) {
+    if w < NAV_FROM {
+        v.col("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("parts", ui.Box { w: .Fill, h: px(48.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => for (part, name, _, _) in PARTS { part_row(a, mut v, part, name, .None) } }
+            rule(mut v, "r")
+            part_body(a, mut v, group, w)
+        }
+        return
+    }
+    v.row("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("parts", ui.Box { w: px(NAV_W), h: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 12.0) }) { mut v => for (part, name, _, _) in PARTS { part_row(a, mut v, part, name, .Some(NAV_W - 20.0)) } }
+        edge(mut v, "e")
+        part_body(a, mut v, group, w - NAV_W - 1.0)
+    }
+}
+/// One of the parts. Without `room` there is only its icon.
+fn part_row(a: App, mut v: ui.View<Msg>, part: Part, name: str, room: Option<f32>) {
+    let on = a.part == part
+    let look = ui.Style { radius: 8.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
+    let shape = ui.Box { w: if room is .Some(_) { .Fill } else { px(38.0) }, h: px(36.0), gap: 10.0, align: .Center, justify: if room is .Some(_) { .Start } else { .Center }, pad: ui.Insets.xy(if room is .Some(_) { 8.0 } else { 0.0 }, 0.0) }
+    press(mut v, "part-$name", name, look, shape, on, .Some(.Section { part }), { mut v =>
+        part_icon(mut v, a, part)
+        if room is .Some(most) { line(mut v, "n", name, most - 46.0, if on { T1 } else { T2 }, 13.0, SANS_MEDIUM) }
+    }, .None, .None, if room is .None { .Some((name.clone(), a.tip == name)) } else { .None })
+}
+fn part_icon(mut v: ui.View<Msg>, a: App, part: Part) {
+    for (x, _, name, rgb) in PARTS { if x == part {
+        let st = v.style(ui.Style { radius: 5.5, bg: .Some(tone(rgb)) })
+        v.row("i", ui.Box { style: st, w: px(22.0), h: px(22.0), align: .Center, justify: .Center }) { mut v => glyph(mut v, a, "g", name, 13.0, WHITE) }
+    } }
+}
+
+fn part_body(a: App, mut v: ui.View<Msg>, group: u64, room: f32) {
+    if a.part == .Plugins { plugin_part(a, mut v, group, room); return }
+    let w = page_w(room)
+    rolls(mut v, a, "part-${a.part.icon()}", middle(room, w, 18.0), 0.0) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v => match a.part {
+            .Devices => device_part(a, mut v, w)
+            .Accounts => account_part(a, mut v, w)
+            .Agent => agent_part(a, mut v, group, w)
+            .Groups => group_part(a, mut v, w)
+            .Plugins => ()
+        } }
+    }
+}
+
+/// A word in a rounded box, such as where a Plugin's repo is.
+fn tag(mut v: ui.View<Msg>, key: str, word: str, rgb: u32 = T2) {
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(tone(FILL)), pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: px(18.0), align: .Center }) { mut v => say(mut v, "t", word, rgb, 11.0, SANS_MEDIUM) }
+}
+fn tag_w(mut v: ui.View<Msg>, word: str) -> f32 { text_w(mut v, word, 11.0, SANS_MEDIUM) + 16.0 }
+/// While a part has nothing yet: that it loads, or why it can't.
+fn wait_row(a: App, mut v: ui.View<Msg>, feed: str, w: f32) {
+    let why = a.feeds.problem(feed)
+    v.col("wait", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        if why.is_empty() { say(mut v, "t", "Loading", T2) } else { prose(mut v, "t", why, w - 16.0, 13.0, SANS, T2); button(mut v, "again", "Try again", .Plain, .AskAgain) }
+    }
+}
+
+// --- Plugins ---
+
+fn host_word(host: str) -> str { match host { "github" => "GitHub", "artifacts" => "Artifacts", _ => "Local" } }
+
+/// The list, with the open Plugin beside it, or in its place without room for both.
+fn plugin_part(a: App, mut v: ui.View<Msg>, group: u64, room: f32) {
+    let open = a.open_plugin()
+    if room < PICKS_FROM {
+        if open is .Some(p) { plugin_page(a, mut v, p, group, room, true) } else { plugin_list(a, mut v, room) }
+        return
+    }
+    v.row("plugins", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("picks", ui.Box { w: px(PICKS_W), h: .Fill }) { mut v => plugin_list(a, mut v, PICKS_W) }
+        edge(mut v, "e")
+        if open is .Some(p) { plugin_page(a, mut v, p, group, room - PICKS_W - 1.0, false) } else { v.row("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Pick a Plugin", EDGE) } }
+    }
+}
+
+fn plugin_list(a: App, mut v: ui.View<Msg>, w: f32) {
+    rolls(mut v, a, "list", ui.Insets.xy(8.0, 12.0), 0.0) { mut v =>
+        if a.feeds.plugins.is_empty() && (!a.feeds.has(PLUGINS) || !a.feeds.problem(PLUGINS).is_empty()) { wait_row(a, mut v, PLUGINS, w - 16.0) }
+        let inner = w - 16.0
+        for p in a.feeds.plugins {
+            let on = p.id == a.feeds.plug.id
+            let look = ui.Style { radius: 9.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
+            press(mut v, "plugin-${p.id}", "${p.path()}, ${p.group}", look, ui.Box { w: .Fill, h: px(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.OpenPlugin { id: p.id.clone() })) { mut v =>
+                app_icon(mut v, a, "icon", p.icon, p.name, 30.0)
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    line(mut v, "n", p.path(), inner - 58.0, T1, 13.0, SANS_MEDIUM)
+                    let (word, rgb) = plugin_state(p)
+                    line(mut v, "s", if word.is_empty() { "${p.group} · ${p.branch}" } else { word }, inner - 58.0, if word.is_empty() { T2 } else { rgb }, 12.0)
+                }
+            }
+        }
+        if a.feeds.core.is_empty() { return }
+        v.spacer("g", px(1.0), px(10.0))
+        let open = a.feeds.core_open
+        press(mut v, "core", "Core plugins", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, open, .Some(.ShowCore { on: !open })) { mut v =>
+            icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE)
+            say(mut v, "t", "Core plugins (${a.feeds.core.len()})", T2, 13.0, SANS_MEDIUM)
+        }
+        if open { for c in a.feeds.core {
+            let at = a.feeds.core_at == c.id
+            press(mut v, "core-${c.id}", c.name, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 } }, at, .Some(.OpenCore { id: c.id.clone() })) { mut v => line(mut v, "n", c.name, inner - 36.0, if at { T1 } else { T2 }) }
+            if at { v.col("about-${c.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 28.0, top: 2.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+                prose(mut v, "t", c.about, inner - 36.0, 12.0, SANS, T2)
+                for i in 0..c.paths.len() { prose(mut v, "p-$i", c.paths[i], inner - 36.0, 11.0, MONO, EDGE) }
+            } }
+        } }
+    }
+}
+/// What is to know about a Plugin before anything else, and nothing when it is well.
+fn plugin_state(p: Plugin) -> (str, u32) {
+    if !p.faults.is_empty() { return (counted(p.faults.len(), "problem", "problems"), BAD) }
+    match p.pin { "update_ready" => ("Update ready", BLUE), "unsigned" => ("Not signed, so it doesn't run", BAD), _ => ("", T2) }
+}
+
+fn plugin_page(a: App, mut v: ui.View<Msg>, p: Plugin, group: u64, room: f32, has_back: bool) {
+    let w = std.num.max(room - 40.0, 120.0)
+    let x = a.feeds.plug
+    rolls(mut v, a, "plugin", ui.Insets.xy(20.0, 14.0), 0.0) { mut v => v.col("in", ui.Box { w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(34.0), gap: 10.0, align: .Center }) { mut v =>
+            if has_back { icon_button(mut v, a, "back", "arrow-left", "All Plugins", false, .OpenPlugin { id: "" }) }
+            app_icon(mut v, a, "icon", p.icon, p.name, 30.0)
+            let host = host_word(p.host)
+            line(mut v, "n", p.path(), std.num.max(w - 60.0 - (if has_back { 38.0 } else { 0.0 }) - tag_w(mut v, host), 40.0), T1, 18.0, SANS_SEMIBOLD)
+            tag(mut v, "host", host)
+        }
+        v.row("about", ui.Box { w: .Fill, h: px(18.0), gap: 7.0, align: .Center }) { mut v =>
+            icon(mut v, a, "b", "git-branch", 16.0, T2)
+            let signed = match p.pin { "update_ready" => "Update ready", "unsigned" => "Not signed", _ => if p.signed_by == "core" { "Signed by Core" } else { "Signed by a device" } }
+            line(mut v, "t", "${p.branch} · ${short_sha(p.commit)} · $signed · ${p.group}${if p.read_only { ", read only" } else { "" }}", w - 23.0, T2, 12.5)
+        }
+        for i in 0..p.faults.len() { prose(mut v, "fault-$i", "${p.faults[i].path}: ${p.faults[i].error}", w, 12.5, SANS, BAD) }
+        rule(mut v, "r")
+        say(mut v, "pr", "Pull requests", T1, 15.0, SANS_SEMIBOLD)
+        if a.world.is_owner {
+            let key = "$PULLS${p.id}"
+            for pull in a.feeds.pulls { pull_row(a, mut v, pull, w) }
+            if a.feeds.pulls.is_empty() { if a.feeds.has(key) && a.feeds.problem(key).is_empty() { say(mut v, "none", "None open", T2) } else { wait_row(a, mut v, key, w) } }
+        } else { prose(mut v, "who", "Only the owner of this network can preview and merge a branch.", w, 13.0, SANS, T2) }
+        if !x.problem.is_empty() { prose(mut v, "problem", x.problem, w, 12.5, SANS, BAD) }
+        if !x.done.is_empty() { prose(mut v, "done", x.done, w, 12.5, SANS, GOOD) }
+        if x.look is .Some(look) { preview_card(a, mut v, p, look, group, w) }
+        if !p.logs.is_empty() {
+            say(mut v, "logs", "Log", T1, 15.0, SANS_SEMIBOLD)
+            for i in std.u64.saturating_sub(p.logs.len(), 30)..p.logs.len() { prose(mut v, "log-$i", p.logs[i], w, 11.5, MONO, T2) }
+        }
+    } }
+}
+
+/// A pull request, and what to do with it.
+fn pull_row(a: App, mut v: ui.View<Msg>, x: Pull, w: f32) {
+    let plug = a.feeds.plug
+    let on = plug.branch == x.branch
+    let look = if on && plug.busy == PREVIEW { "Opening" } else { "Preview" }
+    let merge = if on && plug.busy == MERGE { "Merging" } else { "Merge PR" }
+    v.row("pull-${x.number}", ui.Box { w: .Fill, h: px(44.0), gap: 8.0, align: .Center }) { mut v =>
+        let room = std.num.max(w - button_w(mut v, look) - button_w(mut v, merge) - 24.0, 60.0)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            line(mut v, "n", if x.title.is_empty() { x.branch } else { x.title }, room, T1, 13.0, SANS_MEDIUM)
+            line(mut v, "b", if x.number == x.branch { x.branch.clone() } else { "#${x.number} · ${x.branch}" }, room, T2, 12.0)
+        }
+        if plug.busy.is_empty() { button(mut v, "preview", look, .Plain, .PreviewPlugin { branch: x.branch.clone() }) } else { dim_button(mut v, "preview", look) }
+        // Only what was looked at can be merged.
+        if on && plug.busy.is_empty() && plug.look is .Some(_) { merge_button(mut v, merge) } else { dim_button(mut v, "merge", merge) }
+    }
+}
+fn merge_button(mut v: ui.View<Msg>, label: str) {
+    press(mut v, "merge", label, ui.Style { radius: 8.0, bg: .Some(tone(0x238636)), hover_bg: .Some(tone(0x2ea043)) }, ui.Box { w: .Hug, h: px(30.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, false, .Some(.MergePlugin)) { mut v => say(mut v, "t", label, WHITE, 13.0, SANS_MEDIUM) }
+}
+
+/// The Home of the Group with the branch in it. Nothing in here runs.
+fn preview_card(a: App, mut v: ui.View<Msg>, p: Plugin, look: Previewed, group: u64, w: f32) {
+    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.all(14.0), clip_children: true })
+    let room = w - 30.0
+    v.col("look", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(26.0), gap: 8.0, align: .Center }) { mut v =>
+            tag(mut v, "tag", "Preview", BLUE)
+            line(mut v, "n", "${p.group} · ${short_sha(look.commit)}", room - 190.0 - tag_w(mut v, "Preview"), T2, 12.5)
+            v.space()
+            let repo = a.branch_repo(a.feeds.plug.branch)
+            if !repo.is_empty() { quiet(mut v, "changes", "Changes", .PlugChanges) } else if p.host == "github" { quiet(mut v, "changes", "Changes on GitHub", .OpenLink { url: "https://github.com/${p.path()}/compare/${ref_part(p.branch)}...${ref_part(a.feeds.plug.branch)}" }) }
+            icon_button(mut v, a, "x", "x", "Close preview", false, .ClosePreview, 26.0, 12.0)
+        }
+        for i in 0..look.home.faults.len() { let f = look.home.faults[i]; if f.owner == p.owner && f.repo == p.repo { prose(mut v, "fault-$i", "${f.path}: ${f.error}", room, 12.5, SANS, BAD) } }
+        v.scope("pages", |move msg: Msg| -> Msg { peeked(msg) }) { mut v =>
+            let pages = [x.clone() for x in look.home.pages if x.group == p.group && !x.items.is_empty()]
+            if !pages.is_empty() { page_rows(a, mut v, group, pages, room, false) }
+            let apps = [t.clone() for t in look.home.app_library if t.from_group == p.group && (t.id == p.path() || t.id.starts_with("${p.path()}:")) && !pages.any({ x => x.items.any({ y => y.id == t.id }) })]
+            let cell: f32 = 92.0
+            let across = std.num.max((room / cell).to_u64(), 1)
+            let n: u64 = 0
+            while n < apps.len() {
+                v.row("apps-$n", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in n..std.num.min(n + across, apps.len()) { v.col(apps[i].id, ui.Box { w: px(cell), h: px(cell) }) { mut v => draw_app(a, mut v, apps[i], cell, cell, Menu { kind: .App, group, about: "" }) } } }
+                n += across
+            }
+            if pages.is_empty() && apps.is_empty() { say(mut v, "none", "This branch has nothing on Home.", T2) }
+        }
+    }
+}
+/// A press in a preview does nothing but say so.
+fn peeked(move msg: Msg) -> Msg {
+    match msg {
+        .OpenTile { id, .. } => .Peek { name: id_name(id) }
+        .PressWidget { id, .. } | .AskWidget { id, .. } => .Peek { name: id_name(id) }
+        .Hover { .. } => move msg
+        _ => .Peek { name: "" }
+    }
+}
+
+// --- Devices ---
+
+fn device_part(a: App, mut v: ui.View<Msg>, w: f32) {
+    heading(mut v, "h", "Devices", true)
+    let any = false
+    for t in a.world.things { if t.machine is .Some(m) && m.status != "revoked" {
+        any = true
+        let asks = t.asks()
+        let end = if asks && a.world.is_owner { button_w(mut v, "Review") } else { 0.0 }
+        press(mut v, "device-${t.id}", t.name, ui.Style { radius: 9.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(54.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.OpenThing { id: t.id.clone() })) { mut v =>
+            draw_mark(mut v, a, "mark", t.mark())
+            let (word, rgb) = if asks { ("Waiting for approval", BLUE) } else if m.online { ("Online", ONLINE) } else { ("Offline", EDGE) }
+            let word_w = text_w(mut v, word, 12.0)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                line(mut v, "n", if a.here == t.id { "${t.name} (this computer)" } else { t.name }, w - 60.0 - word_w - end, T1, 13.0, SANS_MEDIUM)
+                let can = std.text.join([driver_label(d) for d in m.drivers], ", ")
+                line(mut v, "c", std.text.join([x.clone() for x in [system_name(m.os), can] if !x.is_empty()], " · "), w - 60.0 - word_w - end, T2, 12.0)
+            }
+            say(mut v, "s", word, rgb, 12.0)
+            if end > 0.0 { v.decorative(); say(mut v, "go", "Review", T1, 13.0, SANS_MEDIUM) }
+        }
+    } }
+    if !any { v.row("none", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "None yet", T2) } }
+    heading(mut v, "h2", "Connect")
+    setting(mut v, "computer", "A Mac, Linux or Windows computer", true) { mut v => button(mut v, "go", "Connect", .Plain, .Connect { on: true }) }
+    if !a.world.user.is_empty() { setting(mut v, "phone", if a.copied == ANOTHER { "Open the link on your iPhone within 10 minutes" } else { "An iPhone, or a browser" }, true) { mut v => button(mut v, "copy", if a.copied == ANOTHER { "Link copied" } else { "Copy link" }, .Plain, .CopySignIn { member: "" }) } }
+}
+
+// --- Accounts and secrets ---
+
+fn account_part(a: App, mut v: ui.View<Msg>, w: f32) {
+    heading(mut v, "h", "Accounts", true)
+    let any = false
+    for t in a.world.things { if t.oauth is .Some(o) { any = true; google_row(a, mut v, t.id, if o.connected { if o.email.is_empty() { "Connected" } else { o.email } } else { "Not connected" }, o.connected, w) } }
+    if !any { google_row(a, mut v, "", "Not connected", false, w) }
+    let logins = [s.clone() for s in a.feeds.secrets if s.kind == "session"]
+    for s in logins { secret_row(a, mut v, s, w) }
+    if !a.google.problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0) }) { mut v => prose(mut v, "t", a.google.problem, w - 16.0, 12.5, SANS, BAD) } } else if a.google.waits { v.row("waits", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Finish signing in in Chrome.", T2) } }
+    heading(mut v, "h2", "Secrets")
+    if !a.feeds.has(VAULT) || !a.feeds.problem(VAULT).is_empty() { wait_row(a, mut v, VAULT, w) }
+    let rest = [s.clone() for s in a.feeds.secrets if s.kind != "session"]
+    for s in rest { secret_row(a, mut v, s, w) }
+    if a.feeds.has(VAULT) && rest.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "No Plugin needs one", T2) } }
+}
+/// The label of the one button that signs in, wherever that is.
+const IN_CHROME: str = "Connect in Chrome"
+
+fn google_row(a: App, mut v: ui.View<Msg>, thing: str, about: str, on: bool, w: f32) {
+    let label = if a.google.busy && a.google.thing == thing { "Opening" } else if on { "Reconnect" } else { IN_CHROME }
+    account_row(mut v, a, "google-$thing", "Google", about, on, button_w(mut v, label), w) { mut v => if label == "Opening" { dim_button(mut v, "go", label) } else { button(mut v, "go", label, .Plain, .GoogleSignIn { thing: thing.clone() }) } }
+}
+fn secret_row(a: App, mut v: ui.View<Msg>, s: Secret, w: f32) {
+    let about = if s.kind == "session" { if s.at > 0 { "Signed in ${ago_words(a.now, s.at)}" } else { "Signed in" } } else {
+        std.text.join([x.clone() for x in [s.group.clone(), s.plugin.clone(), if !s.account.is_empty() { s.account.clone() } else if s.on { "Set" } else { "Not set" }] if !x.is_empty()], " · ")
+    }
+    let sign_in: Option<Msg> = match s.kind { "oauth" => .Some(.GoogleSignIn { thing: "" }), "session" => .Some(.SignInAt { url: "https://${s.name}" }), _ => .None }
+    let can_revoke = s.on && (s.kind == "session" || a.world.is_owner)
+    let label = if s.on { "Reconnect" } else { IN_CHROME }
+    let end = (if sign_in is .Some(_) { button_w(mut v, label) + 6.0 } else { 0.0 }) + (if can_revoke { button_w(mut v, "Revoke") } else { 0.0 })
+    account_row(mut v, a, "secret-${s.group}-${s.plugin}-${s.name}", s.name, about, s.on, end, w) { mut v =>
+        if sign_in is .Some(msg) { button(mut v, "go", label, .Plain, msg.clone()) }
+        if can_revoke { quiet(mut v, "revoke", "Revoke", .Forget { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
+    }
+}
+fn account_row(mut v: ui.View<Msg>, a: App, key: str, name: str, about: str, on: bool, end: f32, w: f32, ends: |mut ui.View<Msg>| -> ()) {
+    let row = v.open_row(key, ui.Box { w: .Fill, h: px(50.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    dot(mut v, "on", if on { GOOD } else { FILL3 })
+    v.spacer("g", px(4.0), px(1.0))
+    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        let room = std.num.max(w - 40.0 - end, 40.0)
+        line(mut v, "n", name, room, T1, 13.0, SANS_MEDIUM)
+        line(mut v, "a", about, room, T2, 12.0)
+    }
+    ends(mut v)
+    v.end(move row)
+}
+
+// --- Agent ---
+
+fn agent_part(a: App, mut v: ui.View<Msg>, group: u64, w: f32) {
+    heading(mut v, "h1", "New channels", true)
+    let usual = a.usual_thread()
+    setting(mut v, "driver", "Provider", true) { mut v => choose(mut v, a, "pick", "Usual provider", driver_label(a.prefs.driver), T1, Menu { kind: .UsualDriver, group }, w - 150.0) }
+    setting(mut v, "model", "Model", true) { mut v => choose(mut v, a, "pick", "Usual model", if a.prefs.model.is_empty() { "Default" } else { a.model_label(usual) }, T1, Menu { kind: .UsualModel, group }, w - 150.0) }
+    if !a.efforts(usual).is_empty() { setting(mut v, "effort", "Effort", true) { mut v => choose(mut v, a, "pick", "Usual effort", if a.prefs.effort.is_empty() { "Default" } else { effort_label(a.prefs.effort) }, T1, Menu { kind: .UsualEffort, group }, w - 150.0) } }
+    let (mode, _) = mode_mark(a.prefs.mode)
+    setting(mut v, "mode", "Permissions", true) { mut v => choose(mut v, a, "pick", "Usual permissions", mode, T1, Menu { kind: .UsualMode, group }, w - 170.0) }
+    heading(mut v, "h2", "Networks")
+    let all: Vec<Network> = if a.server.is_empty() || a.networks.any({ x => x.server == a.server }) { [] } else { [Network { server: a.server.clone(), name: network_name(a.server) }] }
+    for x in a.networks { all.push(x.clone()) }
+    for x in all {
+        let on = x.server == a.server
+        press(mut v, "network-${x.server}", "${x.name}, ${x.server}", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, if on { .None } else { .Some(.PickNetwork { server: x.server.clone() }) }) { mut v =>
+            if on { icon(mut v, a, "on", "check", 16.0, GOOD) } else { v.spacer("off", px(16.0), px(1.0)) }
+            let name_w = std.num.min(text_w(mut v, x.name), w * 0.5)
+            line(mut v, "n", x.name, name_w)
+            line(mut v, "s", x.server, w - 60.0 - name_w, T2, 12.0)
+        }
+    }
+    if a.link != .Demo { v.row("add", ui.Box { w: .Fill, h: px(36.0), align: .Center }) { mut v => quiet(mut v, "b", "+ Add network", .AddServer) } }
+    if a.has_token || !a.world.user.is_empty() { setting(mut v, "who", if a.world.user.is_empty() { "Signed in" } else { "Signed in as ${a.world.user}" }, a.has_token) { mut v => if a.has_token { sign_out(mut v) } } }
+    v.spacer("g4", px(1.0), px(GROUP_GAP))
+    folded(a, mut v, "shortcuts", "Keyboard shortcuts") { mut v => for (key, what) in SHORTCUTS { setting(mut v, "k-$what", what, false) { mut v => say(mut v, "v", a.keys(key), T2, 12.0) } } }
+    if !a.put_away("").is_empty() { folded(a, mut v, "archived", "Archived") { mut v => put_away_rows(a, mut v, "", w) } }
+}
+/// A heading that opens and closes what is under it.
+fn folded(a: App, mut v: ui.View<Msg>, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    let open = a.opened.contains(key)
+    press(mut v, key, name, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, open, .Some(.Unfold { key: key.clone() })) { mut v => { say(mut v, "t", name, T1, 15.0, SANS_SEMIBOLD); icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE) } }
+    if open { body(mut v) }
+}
+
+// --- Groups ---
+
+fn group_part(a: App, mut v: ui.View<Msg>, w: f32) {
+    heading(mut v, "h", "Your Groups", true)
+    for g in a.home_groups() {
+        v.row("mine-${g.name}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_mark(mut v, a, "mark", Mark { name: if g.name == YOU { "user" } else { "users" } })
+            line(mut v, "n", g.name, w * 0.5, T1, 13.0, SANS_MEDIUM)
+            v.space()
+            let people = match a.world.groups.find({ x => x.name == g.name }) { .Some(x) => x.members.len(), .None => 0 }
+            if people > 0 { say(mut v, "p", counted(people, "person", "people"), T2, 12.0) }
+            if g.read_only { icon(mut v, a, "lock", "lock-simple", 12.0, T2); say(mut v, "r", "Read only", T2, 12.0) }
+        }
+    }
+    people_settings(a, mut v, w)
+}

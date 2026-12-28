@@ -15,7 +15,7 @@ fn detail_in(a: App) -> ui.Id { view_in(a).child("page").child("detail").child("
 
 test "a widget that needs a Thing opens its page" {
     let a = service_app(REMINDERS)
-    send(mut a, .Pick { id: "ptc" })
+    send(mut a, .GoHome)
     tapped(mut a, "{\"ok\":true,\"open_thing\":\"rem\"}")
     assert a.areas[a.at].current() == .Some(ViewRef.Unit { thing: "rem" }) && a.shows_detail("rem") && a.notice.is_empty()
     // Beside a thread, the chat stays in sight.
@@ -44,69 +44,6 @@ test "a widget that needs a Thing opens it from its own page too" {
 test "every button of a widget that isn't set up counts as one" {
     for tap in ["retry", "choose_mac", "connect"] { assert needs_setup(node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"Connect Google to see your mail.\"},{\"type\":\"button\",\"title\":\"Go\",\"action\":\"$tap\"}]}")) }
     assert !needs_setup(node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"Connect Google to see your mail.\"},{\"type\":\"button\",\"title\":\"Go\",\"action\":\"open:1\"}]}"))
-}
-
-test "another computer in a unit file leaves the rest as it was" {
-    let one = with_device(REMINDERS, "mac-1") ?? ""
-    let v = toml.parse(one)?
-    // On top, and not in the table under it.
-    assert v.get_str("device") == .Some("mac-1") && v.get("helper") is .Some(helper) && helper.get_str("platform") == .Some("macos") && helper.get_str("device") is .None
-    assert one.contains("# Mine\n") && one.contains("code_file = \"service.ts\"\n") && one.contains("lists = [\"Home\"]\n") && one.contains("name = \"reminders\"\n")
-    let two = with_device(one, "mac \"2\"") ?? ""
-    assert toml.parse(two)?.get_str("device") == .Some("mac \"2\"") && !two.contains("mac-1") && two.contains("lists = [\"Home\"]\n")
-    assert with_device("", "m") is .Some(_) && with_device("a = [", "m") is .None
-}
-
-test "a service for a Mac offers the Macs of the person, and any other one every computer" {
-    assert platform_of(REMINDERS) == "macos" && platform_of("platform = \"linux\"\n") == "linux" && platform_of("").is_empty() && platform_of("a = [").is_empty()
-    let a = service_app(REMINDERS)
-    let t = a.world.things[a.world.thing_ix("rem") ?? 0].clone()
-    // The Mac Studio still waits to be let in.
-    assert [d.id.clone() for d in a.homes_for(t)] == ["macbook-air"]
-    t.toml = ""
-    assert [d.id.clone() for d in a.homes_for(t)] == ["linux-box", "macbook-air"]
-    for x in mut a.world.things { let was = x.machine.clone(); if x.id == "macbook-air" && was is .Some(m) { x.machine = .Some(Machine { is_owner: false, ..m.clone() }) } }
-    assert [d.id.clone() for d in a.homes_for(t)] == ["linux-box"]
-}
-
-test "picking a Mac saves it at once and keeps the config" {
-    let a = service_app(REMINDERS)
-    send(mut a, .OpenThing { id: "rem" })
-    assert place_of(a, detail_in(a).child("runner")) is .Some(_) && outline_of(a).contains("Choose a Mac")
-    a.todo = []
-    provide { ui.WindowHost } { host_press(mut a, detail_in(a).child("runner").child("pick")) }
-    let rows = a.menu_choices()
-    assert rows.len() == 1 && rows[0].label == "MacBook Air" && rows[0].note == "Online" && !rows[0].on
-    let .Some(pick) = rows[0].msg.clone() else { assert false; return }
-    send(mut a, pick)
-    assert a.menu is .None && a.todo.len() == 1 && a.todo[0] is .Core { action, id, body } && action == RUN_ON && id == "rem"
-    let body = std.json.Value.parse(sent(a))?
-    assert text_at(body, "action") == "thing.save" && text_at(body, "id") == "rem" && number_at(body, "revision") == .Some(4)
-    let saved = toml.parse(text_at(body, "toml"))?
-    assert saved.get_str("device") == .Some("macbook-air") && saved.get_str("code_file") == .Some("service.ts") && saved.get("helper") is .Some(_)
-    // It shows right away, and the page stays the page.
-    assert a.shows_detail("rem") && a.world.things[a.world.thing_ix("rem") ?? 0].device == "macbook-air" && a.menu_choices().is_empty()
-    take_action(mut a, RUN_ON, "rem", 200, "{\"ok\":true}")
-    assert a.shows_detail("rem") && a.placing.is_empty() && a.units[a.unit_ix("rem") ?? 0].problem.is_empty()
-    // The same one again is no change.
-    a.todo = []
-    send(mut a, .RunOn { thing: "rem", device: "macbook-air" })
-    assert a.todo.is_empty()
-}
-
-test "a Mac that Core refuses says why on the page" {
-    let a = service_app(REMINDERS)
-    send(mut a, .OpenThing { id: "rem" })
-    send(mut a, .RunOn { thing: "rem", device: "macbook-air" })
-    take_action(mut a, RUN_ON, "rem", 409, "{\"error\":\"Someone else changed this.\"}")
-    assert a.placing.is_empty() && a.units[a.unit_ix("rem") ?? 0].problem == "Someone else changed this." && a.shows_detail("rem")
-}
-
-test "without a Mac, a service for one asks to connect it" {
-    let a = service_app(REMINDERS)
-    a.world.devices.retain({ d => d.os != "macos" })
-    send(mut a, .OpenThing { id: "rem" })
-    assert place_of(a, detail_in(a).child("runner").child("connect")) is .Some(_) && outline_of(a).contains("Connect a Mac")
 }
 
 // --- Google ---
@@ -177,7 +114,7 @@ test "a secret never goes over an open network, and doesn't wait out of sight" {
     a.insert(.GoogleSecret { thing: "goo" }, "x")
     send(mut a, .GoogleSave { thing: "goo" })
     assert a.todo.is_empty() && a.google.problem.contains("https")
-    send(mut a, .Pick { id: "ptc" })
+    send(mut a, .GoHome)
     assert a.google.secret.text.is_empty()
 }
 

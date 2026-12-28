@@ -22,22 +22,12 @@ pub fn App.keep(a: App) -> str {
     let codes = ["{\"dir\":${quoted(d.dir)},\"file\":${quoted(d.file)},\"text\":${quoted(d.code.text)},\"base\":${quoted(d.base)},\"at\":${d.code.at}}" for d in a.repos if d.is_dirty()]
     let blood = ["{\"key\":${t.key},\"thing\":${quoted(t.thing)}}" for t in a.blood]
     let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)},\"device\":${quoted(t.far.device)}}" for t in a.terms]
-    let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
-    let setups = ["{\"workspace\":${quoted(x.workspace)},\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)},\"mode\":${quoted(x.mode)},\"device\":${quoted(x.device)},\"cwd\":${quoted(x.cwd)}}" for x in a.setups]
     let recalls = ["{\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)}}" for x in a.recalls]
     let recent = ["{\"device\":${quoted(x.0)},\"path\":${quoted(x.1)}}" for x in a.recent]
     let told = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"asked\":${quoted(x.asked)},\"text\":${quoted(x.text)}}" for x in a.told]
-    // A new thread that Core doesn't have yet only counts once something is written in it.
-    let fresh = "null"
-    let empty = ""
-    if a.fresh is .Some(f) {
-        if a.chat_ix(f.id) is .Some(c) && !a.chats[c].draft.text.is_empty() {
-            fresh = "{\"id\":${quoted(f.id)},\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"mode\":${quoted(f.mode)},\"cwd\":${quoted(f.cwd)},\"worktree\":${f.worktree}}"
-        } else { empty = f.id.clone() }
-    }
-    let areas = ["{\"owner\":${quoted(x.owner)},\"workspace\":${quoted(x.workspace)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
+    let areas = ["{\"owner\":${quoted(x.owner)},\"workspace\":${quoted(x.workspace)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas]
     let cuts = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"text\":${quoted(x.text)}}" for x in a.cuts]
-    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"space\":${quoted(a.space)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"rail\":${a.rail},\"unfolded\":${list_of([quoted(x) for x in a.unfolded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"recalls\":${list_of(recalls)},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"codes\":${list_of(codes)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"group\":${quoted(a.group)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"recalls\":${list_of(recalls)},\"told\":${list_of(told)},\"areas\":${list_of(areas)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"codes\":${list_of(codes)},\"recent\":${list_of(recent)}}\n"
 }
 
 fn PaneNode.keep(n: PaneNode) -> str {
@@ -50,7 +40,7 @@ fn PaneNode.keep(n: PaneNode) -> str {
 fn ViewRef.keep(r: ViewRef) -> str {
     let (kind, at) = match r {
         .Chat { thread } => ("chat", thread.clone()), .BloodUi { key } => ("blood", "$key"), .Diff { repo } => ("code", repo.clone()), .Terminal { id } => ("terminal", id.clone())
-        .Things { workspace } => ("things", workspace.clone()), .Unit { thing } => ("unit", thing.clone()), .Settings => ("settings", ""), .Archived { id } => ("archived", id.clone())
+        .Home => ("home", ""), .Unit { thing } => ("unit", thing.clone()), .Settings => ("settings", ""), .Archived { id } => ("archived", id.clone())
     }
     "\"view\":${quoted(kind)},\"at\":${quoted(at)}"
 }
@@ -59,7 +49,7 @@ fn read_view(v: std.json.Value) -> Option<ViewRef> {
     let at = text_at(v, "at")
     match text_at(v, "view") {
         "chat" => .Some(.Chat { thread: at }), "blood" => .Some(.BloodUi { key: std.num.parse_u64(at) ?? 0 }), "code" => .Some(.Diff { repo: at }), "terminal" => .Some(.Terminal { id: at })
-        "things" => .Some(.Things { workspace: at }), "unit" => .Some(.Unit { thing: at }), "settings" => .Some(.Settings), "archived" => .Some(.Archived { id: at }), _ => .None
+        "home" => .Some(.Home), "unit" => .Some(.Unit { thing: at }), "settings" => .Some(.Settings), "archived" => .Some(.Archived { id: at }), _ => .None
     }
 }
 
@@ -111,25 +101,13 @@ pub fn App.restore(mut a: App, text: str) {
     let areas: Vec<Area> = []
     if v.get_first_view("areas") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(row) && read_area(row) is .Some(x) { if areas.find_index({ y => y.owner == x.owner }) is .None { areas.push(x.clone()) } } } }
     a.next_key = std.num.max(a.next_key, count_at(v, "next"))
-    a.rail = flag_at(v, "rail")
-    a.unfolded = [x.clone() for x in words_at(v, "unfolded") if a.world.workspace_ix(x) is .Some(_)]
-    a.archived_open = [x.clone() for x in words_at(v, "archived") if a.world.workspace_ix(x) is .Some(_)]
     a.finished = words_at(v, "finished")
     a.halted = words_at(v, "halted")
-    a.deleted = each(v, "deleted", |x| Gone { id: text_at(x, "id"), workspace: text_at(x, "workspace"), title: text_at(x, "title"), at: count_at(x, "at") })
-    a.setups = each(v, "setups", |x| Setup { workspace: text_at(x, "workspace"), driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort"), mode: mode_now(text_at(x, "mode")), device: text_at(x, "device"), cwd: text_at(x, "cwd") })
     a.recalls = each(v, "recalls", |x| Recall { driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort") })
     a.told = each(v, "told", |x| Told { thread: text_at(x, "thread"), after: text_at(x, "after"), asked: text_at(x, "asked"), text: text_at(x, "text") })
     a.cuts = each(v, "cuts", |x| Cut { thread: text_at(x, "thread"), after: text_at(x, "after"), text: text_at(x, "text") })
     a.recent = each(v, "recent", |x| (text_at(x, "device"), text_at(x, "path")))
     for c in each(v, "chats", |x| (text_at(x, "thread"), text_at(x, "text"))) { a.chats.push(Chat { thread: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
-    if v.get_first_view("fresh") is .Some(f) && f.is_object() && a.world.workspace_ix(text_at(f, "workspace")) is .Some(_) {
-        let s = Thread { id: text_at(f, "id"), workspace: text_at(f, "workspace"), title: NEW_TITLE.clone(), driver: text_at(f, "driver"), device: text_at(f, "device"), model: text_at(f, "model"), effort: text_at(f, "effort"), mode: mode_now(text_at(f, "mode")), cwd: text_at(f, "cwd"), worktree: flag_at(f, "worktree"), updated_at: a.now }
-        a.world.threads.push(s.clone())
-        a.fresh = .Some(move s)
-        // Nothing asks Core for it any more, so the first message does.
-        a.fresh_failed = true
-    }
     a.chats.retain({ c => a.world.thread_ix(c.thread) is .Some(_) })
     for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw"), version: text_at(x, "version"), file: flag_at(x, "file"), name: text_at(x, "name") }) {
         if a.world.thing_ix(u.thing) is .Some(i) { a.units.push(if a.world.things[i].kind == "file" { Unit { file: true, raw: false, note: if u.raw { u.edit.clone() } else { u.note.clone() }, ..u.clone() } } else { Unit { file: false, ..u.clone() } }) } else if u.is_dirty() { a.units.push(Unit { gone: true, ..u.clone() }) }
@@ -141,7 +119,7 @@ pub fn App.restore(mut a: App, text: str) {
     }
     for (id, dir, device) in each(v, "terms", |x| (text_at(x, "id"), text_at(x, "dir"), text_at(x, "device"))) { a.make_term(id, dir, device) }
     for (key, thing) in each(v, "blood", |x| (count_at(x, "key"), text_at(x, "thing"))) {
-        if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].has_blood_ui && a.blood_ix(key) is .None { a.blood.push(BloodTab { key, thing: thing.clone() }) }
+        if (thing.starts_with(APP) || (a.world.thing_ix(thing) is .Some(i) && a.world.things[i].has_blood_ui)) && a.blood_ix(key) is .None { a.blood.push(BloodTab { key, thing: thing.clone() }) }
     }
     let screens = [t.key for t in a.blood]
     let shells = [t.id.clone() for t in a.terms]
@@ -151,7 +129,7 @@ pub fn App.restore(mut a: App, text: str) {
     let open = text_at(v, "open")
     a.at = a.area_ix(open) ?? 0
     a.workspace = text_at(v, "workspace")
-    a.space = text_at(v, "space")
-    a.follow_way()
+    let group = text_at(v, "group")
+    if !group.is_empty() { a.group = group }
     a.wants_keys = true
 }

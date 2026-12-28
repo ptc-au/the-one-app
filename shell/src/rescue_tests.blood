@@ -59,7 +59,6 @@ test "unsaved text outlives the workspace it was open in" {
     let a = live_app()
     let .Some(i) = a.world.thing_ix("skill") else { assert false; return }
     let home = a.world.things[i].workspace.clone()
-    send(mut a, .Pick { id: home.clone() })
     send(mut a, .EditThing { id: "skill" })
     send(mut a, .Raw { thing: "skill", on: true })
     a.insert(.Toml { thing: "skill" }, "my words ")
@@ -138,20 +137,6 @@ test "Send now ends the turn, and what waited goes after it" {
     assert first < then && chat_of(a, "s3").files.is_empty()
 }
 
-test "threads keep their places while the pointer is on the sidebar" {
-    let a = live_app()
-    let was = [a.world.threads[i].id.clone() for i in a.threads_in("one")]
-    assert was.len() > 1
-    let last = was[was.len() - 1].clone()
-    let _ = a.hold_rail(true)
-    let n = thread_at(a, last)
-    a.world.threads[n].updated_at = NOW + 5000
-    a.settle()
-    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")] == was
-    // Away from it, the newest is on top again.
-    assert a.hold_rail(false) && a.world.threads[a.threads_in("one")[0]].id == last
-}
-
 test "there is no plan mode any more, and nobody gets to do more than they could" {
     assert !MODES.to_vec().contains("plan") && mode_now("plan") == "approval-required" && mode_now("auto") == "auto"
     let w = World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"p\",\"mode\":\"plan\"}],\"catalog\":[{\"driver\":\"codex\",\"modes\":[\"auto\",\"plan\"]}]}")?
@@ -168,11 +153,6 @@ test "there is no plan mode any more, and nobody gets to do more than they could
     send(mut a, .Send { thread: "s3" })
     let said = sent(a)
     assert (said.find("thread.set") ?? 9999) < (said.find("thread.send") ?? 0) && said.contains("\"mode\":\"approval-required\"")
-    // What was kept with the old mode comes back with the new one.
-    a.setups = [Setup { workspace: "one", mode: "plan" }]
-    let kept = a.keep()
-    a.restore(kept)
-    assert a.setups[0].mode == "approval-required"
     // An agent that still sends a plan gets the same card as for anything else.
     assert always_label(Approval { id: "p", kind: "other", title: "ExitPlanMode", command: "", detail: "", tool: "ExitPlanMode" }) == "Allow all ExitPlanMode"
 }
@@ -303,7 +283,7 @@ test "a message from the search opens its chat right there" {
     let i = thread_at(a, "s3")
     a.world.threads[i].turns = [Turn { id: "m$n", role: if n % 2 == 0 { "user" } else { "assistant" }, text: "The zebra number $n" } for n in 0..12u64]
     a.world.threads[i].status = "idle"
-    send(mut a, .Pick { id: "one" })
+    send(mut a, .GoHome)
     a.settle()
     send(mut a, .Search { on: true })
     send(mut a, .Query { text: "zebra" })
@@ -331,42 +311,6 @@ test "a message from the search opens its chat right there" {
     send(mut b, .PickMessage { thread: "s3", message: "", words: "…zebra number 7", query: "zebra" })
     b.settle()
     assert chat_of(b, "s3").find_at == 7
-}
-
-test "a new thread starts like the last one in its workspace" {
-    let a = live_app()
-    let i = thread_at(a, "s3")
-    let s = a.world.threads[i].clone()
-    a.world.threads[i].cwd = "/work/x"
-    a.world.threads[i].mode = "ask"
-    a.note_setup("s3", true)
-    let at = a.setup_of(s.workspace)
-    assert at.driver == s.driver && at.mode == "ask" && at.cwd == "/work/x"
-    assert a.recent_folders(s.device)[0] == "/work/x" && a.setup_of("family").cwd.is_empty()
-    let b = again(a) { mut _w => () }
-    assert b.setup_of(s.workspace) == a.setup_of(s.workspace) && b.recent == a.recent
-}
-
-test "a role without the right to change things isn't offered it" {
-    let a = live_app()
-    assert a.may_change("one") && a.found("new space").any({ x => x.msg is .Name { .. } })
-    for role in ["viewer", "member"] {
-        let b = live_app()
-        for w in b.world.workspaces.clone() { as_role(mut b, w.id, role) }
-        assert !b.may_change("one")
-        for word in ["new", "delete", "rename"] { for x in b.found(word) { assert !((x.msg is .Name { kind, .. } && kind != SPACE) || x.msg is .DeleteThing { .. } || x.msg is .DeleteWorkspace { .. } || x.msg is .RenameThing { .. } || x.msg is .RenameWorkspace { .. }) } }
-    }
-}
-
-test "without a workspace the window says what to do" {
-    let a = live_app()
-    a.world.workspaces = []
-    a.world.threads = []
-    a.world.things = []
-    a.settle()
-    let page = view_of(a).child("page").child("things")
-    assert view_name(a, .Things { workspace: a.workspace.clone() }) == "Home"
-    assert place_of(a, page.child("t")) is .Some(_) && place_of(a, page.child("go").child("new")) is .Some(_)
 }
 
 test "only the ticked files are committed, and a file is only discarded after a yes" {
@@ -418,7 +362,7 @@ test "Ctrl+K finds the words inside threads without a Core, and with one that fo
         send(mut a, .Query { text: q.clone() })
         assert a.found(q).any({ x => x.title == a.world.threads[i].title })
     }
-    assert a.found("no such words here").is_empty()
+    assert a.found("no such words here").len() == 1 && a.found("no such words here")[0].msg is .AskAgent { .. }
     // Core's own results come first, and what only shows here is added to them.
     let b = live_app()
     send(mut b, .Search { on: true })
@@ -432,16 +376,15 @@ test "Ctrl+K finds the words inside threads without a Core, and with one that fo
 }
 
 test "a whole workspace that goes takes nothing with it that isn't saved" {
-    for live in [false, true] {
-        let a = if live { live_app() } else { demo_app() }
+    for a in [live_app(), demo_app()] {
+        let a = a.clone()
         send(mut a, .EditThing { id: "agents" })
         a.insert(.Note { thing: "agents" }, "Mine. ")
         send(mut a, .EditThing { id: "builds" })
         send(mut a, .PickThread { id: "s3" })
         let was = a.areas[a.at].owner.clone()
-        // From an older place of the same workspace, and from the one on screen.
-        send(mut a, .Pick { id: "one" })
-        if live { let left = [w.id.clone() for w in a.world.workspaces if !a.world.inside(w.id, "ptc")]; a.world.workspaces.retain({ w => left.contains(w.id) }); a.world.things.retain({ t => left.contains(t.workspace) }); a.world.threads.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
+        send(mut a, .GoHome)
+        let left = [w.id.clone() for w in a.world.workspaces if !a.world.inside(w.id, "ptc")]; a.world.workspaces.retain({ w => left.contains(w.id) }); a.world.things.retain({ t => left.contains(t.workspace) }); a.world.threads.retain({ s => left.contains(s.workspace) })
         a.settle()
         assert !was.is_empty() && a.world.workspace_ix("one") is .None
         let u = a.unit_ix("agents") ?? 99
@@ -456,7 +399,6 @@ test "a whole workspace that goes takes nothing with it that isn't saved" {
         let at = places(a, [id.child("gone"), id.child("edit")], draw_main)
         assert at[0].h > 20.0 && at[0].y + at[0].h <= at[1].y
         assert a.keep().contains("Mine. ")
-        if !live { a.world.pretend(node("{\"action\":\"thing.restore\",\"id\":\"ptc\"}"), NOW); a.settle(); assert a.world.workspace_ix("one") is .Some(_) && !a.is_gone("agents") && a.units[a.unit_ix("agents") ?? 0].is_dirty() }
     }
 }
 

@@ -99,6 +99,18 @@ test "Stop stays from the moment a message goes until Core knows better" {
     assert !is_on(c) && c.world.threads[thread_at(c, "s3")].error == "It is offline."
 }
 
+test "Stop stays when only the channels came, and Core still says idle after that" {
+    let a = just_sent()
+    a.settle()
+    next_look(mut a) { mut s => s.status = "idle" }
+    assert is_on(a)
+    a.settle()
+    a.settle()
+    a.now += 500
+    next_look(mut a) { mut s => { s.status = "idle"; s.turns.push(Turn { id: "where", role: "system", kind: "notice", text: "Running on MacBook Air", at: 0 }) } }
+    assert is_on(a) && !a.drop_begun()
+}
+
 test "a turn that never comes stops showing after four seconds, and at once with Stop" {
     let a = just_sent()
     next_look(mut a) { mut s => s.status = "idle" }
@@ -190,26 +202,12 @@ test "without a computer, a thread says what it waits for and where to connect o
     for p in a.pages { if p.thread == "s5" { for b in p.blocks { if b.kind is .Working { key = b.key.clone() } } } }
     let .Some(link) = place_of(a, (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block").child("working").child("connect")) else { assert false; return }
     assert link.w > 100.0
-    // The first Space says so too, and the pages of other workspaces don't repeat it.
-    for w in a.world.workspaces.clone() {
-        send(mut a, .Pick { id: w.id.clone() })
-        assert place_of(a, page_in(a, "things").child("connect")).is_some() == (w.id == "global")
-    }
 }
 
 /// The column of the page that shows, inside what scrolls.
+/// What is on the open page of Settings.
+fn part_in(a: App) -> ui.Id { (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("settings").child("roll").child("part-${a.part.icon()}").child("in") }
 fn page_in(a: App, scroll: str) -> ui.Id { (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child(scroll).child("in") }
-
-test "every page starts at the same height, also before there is a computer" {
-    let a = live_app()
-    send(mut a, .Pick { id: "one" })
-    let top = place_of(a, page_in(a, "things").child("head")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    assert top.y > 0.0
-    send(mut a, .Show { view: .Settings })
-    assert place_of(a, page_in(a, "settings").child("h1")) is .Some(r) && r.y == top.y && r.h == top.h
-    send(mut a, .OpenThing { id: "linux-box" })
-    assert place_of(a, page_in(a, "device").child("head")) is .Some(r) && r.y == top.y && r.h == top.h
-}
 
 test "without a computer there is nothing to stop, and an empty chat says what to do first" {
     let a = live_app()
@@ -262,9 +260,9 @@ test "a search marks the chip of a message that waits, and nothing beside it" {
 /// The Code page of a checkout with three changed files, in a pane `w` wide.
 fn code_page(w: f32, add: u64, del: u64) -> (App, ui.Id) {
     let a = live_app()
-    a.rail = false
     // It opens in the right half.
-    a.w = w * 2.0 + 1.0
+    // The channels are beside it when there is room for them.
+    a.w = if w * 2.0 + CHANNELS_W + 2.0 >= LIST_FROM { w * 2.0 + CHANNELS_W + 2.0 } else { w * 2.0 + 1.0 }
     send(mut a, .Show { view: .Diff { repo: "/r" } })
     let n = a.repo_ix("/r") ?? 0
     a.repos[n].files = [FileDiff { path: path.clone(), add, del, rows: [DiffRow { mark: '+', line: 1, text: "a" }] } for path in ["module_1.ts", "src/a_really_long_name_for_a_file.ts", "b.ts"]]
@@ -336,7 +334,6 @@ test "names under the message box are only cut when there is no room for them" {
     a.world.threads[i] = Thread { driver: "claude-code", model: "", effort: "", mode: "full-access", cwd: "", ..a.world.threads[i].clone() }
     // Nobody says which model it is, so there is only the agent to name.
     a.world.catalog = []
-    a.rail = false
     send(mut a, .PickThread { id: "s3" })
     let wide: f32 = 0.0
     for w in [1440.0f32, 293.0] {
@@ -650,15 +647,6 @@ test "each model is listed once, by the name people know" {
     assert mine.len() == 3 && mine[0].id == "claude-haiku-4-5-20251001" && mine[0].title == "Haiku 4.5"
 }
 
-test "threads are in the order they were last used, also for Alt and the arrows" {
-    let a = flat_app()
-    for s in mut a.world.threads { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
-    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")][0..3] == ["s2", "s5", "s1"]
-    assert [x.clone() for x in a.rail_threads() if a.world.threads[thread_at(a, x)].workspace == "one"][0..3] == ["s2", "s5", "s1"]
-    let r = places(a, [row_id("thread-s2"), row_id("thread-s5"), row_id("thread-s1")], draw_main)
-    assert r[0].h > 0.0 && r[0].y < r[1].y && r[1].y < r[2].y
-}
-
 test "a thread whose computer is gone waits, and doesn't work" {
     let a = live_app()
     let s = a.world.threads[thread_at(a, "s5")].clone()
@@ -684,10 +672,8 @@ test "what scrolls has a thumb, and the open change says its whole path" {
     provide { ui.WindowHost } { assert place_of(a, lines.child("path").child("t")) is .Some(r) && r.w > win.measure_text("a_really_long_name", 11.5, MONO, "") }
     let code = a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()
     let list = id.child("body").child("list")
-    a.rail = true
-    let tree = ui.key("root").child("frame").child("rail").child("list")
-    assert a.other_scrolls() == [tree.child("tree"), list.child("rows")]
-    for (at, holder) in [(code, lines.child("code")), (list.child("rows"), list), (tree.child("tree"), tree)] {
+    assert a.other_scrolls() == [channel_rows(), list.child("rows")]
+    for (at, holder) in [(code, lines.child("code")), (list.child("rows"), list), (channel_rows(), ui.key("root").child("channels").child("at").child("roll"))] {
         assert place_of(a, holder.child("bar").child("thumb")) is .None
         a.scrolls.push(Scrolled { id: at, top: 0.0, most: 900.0, view: 400.0, at_end: false })
         assert place_of(a, holder.child("bar").child("thumb")) is .Some(r) && r.w == 4.0
@@ -698,7 +684,7 @@ test "what scrolls has a thumb, and the open change says its whole path" {
     let edit = b.scroll_id(b.areas[b.at].focused) ?? ui.Id.none()
     b.scrolls.push(Scrolled { id: edit, top: 0.0, most: 900.0, view: 400.0, at_end: false })
     assert place_of(b, (b.areas[b.at].view_id(b.areas[b.at].focused) ?? ui.Id.none()).child("edit").child("bar").child("thumb")) is .Some(_)
-    for (view, key) in [(ViewRef.Things { workspace: "one" }, "things"), (ViewRef.Unit { thing: "linux-box" }, "device"), (ViewRef.Settings, "settings")] {
+    for (view, key) in [(ViewRef.Unit { thing: "linux-box" }, "device"), ] {
         let c = live_app()
         send(mut c, .Show { view: view.clone() })
         let page = (c.areas[c.at].view_id(c.areas[c.at].focused) ?? ui.Id.none()).child("page")
@@ -714,24 +700,6 @@ test "the word Skip ends where the text above it does" {
     assert s[1].w > 0.0 && (s[1].x + s[1].w - QUIET_PAD - s[0].x - s[0].w).abs() < 1.0
 }
 
-/// Whether the page of a workspace says that nothing is in it.
-fn says_none(mut a: App, id: str) -> bool { send(mut a, .Pick { id: id.clone() }); place_of(a, page_in(a, "things").child("inside").child("none").child("t")) is .Some(_) }
-
-test "only an empty workspace says that nothing is in it" {
-    let a = live_app()
-    a.world.widgets = []
-    a.world.things = []
-    // Its threads are on the page, so that is never a blank one.
-    assert !says_none(mut a, "one") && place_of(a, page_in(a, "things").child("here").child("row-s1")) is .Some(_)
-    // Workspaces in it count too.
-    let top = a.world.workspaces.find_index({ w => a.world.workspaces.find_index({ x => x.parent == w.id }) is .Some(_) })
-    if top is .Some(i) { assert !says_none(mut a, a.world.workspaces[i].id.clone()) }
-    a.world.threads = []
-    a.world.workspaces.retain({ w => w.id == "one" })
-    a.settle()
-    assert says_none(mut a, "one")
-}
-
 test "the search finds words inside threads and Things" {
     let a = live_app()
     send(mut a, .Search { on: true })
@@ -745,9 +713,9 @@ test "the search finds words inside threads and Things" {
     let answer = "{\"results\":[{\"kind\":\"message\",\"id\":\"s3\",\"title\":\"Cut memory\",\"workspace\":\"One\",\"snippet\":\"be concise please\"},{\"kind\":\"message\",\"id\":\"s3\",\"title\":\"Cut memory\",\"snippet\":\"concise again\"},{\"kind\":\"thing\",\"id\":\"skill\",\"title\":\"ship\",\"snippet\":\"Be concise.\"},{\"kind\":\"thing\",\"id\":\"gone\",\"title\":\"Gone\",\"snippet\":\"\"}]}"
     // An answer to something else that was typed before doesn't count.
     a.took_search("conc", 200, answer)
-    assert a.found("concise").is_empty()
+    assert a.found("concise").len() == 1
     a.took_search("concise", 200, answer)
-    assert !a.is_searching() && [(x.title.clone(), x.note.clone()) for x in a.found("concise")] == [("Cut memory", "be concise please"), ("ship", "Be concise.")]
+    assert !a.is_searching() && [(x.title.clone(), x.note.clone()) for x in a.found("concise") if !(x.msg is .AskAgent { .. })] == [("Cut memory", "be concise please"), ("ship", "Be concise.")]
     send(mut a, .Run { i: 0 })
     assert a.areas[a.at].owner == "s3" && a.palette is .None
     // A server that can't do it yet: the names are still found.

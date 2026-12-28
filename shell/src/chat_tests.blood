@@ -231,35 +231,20 @@ fn type_keys(mut a: App, keys: Vec<(ui.KeyIn, ui.Mods)>, text: str) {
 }
 const CTRL: ui.Mods = ui.Mods { cmd: true }
 
-test "a new thread has the keyboard at once, and Space goes into its message" {
-    let a = live_app()
-    type_keys(mut a, [(.Char { ch: 'n' }, CTRL)], "a")
-    let fresh = a.areas[a.at].owner.clone()
-    assert a.fresh is .Some(_) && a.chats[a.chat_ix(fresh) ?? 0].draft.text == "a"
-    let b = live_app()
-    type_keys(mut b, [(.Char { ch: 'n' }, CTRL), (.Space, ui.Mods {}), (.Space, ui.Mods {})], "b")
-    let made = b.areas[b.at].owner.clone()
-    assert b.chats[b.chat_ix(made) ?? 0].draft.text == "  b"
-    let asked: u64 = 0
-    for job in b.todo { if job is .Core { action, .. } && action == "thread.new" { asked += 1 } }
-    assert asked == 1
-}
-
 test "the shortcuts" {
-    let a = flat_app()
-    type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
-    assert !a.rail
-    type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
-    assert a.rail
+    let a = live_app()
+    a.demo_feed()
     type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
     assert views_here(a) == "[settings]"
     // To what was open before.
     type_keys(mut a, [(.Tab, CTRL)], "")
     assert views_here(a) == "[s1]"
-    type_keys(mut a, [(.Char { ch: '3' }, CTRL)], "")
-    assert a.space == "family"
-    type_keys(mut a, [(.Char { ch: '5' }, CTRL)], "")
-    assert a.space == "one" && views_here(a) == "[s1]"
+    // A number is one of the Groups in the switcher.
+    type_keys(mut a, [(.Char { ch: '2' }, CTRL)], "")
+    assert a.shown_group() == "Family" && views_here(a) == "[home]"
+    type_keys(mut a, [(.Char { ch: '1' }, CTRL)], "")
+    assert a.shown_group() == YOU
+    send(mut a, .PickThread { id: "s1" })
     type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
     type_keys(mut a, [(.Char { ch: 'w' }, CTRL)], "")
     assert views_here(a) == "[s1]"
@@ -290,11 +275,11 @@ test "Escape closes what is on top first" {
 
 test "Search finds threads, workspaces, Things and actions" {
     let a = live_app()
-    for (query, want) in [("windows mem", "Cut memory on Windows"), ("sett", "Settings"), ("claims", "Claims"), ("signing key", "Signing key"), ("split", "Split right")] {
+    for (query, want) in [("windows mem", "Cut memory on Windows"), ("sett", "Settings"), ("claims", "claims"), ("signing key", "Signing key"), ("split", "Split right")] {
         let found = a.found(query)
         assert !found.is_empty() && found[0].title == want
     }
-    assert a.found("nothing like this").is_empty() && a.found("")[0].msg is .PickThread { .. }
+    assert a.found("nothing like this").len() == 1 && a.found("nothing like this")[0].msg is .AskAgent { .. } && a.found("")[0].msg is .PickThread { .. }
     // Ctrl+K, a few letters, Enter.
     let win = ui.Window.headless(.Dark)
     let scene = ui.Scene.open<Msg>(8192, a.w, a.h)

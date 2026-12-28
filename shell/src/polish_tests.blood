@@ -21,22 +21,6 @@ fn thing_name(page: ui.Id, id: str) -> ui.Id { page.child("here").child("row-$id
 
 fn thing_mark_of(page: ui.Id, id: str) -> ui.Id { page.child("here").child("row-$id").child("open").child("face").child("mark") }
 
-test "the names of workspaces and the marks of threads and Things share one left edge" {
-    let a = flat_app()
-    send(mut a, .Pick { id: "one" })
-    let ids: Vec<ui.Id> = [row_id("thing-term").child("open").child("face").child("mark"), row_id("thing-repo").child("open").child("face").child("mark"), row_id("thread-s1").child("open").child("face").child("mark")]
-    for r in places(a, ids, draw_main) { assert r.x == 8.0 + ROW_PAD }
-    for id in ["thing-term", "thing-repo"] { assert places(a, [row_id(id).child("open").child("face").child("name")], draw_main)[0].x == 8.0 + ROW_PAD + MARK_W + MARK_GAP }
-    // On the page of a folder the marks start where its name does, and the names under each other.
-    a = live_app()
-    send(mut a, .Pick { id: "one" })
-    let page = page_in(a, "things")
-    let at = places(a, [page.child("head").child("name"), thing_mark_of(page, "s1"), thing_mark_of(page, "repo"), thing_mark_of(page, "term")], draw_main)
-    for r in at { assert r.x > 0.0 && r.x == at[0].x }
-    let names = places(a, [thing_name(page, "s1"), thing_name(page, "repo"), thing_name(page, "term")], draw_main)
-    for r in names { assert r.x == at[0].x + MARK_W + MARK_GAP }
-}
-
 test "the command of an approval never shows part of a line" {
     for room in 40..900 {
         let rows = well_rows(1000, room.to_f32())

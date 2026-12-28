@@ -12,7 +12,8 @@ namespace one.shell
     /// `repo` is the folder of the checkout.
     Diff { repo: str }
     Terminal { id: str }
-    Things { workspace: str }
+    /// The Home Screen.
+    Home
     Unit { thing: str }
     /// Something in the archive, to look at before it is brought back.
     Archived { id: str }

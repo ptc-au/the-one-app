@@ -1,4 +1,4 @@
-/// `one-shell`: the One App's window. It draws the tree, threads and devices natively.
+/// `one-shell`: the One App's window. It draws Home, the Agent and Settings natively.
 namespace one.shell
 
 struct Args {
@@ -7,7 +7,7 @@ struct Args {
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--view home|things|unit|share|thread|code|device|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--view home|library|agent|app|unit|share|code|device|settings|plugin|accounts|usual|groups] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -39,13 +39,14 @@ fn read_args(words: Vec<str>) -> Args {
 
 fn App.look_at(mut a: App, args: Args) {
     let cmds = ui.Cmds.new<Msg>()
+    if args.demo { a.demo_feed() }
     match args.view {
         "unit" => {
             let id = ""
             for t in a.world.things { if t.kind == "server-service" && (id.is_empty() || t.workspace == a.workspace) { id = t.id.clone() } }
             if !id.is_empty() { a.update(.EditThing { id }, mut cmds) }
         }
-        "share" => { let target = a.areas[a.at].owner.clone(); a.update(.Share { target }, mut cmds) }
+        "share" => { a.go_agent(); let target = a.here_thread(); a.update(.Share { target }, mut cmds) }
         "code" => {
             let repo = if args.repo.is_empty() { a.code_dir() } else { a.dir.clone() }
             a.update(.Show { view: .Diff { repo } }, mut cmds)
@@ -53,10 +54,15 @@ fn App.look_at(mut a: App, args: Args) {
             a.areas[a.at].open(term, .Some(.Vertical))
             a.wants_keys = true
         }
-        "thread" => { let id = a.liveliest(); a.update(.PickThread { id }, mut cmds) }
+        "agent" => a.update(.GoAgent, mut cmds)
         "device" => { let id = ""; for t in a.world.things { if t.kind == DEVICE && (id.is_empty() || t.asks()) { id = t.id.clone() } }; if !id.is_empty() { a.update(.OpenThing { id }, mut cmds) } }
-        "home" => { let id = if a.space.is_empty() { a.world.home() } else { a.space.clone() }; a.update(.Pick { id }, mut cmds) }
-        "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
+        "home" => a.update(.GoHome, mut cmds)
+        "app" => a.update(.OpenTile { id: "ptc/claims" }, mut cmds)
+        "accounts" => a.update(.Section { part: .Accounts }, mut cmds)
+        "usual" => a.update(.Section { part: .Agent }, mut cmds)
+        "groups" => a.update(.Section { part: .Groups }, mut cmds)
+        "plugin" => { a.update(.OpenPlugin { id: "PTC:ptc/claims" }, mut cmds); if args.demo { a.demo_feed() }; a.update(.PreviewPlugin { branch: DEMO_BRANCH }, mut cmds) }
+        "library" => a.update(.Library { on: true }, mut cmds)
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
     }
@@ -117,8 +123,8 @@ fn run(args: Args) -> u8
     let answers = std.sync.Channel.new<Answer>(64)
     // Another computer can take long to answer, and the chats don't wait for that.
     let far_jobs = std.sync.Channel.new<Job>(64)
-    // And neither does anything wait for a website that is slow to give its icon.
-    let icon_jobs = std.sync.Channel.new<Job>(8)
+    // And neither does anything wait for a website that is slow to give its icon, or for a widget.
+    let icon_jobs = std.sync.Channel.new<Job>(64)
     // What is new at Core, which it may take 20 seconds to say.
     let news = std.sync.Channel.new<Job>(8)
     let repos = std.sync.Channel.new<RepoAsk>(64)
@@ -289,7 +295,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         let keys = keyboard(mut r, win)
         if keys != app.keys { app.keys_moved(keys); changed = true }
         let (x, y) = pointer(mut r, win)
-        if app.hold_rail(win == .Main && app.rail && x >= 0.0 && x < RAIL_W && y >= 0.0) { changed = true }
 
         // Core.
         loop {
@@ -302,7 +307,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         if posts > 0 { continue }
                         // What is open is written down first, for when the same person signs in again.
                         if ans.status == 401 && keeps && app.link != .Connecting { keep_state(app, mut kept) }
-                        if take_snapshot(mut app, ans, mut watch.since) { changed = true }
+                        if take_snapshot(mut app, ans, mut watch.since) { changed = true; app.feeds.is_news() }
                         watch.plan(now, ans.etag, had, app.link == .Live, if app.is_live() { LIVE_NS } else if app.is_working() { WORK_NS } else { REST_NS })
                         continue
                     }
@@ -324,6 +329,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         continue
                     }
                     changed = true
+                    if ans.job is .Fetch { ask } { app.heard(ask.key, ans.status, ans.text); if !(ask.how is .Get) && !ask.slow { watch.hurry() }; continue }
                     if ans.job is .SignOut {
                         if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
                             drop_token(app.server)
@@ -408,6 +414,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             match icon_jobs.try_send(.Favicon { thing: thing.clone(), url: url.clone(), side }) { .Ok(_) => app.favicon_asked(thing, url), .Err(_) => () }
         }
 
+        if win == .Main && !app.signed_out { app.feeds_due() }
+
         let hops: Vec<Hop> = []
         let row: Option<(f32, f32)> = .None
         // What the last messages asked for.
@@ -421,16 +429,23 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         if action == "file.read" { app.file_read(id, demo_file(id), "demo"); continue }
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
-                            "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
-                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
+                            "channel.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
                             "auth.connect-code" => if id == TO_CONNECT { "one-v2 device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()
                     }
                     .Lost | .Connecting => app.answered(action, id, NO_SERVER, "")
                 }
+                .Fetch { ask } => match app.link {
+                    .Demo => { let (status, text) = app.demo_answer(ask); app.heard(ask.key, status, text) }
+                    // A widget may have to wait for its Plugin to start, and nothing else waits for that.
+                    .Live => match (if ask.slow { icon_jobs.try_send(.Fetch { ask: ask.clone() }) } else { far_jobs.try_send(.Fetch { ask: ask.clone() }) }) { .Ok(_) => (), .Err(_) => app.heard(ask.key, 503, "{\"error\":\"The server is busy. Try again.\"}") }
+                    .Lost | .Connecting => app.heard(ask.key, 0, "")
+                }
+                .Chrome { url } => if !open_chrome(url, app.is_mac) { app.todo.push(.OpenOutside { url }) }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
-                .Repo { ask } => if app.is_sample() { app.repo_said(demo_repo(ask)) } else if far_thread(ask.repo).is_empty() { match (if ask.what is .Fetch { .. } { fetches.try_send(move ask) } else { repos.try_send(move ask) }) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
+                .SignPins { pins } => app.sign_pins(pins, device_dir())
+                .Repo { ask } => if app.is_sample() { app.repo_said(demo_repo(ask)) } else if far_thread(ask.repo).is_empty() { match (if ask.what is .Fetch { .. } { fetches.try_send(move ask) } else { repos.try_send(move ask) }) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This channel works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .Retry => watch.restart()
                 .CloseFolder { device, path } => {
@@ -531,6 +546,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             app.blood[i].w = w.to_f32() / dots
             app.blood[i].h = h.to_f32() / dots
         }
+
+        for key in app.apps_due(blood.can_build()) { blood.open(mut app, key, now); changed = true }
 
         // Changes and terminals. Only the ones on screen are read or started.
         app.follow_repos(now)
@@ -670,6 +687,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             if app.is_live() { nap = std.num.min(nap, 501 - app.now % 500) } else { nap = std.num.min(nap, 60_001 - app.now % 60_000) }
             if due { nap = std.num.min(nap, 16) } else if app.has_term() { nap = std.num.min(nap, 500) }
             if !app.repos.is_empty() { nap = std.num.min(nap, 500) }
+            nap = std.num.min(nap, app.feeds.next_ms(app.now))
             if win == .Widgets && app.refused { nap = std.num.min(nap, 1000) }
             if !args.demo && !app.signed_out && !watch.is_out && posts == 0 { nap = std.num.min(nap, std.u64.saturating_sub(watch.next, now) / 1_000_000 + 1) }
         }
@@ -679,9 +697,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         if shooting {
             let old = now - begun
             let page_ready = true
-            for page in app.blood_pages() { if app.blood_ix(page.0) is .Some(i) && app.blood[i].stage != .Stopped && app.blood[i].frame.is_none() { page_ready = false } }
+            for page in app.blood_pages() { if app.blood_ix(page.0) is .Some(i) && app.blood[i].stage != .Stopped && app.blood[i].frame.is_none() && app.blood[i].tree is .None { page_ready = false } }
             let term_ready = !reading && (app.terms.is_empty() || old > 1_500_000_000)
-            if (looked && page_ready && term_ready && !app.awaits_favicon() && quiet >= 12) || old > SHOT_LIMIT_NS {
+            if (looked && page_ready && term_ready && !app.feeds.is_out() && !app.awaits_favicon() && quiet >= 12) || old > SHOT_LIMIT_NS {
                 let ok = false
                 let _ = r.with_window(win) { mut w => ok = w.screenshot(args.shot) }
                 if !ok || !page_ready { std.sys.Stdio.eprintln("one-shell: the picture could not be finished"); result = 1 }
@@ -724,8 +742,8 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
-        for side in [12u64, 16u64] {
-            if side == 12 && !drawn_small(name, rgb) { continue }
+        for side in [12u64, 16u64, 48u64] {
+            if (side == 12 && !drawn_small(name, rgb)) || (side == 48 && !drawn_large(name, rgb)) { continue }
             let key = "$name:$rgb:$side"
             if a.icons.contains(key) { continue }
             let dots = (side.to_f32() * a.scale).round().to_u64()
@@ -900,7 +918,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
     moved
 }
 
-/// Opens the app itself on the Home of its Space, from the window with only the widgets. It stays open when this one closes.
+/// Opens the app itself on the Home Screen, from the window with only the widgets. It stays open when this one closes.
 fn open_app(demo: bool) -> bool needs { std.sys.Process } {
     let own = std.sys.Process.self_path() ?? return false
     start_away(own, if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] })
@@ -912,6 +930,15 @@ fn start_device(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs, std
     for dir in places { if is_there("$dir/$DEVICE_PROGRAM") { return start_away("$dir/$DEVICE_PROGRAM", args) } }
     false
 }
+/// Opens a page in Chrome, where the person's passwords are. False when this computer has no Chrome.
+fn open_chrome(url: str, is_mac: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if is_mac { return is_there("/Applications/Google Chrome.app") && start_away("/usr/bin/open", ["-a", "Google Chrome", url.clone()]) }
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        for name in ["google-chrome", "google-chrome-stable"] { if !dir.is_empty() && is_there("$dir/$name") { return start_away("$dir/$name", [url.clone()]) } }
+    }
+    false
+}
+
 /// Starts a program that goes on without the Shell.
 fn start_away(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
     let cmd = std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }

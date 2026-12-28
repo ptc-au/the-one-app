@@ -1,465 +1,564 @@
-/// The Home of a Space: pages side by side, with the widgets, threads and Things that people want at hand. Until someone
-/// arranges it, it has the widgets and favorites of the Space.
+/// The Home Screen: the pages of the Group that is picked, side by side, with their widgets and apps, and the App Library.
+///
+/// What is on it comes from `GET /api/home`, which has the pages of every Group and the Dock of the person. A change shows at once and
+/// goes to Core as one `HomeEdit`, which is one commit there.
 namespace one.shell
 
-/// Something on a Home. `kind` is `widget`, `thing` or `thread`. `size` is `tile`, `tall` for half a page wide, or `wide` for all of it.
-@derive(Eq) pub struct HomeItem { id: str, kind: str = "", size: str = "" }
-@derive(Eq) pub struct HomePage { title: str = "", items: Vec<HomeItem> = [] }
+/// The Group of the person alone. Its Dock is the one that always shows.
+pub const YOU: str = "You"
 
-/// What Core takes at most.
-pub const HOME_PAGES: u64 = 12
-pub const HOME_ITEMS: u64 = 48
-/// How much of a Space without favorites is on its Home.
-const HOME_USUAL: u64 = 12
+/// A page has this many columns, and a cell and the room between two are this wide.
+const COLUMNS: u64 = 4
+const CELL: f32 = 83.0
+const CELL_GAP: f32 = 16.0
+const PAGE_W: f32 = 4.0 * CELL + 3.0 * CELL_GAP
+const PAGE_GAP: f32 = 56.0
+/// The bar with the Groups.
+const TOP_H: f32 = 56.0
+const APP_SIDE: f32 = 56.0
+const CARD_BG: u32 = 0x17171a
+const CARD_PAD: f32 = 14.0
+/// How often a widget asks for news at the most.
+const WIDGET_MS: u64 = 30_000
 
-pub fn HomeItem.key(x: HomeItem) -> str { "${x.kind}:${x.id}" }
-
-/// The pages in an answer of Core. What isn't there or can't be read is left out.
-pub fn home_in(v: std.json.Value, key: str) -> Vec<HomePage> {
-    each(v, key, |p| HomePage { title: text_at(p, "title"), items: [x.clone() for x in each(p, "items", |x| HomeItem { id: text_at(x, "id"), kind: text_at(x, "kind"), size: text_at(x, "size") }) if !x.id.is_empty()] })
-}
-pub fn home_json(pages: Vec<HomePage>) -> str {
-    list_of(["{\"title\":${quoted(p.title)},\"items\":${list_of(["{\"id\":${quoted(x.id)},\"kind\":${quoted(x.kind)},\"size\":${quoted(x.size)}}" for x in p.items])}}" for p in pages])
-}
+/// A widget as Core drew it last, in one size.
+pub struct HomeCard { id: str, size: str, layout: std.json.Value, problem: str = "" }
 
 // --- What is on it ---
 
-/// What an item of a Home is right now.
-@derive(Copy, Eq) pub enum Tile { Widget { i: u64 }, Thing { i: u64 }, Thread { i: u64 } }
-
-/// Nothing when it is gone, or went to another Space. A Thing that is a widget shows as one.
-pub fn App.home_tile(a: App, space: str, x: HomeItem) -> Option<Tile> {
-    if x.kind != "thread" && a.world.widgets.find_index({ w => w.id == x.id }) is .Some(i) {
-        if x.kind == "widget" || a.world.thing_ix(x.id) is .None || (a.world.thing_ix(x.id) is .Some(t) && a.world.things[t].kind == "widget") { return if a.world.inside(a.world.widgets[i].workspace, space) { .Some(.Widget { i }) } else { .None } }
-    }
-    if x.kind != "thing" && a.world.thread_ix(x.id) is .Some(i) { return if a.world.inside(a.world.threads[i].workspace, space) { .Some(.Thread { i }) } else { .None } }
-    if x.kind != "thread" && a.world.thing_ix(x.id) is .Some(i) { return if a.world.inside(a.thing_home(a.world.things[i]), space) { .Some(.Thing { i }) } else { .None } }
-    .None
+fn App.took_home(mut a: App, text: str) {
+    try { a.feeds.home = .Some(std.json.decode<one.core.plugins.HomePayload>(text)?) } catch { _ => { if a.feeds.ix(HOME_FEED) is .Some(i) { a.feeds.asked[i].problem = "The server sent a Home Screen that can't be read." } } }
 }
-
-/// The widgets of a Space and its folders. A copy at the top is left out while the widget itself is there too.
-fn App.home_widgets(a: App, space: str) -> Vec<u64> {
-    let all = [i for i in 0..a.world.widgets.len() if a.world.inside(a.world.widgets[i].workspace, space) && !a.world.needs_mac(i)]
-    [i for i in all if !all.any({ x => "$COPY${a.world.widgets[x].id}" == a.world.widgets[i].id })]
+/// The Groups that have a Home Screen, in their order.
+pub fn App.home_groups(a: App) -> Vec<one.core.plugins.HomeGroup> { match a.feeds.home { .Some(h) => h.groups.clone(), .None => [] } }
+/// The Group whose pages show: the one that was picked, or the first one there is.
+pub fn App.shown_group(a: App) -> str {
+    let all = a.home_groups()
+    if all.is_empty() || all.any({ g => g.name == a.group }) { a.group.clone() } else { all[0].name.clone() }
 }
-
-fn item_for(kind: str, id: str) -> HomeItem { HomeItem { id: id.clone(), kind: kind.clone(), size: match kind { "widget" => "wide", "thread" => "tall", _ => "tile" } } }
-
-/// The Home of a Space that nobody arranged yet: its widgets and its favorites, or what is right in it when it has none.
-pub fn App.usual_home(a: App, space: str) -> Vec<HomePage> {
-    let widgets = a.home_widgets(space)
-    let items: Vec<HomeItem> = []
-    for n in 0..widgets.len() {
-        // Two beside each other, and one that is left over takes the whole page.
-        let alone = widgets.len() % 2 == 1 && n + 1 == widgets.len()
-        items.push(HomeItem { size: if alone { "wide" } else { "tall" }, ..item_for("widget", a.world.widgets[widgets[n]].id) })
-    }
-    let is_card = [a.world.widgets[i].id.clone() for i in widgets]
-    let threads = [s.id.clone() for s in a.world.threads if s.favorite && a.world.inside(s.workspace, space)]
-    let things = [t.id.clone() for t in a.world.things if t.favorite && !is_card.contains(t.id) && a.world.inside(a.thing_home(t), space)]
-    if threads.is_empty() && things.is_empty() {
-        things = [a.world.things[i].id.clone() for i in a.things_in(space) if !is_card.contains(a.world.things[i].id)]
-        threads = [a.world.threads[i].id.clone() for i in a.threads_in(space) if !a.is_new(a.world.threads[i])]
-        threads.truncate(HOME_USUAL / 3)
-        things.truncate(HOME_USUAL - threads.len())
-    }
-    // Threads are as wide as widgets, so the small tiles come after both.
-    for id in threads { items.push(item_for("thread", id)) }
-    for id in things { items.push(item_for("thing", id)) }
-    items.truncate(HOME_ITEMS)
-    if items.is_empty() { [] } else { [HomePage { items: move items }] }
-}
-
-pub fn App.home_pages(a: App, space: str) -> Vec<HomePage> {
-    let .Some(i) = a.world.workspace_ix(space) else { return [] }
-    if a.world.workspaces[i].home.is_empty() { a.usual_home(space) } else { a.world.workspaces[i].home.clone() }
-}
-/// The page that has an item, and how that page calls it.
-pub fn App.home_place(a: App, id: str) -> Option<(u64, str)> {
-    let space = a.space_of(a.home_of(id))
-    let pages = a.home_pages(space)
-    for p in 0..pages.len() { for x in pages[p].items { if x.id == id && a.home_tile(space, x) is .Some(_) { return .Some((p, x.key())) } } }
-    .None
-}
-
-/// Everything in a Space that isn't on its Home yet.
-pub fn App.home_rest(a: App, space: str) -> Vec<HomeItem> {
-    let has: Vec<Tile> = []
-    for p in a.home_pages(space) { for x in p.items { if a.home_tile(space, x) is .Some(t) { has.push(t) } } }
-    let all = [item_for("widget", a.world.widgets[i].id) for i in a.home_widgets(space)]
-    for t in a.world.things { all.push(item_for("thing", t.id)) }
-    for s in a.world.threads { if !a.is_new(s) { all.push(item_for("thread", s.id)) } }
-    let out: Vec<HomeItem> = []
-    for x in all { if a.home_tile(space, x) is .Some(t) && !has.contains(t) { has.push(t); out.push(x.clone()) } }
+pub fn App.home_pages(a: App, group: str) -> Vec<one.core.plugins.HomePage> { match a.feeds.home { .Some(h) => [p.clone() for p in h.pages if p.group == group], .None => [] } }
+pub fn App.dock_tiles(a: App) -> Vec<one.core.plugins.HomeTile> { match a.feeds.home { .Some(h) => [t.clone() for t in h.dock if t.group == YOU], .None => [] } }
+/// Every app there is, once.
+pub fn App.home_apps(a: App) -> Vec<one.core.plugins.HomeTile> {
+    let out: Vec<one.core.plugins.HomeTile> = []
+    let .Some(h) = a.feeds.home else { return out }
+    for t in h.app_library { if !out.any({ x => x.id == t.id }) { out.push(t.clone()) } }
     out
+}
+/// Whether the person may change the Home of a Group.
+pub fn App.may_arrange(a: App, group: str) -> bool { a.home_groups().any({ g => g.name == group && !g.read_only }) }
+
+/// An app by its id, wherever it is on Home.
+fn App.app_tile(a: App, id: str) -> Option<one.core.plugins.HomeTile> {
+    let h = a.feeds.home.clone()?
+    for t in h.app_library { if t.id == id { return .Some(t.clone()) } }
+    for t in h.dock { if t.id == id && t.available { return .Some(t.clone()) } }
+    .None
+}
+/// What people call an app whose Plugin doesn't say it: the last word of its id.
+fn id_name(id: str) -> str { let parts = id.replace(":", "/").split("/"); capital(parts[parts.len() - 1].replace("-", " ")) }
+fn tile_name(t: one.core.plugins.HomeTile) -> str { if t.name.is_empty() { id_name(t.id) } else { t.name.clone() } }
+/// The name of an app from the id of what is open, which starts with `APP`.
+fn App.app_name(a: App, thing: str) -> str {
+    let id = if thing.starts_with(APP) { rest_of(thing, APP) } else { thing.clone() }
+    match a.app_tile(id) { .Some(t) => tile_name(t), .None => if id.is_empty() { "Item" } else { id_name(id) } }
 }
 
 // --- Changing it ---
 
-/// What can be done to a Home. `page` counts from 0, and `key` is what `HomeItem.key` gives.
-pub enum HomeAsk {
-    Edit { on: bool }, Undo, Reset, NewPage, RemovePage { page: u64 }, NamePage { page: u64 }
-    Add { page: u64, kind: str, id: str }, Remove { page: u64, key: str }, Size { page: u64, key: str, size: str }
-    /// To the end of another page. The one after the last is made for it.
-    Move { page: u64, key: str, to: u64 }
-    /// One place earlier or later on its page.
-    Shift { page: u64, key: str, later: bool }
+fn dock_ids(all: Vec<one.core.plugins.HomeTile>) -> Vec<str> { [t.id.clone() for t in all] }
+fn item_from(t: one.core.plugins.HomeTile) -> one.core.plugins.HomeItem {
+    if t.kind == "widget" { .Widget { id: t.id.clone(), size: match t.size { "large" => .Large, "medium" => .Medium, _ => .Small } } } else { .App { id: t.id.clone() } }
 }
+fn page_from(p: one.core.plugins.HomePage, items: Vec<one.core.plugins.HomeTile>) -> one.core.plugins.Page { one.core.plugins.Page { title: p.title.clone(), items: [item_from(t) for t in items] } }
 
-fn App.home_ask(mut a: App, space: str, move ask: HomeAsk, mut cmds: ui.Cmds<Msg>) {
-    a.menu = .None
-    if !a.may_change(space) { return }
-    let pages = a.home_pages(space)
-    let was = pages.clone()
-    match move ask {
-        .Edit { on } => {
-            a.home_past = []
-            a.home_edit = if on { space.clone() } else { "" }
-            if on { a.enter(space); return }
-            pages.retain({ p => !p.items.is_empty() })
-            if pages == was { return }
+/// What an item of an edit looks like until Core says it.
+fn tile_for(h: one.core.plugins.HomePayload, group: str, item: one.core.plugins.HomeItem) -> one.core.plugins.HomeTile {
+    let none = one.core.plugins.HomeTile { kind: "app", id: "", group: group.clone(), from_group: "", name: "", icon: "", size: "", url: "", available: false }
+    match item {
+        .App { id } => {
+            for t in h.app_library { if t.id == id { return one.core.plugins.HomeTile { group: group.clone(), ..t.clone() } } }
+            one.core.plugins.HomeTile { id: id.clone(), ..none }
         }
-        .Undo => { let before = a.home_past.pop() ?? return; a.save_home(space, before); return }
-        .Reset => {
-            if a.world.workspace_ix(space) is .Some(i) { a.home_was(space, a.world.workspaces[i].home.clone()) }
-            a.save_home(space, [])
-            return
-        }
-        .NewPage => { if !a.has_page_room(pages) { return }; pages.push(HomePage {}) }
-        .RemovePage { page } => { if page >= pages.len() { return }; let _ = pages.try_remove(page) }
-        .NamePage { page } => {
-            if page >= pages.len() { return }
-            a.naming = .Some(Naming { kind: HOME_PAGE, parent: space.clone(), place: "$page", name: pages[page].title.clone() })
-            cmds.focus(a.naming_field())
-            a.todo.push(.SelectAll { id: a.naming_field() })
-            return
-        }
-        .Add { page, kind, id } => {
-            if pages.is_empty() { pages.push(HomePage {}) }
-            if page >= pages.len() || !a.has_item_room(pages[page]) { return }
-            pages[page].items.push(item_for(kind, id))
-        }
-        .Remove { page, key } => { let .Some(n) = item_at(pages, page, key) else { return }; let _ = pages[page].items.try_remove(n) }
-        .Size { page, key, size } => { let .Some(n) = item_at(pages, page, key) else { return }; pages[page].items[n].size = size.clone() }
-        .Move { page, key, to } => {
-            let .Some(n) = item_at(pages, page, key) else { return }
-            if to == pages.len() { if !a.has_page_room(pages) { return }; pages.push(HomePage {}) }
-            if to > pages.len() || !a.has_item_room(pages[to]) { return }
-            let x = pages[page].items[n].clone()
-            let _ = pages[page].items.try_remove(n)
-            pages[to].items.push(x)
-        }
-        .Shift { page, key, later } => {
-            let .Some(n) = item_at(pages, page, key) else { return }
-            let .Some(to) = a.home_beside(space, pages[page], n, later) else { return }
-            let x = pages[page].items[n].clone()
-            pages[page].items[n] = pages[page].items[to].clone()
-            pages[page].items[to] = x
+        .Widget { id, size } => {
+            let shown = match size { .Small => "small", .Medium => "medium", .Large => "large" }
+            for w in h.widgets { if w.id == id { return one.core.plugins.HomeTile { kind: "widget", id: id.clone(), from_group: w.group.clone(), name: w.name.clone(), size: shown, available: w.sizes.contains(shown), ..none } } }
+            one.core.plugins.HomeTile { kind: "widget", id: id.clone(), size: shown, ..none }
         }
     }
-    a.home_was(space, was)
-    a.save_home(space, pages)
 }
 
-/// What Undo goes back to. A change from a row's menu, outside of Edit, has no Undo.
-fn App.home_was(mut a: App, space: str, move pages: Vec<HomePage>) { if a.home_edit == space { a.home_past.push(move pages) } }
-fn item_at(pages: Vec<HomePage>, page: u64, key: str) -> Option<u64> { if page < pages.len() { pages[page].items.find_index({ x => x.key() == key }) } else { .None } }
-/// The next item that shows, before or after the one at `n`.
-fn App.home_beside(a: App, space: str, p: HomePage, n: u64, later: bool) -> Option<u64> {
-    if later { for i in n + 1..p.items.len() { if a.home_tile(space, p.items[i]) is .Some(_) { return .Some(i) } } }
-    else { for i in 0..n { if a.home_tile(space, p.items[n - 1 - i]) is .Some(_) { return .Some(n - 1 - i) } } }
-    .None
-}
-fn App.has_page_room(mut a: App, pages: Vec<HomePage>) -> bool { let ok = pages.len() < HOME_PAGES; if !ok { a.notice = "Home can have $HOME_PAGES pages" }; ok }
-fn App.has_item_room(mut a: App, p: HomePage) -> bool { let ok = p.items.len() < HOME_ITEMS; if !ok { a.notice = "A page can have $HOME_ITEMS items" }; ok }
-
-/// The new name of a page was typed.
-fn App.name_page(mut a: App, space: str, page: str, name: str) {
-    a.naming = .None
-    a.wants_keys = true
-    let pages = a.home_pages(space)
-    let n = std.num.parse_u64(page) ?? return
-    if n >= pages.len() || pages[n].title == name { return }
-    a.home_was(space, pages.clone())
-    pages[n].title = name.clone()
-    a.save_home(space, pages)
-}
-
-/// Puts pages on the Home of a Space. It shows at once, and Core hears of it.
-fn App.save_home(mut a: App, space: str, pages: Vec<HomePage>) {
-    let .Some(i) = a.world.workspace_ix(space) else { return }
-    let was = a.world.workspaces[i].home.clone()
-    if was == pages { return }
-    a.old_homes.push((space.clone(), was))
-    a.world.workspaces[i].home = pages.clone()
-    a.core("workspace.home", space, ",\"pages\":${home_json(pages)}")
-}
-/// Core has the Home, or not. When not, the one from before comes back.
-fn App.home_done(mut a: App, space: str, ok: bool) {
-    let .Some(n) = a.old_homes.find_index({ x => x.0 == space }) else { return }
-    let (_, was) = a.old_homes.remove(n) ?? return
-    if ok { return }
-    // It was changed again since, so that stays for now. If Core refuses that too, it goes back to `was`.
-    if a.old_homes.find_index({ x => x.0 == space }) is .Some(next) { a.old_homes[next].1 = was; return }
-    if a.world.workspace_ix(space) is .Some(i) { a.world.workspaces[i].home = was }
-    a.home_past = []
-}
-
-// --- Its menus ---
-
-fn App.home_name(a: App, t: Tile) -> str { match t { .Widget { i } => widget_title(a.world.widgets[i].title), .Thing { i } => a.world.things[i].name.clone(), .Thread { i } => a.world.threads[i].title.clone() } }
-fn App.home_mark(a: App, t: Tile) -> Mark { match t { .Widget { .. } => thing_mark("widget", ""), .Thing { i } => a.world.things[i].mark(), .Thread { i } => driver_mark(a.world.threads[i].driver) } }
-
-/// What can go on a page. `m.tab` is the page.
-fn home_add_rows(a: App, m: Menu, mut out: Vec<Choice>) {
-    let query = a.menu_query.trim()
-    let hits: Vec<(u64, Choice)> = []
-    let last = ""
-    for x in a.home_rest(m.workspace) {
-        let .Some(t) = a.home_tile(m.workspace, x) else { continue }
-        let name = a.home_name(t)
-        let c = with_mark(a.home_mark(t), act(name, .Home { space: m.workspace.clone(), ask: .Add { page: m.tab, kind: x.kind.clone(), id: x.id.clone() } }))
-        if !query.is_empty() { hits.push((fit_of(query, name, match t { .Thing { i } => kind_label(a.world.things[i].kind), _ => capital(x.kind) }), c)); continue }
-        if x.kind != last { last = x.kind.clone(); out.push(Choice { label: match x.kind { "widget" => "Widgets", "thread" => "Threads", _ => "Things" }, head: true }) }
-        out.push(c)
+/// Makes a change the way Core will.
+pub fn change_home(mut h: one.core.plugins.HomePayload, group: str, edit: one.core.plugins.HomeEdit) {
+    match edit {
+        .SetDock { ids } => {
+            let now = [tile_for(h, group, .App { id: id.clone() }) for id in ids]
+            h.dock.retain({ t => t.group != group })
+            for t in now { h.dock.push(t.clone()) }
+        }
+        .SetPage { index, page } => {
+            let items = [tile_for(h, group, x) for x in page.items]
+            for p in mut h.pages { if p.group == group && p.index == index { p.title = page.title.clone(); p.items = items.clone() } }
+        }
+        .AddPage { index, page } => {
+            let items = [tile_for(h, group, x) for x in page.items]
+            for p in mut h.pages { if p.group == group && p.index >= index { p.index += 1 } }
+            h.pages.push(one.core.plugins.HomePage { group: group.clone(), index, title: page.title.clone(), items })
+            h.pages.sort_by({ x, y => x.index.cmp(y.index) })
+        }
+        .RemovePage { index } => {
+            h.pages.retain({ p => p.group != group || p.index != index })
+            for p in mut h.pages { if p.group == group && p.index > index { p.index -= 1 } }
+        }
     }
-    best_first(hits, mut out)
-    if out.is_empty() { out.push(Choice { label: if query.is_empty() { "Everything is on Home" } else { "Nothing found" } }) }
 }
 
-fn on_home(space: str, move ask: HomeAsk) -> Msg { .Home { space: space.clone(), ask } }
-
-/// What can be done with an item while Home is edited. `m.tab` is its page, and `m.about` its key.
-fn home_item_rows(a: App, m: Menu, mut out: Vec<Choice>) {
-    let space = m.workspace
-    let pages = a.home_pages(space)
-    let .Some(n) = item_at(pages, m.tab, m.about) else { return }
-    let x = pages[m.tab].items[n]
-    let is_widget = a.home_tile(space, x) is .Some(.Widget { .. })
-    let size = if x.size == "wide" || x.size == "tall" { x.size.clone() } else if is_widget { "tall" } else { "tile" }
-    out.push(Choice { label: "Size", head: true })
-    for (id, label) in [("tile", "Small"), ("tall", "Half"), ("wide", "Full width")] {
-        // A widget needs room, so it has no small one.
-        if is_widget && id == "tile" { continue }
-        out.push(Choice { label: label.clone(), on: size == id, msg: if size == id { .None } else { .Some(on_home(space, .Size { page: m.tab, key: m.about.clone(), size: id.clone() })) } })
+fn App.edit_home(mut a: App, group: str, edit: one.core.plugins.HomeEdit) {
+    let .Some(now) = a.feeds.home.clone() else { return }
+    if !a.may_arrange(group) { a.notice = "You can only look at the Home of $group."; return }
+    if a.feeds.before is .None { a.feeds.before = .Some(now.clone()) }
+    change_home(mut now, group, edit)
+    a.feeds.home = .Some(now)
+    a.feeds.edits += 1
+    a.send_feed(EDIT_HOME, "/api/home/edit", "{\"group\":${quoted(group)},\"edit\":${std.json.encode<one.core.plugins.HomeEdit>(edit)}}")
+}
+fn App.home_edited(mut a: App, ok: bool, problem: str, text: str) {
+    a.feeds.edits = std.u64.saturating_sub(a.feeds.edits, 1)
+    if !ok {
+        a.notice = "Home wasn't changed. $problem"
+        if a.feeds.before is .Some(h) { a.feeds.home = .Some(h.clone()) }
+        a.feeds.stale(HOME_FEED)
     }
-    out.push(Choice { label: "Move", head: true })
-    for (later, label) in [(false, "Earlier"), (true, "Later")] { if a.home_beside(space, pages[m.tab], n, later) is .Some(_) { out.push(act(label, on_home(space, .Shift { page: m.tab, key: m.about.clone(), later }))) } }
-    for to in 0..pages.len() { if to != m.tab { out.push(act("To ${home_page_name(pages, to)}", on_home(space, .Move { page: m.tab, key: m.about.clone(), to }))) } }
-    if pages.len() < HOME_PAGES { out.push(act("To a new page", on_home(space, .Move { page: m.tab, key: m.about.clone(), to: pages.len() }))) }
-    out.push(risky("Remove from Home", on_home(space, .Remove { page: m.tab, key: m.about.clone() })))
-}
-pub fn home_page_name(pages: Vec<HomePage>, n: u64) -> str { if pages[n].title.trim().is_empty() { "Page ${n + 1}" } else { pages[n].title.clone() } }
-
-/// The row in the menu of a thread or a Thing that puts it on the Home of its Space, or takes it off.
-fn App.home_choice(a: App, kind: str, id: str) -> Option<Choice> {
-    let space = a.space_of(a.home_of(id))
-    // Core doesn't have a thread without a message yet.
-    if !a.may_change(space) || (a.fresh is .Some(f) && f.id == id) { return .None }
-    .Some(match a.home_place(id) {
-        .Some((page, key)) => act("Remove from Home", .Home { space, ask: .Remove { page, key } })
-        .None => act("Add to Home", .Home { space, ask: .Add { page: 0, kind: kind.clone(), id: id.clone() } })
-    })
+    // Others are still on their way, and only the last answer has all of them.
+    if a.feeds.edits > 0 { return }
+    a.feeds.before = .None
+    if ok && !text.is_empty() { a.took_home(text) }
 }
 
-// --- Drawing it ---
-
-/// The least a page needs, the most it gets beside others and alone, and what is between two.
-const PAGE_MIN: f32 = 320.0
-const PAGE_MOST: f32 = 560.0
-const PAGE_ALONE: f32 = 720.0
-const PAGE_GAP: f32 = 16.0
-const PAGE_PAD: f32 = 14.0
-const HOME_GAP: f32 = 8.0
-const HOME_TILE_H: f32 = 84.0
-const HOME_WIDE_H: f32 = 52.0
-/// Around an icon.
-const CHIP: f32 = 38.0
-
-/// How many of `n` pages stand side by side in a pane, and how wide each is.
-pub fn home_across(room: f32, n: u64) -> (u64, f32) {
-    let w = std.num.max(room - 40.0, 120.0)
-    if n < 2 { return (1, std.num.min(w, PAGE_ALONE)) }
-    let across = std.num.clamp(((w + PAGE_GAP) / (PAGE_MIN + PAGE_GAP)).to_u64(), 1, n)
-    (across, std.num.min((w - PAGE_GAP * (across - 1).to_f32()) / across.to_f32(), if across == 1 { PAGE_ALONE } else { PAGE_MOST }).floor())
+/// Puts an app on the last page of a Group, or on its first one.
+fn add_to_home(a: App, group: str, item: one.core.plugins.HomeItem) -> one.core.plugins.HomeEdit {
+    let pages = a.home_pages(group)
+    if pages.is_empty() { return .AddPage { index: 0, page: one.core.plugins.Page { items: [item.clone()] } } }
+    let p = pages[pages.len() - 1]
+    let page = page_from(p, p.items)
+    page.items.push(item.clone())
+    .SetPage { index: p.index, page }
 }
-/// How many columns a page has.
-pub fn home_columns(w: f32) -> u64 { if w >= 500.0 { 6 } else { 4 } }
-/// How many columns an item takes.
-pub fn home_span(t: Tile, size: str, columns: u64) -> u64 { if size == "wide" { columns } else if size == "tall" || t is .Widget { .. } { columns / 2 } else { 1 } }
-/// The items that share a row, each from the first up to the last. Nothing goes before what comes earlier, so the order stays.
-pub fn home_rows(spans: Vec<u64>, columns: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    let (from, used) = (0u64, 0u64)
-    for i in 0..spans.len() {
-        if used + spans[i] > columns { out.push((from, i)); from = i; used = 0 }
-        used += spans[i]
+/// The place of an item as a menu has it in `tab`: 0 is none.
+fn spot_number(page: u64, item: u64) -> u64 { page * 1000 + item + 1 }
+
+/// What can be done with an app or a widget of Home, the Dock or the App Library.
+fn home_rows(a: App, m: Menu, mut out: Vec<Choice>) {
+    let id = m.about.clone()
+    let group = m.workspace.clone()
+    let dock = dock_ids(a.dock_tiles())
+    if m.kind != .Widget {
+        out.push(act("Open", .OpenTile { id: id.clone() }))
+        if a.app_tile(id) is .Some(t) && t.url.is_empty() { out.push(act("Open in split", .OpenTile { id: id.clone(), beside: true })) }
+        let at = dock.find_index({ x => x == id })
+        if m.kind == .DockApp && at is .Some(n) {
+            if n > 0 { out.push(act("Move left", .EditHome { group: YOU, edit: .SetDock { ids: moved(dock, n, n - 1) } })) }
+            if n + 1 < dock.len() { out.push(act("Move right", .EditHome { group: YOU, edit: .SetDock { ids: moved(dock, n, n + 1) } })) }
+        }
+        if at is .Some(_) { out.push(act("Remove from Dock", .EditHome { group: YOU, edit: .SetDock { ids: [x.clone() for x in dock if x != id] } })) } else {
+            let ids = dock.clone()
+            ids.push(id.clone())
+            out.push(act("Add to Dock", .EditHome { group: YOU, edit: .SetDock { ids } }))
+        }
+        if m.kind == .DockApp { return }
     }
-    if from < spans.len() { out.push((from, spans.len())) }
+    if m.tab == 0 {
+        // From the App Library it goes on the Home that shows, or on the person's own when that one isn't theirs to change.
+        let to = if a.may_arrange(group) { group.clone() } else { YOU.clone() }
+        if m.kind == .App { out.push(act("Add to Home", .EditHome { group: to.clone(), edit: add_to_home(a, to, .App { id: id.clone() }) })) }
+        if m.kind == .Widget && a.feeds.home is .Some(h) { for w in h.widgets { if w.id == id { for (name, size) in SIZES { if w.sizes.contains(name) { out.push(act("Add ${name} widget", .EditHome { group: to.clone(), edit: add_to_home(a, to, .Widget { id: id.clone(), size }) })) } }; break } } }
+        return
+    }
+    let (at, n) = ((m.tab - 1) / 1000, (m.tab - 1) % 1000)
+    let .Some(p) = a.home_pages(group).find({ x => x.index == at }) else { return }
+    if n >= p.items.len() { return }
+    if !a.may_arrange(group) { out.push(Choice { label: "$group is read only" }); return }
+    if m.kind == .Widget && a.feeds.home is .Some(h) { for w in h.widgets { if w.id == id {
+        for (name, _) in SIZES { if w.sizes.contains(name) {
+            let items = p.items.clone()
+            items[n].size = name.clone()
+            out.push(Choice { label: capital(name), on: p.items[n].size == name, msg: .Some(page_msg(p, items)) })
+        } }
+        break
+    } } }
+    if n > 0 { out.push(act("Move back", page_msg(p, swapped(p.items, n, n - 1)))) }
+    if n + 1 < p.items.len() { out.push(act("Move forward", page_msg(p, swapped(p.items, n, n + 1)))) }
+    out.push(act("Remove from Home", page_msg(p, [p.items[i].clone() for i in 0..p.items.len() if i != n])))
+}
+/// Puts these items on a page, in place of what it has.
+fn page_msg(p: one.core.plugins.HomePage, items: Vec<one.core.plugins.HomeTile>) -> Msg { .EditHome { group: p.group.clone(), edit: .SetPage { index: p.index, page: page_from(p, items) } } }
+const SIZES: [(str, one.core.plugins.WidgetSize); 3] = [("small", .Small), ("medium", .Medium), ("large", .Large)]
+
+fn swapped(all: Vec<one.core.plugins.HomeTile>, i: u64, j: u64) -> Vec<one.core.plugins.HomeTile> {
+    let out = all.clone()
+    out[i] = all[j].clone()
+    out[j] = all[i].clone()
     out
 }
 
-/// The Home of the Space at `at`.
-fn home(a: App, mut v: ui.View<Msg>, group: u64, at: u64, room: f32) {
-    let space = a.world.workspaces[at].id.clone()
-    let edits = a.home_edit == space && a.may_change(space)
-    let pages = a.home_pages(space)
-    // A page with nothing to show only shows while it can be filled.
-    let shown = [n for n in 0..pages.len() if edits || pages[n].items.any({ x => a.home_tile(space, x) is .Some(_) })]
-    let (across, page) = home_across(room, shown.len())
-    let w = page * across.to_f32() + PAGE_GAP * (across - 1).to_f32()
-    v.scroll("things", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
-        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
-            let ends = if !a.may_change(space) { text_w(mut v, "Read only", 12.0) + 8.0 } else if edits { button_w(mut v, "Undo") + button_w(mut v, "Reset") + button_w(mut v, "New page") + button_w(mut v, "Done") + 24.0 } else { button_w(mut v, "Edit Home") }
-            let beside = w >= ends + 140.0
-            v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                line(mut v, "name", a.world.workspaces[at].name, w - 16.0 - (if beside { ends } else { 0.0 }), T1, 20.0, DISPLAY)
-                v.space()
-                if beside { home_buttons(a, mut v, space, edits, pages.is_empty()) }
+// --- Apps ---
+
+/// Opens an app: a page that is somewhere else in the person's own browser, and one written in Blood here.
+fn App.open_tile(mut a: App, id: str, beside: bool) {
+    let .Some(t) = a.app_tile(id) else { a.notice = "${id_name(id)} isn't in any of your Plugins yet."; return }
+    if !t.url.is_empty() { a.todo.push(.OpenOutside { url: t.url.clone() }); return }
+    let thing = "$APP$id"
+    if beside { a.beside(thing, .None); return }
+    if a.spot_of(thing) is .Some(_) { a.enter(thing); return }
+    let key = a.make_blood(thing)
+    a.own(.BloodUi { key })
+}
+
+fn App.took_files(mut a: App, text: str) {
+    try { a.feeds.files = std.json.decode<one.core.federation.FederatedView>(text)?.files.clone() } catch { _ => { if a.feeds.ix(FILES) is .Some(i) { a.feeds.asked[i].problem = "The server sent files that can't be read." } } }
+}
+
+/// The code of an app's screen, or why there is none.
+pub fn app_code(files: Vec<one.core.federation.MatchedFile>, id: str) -> Result<str, str> {
+    for f in files {
+        let parts = f.path.split("/")
+        if parts[0] != "apps" || !((parts.len() == 3 && parts[2] == "app.blood") || (parts.len() == 2 && f.path.ends_with(".blood"))) { continue }
+        let app = one.core.plugins.parse_app(f.content) catch { _ => continue }
+        // The file may only have the last part of the id.
+        let full = one.core.plugins.Source.of(f).id_of(app.id) catch { _ => continue }
+        if full != id { continue }
+        if app.kind != .Blood { return .Err("${app.name} only opens on the web.") }
+        for x in files { if x.owner == f.owner && x.repo == f.repo && x.group == f.group && x.path == app.entry { return .Ok(x.content.clone()) } }
+        return .Err("${app.name} has no ${app.entry} in its Plugin.")
+    }
+    .Err("This app isn't in any of your Plugins any more.")
+}
+
+/// The app screens on screen whose program has to be built or started now.
+pub fn App.apps_due(mut a: App, can_build: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // The apps of the demo have no program.
+    if a.link == .Demo { return out }
+    for page in a.blood_pages() {
+        let .Some(i) = a.blood_ix(page.0) else { continue }
+        if !a.blood[i].thing.starts_with(APP) || a.blood[i].stage == .Building || a.blood[i].stage == .Stopped { continue }
+        if !a.feeds.has(FILES) {
+            let why = a.feeds.problem(FILES)
+            if !why.is_empty() && a.blood[i].stage == .Asking { a.blood[i].problem = why }
+            continue
+        }
+        a.blood[i].problem = ""
+        match app_code(a.feeds.files, rest_of(a.blood[i].thing, APP)) {
+            .Ok(code) => {
+                if code == a.blood[i].code { continue }
+                if !can_build { a.blood[i].stage = .Stopped; a.blood[i].problem = "This computer can't run apps yet. It needs Blood in ~/.blood/bin, and the source of the One App in ONE_SOURCE_DIR."; continue }
+                a.blood[i].code = code
+                out.push(page.0)
             }
-            if !beside { v.row("make", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => home_buttons(a, mut v, space, edits, pages.is_empty()) } }
-            // Once, on the first Space, and not again on every page.
-            if space == a.world.home() { connect_hint(a, mut v) }
-            if shown.is_empty() {
-                v.col("inside", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2) }
-                    if a.may_change(space) { v.row("make", ui.Box { w: .Fill, h: .Hug }) { mut v => make_buttons(mut v, a, group, space) } }
-                }
-                return
+            // One that runs stays, also when its Plugin went.
+            .Err(why) => if a.blood[i].stage != .Running { a.blood[i].stage = .Stopped; a.blood[i].problem = why }
+        }
+    }
+    out
+}
+
+// --- Widgets ---
+
+fn tile_key(id: str, size: str) -> str { "$id|$size" }
+fn App.card_ix(a: App, id: str, size: str) -> Option<u64> { a.feeds.widgets.find_index({ x => x.id == id && x.size == size }) }
+/// The Plugin of an app or widget, as it is in an address.
+fn plugin_path(id: str) -> str { let parts = id.split(":")[0].split("/"); if parts.len() == 2 { "/api/plugins/${path_part(parts[0])}/${path_part(parts[1])}/call" } else { "" } }
+
+/// Asks for the widgets of the pages that show.
+fn App.widgets_due(mut a: App) { if !a.library { a.want_widgets(a.home_pages(a.shown_group())) } }
+fn App.want_widgets(mut a: App, pages: Vec<one.core.plugins.HomePage>) {
+    let all: Vec<one.core.plugins.HomeWidget> = match a.feeds.home { .Some(h) => h.widgets.clone(), .None => return }
+    for p in pages { for t in p.items {
+        if t.kind != "widget" || !t.available || plugin_path(t.id).is_empty() { continue }
+        let every: u64 = 0
+        for w in all { if w.id == t.id { every = if w.refresh_seconds > 0 { std.num.max(w.refresh_seconds.to_u64() * 1000, WIDGET_MS) } else { 300_000 } } }
+        // One that only a branch has can't run yet.
+        if every == 0 { continue }
+        a.want_feed(Fetch { key: "$WIDGET_FEED${tile_key(t.id, t.size)}", path: plugin_path(t.id), how: .Post, body: "{\"widget\":${quoted(t.id)},\"method\":\"widget\",\"input\":{\"size\":${quoted(t.size)}}}", slow: true }, every)
+    } }
+}
+fn App.took_widget(mut a: App, about: str, problem: str, v: std.json.Value) {
+    let parts = about.split("|")
+    if parts.len() != 2 { return }
+    let i = match a.card_ix(parts[0], parts[1]) { .Some(i) => i, .None => { a.feeds.widgets.push(HomeCard { id: parts[0].clone(), size: parts[1].clone(), layout: std.json.Value.Null }); a.feeds.widgets.len() - 1 } }
+    a.feeds.widgets[i].problem = problem.clone()
+    if problem.is_empty() { a.feeds.widgets[i].layout = node_at(v, "result") }
+}
+fn App.ask_widget(mut a: App, id: str, size: str) {
+    let key = "$WIDGET_FEED${tile_key(id, size)}"
+    if a.feeds.ix(key) is .Some(i) { a.feeds.asked[i].problem = ""; a.feeds.asked[i].news = true }
+}
+/// A button of a widget. `open:` goes to a page, and everything else is up to its Plugin.
+fn App.press_widget(mut a: App, id: str, size: str, action: str, input: str) {
+    if action.starts_with("open:") {
+        let to = rest_of(action, "open:")
+        if is_web(to) { a.todo.push(.OpenOutside { url: to }) } else if a.world.thread_ix(to) is .Some(_) { a.enter(to) } else { a.open_tile(to, false) }
+        return
+    }
+    let path = plugin_path(id)
+    if path.is_empty() { return }
+    a.send_feed("$PRESS${tile_key(id, size)}", path, "{\"widget\":${quoted(id)},\"method\":\"press\",\"input\":{\"action\":${quoted(action)},\"size\":${quoted(size)}${if input.is_empty() { "" } else { ",\"text\":${quoted(input)}" }}}}", .Post, true)
+}
+fn App.widget_pressed(mut a: App, about: str, problem: str, v: std.json.Value) {
+    if !problem.is_empty() { a.notice = problem.clone() }
+    let to = text_at(node_at(v, "result"), "open")
+    if is_web(to) { a.todo.push(.OpenOutside { url: to }) }
+    // The same widget may be there in another size.
+    let id = about.split("|")[0].clone()
+    for i in 0..a.feeds.asked.len() { if a.feeds.asked[i].key.starts_with("$WIDGET_FEED$id|") { a.feeds.asked[i].news = true } }
+}
+
+// --- Where everything goes ---
+
+/// Puts items of these sizes on a page, in their order, each at the first place that is free. Gives the column and row of each, and how
+/// many rows that takes.
+pub fn place_items(sizes: Vec<(u64, u64)>) -> (Vec<(u64, u64)>, u64) {
+    let taken: Vec<bool> = []
+    let out: Vec<(u64, u64)> = []
+    let rows: u64 = 0
+    for (w, h) in sizes {
+        let y: u64 = 0
+        let found = false
+        while !found {
+            for x in 0..COLUMNS + 1 - std.num.min(w, COLUMNS) {
+                while taken.len() < (y + h) * COLUMNS { taken.push(false) }
+                let free = true
+                for j in y..y + h { for i in x..x + w { if taken[j * COLUMNS + i] { free = false } } }
+                if !free { continue }
+                for j in y..y + h { for i in x..x + w { taken[j * COLUMNS + i] = true } }
+                out.push((x, y))
+                rows = std.num.max(rows, y + h)
+                found = true
+                break
             }
-            // One page needs no box around it.
-            let boxed = shown.len() > 1 || edits
-            let titled = edits || shown.any({ n => !pages[n].title.trim().is_empty() })
-            for from in 0..shown.len() {
-                if from % across != 0 { continue }
-                v.spacer("above-$from", px(1.0), px(if from == 0 { 18.0 } else { PAGE_GAP }))
-                v.row("pages-${from / across}", ui.Box { w: .Fill, h: .Hug, gap: PAGE_GAP }) { mut v =>
-                    for i in from..std.num.min(from + across, shown.len()) { home_page(a, mut v, space, pages, shown[i], page, boxed, titled, edits) }
-                }
+            y += 1
+        }
+    }
+    (out, rows)
+}
+fn cells_of(t: one.core.plugins.HomeTile) -> (u64, u64) { if t.kind != "widget" { return (1, 1) }; match t.size { "large" => (4, 4), "medium" => (4, 2), _ => (2, 2) } }
+/// How many pages fit side by side in a pane.
+pub fn pages_across(w: f32) -> u64 { std.num.max(((w - 32.0 + PAGE_GAP) / (PAGE_W + PAGE_GAP)).to_u64(), 1) }
+
+// --- Drawing ---
+
+fn home_view(a: App, mut v: ui.View<Msg>, pane: u64, r: Rect) {
+    let split = a.areas[a.at].panes().len() > 1
+    v.col("home", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        home_bar(a, mut v, r)
+        let high = std.num.max(r.h - TOP_H - (if split { STRIP_H } else { 0.0 }), 0.0)
+        if a.feeds.home is .None {
+            let why = a.feeds.problem(HOME_FEED)
+            v.col("wait", ui.Box { w: .Fill, h: px(high), align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                if why.is_empty() { say(mut v, "t", "Loading", T2) } else { prose(mut v, "t", why, std.num.min(r.w - 40.0, 420.0), 13.0, SANS, T2); button(mut v, "again", "Try again", .Plain, .AskAgain) }
             }
+            return
+        }
+        rolls(mut v, a, "pages", ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 }, 0.0) { mut v =>
+            hear(mut v) { move _ => ui.Reply.Pass }
+            if a.library { library(a, mut v, pane, r.w) } else { draw_pages(a, mut v, pane, r.w) }
         }
     }
 }
 
-fn home_buttons(a: App, mut v: ui.View<Msg>, space: str, edits: bool, empty: bool) {
-    if !a.may_change(space) { say(mut v, "can", "Read only", EDGE, 12.0); return }
-    if !edits { if !empty { quiet(mut v, "edit", "Edit Home", .Home { space: space.clone(), ask: .Edit { on: true } }) }; return }
-    let is_usual = a.world.workspace_ix(space) is .Some(i) && a.world.workspaces[i].home.is_empty()
-    if !a.home_past.is_empty() { quiet(mut v, "undo", "Undo", .Home { space: space.clone(), ask: .Undo }) }
-    if !is_usual { quiet(mut v, "reset", "Reset", .Home { space: space.clone(), ask: .Reset }) }
-    quiet(mut v, "page", "New page", .Home { space: space.clone(), ask: .NewPage })
-    v.spacer("gap", px(8.0), px(1.0))
-    button(mut v, "done", "Done", .Main, .Home { space: space.clone(), ask: .Edit { on: false } })
-}
-
-fn home_page(a: App, mut v: ui.View<Msg>, space: str, pages: Vec<HomePage>, n: u64, w: f32, boxed: bool, titled: bool, edits: bool) {
-    let p = pages[n]
-    let st = v.style(if boxed { ui.Style { radius: 18.0, bg: .Some(tone(RAIL)), border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.all(PAGE_PAD) } } else { ui.Style { pad: ui.Insets.zero() } })
-    let inner = w - (if boxed { PAGE_PAD * 2.0 } else { 0.0 })
-    v.col("page-$n", ui.Box { style: st, w: px(w), h: .Fill, gap: HOME_GAP }) { mut v =>
-        if titled { v.row("title", ui.Box { w: .Fill, h: px(26.0), align: .Center }) { mut v =>
-            let blank = p.title.trim().is_empty()
-            let name = if edits { home_page_name(pages, n) } else { p.title.clone() }
-            if edits {
-                let wide = std.num.min(text_w(mut v, name, 13.0, SANS_SEMIBOLD) + 34.0, inner - 30.0)
-                press(mut v, "name", "Rename $name", ui.Style { radius: 7.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(wide), h: px(26.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }, false, .Some(.Home { space: space.clone(), ask: .NamePage { page: n } })) { mut v =>
-                    line(mut v, "t", name, wide - 34.0, if blank { T2 } else { T1 }, 13.0, SANS_SEMIBOLD)
-                    icon(mut v, a, "i", "pencil-simple", 12.0)
-                }
-                v.space()
-                icon_button(mut v, a, "x", "trash", "Remove page", false, .Home { space: space.clone(), ask: .RemovePage { page: n } }, 26.0)
-            } else { v.spacer("in", px(6.0), px(1.0)); line(mut v, "t", name, inner - 12.0, T1, 13.0, SANS_SEMIBOLD) }
-        } }
-        let columns = home_columns(inner)
-        let all: Vec<(HomeItem, Tile)> = []
-        for x in p.items { if a.home_tile(space, x) is .Some(t) { all.push((x.clone(), t)) } }
-        let spans = [home_span(x.1, x.0.size, columns) for x in all]
-        // The tile that adds one comes after the last.
-        if edits { spans.push(1) }
-        let one = (inner - HOME_GAP * (columns - 1).to_f32()) / columns.to_f32()
-        let rows = home_rows(spans, columns)
-        for r in 0..rows.len() { v.row("row-$r", ui.Box { w: .Fill, h: .Hug, gap: HOME_GAP }) { mut v =>
-            for i in rows[r].0..rows[r].1 {
-                let wide = one * spans[i].to_f32() + HOME_GAP * (spans[i] - 1).to_f32()
-                if i == all.len() { home_adds(a, mut v, space, n, wide); continue }
-                let (x, t) = all[i]
-                home_item(a, mut v, space, n, i, x, t, wide, spans[i], columns, edits)
-            }
-        } }
-    }
-}
-
-fn home_adds(a: App, mut v: ui.View<Msg>, space: str, page: u64, w: f32) {
-    let menu = Menu { kind: .HomeAdd, group: a.areas[a.at].focused, tab: page, workspace: space.clone() }
-    let on = a.menu is .Some(m) && m.kind == .HomeAdd && m.tab == page
-    press(mut v, "add", "Add to this page", ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(RIM)), bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(HOME_TILE_H), align: .Center, justify: .Center }, on, .Some(.OpenHere { menu })) { mut v =>
-        v.col("in", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v => icon(mut v, a, "i", "plus", 16.0); say(mut v, "t", "Add", T2, 11.5) }
-    }
-}
-
-fn home_item(a: App, mut v: ui.View<Msg>, space: str, page: u64, i: u64, x: HomeItem, t: Tile, w: f32, span: u64, columns: u64, edits: bool) {
-    let group = a.areas[a.at].focused
-    let key = x.key()
-    let edit = Menu { kind: .HomeItem, group, tab: page, workspace: space.clone(), about: key.clone() }
-    let is_open = a.menu is .Some(m) && m.kind == .HomeItem && m.tab == page && m.about == key
-    v.stack("item-$i", ui.Box { w: px(w), h: if t is .Widget { .. } { .Fill } else { .Hug } }) { mut v =>
-        match t {
-            .Widget { i: n } => card(mut v, a, n, w, .Fill)
-            _ => {
-                let name = a.home_name(t)
-                let (open, menu, state) = match t {
-                    .Thread { i: n } => (Msg.PickThread { id: x.id.clone() }, Menu { kind: .Row, group, thread: x.id.clone() }, a.thread_state(a.world.threads[n]))
-                    .Thing { i: n } => (Msg.OpenThing { id: x.id.clone() }, Menu { kind: .Thing, group, about: x.id.clone() }, a.world.things[n].state())
-                    _ => (Msg.CloseMenu, Menu { kind: .Row, group }, Option<(str, u32)>.None)
-                }
-                // The × is there while things are moved.
-                let (word, rgb) = if edits { ("", EDGE) } else { state ?? ("", EDGE) }
-                let small = span == 1
-                let look = ui.Style { radius: 12.0, bg: if small { .None } else { .Some(tone(BAND)) }, hover_bg: .Some(tone(SEL)) }
-                let face = if span == columns { ui.Box { w: .Fill, h: px(HOME_WIDE_H), align: .Center, gap: 11.0, pad: ui.Insets { left: 7.0, top: 0.0, right: 14.0, bottom: 0.0 } } } else { ui.Box { w: .Fill, h: px(HOME_TILE_H), align: .Center, justify: if small { .Center } else { .Start }, pad: ui.Insets.xy(if small { 0.0 } else { 12.0 }, 0.0) } }
-                press(mut v, "open", "$name${if word.is_empty() { "" } else { ", $word" }}", look, face, false, if edits { .None } else { .Some(move open) }, { mut v =>
-                    if span == columns {
-                        chip(a, mut v, t, Option<u32>.None)
-                        let end = if word.is_empty() { 0.0 } else { text_w(mut v, word, 12.0) }
-                        line(mut v, "name", name, w - 32.0 - CHIP - (if end > 0.0 { end + 22.0 } else { 0.0 }), T1, 13.0, SANS_MEDIUM)
-                        v.space()
-                        if end > 0.0 { line(mut v, "state", word, end, rgb, 12.0) }
-                    } else if small {
-                        v.col("in", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
-                            chip(a, mut v, t, if word.is_empty() { .None } else { .Some(rgb) })
-                            line(mut v, "name", name, std.num.min(text_w(mut v, name, 11.5), w - 6.0), T1, 11.5)
-                        }
-                    } else {
-                        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
-                            v.row("top", ui.Box { w: .Fill, h: px(16.0), align: .Center, gap: 8.0 }) { mut v =>
-                                home_draw_mark(a, mut v, t)
-                                v.space()
-                                if !word.is_empty() { line(mut v, "state", word, text_w(mut v, word, 12.0), rgb, 12.0) }
-                            }
-                            line(mut v, "name", name, w - 24.0, T1, 13.0, SANS_MEDIUM)
+/// The Groups in the middle, and the App Library and Search on the right.
+fn home_bar(a: App, mut v: ui.View<Msg>, r: Rect) {
+    let left = if r.x == 0.0 { a.lights_w(12.0) } else { 12.0 }
+    v.stack("bar", ui.Box { w: .Fill, h: px(TOP_H) }) { mut v =>
+        let groups = a.home_groups()
+        let shown = a.shown_group()
+        let ends: f32 = 104.0
+        if groups.len() > 0 {
+            let st = v.style(ui.Style { radius: 17.0, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(tone(DOCK)), pad: ui.Insets.all(3.0) })
+            v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.row("groups", ui.Box { style: st, w: .Hug, h: px(34.0), gap: 2.0, align: .Center }) { mut v =>
+                    let most = std.num.max((r.w - ends * 2.0) / groups.len().to_f32() - 34.0, 24.0)
+                    for g in groups {
+                        let on = g.name == shown
+                        let look = ui.Style { radius: 14.0, bg: if on { .Some(tone(FILL3)) } else { .None }, hover_bg: .Some(tone(if on { FILL3 } else { FILL })) }
+                        press(mut v, "group-${g.name}", if g.read_only { "${g.name}, read only" } else { g.name.clone() }, look, ui.Box { w: .Hug, h: px(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }, on, .Some(.PickGroup { name: g.name.clone() })) { mut v =>
+                            line(mut v, "n", g.name, std.num.min(text_w(mut v, g.name, 13.0, SANS_MEDIUM), most), if on { T1 } else { T2 }, 13.0, SANS_MEDIUM)
+                            if g.read_only { icon(mut v, a, "lock", "lock-simple", 12.0, T2) }
                         }
                     }
-                }, .None, if edits { .None } else { .Some(menu) }, if small && !edits { .Some((name.clone(), a.tip == name)) } else { .None })
+                }
             }
         }
-        if edits {
-            // Over all of it, so that nothing opens and no button of a widget works while things are moved.
-            press(mut v, "change", "Change ${a.home_name(t)}", ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(if is_open { BLUE } else { RIM })), hover_bg: .Some(tone(T1, 0.06)) }, ui.Box { w: .Fill, h: .Fill }, is_open, .Some(.OpenHere { menu: edit.clone() }), { mut _v => () }, .None, .Some(edit.clone()))
-            v.row("corner", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
-                press(mut v, "x", "Remove ${a.home_name(t)} from Home", ui.Style { radius: 10.0, bg: .Some(tone(FILL3)), hover_bg: .Some(tone(EDGE)) }, ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center }, false, .Some(.Home { space: space.clone(), ask: .Remove { page, key: key.clone() } })) { mut v => icon(mut v, a, "i", "x", 12.0, T1) }
+        v.row("ends", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            v.space()
+            icon_button(mut v, a, "library", "squares-four", "App Library", a.library, .Library { on: !a.library }, 32.0)
+            let tip = "Search  ${a.keys("K")}"
+            press(mut v, "search", "Search", ui.Style { radius: 9.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: .Hug, h: px(32.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Search { on: true }), { mut v =>
+                icon(mut v, a, "i", "magnifying-glass")
+                if r.w >= 620.0 { say(mut v, "k", a.keys("K"), EDGE, 12.0) }
+            }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+        }
+    }
+}
+
+fn draw_pages(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
+    let group = a.shown_group()
+    let all = a.home_pages(group)
+    if all.is_empty() || all.all({ p => p.items.is_empty() }) {
+        v.col("empty", ui.Box { w: .Fill, h: px(220.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            say(mut v, "t", "Nothing on this Home yet", T2)
+            button(mut v, "add", "Open App Library", .Plain, .Library { on: true })
+        }
+        return
+    }
+    page_rows(a, mut v, pane, all, w, true)
+}
+/// Pages side by side, as many as there is room for. With `ends` there is room left on both sides.
+fn page_rows(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.HomePage>, w: f32, ends: bool) {
+    let room = if ends { w } else { w + 32.0 }
+    let across = std.num.min(pages_across(room), all.len())
+    let wide = std.num.min(PAGE_W, std.num.max(room - 32.0, 120.0))
+    let cell = (wide - 3.0 * CELL_GAP) / 4.0
+    let n: u64 = 0
+    while n < all.len() {
+        v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap: PAGE_GAP, justify: .Center, pad: ui.Insets { left: 0.0, top: if n == 0 { 0.0 } else { PAGE_GAP / 2.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in n..n + across {
+                // The last row starts where the ones above it do.
+                if i >= all.len() { v.spacer("gap-$i", px(wide), px(1.0)); continue }
+                draw_home_page(a, mut v, pane, all[i], wide, cell)
+            }
+        }
+        n += across
+    }
+}
+
+fn draw_home_page(a: App, mut v: ui.View<Msg>, pane: u64, p: one.core.plugins.HomePage, wide: f32, cell: f32) {
+    let (places, rows) = place_items([cells_of(t) for t in p.items])
+    v.col("page-${p.index}", ui.Box { w: px(wide), h: .Hug, gap: 10.0 }) { mut v =>
+        if !p.title.is_empty() { line(mut v, "title", p.title, wide, T2, 13.0, SANS_SEMIBOLD) }
+        v.stack("grid", ui.Box { w: px(wide), h: px(std.num.max(rows.to_f32() * (cell + CELL_GAP) - CELL_GAP, 1.0)) }) { mut v =>
+            for i in 0..p.items.len() {
+                let t = p.items[i]
+                let (cw, ch) = cells_of(t)
+                let at = Rect { x: places[i].0.to_f32() * (cell + CELL_GAP), y: places[i].1.to_f32() * (cell + CELL_GAP), w: cw.to_f32() * (cell + CELL_GAP) - CELL_GAP, h: ch.to_f32() * (cell + CELL_GAP) - CELL_GAP }
+                let menu = Menu { kind: if t.kind == "widget" { .Widget } else { .App }, group: pane, tab: spot_number(p.index, i), workspace: p.group.clone(), about: t.id.clone() }
+                put(mut v, "item-$i", at, ui.StyleId.none()) { mut v => if t.kind == "widget" { draw_card(a, mut v, t, at, menu) } else { draw_app(a, mut v, t, at.w, at.h, menu) } }
             }
         }
     }
 }
 
-fn home_draw_mark(a: App, mut v: ui.View<Msg>, t: Tile) {
-    match t { .Thing { i } => draw_thing_mark(mut v, a, "mark", a.world.things[i]), .Thread { i } => draw_mark(mut v, a, "mark", driver_mark(a.world.threads[i].driver)), _ => () }
+/// An app: its icon with its name under it.
+fn draw_app(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, w: f32, h: f32, menu: Menu) {
+    let name = tile_name(t)
+    press(mut v, "app", name, ui.Style { radius: 14.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(w), h: px(h), justify: .Center }, false, .Some(.OpenTile { id: t.id.clone() }), { mut v =>
+        v.col("c", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+            app_icon(mut v, a, "icon", t.icon, name, APP_SIDE, t.available)
+            line(mut v, "n", name, std.num.min(text_w(mut v, name, 12.0), w), if t.available { T1 } else { EDGE }, 12.0)
+        }
+    }, .None, if menu.about.is_empty() { .None } else { .Some(menu.clone()) })
 }
-/// An icon on a tile of its own, with a dot on its corner when it wants to say something.
-fn chip(a: App, mut v: ui.View<Msg>, t: Tile, says: Option<u32>) {
-    v.stack("chip", ui.Box { w: px(CHIP), h: px(CHIP) }) { mut v =>
-        let st = v.style(ui.Style { radius: 11.0, bg: .Some(tone(FILL)) })
-        v.row("back", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => home_draw_mark(a, mut v, t) }
-        if says is .Some(rgb) { v.row("says", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => dot(mut v, "d", rgb) } }
+
+/// A widget, as its Plugin draws it.
+fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect, menu: Menu) {
+    let st = v.style(ui.Style { radius: 18.0, bg: .Some(tone(CARD_BG)), pad: ui.Insets.all(CARD_PAD), clip_children: true })
+    let room = r.w - CARD_PAD * 2.0
+    v.stack("card", ui.Box { style: st, w: px(r.w), h: px(r.h) }) { mut v =>
+        let found = a.card_ix(t.id, t.size)
+        let has = found is .Some(i) && !a.feeds.widgets[i].layout.is_null()
+        if has && found is .Some(i) {
+            v.scope("in", |move msg: Msg| -> Msg { if msg is .Act { action, .. } { .PressWidget { id: t.id.clone(), size: t.size.clone(), action: action.clone(), input: "" } } else { move msg } }) { mut v =>
+                let left = PARTS_MAX
+                part(mut v, a, t.id, a.feeds.widgets[i].layout, room, 0, mut left)
+            }
+        } else {
+            let is_new = a.feeds.home is .Some(h) && !h.widgets.any({ x => x.id == t.id })
+            let why = if !t.available { "This widget isn't in any of your Plugins." } else if is_new { "Its data shows once the pull request is merged." } else if found is .Some(i) { a.feeds.widgets[i].problem.clone() } else { "" }
+            v.col("wait", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                line(mut v, "n", tile_name(t), room, T1, 13.0, SANS_SEMIBOLD)
+                prose(mut v, "t", if why.is_empty() { "Loading" } else { why }, room, 12.0, SANS, T2)
+                if t.available && !is_new && !why.is_empty() { button(mut v, "again", "Try again", .Plain, .AskWidget { id: t.id.clone(), size: t.size.clone() }) }
+            }
+        }
     }
+    hear(mut v) { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), ..menu.clone() } }) } else { ui.Reply.Pass } }
+}
+
+/// Every app there is, by the Group it is from, and then the widgets.
+/// A widget has the symbol of the first app of its Plugin.
+fn App.widget_symbol(a: App, id: str) -> str { match a.home_apps().find({ t => t.id.split(":")[0] == id.split(":")[0] }) { .Some(t) => t.icon.clone(), .None => "" } }
+fn library(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
+    let .Some(h) = a.feeds.home else { return }
+    let cell: f32 = 96.0
+    let across = std.num.clamp(((w - 64.0) / cell).to_u64(), 2, 10)
+    let wide = across.to_f32() * cell
+    let shown = a.shown_group()
+    let from: Vec<str> = []
+    for t in h.app_library { if !from.contains(t.from_group) { from.push(t.from_group.clone()) } }
+    v.col("library", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        v.col("in", ui.Box { w: px(wide), h: .Hug, gap: 8.0 }) { mut v =>
+            if from.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(200.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", "No apps yet. Add a Plugin in Settings.", T2) } }
+            for g in from {
+                let apps = [t.clone() for t in h.app_library if t.from_group == g]
+                v.row("from-$g", ui.Box { w: .Fill, h: px(30.0), align: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", g, T2, 12.0, SANS_MEDIUM) }
+                let n: u64 = 0
+                while n < apps.len() {
+                    v.row("apps-$g-$n", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in n..std.num.min(n + across, apps.len()) {
+                        let menu = Menu { kind: .App, group: pane, workspace: shown.clone(), about: apps[i].id.clone() }
+                        v.col(apps[i].id, ui.Box { w: px(cell), h: px(cell) }) { mut v => draw_app(a, mut v, apps[i], cell, cell, menu) }
+                    } }
+                    n += across
+                }
+            }
+            if !h.widgets.is_empty() {
+                v.row("widgets", ui.Box { w: .Fill, h: px(38.0), align: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Widgets", T2, 12.0, SANS_MEDIUM) }
+                for x in h.widgets {
+                    let menu = Menu { kind: .Widget, group: pane, workspace: shown.clone(), about: x.id.clone() }
+                    v.row("widget-${x.id}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        app_icon(mut v, a, "icon", a.widget_symbol(x.id), x.name, 24.0, true)
+                        line(mut v, "n", x.name, std.num.max(wide - 160.0, 60.0))
+                        v.space()
+                        quiet(mut v, "add", "Add", .OpenHere { menu })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- App icons ---
+
+/// The symbol that a Plugin names for an app, the glyph the Shell has for it, and its colour.
+pub const APP_LOOKS: [(str, str, u32); 21] = [
+    ("receipt", "receipt-fill", 0x1fa855), ("checklist", "check", 0x2f7bf6), ("clock.arrow.circlepath", "zap", 0x8b5cf6), ("envelope", "tray", 0x2b8cf0), ("calendar", "scroll", 0xe5484d)
+    ("house", "home", 0x5b6cf0), ("cloud", "cloud", 0xf38020), ("apple.logo", "laptop", 0x6b7280), ("rectangle.stack", "stack", 0x5b5bd6), ("person.2", "users", 0xf08a24)
+    ("chart.bar", "gauge", 0x12a594), ("chart.pie", "gauge", 0xe0407b), ("note.text", "file-text", 0xd9a514), ("message", "chat-circle", 0x1fa855), ("folder", "folder", 0x2b8cf0)
+    ("globe", "globe-simple", 0x0ea5b7), ("terminal", "terminal-window", 0x3f3f46), ("key", "key", 0xd9a514), ("person", "user", 0xf08a24), ("book", "book-open", 0xb4632d), ("heart", "heart", 0xe0407b)
+]
+/// The colours of the apps whose symbol the Shell doesn't have. Each shows the first letter of its name.
+const LETTER_TONES: [u32; 6] = [0x5b5bd6, 0x12a594, 0xf08a24, 0xe0407b, 0x2b8cf0, 0x8b5cf6]
+fn letter_tone(name: str) -> u32 { let n: u64 = 0; for i in 0..name.len() { n += name.byte(i).to_u64() * (i + 1) }; LETTER_TONES[n % LETTER_TONES.len()] }
+
+/// The icon of an app: a square with round corners, filled with its colour.
+pub fn app_icon(mut v: ui.View<Msg>, a: App, key: str, symbol: str, name: str, side: f32, lit: bool = true) {
+    let look = APP_LOOKS.to_vec().find({ x => symbol == x.0 || symbol.starts_with("${x.0}.") })
+    let fill = if !lit { 0x1c1c1eu32 } else if look is .Some(x) { x.2 } else { letter_tone(name) }
+    let st = v.style(ui.Style { radius: side * 0.235, bg: .Some(tone(fill)) })
+    v.row(key, ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v =>
+        let ink = if lit { WHITE } else { EDGE }
+        if look is .Some(x) && lit { glyph(mut v, a, "g", x.1, side * 0.52, WHITE); return }
+        let first = name.trim()
+        let end: u64 = if first.is_empty() { 0 } else { 1 }
+        while end > 0 && !first.is_char_boundary(end) { end += 1 }
+        say(mut v, "l", first[0..end].clone(), ink, side * 0.46, SANS_SEMIBOLD)
+    }
+}
+/// An icon at any size, from the picture that is nearest to it.
+fn glyph(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32, rgb: u32) {
+    match a.icons.get_view("$name:$rgb:${if size < 18.0 { 16u64 } else { 48u64 }}") { .Some(id) => v.image(key, ui.Size { w: size, h: size }, id), .None => v.spacer(key, px(size), px(size)) }
+}
+/// The icon of the app with this id.
+fn draw_glyph(mut v: ui.View<Msg>, a: App, key: str, id: str, side: f32) {
+    let tile = a.app_tile(id)
+    match tile { .Some(t) => app_icon(mut v, a, key, t.icon, tile_name(t), side), .None => app_icon(mut v, a, key, "", id_name(id), side, false) }
 }

@@ -7,7 +7,7 @@ fn now_s1(a: App) -> Thread { a.world.threads[thread_at(a, "s1")].clone() }
 test "the model picker has every agent under its own name and mark, and only one row is on" {
     let a = at_s1()
     let rows = models_menu(a)
-    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode"]
+    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode", "Pi"]
     assert rows.all({ x => !x.head || x.mark is .Some(_) })
     assert [x.label.clone() for x in rows if x.on && !x.head] == ["Opus 5.6"]
     assert rows.any({ x => x.label == "Gemini 4 Neon" }) && rows.any({ x => x.label == "Big Pickle" })

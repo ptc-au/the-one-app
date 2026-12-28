@@ -4,14 +4,11 @@ namespace one.shell
 pub struct Failure { pub message: str }
 
 /// `role` is what the person may do in it, whichever way they got that. An older Core doesn't say.
-/// `icon` is one of `SPACE_ICONS`, or empty for the usual one. `home` is what is on its Home, or empty when nobody chose that yet.
-pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str = "", icon: str = "", home: Vec<HomePage> = [] }
+pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str = "" }
 /// `path` is the folder of a checkout. `rev` is which revision of the Thing this `toml` is.
 pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool
     /// Whether it has a screen written in Blood, which the Shell can run itself. As a web page it is at `url`.
     has_blood_ui: bool = false
-    /// A tile at the top of its Space.
-    favorite: bool = false
     /// The computer that this is, when it is a device.
     machine: Option<Machine> = .None
     /// Why agents don't follow these instructions or this skill, when that is so.
@@ -48,8 +45,8 @@ pub struct Tool {
     /// What the person said when it asked: `allowed` or `denied`. Empty when nobody was asked.
     approval: str = ""
 }
-/// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`. `author` is who wrote it, when Core says.
-pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None, author: str = "" }
+/// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`, and in a channel also `action` or `signin`, which have a `deed`. `author` is who wrote it, when Core says.
+pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None, author: str = "", deed: Option<Deed> = .None }
 /// `files` are the changes it asks to make, when it is an edit. `call_id` is the tool call it is about, when Core says, and
 /// `tool` what the agent calls that tool.
 pub struct Approval { id: str, kind: str, title: str, command: str, detail: str, files: Vec<FileEdit> = [], call_id: str = "", tool: str = "" }
@@ -128,8 +125,6 @@ pub struct Thread {
     no_send: bool = false
     /// Why, in Core's words.
     no_send_why: str = ""
-    /// Not sent yet: whether a new thread gets a git worktree of its own.
-    worktree: bool = false
     updated_at: u64 = 0, started_at: u64 = 0, error: str = "", has_earlier: bool = false
     /// The folder its computer keeps agents out of, when that is why its last turn failed.
     closed_folder: str = ""
@@ -137,7 +132,6 @@ pub struct Thread {
     live_text: str = "", live_thinking: str = ""
     turns: Vec<Turn> = [], approvals: Vec<Approval> = [], helpers: Vec<Helper> = [], ask: Option<Ask> = .None
     quizzes: Vec<Quiz> = [], queued: Vec<Waiting> = []
-    favorite: bool = false
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
@@ -196,8 +190,6 @@ pub struct World {
     archived_things: Vec<Gone> = []
     /// Demo only: what was deleted, whole.
     bin: Vec<Thing> = []
-    bin_spaces: Vec<Workspace> = []
-    bin_threads: Vec<Thread> = []
 }
 
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
@@ -263,7 +255,6 @@ fn read_thread(r: std.json.Value) -> Thread {
         no_send: r.get_first_view("can_send") is .Some(x) && x.as_bool() == .Some(false), no_send_why: text_at(r, "can_send_reason")
         branch: text_at(r, "branch"), active_helpers: count_at(r, "active_helpers")
         updated_at: count_at(r, "updated_at"), started_at: count_at(r, "turn_started_at"), error: text_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
-        favorite: flag_at(r, "favorite")
         closed_folder: match r.get_first_view("closed_folder") { .Some(x) => text_at(x, "folder"), .None => "" }
         live_text: text_at(live, "text"), live_thinking: text_at(live, "thinking")
         turns: move turns
@@ -348,14 +339,14 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         groups: read_groups(v)
         has_groups: v.get_first_view("groups") is .Some(_)
         workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role"), icon: text_at(r, "icon"), home: home_in(r, "home")
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role")
         })
         invites: each(v, "invites", |r| Invite { id: text_at(r, "id"), workspace: text_at(r, "workspace"), role: text_at(r, "role"), by: text_at(r, "by"), expires_at: count_at(r, "expires_at"), link: text_at(r, "link") })
         things: each(v, "things", |r| Thing {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
             path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
-            favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note"), oauth: read_oauth(r)
+            signature_note: text_at(r, "signature_note"), oauth: read_oauth(r)
             machine: if text_at(r, "type") == DEVICE { Option.Some(Machine {
                 os: text_at(r, "os"), arch: text_at(r, "arch"), status: text_at(r, "status"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
                 drivers: words_at(r, "drivers"), folders: words_at(r, "folders"), is_owner: flag_at(r, "is_owner")
@@ -400,6 +391,8 @@ pub fn World.device_name(w: World, id: str) -> str {
     id.clone()
 }
 
+/// Whether two workspaces are in the same tree of them.
+pub fn World.are_near(w: World, a: str, b: str) -> bool { w.workspaces.any({ x => x.parent.is_empty() && w.inside(a, x.id) && w.inside(b, x.id) }) }
 /// Whether workspace `id` is `top` or somewhere below it.
 pub fn World.inside(w: World, id: str, top: str) -> bool {
     let at = id.clone()
@@ -411,7 +404,7 @@ pub fn World.inside(w: World, id: str, top: str) -> bool {
     false
 }
 
-/// The first Space, else the first workspace there is.
+/// The workspace that everything is in, else the first one there is.
 pub fn World.home(w: World) -> str {
     for x in w.workspaces { if x.parent.is_empty() { return x.id.clone() } }
     if w.workspaces.is_empty() { "" } else { w.workspaces[0].id.clone() }
@@ -456,13 +449,7 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
             for s in mut w.threads { if s.id == id { s.private = flag_at(action, "private") } }
         }
-        "thread.new" => {
-            let device = text_at(action, "device")
-            if device.is_empty() && !w.devices.is_empty() { device = w.devices[0].id.clone() }
-            w.threads.push(Thread { id: "new-${w.threads.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), effort: text_at(action, "effort"), cwd: text_at(action, "cwd"), mode: text_at(action, "mode"), updated_at: now })
-        }
-        "thread.favorite" => for s in mut w.threads { if s.id == id { s.favorite = flag_at(action, "favorite") } }
-        "thing.favorite" => for t in mut w.things { if t.id == id { t.favorite = flag_at(action, "favorite") } }
+        "channel.new" => w.threads.push(Thread { id: "new-${w.threads.len()}", workspace: w.home(), title: text_at(action, "name"), driver: text_at(action, "provider"), device: if w.devices.is_empty() { "" } else { w.devices[0].id.clone() }, model: text_at(action, "model"), effort: text_at(action, "effort"), mode: text_at(action, "mode"), updated_at: now })
         "thread.archive" => {
             for s in w.threads { if s.id == id { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
             w.threads.retain({ s => s.id != id })
@@ -475,46 +462,11 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             for t in w.bin { if t.id == id { w.things.push(t.clone()) } }
             w.bin.retain({ t => t.id != id })
             w.archived_things.retain({ t => t.id != id })
-            // Everything in a workspace comes back with it.
-            let back: Vec<str> = [id]
-            for x in w.bin_spaces { if back.contains(x.id) || back.contains(x.parent) { if !back.contains(x.id) { back.push(x.id.clone()) }; w.workspaces.push(x.clone()) } }
-            w.bin_spaces.retain({ x => !back.contains(x.id) })
-            // What was deleted by itself before that stays away.
-            let alone = [x.id.clone() for x in w.archived_things]
-            for t in w.bin { if back.contains(t.workspace) && !alone.contains(t.id) { w.things.push(t.clone()) } }
-            w.bin.retain({ t => !back.contains(t.workspace) || alone.contains(t.id) })
-            for s in w.bin_threads { if back.contains(s.workspace) { w.threads.push(s.clone()) } }
-            w.bin_threads.retain({ s => !back.contains(s.workspace) })
         }
-        "workspace.rename" => for x in mut w.workspaces { if x.id == id { x.name = text_at(action, "name") } }
-        "workspace.icon" => for x in mut w.workspaces { if x.id == id { x.icon = text_at(action, "icon") } }
-        "workspace.home" => for x in mut w.workspaces { if x.id == id { x.home = home_in(action, "pages") } }
         "thing.rename" => for t in mut w.things { if t.id == id { t.name = text_at(action, "name") } }
-        "workspace.delete" => {
-            let gone = [x.id.clone() for x in w.workspaces if w.inside(x.id, id)]
-            for x in w.workspaces { if gone.contains(x.id) { w.bin_spaces.push(x.clone()) } }
-            w.workspaces.retain({ x => !gone.contains(x.id) })
-            for t in w.things { if gone.contains(t.workspace) { w.bin.push(t.clone()) } }
-            for s in w.threads { if gone.contains(s.workspace) { w.bin_threads.push(s.clone()) } }
-            w.things.retain({ t => !gone.contains(t.workspace) })
-            w.threads.retain({ s => !gone.contains(s.workspace) })
-        }
         "thing.delete" => {
             for t in w.things { if t.id == id { w.bin.push(t.clone()); w.archived_things.push(Gone { id: id.clone(), workspace: t.workspace.clone(), title: t.name.clone(), at: now, kind: t.kind.clone() }) } }
             w.things.retain({ t => t.id != id })
-        }
-        "workspace.new" => w.workspaces.push(Workspace { id: "made-${w.workspaces.len()}", name: text_at(action, "name"), parent: id, private: false, icon: text_at(action, "icon") })
-        "thing.new" => {
-            let name = text_at(action, "name")
-            let kind = text_at(action, "type")
-            let config = match action.get_first_view("config") { .Some(c) => c.to_owned(), .None => std.json.Value.Null }
-            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(config, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, favorite: flag_at(action, "favorite") })
-        }
-        "thing.move" => {
-            let to = text_at(action, "workspace")
-            for x in mut w.workspaces { if x.id == id { x.parent = to.clone() } }
-            for t in mut w.things { if t.id == id { t.workspace = to.clone() } }
-            for s in mut w.threads { if s.id == id { s.workspace = to.clone() } }
         }
         "grant.approve" => {
             for t in mut w.things { if t.id == id && t.machine is .Some(m) { t.machine = .Some(Machine { status: "active", online: true, ..m.clone() }) } }
@@ -531,7 +483,7 @@ fn with_folder(all: Vec<str>, path: str) -> Vec<str> { let out = all.clone(); if
 fn Thread.pretend(mut s: Thread, action: std.json.Value, now: u64) {
     match text_at(action, "action") {
         // While a turn runs, a message waits for it to end.
-        "thread.send" => if s.is_running() { s.queued.push(Waiting { id: "q${s.turns.len()}-${s.queued.len()}-$now", text: text_at(action, "text") }) } else { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text"), at: now }) }
+        "thread.send" | "channel.send" => if s.is_running() { s.queued.push(Waiting { id: "q${s.turns.len()}-${s.queued.len()}-$now", text: text_at(action, "text") }) } else { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text"), at: now }) }
         "thread.approve" => {
             let request = text_at(action, "request")
             for x in s.approvals.clone() { if x.id == request && s.turn_of(x) is .Some(i) && s.turns[i].tool is .Some(t) { s.turns[i].tool = .Some(Tool { approval: if flag_at(action, "allow") { "allowed" } else { "denied" }, ..t.clone() }) } }

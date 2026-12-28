@@ -1,0 +1,192 @@
+/// What the demo has on Home, in the Agent and in Settings, as `feeds.blood` asks Core for it. Nothing here leaves this computer: a change
+/// stays in the window until it closes.
+namespace one.shell
+
+/// `(id, name, icon, group)` of each app.
+const DEMO_APPS: [(str, str, str, str); 12] = [
+    ("one/tasks", "Tasks", "checklist", "You"), ("one/automations", "Automations", "clock.arrow.circlepath", "You"), ("one/google:gmail", "Gmail", "envelope", "You"), ("one/google:calendar", "Calendar", "calendar", "You")
+    ("andre/personal:notes", "Notes", "note.text", "You"), ("family/home:meals", "Meals", "heart", "Family"), ("family/home:album", "Album", "book", "Family")
+    ("ptc/claims", "Claims", "receipt", "PTC"), ("ptc/directory", "Directory", "person.2", "PTC"), ("ptc/finance", "Finance", "chart.bar", "PTC"), ("ptc/board", "Board", "rectangle.stack", "PTC"), ("ptc/reports", "Reports", "chart.pie", "PTC")
+]
+const DEMO_WIDGETS: [(str, str, str); 5] = [("one/google:day", "Today", "You"), ("one/tasks:today", "Tasks", "You"), ("one/google:inbox", "Inbox", "You"), ("family/home:week", "This week", "Family"), ("ptc/claims:claims", "Claims", "PTC")]
+
+fn demo_tile(group: str, item: str) -> one.core.plugins.HomeTile {
+    let parts = item.split("|")
+    let none = one.core.plugins.HomeTile { kind: "app", id: parts[0].clone(), group: group.clone(), from_group: "", name: "", icon: "", size: "", url: "", available: true }
+    if parts.len() > 1 { for (id, name, from) in DEMO_WIDGETS { if id == parts[0] { return one.core.plugins.HomeTile { kind: "widget", from_group: from.clone(), name: name.clone(), size: parts[1].clone(), ..none } } } }
+    for (id, name, icon, from) in DEMO_APPS { if id == parts[0] { return one.core.plugins.HomeTile { from_group: from.clone(), name: name.clone(), icon: icon.clone(), ..none } } }
+    one.core.plugins.HomeTile { available: false, ..none }
+}
+fn demo_page(group: str, index: u64, title: str, items: str) -> one.core.plugins.HomePage { one.core.plugins.HomePage { group: group.clone(), index, title: title.clone(), items: [demo_tile(group, x) for x in items.split(" ")] } }
+fn demo_group(name: str, owner: str, repo: str, read_only: bool) -> one.core.plugins.HomeGroup { one.core.plugins.HomeGroup { name: name.clone(), owner: owner.clone(), repo: repo.clone(), path: "home.blood", read_only } }
+pub fn demo_home() -> one.core.plugins.HomePayload {
+    one.core.plugins.HomePayload {
+        groups: [demo_group("You", "andre", "personal", false), demo_group("Family", "family", "home", false), demo_group("PTC", "ptc", "home", true)]
+        dock: [demo_tile("You", x) for x in ["ptc/claims", "one/tasks", "one/automations", "one/google:gmail"]]
+        pages: [
+            demo_page("You", 0, "", "one/google:day|medium one/tasks:today|small one/tasks one/automations one/google:gmail one/google:calendar andre/personal:notes ptc/claims ptc/directory family/home:meals")
+            demo_page("You", 1, "Work", "ptc/claims:claims|medium one/google:inbox|large ptc/board ptc/finance ptc/reports ptc/directory")
+            demo_page("Family", 0, "", "family/home:week|medium family/home:meals family/home:album one/google:calendar")
+            demo_page("PTC", 0, "", "ptc/claims:claims|medium one/tasks:today|small ptc/claims ptc/directory ptc/finance ptc/board ptc/reports")
+        ]
+        app_library: [one.core.plugins.HomeTile { group: from.clone(), ..demo_tile(from, id) } for (id, _, _, from) in DEMO_APPS]
+        widgets: [one.core.plugins.HomeWidget { id: id.clone(), group: from.clone(), name: name.clone(), sizes: ["small", "medium", "large"], refresh_seconds: 60 } for (id, name, from) in DEMO_WIDGETS]
+        faults: [], revision: "demo"
+    }
+}
+
+fn demo_card(id: str) -> str {
+    match id {
+        "one/google:day" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Today","style":"title"},{"type":"row_item","title":"Staff prayer","subtitle":"9:00, Zoom"},{"type":"row_item","title":"Budget review","subtitle":"11:30, Level 2"}]}"#
+        "one/tasks:today" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Tasks","style":"title"},{"type":"row_item","title":"Book the van","subtitle":"Today"},{"type":"row_item","title":"Call Sam","subtitle":"Tomorrow"}]}"#
+        "one/google:inbox" => r#"{"type":"col","gap":7,"children":[{"type":"row","children":[{"type":"text","text":"Inbox","style":"title"},{"type":"spacer"},{"type":"badge","text":"3 new"}]},{"type":"row_item","title":"Priya Nair","subtitle":"Conference numbers for March","unread":true},{"type":"divider"},{"type":"row_item","title":"Jonah Reid","subtitle":"Receipts from the Suva trip","unread":true},{"type":"divider"},{"type":"row_item","title":"Finance","subtitle":"Your December claim was paid","unread":true},{"type":"divider"},{"type":"row_item","title":"Sam","subtitle":"Dates for the campervan"}]}"#
+        "family/home:week" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"This week","style":"title"},{"type":"row_item","title":"Swimming","subtitle":"Wednesday, 4:00"},{"type":"row_item","title":"Camping at Noosa","subtitle":"Friday to Sunday"}]}"#
+        _ => r#"{"type":"col","gap":7,"children":[{"type":"row","children":[{"type":"text","text":"Claims","style":"title"},{"type":"spacer"},{"type":"badge","text":"2 to finish"}]},{"type":"row_item","title":"Suva trip","subtitle":"3 receipts, $214.60"},{"type":"progress","value":0.66},{"type":"button","title":"Send claim","action":"send"}]}"#
+    }
+}
+
+/// `@` with a number stands for a time that many milliseconds ago.
+fn since(text: str, now: u64) -> str {
+    let out = ""
+    let parts = text.split("@")
+    out.push(parts[0])
+    for i in 1..parts.len() {
+        let end: u64 = 0
+        while end < parts[i].len() && parts[i].byte(end) >= '0' && parts[i].byte(end) <= '9' { end += 1 }
+        out.push("${std.u64.saturating_sub(now, std.num.parse_u64(parts[i][0..end].clone()) ?? 0)}")
+        out.push(parts[i][end..parts[i].len()])
+    }
+    out
+}
+
+const DEMO_CHANNELS: str = r##"{"channels":[
+ {"id":"c-one-app","name":"one-app","provider":"claude-code","model":"opus","effort":"high","device":"linux-box","status":"running","status_items":[]},
+ {"id":"c-claims","name":"claims","provider":"claude-code","model":"opus","effort":"","device":"linux-box","status":"idle","status_items":[]},
+ {"id":"c-general","name":"general","provider":"claude-code","model":"opus","effort":"","device":"linux-box","status":"idle","status_items":[]},
+ {"id":"c-family","name":"family","provider":"claude-code","model":"sonnet","effort":"","device":"macbook-air","status":"idle","status_items":[]}NEW]}"##
+
+fn demo_channel(id: str) -> str {
+    match id {
+        "c-one-app" => r##"{"messages":[
+ {"id":"g1","role":"user","body":"Add a camera to Claims so I can snap receipts, and test it on my phone.","meta":{},"created_at":@840000},
+ {"id":"g2","role":"activity","body":"Two parts: the camera screen, and a run on the phone. They can go at the same time.","meta":{"type":"thinking"},"created_at":@830000},
+ {"id":"g3","role":"activity","body":"Read apps/claims/screen.blood","meta":{"type":"tool","name":"read"},"created_at":@820000},
+ {"id":"g4","role":"post","body":"On it. One agent is building the camera screen, and another is testing on your phone.","meta":{},"created_at":@780000},
+ {"id":"g5","role":"activity","body":"blood test apps/claims","meta":{"type":"tool","name":"Bash"},"created_at":@300000},
+ {"id":"g6","role":"action","body":"Pushed receipt-camera to ptc/claims","meta":{},"created_at":@240000,"action":{"id":"a1","undo_kind":"git_revert","undone":false}},
+ {"id":"g7","role":"post","body":"The camera works. **Open Settings to preview the pull request**, while the phone tests finish.","meta":{},"created_at":@200000}],
+ "has_earlier":false,"watches":[
+ {"child_id":"s9","device_id":"linux-box","label":"Camera","reason":"","provider":"claude-code","status":"working","updated_at":@60000},
+ {"child_id":"s10","device_id":"macbook-air","label":"Phone tests","reason":"","provider":"codex","status":"working","updated_at":@20000}]}"##
+        "c-claims" => r##"{"messages":[
+ {"id":"h1","role":"user","body":"File the receipts from the Suva trip.","meta":{},"created_at":@3600000},
+ {"id":"h2","role":"action","body":"Filed 3 receipts","meta":{},"created_at":@3500000,"action":{"id":"a2","undo_kind":"plugin_tool","undone":false}},
+ {"id":"h3","role":"post","body":"All three are in your December claim. The taxi has no date, so I used the day of the flight.","meta":{},"created_at":@3490000},
+ {"id":"h4","role":"user","body":"Send it to Xero too.","meta":{},"created_at":@1200000},
+ {"id":"h5","role":"signin","body":"Xero needs you to sign in once.","meta":{"site":"login.xero.com","url":"https://login.xero.com/"},"created_at":@1100000},
+ {"id":"h6","role":"action","body":"Emailed finance that the claim is late","meta":{},"created_at":@1000000,"action":{"id":"a3","undo_kind":"none","undone":false}}],
+ "has_earlier":false,"watches":[]}"##
+        "c-general" => r##"{"messages":[
+ {"id":"i1","role":"user","body":"What is on today?","meta":{},"created_at":@7200000},
+ {"id":"i2","role":"post","body":"Two things:\n\n- **9:00** Staff prayer\n- **11:30** Budget review\n\nYour December claim was paid this morning.","meta":{},"created_at":@7190000}],
+ "has_earlier":false,"watches":[]}"##
+        "c-family" => r##"{"messages":[
+ {"id":"j1","role":"user","body":"Make a packing list for four people and three nights.","meta":{},"created_at":@86000000},
+ {"id":"j2","role":"post","body":"It is in Notes, under Camping. I left out the tent, as Sam brings theirs.","meta":{},"created_at":@85900000}],
+ "has_earlier":false,"watches":[]}"##
+        _ => r##"{"messages":[],"has_earlier":false,"watches":[]}"##
+    }
+}
+
+const DEMO_PLUGINS: str = r#"{"plugins":[],"problems":[],"git":[
+ {"group":"You","owner":"andre","repo":"personal","name":"Personal","icon":"person","host":"local","branch":"main","commit":"4be19a7c02","running_commit":"4be19a7c02","pin":"signed","signed_by":"device","read_only":false,"has_home":true,"faults":[],"logs":[]},
+ {"group":"PTC","owner":"ptc","repo":"claims","name":"Claims","icon":"receipt","host":"github","branch":"main","commit":"e07c5d1f3a","running_commit":"e07c5d1f3a","pin":"signed","signed_by":"device","read_only":true,"has_home":false,"faults":[],"logs":["Started in 41 ms","claims.list 3 ms"]},
+ {"group":"PTC","owner":"ptc","repo":"home","name":"PTC Home","icon":"house","host":"github","branch":"main","commit":"77d02b6e91","running_commit":"77d02b6e91","pin":"signed","signed_by":"core","read_only":true,"has_home":true,"faults":[],"logs":[]},
+ {"group":"Family","owner":"family","repo":"home","name":"Family Home","icon":"heart","host":"artifacts","branch":"main","commit":"0c3f8a21bd","running_commit":"0c3f8a21bd","pin":"signed","signed_by":"device","read_only":false,"has_home":true,"faults":[],"logs":[]},
+ {"group":"You","owner":"one","repo":"tasks","name":"Tasks","icon":"checklist","host":"artifacts","branch":"main","commit":"a91be4470c","running_commit":"a91be4470c","pin":"signed","signed_by":"core","read_only":false,"has_home":false,"faults":[],"logs":[]},
+ {"group":"You","owner":"one","repo":"automations","name":"Automations","icon":"clock.arrow.circlepath","host":"artifacts","branch":"main","commit":"5d2f07ce38","running_commit":"5d2f07ce38","pin":"update_ready","signed_by":"core","read_only":false,"has_home":false,"faults":[],"logs":[]},
+ {"group":"You","owner":"one","repo":"google","name":"Google","icon":"envelope","host":"artifacts","branch":"main","commit":"c8804f1b6e","running_commit":"c8804f1b6e","pin":"signed","signed_by":"core","read_only":false,"has_home":false,"faults":[],"logs":[]}],
+"core":[
+ {"id":"apps","name":"Apps","description":"Opens the apps of every Plugin.","paths":["apps/*.blood"]},{"id":"home","name":"Home","description":"Puts apps and widgets on Home and in the Dock.","paths":["home.blood"]},
+ {"id":"widgets","name":"Widgets","description":"Draws widgets and runs what they need.","paths":["widgets/*"]},{"id":"tools","name":"Tools","description":"Gives agents the tools of a Plugin.","paths":["tools/*"]},
+ {"id":"skills","name":"Skills","description":"Gives agents the skills of a Plugin.","paths":["skills/**/SKILL.md"]},{"id":"instructions","name":"Instructions","description":"Tells agents how to work.","paths":["AGENTS.md"]},
+ {"id":"automations","name":"Automations","description":"Runs code at set times.","paths":["automations/*"]},{"id":"secrets","name":"Secrets","description":"Reads which secrets a Plugin needs.","paths":[".env.schema"]},
+ {"id":"data","name":"Data","description":"Keeps the data of a Plugin.","paths":["migrations/*.sql"]},{"id":"groups","name":"Groups","description":"Says who is in a Group.","paths":["plugin.blood"]}]}"#
+
+const DEMO_SECRETS: str = r#"{"secrets":[
+ {"group":"You","plugin":"browser","name":"github.com","kind":"session","configured":true,"account_label":"github.com","updated_at":@172800000},
+ {"group":"You","plugin":"one/google","name":"GOOGLE_ACCOUNT","kind":"oauth","configured":false,"account_label":"","updated_at":0},
+ {"group":"PTC","plugin":"ptc/claims","name":"XERO_TOKEN","kind":"secret","configured":true,"account_label":"1Password","updated_at":@864000000},
+ {"group":"You","plugin":"one/cloudflare","name":"CLOUDFLARE_API_TOKEN","kind":"secret","configured":false,"account_label":"","updated_at":0}]}"#
+
+/// The branch that the demo has a pull request of.
+pub const DEMO_BRANCH: str = "receipt-camera"
+const DEMO_COMMIT: str = "9c1e40d7ab"
+
+/// Home with the branch in it: Claims has one more app.
+fn demo_look() -> str {
+    let h = demo_home()
+    h.app_library.push(one.core.plugins.HomeTile { kind: "app", id: "ptc/claims:camera", group: "PTC", from_group: "PTC", name: "Snap receipt", icon: "receipt", size: "", url: "", available: true })
+    for p in mut h.pages { if p.group == "PTC" { p.items.push(h.app_library[h.app_library.len() - 1].clone()) } }
+    "{\"preview\":true,\"group\":\"PTC\",\"owner\":\"ptc\",\"repo\":\"claims\",\"branch\":${quoted(DEMO_BRANCH)},\"commit\":${quoted(DEMO_COMMIT)},\"base\":\"e07c5d1f3a\",\"home\":${std.json.encode<one.core.plugins.HomePayload>(h)}}"
+}
+
+/// What Core would answer.
+pub fn App.demo_answer(a: App, ask: Fetch) -> (u64, str) {
+    match ask.key {
+        k if k == HOME_FEED => (200, std.json.encode<one.core.plugins.HomePayload>(demo_home()))
+        // The change is on Home already, and stays there.
+        k if k == EDIT_HOME => (200, "")
+        k if k == CHANNELS => {
+            let more = [",{\"id\":${quoted(s.id)},\"name\":${quoted(s.title)},\"provider\":${quoted(s.driver)},\"model\":${quoted(s.model)},\"status\":\"idle\",\"status_items\":[]}" for s in a.world.threads if s.id.starts_with("new-")]
+            (200, DEMO_CHANNELS.replace("NEW", std.text.join(more, "")))
+        }
+        k if k == PLUGINS => (200, DEMO_PLUGINS)
+        k if k == VAULT => (200, since(DEMO_SECRETS, a.now))
+        k if k == FILES => (200, "{\"user_id\":\"\",\"groups\":[],\"files\":[],\"faults\":[],\"revision\":\"demo\"}")
+        k if k.starts_with(PULLS) => (200, if k.ends_with("ptc/claims") { "{\"prs\":[{\"number\":\"12\",\"branch\":${quoted(DEMO_BRANCH)},\"base\":\"main\",\"title\":\"Snap receipts with the camera\",\"head_sha\":${quoted(DEMO_COMMIT)},\"status\":\"open\"}]}" } else { "{\"prs\":[]}" })
+        k if k == PREVIEW => { let v = std.json.Value.parse(ask.body) ?? std.json.Value.Null; if text_at(v, "repo") == "claims" && text_at(v, "branch") == DEMO_BRANCH { (200, demo_look()) } else { (400, "{\"error\":${quoted("${text_at(v, "owner")}/${text_at(v, "repo")} has no branch ${text_at(v, "branch")}")}}") } }
+        k if k == MERGE => (200, "{\"ok\":true,\"owner\":\"ptc\",\"name\":\"claims\",\"branch\":\"main\",\"commit\":\"b20f6cc918\",\"tree\":\"1f\",\"groups\":[\"PTC\"]}")
+        _ => {
+            if ask.key.starts_with(CHANNEL_FEED) { return (200, since(demo_channel(rest_of(ask.key, CHANNEL_FEED)), a.now)) }
+            if ask.key.starts_with(WIDGET_FEED) { return (200, "{\"result\":${demo_card(rest_of(ask.key, WIDGET_FEED).split("|")[0])}}") }
+            (200, "{\"ok\":true,\"dropped\":[],\"result\":null}")
+        }
+    }
+}
+
+/// Answers all that the demo asks for now, as its window does.
+pub fn App.demo_feed(mut a: App) {
+    for _ in 0..8u64 {
+        a.feeds_due()
+        let rest: Vec<Do> = []
+        let any = false
+        let todo = std.mem.take(mut a.todo)
+        for job in move todo { match move job { .Fetch { ask } => { any = true; let (status, text) = a.demo_answer(ask); a.heard(ask.key, status, text) }, x => rest.push(move x) } }
+        for job in move std.mem.take(mut a.todo) { rest.push(move job) }
+        a.todo = move rest
+        if !any { return }
+    }
+}
+
+/// Keeps what was just said in a channel of the demo, where nobody else does.
+fn App.demo_said(mut a: App, id: str) {
+    if a.link != .Demo { return }
+    let .Some(i) = a.world.thread_ix(id) else { return }
+    let turns = a.world.threads[i].turns.clone()
+    match a.log_ix(id) { .Some(n) => a.feeds.logs[n].turns = turns, .None => a.feeds.logs.push(Log { channel: id.clone(), turns }) }
+}
+
+/// The screen of an app of the demo. It has no program, so what is pressed in it does nothing.
+fn demo_screen(id: str) -> std.json.Value {
+    let text = if id != "ptc/claims" { "{\"Col\":{\"pad\":28,\"gap\":10,\"children\":[{\"Text\":{\"text\":${quoted(id_name(id))},\"size\":\"Title\"}},{\"Text\":{\"text\":\"This app only opens for real, not in the demo.\",\"tone\":\"Muted\"}}]}}" } else {
+        r#"{"Col":{"pad":28,"gap":14,"children":[
+{"Row":{"gap":10,"children":[{"Text":{"text":"Claims","size":"Title"}},{"Badge":{"text":"Draft","tone":"Accent"}},"Spacer",{"Button":{"id":"add","label":"Add receipt"}},{"Button":{"id":"send","label":"Send claim","kind":"Primary"}}]}},
+{"Card":{"children":[{"Row":{"children":[{"Text":{"text":"December","size":"Heading"}},"Spacer",{"Text":{"text":"$214.60","size":"Heading"}}]}},{"List":{"children":[
+{"Row":{"gap":12,"children":[{"Icon":{"name":"receipt"}},{"Col":{"gap":2,"children":[{"Text":{"text":"Suva Taxi Co"}},{"Text":{"text":"12 December · Travel","size":"Caption","tone":"Muted"}}]}},"Spacer",{"Text":{"text":"$18.40"}}]}},
+{"Row":{"gap":12,"children":[{"Icon":{"name":"receipt"}},{"Col":{"gap":2,"children":[{"Text":{"text":"Holiday Inn Suva"}},{"Text":{"text":"12 December · Accommodation","size":"Caption","tone":"Muted"}}]}},"Spacer",{"Text":{"text":"$176.00"}}]}},
+{"Row":{"gap":12,"children":[{"Icon":{"name":"receipt"}},{"Col":{"gap":2,"children":[{"Text":{"text":"Cafe 30"}},{"Text":{"text":"Needs a category","size":"Caption","tone":"Warning"}}]}},"Spacer",{"Text":{"text":"$20.20"}}]}}]}}]}},
+{"Input":{"id":"note","placeholder":"Note for finance"}},{"Toggle":{"id":"mfb","label":"Pay from my MFB","on":true}}]}}"#
+    }
+    std.json.Value.parse(text) ?? std.json.Value.Null
+}

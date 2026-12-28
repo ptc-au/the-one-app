@@ -3,74 +3,7 @@ namespace one.shell
 
 fn unused(id: str, at: u64) -> Thread { Thread { id: id.clone(), workspace: "one", title: "New thread", driver: "claude-code", device: "linux-box", status: "idle", updated_at: at } }
 
-test "Ctrl+N goes back to a thread nobody used yet" {
-    let a = live_app()
-    a.world.threads.push(unused("n1", 5))
-    a.world.threads.push(unused("n2", 9))
-    a.settle()
-    for _ in 0..3 { send(mut a, .NewThread { workspace: "one", driver: "" }) }
-    // The newest one, and Core isn't asked for another.
-    assert a.areas[a.at].owner == "n2" && sent(a).is_empty() && a.fresh is .None
-    send(mut a, .PickThread { id: "n1" })
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert a.areas[a.at].owner == "n1" && sent(a).is_empty()
-    // With something else in front it is the newest one again.
-    send(mut a, .Show { view: .Settings })
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert a.areas[a.at].current() == .Some(.Chat { thread: "n2" })
-    // Another agent that was asked for by name counts.
-    send(mut a, .NewThread { workspace: "one", driver: "codex" })
-    assert a.areas[a.at].owner == "n2" && sent(a) == "{\"action\":\"thread.set\",\"id\":\"n2\",\"driver\":\"codex\"}\n"
-    // One in another workspace is no use here.
-    a.todo = []
-    send(mut a, .NewThread { workspace: "claims", driver: "" })
-    assert sent(a).contains("thread.new") && sent(a).contains("\"id\":\"claims\"")
-}
-
-test "Ctrl+N makes a new thread when every other one was used" {
-    let used: Vec<Thread> = [
-        Thread { title: "Plan", ..unused("x", 9) }, Thread { status: "running", ..unused("x", 9) }, Thread { has_earlier: true, ..unused("x", 9) }, Thread { error: "no", ..unused("x", 9) }
-        Thread { turns: [Turn { id: "1", role: "user", text: "hi" }], ..unused("x", 9) }, Thread { queued: [Waiting { id: "q", text: "hi" }], ..unused("x", 9) }, Thread { live_text: "h", ..unused("x", 9) }
-    ]
-    for s in used {
-        let a = live_app()
-        a.world.threads.push(s.clone())
-        a.settle()
-        send(mut a, .NewThread { workspace: "one", driver: "" })
-        assert a.areas[a.at].owner != "x" && sent(a).contains("thread.new")
-    }
-    // What is half written counts too.
-    let a = live_app()
-    a.world.threads.push(unused("x", 9))
-    a.settle()
-    send(mut a, .PickThread { id: "x" })
-    a.insert(.Draft { thread: "x" }, "half")
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert a.areas[a.at].owner != "x" && sent(a).contains("thread.new")
-}
-
 fn thing_of(id: str, workspace: str, kind: str, name: str, url: str = "", toml: str = "") -> Thing { Thing { id: id.clone(), workspace: workspace.clone(), kind: kind.clone(), name: name.clone(), url: url.clone(), toml: toml.clone(), rev: .Some(1), device: "", private: false } }
-
-test "Agent Board in the search opens the board and not its workspace" {
-    let a = live_app()
-    a.world.workspaces.push(Workspace { id: "ab", name: "Agent Board", parent: "ptc", private: false })
-    a.world.things.push(thing_of("ab-widget", "ab", "widget", "Agent Board"))
-    a.world.things.push(thing_of("ab-data", "ab", "database", "Agent Board data"))
-    a.world.things.push(thing_of("ab-app", "ab", "server-service", "Agent Board", "/s/ab-app/"))
-    a.world.threads.push(Thread { title: "Agent Board colours", ..unused("talk", 9) })
-    a.settle()
-    let all = a.found("Agent Board")
-    assert all[0].title == "Agent Board" && all[1].title == "Agent Board"
-    assert all[0].note == "Service · Agent Board" && all[1].note == "Folder in PTC"
-    assert all[0].msg is .OpenThing { id } && id == "ab-app" && all[1].msg is .Pick { id: w } && w == "ab"
-    // Its own widget and database aren't in the way, and nobody else's go missing.
-    for x in a.found("") { assert !(x.msg is .OpenThing { id } && (id == "ab-widget" || id == "ab-data")) }
-    for (query, want) in [("Checks", "checks"), ("builds.db", "builds-db"), ("claims.db", "trips")] { assert a.found(query)[0].msg is .OpenThing { id } && id == want }
-    send(mut a, .Search { on: true })
-    send(mut a, .Query { text: "agent board" })
-    send(mut a, .Run { i: 0 })
-    assert outside(a) == ["${a.server}/s/ab-app/"]
-}
 
 // --- Files ---
 
@@ -378,23 +311,6 @@ test "pressing the row of what is already open keeps the keyboard in it" {
     let to = ui.Id.none()
     ui.Cmds.drain(mut cmds) { move c => if c is .Focus { key } { to = key } }
     assert to == box
-}
-
-test "code and a terminal light up the thread or workspace they are in" {
-    let a = live_app()
-    send(mut a, .PickThread { id: "s1" })
-    assert a.lit() == "s1"
-    send(mut a, .TermHere)
-    assert a.areas[a.at].current() is .Some(t) && t is .Terminal { .. } && a.lit() == "s1"
-    send(mut a, .Show { view: .Diff { repo: "/r" } })
-    assert a.lit() == "s1"
-    send(mut a, .Pick { id: "family" })
-    send(mut a, .TermHere)
-    assert a.lit() == "family"
-    // A repo has a row of its own in its workspace.
-    send(mut a, .Pick { id: "one" })
-    send(mut a, .OpenThing { id: "repo" })
-    assert a.lit() == "repo"
 }
 
 test "a folder that isn't there says so" {

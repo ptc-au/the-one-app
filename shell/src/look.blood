@@ -13,7 +13,6 @@ pub const DEEP: u32 = 0x111111
 pub const LINE: u32 = 0x1c1c1c
 /// Menus, dialogs, the palette.
 pub const POP: u32 = 0x191919
-pub const RAIL: u32 = 0x090909
 pub const BUBBLE: u32 = 0x1c1c1c
 pub const RIM: u32 = 0x292929
 pub const SEL: u32 = 0x1f1f1f
@@ -32,7 +31,6 @@ pub const STAR: u32 = 0xe5c07b
 pub const LIGHTS_W: f32 = 78.0
 /// No pane is drawn smaller than this, across or down, as long as the window has room for all of them.
 pub const PANE_MIN: f32 = 160.0
-pub const RAIL_W: f32 = 264.0
 // Blood only lets an app fill the font slots from FACE_USER up.
 pub const SANS: u8 = ui.FACE_USER
 pub const SANS_MEDIUM: u8 = ui.FACE_USER + 1
@@ -220,7 +218,7 @@ pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 1
 /// A box that is one button all over. `View.on_click` only covers a box's last child, so the button lies under
 /// everything `draw` puts in `face`. Nothing in `draw` can be pressed by itself: put a second button beside this.
 /// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged.
-/// A right click opens `menu` at the pointer. The `row` of an item in the sidebar can be dragged to a pane.
+/// A right click opens `menu` at the pointer. The `row` of an app in the Dock can be dragged to another place there.
 @inline
 pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None, tip: Option<(str, bool)> = .None, row: str = "") {
     let live = msg is .Some(_)
@@ -233,7 +231,7 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
         if menu is .Some(_) || tip is .Some(_) || here is .Some(_) { hear(mut v) { move ev => press_reply(ev, menu, tip, here) } }
-        if !row.is_empty() { v.on_drag { ev => .Some(Msg.DragRow { id: row.clone(), ev }) } }
+        if !row.is_empty() { v.on_drag { ev => .Some(Msg.DragDock { id: row.clone(), ev }) } }
         if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
     } else {
         v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill })
@@ -384,29 +382,9 @@ pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
         "server-service" | "device-service" => if words.contains("github") { Mark { name: "github", rgb: 0xffffff } } else if words.contains("browser") { Mark { name: "browser", rgb: 0x38bdf8 } } else { Mark { name: "squares-four", rgb: 0x818cf8 } }
         "widget" => Mark { name: "squares-four", rgb: 0xa78bfa }, "mcp-server" => Mark { name: "plugs-connected", rgb: 0x2dd4bf }
         "server-encrypted" | "e2e-encrypted" => Mark { name: "lock-simple", rgb: 0xf472b6 }, "schedule" => Mark { name: "circle-notch", rgb: 0x818cf8 }
-        "workspace" => WORKSPACE_MARK, _ => Mark { name: "cube" }
+        _ => Mark { name: "cube" }
     }
 }
-const WORKSPACE_MARK: Mark = Mark { name: "stack", rgb: T2 }
-
-/// The icons a Space can have: what Core calls each, its name in the atlas, and what people read.
-pub const SPACE_ICONS: [(str, str, str); 16] = [
-    ("home", "home", "Home"), ("briefcase", "briefcase-fill", "Work"), ("users", "users", "Team"), ("heart", "heart", "Personal")
-    ("globe", "globe-simple", "Web"), ("code", "code", "Code"), ("terminal", "terminal-window", "Terminal"), ("rocket", "rocket", "Launch")
-    ("star", "star", "Favorites"), ("zap", "zap", "Automation"), ("book-open", "book-open", "Docs"), ("flame", "flame", "Focus")
-    ("compass", "compass", "Explore"), ("coffee", "coffee", "Lounge"), ("sparkles", "sparkles", "AI"), ("shield", "shield-check", "Security")
-]
-/// The name in the atlas of a Space's icon. Empty when it has none, or one that this version doesn't know.
-pub fn space_icon_name(icon: str) -> str {
-    for (id, name, _) in SPACE_ICONS { if id == icon { return name.clone() } }
-    ""
-}
-/// The mark of a Space in a list.
-pub fn space_mark(icon: str, rgb: u32 = T2) -> Mark {
-    let name = space_icon_name(icon)
-    if name.is_empty() { WORKSPACE_MARK } else { Mark { name, rgb } }
-}
-
 fn file_mark(name: str) -> Mark {
     let parts = lower(name.trim()).split(".")
     let end = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
@@ -432,7 +410,7 @@ pub fn draw_thing_mark(mut v: ui.View<Msg>, a: App, key: str, t: Thing) {
 /// Every mark in colour, each of which takes one picture. The two at the end of the drivers come as pictures of their own.
 pub fn mark_pairs() -> Vec<(str, u32)> {
     let all: Vec<Mark> = [driver_mark("claude-code"), driver_mark("codex"), driver_mark("acp")]
-    for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "workspace", "other"] { all.push(thing_mark(kind, "")) }
+    for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "other"] { all.push(thing_mark(kind, "")) }
     for name in ["GitHub", "Browser"] { all.push(thing_mark("server-service", name)) }
     for end in ["", ".md", ".ts", ".js", ".py", ".rs", ".json"] { all.push(thing_mark("file", "x$end")) }
     for name in ["laptop", "desktop-tower"] { for rgb in [ONLINE, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
@@ -442,6 +420,9 @@ pub fn mark_pairs() -> Vec<(str, u32)> {
 }
 /// The marks that are pictures.
 pub const MARK_PICTURES: [(str, str); 2] = [("antigravity", ANTIGRAVITY_PNG), ("opencode", OPENCODE_PNG)]
+
+/// The white of a glyph on an app icon.
+pub const WHITE: u32 = 0xffffff
 
 /// Every other icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
 pub fn icon_pairs() -> Vec<(str, u32)> {
@@ -459,15 +440,23 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
     for name in ["git-branch", "laptop", "desktop-tower", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
     // The dimmed ones are in the header of a pane that isn't used.
-    for name in ["archive", "code", "dots-three", "lock-simple", "terminal-window"] { out.push((name.clone(), EDGE)) }
+    for name in ["archive", "code", "dots-three", "terminal-window", "arrow-clockwise", "scroll", "plus"] { out.push((name.clone(), EDGE)) }
     out.push(("archive", T2))
-    out.push(("stack", T1))
-    for (_, name, _) in SPACE_ICONS { for rgb in [T1, T2] { if !out.contains((name.clone(), rgb)) { out.push((name.clone(), rgb)) } } }
+    for name in ["user", "receipt-fill", "scroll", "home", "robot", "squares-four", "users-three-fill", "plugs-connected", "key", "github", "folder", "push-pin", "lock-simple"] { out.push((name.clone(), T2)) }
+    for name in ["robot", "gear-six", "magnifying-glass", "squares-four"] { out.push((name.clone(), T1)) }
+    for name in ["check", "arrow-u-down-left"] { out.push((name.clone(), GOOD)) }
+    out.push(("globe-simple", BLUE))
+    // White on an app, and grey on a screen that asks for it.
+    for (_, name, _) in APP_LOOKS { for rgb in [WHITE, T2] { if !out.contains((name.clone(), rgb)) { out.push((name.clone(), rgb)) } } }
+    for (_, _, name, _) in PARTS { if !out.contains((name.clone(), WHITE)) { out.push((name.clone(), WHITE)) } }
     out
 }
 
 /// Whether an icon is also drawn at 12 points, and not only at 16.
 pub fn drawn_small(name: str, rgb: u32) -> bool { " caret-down caret-right x check plus arrow-up arrow-down lock-simple ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check") }
+
+/// Whether an icon is also drawn as large as on an app: the white ones, and those of the Dock.
+pub fn drawn_large(name: str, rgb: u32) -> bool { rgb == WHITE || (rgb == T1 && (name == "robot" || name == "gear-six")) }
 
 /// One tinted icon as RGBA, cut from the coverage atlas.
 pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32, side: u64) -> Vec<u8> {

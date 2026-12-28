@@ -13,17 +13,9 @@
 ///   share.remove {name}                       id is the workspace or thread
 ///   share.private {private}                   id is the workspace or thread
 ///   grant.approve, grant.revoke               id is the device
-///   workspace.new {name, icon?}               id is the workspace that the new folder goes in, or empty for a new Space; the answer's `id` is the new one
-///   workspace.icon {icon}                     id is the Space, and `icon` one of `SPACE_ICONS` or empty for its first letter
-///   workspace.home {pages}                    id is the Space, and `pages` everything on its Home, as in `HomePage`. None for the usual one
-///   thing.move {workspace}                    id is a Thing, thread or folder, and `workspace` the Space or folder it goes in
 ///   repo.checkout {branch, create?}           id is the thread. When a worktree has the branch, the thread moves there
 ///   worktree.remove                           id is the thread, which goes back to the repo's own folder
-///   workspace.rename {name}, workspace.delete   id is the workspace
 ///   thing.delete                              id is the Thing
-///   thing.new {type, name, url, path, favorite}  id is the workspace; the answer's `id` is the new Thing
-///   thread.new {driver, title, model, effort, mode, cwd}
-///                                             id is the workspace; the answer's `id` is the new thread
 ///   thread.send {text}                       id is the thread, as in all of these
 ///   thread.approve {request, allow}
 ///   thread.answer {request, answers}         answers has each question's text and what was picked, or is null
@@ -31,8 +23,7 @@
 ///   thread.set {driver, model, effort, mode, cwd}
 ///   thread.rename {title}
 ///   thread.archive, thread.unarchive
-///   thread.favorite, thing.favorite {favorite}
-///   thing.restore                             brings back an archived Thing or workspace
+///   thing.restore                             brings back an archived Thing
 ///   thread.stop
 ///   thread.handoff {device}
 ///   device.allow_folder {path}                id is the device; only its owner can
@@ -46,6 +37,9 @@
 /// with `{"user_id"}`, `POST /api/groups` with `{"name"}`, `DELETE /api/groups/{id}`, `POST /api/groups/{id}/members` with `{"user_id"}`
 /// and `DELETE /api/groups/{id}/members/{user}` are for the owner of the network. `POST /api/workspaces/{id}/share` takes
 /// `{"group_id", "role"}`.
+/// `POST /api/channels` takes `{"name", "provider", "model", "effort", "mode"}`; the answer's `id` is the new channel, which is also
+/// the id of its thread. `POST /api/channels/{id}/send` takes `{"text"}`.
+/// `Ask` is for everything that `feeds.blood` shows: the Home Screen, channels, Plugins and secrets.
 /// `GET /api/shell/favicon?thing=<id>` is the icon of the website a Thing links to, or 404.
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
 ///   file_read {}                              the answer's `result` has `text`, `version` and `revision`
@@ -83,6 +77,8 @@ pub enum Job {
     BloodCall { run: u64, id: u64, thing: str, body: str }
     /// About the folder of a thread on another computer.
     Repo { ask: RepoAsk }
+    /// Something for the screens of Home, Agent and Settings.
+    Fetch { ask: Fetch }
     /// Another server and token to use from now on, that Core already took.
     Token { server: str, token: str }
     /// Whose token it is.
@@ -211,6 +207,11 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
     let req = match job {
         .Token { .. } => return .None
         .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
+        // An app of a Plugin, by its id, which starts with the owner and the repo.
+        .BloodCall { thing, body, .. } if thing.starts_with(APP) => {
+            let id = rest_of(thing, APP)
+            http.ClientRequest.post("$server${plugin_path(id)}").with_json_body("{\"app\":${quoted(id)},${body[1..body.len()]}")
+        }
         .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
         .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .Repo { ask } => {
@@ -236,7 +237,14 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
             }
         }
         .Snapshot { active, since, wait, .. } => http.ClientRequest.get("$server/api/shell/snapshot?wait=$wait${match active { .Some(id) => "&active=${path_part(id)}", .None => "" }}${if since.is_empty() { "" } else { "&since=${path_part(since)}" }}")
+        .Fetch { ask } => match ask.how {
+            .Get => http.ClientRequest.get("$server${ask.path}")
+            .Post => http.ClientRequest.post("$server${ask.path}").with_json_body(ask.body)
+            .Delete => http.ClientRequest.delete("$server${ask.path}").with_json_body(ask.body)
+        }
         // The things that the Shell's own actions have no word for.
+        .Action { action, body, .. } if action == "channel.new" => http.ClientRequest.post("$server/api/channels").with_json_body(body)
+        .Action { action, id, body } if action == "channel.send" => http.ClientRequest.post("$server/api/channels/${path_part(id)}/send").with_json_body(body)
         .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
         .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
         .Action { action, id, body } if action == "thread.rewind" => http.ClientRequest.post("$server/api/threads/${path_part(id)}/rewind").with_json_body(body)
@@ -270,6 +278,8 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .Snapshot { wait, .. } => wait + 10000
         // Core looks for an icon for a few seconds, and nothing is lost when that takes longer.
         .Favicon { .. } => 9000
+        // A Plugin may have to start first, and a preview or a merge reads a whole repo.
+        .Fetch { .. } => 60000
         _ => 15000
     }
     req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 5000, idle_ms: ms })

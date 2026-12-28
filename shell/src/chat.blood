@@ -220,6 +220,24 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
                 if allow { button(mut v, "allow", "Allow folder", .Plain, .AllowFolder { thread: s.id.clone() }) } else if retry { button(mut v, "retry", "Retry", .Plain, .Retry { thread: s.id.clone() }) }
             }
         }
+        .Done { id, can, undone } => {
+            let below = b.w < DEED_BELOW
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(mix(GOOD, if undone { 0.1 } else { 0.35 }, BG)), bg: .Some(mix(GOOD, if undone { 0.04 } else { 0.12 }, BG)) })
+            v.rect("back", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.row("i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.0, top: 15.0, right: 0.0, bottom: 0.0 } }) { mut v => if undone { icon(mut v, a, "w", "arrow-u-down-left", 16.0) } else { icon(mut v, a, "w", "check", 16.0, GOOD) } }
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
+            v.row("end", ui.Box { w: .Fill, h: .Fill, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(10.0, if below { 8.0 } else { 0.0 }) }) { mut v =>
+                if undone { say(mut v, "undone", "Undone", T2, 12.5) } else if !can { say(mut v, "stays", "Can't be undone", EDGE, 12.5) } else if a.feeds.undoing.contains("${s.id}/$id") { dim_button(mut v, "undo", "Undoing") } else { button(mut v, "undo", "Undo", .Plain, .UndoDeed { thread: s.id.clone(), id: id.clone() }) }
+            }
+        }
+        .SignIn { site, url } => {
+            let below = b.w < DEED_BELOW
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(mix(BLUE, 0.35, BG)), bg: .Some(mix(BLUE, 0.12, BG)) })
+            v.rect("back", ui.Box { style: st, w: .Fill, h: .Fill })
+            v.row("i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.0, top: 15.0, right: 0.0, bottom: 0.0 } }) { mut v => icon(mut v, a, "w", "globe-simple", 16.0, BLUE) }
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
+            if is_web(url) { v.row("end", ui.Box { w: .Fill, h: .Fill, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(10.0, if below { 8.0 } else { 0.0 }) }) { mut v => press(mut v, "open", "Open $site in Chrome", ui.Style { radius: 8.0, bg: .Some(tone(BLUE)), hover_bg: .Some(mix(BLUE, 0.88, WHITE)) }, ui.Box { w: px(text_w(mut v, "Open Chrome", 13.0, SANS_MEDIUM) + 24.0), h: px(30.0), align: .Center, justify: .Center }, false, .Some(.SignInAt { url: url.clone() })) { mut v => say(mut v, "t", "Open Chrome", INK, 13.0, SANS_MEDIUM) } } }
+        }
         .Queued { i } => draw_queued(mut v, a, s, i, b.w, found)
         .Helper { i } => draw_helper(mut v, a, s, i, b.w)
         .Background => v.row("background", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
@@ -786,7 +804,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             v.describe(0u8, "Message")
             v.col("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(DRAFT_PAD) }) { mut v =>
                 if chat.draft.text.is_empty() { v.stack("hint", ui.Box { w: .Fill, h: px(PROSE_LINE) }) { mut v => {
-                    v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "t", composer_hint(s, chat), box_w - DRAFT_PAD * 2.0 - HINT_GAP, EDGE, PROSE) }
+                    v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "t", a.composer_hint(s, chat), box_w - DRAFT_PAD * 2.0 - HINT_GAP, EDGE, PROSE) }
                     if has_keys { draw_caret(mut v, 0.0) }
                 } } } else { draw_wrapped(mut v, a, chat.draft, box_w - DRAFT_PAD * 2.0, first, DRAFT_ROWS, has_keys, if sending { T2 } else { T1 }) }
             }
@@ -800,16 +818,15 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
         }
         v.row("tools", ui.Box { w: .Fill, h: px(32.0), gap: PICK_GAP, align: .Center }) { mut v =>
             let running = a.can_stop(s)
-            let is_fresh = a.fresh is .Some(f) && f.id == s.id
             let (mode_name, _) = mode_mark(s.mode)
             let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Effort" } else { effort_label(s.effort) }
             // Its mark says which agent it is.
             let parts = a.agent_label(s).split(" · ")
             let model = parts[parts.len() - 1].clone()
-            let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${folder_label(s.cwd)}, new worktree" } else { folder_label(s.cwd) }
+            let folder = if s.cwd.is_empty() { "Folder" } else { folder_label(s.cwd) }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
-            let device = if online > 1 && !is_fresh && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
+            let device = if online > 1 && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
             // What it may do always shows, so it takes its room first.
             let empty = chat.draft.text.trim().is_empty() && chat.files.is_empty()
             let go = !empty && !sending
@@ -865,7 +882,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
 fn names_w(wants: Vec<f32>, pad: f32) -> f32 { let sum: f32 = 0.0; for w in wants { if w > 0.0 { sum += w + pad + PICK_GAP } }; sum }
 
 /// How long "Allow all" counts for.
-const ALWAYS_TIP: str = "For this thread"
+const ALWAYS_TIP: str = "For this channel"
 
 /// In place of the message box, for someone who can only look.
 fn read_only(mut v: ui.View<Msg>, a: App, s: Thread, w: f32) {
@@ -881,7 +898,7 @@ pub fn read_only_why(s: Thread) -> str {
     // The title over it says that much already.
     let why = s.no_send_why.trim()
     for lead in ["read only", "read-only"] { if lower(why).starts_with(lead) { let rest = why[lead.len()..why.len()].trim(); why = capital(if rest.starts_with(":") || rest.starts_with(".") { rest[1..rest.len()].trim() } else { rest }) } }
-    if !why.is_empty() { why } else { "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}." } }
+    if !why.is_empty() { why } else { "You can follow this channel. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}." } }
 
 /// How wide the message box is before "Send now" shows beside its arrow.
 const NOW_FROM: f32 = 420.0
@@ -897,16 +914,22 @@ pub fn over_composer(a: App, chat: Chat, r: Rect) -> (f32, f32, f32) {
 }
 
 /// What the message box is for right now.
-pub fn composer_hint(s: Thread, chat: Chat) -> str {
+pub fn App.composer_hint(a: App, s: Thread, chat: Chat) -> str {
     if open_quiz(s, chat) is .Some(q) && quiz_shows(s, chat) { return if q.parts[if chat.quiz.id == q.id { chat.quiz.at } else { 0u64 }].options.is_empty() { "Type your answer" } else { "Or answer in your own words" } }
-    if s.is_running() || s.ask is .Some(_) { "Add to the queue" } else { "Message ${driver_label(s.driver)}" }
+    if s.is_running() || s.ask is .Some(_) { "Add to the queue" } else if a.is_channel(s.id) { "Message ${a.thread_name(s.id)}" } else { "Message ${driver_label(s.driver)}" }
 }
 
 /// What to do first when there is no computer.
 pub const CONNECT: str = "Connect a computer to run agents"
 
-/// What an empty thread shows.
-fn welcome(mut v: ui.View<Msg>, a: App, w: f32) {
+/// What an empty channel shows.
+fn welcome(mut v: ui.View<Msg>, a: App, s: Thread, w: f32) {
+    // Its messages are still on their way, or didn't get here.
+    if a.is_channel(s.id) && a.log_ix(s.id) is .None {
+        let why = a.feeds.problem("$CHANNEL_FEED${s.id}")
+        v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => prose(mut v, "t", if why.is_empty() { "Loading" } else { why }, std.num.min(w, 420.0), 13.0, SANS, T2) }
+        return
+    }
     v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
         say(mut v, "t", "What are we working on?", T1, if w >= 300.0 { 20.0 } else { 15.0 }, if w >= 300.0 { DISPLAY } else { SANS_SEMIBOLD })
         if a.to_connect() is .Some((label, msg)) {
@@ -931,17 +954,18 @@ fn draw_scrollbar(mut v: ui.View<Msg>, x: Scrolled, right: f32 = 3.0) {
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: y, right, bottom: 0.0 } }) { mut v => v.rect("thumb", ui.Box { style: st, w: px(4.0), h: px(tall) }) }
 }
 
-/// Fades out the row at the foot of what scrolls in this stack while there is more below it, so that none is just cut off.
-pub fn fade_of(mut v: ui.View<Msg>, a: App, key: str, back: u32) {
-    let .Some(x) = a.scroll_at(v.scope_id().child(key)) else { return }
-    if x.most - x.top < 1.0 { return }
-    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: tone(back, 0.0), to: tone(back), vertical: true }) })
-    v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { v.decorative(); v.rect("shade", ui.Box { style: st, w: .Fill, h: px(FADE_H) }) } }
-}
-pub const FADE_H: f32 = 36.0
 
 /// The thumb of what scrolls in this stack under the name `key`.
 pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str) { if a.scroll_at(v.scope_id().child(key)) is .Some(x) { draw_scrollbar(mut v, x) } }
+
+/// A part that scrolls and has a thumb. What scrolls is `key` in `roll`.
+@inline
+fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack("roll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad }) { mut v => body(mut v) }
+        bar_of(mut v, a, key)
+    }
+}
 
 pub fn App.scroll_at(a: App, id: ui.Id) -> Option<Scrolled> { for x in a.scrolls { if x.id == id { return .Some(x) } }; .None }
 
@@ -960,10 +984,11 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
     let id = a.scroll_id(group) ?? ui.Id.none()
     let place = a.scroll_at(id)
     v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        channel_strip(a, mut v, s, r.w)
         v.stack("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let .Some(n) = a.page(thread, w) else { return }
             let page = a.pages[n]
-            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, w); return }
+            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, s, w); if a.feeds.activity == s.id { activity_drawer(a, mut v, s.id, r.w, r.h) }; return }
             // It opens at its end, before the window has said how far it is scrolled.
             let top = (match place { .Some(x) => x.top, .None => std.num.max(page.h + CHAT_PAD * 2.0 - r.h, 0.0) }) - CHAT_PAD
             let from = top - SPARE
@@ -992,6 +1017,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
                     }
                 }
             }
+            if a.feeds.activity == s.id { activity_drawer(a, mut v, s.id, r.w, r.h) }
         }
         v.col("foot", ui.Box { w: px(wide), h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
             let most = card_most(r.h)

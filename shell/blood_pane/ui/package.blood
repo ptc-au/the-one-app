@@ -1,0 +1,8 @@
+/// Runs a screen that the Shell draws itself. It has no window, so there is no `ui` package in it.
+Package {
+    name: "one.pane"
+    entry: "one.pane.main"
+    src: "src"
+    caps: [.Stdio]
+    deps: [Dep { name: "one.thing" }]
+}

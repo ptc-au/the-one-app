@@ -1,0 +1,200 @@
+/// Settings: Plugins with their pull requests, devices, accounts and secrets, the agent, and Groups.
+namespace one.shell
+
+const CLAIMS: str = "PTC:ptc/claims"
+fn plugins_app() -> App {
+    let a = home_app()
+    a.w = 1440.0
+    send(mut a, .Section { part: .Plugins })
+    a.demo_feed()
+    a.todo = []
+    a
+}
+/// The same with a Plugin open that has a pull request.
+fn claims_app() -> App {
+    let a = plugins_app()
+    a.world.is_owner = true
+    send(mut a, .OpenPlugin { id: CLAIMS })
+    a.feeds_due()
+    a.demo_feed()
+    a.todo = []
+    a
+}
+/// And with that pull request looked at.
+fn previewed_app() -> App {
+    let a = claims_app()
+    send(mut a, .PreviewPlugin { branch: DEMO_BRANCH })
+    a.demo_feed()
+    a.todo = []
+    a
+}
+
+test "Settings has five parts, and each opens" {
+    let a = plugins_app()
+    assert [x.1.clone() for x in PARTS] == ["Plugins", "Devices", "Accounts & Secrets", "Agent", "Groups"]
+    for (part, name, _, _) in PARTS {
+        send(mut a, .Section { part })
+        a.demo_feed()
+        assert a.areas[a.at].current() == .Some(ViewRef.Settings) && a.part == part && outline_of(a).contains(name)
+    }
+    // Where there is no room for the names, the icons are there.
+    a.w = 420.0
+    a.tend()
+    for (_, name, _, _) in PARTS { assert outline_of(a).contains(name) }
+}
+
+test "the Plugins are listed with their Group and branch, and the Core plugins fold open" {
+    let a = plugins_app()
+    let said = outline_of(a)
+    for word in ["andre/personal", "ptc/claims", "ptc/home", "one/tasks", "one/automations", "Core plugins (10)", "Update ready"] { assert said.contains(word) }
+    assert a.feeds.core.len() == 10 && !said.contains("Opens the apps of every Plugin")
+    a.h = 1600.0
+    send(mut a, .ShowCore { on: true })
+    assert outline_of(a).contains("Tools")
+}
+
+test "what Core says about a Plugin is read as it is" {
+    let a = plugins_app()
+    a.heard(PLUGINS, 200, "{\"git\":[{\"group\":\"PTC\",\"owner\":\"ptc\",\"repo\":\"claims\",\"name\":\"Claims\",\"icon\":\"receipt\",\"host\":\"github\",\"branch\":\"main\",\"commit\":\"e07c5d1aa\",\"running_commit\":\"e07c5d1aa\",\"pin\":\"unsigned\",\"signed_by\":\"\",\"read_only\":true,\"faults\":[{\"path\":\"home.blood\",\"error\":\"line 3\"}],\"logs\":[\"built\"]}],\"core\":[{\"id\":\"apps\",\"name\":\"Apps\",\"description\":\"Opens apps.\",\"paths\":[\"apps/*.blood\"]}]}")
+    let p = a.feeds.plugins[0].clone()
+    assert a.feeds.plugins.len() == 1 && p.id == CLAIMS && p.path() == "ptc/claims" && p.read_only && p.faults[0].path == "home.blood"
+    assert plugin_state(p) == ("1 problem", BAD) && plugin_state(Plugin { faults: [], ..p }).0.contains("Not signed")
+}
+
+test "Preview asks Core for the branch, and shows that Home beside the changes without running it" {
+    let a = claims_app()
+    let home = a.feeds.home.clone()
+    for _ in 0..2u64 { send(mut a, .PreviewPlugin { branch: DEMO_BRANCH }) }
+    assert asked_core(a) == ["/api/plugins/preview {\"group\":\"PTC\",\"owner\":\"ptc\",\"repo\":\"claims\",\"branch\":\"receipt-camera\"}"]
+    a.demo_feed()
+    let said = outline_of(a)
+    assert a.feeds.plug.look is .Some(look) && look.commit.starts_with("9c1e40d") && said.contains("PTC · 9c1e40d") && said.contains("Snap receipt")
+    // The changes of the branch are next to it, and nobody's Home has it yet.
+    assert a.areas[a.at].visible().any({ x => x.1 is .Diff { .. } }) && a.areas[a.at].visible().any({ x => x.1 == ViewRef.Settings })
+    assert (match (home, a.feeds.home) { (.Some(x), .Some(y)) => x.app_library.len() == y.app_library.len(), _ => false })
+    assert !a.home_apps().any({ t => t.name == "Snap receipt" })
+    // A press in it opens nothing.
+    let was = views_here(a)
+    send(mut a, peeked(.OpenTile { id: "ptc/claims" }))
+    assert views_here(a) == was
+}
+
+test "the open pull requests of a Plugin are listed for the owner, and only those of the one that is open" {
+    let a = claims_app()
+    let said = outline_of(a)
+    assert said.contains("Snap receipts with the camera") && said.contains("#12 · receipt-camera") && said.contains("Merge PR")
+    send(mut a, .OpenPlugin { id: "You:one/tasks" })
+    assert !outline_of(a).contains("Snap receipts with the camera")
+    // The answer about the last one comes too late.
+    a.heard("$PULLS$CLAIMS", 200, "{\"prs\":[{\"number\":\"12\",\"branch\":\"x\",\"title\":\"Late\"}]}")
+    assert a.feeds.pulls.is_empty()
+    a.feeds_due()
+    a.demo_feed()
+    assert outline_of(a).contains("None open")
+    // Anyone else doesn't ask.
+    a.world.is_owner = false
+    a.todo = []
+    send(mut a, .OpenPlugin { id: CLAIMS })
+    a.feeds_due()
+    assert !asked_core(a).any({ x => x.contains("/prs") }) && outline_of(a).contains("Only the owner of this network")
+}
+
+test "a branch that Core doesn't have says so" {
+    let a = claims_app()
+    send(mut a, .PreviewPlugin { branch: "typo" })
+    a.demo_feed()
+    assert a.feeds.plug.look is .None && a.feeds.plug.busy.is_empty() && outline_of(a).contains("has no branch typo")
+}
+
+test "Merge PR merges the commit that was looked at, and this computer signs it" {
+    let a = claims_app()
+    send(mut a, .MergePlugin)
+    assert asked_core(a).is_empty() && a.feeds.plug.problem.contains("Preview it first")
+    let a = previewed_app()
+    for _ in 0..2u64 { send(mut a, .MergePlugin) }
+    let out = asked_core(a)
+    assert out.len() == 1 && out[0].starts_with("/api/plugins/merge ")
+    let body = std.json.Value.parse(out[0]["/api/plugins/merge ".len()..out[0].len()].clone())?
+    let look = match a.feeds.plug.look { .Some(x) => x.commit.clone(), .None => "" }
+    assert text_at(body, "owner") == "ptc" && text_at(body, "repo") == "claims" && text_at(body, "branch") == DEMO_BRANCH && text_at(body, "commit") == look && text_at(body, "number") == "12"
+    // It is in. Every Group with an id gets a signature of this computer, and all of Home is asked for again.
+    a.here = "linux-box"
+    a.todo = []
+    a.heard(MERGE, 200, "{\"ok\":true,\"owner\":\"ptc\",\"name\":\"claims\",\"branch\":\"main\",\"commit\":\"b20f6cc918\",\"tree\":\"1f\",\"groups\":[\"PTC\",\"You\"]}")
+    let pins: Vec<(str, one.core.federation.PluginPin)> = []
+    for job in a.todo { if job is .SignPins { pins: all } { for x in all { pins.push(x.clone()) } } }
+    assert pins.len() == 1 && pins[0].0 == "g-ptc" && pins[0].1.commit_sha == "b20f6cc918" && pins[0].1.tree_sha == "1f"
+    assert a.feeds.plug.look is .None && a.feeds.plug.done.contains("b20f6cc")
+    a.todo = []
+    a.feeds_due()
+    assert a.todo.any({ x => x is .Fetch { ask } && ask.key == HOME_FEED }) && a.todo.any({ x => x is .Fetch { ask } && ask.key == PLUGINS })
+}
+
+test "the new commit is signed with the key of this computer, and Core can check it" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let a = plugins_app()
+        a.here = "d1"
+        let pin = one.core.federation.PluginPin { group: "PTC", owner: "ptc", repo: "claims", branch: "main", commit_sha: "b20f", tree_sha: "1f", signer: "", signature: "", signed: false, read_only: false }
+        // Without a key on this computer the person hears why, and nothing goes out.
+        a.sign_pins([("g-ptc", pin.clone())], dir)
+        assert asked_core(a).is_empty() && a.feeds.plug.problem.contains("couldn't sign it for PTC")
+        let key = one.core.crypto.sign_keypair()
+        std.sys.Fs.write("$dir/keys.json", std.bytes.of_str("{\"sign_public\":\"${key.public_hex()}\",\"sign_secret\":\"${key.secret_hex()}\",\"box_public\":\"\",\"box_secret\":\"\"}"))?
+        std.sys.Fs.write("$dir/device.json", std.bytes.of_str("{\"server\":\"x\",\"device_id\":\"d1\"}"))?
+        a.sign_pins([("g-ptc", pin.clone())], dir)
+        let out = asked_core(a)
+        assert out.len() == 1 && out[0].starts_with("/api/groups/g-ptc/plugins ")
+        let body = std.json.Value.parse(out[0]["/api/groups/g-ptc/plugins ".len()..out[0].len()].clone())?
+        assert text_at(body, "commit") == "b20f" && text_at(body, "tree") == "1f"
+        let said = one.core.federation.PluginPin { signer: text_at(body, "signer"), signature: text_at(body, "signature"), ..pin }
+        assert said.verified(key.public_hex()).signed
+    }
+}
+
+test "only the owner of the network previews and merges" {
+    let a = plugins_app()
+    a.world.is_owner = false
+    send(mut a, .OpenPlugin { id: CLAIMS })
+    let said = outline_of(a)
+    assert !said.contains("Merge PR") && said.contains("Only the owner")
+}
+
+test "a secret says whether it is set and never what it is, and goes after a question" {
+    let a = plugins_app()
+    a.world.is_owner = true
+    send(mut a, .Section { part: .Accounts })
+    a.demo_feed()
+    let said = outline_of(a)
+    for word in ["github.com", "XERO_TOKEN", "CLOUDFLARE_API_TOKEN", "Not set", "Connect in Chrome", "Signed in 2d ago"] { assert said.contains(word) }
+    // Whatever Core sends beside it isn't kept.
+    a.heard(VAULT, 200, "{\"secrets\":[{\"group\":\"PTC\",\"plugin\":\"ptc/claims\",\"name\":\"XERO_TOKEN\",\"kind\":\"secret\",\"configured\":true,\"account_label\":\"\",\"updated_at\":1,\"value\":\"hunter2\"}]}")
+    assert !outline_of(a).contains("hunter2") && a.feeds.secrets[0].on
+    a.todo = []
+    send(mut a, .Forget { group: "PTC", plugin: "ptc/claims", name: "XERO_TOKEN" })
+    assert asked_core(a).is_empty() && a.question is .Some(_)
+    send(mut a, .Confirm)
+    assert asked_core(a) == ["/api/vault/secret {\"group\":\"PTC\",\"plugin\":\"ptc/claims\",\"name\":\"XERO_TOKEN\"}"]
+}
+
+test "Connect in Chrome opens the sign-in of Google in the real browser" {
+    let a = plugins_app()
+    send(mut a, .Section { part: .Accounts })
+    send(mut a, .GoogleSignIn { thing: "" })
+    assert a.google.busy && sent(a).contains("oauth.start")
+}
+
+test "Devices, the Agent and Groups say what is there" {
+    let a = plugins_app()
+    for (part, all) in [
+        (Part.Devices, ["Linux Box", "MacBook Air", "Mac Studio"].to_vec()), (.Agent, ["Provider", "Model", "Effort", "Networks"].to_vec()), (.Groups, ["You", "Family", "PTC", "Read only"].to_vec())
+    ] {
+        send(mut a, .Section { part })
+        a.demo_feed()
+        let said = outline_of(a)
+        for word in all { assert said.contains(word) }
+    }
+}

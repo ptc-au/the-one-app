@@ -58,7 +58,7 @@ test "the message box answers a question, and Back changes an answer" {
     let c = a.chat_ix("s2") ?? 0
     let s = thread_at(a, "s2")
     assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"])) && a.wants_keys
-    assert composer_hint(a.world.threads[s], a.chats[c]) == "Or answer in your own words"
+    assert a.composer_hint(a.world.threads[s], a.chats[c]) == "Or answer in your own words"
     // The card has no field of its own, and the first question no way back.
     assert place_of(a, in_chat(a, ["foot", "question-q1-0", "own"])) is .None && place_of(a, in_chat(a, ["foot", "question-q1-0", "go", "back"])) is .None
     a.insert(.Draft { thread: "s2" }, "Purple")
@@ -99,7 +99,7 @@ test "shortcuts in the search are never cut" {
     let a = live_app()
     send(mut a, .Search { on: true })
     let seen: u64 = 0
-    for query in ["new thread", "open terminal", "split right", "close tab", "toggle sidebar"] {
+    for query in ["new channel", "open terminal", "split right", "close tab", "settings"] {
         send(mut a, .Query { text: query.clone() })
         let first = a.found(query)[0]
         assert !first.keys.is_empty()
@@ -124,21 +124,8 @@ test "the search has the last used thread on top, and can rename and delete" {
     let all = a.found("")
     let last = std.u64.MAX
     for x in all { if x.msg is .PickThread { id } { let at = a.world.threads[thread_at(a, id)].updated_at; assert at <= last; last = at } }
-    for want in ["Rename thread", "Archive thread", "Rename folder", "Archive folder"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
-    // A workspace gets its new name from Core.
-    send(mut a, .RenameWorkspace { id: "one" })
-    assert a.naming is .Some(n) && n.name == "the One App"
-    send(mut a, .NameText { text: "One" })
-    send(mut a, .NameDone)
-    assert sent(a) == "{\"action\":\"workspace.rename\",\"id\":\"one\",\"name\":\"One\"}\n"
-    a.answered("workspace.rename", "one", "", "")
-    assert a.naming is .None
+    for want in ["Rename channel", "Archive channel"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
     // Deleting asks first, and can be undone.
-    a.todo = []
-    send(mut a, .DeleteWorkspace { id: "one" })
-    assert a.todo.is_empty() && a.question is .Some(_)
-    send(mut a, .Confirm)
-    assert sent(a) == "{\"action\":\"workspace.delete\",\"id\":\"one\"}\n" && a.undo is .Some(_)
     a.todo = []
     send(mut a, .DeleteThing { id: "skill" })
     send(mut a, .Unask)
@@ -227,7 +214,7 @@ test "the model menu has a heading for each agent, and no effort" {
     send(mut a, .PickThread { id: "s1" })
     send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1", y: .Some(800.0), up: true } })
     let rows = a.menu_choices()
-    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode"] && !rows.any({ x => x.label == "High" })
+    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode", "Pi"] && !rows.any({ x => x.label == "High" })
     let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
     assert card.h <= a.h - 8.0
 }
@@ -304,5 +291,5 @@ test "Undo covers no button" {
     no_secret(mut a)
     a.scrolls = []
     let .Some(low) = place_of(a, card) else { assert false; return }
-    assert low.y + low.h == a.h - 112.0
+    assert low.y + low.h == a.h - DOCK_SPACE - 112.0
 }

@@ -60,7 +60,8 @@ test "every way to a second terminal stays on that computer, and a scratch one i
     assert a.terms.len() == 2 && a.terms.all({ t => t.far.device == "macbook-air" && t.dir == "~/claims" })
     send(mut a, .AddTerminal { group: a.areas[a.at].focused })
     assert a.terms.len() == 3 && a.terms[2].far.device == "macbook-air"
-    send(mut a, .NewTerminal)
+    send(mut a, .GoHome)
+    send(mut a, .TermHere)
     assert a.terms.len() == 4 && !a.terms[3].is_far()
 }
 

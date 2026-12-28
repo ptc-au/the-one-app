@@ -18,7 +18,7 @@ fn shape(a: Area) -> str {
     std.text.join(panes, " | ")
 }
 fn short(v: ViewRef) -> str {
-    match v { .Chat { thread } => thread.clone(), .BloodUi { key } => "blood$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Things { .. } => "things", .Unit { thing } => thing.clone(), .Settings => "settings", .Archived { id } => "archived $id" }
+    match v { .Chat { thread } => thread.clone(), .BloodUi { key } => "blood$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Home => "home", .Unit { thing } => thing.clone(), .Settings => "settings", .Archived { id } => "archived $id" }
 }
 
 /// Holds after every change: ids are used once, open tabs and the focus exist, shares add up, and the panes and the
@@ -54,11 +54,11 @@ fn shares_add_up(n: PaneNode) -> bool {
 }
 
 test "splitting right and down" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
-    assert shape(a) == "[things] | [a]" && a.focused == holding(a, unit_of("a"))
+    assert shape(a) == "[home] | [a]" && a.focused == holding(a, unit_of("a"))
     a.open(unit_of("b"), .Some(.Vertical))
-    assert shape(a) == "[things] | [a] | [b]" && is_sound(a)
+    assert shape(a) == "[home] | [a] | [b]" && is_sound(a)
     let r = a.layout_rects(WINDOW)
     assert r[0].1 == Rect { x: 0.0, y: 0.0, w: 500.0, h: 801.0 }
     assert r[1].1 == Rect { x: 501.0, y: 0.0, w: 500.0, h: 400.0 }
@@ -66,7 +66,7 @@ test "splitting right and down" {
 }
 
 test "a split along the same way joins the one around it" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     a.open(unit_of("b"), .Some(.Horizontal))
     let .Split { id, shares, .. } = a.root else { assert false; return }
@@ -76,61 +76,61 @@ test "a split along the same way joins the one around it" {
 }
 
 test "opening what is open already goes to it" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
-    a.open(.Things { workspace: "w" })
+    a.open(.Home)
     a.open(unit_of("a"), .Some(.Vertical))
-    assert shape(a) == "[things] | [a]" && a.focused == holding(a, unit_of("a"))
+    assert shape(a) == "[home] | [a]" && a.focused == holding(a, unit_of("a"))
     a.open(unit_of("b"))
-    assert shape(a) == "[things] | a [b]"
+    assert shape(a) == "[home] | a [b]"
 }
 
 test "moving a tab closes the pane it leaves empty" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     a.open(unit_of("b"), .Some(.Vertical))
     let .Some((from, tab)) = a.find(unit_of("b")) else { assert false; return }
-    a.move_tab(from, tab, holding(a, .Things { workspace: "w" }))
-    assert shape(a) == "things [b] | [a]" && a.focused == holding(a, unit_of("b")) && is_sound(a)
+    a.move_tab(from, tab, holding(a, .Home))
+    assert shape(a) == "home [b] | [a]" && a.focused == holding(a, unit_of("b")) && is_sound(a)
     // To a new half on the left of the other pane.
     let .Some((here, id)) = a.find(unit_of("b")) else { assert false; return }
     a.move_tab(here, id, holding(a, unit_of("a")), .Some(.Horizontal), true)
-    assert shape(a) == "[things] | [b] | [a]" && is_sound(a)
+    assert shape(a) == "[home] | [b] | [a]" && is_sound(a)
     // The only tab of a pane can't be split off it.
     let only = holding(a, unit_of("a"))
     let .Some((_, last)) = a.find(unit_of("a")) else { assert false; return }
     a.move_tab(only, last, only, .Some(.Vertical))
-    assert shape(a) == "[things] | [b] | [a]"
+    assert shape(a) == "[home] | [b] | [a]"
     a.move_tab(only, 999, only)
     a.move_tab(only, last, 999)
-    assert shape(a) == "[things] | [b] | [a]" && is_sound(a)
+    assert shape(a) == "[home] | [b] | [a]" && is_sound(a)
 }
 
 test "closing the last tab of a pane gives its room back" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     a.open(unit_of("b"), .Some(.Vertical))
     let .Some((group, tab)) = a.find(unit_of("b")) else { assert false; return }
     a.close_tab(group, tab)
-    assert shape(a) == "[things] | [a]" && a.focused == holding(a, unit_of("a")) && is_sound(a)
+    assert shape(a) == "[home] | [a]" && a.focused == holding(a, unit_of("a")) && is_sound(a)
     a.close_tab(holding(a, unit_of("a")), match a.find(unit_of("a")) { .Some(at) => at.1, .None => 0 })
-    assert shape(a) == "[things]" && a.root is .Group { .. } && is_sound(a)
+    assert shape(a) == "[home]" && a.root is .Group { .. } && is_sound(a)
     // The last pane stays, empty.
-    a.close_tab(a.focused, match a.find(.Things { workspace: "w" }) { .Some(at) => at.1, .None => 0 })
+    a.close_tab(a.focused, match a.find(.Home) { .Some(at) => at.1, .None => 0 })
     assert a.panes().len() == 1 && a.views().is_empty() && a.current() is .None
     a.open(unit_of("a"), .Some(.Horizontal))
     assert shape(a) == "[a]" && is_sound(a)
 }
 
 test "the next tab takes the place of a closed one" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     for id in ["a", "b", "c"] { a.open(unit_of(id)) }
     let g = a.focused
     a.activate(g, match a.find(unit_of("b")) { .Some(at) => at.1, .None => 0 })
     a.close_tab(g, match a.find(unit_of("a")) { .Some(at) => at.1, .None => 0 })
-    assert shape(a) == "things [b] c"
+    assert shape(a) == "home [b] c"
     a.close_tab(g, match a.find(unit_of("b")) { .Some(at) => at.1, .None => 0 })
-    assert shape(a) == "things [c]"
+    assert shape(a) == "home [c]"
 }
 
 test "a thread's own chat can't close" {
@@ -157,7 +157,7 @@ test "what opens beside a thread takes the place of the same kind, and a termina
 }
 
 test "resizing stops before a pane gets too small" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     a.open(unit_of("b"), .Some(.Horizontal))
     let .Split { id, .. } = a.root else { assert false; return }
@@ -179,7 +179,7 @@ test "resizing stops before a pane gets too small" {
 
 test "a small window doesn't squash a pane" {
     let small = Rect { x: 239.0, y: 0.0, w: 481.0, h: 480.0 }
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     let id = a.dividers(small)[0].split
     a.set_shares(id, [0.85, 0.15])
@@ -227,42 +227,30 @@ test "any mix of changes leaves a sound layout" {
 
 fn views_here(a: App) -> str { shape(a.areas[a.at]) }
 
-test "the Shell starts with one pane, on the thread that needs you" {
-    let a = demo_app()
-    assert a.areas[a.at].owner == "s1" && views_here(a) == "[s1]"
-    let r = a.rects()
-    assert r.len() == 1 && r[0].1.x == RAIL_W + 1.0 && r[0].1.w == a.w - RAIL_W - 1.0
-    // With no thread at all, it is the first Space.
-    let world = try { World.parse(DEMO)? } catch { Failure { .. } => World {} }
-    world.threads = []
-    let b = App.start(move world)
-    assert b.areas[b.at].owner == "global" && views_here(b) == "[things]"
-}
-
 test "every item keeps what is split beside it" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
-    assert views_here(a) == "[s1]" && a.workspace == "one"
+    assert views_here(a) == "[s1]"
     send(mut a, .OpenBeside { id: "trips" })
     assert views_here(a) == "[s1] | [trips]"
     send(mut a, .PickThread { id: "s2" })
     assert views_here(a) == "[s2]"
     send(mut a, .OpenBeside { id: "skill" })
-    send(mut a, .Pick { id: "one" })
-    assert views_here(a) == "[things]"
+    send(mut a, .GoHome)
+    assert views_here(a) == "[home]"
     // Going back brings the whole split back, also from the row of the other half.
     send(mut a, .PickThread { id: "s1" })
     assert views_here(a) == "[s1] | [trips]"
     send(mut a, .PickThread { id: "s2" })
     send(mut a, .OpenThing { id: "trips" })
-    assert views_here(a) == "[s1] | [trips]" && a.lit() == "trips" && a.is_beside("s1") && a.is_beside("trips")
+    assert views_here(a) == "[s1] | [trips]" && a.areas[a.at].current() == .Some(unit_of("trips"))
     // What goes from Core goes from the Shell, with what was split beside it.
     a.world.threads.retain({ s => s.id != "s1" })
     a.settle()
-    assert a.area_ix("s1") is .None && a.area_ix("trips") is .None && a.areas[a.at].owner == "one"
+    assert a.area_ix("s1") is .None && a.area_ix("trips") is .None
 }
 
-test "a Thing opens by itself, in its own Space" {
+test "a Thing opens by itself" {
     let a = live_app()
     a.world.things.push(thing_of("photos", "family", "database", "Photos"))
     a.settle()
@@ -271,12 +259,12 @@ test "a Thing opens by itself, in its own Space" {
     for _ in 0..2 { send(mut a, .OpenThing { id: "trips" }) }
     assert a.areas[a.at].owner == "trips" && views_here(a) == "[trips]" && a.areas.len() == n + 1
     send(mut a, .OpenThing { id: "photos" })
-    assert a.areas[a.at].owner == "photos" && a.space == "family" && views_here(a) == "[photos]"
+    assert a.areas[a.at].owner == "photos" && views_here(a) == "[photos]"
 }
 
-test "Share is for the thread or the workspace it was pressed in" {
+test "Share is for the thread it was pressed in" {
     let a = live_app()
-    assert share_of(.Some(chat("s1"))) == "s1" && share_of(.Some(ViewRef.Things { workspace: "one" })) == "one"
+    assert share_of(.Some(chat("s1"))) == "s1"
     send(mut a, .Share { target: "s1" })
     assert a.covered()
     send(mut a, .Role { name: "Priya", role: "editor" })
@@ -299,54 +287,16 @@ test "a thread says whether it is private" {
     assert w.threads[0].private && !w.threads[1].private
 }
 
-test "a new thread is on screen at once, and what was typed goes to the real one" {
-    let a = live_app()
-    // Pressing it more than once still makes one.
-    for _ in 0..3 { send(mut a, .NewThread { workspace: "one", driver: "" }) }
-    assert sent(a) == "{\"action\":\"thread.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New thread\",\"mode\":\"full-access\"}\n"
-    let fresh = a.areas[a.at].owner.clone()
-    a.insert(.Draft { thread: fresh.clone() }, "fix it")
-    send(mut a, .Send { thread: fresh.clone() })
-    // It waits for its thread.
-    assert !sent(a).contains("thread.send")
-    a.todo = []
-    take_action(mut a, "thread.new", "one", 200, "{\"ok\":true,\"id\":\"s9\"}")
-    // A snapshot that doesn't have it yet changes nothing.
-    a.world.threads.retain({ s => s.id != fresh })
-    a.settle()
-    assert a.areas[a.at].owner == fresh
-    a.world.threads.push(Thread { id: "s9", workspace: "one", title: "New thread", driver: "claude-code", device: "linux-box" })
-    a.settle()
-    assert a.areas[a.at].owner == "s9" && views_here(a) == "[s9]" && a.fresh is .None && a.world.thread_ix(fresh) is .None
-    assert sent(a) == "{\"action\":\"thread.send\",\"id\":\"s9\",\"text\":\"fix it\"}\n"
-    a.answered("thread.send", "s9", "", "")
-    assert a.chats[a.chat_ix("s9") ?? 0].draft.text.is_empty() && a.world.threads[a.world.thread_ix("s9") ?? 0].title == "fix it"
-}
-
-test "a new thread that Core refuses keeps what was typed" {
-    let a = live_app()
-    send(mut a, .NewThread { workspace: "one", driver: "" })
-    let fresh = a.areas[a.at].owner.clone()
-    a.insert(.Draft { thread: fresh.clone() }, "fix it")
-    send(mut a, .Send { thread: fresh.clone() })
-    take_action(mut a, "thread.new", "one", 403, "{\"ok\":false,\"error\":\"Viewers can't start threads\"}")
-    let c = a.chat_ix(fresh) ?? 0
-    assert a.chats[c].draft.text == "fix it" && a.chats[c].sending.is_empty() && a.chats[c].problem.contains("Viewers can't start threads")
-    a.todo = []
-    send(mut a, .Send { thread: fresh })
-    assert sent(a).contains("thread.new")
-}
-
 test "one click splits any pane" {
     let a = with_terms(1)
-    send(mut a, .Pick { id: "andre" })
+    send(mut a, .GoHome)
     send(mut a, .OpenBeside { id: "term-1" })
-    assert views_here(a) == "[things] | [term-1]"
+    assert views_here(a) == "[home] | [term-1]"
     // Another terminal opens beside it.
     let right = a.areas[a.at].focused
     let .Some(q) = a.areas[a.at].pane(right) else { assert false; return }
     send(mut a, .Split { group: right, tab: q.active, axis: .Vertical })
-    assert views_here(a) == "[things] | [term-1] | [term-2]"
+    assert views_here(a) == "[home] | [term-1] | [term-2]"
     let all = a.areas[a.at].layout_rects(a.stage())
     assert all.len() == 3 && all[1].1.x == all[2].1.x && all[1].1.h < a.h / 2.0
     // Too small to split again.
@@ -358,7 +308,7 @@ test "one click splits any pane" {
 
 fn drag(kind: ui.DragKind, x: f32, y: f32) -> ui.DragEvent { ui.DragEvent { kind, x, y, start_x: 0.0, start_y: 0.0, dx: x, dy: y, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } } }
 
-test "a dragged pane or row lands where it was let go" {
+test "a dragged pane lands where it was let go" {
     let a = with_terms(2)
     a.areas[a.at].open(unit_of("skill"), .Some(.Horizontal))
     let .Some((g, tab)) = a.areas[a.at].find(.Terminal { id: "term-2" }) else { assert false; return }
@@ -374,12 +324,6 @@ test "a dragged pane or row lands where it was let go" {
     assert a.drag is .Some(d) && a.drop_at(d) is .Some(to) && to.axis == .Some(Axis.Vertical) && !to.before
     send(mut a, .DragTab { group: g, tab, ev: drag(.End, 0.0, 0.0) })
     assert views_here(a) == "[skill] | [term-2]"
-    // A row of the sidebar on the left edge splits there, and its old place goes.
-    let s = a.stage()
-    send(mut a, .DragRow { id: "term-1", ev: drag(.Start, 0.0, 0.0) })
-    send(mut a, .DragRow { id: "term-1", ev: drag(.Move, s.x + 12.0, s.h / 4.0) })
-    send(mut a, .DragRow { id: "term-1", ev: drag(.End, s.x + 12.0, s.h / 4.0) })
-    assert a.areas[a.at].panes().len() == 3 && a.areas[a.at].find(.Terminal { id: "term-1" }) is .Some(_) && a.area_ix("term-1") is .None && a.drag is .None
     // Out of the window it goes nowhere.
     assert a.drop_at(TabDrag { group: g, tab, x: -50.0, y: 10.0, moving: true }) is .None
 }
@@ -453,7 +397,7 @@ test "the press that focuses a pane also reaches what is under it" {
 }
 
 test "the pane beside a closed one takes its space" {
-    let a = Area.new("w", false, .Things { workspace: "w" })
+    let a = Area.new("w", false, .Home)
     a.open(unit_of("a"), .Some(.Horizontal))
     a.open(unit_of("b"), .Some(.Horizontal))
     let split = a.dividers(WINDOW)[0].split
@@ -465,7 +409,7 @@ test "the pane beside a closed one takes its space" {
     // The first one has nothing before it, so the next one grows.
     a.open(unit_of("b"), .Some(.Horizontal))
     a.set_shares(split, [0.5, 0.3, 0.2])
-    let (g, t) = a.find(.Things { workspace: "w" }) ?? (0, 0)
+    let (g, t) = a.find(.Home) ?? (0, 0)
     a.close_tab(g, t)
     let left = a.shares(split)
     assert left.len() == 2 && near(left[0], 0.8) && near(left[1], 0.2)

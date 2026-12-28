@@ -1,0 +1,307 @@
+/// The Agent: its channels, what each of them says, and what works for it in the background.
+///
+/// A channel has the id of the thread that its agent runs in. What shows of it is what `GET /api/channels/{id}` says, and never what the
+/// agent did step by step. That is in the Activity drawer, for whoever wants to see it.
+namespace one.shell
+
+/// How wide the list of channels is, and the narrowest window that has room for it.
+pub const CHANNELS_W: f32 = 232.0
+const LIST_FROM: f32 = 640.0
+const DRAWER_W: f32 = 360.0
+
+/// `items` are what its agent says about its work: what it is, who does it, and how that goes.
+pub struct Channel { id: str, name: str, provider: str = "", model: str = "", status: str = "idle", items: Vec<(str, str, str)> = [] }
+/// Something that works for a channel, on any computer. `child` is the thread it works in.
+pub struct Watched { child: str, device: str = "", label: str, reason: str = "", provider: str = "", status: str = "working", at: u64 = 0 }
+/// What was said in a channel. `steps` are only there while its Activity shows.
+pub struct Log { channel: str, turns: Vec<Turn> = [], has_earlier: bool = false, watches: Vec<Watched> = [], steps: Vec<Step> = [], thinking: str = "", saying: str = "" }
+/// One thing that an agent did on the way.
+pub struct Step { id: str, kind: str, name: str = "", text: str, at: u64 = 0 }
+/// What an agent did for good, or a site that it needs the person to sign in to.
+/// `undo` is `git_revert`, `plugin_tool` or `none`.
+pub struct Deed { id: str = "", undo: str = "none", undone: bool = false, site: str = "", url: str = "" }
+
+// --- Reading ---
+
+fn Channel.is_working(c: Channel) -> bool { c.status == "running" || c.status == "queued" || c.items.any({ x => is_busy(x.2) }) }
+fn is_busy(state: str) -> bool { let s = lower(state); s == "working" || s == "running" }
+
+fn read_channels(v: std.json.Value) -> Vec<Channel> {
+    each(v, "channels", |r| Channel {
+        id: text_at(r, "id"), name: text_at(r, "name"), provider: text_at(r, "provider"), model: text_at(r, "model"), status: text_at(r, "status")
+        items: each(r, "status_items", |x| (text_at(x, "label"), text_at(x, "provider"), text_at(x, "state")))
+    })
+}
+
+/// A message of a channel as the chat draws it. One that only says what the agent did on the way is none.
+fn read_message(m: std.json.Value) -> Option<Turn> {
+    let meta = node_at(m, "meta")
+    let text = text_at(m, "body")
+    let turn = Turn { id: text_at(m, "id"), role: "assistant", text, at: count_at(m, "created_at") }
+    if turn.id.is_empty() && number_at(m, "id") is .Some(n) { turn.id = "$n" }
+    match text_at(m, "role") {
+        "user" => .Some(Turn { role: "user", ..turn })
+        "post" => .Some(if text_at(meta, "error").is_empty() && !flag_at(meta, "error") { turn } else { Turn { kind: "error", ..turn } })
+        "action" => { let x = node_at(m, "action"); .Some(Turn { kind: "action", deed: .Some(Deed { id: text_at(x, "id"), undo: text_at(x, "undo_kind"), undone: flag_at(x, "undone") }), ..turn }) }
+        "signin" => .Some(Turn { kind: "signin", deed: .Some(Deed { site: text_at(meta, "site"), url: text_at(meta, "url") }), ..turn })
+        _ => .None
+    }
+}
+fn read_step(m: std.json.Value) -> Option<Step> {
+    if text_at(m, "role") != "activity" { return .None }
+    let meta = node_at(m, "meta")
+    .Some(Step { id: text_at(m, "id"), kind: text_at(meta, "type"), name: text_at(meta, "name"), text: text_at(m, "body"), at: count_at(m, "created_at") })
+}
+
+fn App.log_ix(a: App, channel: str) -> Option<u64> { a.feeds.logs.find_index({ x => x.channel == channel }) }
+fn App.took_channel(mut a: App, id: str, v: std.json.Value) {
+    let said = each(v, "messages", |m| (read_message(m), read_step(m)))
+    let live = node_at(v, "live")
+    let log = Log {
+        channel: id.clone(), has_earlier: flag_at(v, "has_earlier"), thinking: text_at(live, "thinking"), saying: text_at(live, "text")
+        watches: each(v, "watches", |w| Watched { child: text_at(w, "child_id"), device: text_at(w, "device_id"), label: text_at(w, "label"), reason: text_at(w, "reason"), provider: text_at(w, "provider"), status: text_at(w, "status"), at: count_at(w, "updated_at") })
+    }
+    for x in said { if x.0 is .Some(t) { log.turns.push(t.clone()) }; if x.1 is .Some(s) { log.steps.push(s.clone()) } }
+    a.feeds.logs.retain({ x => x.channel != id })
+    a.feeds.logs.push(move log)
+    a.settle()
+}
+/// Puts what a channel says in place of what its agent did step by step.
+fn App.show_channels(mut a: App) {
+    for c in a.feeds.channels.clone() {
+        let .Some(i) = a.world.thread_ix(c.id) else { continue }
+        let (turns, earlier) = match a.log_ix(c.id) { .Some(n) => (a.feeds.logs[n].turns.clone(), a.feeds.logs[n].has_earlier), .None => (Vec.new<Turn>(), false) }
+        a.world.threads[i].turns = turns
+        a.world.threads[i].has_earlier = earlier
+        a.world.threads[i].live_text = ""
+        a.world.threads[i].live_thinking = ""
+        a.world.threads[i].helpers = []
+    }
+}
+
+pub fn App.is_channel(a: App, id: str) -> bool { a.feeds.channels.any({ c => c.id == id }) }
+/// The channels, in the order of the list.
+pub fn App.channel_ids(a: App) -> Vec<str> { [c.id.clone() for c in a.feeds.channels if a.world.thread_ix(c.id) is .Some(_)] }
+/// What a thread is called. A channel has a `#` before its name.
+pub fn App.thread_name(a: App, id: str) -> str { match a.world.thread_ix(id) { .Some(i) => if a.is_channel(id) { "#${a.world.threads[i].title}" } else { a.world.threads[i].title.clone() }, .None => "Channel" } }
+
+// --- Getting there ---
+
+/// Whether what is on screen belongs to the Agent: a channel, something that works for one, or a terminal or changes.
+pub fn App.is_agent(a: App) -> bool {
+    let owner = a.areas[a.at].owner
+    a.world.thread_ix(owner) is .Some(_) || owner.starts_with("term-") || owner.starts_with("code:") || (owner.starts_with("old:") && a.old_thread(owner[4..owner.len()].clone()) is .Some(_))
+}
+pub fn App.shows_channels(a: App) -> bool { a.is_agent() && a.w >= LIST_FROM }
+/// The channel that was used last, or else the first one.
+fn App.last_channel(a: App) -> Option<str> {
+    let all = a.channel_ids()
+    for n in 0..a.trail.len() { let id = a.trail[a.trail.len() - 1 - n].clone(); if all.contains(id) { return .Some(id) } }
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+fn App.go_agent(mut a: App) {
+    a.menu = .None
+    if a.last_channel() is .Some(id) { a.enter(id); return }
+    if a.feeds.channels.len() > 0 { a.want = a.feeds.channels[0].id.clone(); return }
+    let why = a.feeds.problem(CHANNELS)
+    if why.is_empty() { a.feeds.to_agent = true } else { a.notice = "The channels didn't load. $why" }
+    a.feeds.stale(CHANNELS)
+}
+
+/// Sends something to the Agent from anywhere. What is half written in the channel stays there.
+fn App.ask_agent(mut a: App, text: str) {
+    if text.trim().is_empty() { return }
+    let .Some(id) = a.last_channel() else { a.go_agent(); return }
+    a.enter(id)
+    a.tend()
+    let .Some(c) = a.chat_ix(id) else { return }
+    if a.link == .Lost || a.link == .Connecting { a.chats[c].problem = NOT_SENT.clone(); a.give_back(c, [text.clone()]); return }
+    if a.chats[c].draft.text.trim().is_empty() && a.chats[c].files.is_empty() && !a.wants_secret(id) { a.chats[c].draft = Edit { at: text.len(), mark: text.len(), ..Edit.of(text, true) }; a.post(id); return }
+    a.core("channel.send", id, ",\"text\":${quoted(text)}")
+    a.chats[c].again.push(text.clone())
+}
+/// What a message to a thread goes to Core as.
+fn App.send_as(a: App, thread: str) -> str { if a.is_channel(thread) { "channel.send" } else { "thread.send" } }
+
+// --- Changing it ---
+
+fn plain_name(name: str) -> str { name.trim().trim_matches("#").trim().clone() }
+fn App.new_channel(mut a: App, name: str) {
+    let p = a.prefs.clone()
+    a.core("channel.new", "", ",\"name\":${quoted(plain_name(name))},\"provider\":${quoted(p.driver)},\"model\":${quoted(p.model)},\"effort\":${quoted(p.effort)},\"mode\":${quoted(p.mode)}")
+}
+fn App.rename_channel(mut a: App, id: str, name: str) { a.core("thread.rename", id, ",\"title\":${quoted(if a.is_channel(id) { plain_name(name) } else { name.clone() })}") }
+
+fn App.undo_deed(mut a: App, thread: str, id: str) {
+    let key = "$thread/$id"
+    if id.is_empty() || a.feeds.undoing.contains(key) { return }
+    a.feeds.undoing.push(key.clone())
+    a.send_feed("$UNDO_DEED$key", "/api/channels/${path_part(thread)}/actions/${path_part(id)}/undo", "{}")
+}
+fn App.deed_undone(mut a: App, key: str, problem: str) {
+    a.feeds.undoing.retain({ x => x != key })
+    if !problem.is_empty() { a.notice = "It wasn't undone. $problem"; return }
+    for log in mut a.feeds.logs { for t in mut log.turns { let was = t.deed.clone(); if was is .Some(d) && key == "${log.channel}/${d.id}" { t.deed = .Some(Deed { undone: true, ..d.clone() }) } } }
+    a.feeds.ask_again()
+    a.settle()
+}
+
+fn App.start_fresh(mut a: App, thread: str) {
+    a.menu = .None
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    if a.can_stop(a.world.threads[i]) && !a.sure {
+        a.question = .Some(Question { title: "Stop the agent and start fresh?", body: "It is still at work in ${a.thread_name(thread)}. Your messages stay, but the agent forgets them.", yes: "Start fresh", msg: .StartFresh { thread: thread.clone() } })
+        return
+    }
+    a.send_feed("$FRESH$thread", "/api/channels/${path_part(thread)}/fresh", "{}")
+}
+fn App.is_fresh(mut a: App, thread: str, problem: str, v: std.json.Value) {
+    if !problem.is_empty() { a.notice = problem.clone(); return }
+    a.feeds.stale("$CHANNEL_FEED$thread")
+    // What still waited for the agent goes back to the person.
+    if a.chat_ix(thread) is .Some(c) { a.give_back(c, words_at(v, "dropped")) }
+    a.say_done("Started fresh in ${a.thread_name(thread)}")
+}
+
+fn App.show_activity(mut a: App, thread: str, on: bool) {
+    a.menu = .None
+    a.feeds.activity = if on { thread.clone() } else { "" }
+    a.feeds.stale("$CHANNEL_FEED$thread")
+}
+
+// --- The list ---
+
+/// The dot of a channel: what waits for the person counts most, then what works, then what is new.
+fn App.channel_light(a: App, id: str) -> Option<u32> {
+    let .Some(i) = a.world.thread_ix(id) else { return .None }
+    let s = a.world.threads[i]
+    if needs_you(s) { return .Some(BLUE) }
+    if s.status == "failed" { return .Some(BAD) }
+    if s.is_running() || a.feeds.channels.any({ c => c.id == id && c.is_working() }) || (a.log_ix(id) is .Some(n) && a.feeds.logs[n].watches.any({ w => w.status == "working" })) { return .Some(WORKING) }
+    if a.finished.contains(id) { .Some(T1) } else { .None }
+}
+fn light_word(rgb: u32) -> str { match rgb { BLUE => "needs you", BAD => "failed", WORKING => "working", _ => "new" } }
+
+pub fn channel_rows() -> ui.Id { ui.key("root").child("channels").child("at").child("roll").child("rows") }
+fn draw_channels(a: App, mut v: ui.View<Msg>) {
+    let here = a.here_thread()
+    let group = a.areas[a.at].focused
+    let line_st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    put(mut v, "channels-line", Rect { x: CHANNELS_W, y: 0.0, w: 1.0, h: a.h - DOCK_SPACE }, line_st) { mut _v => () }
+    put(mut v, "channels", Rect { x: 0.0, y: 0.0, w: CHANNELS_W, h: a.h - DOCK_SPACE }, ui.StyleId.none()) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: a.lights_w(6.0), top: 0.0, right: 8.0, bottom: 0.0 }, gap: 6.0 }) { mut v =>
+            icon_button(mut v, a, "home", "home", "Home", false, .GoHome, 28.0, 16.0, .None, "1")
+            say(mut v, "t", "Agent", T1, 15.0, SANS_SEMIBOLD)
+            v.space()
+            icon_button(mut v, a, "new", "plus", "New channel", false, .NewChannel, 28.0, 16.0, .None, "N")
+        }
+        let all = a.channel_ids()
+        let why = a.feeds.problem(CHANNELS)
+        if all.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 8.0) }) { mut v => prose(mut v, "t", if why.is_empty() { "Loading" } else { why }, CHANNELS_W - 32.0, 13.0, SANS, T2) } }
+        rolls(mut v, a, "rows", ui.Insets.xy(8.0, 4.0), 1.0) { mut v =>
+            hear(mut v) { move _ => ui.Reply.Pass }
+            for id in all {
+                let watches: Vec<Watched> = match a.log_ix(id) { .Some(n) => a.feeds.logs[n].watches.clone(), .None => [] }
+                channel_row(a, mut v, id, id == here, group)
+                // What works for it shows under the channel that is open.
+                if id == here || watches.any({ w => w.child == here }) { for w in watches { if a.world.thread_ix(w.child) is .Some(_) { watch_row(a, mut v, w, w.child == here) } } }
+            }
+            // One that was opened from somewhere else.
+            if !here.is_empty() && !a.is_channel(here) && !a.feeds.logs.any({ x => x.watches.any({ w => w.child == here }) }) { channel_row(a, mut v, here, true, group) }
+            press(mut v, "new", "New channel", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.NewChannel)) { mut v => { icon(mut v, a, "i", "plus", 14.0, EDGE); say(mut v, "t", "New channel", T2) } }
+        }
+    }
+}
+fn channel_row(a: App, mut v: ui.View<Msg>, id: str, on: bool, group: u64) {
+    let name = a.thread_name(id)
+    let light = a.channel_light(id)
+    let menu = Menu { kind: .Row, group, thread: id.clone() }
+    let bold = on || light is .Some(_)
+    press(mut v, "row-$id", "$name${match light { .Some(x) => ", ${light_word(x)}", .None => "" }}", ui.Style { radius: 8.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }, ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.PickThread { id: id.clone() }), { mut v =>
+        line(mut v, "n", name, CHANNELS_W - 56.0, if bold { T1 } else { T2 }, 13.5, if bold { SANS_MEDIUM } else { SANS })
+        v.space()
+        if light is .Some(x) { dot(mut v, "light", x) }
+    }, .None, .Some(menu))
+}
+fn watch_row(a: App, mut v: ui.View<Msg>, w: Watched, on: bool) {
+    press(mut v, "watch-${w.child}", "${w.label}, ${watch_word(w.status)}", ui.Style { radius: 8.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }, ui.Box { w: .Fill, h: px(28.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 20.0, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.PickThread { id: w.child.clone() })) { mut v =>
+        draw_mark(mut v, a, "m", driver_mark(w.provider))
+        line(mut v, "n", w.label, CHANNELS_W - 90.0, if on { T1 } else { T2 }, 12.5)
+        v.space()
+        dot(mut v, "light", watch_ink(w.status))
+    }
+}
+
+// --- Over the messages ---
+
+fn watch_word(status: str) -> str { match status { "working" => "working", "completed" => "done", "failed" => "failed", "question" | "asked" => "needs you", _ => status.clone() } }
+fn watch_ink(status: str) -> u32 { let s = lower(status); if is_busy(s) { WORKING } else { match s { "completed" | "done" => EDGE, "failed" => BAD, "question" | "asked" | "needs you" => BLUE, _ => EDGE } } }
+
+const LIVE_H: f32 = 36.0
+/// Who works in a channel right now: its agent, and all that it started or watches. Something that has a thread here opens it.
+fn channel_strip(a: App, mut v: ui.View<Msg>, s: Thread, room: f32) {
+    let .Some(c) = a.feeds.channels.find({ x => x.id == s.id }) else { return }
+    let chips: Vec<(str, str, u32, str)> = []
+    let watches: Vec<Watched> = match a.log_ix(s.id) { .Some(n) => a.feeds.logs[n].watches.clone(), .None => [] }
+    if s.is_working() { chips.push((s.driver.clone(), a.model_label(s), WORKING, "")) }
+    for (label, provider, state) in c.items { if !watches.any({ w => w.label == label }) { chips.push((provider.clone(), if provider.is_empty() { label.clone() } else { "${worker(provider)} · $label" }, watch_ink(state), "")) } }
+    for w in watches { chips.push((w.provider.clone(), if w.provider.is_empty() { w.label.clone() } else { "${a.worker_of(w)} · ${w.label}" }, watch_ink(w.status), if a.world.thread_ix(w.child) is .Some(_) { w.child.clone() } else { "" })) }
+    if chips.is_empty() { return }
+    v.stack("live", ui.Box { w: .Fill, h: px(LIVE_H) }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            let left = room - 24.0
+            for i in 0..chips.len() {
+                let (provider, text, ink, to) = chips[i].clone()
+                let mark = is_driver(provider)
+                let want = text_w(mut v, text, 12.0) + 34.0 + (if mark { MARK_W + 6.0 } else { 0.0 })
+                let more = "+${chips.len() - i}"
+                if want + 40.0 > left && i > 0 { say(mut v, "more", more, T2, 12.0); break }
+                let wide = std.num.min(want, std.num.max(left, 60.0))
+                left -= wide + 6.0
+                press(mut v, "chip-$i", text, ui.Style { radius: 13.0, bg: .Some(tone(BAND)), hover_bg: .Some(tone(if to.is_empty() { BAND } else { FILL })) }, ui.Box { w: px(wide), h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, if to.is_empty() { .None } else { .Some(.PickThread { id: to }) }) { mut v =>
+                    if mark { draw_mark(mut v, a, "m", driver_mark(provider)) }
+                    line(mut v, "t", text, wide - 34.0 - (if mark { MARK_W + 6.0 } else { 0.0 }), T2, 12.0)
+                    dot(mut v, "light", ink)
+                }
+            }
+        }
+        v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { rule(mut v, "line"); v.decorative() } }
+    }
+}
+/// Core names a worker by its agent or by its model.
+fn is_driver(name: str) -> bool { DRIVERS.to_vec().contains(name) }
+/// The model that somebody works with when their thread is here, else their agent.
+fn App.worker_of(a: App, w: Watched) -> str { match a.world.thread_ix(w.child) { .Some(i) => a.model_label(a.world.threads[i]), .None => worker(w.provider) } }
+fn worker(name: str) -> str { if is_driver(name) { driver_label(name) } else { name.clone() } }
+
+/// Every step of a channel's agent, over the right side of its messages.
+fn activity_drawer(a: App, mut v: ui.View<Msg>, thread: str, room: f32, h: f32) {
+    let w = std.num.min(DRAWER_W, room)
+    let st = v.style(ui.Style { bg: .Some(tone(DOCK)) })
+    let none = Log { channel: thread.clone() }
+    let log = match a.log_ix(thread) { .Some(n) => a.feeds.logs[n].clone(), .None => none }
+    put(mut v, "activity", Rect { x: room - w, y: 0.0, w, h }, st) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "t", "Activity", T1, 13.0, SANS_SEMIBOLD)
+            v.space()
+            icon_button(mut v, a, "x", "x", "Close Activity", false, .Activity { thread: thread.clone(), on: false }, 28.0, 12.0)
+        }
+        v.scroll("steps", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 2.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+            hear(mut v) { move _ => ui.Reply.Pass }
+            let inner = w - 28.0
+            if log.steps.is_empty() && log.thinking.is_empty() && log.saying.is_empty() { prose(mut v, "none", "Nothing since the last fresh start", inner, 12.5, SANS, T2) }
+            for i in 0..log.steps.len() {
+                let x = log.steps[i]
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    line(mut v, "k", if !x.name.is_empty() { x.name.clone() } else if x.kind.is_empty() { "Step" } else { capital(x.kind.replace("_", " ")) }, inner, T2, 11.5, SANS_MEDIUM)
+                    if !x.text.trim().is_empty() { prose(mut v, "t", cut_to(x.text.trim(), STEP_MOST), inner, 12.0, if x.kind.starts_with("tool") { MONO } else { SANS }, T1) }
+                }
+            }
+            if !log.thinking.is_empty() { prose(mut v, "thinking", cut_to(log.thinking, STEP_MOST), inner, 12.0, SANS, T2) }
+            if !log.saying.is_empty() { prose(mut v, "saying", cut_to(log.saying, STEP_MOST), inner, 12.0) }
+        }
+        bar_of(mut v, a, "steps")
+    }
+}
+const STEP_MOST: u64 = 600
+fn cut_to(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[0..s.floor_char_boundary(most)]}…" } }

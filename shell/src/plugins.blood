@@ -1,0 +1,152 @@
+/// The Plugins that Settings shows, the pull requests of one, and the secrets that Plugins use.
+///
+/// A merge happens at Core, which signs the new commit so it runs at once. This computer then signs the same commit with its own key,
+/// for each Group that has the Plugin, so that a server that was broken into can't run another one.
+namespace one.shell
+
+pub struct Fault { path: str, error: str }
+pub struct Plugin {
+    id: str, group: str, owner: str, repo: str, name: str, icon: str
+    /// `local`, `artifacts` or `github`.
+    host: str
+    branch: str, commit: str, running: str
+    /// `signed`, `update_ready` or `unsigned`, and `device` or `core`.
+    pin: str, signed_by: str
+    read_only: bool, faults: Vec<Fault>, logs: Vec<str>
+}
+pub struct CorePlugin { id: str, name: str, about: str, paths: Vec<str> }
+/// How Home would look with a branch.
+pub struct Previewed { commit: str, base: str, home: one.core.plugins.HomePayload }
+/// Where there are no pull requests, `number` is the name of the branch.
+pub struct Pull { number: str, branch: str, title: str }
+/// The Plugin that is open in Settings, and the branch of the pull request that is looked at. `busy` is what Core works on: `PREVIEW`,
+/// `MERGE` or nothing.
+pub struct Plug { id: str = "", branch: str = "", look: Option<Previewed> = .None, busy: str = "", problem: str = "", done: str = "" }
+/// `kind` is `secret`, `oauth` or `session`. What is in it never comes here.
+pub struct Secret { group: str, plugin: str, name: str, kind: str, on: bool, account: str, at: u64 }
+
+fn read_plugins(v: std.json.Value) -> Vec<Plugin> {
+    each(v, "git", |r| {
+        let (group, owner, repo) = (text_at(r, "group"), text_at(r, "owner"), text_at(r, "repo"))
+        Plugin {
+            id: "$group:$owner/$repo", name: text_at(r, "name"), icon: text_at(r, "icon"), host: text_at(r, "host"), branch: text_at(r, "branch"), commit: text_at(r, "commit"), running: text_at(r, "running_commit")
+            pin: text_at(r, "pin"), signed_by: text_at(r, "signed_by"), read_only: flag_at(r, "read_only"), logs: words_at(r, "logs")
+            faults: each(r, "faults", |f| Fault { path: text_at(f, "path"), error: text_at(f, "error") }), group, owner, repo
+        }
+    })
+}
+fn read_core_plugins(v: std.json.Value) -> Vec<CorePlugin> { each(v, "core", |r| CorePlugin { id: text_at(r, "id"), name: text_at(r, "name"), about: text_at(r, "description"), paths: words_at(r, "paths") }) }
+fn read_secrets(v: std.json.Value) -> Vec<Secret> {
+    each(v, "secrets", |r| Secret { group: text_at(r, "group"), plugin: text_at(r, "plugin"), name: text_at(r, "name"), kind: text_at(r, "kind"), on: flag_at(r, "configured"), account: text_at(r, "account_label"), at: count_at(r, "updated_at") })
+}
+
+pub fn Plugin.path(p: Plugin) -> str { "${p.owner}/${p.repo}" }
+fn short_sha(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone() }
+
+pub fn App.open_plugin(a: App) -> Option<Plugin> { for p in a.feeds.plugins { if p.id == a.feeds.plug.id { return .Some(p.clone()) } }; .None }
+fn App.pick_plugin(mut a: App, id: str) { if a.feeds.plug.id != id { a.feeds.plug = Plug { id: id.clone() }; a.feeds.pulls = []; a.feeds.stale("$PULLS$id") } }
+
+/// The folder that a thread has this branch in, as its changes are opened. Empty when none has.
+fn App.branch_repo(a: App, branch: str) -> str {
+    for s in a.world.threads { if s.branch == branch && !s.cwd.is_empty() { let dir = a.folder_of(s.id); if !dir.is_empty() { return dir } } }
+    ""
+}
+
+/// Asks how Home would look with this branch in it, and opens what the branch changed beside it.
+fn App.preview_plugin(mut a: App, branch: str) {
+    let .Some(p) = a.open_plugin() else { return }
+    if !a.feeds.plug.busy.is_empty() { return }
+    a.feeds.plug = Plug { id: p.id.clone(), branch: branch.clone(), busy: PREVIEW.clone() }
+    a.send_feed(PREVIEW, "/api/plugins/preview", "{\"group\":${quoted(p.group)},\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(branch)}}", .Post, true)
+    a.show_plugin_changes(false)
+}
+/// Opens the changes of the branch beside Settings. Only when `asked` does it say that there is no room.
+fn App.show_plugin_changes(mut a: App, asked: bool) {
+    let repo = a.branch_repo(a.feeds.plug.branch)
+    if repo.is_empty() { return }
+    let view: ViewRef = .Diff { repo: repo.clone() }
+    if a.areas[a.at].find(view) is .None && a.areas[a.at].panes().len() == 1 && !a.can_split(a.areas[a.at].focused, .Horizontal) {
+        if asked { a.notice = NO_ROOM.clone() }
+        return
+    }
+    a.areas[a.at].show(view)
+    a.tend()
+    a.show_branch(repo)
+}
+fn App.previewed(mut a: App, ok: bool, problem: str, v: std.json.Value, text: str) {
+    a.feeds.plug.busy = ""
+    if !ok { a.feeds.plug.problem = problem.clone(); return }
+    // Another Plugin was picked while Core worked on this one.
+    let .Some(p) = a.open_plugin() else { return }
+    if text_at(v, "owner") != p.owner || text_at(v, "repo") != p.repo || text_at(v, "branch") != a.feeds.plug.branch { return }
+    try {
+        let home = std.json.decode<one.core.plugins.HomePayload>(node_at(v, "home").encode())?
+        a.feeds.plug.look = .Some(Previewed { commit: text_at(v, "commit"), base: text_at(v, "base"), home })
+    } catch { _ => a.feeds.plug.problem = "The server sent a preview that can't be read." }
+}
+
+/// Merges what was looked at. Core refuses when the branch has another commit by now.
+fn App.merge_plugin(mut a: App) {
+    let .Some(p) = a.open_plugin() else { return }
+    let .Some(look) = a.feeds.plug.look.clone() else { a.feeds.plug.problem = "Preview it first, so you merge what you have seen."; return }
+    if !a.feeds.plug.busy.is_empty() { return }
+    let branch = a.feeds.plug.branch.clone()
+    let .Some(pull) = a.feeds.pulls.find({ x => x.branch == branch }) else { a.feeds.plug.problem = "This pull request isn't open any more."; return }
+    a.feeds.plug.busy = MERGE
+    a.feeds.plug.problem = ""
+    a.send_feed(MERGE, "/api/plugins/merge", "{\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(branch)},\"commit\":${quoted(look.commit)},\"title\":${quoted("Merge $branch")},\"number\":${quoted(pull.number)}}", .Post, true)
+}
+/// The branch is in. This computer signs the new commit too, and everything that comes from the Plugin is asked for again.
+fn App.merged(mut a: App, ok: bool, problem: str, v: std.json.Value) {
+    a.feeds.plug.busy = ""
+    if !ok { a.feeds.plug.problem = problem.clone(); return }
+    let commit = text_at(v, "commit")
+    let pins: Vec<(str, one.core.federation.PluginPin)> = []
+    for name in words_at(v, "groups") {
+        // Without an id Core has no place for a signature of this computer. That is the case for `You`.
+        for g in a.world.groups { if g.name == name { pins.push((g.id.clone(), one.core.federation.PluginPin {
+            group: name.clone(), owner: text_at(v, "owner"), repo: text_at(v, "name"), branch: text_at(v, "branch"), commit_sha: commit.clone(), tree_sha: text_at(v, "tree"), signer: "", signature: "", signed: false, read_only: false
+        })) } }
+    }
+    if !pins.is_empty() && !a.here.is_empty() { a.todo.push(.SignPins { pins }) }
+    a.feeds.plug = Plug { id: a.feeds.plug.id.clone(), done: "Merged ${a.feeds.plug.branch}. ${short_sha(commit)} runs now." }
+    a.feeds.ask_again()
+}
+/// Signs each pin with the key of this computer, which `dir` has.
+pub fn App.sign_pins(mut a: App, pins: Vec<(str, one.core.federation.PluginPin)>, dir: str) needs { std.sys.Fs, one.core.crypto.Sodium } {
+    for (id, pin) in pins {
+        try {
+            one.core.crypto.init() catch { _ => fail Failure { message: "This computer can't sign anything now." } }
+            let keys = sign_keys(dir)?
+            let signature = one.core.crypto.sign_detached_hex(keys.sign_secret, std.bytes.of_str(pin.statement())) catch { _ => fail Failure { message: "This computer's key is damaged." } }
+            a.send_feed("$PIN${pin.group}", "/api/groups/${path_part(id)}/plugins", "{\"owner\":${quoted(pin.owner)},\"repo\":${quoted(pin.repo)},\"branch\":${quoted(pin.branch)},\"commit\":${quoted(pin.commit_sha)},\"tree\":${quoted(pin.tree_sha)},\"signer\":${quoted(enrolled_id(dir))},\"signature\":${quoted(signature)}}")
+        } catch { Failure { message } => a.pinned(pin.group, message) }
+    }
+}
+fn App.pinned(mut a: App, group: str, problem: str) {
+    a.feeds.stale(PLUGINS)
+    if !problem.is_empty() { a.feeds.plug.problem = "It is merged and runs, signed by Core. This computer couldn't sign it for $group: $problem" }
+}
+
+/// Forgets a secret, or a login that was saved from Chrome.
+fn App.forget(mut a: App, group: str, plugin: str, name: str) {
+    let is_login = a.feeds.secrets.any({ s => s.group == group && s.plugin == plugin && s.name == name && s.kind == "session" })
+    if !a.sure {
+        a.question = .Some(Question { title: "Revoke $name?", body: if is_login { "Agents can't use this login any more until you sign in again." } else { "${plugin} can't use it any more until it is set again." }, yes: "Revoke", msg: .Forget { group: group.clone(), plugin: plugin.clone(), name: name.clone() } })
+        return
+    }
+    a.send_feed(FORGET, "/api/vault/secret", if is_login { "{\"site\":${quoted(name)}}" } else { "{\"group\":${quoted(group)},\"plugin\":${quoted(plugin)},\"name\":${quoted(name)}}" }, .Delete)
+}
+
+/// What a new channel starts with, for the menus that need a thread.
+fn App.usual_thread(a: App) -> Thread { Thread { id: "", workspace: "", title: "", driver: a.prefs.driver.clone(), device: a.first_device(), model: a.prefs.model.clone(), effort: a.prefs.effort.clone(), mode: a.prefs.mode.clone() } }
+
+/// The apps, Plugins, Groups and parts of Settings, for the search.
+fn App.found_feeds(a: App) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for t in a.home_apps() { out.push(Found { title: tile_name(t), note: t.from_group.clone(), also: t.id.clone(), msg: .OpenTile { id: t.id.clone() } }) }
+    for g in a.home_groups() { out.push(Found { title: g.name.clone(), note: if g.read_only { "Read only" } else { "" }, also: "group home", msg: .PickGroup { name: g.name.clone() } }) }
+    for p in a.feeds.plugins { out.push(Found { title: p.path(), note: p.group.clone(), also: "plugin ${p.name} ${p.branch}", msg: .OpenPlugin { id: p.id.clone() } }) }
+    for (part, name, _, _) in PARTS { out.push(Found { title: name.clone(), note: "Settings", also: part.words(), msg: .Section { part } }) }
+    out
+}

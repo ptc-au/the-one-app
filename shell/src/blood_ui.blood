@@ -24,6 +24,12 @@ pub struct BloodTab {
     /// Core's revision of the Thing when its code was last asked for, and whether the answer is still on its way.
     rev: Option<i64> = .None, asked: bool = false
     frame: ui.ImageId = ui.ImageId.none(), w: f32 = 0.0, h: f32 = 0.0
+    /// Why it isn't there, when that is known.
+    problem: str = ""
+    /// What is on a screen that the Shell draws itself: see `ui_tree.blood`.
+    tree: Option<std.json.Value> = .None
+    /// What was typed in it that its program hasn't taken yet, and how many events went to it.
+    typed: Vec<(str, str)> = [], sent: u64 = 0
 }
 
 // --- What the tabs do ---
@@ -33,7 +39,7 @@ fn App.blood_ix(a: App, key: u64) -> Option<u64> { a.blood.find_index({ t => t.k
 pub fn App.make_blood(mut a: App, thing: str) -> u64 {
     let key = a.next_key
     a.next_key += 1
-    a.blood.push(BloodTab { key, thing: thing.clone() })
+    a.blood.push(if a.link == .Demo && thing.starts_with(APP) { BloodTab { key, thing: thing.clone(), stage: .Running, tree: .Some(demo_screen(rest_of(thing, APP))) } } else { BloodTab { key, thing: thing.clone() } })
     key
 }
 
@@ -98,7 +104,13 @@ pub fn App.blood_to_web(mut a: App, key: u64) {
 /// person was using says so.
 pub fn App.blood_ended(mut a: App, key: u64) {
     let .Some(i) = a.blood_ix(key) else { return }
-    if a.blood[i].frame.is_none() { a.blood_to_web(key) } else { a.blood[i].stage = .Stopped }
+    // An app of a Plugin has no page of its own here.
+    if a.blood[i].thing.starts_with(APP) {
+        if a.blood[i].tree is .None && a.blood[i].frame.is_none() { a.blood[i].problem = "${a.app_name(a.blood[i].thing)} can't be built or started on this computer." }
+        a.blood[i].stage = .Stopped
+        return
+    }
+    if a.blood[i].frame.is_none() && a.blood[i].tree is .None { a.blood_to_web(key) } else { a.blood[i].stage = .Stopped }
 }
 
 /// Starts over with the code that Core has now.
@@ -152,18 +164,18 @@ fn blood_pane(a: App, mut v: ui.View<Msg>, key: u64) {
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
         // At its own size, so a pane being resized cuts it off for a moment instead of squashing it.
-        if t.stage != .Stopped && !t.frame.is_none() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
+        if t.stage != .Stopped && t.tree is .Some(tree) { screen_tree(a, mut v, key, tree) } else if t.stage != .Stopped && !t.frame.is_none() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
             v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
                 match t.stage {
-                    .Stopped => { icon(mut v, a, "i", "warning", 16.0, BAD); say(mut v, "t", "The Blood UI stopped", T2); button(mut v, "reload", "Reload", .Main, .BloodReload { key }) }
-                    .Building => say(mut v, "t", "Building native UI...", T2)
-                    _ => say(mut v, "t", "Loading", T2)
+                    .Stopped => { icon(mut v, a, "i", "warning", 16.0, BAD); if t.problem.is_empty() { say(mut v, "t", "This app stopped", T2) } else { prose(mut v, "t", t.problem, 360.0, 13.0, SANS, T2) }; button(mut v, "reload", "Reload", .Main, .BloodReload { key }) }
+                    .Building => say(mut v, "t", "Opening", T2)
+                    _ => if t.problem.is_empty() { say(mut v, "t", "Loading", T2) } else { prose(mut v, "t", t.problem, 360.0, 13.0, SANS, T2) }
                 }
             }
         }
     }
     v.on_input { move ev =>
-        if a.covered() || t.stage != .Running { return ui.Reply.Pass }
+        if a.covered() || t.stage != .Running || t.tree is .Some(_) { return ui.Reply.Pass }
         match ev.kind {
             .Down { .. } | .Up { .. } | .Move | .Leave | .Text { .. } | .Wheel { .. } => ui.Reply.Send(Msg.BloodIn { key, ev: move ev })
             .Key { key: k, .. } => if is_typing(k, ev.mods) || is_shell_key(k, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.BloodIn { key, ev: move ev }) }
@@ -196,6 +208,8 @@ pub enum PaneSaid {
     Picture { w: u64, h: u64, y: u64, rows: u64, bytes: u64 }
     Call { id: u64, body: str }
     Copied { text: str }
+    /// What to draw, after `seen` events.
+    Tree { seen: u64, tree: std.json.Value }
     Other
 }
 
@@ -213,6 +227,7 @@ pub fn read_said_line(line: [u8]) -> PaneSaid {
     match text_at(v, "method") {
         "call" => .Call { id: count_at(v, "id"), body: raw_at(line, "params") }
         "copied" => .Copied { text: text_at(p, "text") }
+        "tree" => .Tree { seen: count_at(p, "seen"), tree: node_at(p, "tree") }
         _ => .Other
     }
 }
@@ -260,6 +275,8 @@ pub struct BloodHost {
     root: str = ""
     cache: str = ""
     runs: u64 = 0
+    /// Whether a program said something new to draw since the last look.
+    news: bool = false
 }
 
 /// How long a build may take, and a program until its first picture.
@@ -267,7 +284,9 @@ const BUILD_NS: u64 = 120_000_000_000
 const FIRST_NS: u64 = 10_000_000_000
 
 /// What goes around the code of a screen, from the root of the repo.
-const AROUND: [str; 5] = ["shell/blood_pane/build.sh", "shell/blood_pane/main.blood", "shell/blood_pane/package.blood", "shell/blood_pane/screen/package.blood", "core/blood_runtime/screen/calls.blood"]
+const AROUND: [str; 10] = [
+    "core/blood_runtime/ui_host/protocol.blood", "shell/blood_pane/ui/main.blood", "shell/blood_pane/ui/package.blood", "shell/blood_pane/ui/screen.blood", "shell/blood_pane/ui/workspace.blood"
+    "shell/blood_pane/build.sh", "shell/blood_pane/main.blood", "shell/blood_pane/package.blood", "shell/blood_pane/screen/package.blood", "core/blood_runtime/screen/calls.blood"]
 
 /// `data` is the Shell's own folder.
 pub fn BloodHost.new(data: str) -> BloodHost needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -330,7 +349,7 @@ pub fn BloodHost.open(mut h: BloodHost, mut a: App, key: u64, now: u64) needs { 
 /// A new version that can't be built leaves the one before it running.
 fn BloodHost.fail(mut h: BloodHost, mut a: App, key: u64) {
     if h.pane_ix(key) is .None { a.blood_ended(key); return }
-    if a.blood_ix(key) is .Some(i) { a.notice = "The new version of ${match a.world.thing_ix(a.blood[i].thing) { .Some(n) => a.world.things[n].name.clone(), .None => "this screen" }} can't be built, so you still see the one before it." }
+    if a.blood_ix(key) is .Some(i) { a.notice = "The new version of ${match a.world.thing_ix(a.blood[i].thing) { .Some(n) => a.world.things[n].name.clone(), .None => if a.blood[i].thing.starts_with(APP) { a.app_name(a.blood[i].thing) } else { "this screen" } }} can't be built, so you still see the one before it." }
 }
 
 fn BloodHost.start(mut h: BloodHost, mut a: App, key: u64, hash: str, now: u64) needs { std.sys.Process } {
@@ -388,7 +407,7 @@ fn BloodHost.pump_build(mut h: BloodHost, mut a: App, now: u64) -> bool needs { 
         if h.queue.is_empty() { return false }
         let (key, hash) = h.queue[0].clone()
         let .Some(i) = a.blood_ix(key) else { h.queue.retain({ x => x.0 != key }); return true }
-        let calls = if a.blood[i].code.contains("fn App.take_call(") { "with_calls.blood" } else { "no_calls.blood" }
+        let calls = if is_drawn_here(a.blood[i].code) { "ui" } else if a.blood[i].code.contains("fn App.take_call(") { "with_calls.blood" } else { "no_calls.blood" }
         try {
             let child = spawn(["/bin/sh", "${h.root}/shell/blood_pane/build.sh", h.compiler.clone(), h.root.clone(), h.cache.clone(), hash.clone(), calls], false)?
             h.build.push_linear(BloodBuild { hash, child: move child, since: now })
@@ -425,6 +444,8 @@ pub fn BloodHost.pump(mut h: BloodHost, mut a: App, now: u64, jobs: std.sync.Cha
     for page in a.blood_pages() {
         let .Some(p) = h.pane_ix(page.0) else { continue }
         let size = (page.1.floor(), page.2.floor())
+        // The Shell draws it, so it doesn't matter to its program how big it is.
+        if a.blood_ix(page.0) is .Some(i) && is_drawn_here(a.blood[i].code) { continue }
         if h.panes[p].size != size { h.panes[p].size = size; h.send(page.0, "resize", "{\"x\":${size.0},\"y\":${size.1}}") }
         // A program only draws when it is asked to, so one that nobody sees does nothing.
         if !h.panes[p].waits {
@@ -435,7 +456,7 @@ pub fn BloodHost.pump(mut h: BloodHost, mut a: App, now: u64, jobs: std.sync.Cha
         // Its picture was let go while something else was open.
         if a.blood_ix(page.0) is .Some(i) && a.blood[i].frame.is_none() && h.panes[p].w > 0 && !fresh.contains(page.0) { fresh.push(page.0) }
     }
-    changed || !fresh.is_empty()
+    changed || std.mem.replace(mut h.news, false) || !fresh.is_empty()
 }
 
 /// Takes in all that a program said. Gives whether there is another picture.
@@ -462,6 +483,11 @@ fn BloodHost.read_pane(mut h: BloodHost, n: u64, mut a: App, jobs: std.sync.Chan
             }
             // Before a paste that waits for it.
             .Copied { text } => { h.panes[n].copies = 0; let rest = std.mem.replace(mut a.todo, [Do.CopyText { text }]); for job in move rest { a.todo.push(move job) } }
+            .Tree { seen, tree } => if a.blood_ix(h.panes[n].key) is .Some(i) {
+                a.blood[i].tree = .Some(tree)
+                if seen >= a.blood[i].sent { a.blood[i].typed = [] }
+                h.news = true
+            }
             .Other => ()
         }
         h.panes[n].rx.consume(end + 1)
