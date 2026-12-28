@@ -1,8 +1,0 @@
-App {
-    id: "gmail"
-    name: "Gmail"
-    icon: "envelope"
-    kind: .Url
-    url: "https://mail.google.com/"
-    access: .Group
-}

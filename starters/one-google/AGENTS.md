@@ -6,7 +6,6 @@ Gmail and Google Calendar for the One App. Each person uses their own account.
 | --- | --- |
 | `plugin.blood` | The hosts that the tools may reach, and the scopes that people allow |
 | `.env.schema` | Where the account and the OAuth client are. Never put a secret itself in this repo |
-| `apps/*.blood` | Links to Google's own pages |
 | `widgets/*.blood` | The widgets |
 | `widgets/*/worker.blood` | The content of each widget, and the tools for Agents |
 | `.agents/skills/google/SKILL.md` | How an Agent uses them |
