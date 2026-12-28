@@ -1401,7 +1401,7 @@ test "a database from version 12 has its threads as channels, with all that was 
             for _ in 0..2 {
                 let s = Store.open(dir)?
                 defer Store.close(move s)
-                assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 13 && SCHEMA_VERSION == 13
+                assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
                 let names = [c.name.clone() for c in s.list_channels()?]
                 names.sort()
                 assert names == ["Fix the door", "Look at it", "general"]
@@ -1416,7 +1416,8 @@ test "a database from version 12 has its threads as channels, with all that was 
                 // The threads are still there as they were, and general has one too.
                 assert [w.name.clone() for w in s.list_workspaces()? if w.leaf] == ["Fix the door", "Look at it", "Gone", "general"]
                 let general = [c.clone() for c in s.list_channels()? if c.name == "general"][0].clone()
-                assert s.list_things(general.id)?.len() == 1 && s.list_things(general.id)?[0].thing_type == "thread"
+                let settings = s.list_things(general.id)?
+                assert settings.len() == 1 && settings[0].thing_type == "thread" && s.get_workspace(general.id)?.opens_with == .Some(settings[0].id.clone())
             }
             let backups = std.path.join(dir, BACKUPS_DIR)
             let files = std.sys.Fs.list(backups)?
@@ -1425,6 +1426,43 @@ test "a database from version 12 has its threads as channels, with all that was 
             defer bsqlite.Database.close(move copy)
             assert text_at(copy.query("PRAGMA integrity_check")?.rows[0], 0) == "ok" && int_at(copy.query("SELECT version FROM schema_version")?.rows[0], 0) == 12
             assert copy.query("SELECT 1 FROM sqlite_schema WHERE name = 'channels'")?.rows.is_empty() && copy.query("SELECT 1 FROM workspaces WHERE kind = 'thread'")?.rows.len() == 3
+        }
+    }
+}
+
+test "a channel from version 13 whose thread doesn't name its settings gets them back, and nothing else changes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let (ids, settings): (Vec<str>, Vec<str>) = ([], [])
+        let old = Store.open(dir)?
+        let made = try {
+            let me = root(mut old, "Me")?
+            for name in ["general", "Whole", "Empty", "No channel"] {
+                let t = old.create_workspace(NewWorkspace { parent_id: .Some(me.id.clone()), name: name.clone(), kind: "thread", leaf: true })?
+                ids.push(t.id.clone())
+                if name == "Empty" { settings.push(""); continue }
+                // Something else in the thread isn't its settings.
+                let _ = thing(mut old, t, "note")?
+                settings.push(thing(mut old, t, "thread")?.id.clone())
+                let _ = thing(mut old, t, "thread")?
+            }
+            for i in 0..3 { let _ = old.create_channel(NewChannel { id: ids[i].clone(), name: "c" })? }
+            let whole = old.get_workspace(ids[1])?
+            whole.opens_with = .Some("its own")
+            old.update_workspace(whole)?
+            script(mut old, "UPDATE schema_version SET version = 13")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        for _ in 0..2 {
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+            let found: Vec<str> = []
+            for id in ids { found.push(s.get_workspace(id)?.opens_with.clone() ?? "") }
+            assert found == [settings[0].clone(), "its own", "", ""]
         }
     }
 }

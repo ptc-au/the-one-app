@@ -359,3 +359,131 @@ test "Undo takes a commit back in git, and what runs goes back with it" {
         }
     }
 }
+
+/// A device that its owner approved and that never connected.
+priv fn approve_device(owner: str, name: str, os: str) -> str needs { http.App, one.core.crypto.Sodium } {
+    let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+    let id = id_of(post("/api/devices/enroll", owner, "{\"name\":${quoted(name)},\"os\":${quoted(os)},\"arch\":\"aarch64\",\"capabilities\":[],\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+    assert act(owner, "grant.approve", id, "").status == 200
+    id
+}
+
+/// The `provider` and `device` of a channel, and that the list says the same as the channel itself.
+priv fn runs_on(owner: str, id: str) -> (str, str) needs { http.App } {
+    let (listed, own) = (find(get("/api/channels", owner).json, "channels", "id", id), get(channel_url(id), owner).json)
+    let out = (text_or(own, "provider", ""), text_or(own, "device", ""))
+    assert out == (text_or(listed, "provider", ""), text_or(listed, "device", ""))
+    out
+}
+
+test "the first channel runs on a computer that is online, and never on a phone" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                // The phone is first and even connects, and still nothing goes to it.
+                let phone = start_device(owner, "iPhone", "ios")?
+                let waits = id_of(post("/api/channels", owner, "{\"name\":\"Early\"}").json)
+                assert runs_on(owner, waits) == ("claude-code", STARTER_DEVICE.clone())
+                let _ = approve_device(owner, "iPad", "ios")
+                assert runs_on(owner, waits).1 == STARTER_DEVICE
+
+                let asleep = approve_device(owner, "MacBook Air", "macos")
+                assert runs_on(owner, waits).1 == asleep
+                assert runs_on(owner, id_of(post("/api/channels", owner, "{\"name\":\"Offline\"}").json)).1 == asleep
+                let linux = start_device(owner, "Linux Box")?
+                let online = id_of(post("/api/channels", owner, "{\"name\":\"Online\"}").json)
+                assert runs_on(owner, online) == ("claude-code", linux.id.clone())
+                assert post("${channel_url(online)}/send", owner, "{\"text\":\"Hi\"}").status == 200 && [m.0.clone() for m in mail_for(owner, linux)] == ["Hi"]
+
+                // One that was put on a phone before goes to a computer with its next message.
+                let stuck = id_of(post("/api/channels", owner, "{\"name\":\"Stuck\",\"device\":${quoted(phone.id)}}").json)
+                assert runs_on(owner, stuck).1 == phone.id
+                assert post("${channel_url(stuck)}/send", owner, "{\"text\":\"Go\"}").status == 200
+                assert runs_on(owner, stuck).1 == linux.id && [m.0.clone() for m in mail_for(owner, linux)] == ["Go"]
+            }
+        }
+    }
+}
+
+test "#general takes messages on a computer that was there first, and on one that comes later" {
+    for is_first in [true, false] {
+        provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+            let tmp = std.r#test.TempDir.with_prefix("one-server")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let app = start_real_server(tmp.path())?
+            defer AppServer.close(move app)
+            let owner = owner_token(tmp.path())?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    let early: Option<TestDevice> = if is_first { .Some(start_device(owner, "Linux Box")?) } else { .None }
+                    let made = list_in(get("/api/channels", owner).json, "channels")
+                    assert made.len() == 1 && text_or(made[0], "name", "") == "general"
+                    let id = id_of(made[0])
+                    let box = match early {
+                        .Some(d) => d.clone(),
+                        .None => {
+                            assert runs_on(owner, id) == ("claude-code", STARTER_DEVICE.clone())
+                            // The thread can't move when the computer comes in, so it's up to the message.
+                            let file = "${tmp.path()}/data/one.sqlite"
+                            let _ = exec_file(file, "CREATE TRIGGER stuck BEFORE UPDATE ON things WHEN OLD.workspace_id = '${id}' BEGIN SELECT RAISE(ABORT, 'stuck'); END", "[]")?
+                            let late = start_device(owner, "Linux Box")?
+                            let _ = exec_file(file, "DROP TRIGGER stuck", "[]")?
+                            assert runs_on(owner, id).1 == STARTER_DEVICE
+                            late
+                        },
+                    }
+                    let ch = TestChannel { id: id.clone(), mac: box.clone(), agent: "" }
+                    let chain = one.core.device_link.TranscriptChain.new(id, box.id)
+                    ch = tell_channel(owner, ch, mut chain, "Hi")
+                    assert runs_on(owner, id) == ("claude-code", box.id.clone()) && !text_or(mcp_result(ch.agent, "channel_post", "{\"text\":\"Hello\"}"), "id", "").is_empty()
+                    assert timeline(owner, id) == "user: Hi|post: Hello"
+                }
+            }
+        }
+    }
+}
+
+test "a #general that version 13 made without its settings works after an update" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let id = ""
+        let box: Option<TestDevice> = .None
+        {
+            let app = start_real_server(tmp.path())?
+            defer AppServer.close(move app)
+            let owner = owner_token(tmp.path())?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    id = id_of(list_in(get("/api/channels", owner).json, "channels")[0])
+                    let file = "${tmp.path()}/data/one.sqlite"
+                    let _ = exec_file(file, "UPDATE workspaces SET opens_with = NULL WHERE id = '${id}'", "[]")?
+                    let _ = exec_file(file, "UPDATE schema_version SET version = 13", "[]")?
+                    // This is what people saw.
+                    let _ = approve_device(owner, "iPhone", "ios")
+                    box = .Some(start_device(owner, "Linux Box")?)
+                    assert runs_on(owner, id) == ("", "") && post("${channel_url(id)}/send", owner, "{\"text\":\"Hi\"}").status == 404
+                }
+            }
+        }
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let .Some(d) = box else { assert false; return }
+                assert runs_on(owner, id) == ("claude-code", STARTER_DEVICE.clone()) && list_in(get("/api/channels", owner).json, "channels").len() == 1
+                assert post("${channel_url(id)}/send", owner, "{\"text\":\"Hi\"}").status == 200
+                assert runs_on(owner, id) == ("claude-code", d.id.clone()) && timeline(owner, id) == "user: Hi"
+                let back = TestDevice { line: connect_test_device(owner, d.id, d.key)?, ..d.clone() }
+                assert [m.0.clone() for m in mail_for(owner, back)] == ["Hi"]
+                assert post("${channel_url(id)}/fresh", owner, "").status == 200
+            }
+        }
+    }
+}

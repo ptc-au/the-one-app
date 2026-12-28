@@ -357,11 +357,18 @@ priv fn Store.make_general(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.
     if spaces.is_empty() { return }
     let (space, owner) = (text_at(spaces[0], 0), text_at(spaces[0], 1))
     let (id, thing, now) = (new_id(), new_id(), now_ms())
-    let _ = write(mut s, "INSERT INTO workspaces(id, parent_id, path, name, kind, leaf, created_at, updated_at) VALUES(?,?,?,?,'thread',1,?,?)",
-        [txt(id), txt(space), txt("/$space/$id/"), txt(GENERAL), int(now), int(now)])?
+    let _ = write(mut s, "INSERT INTO workspaces(id, parent_id, path, name, kind, leaf, opens_with, created_at, updated_at) VALUES(?,?,?,?,'thread',1,?,?,?)",
+        [txt(id), txt(space), txt("/$space/$id/"), txt(GENERAL), txt(thing), int(now), int(now)])?
     let _ = write(mut s, "INSERT INTO things(id, workspace_id, thing_type, name, config_toml, data_json, revision, created_at, updated_at) VALUES(?,?,'thread',?,?,'{}',1,?,?)",
         [txt(thing), txt(id), txt(GENERAL), txt(GENERAL_CONFIG), int(now), int(now)])?
     record_revision(mut s, thing, owner, now)?
     s.audit(owner, "thing.create", id, "{}")?
     let _ = s.create_channel(NewChannel { id, name: GENERAL })?
 }
+
+/// From version 13 to 14: `make_general` left out which Thing has the settings of the thread it made, so that channel had no agent
+/// and no device, and took no messages.
+priv const FROM_13_TO_14: str = r#"
+UPDATE workspaces SET opens_with = (SELECT t.id FROM things t WHERE t.workspace_id = workspaces.id AND t.thing_type = workspaces.kind AND t.archived_at IS NULL ORDER BY t.created_at LIMIT 1)
+WHERE opens_with IS NULL AND id IN (SELECT id FROM channels);
+"#
