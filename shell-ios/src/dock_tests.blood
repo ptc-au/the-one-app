@@ -332,10 +332,10 @@ test "everything has its own place and is large enough for a finger, at every wi
                     let wide = w.to_f32()
                     let bar = t.bar()
                     assert bar.0 == DOCK_SIDE && bar.2 == wide - DOCK_SIDE * 2.0 && bar.1 + bar.3 <= 760.0 - DOCK_UP
-                    // What makes something is on the left, next to the two tabs, which share the rest.
+                    // The two tabs share the left, next to what makes something on the right.
                     let tabs = t.tabs()
-                    let row = [t.place("New thread"), t.place("Create"), t.place("Home"), t.place("Tree")]
-                    assert row[0].0 >= bar.0 && tabs.0 + tabs.2 <= bar.0 + bar.2 + 0.1 && row[1].0 + row[1].2 + DOCK_APART <= tabs.0 + DOCK_PAD && std.f32.abs(row[2].2 - row[3].2) < 0.1
+                    let row = [t.place("Home"), t.place("Tree"), t.place("New thread"), t.place("Create")]
+                    assert tabs.0 >= bar.0 - 0.1 && row[3].0 + row[3].2 <= bar.0 + bar.2 + 0.1 && tabs.0 + tabs.2 + DOCK_APART <= row[2].0 + 0.1 && std.f32.abs(row[0].2 - row[1].2) < 0.1
                     for at in row { assert at.1 >= bar.1 && at.1 + at.3 <= bar.1 + bar.3 + 0.1 }
                     // The header: the name with its arrow, and the two buttons at the right.
                     let top = [t.first("Work"), t.place("Search"), t.place("Space settings")]
