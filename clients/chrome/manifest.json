@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "the One App",
+  "version": "1.0.0",
+  "description": "Signs a task in to the site you have open, with your own browser.",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArwUNrl9/0KJCRMS/6ijxP3tlSWlrukVo/ojf681PBUnjH9IubhMHUV8Pn2px2KwucACNH8xl+tFCPEG0A7g8kuO5AtIHPIPz5/cxbXXhye7gISMwCvpuEwtks3RN2DY1j+4GXdu3s9hwZzGiqJs/CmhX6OgRZF0ml1tMvHn2vMlMXU5d0B8aE44ZxB8M51mKOTLHXlLUz0wkxSXbREQX5raJBPeRyBzN6NQDHgz0/0SEgFnjrWzv7FgGWSOVoAwZzDWnEfkw1Z4tevyRAQnCOQi3OWX5Hs734e1ehCHH+YUSOrrXEefoQHFvdMHxAA4yupxDK1JkEkX48EFu2tOPpQIDAQAB",
+  "permissions": ["cookies", "activeTab", "nativeMessaging"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "the One App", "default_popup": "popup.html" }
+}

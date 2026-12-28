@@ -1,0 +1,235 @@
+namespace one.cli
+
+priv const BANK_COOKIE: str = "{\"name\":\"sid\",\"value\":\"tok-91b2-very-secret\",\"domain\":\"www.amazon.com.au\",\"hostOnly\":true,\"path\":\"/\",\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\",\"storeId\":\"0\",\"session\":true}"
+priv const WIDE_COOKIE: str = "{\"name\":\"ubid\",\"value\":\"wide-1\",\"domain\":\".amazon.com.au\",\"hostOnly\":false,\"path\":\"/\",\"expirationDate\":1900000000.5}"
+priv const STORE: str = "www.amazon.com.au"
+
+/// What the extension sends for the shop, with these cookies.
+priv fn capture(mode: str, task_id: str, cookies: [str]) -> str {
+    "{\"type\":\"capture\",\"mode\":${quoted(mode)},\"site\":${quoted(STORE)},\"url\":\"https://${STORE}\",\"task_id\":${quoted(task_id)},\"cookies\":[${std.text.join(cookies.to_vec(), ",")}]}"
+}
+
+priv fn framed(text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(std.bytes.of_str(text))
+    out.view_of().to_vec()
+}
+
+/// Every message this program wrote for Chrome.
+priv fn answers() -> Vec<str> needs { std.sys.Stdio.CaptureControl } {
+    let (bytes, out, at): (Vec<u8>, Vec<str>, u64) = (std.sys.Stdio.Capture.stdout_bytes(), [], 0)
+    while at + 4 <= bytes.len() {
+        let len = bytes[at].to_u64() | bytes[at + 1].to_u64() << 8 | bytes[at + 2].to_u64() << 16 | bytes[at + 3].to_u64() << 24
+        out.push(std.text.from_utf8_lossy(bytes[at + 4..at + 4 + len]))
+        at += 4 + len
+    }
+    out
+}
+
+/// A server that has the key `public_key` and three threads, and takes a login only at `takes`. Its answer says what it got.
+layer LoginServer(public_key: str, takes: str): Api {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        if method is .Get && path == "/api/vault/key" { return Reply { status: 200, text: "{\"public_key\":${quoted(public_key)},\"owner_key_id\":\"k1\",\"group_id\":\"kim\",\"plugin_key\":\"browser\"}" } }
+        if method is .Get && path == "/api/shell/snapshot" { return Reply { status: 200, text: "{\"threads\":[{\"id\":\"t1\",\"title\":\"Old\",\"status\":\"idle\",\"updated_at\":1},{\"id\":\"t3\",\"title\":\"New\",\"status\":\"idle\",\"updated_at\":2},{\"id\":\"t2\",\"title\":\"Buy socks\",\"status\":\"running\",\"updated_at\":1}]}" } }
+        if !(method is .Post) || path != takes { fail Failure { message: "sent to ${path}" } }
+        // The tests read the body from the failure, since a layer keeps nothing.
+        fail Failure { message: body.clone() }
+    }
+}
+
+test "Chrome's frames have their length in front, lowest byte first" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            write_frame("{\"é\":1}")?
+            assert std.sys.Stdio.Capture.stdout_bytes()[0..5].to_vec() == [8u8, 0, 0, 0, '{']
+            let long = "x".repeat(70_000)
+            write_frame(long)?
+            assert std.sys.Stdio.Capture.stdout_bytes()[12..16].to_vec() == [0x70u8, 0x11, 1, 0]
+            // What it writes, it also reads, also two in one go and an empty one.
+            std.sys.Stdio.Capture.feed(std.sys.Stdio.Capture.stdout_bytes())
+            std.sys.Stdio.Capture.feed([0u8, 0, 0, 0])
+            let buffered = std.bytes.Bytes.new()
+            assert read_frame(mut buffered)? == .Some("{\"é\":1}") && read_frame(mut buffered)? == .Some(long) && read_frame(mut buffered)? == .Some("")
+            assert read_frame(mut buffered)? is .None
+        }
+        provide { std.sys.Stdio.Capture } {
+            // The largest one is fine. One byte more is refused before any of it is read.
+            let most = "y".repeat(MAX_FRAME)
+            std.sys.Stdio.Capture.feed(framed(most))
+            std.sys.Stdio.Capture.feed([1u8, 0, 0x10, 0])
+            let buffered = std.bytes.Bytes.new()
+            assert read_frame(mut buffered)? == .Some(most)
+            assert (try read_frame(mut buffered)) is .Err(Failure { message }) && message == "this message is too large"
+        }
+        let cut: Vec<Vec<u8>> = [[5, 0], [5, 0, 0, 0, '{']]
+        for part in cut {
+            provide { std.sys.Stdio.Capture } {
+                std.sys.Stdio.Capture.feed(part)
+                let buffered = std.bytes.Bytes.new()
+                assert (try read_frame(mut buffered)) is .Err(Failure { message }) && message.contains("in the middle")
+            }
+        }
+    }
+}
+
+test "a login only has the cookies of the site in front" {
+    assert cookies_of(STORE, items_of(parse_json("[${BANK_COOKIE},${WIDE_COOKIE}]", "cookies")?))?
+        == "[{\"name\":\"sid\",\"value\":\"tok-91b2-very-secret\",\"domain\":\"www.amazon.com.au\",\"hostOnly\":true,\"path\":\"/\",\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"},{\"name\":\"ubid\",\"value\":\"wide-1\",\"domain\":\".amazon.com.au\",\"hostOnly\":false,\"path\":\"/\",\"expirationDate\":1900000000.5}]"
+    for (domain, host_only) in [("evil.example", false), ("notamazon.com.au", false), ("amazon.com.au", true), ("shop.www.amazon.com.au", false), ("au", false), (".", false), ("", false), ("www.amazon.com.au.evil.example", false)] {
+        let other = "{\"name\":\"a\",\"value\":\"b\",\"domain\":${quoted(domain)},\"hostOnly\":${host_only}}"
+        // One bad cookie refuses the good one too.
+        assert (try cookies_of(STORE, items_of(parse_json("[${BANK_COOKIE},${other}]", "cookies")?))) is .Err(Failure { message }) && message.starts_with("refused") && !message.contains("very-secret")
+    }
+    assert (try cookies_of(STORE, [])) is .Err(Failure { message }) && message.contains("aren't signed in")
+
+    check_site(STORE, "https://www.amazon.com.au")?
+    check_site(STORE, "https://www.amazon.com.au:8443/cart?x=1")?
+    for (site, url) in [
+        (STORE, "http://www.amazon.com.au"), (STORE, "https://amazon.com.au"), (STORE, "https://www.amazon.com.au@evil.example"), (STORE, "https://evil.example/www.amazon.com.au"), (STORE, "https://user@www.amazon.com.au"), (STORE, "chrome://settings"), (STORE, ""),
+        ("localhost", "https://localhost"), ("127.0.0.1", "https://127.0.0.1"), ("", "https://"), ("a..b", "https://a..b"),
+    ] { assert (try check_site(site, url)) is .Err(_) }
+}
+
+test "once goes to the task and save to the vault, both sealed and signed by this device" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let keys = Keys.open("${tmp.path()}/device")?
+        let vault = one.core.crypto.box_keypair()
+        for (mode, path, task) in [("once", "/api/vault/ephemeral", "t2"), ("save", "/api/vault/secret", "")] {
+            provide { LoginServer(vault.public_hex(), path) } {
+                // A saved login belongs to no task, whatever the extension says.
+                let sent = match try answer_message(keys, "d1", parse_json(capture(mode, "t2", [BANK_COOKIE]), "message")?) { .Err(f) => f.message.clone(), .Ok(json) => json }
+                assert !sent.contains("very-secret") && !sent.contains("sid")
+                let body = parse_json(sent, "the body")?
+                let sealed_hex = text_at(body, "sealed_hex")
+                let signed = std.json.decode<one.core.device_link.SignedCommand>((body.get("signed") ?? fail Failure { message: "not signed" }).encode())?
+                assert signed.device_id == "d1" && signed.author_pub_key == keys.sign_public && verify(keys.sign_public, signed.signing_bytes(), signed.payload_sig)
+                assert signed.command == .KeepLogin { mode: mode.clone(), site: STORE.clone(), task_id: task.clone(), sealed_hash: one.core.crypto.sha256_hex(std.bytes.of_str(sealed_hex)) }
+                // Only the vault's key opens it.
+                let sealed = one.core.vault.SealedSecret { owner_key_id: "k1", group_id: "kim", plugin_key: "browser", name: STORE.clone(), kind: one.core.vault.SESSION, account_label: "", updated_at: 0, sealed_hex }
+                assert one.core.vault.open_secret(vault.secret_key, sealed)?.contains("tok-91b2-very-secret")
+                assert (try one.core.vault.open_secret(one.core.crypto.box_keypair().secret_key, sealed)) is .Err(_)
+            }
+        }
+        provide { LoginServer(vault.public_hex(), "") } {
+            assert answer_message(keys, "d1", parse_json("{\"type\":\"status\"}", "message")?)? == "{\"ok\":true,\"tasks\":[{\"id\":\"t2\",\"label\":\"Buy socks\"},{\"id\":\"t3\",\"label\":\"New\"},{\"id\":\"t1\",\"label\":\"Old\"}]}"
+            for bad in [capture("once", "", [BANK_COOKIE]), capture("always", "t2", [BANK_COOKIE]), capture("save", "", []), "{\"type\":\"read\"}", "{}", "[]"] {
+                assert (try answer_message(keys, "d1", parse_json(bad, "message")?)) is .Err(Failure { message }) && !message.starts_with("sent to")
+            }
+        }
+    }
+}
+
+test "the host only answers its own extension, and says in a frame what's wrong" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let set: Vec<(str, str)> = [("HOME", tmp.path().clone())]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?), http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let dir = "${tmp.path()}/device"
+            let ours = origin_of(EXTENSION_ID)
+            for asker in ["", origin_of("a".repeat(32)), "https://evil.example/"] {
+                provide { std.sys.Stdio.Capture } {
+                    std.sys.Stdio.Capture.feed(framed("{\"type\":\"status\"}"))
+                    assert (try chrome_host(parse_command("chrome-host", ["--data-dir", dir.clone(), asker.clone()])?)) is .Err(_) && std.sys.Stdio.Capture.stdout_bytes().is_empty()
+                }
+            }
+            let a = parse_command("chrome-host", ["--data-dir", dir.clone(), ours])?
+            provide { std.sys.Stdio.Capture } {
+                std.sys.Stdio.Capture.feed(framed("{\"type\":\"status\"}"))
+                chrome_host(a)?
+                assert answers() == ["{\"ok\":false,\"error\":\"this computer isn't a device of the One App yet: run `one device` first\"}"]
+            }
+            let _ = Keys.open(dir)?
+            save(dir, ENROLLED_FILE, Enrolled { server: "https://one.example.com", device_id: "d1" })?
+            keep_token(dir, "https://one.example.com", "t1")?
+            provide { std.sys.Stdio.Capture } {
+                // It goes on after a bad message, and stops at one that's too large.
+                std.sys.Stdio.Capture.feed(framed("nonsense"))
+                std.sys.Stdio.Capture.feed(framed("{\"type\":\"read\"}"))
+                std.sys.Stdio.Capture.feed([0xffu8, 0xff, 0xff, 0xff])
+                assert (try chrome_host(a)) is .Err(_)
+                assert answers() == ["{\"ok\":false,\"error\":\"the message isn't JSON\"}", "{\"ok\":false,\"error\":\"there is no message 'read'\"}", "{\"ok\":false,\"error\":\"this message is too large\"}"]
+            }
+        }
+    }
+}
+
+test "chrome-install tells Chrome what to run, for one extension" {
+    provide { std.sys.Host, FileModes } {
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let set: Vec<(str, str)> = [("HOME", home.clone()), ("PATH", "/nowhere")]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?), std.sys.Stdio.Capture } {
+            // The folder's name has what a shell would trip over.
+            let dir = "${home}/kim's $$(device)"
+            let line: Vec<str> = ["--data-dir", dir.clone()]
+            assert (try chrome_install(parse_command("chrome-install", line)?)) is .Err(Failure { message }) && message.contains("run `one device` first")
+            make_private_dir(dir)?
+            save(dir, ENROLLED_FILE, Enrolled { server: "https://one.example.com", device_id: "d1" })?
+            assert (try chrome_install(parse_command("chrome-install", line)?)) is .Err(Failure { message }) && message.contains("no sign-in token for https://one.example.com")
+            line.push("--token=t1")
+            for id in ["short", "z".repeat(32), "../../../../../../../../../../../a"] { assert (try chrome_install(parse_command("chrome-install", ["--data-dir", dir.clone(), "--token", "t1", "--extension-id", id.clone()])?)) is .Err(Failure { message }) && message.contains("isn't the id") }
+            std.sys.Fs.make_dir_all(browser_dirs(std.os.target() is .MacOs).1)?
+            chrome_install(parse_command("chrome-install", line)?)?
+            assert kept_token(dir, "https://one.example.com")? == "t1"
+
+            let (chrome, chromium) = browser_dirs(std.os.target() is .MacOs)
+            for at in [chrome, chromium] {
+                let path = "${at}/NativeMessagingHosts/com.theoneapp.chrome_bridge.json"
+                assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+                let m = parse_json(std.sys.Fs.read_text(path)?, "the manifest")?
+                assert text_at(m, "name") == BRIDGE && text_at(m, "type") == "stdio" && text_at(m, "path") == "${dir}/${LAUNCHER}"
+                assert [v.as_str() ?? "" for v in items_at(m, "allowed_origins")] == ["chrome-extension://${EXTENSION_ID}/"]
+            }
+            let script = std.sys.Fs.read_text("${dir}/${LAUNCHER}")?
+            assert std.sys.Fs.stat("${dir}/${LAUNCHER}")?.mode & 0o777 == 0o700 && !script.contains("t1") && script.contains(" chrome-host --data-dir '${home}/kim'\\''s $$(device)' --extension-id ${EXTENSION_ID} \"$$1\"\n")
+            // A second time changes nothing.
+            chrome_install(parse_command("chrome-install", ["--data-dir", dir.clone()])?)?
+            assert std.sys.Fs.read_text("${dir}/${LAUNCHER}")? == script
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?) } {
+            assert browser_dirs(true) == ("${home}/Library/Application Support/Google/Chrome", "${home}/Library/Application Support/Chromium") && browser_dirs(false).0 == "${home}/.config/google-chrome"
+        }
+    }
+}
+
+test "a login from Chrome gets to one task on a real server, and only its key opens it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
+                    let d = Device.open("${tmp.path()}/device", "${tmp.path()}/helpers")?
+                    let once = parse_json(capture("once", "task-1", [BANK_COOKIE]), "message")?
+                    let _ = d.connect("http://127.0.0.1:8780", "Box")?
+                    // Not before someone lets the device in.
+                    assert (try answer_message(d.keys, d.trust.device_id, once)) is .Err(_)
+                    decide_device(d.trust.device_id, true)?
+                    assert answer_message(d.keys, d.trust.device_id, once)? == "{\"ok\":true,\"site\":\"www.amazon.com.au\"}"
+                    assert items_at(get("/api/vault/status")?, "secrets").is_empty()
+                    let promoted = post("/api/vault/ephemeral/promote", "{\"task_id\":\"task-1\",\"site\":${quoted(STORE)}}")?
+                    assert bool_at(promoted, "configured") && text_at(items_at(get("/api/vault/status")?, "secrets")[0], "name") == STORE
+                    let _ = answer_message(d.keys, d.trust.device_id, parse_json(capture("save", "", [BANK_COOKIE, WIDE_COOKIE]), "message")?)?
+                    assert items_at(get("/api/vault/status")?, "secrets").len() == 1
+                }
+            }
+        }
+    }
+}
+
+test "a plugin can't run what gives out secrets, or start pi" {
+    for (program, why) in [("op", "secrets"), ("varlock", "secrets"), ("pi", "only start from a thread"), ("zsh", "a shell")] {
+        assert has_word(KNOWN_PROGRAMS, program) && (try check_program(program)) is .Err(Failure { message }) && message.contains(why)
+    }
+    check_program("git")?
+}

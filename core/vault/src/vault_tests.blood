@@ -167,6 +167,8 @@ test "Just once: only the task that got it can read it, only for that site, and 
     once.drop_task("task-1")
     once.drop_task("nobody")
     assert once.logins.len() == 1
+    once.drop_tasks({ id => id.starts_with("task-") })
+    assert once.logins.is_empty()
 }
 
 test "Just once: it's gone when its time is over, even if the task goes on" {

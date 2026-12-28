@@ -92,7 +92,10 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto
         if version < 9 { migrate_8_to_9(mut s)? }
         if version < 10 { migrate_9_to_10(mut s)? }
         if version < 11 { migrate_10_to_11(mut s)? }
-        if version < 12 { script(mut s, VAULT_SCHEMA)? }
+        // In version 12, only a group could have secrets.
+        if version == 12 { script(mut s, "ALTER TABLE vault_secrets RENAME TO group_secrets")? }
+        if version < 13 { script(mut s, VAULT_SCHEMA)? }
+        if version == 12 { script(mut s, "INSERT INTO vault_secrets SELECT * FROM group_secrets; DROP TABLE group_secrets")? }
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?

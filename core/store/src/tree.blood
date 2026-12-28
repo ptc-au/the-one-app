@@ -325,6 +325,7 @@ pub fn Store.purge_thing(mut s: Store, id: str) needs { std.sys.Fs } fails { Sto
     begin(mut s)?
     errdefer rollback(mut s)
     for table in ["thing_history", "server_encrypted", "e2e_encrypted"] { let _ = write(mut s, "DELETE FROM $table WHERE thing_id = ?", [txt(id)])? }
+    let _ = write(mut s, "DELETE FROM vault_secrets WHERE group_id = ?", [txt(id)])?
     let _ = write(mut s, "DELETE FROM connections WHERE from_thing = ?1 OR to_thing = ?1", [txt(id)])?
     let _ = write(mut s, "DELETE FROM roles WHERE target_type = 'thing' AND target_id = ?", [txt(id)])?
     write_one(mut s, "DELETE FROM things WHERE id = ?", [txt(id)])?

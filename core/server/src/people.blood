@@ -22,6 +22,7 @@ pub fn Core.remove_person(mut c: Core, req: http.Request) -> http.Response needs
     // Their access ends first, so if anything after this fails, they are out already.
     let devices = try { c.store.remove_user(id)?; c.store.list_devices(id)? } catch { e => fail store_fault(e) }
     c.forget_challenges_of(id)
+    c.logins.drop_tasks({ task => task.starts_with("${id}/") })
     c.memory.pages.retain({ (_k: str, t: PageTicket) -> bool => t.who.user_id != id })
     for table in ["passkeys", "sign_in_codes"] { let _ = c.write("DELETE FROM ${table} WHERE user_id = ?", [text(id)])? }
     for d in devices { if d.status != "revoked" { c.revoke(who.caller, "", d)? } }

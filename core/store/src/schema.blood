@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 12
+priv const SCHEMA_VERSION: i64 = 13
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -254,11 +254,12 @@ CREATE TABLE group_plugins(
 );
 "#
 
-/// What version 12 added: the secrets of Plugins, sealed by `one.core.vault`.
+/// What version 12 added: secrets, sealed by `one.core.vault`. `group_id` is what `VaultSecret` says it is, so it can't
+/// reference one table.
 priv const VAULT_SCHEMA: str = r#"
 CREATE TABLE vault_secrets(
     id TEXT PRIMARY KEY NOT NULL,
-    group_id TEXT NOT NULL REFERENCES groups(id),
+    group_id TEXT NOT NULL,
     plugin_key TEXT NOT NULL,
     name TEXT NOT NULL,
     kind TEXT NOT NULL,

@@ -412,7 +412,10 @@ pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response ne
         if (try c.keep_frame(who.caller, f)) is .Err(why) { problem = .Some(why.clone()); break }
     }
     // The end of a turn lets the next message go, also when a later frame was refused.
-    for id in threads { c.send_next(id)? }
+    for id in threads {
+        c.send_next(id)?
+        if !c.has_open_turn(id)? { c.forget_logins(id) }
+    }
     if problem is .Some(why) { fail why }
     done()
 }

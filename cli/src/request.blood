@@ -15,7 +15,9 @@ const CORE_SENDER: str = "core"
 /// Shells would turn a request into any command at all.
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
 /// Agents run anything they like, so they only start from a thread's turn.
-priv const AGENTS: [str; 4] = ["claude", "codex", "opencode", "agy"]
+priv const AGENTS: [str; 5] = ["claude", "codex", "opencode", "agy", "pi"]
+/// These print this person's passwords, and start any program with them.
+priv const SECRET_PROGRAMS: [str; 2] = ["varlock", "op"]
 /// The longest a program may take.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
 
@@ -99,11 +101,17 @@ priv fn list_files(d: Device, path: str) -> str needs { std.os.Libc, std.sys.Fs 
     }
 }
 
+/// Refuses the programs that would let a plugin do more than its own work.
+priv fn check_program(program: str) fails { Failure } {
+    if has_word(SHELLS, program) { fail Failure { message: "a plugin can't run a shell here" } }
+    if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a thread" } }
+    if has_word(SECRET_PROGRAMS, program) { fail Failure { message: "a plugin can't run ${program} here: it gives out this device's secrets" } }
+}
+
 /// Starts what `{ command, args, cwd, timeout_ms }` asks for, in `cwd`.
 fn start_program(d: Device, call_id: u64, args: std.json.Value, cwd: str) -> RunningProgram needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     let program = text_at(args, "command")
-    if has_word(SHELLS, program) { fail Failure { message: "a plugin can't run a shell here" } }
-    if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a thread" } }
+    check_program(program)?
     if !text_at(args, "stdin").is_empty() { fail Failure { message: "this device can't pass stdin to ${program} yet" } }
     let words = [v.as_str() ?? fail Failure { message: "args must be text" } for v in items_at(args, "args")]
     let asked = int_at(args, "timeout_ms")

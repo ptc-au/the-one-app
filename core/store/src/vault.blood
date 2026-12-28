@@ -1,13 +1,17 @@
 namespace one.core.store
 
-// The secrets of Plugins. They're sealed before they get here, and the store can't open them.
+// Secrets. They're sealed before they get here, and the store can't open them.
+
+/// The `group_id` of a secret that belongs to the whole network.
+pub const NETWORK: str = "network"
 
 /// A secret that `one.core.vault` sealed to the key `owner_key_id`. A group has one of each name for a Plugin.
 @derive(std.Eq, std.Show, std.Json)
 pub struct VaultSecret {
     id: str,
+    /// The group it belongs to. For what Core keeps itself, it's the id of a person or a Thing, or `NETWORK`.
     group_id: str,
-    /// `<owner>/<repo>`.
+    /// `<owner>/<repo>`, or a name of Core's own, which has no `/`.
     plugin_key: str,
     name: str,
     kind: str,
@@ -29,9 +33,11 @@ priv fn vault_secrets_of(rows: Vec<bsqlite.OutRow>) -> Vec<VaultSecret> {
     } for r in rows]
 }
 
-/// Keeps a secret in place of the one before, which keeps its id. `.NotFound` when there is no such group.
+/// Keeps a secret in place of the one before, which keeps its id. `.NotFound` when there is nothing with the id `group_id`.
 pub fn Store.set_vault_secret(mut s: Store, new: NewVaultSecret) -> VaultSecret needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     if new.plugin_key.is_empty() || new.name.is_empty() || new.kind.is_empty() || new.owner_key_id.is_empty() || new.sealed_hex.is_empty() { fail .Invalid }
+    let is_known = new.group_id == NETWORK || !select(mut s, "SELECT 1 FROM groups WHERE id = ?1 UNION ALL SELECT 1 FROM users WHERE id = ?1 UNION ALL SELECT 1 FROM things WHERE id = ?1", [txt(new.group_id)])?.is_empty()
+    if !is_known { fail .NotFound }
     let _ = write(mut s, "INSERT INTO vault_secrets($VAULT_COLS) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(group_id, plugin_key, name) DO UPDATE SET kind = excluded.kind, account_label = excluded.account_label, owner_key_id = excluded.owner_key_id, sealed_hex = excluded.sealed_hex, updated_at = excluded.updated_at",
         [txt(new_id()), txt(new.group_id), txt(new.plugin_key), txt(new.name), txt(new.kind), txt(new.account_label), txt(new.owner_key_id), txt(new.sealed_hex), int(new.updated_at)])?
     s.get_vault_secret(new.group_id, new.plugin_key, new.name)?

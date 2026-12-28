@@ -1,0 +1,217 @@
+namespace one.cli
+
+// The Chrome extension in `clients/chrome` signs a task in to a site with this person's own browser. Chrome starts
+// `one chrome-host` for it and they talk over stdin and stdout. The extension has no sign-in and knows no server: this
+// program seals the cookies to the vault's key, signs them with this device's key and sends them to Core.
+//
+// Nothing else may print to stdout here, since Chrome would read it as an answer.
+
+/// What the extension calls this program.
+const BRIDGE: str = "com.theoneapp.chrome_bridge"
+/// The extension's id, which comes from the `key` in its manifest, so it's the same on every computer.
+const EXTENSION_ID: str = "hncjfalmbefmfndlkagikmnfffmdnnep"
+/// The longest message, both ways. Chrome takes no longer answers than this.
+priv const MAX_FRAME: u64 = 1_048_576
+/// How many threads the extension offers.
+priv const MAX_TASKS: u64 = 8
+/// All that a browser needs to have a cookie again. Anything else that comes with one is dropped.
+priv const COOKIE_FIELDS: [str; 9] = ["name", "value", "domain", "hostOnly", "path", "secure", "httpOnly", "sameSite", "expirationDate"]
+
+// --- Chrome's frames: four bytes of length, the lowest first, then that much JSON ---
+
+/// The next message, or `.None` when Chrome closed stdin. `buffered` keeps what came after it.
+fn read_frame(mut buffered: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { Failure } {
+    loop {
+        if buffered.len() >= 4 {
+            let head: [u8] = buffered
+            let len: u64 = 0
+            for i in 0u64..4u64 { len = len | head[i].to_u64() << (8 * i) }
+            if len > MAX_FRAME { fail Failure { message: "this message is too large" } }
+            if buffered.len() >= 4 + len {
+                let text = std.text.from_utf8_lossy(part_of(buffered, 4, 4 + len))
+                buffered = part_of(buffered, 4 + len, buffered.len())
+                return .Some(text)
+            }
+        }
+        let n = std.sys.Stdio.read_in(mut buffered) ?? fail Failure { message: "can't read stdin" }
+        if n > 0 { continue }
+        if buffered.is_empty() { return .None }
+        fail Failure { message: "Chrome stopped in the middle of a message" }
+    }
+}
+
+fn write_frame(text: str) needs { std.sys.Stdio } fails { Failure } {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(text.len().to_u32())
+    out.push_bytes(std.bytes.of_str(text))
+    std.sys.Stdio.write_out(out) ?? fail Failure { message: "Chrome closed the connection" }
+}
+
+// --- What the extension asks ---
+
+/// `one chrome-host`: answers the extension until it closes the connection.
+fn chrome_host(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client, one.core.crypto.Sodium } fails { Failure } {
+    // Chrome says who asks. Its own list already keeps others out, so this only matters when someone changed that file.
+    if a.word(0) != origin_of(a.get("extension-id") ?? EXTENSION_ID) { fail Failure { message: "Chrome runs this for the extension of the One App. Set it up with `one chrome-install`" } }
+    let buffered = std.bytes.Bytes.new()
+    loop {
+        let text = match try read_frame(mut buffered) {
+            .Ok(.Some(text)) => text,
+            .Ok(.None) => return,
+            // Where the next message starts can't be told any more.
+            .Err(f) => { write_frame(told_no(f))?; fail f.clone() },
+        }
+        write_frame(match try answer_browser(a, text) { .Ok(json) => json, .Err(f) => told_no(f) })?
+    }
+}
+
+priv fn told_no(f: Failure) -> str { "{\"ok\":false,\"error\":${quoted(f.message)}}" }
+
+priv fn origin_of(extension_id: str) -> str { "chrome-extension://${extension_id}/" }
+
+priv fn answer_browser(a: Args, text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, http.Client, one.core.crypto.Sodium } fails { Failure } {
+    let dir = a.device_dir("data-dir")?
+    let e = enrolled_in(dir)?
+    let s = a.server_of(e)?
+    provide { LiveApi(s.url, s.token) } { answer_message(Keys.open(dir)?, e.device_id, parse_json(text, "the message")?)? }
+}
+
+/// Which device this computer is.
+priv fn enrolled_in(dir: str) -> Enrolled needs { std.sys.Fs } fails { Failure } {
+    let none = Failure { message: "this computer isn't a device of the One App yet: run `one device` first" }
+    let e = load<Enrolled>(dir, ENROLLED_FILE)? ?? fail none
+    if e.device_id.is_empty() { fail none }
+    e
+}
+
+/// The device's own server, since Core only takes a login from a device it knows.
+priv fn Args.server_of(a: Args, e: Enrolled) -> Server needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let own = a.clone()
+    own.flags.insert("server", e.server.clone())
+    own.server()?
+}
+
+/// `{ type: "status" }` gives the threads that a login can go to. `{ type: "capture", mode, url, site, task_id, cookies }`
+/// hands over a login, with `mode` as in `one.core.device_link.DeviceCommand.KeepLogin`.
+fn answer_message(keys: Keys, device_id: str, message: std.json.Value) -> str needs { Api, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
+    match text_at(message, "type") {
+        "status" => "{\"ok\":true,\"tasks\":${json_list(open_tasks()?)}}",
+        "capture" => send_login(keys, device_id, message)?,
+        other => fail Failure { message: "there is no message '${other}'" },
+    }
+}
+
+/// `[{ id, label }]`, with the threads whose agent is at work first, and then the newest.
+priv fn open_tasks() -> Vec<str> needs { Api } fails { Failure } {
+    let threads = items_at(get("/api/shell/snapshot")?, "threads")
+    threads.sort_by({ a, b => int_at(b, "updated_at").cmp(int_at(a, "updated_at")) })
+    let out: Vec<str> = []
+    for is_idle in [false, true] {
+        for t in threads {
+            if out.len() < MAX_TASKS && (text_at(t, "status") == "idle") == is_idle { out.push("{\"id\":${quoted(text_at(t, "id"))},\"label\":${quoted(text_at(t, "title"))}}") }
+        }
+    }
+    out
+}
+
+priv fn send_login(keys: Keys, device_id: str, message: std.json.Value) -> str needs { Api, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
+    let (mode, site) = (text_at(message, "mode"), text_at(message, "site"))
+    let path = match mode { "once" => "/api/vault/ephemeral", "save" => "/api/vault/secret", _ => fail Failure { message: "say whether to sign in once or to save the login" } }
+    check_site(site, text_at(message, "url"))?
+    let task_id = if mode == "once" { text_at(message, "task_id") } else { "" }
+    if mode == "once" && task_id.is_empty() { fail Failure { message: "say which task to sign in" } }
+    let cookies = cookies_of(site, items_at(message, "cookies"))?
+
+    let to = get("/api/vault/key")?
+    let now = now_ms()
+    let vault = one.core.vault.Vault {}
+    let meta = one.core.vault.SecretMeta {
+        owner_key_id: text_at(to, "owner_key_id"), group_id: text_at(to, "group_id"), plugin_key: text_at(to, "plugin_key"), name: site.clone(), kind: one.core.vault.SESSION, account_label: site.clone(), updated_at: now,
+    }
+    let sealed = try {
+        vault.seal_and_store(one.core.crypto.from_hex(text_at(to, "public_key"))?, meta, cookies)?
+    } catch { _ => fail Failure { message: "can't seal this login for the vault" } }
+    let signed = keys.command(device_id, .KeepLogin { mode, site: site.clone(), task_id, sealed_hash: one.core.crypto.sha256_hex(std.bytes.of_str(sealed.sealed_hex)) }, now)
+    let _ = post(path, "{\"signed\":${std.json.encode<one.core.device_link.SignedCommand>(signed)},\"sealed_hex\":${quoted(sealed.sealed_hex)}}")?
+    "{\"ok\":true,\"site\":${quoted(site)}}"
+}
+
+/// `url` is the address of the tab in front, and `site` its host.
+priv fn check_site(site: str, url: str) fails { Failure } {
+    let u = std.url.parse(url) ?? fail Failure { message: "the address of this page can't be read" }
+    if u.scheme != "https" || !u.userinfo.is_empty() { fail Failure { message: "only a site with https can be signed in to" } }
+    if u.host != site || !is_site_name(site) { fail Failure { message: "'${site}' isn't the site in front" } }
+}
+
+/// Whether `name` is a host as Chrome writes one, with a dot in it.
+priv fn is_site_name(name: str) -> bool {
+    let labels = name.split(".")
+    name.len() <= 253 && labels.len() > 1 && (try std.sys.Ipv4Addr.parse(name)) is .Err(_) && labels.all({ label =>
+        !label.is_empty() && !label.starts_with("-") && !label.ends_with("-") && std.bytes.of_str(label).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' })
+    })
+}
+
+/// The cookies as JSON. One that a browser wouldn't send to `site` refuses them all, so the extension can never hand over
+/// another site's.
+priv fn cookies_of(site: str, cookies: Vec<std.json.Value>) -> str fails { Failure } {
+    if cookies.is_empty() { fail Failure { message: "you aren't signed in to ${site} in this browser: it has no cookies here" } }
+    let out: Vec<str> = []
+    for c in cookies {
+        let domain = text_at(c, "domain")
+        let bare: str = if domain.starts_with(".") { domain[1..domain.len()].clone() } else { domain.clone() }
+        let is_ours = bare == site || (!bool_at(c, "hostOnly") && is_site_name(bare) && site.ends_with(".${bare}"))
+        if text_at(c, "name").is_empty() || !is_ours { fail Failure { message: "refused: a cookie of '${domain}' isn't one of ${site}" } }
+        let fields: Vec<str> = []
+        for f in COOKIE_FIELDS { if c.get_first_view(f) is .Some(v) { fields.push("${quoted(f)}:${v.encode()}") } }
+        out.push("{${std.text.join(fields, ",")}}")
+    }
+    json_list(out)
+}
+
+// --- Setting it up ---
+
+/// The script Chrome starts, in the device's folder. Chrome passes a program no options, and starts it without the
+/// person's environment.
+priv const LAUNCHER: str = "chrome-host.sh"
+
+/// `one chrome-install`: tells Chrome, and Chromium when it's here, about this program.
+fn chrome_install(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, FileModes } fails { Failure } {
+    let id = a.get("extension-id") ?? EXTENSION_ID
+    if id.len() != 32 || !std.bytes.of_str(id).all({ b => b >= 'a' && b <= 'p' }) { fail Failure { message: "'${id}' isn't the id of an extension: chrome://extensions shows it" } }
+    let dir = a.device_dir(if a.has("data-dir") { "data-dir" } else { "device-dir" })?
+    let e = enrolled_in(dir)?
+    let given = a.given_token()?
+    if !given.is_empty() { keep_token(dir, e.server, given)? }
+    // The host looks for the sign-in in this folder too.
+    let as_host = a.clone()
+    as_host.flags.insert("data-dir", dir.clone())
+    let _ = as_host.server_of(e)?
+
+    let own = own_program()?
+    save_text(dir, LAUNCHER, "#!/bin/sh\nexec ${in_quotes(own)} chrome-host --data-dir ${in_quotes(dir)} --extension-id ${id} \"$1\"\n")?
+    set_mode(std.path.join(dir, LAUNCHER), 0o700)?
+    let manifest = "{\"name\":${quoted(BRIDGE)},\"description\":\"Signs tasks in to sites for the One App\",\"path\":${quoted(std.path.join(dir, LAUNCHER))},\"type\":\"stdio\",\"allowed_origins\":[${quoted(origin_of(id))}]}\n"
+    let (chrome, chromium) = browser_dirs(std.os.target() is .MacOs)
+    for (at, is_wanted) in [(chrome, true), (chromium.clone(), std.sys.Fs.exists(chromium) ?? false)] {
+        if !is_wanted { continue }
+        let hosts = std.path.join(at, "NativeMessagingHosts")
+        make_private_dir(hosts)?
+        save_text(hosts, "${BRIDGE}.json", manifest)?
+        say("Wrote ${std.path.join(hosts, "${BRIDGE}.json")}")
+    }
+}
+
+/// Where Chrome and Chromium keep what belongs to this person.
+priv fn browser_dirs(is_mac: bool) -> (str, str) needs { std.sys.Env } {
+    if is_mac { (home_path("Library/Application Support/Google/Chrome"), home_path("Library/Application Support/Chromium")) } else { (home_path(".config/google-chrome"), home_path(".config/chromium")) }
+}
+
+/// This program, by the name on PATH when that is this one, since an update changes what the name leads to.
+priv fn own_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let own = std.sys.Process.self_path() ?? fail Failure { message: "can't tell where this program is" }
+    let named = std.sys.which("one", .BinaryOnly) ?? return own
+    if (std.sys.Fs.resolve(named) ?? "") == own { named } else { own }
+}
+
+/// `text` as one word of a shell script.
+priv fn in_quotes(text: str) -> str { "'${text.replace("'", "'\\''")}'" }

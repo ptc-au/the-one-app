@@ -26,6 +26,8 @@ pub linear struct Core {
     pin_key: one.core.crypto.KeyPair,
     /// What the secrets of Plugins are sealed to.
     vault_key: one.core.crypto.KeyPair,
+    /// The logins that people gave to one task only. A restart forgets them, and nothing writes them down.
+    logins: one.core.vault.EphemeralVault,
     /// Whoever changes a repo or its cache has this. Take it before Core's lock, and never with that held.
     repo_turn: std.sync.Shared<std.sync.Semaphore>,
     /// `world_rev` when the server started: the time, so that it's higher than any the last run gave out.
@@ -51,7 +53,7 @@ priv struct Memory {
     types: Map<str, TypeShape>,
     /// The nonces of signed commands Core took, and until when each command would still be fresh.
     seen_nonces: Map<str, i64>,
-    /// The Google client from the environment, which goes before the one in the file.
+    /// The Google client from the environment, which goes before the one in the vault.
     google_client: Option<GoogleClient>,
     /// `ONE_PUBLIC_URL`: the address people reach this server at, or `""`.
     public_url: str,
@@ -212,7 +214,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         AppServer {
             replies: replies.share(),
             plugins: plugins.share(),
-            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), engine: PluginEngine.new(), pin_key, vault_key, repo_turn: std.sync.Shared.new(std.sync.Semaphore.new(1)), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
+            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new(), engine: PluginEngine.new(), pin_key, vault_key, logins: one.core.vault.EphemeralVault.new(), repo_turn: std.sync.Shared.new(std.sync.Semaphore.new(1)), first_rev: now_ms().to_u64(), changes: std.sync.Shared.new(Changes.new()), wake: .None }),
             is_fresh,
         }
     } catch {
@@ -250,7 +252,8 @@ priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { s
 }
 
 pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Process } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, engine, pin_key: _, vault_key: _, repo_turn, first_rev: _, changes, wake } = move c
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things, engine, pin_key: _, vault_key: _, logins, repo_turn, first_rev: _, changes, wake } = move c
+    one.core.vault.EphemeralVault.close(move logins)
     http.OffloadWake.release(move wake)
     std.sync.Shared.release(move changes)
     BloodThings.release(move blood_things)

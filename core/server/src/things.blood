@@ -629,6 +629,7 @@ pub fn Core.put_away(mut c: Core, caller: one.core.world.Caller, n: Node) needs 
         Fault { status, message } => fail Fault { status, message },
         e => fail store_fault(e),
     }
+    c.forget_logins(id)
     c.audit(caller, "thing.delete", id)?
     c.announce(caller, "thing.deleted", id, n.type_id, [])
 }
