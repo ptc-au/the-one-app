@@ -1,0 +1,143 @@
+namespace one.core.plugins
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum AppKind {
+    /// Native Blood UI.
+    Blood,
+    /// A web page made with `blood-web`.
+    BloodWeb,
+    /// A page that's somewhere else already.
+    Url,
+}
+
+/// Who can open an app.
+@derive(std.Eq, std.Show, std.Json)
+pub enum Access {
+    /// Everyone in the Group that its Plugin is attached to.
+    Group,
+    /// Only those of them who are in one of these Groups.
+    Groups { names: Vec<str> },
+    /// Only that Group's admins.
+    Admin,
+    /// Anyone, without signing in. It takes an admin's signature on the commit, as `Exposure` says.
+    Public,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct App {
+    pub id: str,
+    pub name: str,
+    pub icon: str,
+    pub kind: AppKind,
+    /// The file of its first screen.
+    pub entry: str,
+    /// The file of its server side.
+    pub worker: str,
+    /// Only for `.Url`.
+    pub url: str,
+    pub access: Access,
+    /// What runs it: `core` is this server, and other names are up to plugins.
+    pub target: str,
+}
+
+pub const CORE_TARGET: str = "core"
+
+pub fn parse_app(text: str) -> App fails { ConfigError } {
+    let r = root_record(text, "App", ["id", "name", "icon", "kind", "entry", "worker", "url", "access", "target"])?
+    let kind: AppKind = match r.choice_or("kind", ["Blood", "BloodWeb", "Url"], "Blood")? { "Url" => .Url, "BloodWeb" => .BloodWeb, _ => .Blood }
+    let app = App {
+        id: r.text("id")?, name: r.text("name")?, icon: r.text_or("icon", "")?, kind, entry: r.text_or("entry", "")?, worker: r.text_or("worker", "")?, url: r.text_or("url", "")?,
+        access: access_of(r)?, target: r.text_or("target", CORE_TARGET)?,
+    }
+    check_path(r, "entry", app.entry)?
+    check_path(r, "worker", app.worker)?
+    if !is_plain_name(app.target) { fail r.error("target", "`target` must be the name of a deploy target, such as `core`") }
+    if kind == .Url {
+        if !is_web_address(app.url) { fail r.error("url", "`url` must be an address that starts with https://") }
+        if !app.entry.is_empty() || !app.worker.is_empty() { fail r.error("kind", "an app with a `.Url` has no `entry` or `worker`") }
+    } else {
+        if !app.url.is_empty() { fail r.error("url", "only an app of the kind `.Url` has a `url`") }
+        if app.entry.is_empty() && app.worker.is_empty() { fail r.error("entry", "`App` needs an `entry`") }
+        if kind == .Blood && app.entry.is_empty() { fail r.error("entry", "`App` needs an `entry`") }
+    }
+    app
+}
+
+fn access_of(r: Record) -> Access fails { ConfigError } {
+    let .Some(f) = r.field("access") else { return .Group }
+    if f.value is .Enum { name, args } && name == "Groups" {
+        if args.len() == 1 && args[0] is .List { items, .. } && !items.is_empty() { return .Groups { names: texts_of(items, "access")? } }
+        fail r.error("access", "`.Groups` needs a list of Groups, such as `.Groups([\"PTC\"])`")
+    }
+    match choice_of(f.value, f.line, "access", ["Group", "Groups", "Admin", "Public"])? {
+        "Admin" => .Admin,
+        "Public" => .Public,
+        "Group" => .Group,
+        _ => fail r.error("access", "`.Groups` needs a list of Groups"),
+    }
+}
+
+fn is_web_address(url: str) -> bool {
+    if !url.starts_with("https://") || std.bytes.of_str(url).any({ b => b <= ' ' || b == 0x7f || b == '\\' }) { return false }
+    let host = url.split("/")[2].clone()
+    // `https://bank.com@evil.com` goes to evil.com.
+    !host.is_empty() && !host.contains("@") && !host.starts_with(":") && !host.starts_with("?") && !host.starts_with("#")
+}
+
+/// Whether strangers can open an app.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum Exposure {
+    Private,
+    /// The app asks to be public, and no admin has signed this commit for its Group. Until then it's like `.Group`.
+    AwaitingAdmin,
+    Public,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct AppEntry {
+    pub app: App,
+    pub exposure: Exposure,
+}
+
+/// What the server knows about a person and the pins that a `FederatedView` doesn't say. With `none`, nobody is an admin and no app
+/// is public.
+@derive(std.Eq, std.Show)
+pub struct Authority {
+    /// The Groups that this person is an admin of.
+    pub admin_of: Vec<str>,
+    /// The Plugins whose commit an admin signed, as `plugin_key`s.
+    priv signed_by_admin: Vec<str>,
+}
+
+pub fn Authority.none() -> Authority { Authority { admin_of: [], signed_by_admin: [] } }
+
+/// `pins` are those that the view was made from, and `preview` the one it shows, if any. Nobody signed a preview's commit, so its
+/// apps are never public. `is_admin` gets a Group and the signer of a pin, and says whether they're an admin of it.
+pub fn Authority.of(pins: Vec<one.core.federation.PluginPin>, preview: Option<one.core.federation.Preview>, admin_of: Vec<str>, is_admin: (str, str) -> bool) -> Authority {
+    let approved: Vec<str> = []
+    let refused: Vec<str> = []
+    if preview is .Some(v) { refused.push(plugin_key(v.group, v.owner, v.repo)) }
+    for p in pins {
+        // An unsigned pin is an update that isn't in the view.
+        if !p.signed || p.signer.is_empty() || p.signature.is_empty() { continue }
+        let key = plugin_key(p.group, p.owner, p.repo)
+        if is_admin(p.group, p.signer) { approved.push(key) } else { refused.push(key) }
+    }
+    Authority { admin_of: admin_of.clone(), signed_by_admin: [k.clone() for k in approved if !refused.contains(k)] }
+}
+
+fn plugin_key(group: str, owner: str, repo: str) -> str { std.json.encode<Vec<str>>([group.clone(), owner.clone(), repo.clone()]) }
+
+fn Authority.exposure(a: Authority, app: App, s: Source) -> Exposure {
+    if app.access != Access.Public { return .Private }
+    if a.signed_by_admin.contains(plugin_key(s.group, s.owner, s.repo)) { .Public } else { .AwaitingAdmin }
+}
+
+/// Whether this person can open the app. `groups` are those they're in.
+fn Authority.may_open(a: Authority, app: App, s: Source, groups: Vec<str>) -> bool {
+    match app.access {
+        .Group | .Public => true,
+        .Groups { names } => names.any({ n => groups.contains(n) }),
+        .Admin => a.admin_of.contains(s.group),
+    }
+}

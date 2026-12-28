@@ -1,0 +1,491 @@
+namespace one.core.plugins
+
+const HOME: str = r#"Home {
+    group: "You"
+    dock: ["one/tasks", "ptc/claims"]
+    pages: [
+        Page { items: [Widget { id: "one/tasks:today", size: .Medium }, App { id: "ptc/claims" }] }
+    ]
+}
+"#
+
+/// A device's keys in hex, all of the same digit.
+priv fn sign_key(digit: str) -> str { digit.repeat(one.core.crypto.SIGN_PUBLIC_LEN * 2) }
+priv fn box_key(digit: str) -> str { digit.repeat(one.core.crypto.BOX_PK_LEN * 2) }
+
+priv fn formatted(text: str) -> str fails { ConfigError } { parse(text)?.format() }
+
+/// The error of `text`, or `""` if there is none.
+priv fn parse_error(text: str) -> str { match (try parse(text)) { .Ok(_) => "", .Err(e) => e.describe() } }
+priv fn told<T>(r: Result<T, ConfigError>) -> str { match r { .Ok(_) => "", .Err(e) => e.describe() } }
+
+priv fn pin(group: str, plugin: str) -> one.core.federation.PluginPin {
+    let names = plugin.split("/")
+    one.core.federation.PluginPin {
+        group: group.clone(), owner: names[0].clone(), repo: names[1].clone(), branch: "main", commit_sha: "c1", tree_sha: "t1", signer: "kim", signature: "ab", signed: true, read_only: group == "PTC",
+    }
+}
+
+/// A view of Plugins, each with its files as `(path, content)`, through the real `federate` and the paths of the Core plugins.
+priv fn view_of(plugins: Vec<(one.core.federation.PluginPin, Vec<(str, str)>)>) -> one.core.federation.FederatedView {
+    one.core.federation.federate("kim", [p.0.clone() for p in plugins], all_path_rules(), { pin, _patterns => load(plugins, pin) })
+}
+
+priv fn load(plugins: Vec<(one.core.federation.PluginPin, Vec<(str, str)>)>, pin: one.core.federation.PluginPin) -> Result<Vec<one.core.federation.SourceFile>, one.core.federation.LoadError> {
+    for (p, files) in plugins {
+        if p.group == pin.group && p.owner == pin.owner && p.repo == pin.repo { return .Ok([one.core.federation.SourceFile { path: f.0.clone(), content: f.1.clone() } for f in files]) }
+    }
+    .Err(one.core.federation.LoadError { message: "gone" })
+}
+
+priv fn evaluated(group: str, plugin: str, files: Vec<(str, str)>) -> EvaluatedWorkspace { evaluate_federated(view_of([(pin(group, plugin), files.clone())])) }
+priv fn faults(w: EvaluatedWorkspace) -> Vec<str> { ["${f.group} ${f.owner}/${f.repo}:${f.path} ${f.error}" for f in w.faults] }
+
+priv fn home_file(text: str) -> one.core.federation.MatchedFile {
+    one.core.federation.MatchedFile { owner: "kim", repo: "home", group: "You", path: "home.blood", item_id: "kim/home:home.blood", plugin_id: "home", content: text.clone(), read_only: false }
+}
+
+// --- The config format ---
+
+test "a config file has all kinds of values" {
+    let d = parse("// About it.\n\nThing { text: \"a\\n\\\"b\\\" $$5 \\u{e9} \\x41\", raw: r#\"a\\b \"c\" $$x\"#, n: -1_000, yes: true, no: false,\n pick: .Medium, groups: .Groups([\"A\", \"B\",]), git: .Git { url: \"u\" }\n empty: [], sub: Sub {},\n}\n// The end.")?
+    let .Struct { name, fields, .. } = d.root else { assert false; return }
+    assert name == "Thing" && [f.name.clone() for f in fields] == ["text", "raw", "n", "yes", "no", "pick", "groups", "git", "empty", "sub"]
+    assert fields[0].value is .Str(s) && s == "a\n\"b\" $$5 é A"
+    assert fields[1].value is .Str(raw) && raw == "a\\b \"c\" $$x"
+    assert fields[2].value is .Int(n) && n == -1000
+    assert fields[3].value is .Bool(yes) && yes && fields[4].value is .Bool(no) && !no
+    assert fields[5].value is .Enum { name: pick, args } && pick == "Medium" && args.is_empty()
+    assert fields[6].value is .Enum { args: lists, .. } && lists[0] is .List { items, .. } && items.len() == 2
+    assert fields[7].value is .Struct { name: git, .. } && git == ".Git"
+    assert d.above == ["// About it.", ""] && d.below == ["// The end."]
+    // This repo's own files are in the same format.
+    let package = "Package {\n    name: \"a\"\n    // Why.\n    ffi: Ffi {}\n    caps: [.Random]\n    deps: [\n        Dep { name: \"b\", caps: [.Random], allow_ffi: true }\n        Dep { name: \"c\", caps: [.Fs] }\n    ]\n}\n"
+    assert formatted(package)? == package
+}
+
+test "a mistake in a config file is told with its line" {
+    for (text, error) in [
+        ("", "line 1: expected a struct"), ("\"a\"", "line 1: expected a struct"), (".Medium", "line 1: expected a struct"), ("[A {}]", "line 1: expected a struct"), ("true", "line 1: expected a struct"),
+        ("A {", "line 1: `A` has no closing `}`"), ("A {\n  a: [1, 2\n\n", "line 2: this list has no closing `]`"), ("A {}\nB {}", "line 2: only one struct"),
+        ("A { a 1 }", "expected `:` after `a`"), ("A { a: 1 b: 2 }", "expected `,` or a new line"), ("A { a: 1,, b: 2 }", "`,` too many"), ("A { a: 1\n , b: 2 }", "`,` too many"), ("A { , }", "expected a name"),
+        ("A { a: [1 2] }", "expected `,` or a new line"), ("A {\n a: 1\n a: 2 }", "line 3: `a` is there twice"), ("A { a: }", "expected a value"), ("A { a: Medium }", "`Medium` isn't a value"), ("A { a: 1.5 }", "whole number"),
+        ("A { a: 12px }", "whole number"), ("A { a: 99999999999999999999 }", "too large"), ("A { a: - }", "expected a number"), ("A { a: \"b }\n", "no closing quote"), ("A { a: \"$$$$name\" }", ""), ("A { a: \"${"$"}name\" }", "for a dollar sign"),
+        ("A { a: \"${"$"}{name}\" }", "for a dollar sign"), ("A { a: \"\\q\" }", "escape isn't known"), ("A { a: \"\\u{110000}\" }", "isn't a character"), ("A { a: \"\\u{d800}\" }", "isn't a character"), ("A { a: \"\\u{}\" }", "hex digits"),
+        ("A { a: r#\"b\" }", "no closing quote"), ("A { a: .B( }", "expected a value"), ("A { a: .B() }", "nothing in it"), ("A { a: /* b */ 1 }", "use `//`"), ("A { a: // b\n 1 }", "a comment can't be here"), ("A { a = 1 }", "expected `:`"),
+        ("A { a: ${"[".repeat(40)}${"]".repeat(40)} }", "nested too deeply"), ("A { a: ${"[".repeat(50_000)}", "nested too deeply"), ("A { a: \"${"b".repeat(300_000)}\" }", "too large"),
+    ] {
+        let found = parse_error(text)
+        assert if error.is_empty() { found.is_empty() } else { found.contains(error) }
+    }
+}
+
+test "formatting gives one form, keeps comments, and changes nothing the second time" {
+    assert formatted(HOME)? == HOME
+    let messy = "// Mine\n\n\n// Really\nHome{group:\"You\",dock:[\"one/tasks\",\n\"ptc/claims\"],\n\n\n   // The first page\n pages:[Page{items:[Widget{id:\"one/tasks:today\",size:.Medium} // Big\n App{id:\"ptc/claims\"}\n // More to come\n]}]}\n\n//Bye"
+    let tidy = r#"// Mine
+
+// Really
+Home {
+    group: "You"
+    dock: ["one/tasks", "ptc/claims"]
+
+    // The first page
+    pages: [
+        Page {
+            items: [
+                Widget { id: "one/tasks:today", size: .Medium } // Big
+                App { id: "ptc/claims" }
+                // More to come
+            ]
+        }
+    ]
+}
+//Bye
+"#
+    let once = formatted(messy)?
+    assert once == tidy && formatted(once)? == once
+
+    // What doesn't fit on a line gets one line each, and every text comes back as it was.
+    let odd = "q\" b\\ $$x $${y} é 🎉 \t\r\n\0\u{7f}{}"
+    let many = Document.of(new_struct("A", [new_field("texts", new_list([text_value("${odd}${i}") for i in 0..9])), new_field("n", .Int(-9_223_372_036_854_775_807))]))
+    let text = many.format()
+    assert text.lines().len() == 14 && formatted(text)? == text
+    let r = root_record(text, "A", ["texts", "n"])?
+    assert r.texts("texts")? == ["${odd}${i}" for i in 0..9] && r.int_or("n", 0)? == -9_223_372_036_854_775_807
+}
+
+// --- home ---
+
+test "home: a Home Screen is read and written" {
+    let home = parse_home(HOME, "You")?
+    assert home == Home { group: "You", dock: ["one/tasks", "ptc/claims"], pages: [Page { items: [.Widget { id: "one/tasks:today", size: .Medium }, .App { id: "ptc/claims" }] }] }
+    assert format_home(home) == HOME && parse_home("Home {}", "PTC")? == Home { group: "PTC", dock: [], pages: [] }
+    for (text, error) in [
+        ("Page {}", "expected `Home`"), ("Home { group: \"PTC\" }", "it can't be the Home Screen of PTC"), ("Home { dok: [] }", "no field `dok`"), ("Home { dock: [1] }", "list of texts"), ("Home { dock: [\"a\", \"a\"] }", "twice"),
+        ("Home { pages: [App { id: \"a\" }] }", "expected `Page`"), ("Home { pages: [Page { items: [\"a\"] }] }", "only `App { .. }` and `Widget { .. }`"), ("Home { pages: [Page { items: [App {}] }] }", "needs a `id`"),
+        ("Home {\n pages: [\n Page { items: [Widget { id: \"a\", siz: .Large }] }] }", "line 3: `Widget` has no field `siz`"), ("Home { pages: [Page { items: [Widget { id: \"a\", size: .Huge }] }] }", "must be .Small, .Medium, .Large"),
+        ("Home { pages: [${"Page {}, ".repeat(13)}] }", "at most 12 pages"), ("Home { pages: [Page { items: [${"App { id: \"a\" }, ".repeat(49)}] }] }", "at most 48 items"),
+    ] { assert told(try parse_home(text, "You")).contains(error) }
+}
+
+test "home: an edit changes only its own lines" {
+    let text = "// Kim's phone\nHome {\n    group: \"You\"\n    // Thumb side\n    dock: [\n        \"one/tasks\" // First\n        \"ptc/claims\"\n    ]\n    pages: [\n        // Work\n        Page { title: \"Work\", items: [App { id: \"a/b\" }] }\n        Page { items: [App { id: \"c/d\" }] }\n    ]\n}\n"
+    assert formatted(text)? == text
+    let file = home_file(text)
+
+    // The Dock turns around, and the comment stays with its app.
+    let docked = edit_home(file, .SetDock { ids: ["ptc/claims", "one/tasks", "one/new"] })?
+    assert docked == text.replace("        \"one/tasks\" // First\n        \"ptc/claims\"\n", "        \"ptc/claims\"\n        \"one/tasks\" // First\n        \"one/new\"\n")
+    let paged = edit_home(file, .SetPage { index: 1, page: Page { title: "Fun", items: [.Widget { id: "c/d:x", size: .Large }, .App { id: "c/d" }] } })?
+    assert paged == text.replace("Page { items: [App { id: \"c/d\" }] }", "Page { title: \"Fun\", items: [Widget { id: \"c/d:x\", size: .Large }, App { id: \"c/d\" }] }")
+    let untitled = edit_home(file, .SetPage { index: 0, page: Page { items: [.App { id: "a/b" }] } })?
+    assert untitled == text.replace("title: \"Work\", ", "")
+    let added = edit_home(file, .AddPage { index: 2, page: Page { items: [.App { id: "e/f" }] } })?
+    assert added == text.replace("App { id: \"c/d\" }] }\n", "App { id: \"c/d\" }] }\n        Page { items: [App { id: \"e/f\" }] }\n")
+    assert edit_home(home_file(added), .RemovePage { index: 2 })? == text
+    assert edit_home(home_file("Home {}"), .SetDock { ids: ["a/b"] })? == "Home {\n    dock: [\"a/b\"]\n}\n"
+    // Nothing changed, so there is nothing to commit.
+    assert edit_home(file, .SetDock { ids: ["one/tasks", "ptc/claims"] })? == text
+
+    for edit in [HomeEdit.SetDock { ids: ["a", "a"] }, HomeEdit.SetPage { index: 2, page: Page { items: [] } }, HomeEdit.RemovePage { index: 2 }, HomeEdit.AddPage { index: 3, page: Page { items: [] } }] { assert (try edit_home(file, edit)) is .Err(_) }
+    assert told(try edit_home(one.core.federation.MatchedFile { read_only: true, ..file }, .SetDock { ids: [] })).contains("only look at")
+}
+
+// --- apps and widgets ---
+
+test "apps: every kind of app, and what it can't be" {
+    let app = parse_app("App { id: \"claims\", name: \"Claims\", icon: \"receipt\", entry: \"apps/claims/page.blood\", worker: \"apps/claims/worker.blood\" }")?
+    assert app == App { id: "claims", name: "Claims", icon: "receipt", kind: .Blood, entry: "apps/claims/page.blood", worker: "apps/claims/worker.blood", url: "", access: .Group, target: "core" }
+    let site = parse_app("App { id: \"site\", name: \"Site\", kind: .BloodWeb, entry: \"site/page.blood\", access: .Public, target: \"cloudflare\" }")?
+    assert site.kind == AppKind.BloodWeb && site.access == Access.Public && site.target == "cloudflare"
+    let link = parse_app("App { id: \"docs\", name: \"Docs\", kind: .Url, url: \"https://docs.example.com/a?b=c\", access: .Groups([\"PTC\", \"Family\"]) }")?
+    assert link.url == "https://docs.example.com/a?b=c" && link.access == Access.Groups { names: ["PTC", "Family"] }
+
+    for (fields, error) in [
+        ("name: \"A\", entry: \"a\"", "needs a `id`"), ("id: \"a\", entry: \"a\"", "needs a `name`"), ("id: \"a\", name: \"A\"", "needs an `entry`"), ("id: \"a\", name: \"A\", entry: \"../a\"", "a file in this repo"),
+        ("id: \"a\", name: \"A\", entry: \"/etc/passwd\"", "a file in this repo"), ("id: \"a\", name: \"A\", entry: \"a\", worker: \"a/../../b\"", "a file in this repo"), ("id: \"a\", name: \"A\", entry: \"a\", url: \"https://a.b\"", "only an app of the kind"),
+        ("id: \"a\", name: \"A\", kind: .Url", "starts with https://"), ("id: \"a\", name: \"A\", kind: .Url, url: \"javascript:alert(1)\"", "starts with https://"), ("id: \"a\", name: \"A\", kind: .Url, url: \"http://a.b\"", "starts with https://"),
+        ("id: \"a\", name: \"A\", kind: .Url, url: \"https://bank.com@evil.com/\"", "starts with https://"), ("id: \"a\", name: \"A\", kind: .Url, url: \"https://a.b\", entry: \"a\"", "no `entry`"),
+        ("id: \"a\", name: \"A\", entry: \"a\", access: .Everyone", "must be .Group, .Groups, .Admin, .Public"), ("id: \"a\", name: \"A\", entry: \"a\", access: \"Public\"", "must be .Group"), ("id: \"a\", name: \"A\", entry: \"a\", access: .Groups([])", "needs a list"),
+        ("id: \"a\", name: \"A\", entry: \"a\", access: .Groups", "needs a list"), ("id: \"a\", name: \"A\", entry: \"a\", access: .Public([\"a\"])", "must be .Group"), ("id: \"a\", name: \"A\", entry: \"a\", target: \"a b\"", "deploy target"),
+    ] { assert told(try parse_app("App { ${fields} }")).contains(error) }
+}
+
+test "apps: who sees an app, and a Plugin can't take another's id" {
+    let files: Vec<(str, str)> = [
+        ("apps/claims.blood", "App { id: \"claims\", name: \"Claims\", entry: \"a\" }"), ("apps/hr/app.blood", "App { id: \"hr\", name: \"HR\", entry: \"a\", access: .Groups([\"HR\"]) }"),
+        ("apps/both.blood", "App { id: \"ptc/claims:both\", name: \"Both\", entry: \"a\", access: .Groups([\"HR\", \"PTC\"]) }"), ("apps/keys.blood", "App { id: \"keys\", name: \"Keys\", entry: \"a\", access: .Admin }"),
+        ("apps/steal.blood", "App { id: \"one/tasks\", name: \"Tasks\", entry: \"a\" }"), ("apps/twice.blood", "App { id: \"both\", name: \"Both\", entry: \"a\" }"),
+    ]
+    let view = view_of([(pin("PTC", "ptc/claims"), files)])
+    let w = evaluate_federated(view)
+    assert [a.id.clone() for a in w.apps] == ["ptc/claims:both", "ptc/claims"]
+    assert faults(w) == ["PTC ptc/claims:apps/steal.blood the id `one/tasks` belongs to another Plugin than ptc/claims", "PTC ptc/claims:apps/twice.blood ptc/claims has two of the id `ptc/claims:both`"]
+    let admin = evaluate_as(view, Authority.of([], .None, ["PTC"], { _g, _s => false }))
+    assert [a.id.clone() for a in admin.apps] == ["ptc/claims:both", "ptc/claims", "ptc/claims:keys"]
+    assert evaluate_as(view, Authority.of([], .None, ["Family"], { _g, _s => true })).apps.len() == 2
+}
+
+test "security: a public app needs an admin's signature on the commit that's shown" {
+    let files: Vec<(str, str)> = [("apps/site.blood", "App { id: \"site\", name: \"Site\", kind: .BloodWeb, entry: \"a\", access: .Public }"), ("apps/in.blood", "App { id: \"in\", name: \"In\", entry: \"a\" }")]
+    let signed = pin("PTC", "ptc/site")
+    let view = view_of([(signed.clone(), files)])
+    let is_admin = "kim"
+    let exposures = [a.item.exposure for a in evaluate_federated(view).apps]
+    assert exposures == [Exposure.Private, Exposure.AwaitingAdmin] && evaluate_federated(view).public_apps().is_empty()
+
+    let open = evaluate_as(view, Authority.of([signed.clone()], .None, [], { g, s => g == "PTC" && s == is_admin }))
+    assert [a.id.clone() for a in open.public_apps()] == ["ptc/site"]
+    // Someone who isn't an admin, or only of another Group.
+    assert evaluate_as(view, Authority.of([signed.clone()], .None, ["PTC"], { g, s => g == "Family" && s == is_admin })).public_apps().is_empty()
+    // A pin that isn't signed, or is for something else.
+    for p in [
+        one.core.federation.PluginPin { signed: false, ..signed.clone() }, one.core.federation.PluginPin { signature: "", ..signed.clone() }, one.core.federation.PluginPin { signer: "", ..signed.clone() },
+        pin("PTC", "ptc/other"), pin("You", "ptc/site"), pin("PTC", "eve/site"),
+    ] { assert evaluate_as(view, Authority.of([p.clone()], .None, ["PTC"], { _g, _s => true })).public_apps().is_empty() }
+    // One of two signers isn't an admin.
+    assert evaluate_as(view, Authority.of([signed.clone(), one.core.federation.PluginPin { signer: "lee", ..signed.clone() }], .None, [], { _g, s => s == is_admin })).public_apps().is_empty()
+    // An update that waits doesn't close what's signed.
+    assert evaluate_as(view, Authority.of([signed.clone(), one.core.federation.PluginPin { signed: false, commit_sha: "c2", ..signed.clone() }], .None, [], { _g, s => s == is_admin })).public_apps().len() == 1
+    // The live commit's signature is no good for a preview of another one.
+    let preview = one.core.federation.Preview { group: "PTC", owner: "ptc", repo: "site", branch: "new", commit_sha: "c9", tree_sha: "t9" }
+    assert evaluate_as(view, Authority.of([signed], .Some(preview), [], { _g, _s => true })).public_apps().is_empty()
+}
+
+test "widgets: sizes and how often they refresh" {
+    let w = parse_widget("Widget { id: \"today\", name: \"Today\", sizes: [.Small, .Medium, .Large], refresh_seconds: 300, entry: \"widgets/today.page.blood\" }")?
+    assert w.sizes == [WidgetSize.Small, WidgetSize.Medium, WidgetSize.Large] && w.refresh_seconds == 300 && [s.cells() for s in w.sizes] == [(2u64, 2u64), (4u64, 2u64), (4u64, 4u64)]
+    for (fields, error) in [
+        ("sizes: []", "at least one"), ("sizes: [.Small, .Small]", "twice"), ("sizes: [.Tiny]", "must be .Small"), ("sizes: .Small", "must be a list"), ("sizes: [.Small], refresh_seconds: -1", "less than 0"), ("sizes: [.Small], refresh_seconds: \"1\"", "must be a number"),
+    ] { assert told(try parse_widget("Widget { id: \"a\", name: \"A\", entry: \"a\", ${fields} }")).contains(error) }
+}
+
+// --- agents and mcp ---
+
+test "agents: instructions and skills say where they're from" {
+    let w = evaluate_federated(view_of([
+        (pin("You", "kim/home"), [("AGENTS.md", "Be kind.\n")]),
+        (pin("PTC", "ptc/claims"), [
+            ("AGENTS.md", "Claims need a receipt."), (".agents/skills/claim/SKILL.md", "---\nname: file-claim\ndescription: >\n  Read before you\n  file a claim.\nother: 1\n---\n\n# Claims\nDo it.\n"), (".agents/skills/claim/docs/rates.md", "50c"),
+            (".agents/skills/tidy/SKILL.md", "Tidy up.\n"), (".agents/skills/loose.md", "?"), (".agents/skills/bad/SKILL.md", "---\nname: x\n"),
+        ]),
+        (pin("Staff", "ptc/claims"), [("AGENTS.md", "Claims need a receipt.")]),
+    ]))
+    assert [i.source.plugin() for i in w.agent.instructions] == ["kim/home", "ptc/claims", "ptc/claims"]
+    assert [s.id.clone() for s in w.agent.skills] == ["ptc/claims:file-claim", "ptc/claims:tidy"]
+    let claim = w.agent.skills[0].item.clone()
+    assert claim.description == "Read before you file a claim." && claim.text == "# Claims\nDo it." && [f.source.path.clone() for f in claim.files] == [".agents/skills/claim/docs/rates.md"]
+    assert w.agent.skills[1].item.description == "Tidy up." && w.agent.skills[1].item.files.is_empty()
+    assert faults(w).len() == 2 && w.faults[0].error.contains("no closing `---`") && w.faults[1].path == ".agents/skills/loose.md"
+    let md = w.agent.agents_md()
+    assert md.contains("<!-- From kim/home (You) -->\nBe kind.\n") && md.contains("<!-- From ptc/claims (PTC) -->\nClaims need a receipt.\n") && !md.contains("(Staff)") && md.contains("- `ptc/claims:file-claim`: Read before you file a claim.\n")
+    for link in ["https://blood-lang.org/llms.txt", "https://github.com/anomalyco/blood", "https://github.com/anomalyco/blood-web"] { assert md.contains("(${link})") }
+}
+
+test "mcp: standard JSON and typed files both reach the agent" {
+    let json = "{\"mcpServers\":{\"github\":{\"command\":\"npx\",\"args\":[\"-y\",\"x\"],\"env\":{\"GITHUB_TOKEN\":\"$${GITHUB_TOKEN}\",\"MODE\":\"fast\"}},\"docs\":{\"type\":\"http\",\"url\":\"https://mcp.example.com\",\"headers\":{\"Authorization\":\"Bearer $${DOCS_TOKEN}\"},\"custom\":1},\"off\":{\"command\":\"x\",\"disabled\":true}}}"
+    let typed = "McpServer { name: \"files\", command: \"files\", args: [\"-v\", \"-v\"], env: [Env { name: \"API_KEY\", value: \"$$$${API_KEY}\" }] }"
+    let files: Vec<(str, str)> = [("mcp/a.json", json), ("mcp/files.blood", typed), ("mcp/broken.json", "{\"mcpServers\":")]
+    let w = evaluate_federated(view_of([(pin("PTC", "ptc/claims"), files.clone()), (pin("Staff", "ptc/claims"), files), (pin("You", "ptc/claims-docs"), [("mcp/x.blood", "McpServer { name: \"a\", url: \"http://localhost:9000/mcp\" }")])]))
+    assert w.mcp.len() == 9 && w.agent.mcp_servers == ["ptc/claims-docs:a", "ptc/claims:github", "ptc/claims:docs", "ptc/claims:files"]
+    assert w.mcp[4].item.transport == McpTransport.Stdio { command: "files", args: ["-v", "-v"], env: [NamedValue { name: "API_KEY", value: "$${API_KEY}" }] }
+    assert w.faults.len() == 2 && w.faults[0].path == "mcp/broken.json" && w.faults[0].plugin_id == "mcp"
+    let all = std.json.Value.parse(mcp_servers_json(w.mcp))?.get("mcpServers")?
+    // `ptc/claims-docs:a` isn't mixed up with a server of `ptc/claims`.
+    assert all.len() == 4 && all.get("ptc-claims-github")?.get("command")?.as_str() == Option.Some("npx") && all.get("ptc-claims-docs")?.get("headers")?.encode() == "{\"Authorization\":\"Bearer $${DOCS_TOKEN}\"}"
+
+    for (text, error) in [
+        ("[]", "`mcpServers`"), ("{\"mcpServers\":[]}", "must be an object"), ("{\"mcpServers\":{\"a\":1}}", "must be an object"), ("{\"mcpServers\":{\"a\":{}}}", "either a `command` or a `url`"), ("{\"mcpServers\":{\"a\":{\"command\":\"x\",\"url\":\"https://a.b\"}}}", "either"),
+        ("{\"mcpServers\":{\"a b\":{\"command\":\"x\"}}}", "can't be the name"), ("{\"mcpServers\":{\"a\":{\"command\":\"x\",\"args\":[1]}}}", "list of texts"), ("{\"mcpServers\":{\"a\":{\"url\":\"http://a.b\"}}}", "https://"),
+        ("{\"mcpServers\":{\"a\":{\"url\":\"http://localhost:1@evil.com\"}}}", "https://"), ("{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"a\":{\"command\":\"y\"}}}", "twice"),
+        ("{\"mcpServers\":{\"a\":{\"command\":\"x\",\"env\":{\"API_KEY\":\"sk-live-1\"}}}}", "has a secret in it"), ("{\"mcpServers\":{\"a\":{\"url\":\"https://a.b\",\"headers\":{\"Authorization\":\"Bearer sk-live-1\"}}}}", "has a secret in it"),
+        ("{\"mcpServers\":{\"a\":{\"command\":\"x\",\"env\":{\"API_KEY\":\"sk-live-1$${X}\"}}}}", "has a secret in it"),
+    ] {
+        let found = told(try parse_mcp("mcp/a.json", text))
+        assert found.contains(error) && !found.contains("sk-live-1")
+    }
+}
+
+// --- secrets ---
+
+const ENV: str = r#"# Secrets of the claims app.
+# @plugin(@varlock/1password-plugin)
+# @initOp(token=$OP_TOKEN, account=ptc,
+#   allowAppAuth=forEnv(dev))
+# @defaultSensitive=false @defaultRequired=infer
+# ---
+
+# Where the claims go.
+# @type=url
+API_URL=https://api.example.com/v1 # the live one
+
+# @type=opServiceAccountToken @internal
+OP_TOKEN=
+
+# The key of the bank.
+# OLD_KEY=sk-live-0
+# @required @sensitive @type=string(startsWith=sk-, minLength=8)
+BANK_KEY=op("op://PTC/Bank Account/key")
+# @sensitive
+MAIL_KEY=vault("mail-key") # @optional
+# @sensitive
+GOOGLE=oauth("google")
+# @sensitive={preventLeaks=false}
+DB_URL=fallback($OTHER_DB, `op`,
+  op("op://PTC/Database/url"),
+)
+"#
+
+test "secrets: a whole Varlock schema" {
+    // One value in the text above is wrong, so that this also tests that it's found.
+    assert refused(ENV) == "DB_URL"
+    let s = parse_env_schema(ENV.replace(" `op`,", ""))?
+    assert s.plugins == ["@varlock/1password-plugin"] && s.inits == [SecretPluginInit { name: "initOp", options: ["token=$$OP_TOKEN", "account=ptc", "allowAppAuth=forEnv(dev)"] }]
+    assert [i.key.clone() for i in s.items] == ["API_URL", "OP_TOKEN", "BANK_KEY", "MAIL_KEY", "GOOGLE", "DB_URL"]
+    assert s.items[0] == SecretItem { key: "API_URL", description: "Where the claims go.", value_type: "url", required: true, sensitive: false, source: .Plain { value: "https://api.example.com/v1" } }
+    // A type from a plugin is for a key of its own.
+    assert s.items[1] == SecretItem { key: "OP_TOKEN", description: "", value_type: "opServiceAccountToken", required: false, sensitive: true, source: .Unconfigured } && !s.items[1].is_configured()
+    assert s.items[2] == SecretItem { key: "BANK_KEY", description: "The key of the bank.", value_type: "string", required: true, sensitive: true, source: .OnePassword { reference: "op://PTC/Bank Account/key" } }
+    assert s.items[3].source == SecretSource.Vault { name: "mail-key" } && !s.items[3].required && s.items[4].source == SecretSource.OAuth { provider: "google" }
+    assert s.items[5].sensitive && s.items[5].source is .Expression { text } && text.starts_with("fallback($$OTHER_DB,") && text.ends_with(")")
+}
+
+/// The key of the secret that's in `text`, or why it can't be read otherwise. `""` if it's fine.
+priv fn refused(text: str) -> str {
+    try {
+        let _ = parse_env_schema(text)?
+        ""
+    } catch {
+        PlaintextSecretInGit { key, line } => {
+            let told = PlaintextSecretInGit { key: key.clone(), line }.describe()
+            assert told.starts_with("PlaintextSecretInGit: ") && !told.contains("hunter2")
+            key
+        },
+        ConfigError { line, message } => {
+            assert !message.contains("hunter2")
+            "line ${line}: ${message}"
+        },
+    }
+}
+
+test "security: a sensitive key never has its secret in Git" {
+    for value in [
+        "hunter2", "\"hunter2\"", "'hunter2'", "`hunter2`", "\"\"\"\nhunter2\n\"\"\"", "```hunter2```", "12345", "true", "hunter2 # @optional", "'$$HUNTER'", "\"undefined\"", "\"x $$HUNTER\"", "hunter2$$HUNTER", "\"$${HUNTER:-hunter2}\"", "\"$$(cat a)hunter2\"",
+        "[hunter2]", "{a=hunter2}", "{\"a\": \"hunter2\"}", "concat(\"hunter2\")", "concat($$A, \"hunter2\")", "fallback(op(\"op://a/b/c\"), hunter2)", "if(eq($$A, b), hunter2, vault(a))", "if(eq($$A, b), vault(a), hunter2)", "ifs($$A, vault(a), hunter2)",
+        "ifs($$A, hunter2)", "remap($$A, b, hunter2)", "remap($$A, b, vault(a), hunter2)", "cache(fallback(hunter2), ttl=1h)", "op(\"hunter2\")", "op(hunter2)", "vault()", "varlock(\"hunter2\")", "https://user:hunter2@a.b/", "fallback(a=hunter2)",
+    ] {
+        for head in ["# @sensitive\nK=", "# @defaultSensitive=false\n# ---\n# @required @sensitive\nK=", "# @defaultSensitive=true\n# ---\nK=", "K=", "export K=", "# @sensitive=forEnv(prod)\nK=", "# @sensitive @public\nK=", "# @defaultSensitive=inferFromPrefix(PUBLIC_)\n# ---\nK=", "# @public=false\nK=", "# @sensitive={preventLeaks=false}\nK="] {
+            assert refused("${head}${value}") == "K"
+        }
+    }
+    // One after the value counts too, and so does one with Windows line ends.
+    assert refused("# @defaultSensitive=false\n# ---\nK=hunter2 # @sensitive") == "K" && refused("# @sensitive\r\nK=hunter2\r\n") == "K"
+    // The keys of a plugin itself.
+    assert refused("# @plugin(a)\n# @initOp(token=hunter2)\n# ---\nK=") == "@initOp(token)" && refused("# @plugin(a)\n# @initOp(token=$$K)\n# ---\nK=").is_empty()
+
+    // Where a secret is may be there.
+    for value in [
+        "", "\"\"", "undefined", "  # soon", "$$OTHER", "\"$${OTHER}\"", "$$(op read x)", "op(\"op://a/b/c\")", "op(op://a/b/c)", "op($$REF)", "vault(\"a\")", "oauth(\"google\")", "varlock(\"local:abc\")", "varlock(prompt)", "exec(`op read \"op://a/b\"`)", "randomHex(32)",
+        "fallback(vault(a), $$B)", "concat($$A, $$B)", "if(eq($$A, prod), vault(a), op(op://a/b))", "remap($$A, prod, vault(a), vault(b))", "cache(vault(a), ttl=\"1h\")",
+    ] { assert refused("# @sensitive\nK=${value}").is_empty() }
+    // And anything in a public one.
+    for head in ["# @public\n", "# @sensitive=false\n", "# @sensitive={enabled=false}\n", "# @defaultSensitive=false\n# ---\n", "# @defaultSensitive=inferFromPrefix(K)\n# ---\n"] { assert refused("${head}K=http://localhost:3000").is_empty() }
+}
+
+test "secrets: a mistake can't hide a secret" {
+    for (text, error) in [
+        ("K", "line 1: expected `NAME=value`"), ("2K=a", "expected `NAME=value`"), ("K-A=a", "expected `NAME=value`"), ("hunter2 hunter2", "expected `NAME=value`"), ("K=\"hunter2", "no closing quote"), ("K=\"a\" hunter2", "something after this value"),
+        ("K=op(\"op://a\"", "no closing bracket"), ("K=op(hunter2 b)", "Text with spaces needs quotes"), ("K=op(a,,b)", "nothing between"), ("K=vault(a)\nK=", "line 2: `K` is there twice"), ("K=text(hunter2)", "no `@plugin` in this file has a function `text`"),
+        ("# @sensitive\n\n# @defaultSensitive=false\n# ---\nK=hunter2", "line 1: `@sensitive` has to be right above the key"), ("K=\n# @sensitive\n", "right above the key"), ("K=\n# @plugin(a)\nL=", "at the top of the file"), ("K=\n# @defaultSensitive=false\nL=hunter2", "L"),
+        ("# @import(./.env.other)\n# ---\nK=", "isn't supported"), ("# @plugin()\n# ---\nK=", "needs the name"), ("# @sensitive no\nK=", "only decorators"), ("K=${"a(".repeat(40)}", "nested too deeply"),
+    ] { assert refused(text).contains(error) }
+    // The decorators of the file also count without a divider, and a disabled file has nothing, but may still not have a secret.
+    let s = parse_env_schema("# @plugin(a)\n# @defaultSensitive=false\nK=text(b)\n")?
+    assert s.plugins == ["a"] && !s.items[0].sensitive
+    assert parse_env_schema("# @disable\n# ---\nK=\n")?.items.is_empty() && refused("# @disable\n# ---\nK=hunter2") == "K"
+}
+
+// --- devices ---
+
+priv fn device(name: str, digit: str, more: str) -> str { "Device { name: \"${name}\", signing_key: \"${sign_key(digit)}\", encryption_key: \"${box_key(digit)}\", ${more} }" }
+
+test "security: a device's role and its capabilities are two directions, and neither gives the other" {
+    let laptop = parse_device(device("Laptop", "a", "role: .None, capabilities: [\"agents\", \"terminal\"], allowed_paths: [\"~/code\", \"/srv/data/\"]"))?
+    // The Group can use the laptop, and the laptop gets nothing in the Group.
+    for role in [DeviceRole.None, DeviceRole.Viewer, DeviceRole.Member, DeviceRole.Admin] { assert !laptop.may_access_group(role) }
+    assert laptop.allows("agents") && laptop.allows("terminal") && !laptop.allows("files") && !laptop.allows("")
+    // And the other way around.
+    let phone = parse_device(device("Phone", "b", "role: .Admin"))?
+    assert phone.may_access_group(.Admin) && phone.may_access_group(.Viewer) && !phone.may_access_group(.None) && !phone.allows("terminal") && !phone.allows_path("/")
+    let screen = parse_device(device("Screen", "c", "role: .Viewer"))?
+    assert screen.may_access_group(.Viewer) && !screen.may_access_group(.Member) && !screen.may_access_group(.Admin)
+
+    for path in ["~/code", "~/code/", "~/code/a/b", "/srv/data", "/srv//data/x"] { assert laptop.allows_path(path) }
+    for path in ["~/codex", "~", "/", "/srv", "/srv/data2", "~/code/../.ssh", "/srv/data/../../etc", "code", "", "~root/code", "/home/kim/code"] { assert !laptop.allows_path(path) }
+
+    for (more, error) in [
+        ("capabilities: [\"terminal\"]", "needs a `role`"), ("role: .Owner", "must be .None, .Viewer, .Member, .Admin"), ("role: \"Admin\"", "must be .None"), ("role: .None, capabilities: [\"a b\"]", "plain name"), ("role: .None, allowed_paths: [\"code\"]", "starts with `/` or `~/`"),
+        ("role: .None, allowed_paths: [\"~/a/../..\"]", "no `..`"), ("role: .None, trusted: true", "no field `trusted`"),
+    ] { assert told(try parse_device(device("A", "a", more))).contains(error) }
+    assert told(try parse_device("Device { name: \"A\", signing_key: \"${"a".repeat(64)}\", encryption_key: \"${box_key("a")}\", role: .None }")).contains("`signing_key` must be a public key of 1984 bytes")
+}
+
+test "devices: one device can't have two roles in a Group" {
+    let w = evaluate_federated(view_of([
+        (pin("PTC", "ptc/home"), [("devices/a.blood", device("A", "a", "role: .None")), ("devices/b.blood", device("B", "b", "role: .Member"))]),
+        (pin("PTC", "eve/x"), [("devices/a.blood", device("A", "a", "role: .Admin"))]),
+        (pin("You", "kim/home"), [("devices/a.blood", device("A", "a", "role: .Admin"))]),
+    ]))
+    // In another Group it's its own thing.
+    assert ["${d.source.group} ${d.device.name}" for d in w.devices] == ["You A", "PTC B"] && w.faults.len() == 2 && w.faults.all({ f => f.group == "PTC" && f.error.contains("same key") })
+}
+
+// --- automations, data and notifications ---
+
+test "automations, data and notifications" {
+    let a = parse_automation("Automation { id: \"remind\", name: \"Remind\", schedule: \"0 8 * * 1-5\", action: \"one/tasks:remind\" }")?
+    assert a.enabled && a.schedule == "0 8 * * 1-5" && a.event.is_empty() && !parse_automation("Automation { id: \"a\", name: \"A\", event: \"repo.pushed\", action: \"b\", enabled: false }")?.enabled
+    for (more, error) in [
+        ("action: \"b\"", "either a `schedule` or an `event`"), ("action: \"b\", schedule: \"0 8 * * *\", event: \"a\"", "either"), ("action: \"b\", schedule: \"every day\"", "cron"), ("action: \"b\", schedule: \"61 8 * * *\"", "cron"), ("event: \"a\"", "needs a `action`"),
+        ("action: \"b\", event: \"a b\"", "name of an event"), ("action: \"b\", event: \"a\", enabled: 1", "true or false"),
+    ] { assert told(try parse_automation("Automation { id: \"a\", name: \"A\", ${more} }")).contains(error) }
+
+    let d = parse_database("Database { id: \"claims\", name: \"Claims\", migrations: [\"data/001.sql\", \"data/002.sql\"] }")?
+    assert d.migrations == ["data/001.sql", "data/002.sql"] && told(try parse_database("Database { id: \"a\", name: \"A\", migrations: [\"../a.sql\"] }")).contains("in this repo") && told(try parse_database("Database { id: \"a\", name: \"A\", migrations: [\"a\", \"a\"] }")).contains("twice")
+
+    let n = parse_notification("NotificationRule { id: \"paid\", event: \"claims.paid\", title: \"Paid\", body: \"Your claim is paid\", priority: .High }")?
+    assert n.priority == Priority.High && parse_notification("NotificationRule { id: \"a\", event: \"b\", title: \"C\" }")?.priority == Priority.Normal
+    assert told(try parse_notification("NotificationRule { id: \"a\", event: \"b\", title: \"C\", priority: .Loud }")).contains("must be .Low, .Normal, .High") && told(try parse_notification("NotificationRule { id: \"a\", event: \"b\" }")).contains("needs a `title`")
+}
+
+// --- Everything together ---
+
+test "there are 10 Core plugins, and their paths are ordinary rules" {
+    let all = all_core_plugins()
+    assert [p.id.clone() for p in all] == ["home", "apps", "widgets", "agents", "mcp", "secrets", "devices", "automations", "data", "notifications"]
+    let rules = all_path_rules()
+    for i in 0..all.len() { assert rules[i].plugin_id == all[i].id && rules[i].patterns == all[i].paths && !all[i].name.is_empty() && !all[i].description.is_empty() }
+    for (path, id) in [
+        ("home.blood", "home"), ("apps/a.blood", "apps"), ("apps/a/app.blood", "apps"), ("widgets/a.blood", "widgets"), ("widgets/a/widget.blood", "widgets"), ("AGENTS.md", "agents"), (".agents/skills/a/SKILL.md", "agents"), ("mcp/a.json", "mcp"),
+        ("mcp/a.blood", "mcp"), (".env.schema", "secrets"), ("devices/a.blood", "devices"), ("automations/a.blood", "automations"), ("data/a.blood", "data"), ("notifications/a.blood", "notifications"), (".env", ""), ("apps/a/page.blood", ""), ("home.toml", ""),
+    ] { assert std.text.join([r.plugin_id.clone() for r in rules if one.core.federation.matches_any(r.patterns, path)], ",") == id }
+}
+
+test "a person's whole workspace, from three Plugins in two Groups" {
+    let view = view_of([
+        (pin("You", "kim/home"), [("home.blood", HOME), ("devices/box.blood", device("Linux Box", "a", "role: .None, capabilities: [\"agents\"]")), ("README.md", "not for the view")]),
+        (pin("You", "one/tasks"), [
+            ("apps/tasks.blood", "App { id: \"tasks\", name: \"Tasks\", icon: \"check\", entry: \"page.blood\" }"), ("widgets/today.blood", "Widget { id: \"today\", name: \"Today\", sizes: [.Medium], entry: \"today.blood\" }"),
+            ("automations/remind.blood", "Automation { id: \"remind\", name: \"Remind\", schedule: \"0 8 * * *\", action: \"remind\" }"), ("data/tasks.blood", "Database { id: \"tasks\", name: \"Tasks\" }"),
+            ("notifications/due.blood", "NotificationRule { id: \"due\", event: \"tasks.due\", title: \"Due\" }"), ("mcp/tasks.blood", "McpServer { name: \"tasks\", command: \"tasks\" }"), ("AGENTS.md", "Tasks are short."),
+        ]),
+        (pin("PTC", "ptc/claims"), [
+            ("home.blood", "Home { pages: [Page { title: \"Claims\", items: [App { id: \"ptc/claims\" }, App { id: \"ptc/gone\" }, Widget { id: \"one/tasks:today\", size: .Large }] }] }"),
+            ("apps/claims/app.blood", "App { id: \"claims\", name: \"Claims\", entry: \"page.blood\" }"), ("apps/broken.blood", "App { id: \"broken\", nam: \"Broken\" }"), (".env.schema", "# @sensitive\nBANK=vault(\"bank\")\n"),
+        ]),
+        (pin("PTC", "ptc/leaky"), [(".env.schema", "# @sensitive\nBANK=hunter2\n"), ("home.blood", "Home {}"), ("apps/a.blood", "App { id: \"a\", name: \"A\", entry: \"a\" }")]),
+        (one.core.federation.PluginPin { signed: false, ..pin("PTC", "ptc/new") }, [("apps/a.blood", "App { id: \"a\", name: \"A\", entry: \"a\" }")]),
+    ])
+    let w = evaluate_federated(view)
+    assert w.user_id == "kim" && w.revision == view.revision && w.groups == ["You", "PTC"]
+    // Each broken file is told, and takes nothing else of its Plugin with it.
+    assert faults(w) == [
+        "PTC ptc/new: Update ready", "PTC ptc/claims:apps/broken.blood line 1: `App` has no field `nam`. It has id, name, icon, kind, entry, worker, url, access, target",
+        "PTC ptc/leaky:.env.schema ${PlaintextSecretInGit { key: "BANK", line: 2 }.describe()}", "PTC ptc/leaky:home.blood PTC has its Home Screen from ptc/claims already",
+    ]
+    assert [a.id.clone() for a in w.apps] == ["one/tasks", "ptc/claims", "ptc/leaky:a"] && [x.id.clone() for x in w.widgets] == ["one/tasks:today"] && w.agent.mcp_servers == ["one/tasks:tasks"]
+    assert w.automations[0].id == "one/tasks:remind" && w.data[0].id == "one/tasks" && w.notifications[0].id == "one/tasks:due" && w.devices[0].device.name == "Linux Box" && w.agent.instructions.len() == 1
+    assert w.secrets.len() == 1 && w.secrets[0].schema.items[0].source == SecretSource.Vault { name: "bank" } && !std.json.encode<EvaluatedWorkspace>(w).contains("hunter2")
+    assert std.json.decode<EvaluatedWorkspace>(std.json.encode<EvaluatedWorkspace>(w))? == w
+
+    let home = w.home()
+    assert ["${g.name} ${g.owner}/${g.repo} ${g.read_only}" for g in home.groups] == ["You kim/home false", "PTC ptc/claims true"]
+    assert ["${t.group} ${t.id} ${t.from_group} ${t.name}" for t in home.dock] == ["You one/tasks You Tasks", "You ptc/claims PTC Claims"]
+    assert ["${p.group} ${p.index} ${p.title} ${std.text.join(["${t.kind} ${t.id} ${t.size} ${t.available}" for t in p.items], ", ")}" for p in home.pages] == [
+        "You 0  widget one/tasks:today medium true, app ptc/claims  true", "PTC 0 Claims app ptc/claims  true, app ptc/gone  false, widget one/tasks:today large false",
+    ]
+    assert [t.id.clone() for t in home.app_library] == ["one/tasks", "ptc/claims", "ptc/leaky:a"]
+    let json = std.json.Value.parse(w.home_json())?
+    for key in ["groups", "dock", "pages", "app_library"] { assert json.get(key)?.is_array() }
+    assert json.get("dock")?.at(0)?.encode() == "{\"kind\":\"app\",\"id\":\"one/tasks\",\"group\":\"You\",\"from_group\":\"You\",\"name\":\"Tasks\",\"icon\":\"check\",\"size\":\"\",\"url\":\"\",\"available\":true}"
+}
+
+test "a Group without a home.blood has no Home Screen, and its apps are still there" {
+    let w = evaluated("PTC", "ptc/claims", [("apps/claims.blood", "App { id: \"claims\", name: \"Claims\", entry: \"a\" }")])
+    let home = w.home()
+    assert home.groups.is_empty() && home.dock.is_empty() && home.pages.is_empty() && home.app_library.len() == 1
+    let nobody = evaluate_federated(view_of([]))
+    assert nobody.home_json() == "{\"groups\":[],\"dock\":[],\"pages\":[],\"app_library\":[]}" && nobody.faults.is_empty()
+}
+
+test "an edit from a phone goes into the file, and the next view has it" {
+    let tasks: (one.core.federation.PluginPin, Vec<(str, str)>) = (pin("You", "one/tasks"), [("apps/tasks.blood", "App { id: \"tasks\", name: \"Tasks\", entry: \"a\" }")])
+    let view = view_of([(pin("You", "kim/home"), [("home.blood", HOME)]), tasks.clone()])
+    let file = view.files[0].clone()
+    assert file.path == "home.blood"
+    let text = edit_home(file, .SetDock { ids: ["one/tasks"] })?
+    assert text == HOME.replace(", \"ptc/claims\"]\n", "]\n")
+    let after = evaluate_federated(view_of([(pin("You", "kim/home"), [("home.blood", text)]), tasks]))
+    assert after.faults.is_empty() && [t.id.clone() for t in after.home().dock] == ["one/tasks"] && after.revision != view.revision
+}

@@ -1,0 +1,61 @@
+namespace one.core.plugins
+
+/// Which file of which Plugin something is from, and the Group that has it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Source {
+    pub group: str,
+    pub owner: str,
+    pub repo: str,
+    pub path: str,
+    /// Whether this person may only look at the file.
+    pub read_only: bool,
+}
+
+/// Something that a Plugin defines. `id` is `<owner>/<repo>`, or `<owner>/<repo>:<name>`. A Plugin that's in two Groups has the
+/// same ids in both, so `source.group` belongs to the key.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Owned<T> {
+    pub source: Source,
+    pub id: str,
+    pub item: T,
+}
+
+pub fn Source.of(f: one.core.federation.MatchedFile) -> Source {
+    Source { group: f.group.clone(), owner: f.owner.clone(), repo: f.repo.clone(), path: f.path.clone(), read_only: f.read_only }
+}
+
+/// `<owner>/<repo>`.
+pub fn Source.plugin(s: Source) -> str { "${s.owner}/${s.repo}" }
+
+/// The full id for the `id` in a file. A plain name gets the Plugin in front of it, and the name of the repo itself stands for the
+/// Plugin. A file can't use the id of another Plugin.
+pub fn Source.id_of(s: Source, id: str) -> str fails { ConfigError } {
+    let plugin = s.plugin()
+    if id == plugin || id == s.repo { return plugin }
+    let start = "${plugin}:"
+    let name = if id.starts_with(start) { id[start.len()..id.len()].clone() } else { id.clone() }
+    if name.contains("/") || name.contains(":") { fail ConfigError { line: 0, message: "the id `${id}` belongs to another Plugin than ${plugin}" } }
+    if !is_plain_name(name) { fail ConfigError { line: 0, message: "`${id}` can't be an id. Use letters, digits, `-`, `_` and `.`" } }
+    "${start}${name}"
+}
+
+fn is_plain_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 100 && !name.starts_with(".") && std.bytes.of_str(name).all({ b => is_name_byte(b) || b == '-' || b == '.' })
+}
+
+/// Whether `path` is a file inside the repo.
+fn is_repo_path(path: str) -> bool { !path.contains("\\") && one.core.federation.matches("**", path) }
+
+/// Checks a path in a config file, where `""` means there's none.
+fn check_path(r: Record, field: str, path: str) fails { ConfigError } {
+    if !path.is_empty() && !is_repo_path(path) { fail r.error(field, "`${field}` must be the path of a file in this repo") }
+}
+
+/// Whether something called `name` is likely a secret, such as `API_KEY`, `connectToken` or `Authorization`.
+fn names_a_secret(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name).replace("-", "_")
+    for end in ["token", "secret", "password", "passwd", "passphrase", "key", "credential", "credentials", "authorization", "cookie", "pat"] {
+        if n == end || n.ends_with(end) && (end != "pat" || n.ends_with("_pat")) { return true }
+    }
+    false
+}

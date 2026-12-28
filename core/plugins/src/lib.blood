@@ -1,0 +1,186 @@
+/// The 10 Core plugins. Each one says which files it reads, and this package turns those files into what a person gets: their Home
+/// Screens, apps, widgets, agent and the rest.
+///
+/// They have no special rights in `one.core.federation`, which only gets their `PathRule`s, just as from any other plugin.
+namespace one.core.plugins
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct CorePluginSpec {
+    pub id: str,
+    pub name: str,
+    pub description: str,
+    pub paths: Vec<str>,
+}
+
+fn spec(id: str, name: str, description: str, paths: Vec<str>) -> CorePluginSpec { CorePluginSpec { id: id.clone(), name: name.clone(), description: description.clone(), paths: paths.clone() } }
+
+pub fn all_core_plugins() -> Vec<CorePluginSpec> {
+    [
+        spec("home", "Home", "A Group's Home Screen", ["home.blood"]),
+        spec("apps", "Apps", "Apps and web pages", ["apps/*.blood", "apps/*/app.blood"]),
+        spec("widgets", "Widgets", "Widgets for the Home Screen", ["widgets/*.blood", "widgets/*/widget.blood"]),
+        spec("agents", "Agents", "Instructions and skills for your agent", ["AGENTS.md", ".agents/skills/**/*.md"]),
+        spec("mcp", "MCP", "Tools for your agent", ["mcp/*.json", "mcp/*.blood"]),
+        spec("secrets", "Secrets", "Which secrets a Plugin needs, and where they are", [".env.schema"]),
+        spec("devices", "Devices", "A Group's devices and what they may do", ["devices/*.blood"]),
+        spec("automations", "Automations", "What runs at a time or after an event", ["automations/*.blood"]),
+        spec("data", "Data", "Databases of a Plugin", ["data/*.blood"]),
+        spec("notifications", "Notifications", "Which events tell you about them", ["notifications/*.blood"]),
+    ]
+}
+
+pub fn all_path_rules() -> Vec<one.core.federation.PathRule> {
+    [one.core.federation.PathRule { plugin_id: p.id.clone(), patterns: p.paths.clone() } for p in all_core_plugins()]
+}
+
+/// A file that's left out, or a whole Plugin if `path` is `""`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct WorkspaceFault {
+    pub group: str,
+    pub owner: str,
+    pub repo: str,
+    pub path: str,
+    /// The Core plugin that couldn't read it.
+    pub plugin_id: str,
+    pub error: str,
+}
+
+/// All that one person gets from their Plugins.
+@derive(std.Eq, std.Show, std.Json)
+pub struct EvaluatedWorkspace {
+    pub user_id: str,
+    /// The `revision` of the view that this was made from.
+    pub revision: str,
+    pub groups: Vec<str>,
+    pub homes: Vec<HomeScreen>,
+    /// Those that this person can open.
+    pub apps: Vec<Owned<AppEntry>>,
+    pub widgets: Vec<Owned<Widget>>,
+    pub agent: Agent,
+    pub mcp: Vec<Owned<McpServer>>,
+    pub secrets: Vec<SecretFile>,
+    pub devices: Vec<GroupDevice>,
+    pub automations: Vec<Owned<Automation>>,
+    pub data: Vec<Owned<Database>>,
+    pub notifications: Vec<Owned<NotificationRule>>,
+    pub faults: Vec<WorkspaceFault>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct HomeScreen { pub source: Source, pub home: Home }
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct SecretFile { pub source: Source, pub schema: SecretSchema }
+
+/// A device only counts in the Group of its `source`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct GroupDevice { pub source: Source, pub device: Device }
+
+/// Runs all Core plugins over a view. Nobody counts as an admin, so this has no `.Admin` apps, and no app is public.
+pub fn evaluate_federated(view: one.core.federation.FederatedView) -> EvaluatedWorkspace { evaluate_as(view, Authority.none()) }
+
+/// The same, with what the server knows about the person and their pins.
+///
+/// A file that can't be read is one of the `faults`, and all others count as usual.
+pub fn evaluate_as(view: one.core.federation.FederatedView, authority: Authority) -> EvaluatedWorkspace {
+    let w = EvaluatedWorkspace {
+        user_id: view.user_id.clone(), revision: view.revision.clone(), groups: view.groups.clone(), homes: [], apps: [], widgets: [],
+        agent: Agent { instructions: [], skills: [], mcp_servers: [], resources: blood_resources() },
+        mcp: [], secrets: [], devices: [], automations: [], data: [], notifications: [],
+        faults: [WorkspaceFault { group: f.group.clone(), owner: f.owner.clone(), repo: f.repo.clone(), path: "", plugin_id: "", error: f.error.clone() } for f in view.faults],
+    }
+    // The keys of what's there already.
+    let taken: Set<str> = Set.new()
+    for f in view.files {
+        try { read_file(mut w, mut taken, f, view, authority)? } catch {
+            ConfigError { line, message } => w.faults.push(fault_of(f, ConfigError { line, message }.describe())),
+            PlaintextSecretInGit { key, line } => w.faults.push(fault_of(f, PlaintextSecretInGit { key, line }.describe())),
+        }
+    }
+    drop_shared_keys(mut w)
+    for s in w.mcp { if s.item.enabled && !w.agent.mcp_servers.contains(s.id) { w.agent.mcp_servers.push(s.id.clone()) } }
+    w
+}
+
+fn fault_of(f: one.core.federation.MatchedFile, error: str) -> WorkspaceFault {
+    WorkspaceFault { group: f.group.clone(), owner: f.owner.clone(), repo: f.repo.clone(), path: f.path.clone(), plugin_id: f.plugin_id.clone(), error: error.clone() }
+}
+
+fn read_file(mut w: EvaluatedWorkspace, mut taken: Set<str>, f: one.core.federation.MatchedFile, view: one.core.federation.FederatedView, authority: Authority) fails { ConfigError, PlaintextSecretInGit } {
+    let source = Source.of(f)
+    match f.plugin_id {
+        "home" => {
+            let home = parse_home(f.content, f.group)?
+            for h in w.homes { if h.source.group == f.group { fail ConfigError { line: 0, message: "${f.group} has its Home Screen from ${h.source.plugin()} already" } } }
+            w.homes.push(HomeScreen { source, home })
+        },
+        "apps" => {
+            let app = parse_app(f.content)?
+            let id = claim(mut taken, "app", source, app.id)?
+            if authority.may_open(app, source, view.groups) { w.apps.push(Owned<AppEntry> { id, item: AppEntry { exposure: authority.exposure(app, source), app }, source }) }
+        },
+        "widgets" => {
+            let item = parse_widget(f.content)?
+            w.widgets.push(Owned<Widget> { id: claim(mut taken, "widget", source, item.id)?, source, item })
+        },
+        "agents" => read_agent_file(mut w, mut taken, f, source, view)?,
+        "mcp" => {
+            let servers = parse_mcp(f.path, f.content)?
+            let ids = [claim(mut taken, "mcp", source, "${source.plugin()}:${s.name}")? for s in servers]
+            for i in 0..servers.len() { w.mcp.push(Owned<McpServer> { id: ids[i].clone(), source: source.clone(), item: servers[i].clone() }) }
+        },
+        "secrets" => w.secrets.push(SecretFile { schema: parse_env_schema(f.content)?, source }),
+        "devices" => w.devices.push(GroupDevice { device: parse_device(f.content)?, source }),
+        "automations" => {
+            let item = parse_automation(f.content)?
+            w.automations.push(Owned<Automation> { id: claim(mut taken, "automation", source, item.id)?, source, item })
+        },
+        "data" => {
+            let item = parse_database(f.content)?
+            w.data.push(Owned<Database> { id: claim(mut taken, "database", source, item.id)?, source, item })
+        },
+        "notifications" => {
+            let item = parse_notification(f.content)?
+            w.notifications.push(Owned<NotificationRule> { id: claim(mut taken, "notification", source, item.id)?, source, item })
+        },
+        // Another plugin's file.
+        _ => (),
+    }
+}
+
+/// The full id of something, if it's the first of its kind with this id in its Group.
+fn claim(mut taken: Set<str>, kind: str, s: Source, id: str) -> str fails { ConfigError } {
+    let full = s.id_of(id)?
+    if !taken.insert(std.json.encode<Vec<str>>([kind.clone(), s.group.clone(), full.clone()])) { fail ConfigError { line: 0, message: "${s.plugin()} has two of the id `${full}`" } }
+    full
+}
+
+fn read_agent_file(mut w: EvaluatedWorkspace, mut taken: Set<str>, f: one.core.federation.MatchedFile, source: Source, view: one.core.federation.FederatedView) fails { ConfigError } {
+    if !f.path.starts_with(SKILLS) {
+        if !f.content.trim().is_empty() { w.agent.instructions.push(AgentText { source: source.clone(), text: f.content.clone() }) }
+        return
+    }
+    let mine = [o.clone() for o in view.files if o.plugin_id == f.plugin_id && o.group == f.group && o.owner == f.owner && o.repo == f.repo]
+    let folders = [o.path[0..o.path.len() - "/SKILL.md".len()].clone() for o in mine if o.path.starts_with(SKILLS) && o.path.ends_with("/SKILL.md") && o.path.len() > SKILLS.len() + "SKILL.md".len()]
+    let folder = skill_folder(f.path, folders) ?? fail ConfigError { line: 0, message: "this file isn't in the folder of a skill, which has a `SKILL.md`" }
+    // The skill takes its other files with it.
+    if f.path != "${folder}/SKILL.md" { return }
+    let skill = parse_skill(folder, f.content)?
+    let id = claim(mut taken, "skill", source, "${source.plugin()}:${skill.name}")?
+    skill.files = [AgentText { source: Source.of(o), text: o.content.clone() } for o in mine if o.path != f.path && skill_folder(o.path, folders) == Option.Some(folder.clone())]
+    w.agent.skills.push(Owned<Skill> { id, source: source.clone(), item: skill })
+}
+
+fn shares_key(d: GroupDevice, all: Vec<GroupDevice>) -> bool {
+    all.any({ o => o.source != d.source && o.source.group == d.source.group && (o.device.signing_key == d.device.signing_key || o.device.encryption_key == d.device.encryption_key) })
+}
+
+/// Two files of one Group for the same device could give it two roles, and neither is sure to be the right one. So the device is
+/// left out.
+fn drop_shared_keys(mut w: EvaluatedWorkspace) {
+    let all = w.devices.clone()
+    w.devices = [d.clone() for d in all if !shares_key(d, all)]
+    for d in all {
+        if shares_key(d, all) { w.faults.push(WorkspaceFault { group: d.source.group.clone(), owner: d.source.owner.clone(), repo: d.source.repo.clone(), path: d.source.path.clone(), plugin_id: "devices", error: "another file of ${d.source.group} has a device with the same key" }) }
+    }
+}

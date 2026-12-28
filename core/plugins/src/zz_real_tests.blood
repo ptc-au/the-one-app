@@ -1,0 +1,14 @@
+namespace one.core.plugins
+
+test "every config file of this workspace, which Blood itself reads, is read and formatted here too" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("workspace.blood")?
+        assert parse(text)?.format() == text
+        let members = root_record(text, "Workspace", ["members", "grants", "default", "toolchain"])?.texts("members")?
+        assert members.contains("core/plugins")
+        for m in members {
+            let once = parse(std.sys.Fs.read_text("${m}/package.blood")?)?.format()
+            assert once.contains("Package {\n") && parse(once)?.format() == once
+        }
+    }
+}

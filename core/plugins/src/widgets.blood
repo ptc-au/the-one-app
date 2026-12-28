@@ -1,0 +1,26 @@
+namespace one.core.plugins
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Widget {
+    pub id: str,
+    pub name: str,
+    pub sizes: Vec<WidgetSize>,
+    /// How often it gets new data. 0 is only when its data changes.
+    pub refresh_seconds: i64,
+    pub entry: str,
+}
+
+pub fn parse_widget(text: str) -> Widget fails { ConfigError } {
+    let r = root_record(text, "Widget", ["id", "name", "sizes", "refresh_seconds", "entry"])?
+    let sizes: Vec<WidgetSize> = []
+    for i in r.items("sizes")? {
+        let size = size_named(choice_of(i.value, i.line, "sizes", size_names())?)
+        if sizes.contains(size) { fail ConfigError { line: i.line, message: "`.${size.name()}` is in `sizes` twice" } }
+        sizes.push(size)
+    }
+    if sizes.is_empty() { fail r.error("sizes", "`Widget` needs at least one of `sizes`") }
+    let w = Widget { id: r.text("id")?, name: r.text("name")?, sizes, refresh_seconds: r.int_or("refresh_seconds", 0)?, entry: r.text("entry")? }
+    check_path(r, "entry", w.entry)?
+    if w.refresh_seconds < 0 { fail r.error("refresh_seconds", "`refresh_seconds` can't be less than 0") }
+    w
+}

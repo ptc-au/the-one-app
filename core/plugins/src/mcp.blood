@@ -1,0 +1,162 @@
+namespace one.core.plugins
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct NamedValue { pub name: str, pub value: str }
+
+@derive(std.Eq, std.Show, std.Json)
+pub enum McpTransport {
+    /// Runs a program and talks to it over its input and output.
+    Stdio { command: str, args: Vec<str>, env: Vec<NamedValue> },
+    Http { url: str, headers: Vec<NamedValue> },
+}
+
+/// An MCP server that a Plugin adds to the person's agent.
+@derive(std.Eq, std.Show, std.Json)
+pub struct McpServer {
+    pub name: str,
+    pub transport: McpTransport,
+    pub enabled: bool,
+}
+
+/// Reads the `mcpServers` JSON that Claude, Cursor and others have, or one typed `McpServer { .. }`, by the name of the file.
+pub fn parse_mcp(path: str, text: str) -> Vec<McpServer> fails { ConfigError } {
+    if path.ends_with(".json") { mcp_from_json(text)? } else { [mcp_from_blood(text)?] }
+}
+
+fn mcp_from_blood(text: str) -> McpServer fails { ConfigError } {
+    let r = root_record(text, "McpServer", ["name", "command", "args", "env", "url", "headers", "enabled"])?
+    let args: Vec<str> = []
+    // Unlike other lists, this one can have the same text twice.
+    for i in r.items("args")? {
+        let .Str(s) = i.value else { fail ConfigError { line: i.line, message: "`args` must be a list of texts" } }
+        args.push(s.clone())
+    }
+    let (env, headers) = (named_values(r, "env", "Env")?, named_values(r, "headers", "Header")?)
+    mcp_server(r.text("name")?, r.text_or("command", "")?, args, env, r.text_or("url", "")?, headers, r.bool_or("enabled", true)?)?
+}
+
+/// A list such as `[Env { name: "TOKEN", value: "$${TOKEN}" }]`, where `$$` is a dollar sign in Blood.
+fn named_values(r: Record, field: str, kind: str) -> Vec<NamedValue> fails { ConfigError } {
+    let out: Vec<NamedValue> = []
+    for i in r.items(field)? {
+        let v = record(i.value, i.line, kind, ["name", "value"])?
+        let name = v.text("name")?
+        if out.any({ o => o.name == name }) { fail ConfigError { line: i.line, message: "`${name}` is in `${field}` twice" } }
+        out.push(NamedValue { name, value: v.text_or("value", "")? })
+    }
+    out
+}
+
+/// Fields that this doesn't know are left alone, as every app that reads these files has some of its own.
+fn mcp_from_json(text: str) -> Vec<McpServer> fails { ConfigError } {
+    let root = std.json.Value.parse(text) catch { b => fail ConfigError { line: b.location(std.bytes.of_str(text)).line, message: "this isn't JSON" } }
+    let .Some(servers) = root.get_view("mcpServers") else { fail ConfigError { line: 0, message: "expected an object with `mcpServers`" } }
+    let out: Vec<McpServer> = []
+    for (name, v) in json_members(servers, "mcpServers")? {
+        if !v.is_object() { fail ConfigError { line: 0, message: "`${name}` must be an object" } }
+        let args: Vec<str> = []
+        if v.get_view("args") is .Some(list) {
+            if !list.is_array() { fail ConfigError { line: 0, message: "`args` of `${name}` must be a list of texts" } }
+            for i in 0..list.len() {
+                let .Some(a) = json_text(list.at_view(i)) else { fail ConfigError { line: 0, message: "`args` of `${name}` must be a list of texts" } }
+                args.push(a)
+            }
+        }
+        let is_disabled = v.get_view("disabled") is .Some(d) && d.as_bool() == Option.Some(true)
+        let is_enabled = !(v.get_view("enabled") is .Some(e) && e.as_bool() == Option.Some(false))
+        out.push(mcp_server(name, json_field(v, "command", name)?, args, json_values(v, "env", name)?, json_field(v, "url", name)?, json_values(v, "headers", name)?, is_enabled && !is_disabled)?)
+    }
+    out
+}
+
+fn json_text(v: Option<view std.json.Value>) -> Option<str> { if v is .Some(x) { x.as_str() } else { .None } }
+
+fn json_field(v: std.json.Value, field: str, server: str) -> str fails { ConfigError } {
+    let .Some(x) = v.get_view(field) else { return "" }
+    x.as_str() ?? fail ConfigError { line: 0, message: "`${field}` of `${server}` must be text" }
+}
+
+fn json_values(v: std.json.Value, field: str, server: str) -> Vec<NamedValue> fails { ConfigError } {
+    let .Some(x) = v.get_view(field) else { return [] }
+    let out: Vec<NamedValue> = []
+    for (name, value) in json_members(x, field)? {
+        out.push(NamedValue { name: name.clone(), value: value.as_str() ?? fail ConfigError { line: 0, message: "`${name}` in `${field}` of `${server}` must be text" } })
+    }
+    out
+}
+
+fn json_members(v: std.json.Value, field: str) -> Vec<(str, std.json.Value)> fails { ConfigError } {
+    let .Object { keys, values } = v else { fail mcp_error("`${field}` must be an object") }
+    let out: Vec<(str, std.json.Value)> = []
+    for i in 0..keys.len() {
+        if out.any({ o => o.0 == keys[i] }) { fail mcp_error("`${keys[i]}` is in `${field}` twice") }
+        out.push((keys[i].clone(), values[i].clone()))
+    }
+    out
+}
+
+fn mcp_error(message: str) -> ConfigError { ConfigError { line: 0, message: message.clone() } }
+
+fn mcp_server(name: str, command: str, args: Vec<str>, env: Vec<NamedValue>, url: str, headers: Vec<NamedValue>, enabled: bool) -> McpServer fails { ConfigError } {
+    if !is_plain_name(name) { fail mcp_error("`${name}` can't be the name of an MCP server. Use letters, digits, `-`, `_` and `.`") }
+    if command.trim().is_empty() == url.is_empty() { fail mcp_error("`${name}` needs either a `command` or a `url`") }
+    for list in [env.clone(), headers.clone()] {
+        for v in list {
+            if names_a_secret(v.name) && !v.value.is_empty() && !is_filled_in(v.value) { fail mcp_error("`${v.name}` of `${name}` has a secret in it. Use a value such as `$${NAME}`, and put `NAME` in `.env.schema`") }
+        }
+    }
+    if url.is_empty() {
+        if !headers.is_empty() { fail mcp_error("`${name}` has `headers`, which only go with a `url`") }
+        return McpServer { name: name.clone(), transport: .Stdio { command: command.clone(), args: args.clone(), env: env.clone() }, enabled }
+    }
+    if !is_web_address(url) && !is_local_address(url) { fail mcp_error("`url` of `${name}` must start with https://") }
+    if !args.is_empty() || !env.is_empty() { fail mcp_error("`${name}` has `args` or `env`, which only go with a `command`") }
+    McpServer { name: name.clone(), transport: .Http { url: url.clone(), headers: headers.clone() }, enabled }
+}
+
+/// Whether a value is only `${NAME}`, which is filled in where the server runs, maybe with a word such as `Bearer` before it.
+fn is_filled_in(value: str) -> bool {
+    let words = value.split(" ")
+    let last = words[words.len() - 1].clone()
+    let schemes: Vec<str> = ["Bearer", "Basic", "Token", "token"]
+    if words.len() > 2 || (words.len() == 2 && !schemes.contains(words[0])) || last.len() < 4 || !last.starts_with("$${") || !last.ends_with("}") { return false }
+    std.bytes.of_str(last[2..last.len() - 1].clone()).all({ b => is_name_byte(b) })
+}
+
+fn is_local_address(url: str) -> bool { ["http://localhost", "http://127.0.0.1"].any({ h => url == h || url.starts_with("${h}:") && !url.contains("@") || url.starts_with("${h}/") }) }
+
+/// All servers that are on as one `mcpServers` JSON, which is what a harness takes. Two of the same name get different ones here,
+/// and a Plugin that's in two Groups adds its servers once.
+pub fn mcp_servers_json(servers: Vec<Owned<McpServer>>) -> str {
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let out: Vec<str> = []
+    for s in servers {
+        if !s.item.enabled || ids.contains(s.id) { continue }
+        ids.push(s.id.clone())
+        let base = harness_name(s.id)
+        let name = base.clone()
+        let n: u64 = 2
+        while names.contains(name) {
+            name = "${base}-${n}"
+            n += 1
+        }
+        names.push(name.clone())
+        let fields = match s.item.transport {
+            .Stdio { command, args, env } => "\"command\":${json_str(command)},\"args\":${std.json.encode<Vec<str>>(args)},\"env\":${json_object(env)}",
+            .Http { url, headers } => "\"type\":\"http\",\"url\":${json_str(url)},\"headers\":${json_object(headers)}",
+        }
+        out.push("${json_str(name)}:{${fields}}")
+    }
+    "{\"mcpServers\":{${std.text.join(out, ",")}}}"
+}
+
+fn json_str(s: str) -> str { std.json.encode<str>(s) }
+fn json_object(values: Vec<NamedValue>) -> str { "{${std.text.join(["${json_str(v.name)}:${json_str(v.value)}" for v in values], ",")}}" }
+
+/// Harnesses only take letters, digits, `-` and `_`.
+fn harness_name(id: str) -> str {
+    let out = ""
+    for c in id.chars() { if c < 128 && is_name_byte(c.to_u8()) { out.push(std.text.from_scalar(c)) } else { out.push("-") } }
+    out
+}

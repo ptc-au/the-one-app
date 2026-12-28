@@ -1,0 +1,296 @@
+namespace one.core.plugins
+
+// Reads `.env.schema` files, in the format of https://varlock.dev/env-spec. This file only knows the syntax, and
+// `secrets.blood` what it means. An error here never repeats what's in the file, as that could be a secret.
+
+pub enum EnvValue {
+    /// `NAME=`
+    Empty,
+    /// `can_expand` is whether `$NAME` in it stands for another key. `is_quoted` tells `undefined` from `"undefined"`.
+    Text { text: str, is_quoted: bool, can_expand: bool },
+    Call { name: str, args: Vec<EnvArg> },
+    /// `[a, b]` and `{a=1, b=2}`.
+    Many { items: Vec<EnvArg> },
+}
+
+/// `name` is `""` unless it's `name=value`.
+pub struct EnvArg { pub name: str, pub value: EnvValue }
+
+/// `# @name`, `# @name=value`, or `# @name(..)`, which has a `.Call` of the same name as its value.
+struct Decorator { name: str, value: EnvValue, line: u64 }
+
+struct EnvItem {
+    key: str,
+    value: EnvValue,
+    /// The value as it's written.
+    source: str,
+    description: str,
+    decorators: Vec<Decorator>,
+    line: u64,
+}
+
+struct EnvFile {
+    /// The decorators above the first key that aren't attached to it, and those further down that are attached to nothing.
+    root: Vec<Decorator>,
+    items: Vec<EnvItem>,
+}
+
+struct EnvParser { text: str, at: u64 = 0, line: u64 = 1 }
+
+/// Where a value without quotes ends.
+@derive(Copy, std.Eq)
+enum Place { Item, Decorator, Arg }
+
+fn parse_env(text: str) -> EnvFile fails { ConfigError } {
+    if text.len() > MAX_CONFIG_BYTES { fail ConfigError { line: 0, message: "this file is too large" } }
+    let p = EnvParser { text: text.replace("\r\n", "\n") }
+    let file = EnvFile { root: [], items: [] }
+    let decorators: Vec<Decorator> = []
+    let description: Vec<str> = []
+    while p.at < p.text.len() {
+        p.skip_spaces()
+        let b = p.peek()
+        if b == '#' {
+            p.at += 1
+            p.skip_spaces()
+            if p.has("---") || p.has("===") {
+                file.root.append_move(std.mem.take(mut decorators))
+                description.clear()
+                p.end_line()
+            } else if p.peek() == '@' { p.decorator_line(mut decorators)? } else {
+                let comment = p.end_line().trim()
+                // `# KEY=value` was a key once, and may still have its value.
+                if !comment.is_empty() && !is_old_item(comment) { description.push(comment) }
+            }
+        } else if b == '\n' || p.at >= p.text.len() {
+            p.next_line()
+            file.root.append_move(std.mem.take(mut decorators))
+            description.clear()
+        } else {
+            let line = p.line
+            let key = p.key()?
+            if file.items.any({ i => i.key == key }) { fail ConfigError { line, message: "`${key}` is there twice" } }
+            let start = p.at
+            let value = p.item_value()?
+            let source = p.text[start..p.at].trim()
+            p.end_item(mut decorators)?
+            file.items.push(EnvItem { key, value, source, description: std.text.join(description, "\n"), decorators: std.mem.take(mut decorators), line })
+            description.clear()
+        }
+    }
+    file.root.append_move(decorators)
+    file
+}
+
+fn is_old_item(text: str) -> bool {
+    let at = text.find("=") ?? return false
+    let name = text[0..at].trim()
+    !name.is_empty() && std.bytes.of_str(name).all({ b => is_name_byte(b) })
+}
+
+fn EnvParser.error(p: EnvParser, message: str) -> ConfigError { ConfigError { line: p.line, message: message.clone() } }
+fn EnvParser.peek(p: EnvParser) -> u8 { if p.at < p.text.len() { p.text.byte(p.at) } else { 0u8 } }
+fn EnvParser.has(p: EnvParser, text: str) -> bool { p.at + text.len() <= p.text.len() && std.bytes.of_str(p.text).view_of()[p.at..p.at + text.len()].to_vec() == std.bytes.of_str(text) }
+fn EnvParser.skip_spaces(mut p: EnvParser) { while p.peek() == ' ' || p.peek() == '\t' || p.peek() == '\r' { p.at += 1 } }
+fn EnvParser.at_line_end(p: EnvParser) -> bool { p.at >= p.text.len() || p.peek() == '\n' }
+
+fn EnvParser.next_line(mut p: EnvParser) {
+    if p.at < p.text.len() {
+        p.at += 1
+        p.line += 1
+    }
+}
+
+/// Goes to the next line, and gives what was left of this one.
+fn EnvParser.end_line(mut p: EnvParser) -> str {
+    let start = p.at
+    while !p.at_line_end() { p.at += 1 }
+    let rest = p.text[start..p.at].clone()
+    p.next_line()
+    rest
+}
+
+fn EnvParser.name(mut p: EnvParser) -> str fails { ConfigError } {
+    if !is_name_start(p.peek()) { fail p.error("expected a name") }
+    let start = p.at
+    while is_name_byte(p.peek()) { p.at += 1 }
+    p.text[start..p.at].clone()
+}
+
+fn EnvParser.key(mut p: EnvParser) -> str fails { ConfigError } {
+    if p.has("export ") {
+        p.at += "export ".len()
+        p.skip_spaces()
+    }
+    let key = p.name() catch { ConfigError { line, .. } => fail ConfigError { line, message: "expected `NAME=value`" } }
+    if p.peek() != '=' { fail p.error("expected `NAME=value`") }
+    p.at += 1
+    key
+}
+
+/// `@a @b=c @d(..)`, after the `#`. A call may go on over more lines, each with a `#`. What follows another `#` is a comment.
+fn EnvParser.decorator_line(mut p: EnvParser, mut out: Vec<Decorator>) fails { ConfigError } {
+    while p.peek() == '@' {
+        let line = p.line
+        p.at += 1
+        let name = p.name()?
+        let value: EnvValue = .Text { text: "true", is_quoted: false, can_expand: false }
+        if p.peek() == '=' {
+            p.at += 1
+            value = p.value(.Decorator, 0)?
+        } else if p.peek() == '(' { value = .Call { name: name.clone(), args: p.args(')', .Decorator, 0)? } }
+        if !p.at_line_end() && p.peek() != ' ' && p.peek() != '\t' && p.peek() != '\r' && p.peek() != '#' { fail p.error("`@${name}` can't be read") }
+        out.push(Decorator { name, value, line })
+        p.skip_spaces()
+    }
+    if !p.at_line_end() && p.peek() != '#' { fail p.error("only decorators can be on this line. Put a `#` before a comment") }
+    let _ = p.end_line()
+}
+
+fn EnvParser.item_value(mut p: EnvParser) -> EnvValue fails { ConfigError } {
+    p.skip_spaces()
+    if p.at_line_end() || p.peek() == '#' { return .Empty }
+    if p.peek() == '[' || p.peek() == '{' {
+        // JSON isn't a list of this format, but it's still a value.
+        let (at, line) = (p.at, p.line)
+        let many = (try p.value(.Item, 0))
+        p.skip_spaces()
+        if many is .Ok(v) && (p.at_line_end() || p.peek() == '#') { return v.clone() }
+        p.at = at
+        p.line = line
+        return p.plain(.Item)
+    }
+    p.value(.Item, 0)?
+}
+
+/// What's after a value on its line: nothing, or a comment, which can have decorators.
+fn EnvParser.end_item(mut p: EnvParser, mut decorators: Vec<Decorator>) fails { ConfigError } {
+    p.skip_spaces()
+    if !p.at_line_end() && p.peek() != '#' { fail p.error("there is something after this value. A value with quotes in it needs quotes around all of it") }
+    if p.peek() == '#' {
+        p.at += 1
+        p.skip_spaces()
+        if p.peek() == '@' { return p.decorator_line(mut decorators)? }
+    }
+    let _ = p.end_line()
+}
+
+fn EnvParser.value(mut p: EnvParser, place: Place, depth: u64) -> EnvValue fails { ConfigError } {
+    if depth > MAX_DEPTH { fail p.error("this is nested too deeply") }
+    let b = p.peek()
+    if b == '"' || b == '\'' || b == '`' { return p.quoted(place)? }
+    if b == '[' { return .Many { items: p.args(']', place, depth)? } }
+    if b == '{' { return .Many { items: p.args('}', place, depth)? } }
+    if std.text.is_ascii_lower(b) || std.text.is_ascii_upper(b) {
+        let start = p.at
+        let name = p.name()?
+        if p.peek() == '(' { return .Call { name, args: p.args(')', place, depth)? } }
+        p.at = start
+    }
+    p.plain(place)
+}
+
+/// A value without quotes.
+fn EnvParser.plain(mut p: EnvParser, place: Place) -> EnvValue {
+    let start = p.at
+    while !p.at_line_end() {
+        let b = p.peek()
+        if b == '#' && place != Place.Arg || b == ' ' && place != Place.Item || b == '\t' && place != Place.Item || (b == ',' || b == ')' || b == ']' || b == '}') && place == Place.Arg { break }
+        p.at += 1
+    }
+    let text = p.text[start..p.at].trim()
+    if text.is_empty() { .Empty } else { .Text { can_expand: text.contains("$$"), text, is_quoted: false } }
+}
+
+fn EnvParser.quoted(mut p: EnvParser, place: Place) -> EnvValue fails { ConfigError } {
+    let line = p.line
+    let b = p.peek()
+    let quote = if b == '"' { "\"" } else if b == '`' { "`" } else { "'" }
+    if b != '\'' && p.has(quote.repeat(3)) { quote = quote.repeat(3) }
+    p.at += quote.len()
+    let out = std.bytes.Bytes.new()
+    while !p.has(quote) {
+        if p.at >= p.text.len() || (p.peek() == '\n' && place != Place.Item) { fail ConfigError { line, message: "this value has no closing quote" } }
+        let c = p.peek()
+        if c == '\n' { p.line += 1 }
+        if c == '\\' && p.at + 1 < p.text.len() {
+            let next = p.text.byte(p.at + 1)
+            if next == b || next == '\\' {
+                out.push_byte(next)
+                p.at += 2
+                continue
+            }
+            if next == 'n' && b != '\'' {
+                out.push_byte('\n')
+                p.at += 2
+                continue
+            }
+        }
+        out.push_byte(c)
+        p.at += 1
+    }
+    p.at += quote.len()
+    let text = out.to_str() catch { _ => fail ConfigError { line, message: "this value isn't text" } }
+    .Text { can_expand: b != '\'' && text.contains("$$"), text, is_quoted: true }
+}
+
+/// Goes past spaces, new lines, and comments between arguments.
+fn EnvParser.skip_between(mut p: EnvParser, place: Place) {
+    loop {
+        p.skip_spaces()
+        if p.peek() == '\n' {
+            p.next_line()
+            if place != Place.Decorator { continue }
+            p.skip_spaces()
+            if p.peek() != '#' { break }
+            p.at += 1
+        } else if p.peek() == '#' && place != Place.Decorator {
+            while !p.at_line_end() { p.at += 1 }
+        } else { break }
+    }
+}
+
+/// What's between brackets, from the opening one to `close`. `place` is where the whole value is.
+fn EnvParser.args(mut p: EnvParser, close: u8, place: Place, depth: u64) -> Vec<EnvArg> fails { ConfigError } {
+    if depth > MAX_DEPTH { fail p.error("this is nested too deeply") }
+    let line = p.line
+    p.at += 1
+    let out: Vec<EnvArg> = []
+    p.skip_between(place)
+    while p.peek() != close {
+        if p.at >= p.text.len() { fail ConfigError { line, message: "there is no closing bracket" } }
+        let name = ""
+        let start = p.at
+        if is_name_start(p.peek()) {
+            let found = p.name()?
+            if p.peek() == '=' {
+                name = found
+                p.at += 1
+            } else { p.at = start }
+        }
+        // Brackets inside go over lines in the same way as the outer ones.
+        let b = p.peek()
+        let value: EnvValue = if b == '[' || b == '{' { .Many { items: p.args(if b == '[' { ']' } else { '}' }, place, depth + 1)? } } else { p.arg(place, depth + 1)? }
+        if value is .Empty { fail p.error("there is nothing between two commas, or a bracket too many") }
+        out.push(EnvArg { name, value })
+        p.skip_between(place)
+        if p.peek() == ',' {
+            p.at += 1
+            p.skip_between(place)
+        } else if p.peek() != close && p.at < p.text.len() { fail p.error("expected `,` or a closing bracket. Text with spaces needs quotes") }
+    }
+    p.at += 1
+    out
+}
+
+fn EnvParser.arg(mut p: EnvParser, place: Place, depth: u64) -> EnvValue fails { ConfigError } {
+    let start = p.at
+    if std.text.is_ascii_lower(p.peek()) || std.text.is_ascii_upper(p.peek()) {
+        let name = p.name()?
+        if p.peek() == '(' { return .Call { name, args: p.args(')', place, depth)? } }
+        p.at = start
+    }
+    let b = p.peek()
+    if b == '"' || b == '\'' || b == '`' { return p.quoted(.Arg)? }
+    p.plain(.Arg)
+}

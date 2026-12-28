@@ -1,0 +1,65 @@
+namespace one.core.plugins
+
+/// What a device can get at in its Group.
+@derive(Copy, std.Eq, std.Ord, std.Show, std.Json)
+pub enum DeviceRole { None, Viewer, Member, Admin }
+
+/// A device of a Group. `role` and `capabilities` are the two directions, and neither gives any of the other:
+///
+/// - `role` is what the device may do in the Group.
+/// - `capabilities` and `allowed_paths` are what the Group may do on the device.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Device {
+    pub name: str,
+    /// Both keys are in hex, as `one.core.crypto` makes them.
+    pub signing_key: str,
+    pub encryption_key: str,
+    pub role: DeviceRole,
+    pub capabilities: Vec<str>,
+    pub allowed_paths: Vec<str>,
+}
+
+pub fn parse_device(text: str) -> Device fails { ConfigError } {
+    let r = root_record(text, "Device", ["name", "signing_key", "encryption_key", "role", "capabilities", "allowed_paths"])?
+    // There's no default, as someone who only thinks of `capabilities` should see that the other direction exists.
+    if r.field("role") is .None { fail r.error("role", "`Device` needs a `role`. `.None` gives it nothing in the Group") }
+    let role: DeviceRole = match r.choice_or("role", ["None", "Viewer", "Member", "Admin"], "None")? { "Admin" => .Admin, "Member" => .Member, "Viewer" => .Viewer, _ => .None }
+    let d = Device {
+        name: r.text("name")?, signing_key: std.text.ascii_lower_str(r.text("signing_key")?), encryption_key: std.text.ascii_lower_str(r.text("encryption_key")?),
+        role, capabilities: r.texts("capabilities")?, allowed_paths: r.texts("allowed_paths")?,
+    }
+    check_key(r, "signing_key", d.signing_key, one.core.crypto.SIGN_PUBLIC_LEN)?
+    check_key(r, "encryption_key", d.encryption_key, one.core.crypto.BOX_PK_LEN)?
+    for c in d.capabilities { if !is_plain_name(c) { fail r.error("capabilities", "a capability is a plain name, such as \"terminal\"") } }
+    for p in d.allowed_paths { if folders_of(p) is .None { fail r.error("allowed_paths", "an allowed path starts with `/` or `~/`, and has no `..` in it") } }
+    d
+}
+
+fn check_key(r: Record, field: str, key: str, bytes: u64) fails { ConfigError } {
+    if key.len() != bytes * 2 || !std.bytes.of_str(key).all({ b => std.text.is_ascii_hexdigit(b) }) { fail r.error(field, "`${field}` must be a public key of ${bytes} bytes in hex") }
+}
+
+/// Whether the device may do what takes at least `needed` in its Group. Asking for `.None` is always false, so a missing check can't
+/// pass by accident.
+pub fn Device.may_access_group(d: Device, needed: DeviceRole) -> bool { needed != DeviceRole.None && d.role >= needed }
+
+/// Whether the Group may use this on the device.
+pub fn Device.allows(d: Device, capability: str) -> bool { d.capabilities.contains(capability) }
+
+/// Whether the Group may reach `path` on the device. The device has to resolve symlinks first.
+pub fn Device.allows_path(d: Device, path: str) -> bool {
+    let .Some(wanted) = folders_of(path) else { return false }
+    d.allowed_paths.any({ p => folders_of(p) is .Some(allowed) && allowed.len() <= wanted.len() && wanted[0..allowed.len()].to_vec() == allowed })
+}
+
+/// The names in an absolute path, with `/` or `~` first.
+fn folders_of(path: str) -> Option<Vec<str>> {
+    let names = path.split("/")
+    if names[0] != "~" && !(names[0].is_empty() && names.len() > 1) { return .None }
+    let out: Vec<str> = [if names[0] == "~" { "~" } else { "/" }]
+    for i in 1..names.len() {
+        if names[i] == ".." || names[i] == "." || names[i].contains("\0") { return .None }
+        if !names[i].is_empty() { out.push(names[i].clone()) }
+    }
+    .Some(out)
+}

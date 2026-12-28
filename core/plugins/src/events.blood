@@ -1,0 +1,70 @@
+namespace one.core.plugins
+
+/// Runs `action` at a time or after an event.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Automation {
+    pub id: str,
+    pub name: str,
+    /// A cron expression, or `""`.
+    pub schedule: str,
+    /// The name of an event, or `""`.
+    pub event: str,
+    pub action: str,
+    pub enabled: bool,
+}
+
+pub fn parse_automation(text: str) -> Automation fails { ConfigError } {
+    let r = root_record(text, "Automation", ["id", "name", "schedule", "event", "action", "enabled"])?
+    let a = Automation {
+        id: r.text("id")?, name: r.text("name")?, schedule: r.text_or("schedule", "")?, event: r.text_or("event", "")?, action: r.text("action")?, enabled: r.bool_or("enabled", true)?,
+    }
+    if a.schedule.is_empty() == a.event.is_empty() { fail r.error("schedule", "`Automation` needs either a `schedule` or an `event`") }
+    if !a.schedule.is_empty() {
+        let _ = schedule.CronSchedule.parse(a.schedule) catch { _ => fail r.error("schedule", "`schedule` must be a cron expression, such as \"0 8 * * 1-5\"") }
+    }
+    if !a.event.is_empty() { check_event(r, a.event)? }
+    a
+}
+
+fn check_event(r: Record, event: str) fails { ConfigError } {
+    if event.len() > 200 || !std.bytes.of_str(event).all({ b => is_name_byte(b) || b == '-' || b == '.' || b == '/' || b == ':' || b == '*' }) { fail r.error("event", "`event` must be the name of an event, such as \"repo.pushed\"") }
+}
+
+/// A database that only this Plugin can open. Each Group that has the Plugin gets its own.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Database {
+    pub id: str,
+    pub name: str,
+    /// The SQL files that make it, in order.
+    pub migrations: Vec<str>,
+}
+
+pub fn parse_database(text: str) -> Database fails { ConfigError } {
+    let r = root_record(text, "Database", ["id", "name", "migrations"])?
+    let d = Database { id: r.text("id")?, name: r.text("name")?, migrations: r.texts("migrations")? }
+    for m in d.migrations { check_path(r, "migrations", m)? }
+    d
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum Priority { Low, Normal, High }
+
+/// Tells a person when an event happens, on their phone and computers.
+@derive(std.Eq, std.Show, std.Json)
+pub struct NotificationRule {
+    pub id: str,
+    pub event: str,
+    pub title: str,
+    pub body: str,
+    pub priority: Priority,
+}
+
+pub fn parse_notification(text: str) -> NotificationRule fails { ConfigError } {
+    let r = root_record(text, "NotificationRule", ["id", "event", "title", "body", "priority"])?
+    let n = NotificationRule {
+        id: r.text("id")?, event: r.text("event")?, title: r.text("title")?, body: r.text_or("body", "")?,
+        priority: match r.choice_or("priority", ["Low", "Normal", "High"], "Normal")? { "High" => .High, "Low" => .Low, _ => .Normal },
+    }
+    check_event(r, n.event)?
+    n
+}

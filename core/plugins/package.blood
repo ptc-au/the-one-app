@@ -1,0 +1,13 @@
+/// `one.core.plugins`: the 10 Core plugins, which say what the files in a Plugin's repo mean, and Blood's typed config files.
+Package {
+    name: "one.core.plugins"
+    src: "src"
+    caps: [.Clock, .Random]
+    // One test provides `std.sys.Host`, to read this workspace's own config files.
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
+        Dep { name: "one.core.federation", caps: [.Random], allow_ffi: true }
+        Dep { name: "schedule", caps: [.Clock] }
+    ]
+}
