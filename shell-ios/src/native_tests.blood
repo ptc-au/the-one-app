@@ -164,7 +164,7 @@ test "notifications are asked for with the switch and with nothing else" {
         // A tap on one opens its thread, over whatever is open.
         t.tap("Back")
         t.tap("New thread")
-        assert t.world("{\"host\":{\"open\":\"doc\"}}") && !t.shows("Start thread") && t.shows("Thread settings") && t.shows("Read me")
+        assert t.world("{\"host\":{\"open\":\"doc\"}}") && !t.shows(WELCOME) && t.shows("Thread settings") && t.shows("Read me")
         assert phone_close(t.h)
     }
 }
@@ -325,20 +325,20 @@ test "the host knows how many sheets are open" {
     }
 }
 
-test "a new thread shows every setting over the keyboard of the smallest iPhone" {
+test "a new thread shows its settings over the keyboard of the smallest iPhone" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
-        // 667 points, less the time, what a sheet leaves of the page behind it, and the keyboard with its row of words.
+        // 667 points, less the time, and the keyboard with its row of words.
         t.send(ui.engine.EV_RESIZE, 375 * 16, 387 * 16, "")
-        for name in ["Agent", "Space", "Model", "Effort", "Access", "Device"] {
+        for name in ["Model", "Effort", "Access", "Send", "Message"] {
             let (x, y, w, h) = t.place(name)
-            assert y >= 0.0 && y + h <= 387.0 && x >= SIDE && x + w <= 375.0 - SIDE && h >= TOUCH
+            assert y >= 0.0 && y + h <= 387.0 && x >= FOOT_SIDE && x + w <= 375.0 - FOOT_SIDE && h >= TOUCH
         }
         // A menu moves nothing and leaves the keyboard up.
-        let before = t.place("Device")
+        let before = t.place("Model")
         t.takes("Effort", "High")
-        assert t.place("Device") == before && t.field().contains("First message") && t.value("Effort") == "High"
+        assert t.place("Model") == before && t.field().contains("Message") && t.value("Effort") == "High"
         assert phone_close(t.h)
     }
 }

@@ -115,7 +115,7 @@ test "a window opens, draws, saves once and closes" {
         let t = Host.open("")
         assert t.h != 0
         assert (t.last & WANTS_SAVE) != 0
-        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"prompt\":\"\",\"drafts\":[],\"pending\":[],\"replies\":[],\"preferences\":[],\"favorite_models\":[],\"open_folders\":[]}"
+        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"fresh\":{\"workspace\":\"\",\"driver\":\"\",\"device\":\"\",\"mode\":\"\",\"model\":\"\",\"effort\":\"\",\"cwd\":\"\"},\"drafts\":[],\"pending\":[],\"replies\":[],\"preferences\":[],\"favorite_models\":[],\"open_folders\":[]}"
         t.frame()
         assert (t.last & WANTS_SAVE) == 0
         assert t.shows("Sign in to the One App")
@@ -214,9 +214,12 @@ test "a swipe back shows the page before while the finger is down, and changes n
         assert phone_deep(t.h) && t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Secret value") && t.saved() == saved
         assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Secret value")
         assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
-        // A sheet goes away on its own first.
         t.tap("New thread")
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Start thread")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Message")
+        assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Message")
+        // A sheet goes away on its own first.
+        t.tap("Thread settings")
+        assert t.world("{\"host\":{\"back\":true}}") && t.shows("Message") && !t.shows("Done")
         assert t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
         assert phone_close(t.h)
     }
@@ -490,7 +493,7 @@ test "the defaults for new threads are kept" {
         assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"auto\"")
         t.tap("New thread")
         t.write("Check the grants")
-        t.tap("Start thread")
+        t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
         assert phone_close(t.h)
     }
@@ -585,7 +588,7 @@ test "a banner is under the name of the page, not over it" {
         t.tap_in("ptc", "Claims")
         assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("claims.db")
         t.tap("New thread")
-        assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Cancel") < t.top("No") && t.top("No") < t.top("What should it do?")
+        assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Back") < t.top("No") && t.top("No") < t.top("Message")
         assert phone_close(t.h)
     }
 }

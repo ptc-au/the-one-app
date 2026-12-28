@@ -23,7 +23,7 @@ const PILL_SLOT: u32 = 4
 /// Whether anything floats there: only over the first screen, also when a finger slides away what lies over that.
 fn App.footed(a: App) -> bool {
     if a.space_ix() is .None { return false }
-    if a.sheet != .Closed || a.starting { return a.peek && a.below() == .Closed && a.trail.is_empty() }
+    if a.sheet != .Closed { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }
 /// Whether the first screen is searched. What was typed stays there without the keyboard too.

@@ -2,15 +2,16 @@
 /// the server wait in `actions`, pages to open wait in `urls`, and the UIKit host takes them after each event.
 namespace one.shell_ios
 
-/// What can fill the screen. The open Space is `Root`, and everything else opens over it.
-@derive(Copy, Eq, Show) pub enum Place { Root, Workspace, Thread, Thing, Connect, Settings }
+/// What can fill the screen. The open Space is `Root`, and everything else opens over it. `New` is a thread that the server doesn't
+/// have yet, which takes the place of it on the same page; see `App.bind`.
+@derive(Copy, Eq, Show) pub enum Place { Root, Workspace, New, Thread, Thing, Connect, Settings }
 /// `id` says which workspace, thread or Thing.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail, ThingName, ThingPlace }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Setup, Space, Spaces, SpaceSettings, Share, Rename, Server, Models, Move, More, Thing }
 /// What a notice is about, which says when it no longer holds.
-@derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread }
+@derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread, New }
 /// Something with a list of choices. `Create` is the menu of what else can be made in the open Space or folder.
 @derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode, Role, Create }
 
@@ -93,7 +94,9 @@ pub enum Msg {
     Earlier
     Unqueue { id: str }
     Open { sheet: Sheet }
-    /// Starts a thread in the folder of a repo, on its device.
+    /// Opens the page of a new thread. The server hears of it with the first message.
+    NewThread
+    /// The same in the folder of a repo, on its device.
     NewIn { thing: str }
     /// Opens the choices of a setting, from where it stands.
     Pick { slot: Slot }
@@ -102,7 +105,6 @@ pub enum Msg {
     TakeModel { driver: str, model: str }
     /// Makes a model a favorite, or takes that back.
     StarModel { driver: str, model: str }
-    Start
     Rename
     /// Archives the open thread.
     Archive
@@ -233,12 +235,12 @@ pub struct Reply { card: str = "", step: u64 = 0, picks: Vec<Vec<str>> = [], own
 /// An action the server hasn't answered yet, or has (`done`) while the snapshot on screen is still from before it.
 /// `title` is what a Thing or workspace that goes is called, because a snapshot can drop it before the answer comes.
 pub struct Acting { key: str, action: str, title: str = "", done: bool = false }
-/// A thread the server was asked to make, with its first message. It opens unless the person went back.
+/// A thread the server was asked to make, with its first message. `open` is whether the page it was sent from is still there.
 pub struct Launch { prompt: str, open: bool }
 /// What was just archived or deleted. `sent` is whether the server did it already. `busy` is whether a turn ran when the
 /// person archived it.
 pub struct Undo { id: str, title: str, at: i64, sent: bool, busy: bool }
-/// What the New Thread sheet is set to. `cwd` is the folder of the repo it was opened from.
+/// What a new thread is set to. `cwd` is the folder of the repo it was opened from.
 pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "", model: str = "", effort: str = "", cwd: str = "" }
 /// The model and effort an agent was last set to, for the next time it is picked.
 pub struct Preference { driver: str, model: str, effort: str }
@@ -264,17 +266,22 @@ pub struct App {
     workspace: str = ""
     /// The conversation on screen, or empty.
     thread: str = ""
-    /// Waiting for the server to make a thread, which opens once it's there.
+    /// The page of a new thread waits for the server to make it.
     starting: bool = false
+    /// The thread the server made for that page, until a snapshot has it.
+    made: str = ""
+    /// The open thread, when it began on the page that is open. What that page showed stays as it was.
+    born: str = ""
     /// Every thread asked for, the first one first. The server answers in that order.
     launches: Vec<Launch> = []
+    /// The thread of a notification, which opens as soon as a snapshot has it.
     opening: str = ""
     sheet: Sheet = .Closed
+    /// A message was being typed when the sheet opened, which goes on after it.
+    resume: bool = false
     /// The setting whose choices open once this event is done; see `Phone.event`.
     picking: Option<Slot> = Option.None
     fresh: Fresh = Fresh {}
-    /// The first message of a new thread.
-    prompt: str = ""
     search: str = ""
     /// Who to share with, while the name is typed.
     person: str = ""
@@ -298,7 +305,7 @@ pub struct App {
     mode: str = ""
     preferences: Vec<Preference> = []
     favorite_models: Vec<ModelRef> = []
-    /// Unsent text of each thread.
+    /// Unsent text of each thread, and under "" that of a new one.
     drafts: Map<str, str> = Map.new<str, str>()
     pending: Vec<Pending> = []
     sends: u64 = 0
@@ -432,7 +439,6 @@ pub fn App.restore(saved: str) -> App {
     let a = App {
         server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: mode_of(text_at(v, "mode"))
         trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id") })
-        prompt: text_at(v, "prompt")
         // The app closed before it heard whether these arrived.
         pending: each(v, "pending", |p| Pending {
             client: text_at(p, "client"), thread: text_at(p, "thread"), text: text_at(p, "text"), after: text_at(p, "after"), since: number_at(p, "since") ?? 0, unsure: true
@@ -441,6 +447,7 @@ pub fn App.restore(saved: str) -> App {
         favorite_models: each(v, "favorite_models", |p| ModelRef { driver: text_at(p, "driver"), model: text_at(p, "model") })
         parked: each(v, "replies", |r| Reply { card: text_at(r, "card"), step: std.num.max(number_at(r, "step") ?? 0, 0).to_u64(), picks: each(r, "picks", |x| texts_in(x)), own: texts_at(r, "own") })
     }
+    if v.get_first_view("fresh") is .Some(f) { a.fresh = Fresh { workspace: text_at(f, "workspace"), driver: text_at(f, "driver"), device: text_at(f, "device"), mode: text_at(f, "mode"), model: text_at(f, "model"), effort: text_at(f, "effort"), cwd: text_at(f, "cwd") } }
     for id in texts_at(v, "open_folders") { let _ = a.unfolded.insert(folder_key(id)) }
     a.trail.retain(|s| s.place != .Root)
     if a.here() == .Thread { a.thread = a.here_id() }
@@ -448,9 +455,9 @@ pub fn App.restore(saved: str) -> App {
     a
 }
 
-fn place_name(p: Place) -> str { match p { .Root => "root", .Workspace => "workspace", .Thread => "thread", .Thing => "thing", .Connect => "connect", .Settings => "settings" } }
+fn place_name(p: Place) -> str { match p { .Root => "root", .Workspace => "workspace", .New => "new", .Thread => "thread", .Thing => "thing", .Connect => "connect", .Settings => "settings" } }
 fn place_named(s: str) -> Place {
-    for p in [Place.Workspace, .Thread, .Thing, .Connect, .Settings] { if place_name(p) == s { return p } }
+    for p in [Place.Workspace, .New, .Thread, .Thing, .Connect, .Settings] { if place_name(p) == s { return p } }
     .Root
 }
 
@@ -467,17 +474,22 @@ fn App.open_folders(a: App) -> Vec<str> {
 
 /// What survives a restart: where the person was, what they typed, the folders they opened and the models they like. Secrets and the token are never in here.
 pub fn App.saved(a: App) -> str {
-    let trail = ["{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)}}" for s in a.trail]
+    // The server made the new thread, so that is where the person is.
+    let trail = [if s.place == .New && !a.made.is_empty() { "{\"place\":\"${place_name(.Thread)}\",\"id\":${quoted(a.made)}}" } else { "{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)}}" } for s in a.trail]
     let drafts: Vec<str> = []
-    a.drafts.for_each(|id, text| { if !text.is_empty() { drafts.push("{\"id\":${quoted(id)},\"text\":${quoted(text)}}") } })
-    // One that is still being asked for goes back in the sheet, because its answer won't be heard.
-    let prompt: str = if a.prompt.is_empty() && !a.launches.is_empty() { a.launches[0].prompt.clone() } else { a.prompt.clone() }
+    // What a new thread was asked for with goes back in the box, because the answer won't be heard.
+    let first = [x.prompt.clone() for x in a.launches]
+    if !a.draft_of("").is_empty() { first.push(a.draft_of("")) }
+    if !first.is_empty() { drafts.push("{\"id\":\"\",\"text\":${quoted(std.text.join(first, "\n\n"))}}") }
+    a.drafts.for_each(|id, text| { if !text.is_empty() && !id.is_empty() { drafts.push("{\"id\":${quoted(id)},\"text\":${quoted(text)}}") } })
+    let f = a.fresh
+    let fresh = "{\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"mode\":${quoted(f.mode)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"cwd\":${quoted(f.cwd)}}"
     let pending = ["{\"client\":${quoted(p.client)},\"thread\":${quoted(p.thread)},\"text\":${quoted(p.text)},\"after\":${quoted(p.after)},\"since\":${p.since}}" for p in a.pending]
     let replies = [r.saved() for r in a.parked]
     if !a.reply.blank() { replies.push(a.reply.saved()) }
     let preferences = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)},\"effort\":${quoted(p.effort)}}" for p in a.preferences]
     let favorites = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)}}" for p in a.favorite_models]
-    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"prompt\":${quoted(prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}],\"preferences\":[${std.text.join(preferences, ",")}],\"favorite_models\":[${std.text.join(favorites, ",")}],\"open_folders\":${list_of(a.open_folders())}}"
+    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"fresh\":$fresh,\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}],\"preferences\":[${std.text.join(preferences, ",")}],\"favorite_models\":[${std.text.join(favorites, ",")}],\"open_folders\":${list_of(a.open_folders())}}"
 }
 fn list_of(items: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in items], ",")}]" }
 fn Reply.saved(r: Reply) -> str { "{\"card\":${quoted(r.card)},\"step\":${r.step},\"picks\":[${std.text.join([list_of(x) for x in r.picks], ",")}],\"own\":${list_of(r.own)}}" }
@@ -615,7 +627,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
     let unknown = flag_at(host, "unknown")
     // Whether that message arrived is for the next snapshot to say.
     if !notice.is_empty() && !(action == "thread.send" && unknown) {
-        a.tell(notice, if (action.starts_with("thread.") && action != "thread.new") || action.starts_with("secret.") { .Thread } else if !text_at(host, "link").is_empty() { .Link } else { .App })
+        a.tell(notice, if action == "thread.new" { .New } else if action.starts_with("thread.") || action.starts_with("secret.") { .Thread } else if !text_at(host, "link").is_empty() { .Link } else { .App })
     }
     if host.get_first_view("failed") is .Some(failed) { a.take_back(failed, unknown) }
     if host.get_first_view("done") is .Some(sent) { let key = act_key(sent); for x in mut a.acts { if x.key == key { x.done = true } }; a.did(sent, text_at(host, "made")) }
@@ -676,7 +688,7 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
             a.space = ""
             a.icon = ""
             a.typing = .Nothing
-            a.sheet = .New
+            a.sheet = .Setup
             if made.is_empty() { return }
             a.know_space(made, sent)
             a.fresh.workspace = made.clone()
@@ -705,12 +717,13 @@ fn App.forget(mut a: App) {
     a.favicons = Set.new<str>()
     a.asked_icons = Set.new<str>()
     a.seen = ""
-    a.prompt = ""
+    a.fresh = Fresh {}
     a.search = ""
     a.person = ""
     a.trail = []
     a.open_thread("")
     a.starting = false
+    a.made = ""
     a.opening = ""
     a.launches = []
     a.acts = []
@@ -769,8 +782,8 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
         "thread.new" => {
             let (prompt, open) = if a.launches.is_empty() { ("", true) } else { (a.launches[0].prompt.clone(), a.launches[0].open) }
             if !a.launches.is_empty() { a.launches = [x.clone() for x in a.launches.view_of()[1..a.launches.len()]] }
-            if !prompt.is_empty() { a.prompt = if a.prompt.trim().is_empty() { prompt } else { "$prompt\n\n${a.prompt}" } }
-            if open { a.starting = false; a.sheet = .New }
+            if !prompt.is_empty() { a.back_to_draft("", prompt) }
+            if open { a.starting = false }
         }
         "thread.stop" => a.stopping.retain(|x| x.thread != id)
         // It never left, so the next snapshot has it again.
@@ -814,7 +827,9 @@ pub fn App.settle(mut a: App, live: bool) {
         let at = spaces.find_index({ i => tallies[i].waits }) ?? 0
         a.workspace = if spaces.is_empty() { "" } else { a.world.workspaces[spaces[at]].id.clone() }
     }
+    a.bind()
     a.enter()
+    if live { a.fill_fresh() }
     if !a.swiped.is_empty() && a.world.thread_ix(a.swiped) is .None { a.unswipe() }
     if live {
         let left = [Spot { place: s.place, id: s.id.clone() } for s in a.trail if a.world.has(s)]
@@ -863,16 +878,46 @@ fn App.begin(mut a: App, id: str) {
     if a.launches.is_empty() { return }
     let (said, open) = (a.launches[0].prompt.trim(), a.launches[0].open)
     a.launches = [x.clone() for x in a.launches.view_of()[1..a.launches.len()]]
-    if open { a.opening = id.clone() }
-    if !said.is_empty() { a.post_message(id, said, "", 0) }
-    if open { a.enter() }
+    if open { a.made = id.clone() }
+    a.post_message(id, said, "", 0)
+    a.bind()
 }
 
-/// Opens the thread that was just started, as soon as a snapshot has it.
+/// The page of the new thread becomes that of the thread the server made for it, as soon as a snapshot has it. It is the same page, so
+/// nothing on it moves: not the message that was sent, not where it was scrolled to, and not what is typed by now.
+fn App.bind(mut a: App) {
+    if a.made.is_empty() || a.world.thread_ix(a.made) is .None { return }
+    let id = std.mem.replace(mut a.made, "")
+    a.starting = false
+    let .Some(at) = a.trail.find_index({ s => s.place == .New }) else { return }
+    a.trail[at] = Spot { place: .Thread, id: id.clone() }
+    let typed = a.draft_of("")
+    if !typed.is_empty() {
+        let _ = a.drafts.remove("")
+        let back = a.draft_of(id)
+        a.drafts.insert(id.clone(), if back.is_empty() { typed } else { "$back\n\n$typed" })
+    }
+    // A notification opened another one over it.
+    if at + 1 != a.trail.len() { return }
+    a.thread = id.clone()
+    a.born = id
+    a.unlaid = true
+    a.settle_in()
+}
+
+/// The page of a new thread is gone. What was sent from it still gets its thread, which doesn't open any more.
+fn App.leave_new(mut a: App) {
+    if a.trail.any({ s => s.place == .New }) { return }
+    a.starting = false
+    a.made = ""
+    for x in mut a.launches { x.open = false }
+    if a.topic == .New { a.notice = "" }
+}
+
+/// Opens the thread of a notification, as soon as a snapshot has it.
 fn App.enter(mut a: App) {
     if a.opening.is_empty() || a.world.thread_ix(a.opening) is .None { return }
     let id = a.opening.clone()
-    a.starting = false
     a.opening = ""
     a.sheet = .Closed
     a.go(.Thread, id)
@@ -899,7 +944,7 @@ fn App.deliver(mut a: App, live: bool) {
             for q in a.world.threads[i].queued {
                 if !there && q.text.trim() == p.text && (p.since == 0 || q.at == 0 || q.at > p.since) && used.insert("${p.thread}/${q.id}") { there = true }
             }
-        } else if live && !p.unsure && p.thread != a.opening { continue }
+        } else if live && !p.unsure && p.thread != a.made { continue }
         if there { continue }
         if live && p.unsure { lost.push((p.thread.clone(), p.text.clone())) }
         else { left.push(Pending { client: p.client.clone(), thread: p.thread.clone(), text: p.text.clone(), after: p.after.clone(), since: p.since, unsure: p.unsure }) }
@@ -987,8 +1032,10 @@ fn App.open_thread(mut a: App, id: str) {
     a.unpull()
     a.drop_secret()
     a.thread = id.clone()
+    a.born = ""
     a.typing = .Nothing
     a.sheet = .Closed
+    a.resume = false
     a.picking = .None
     a.follow = true
     a.unlaid = true
@@ -1014,7 +1061,7 @@ pub fn App.space_id(a: App) -> str { match a.space_ix() { .Some(i) => a.world.wo
 pub fn App.open_workspace(a: App) -> str { match a.here() { .Root => a.space_id(), .Workspace => a.here_id(), _ => "" } }
 
 /// Whether there is anything to go back from.
-pub fn App.deep(a: App) -> bool { a.sheet != .Closed || a.starting || !a.trail.is_empty() }
+pub fn App.deep(a: App) -> bool { a.sheet != .Closed || !a.trail.is_empty() }
 
 fn App.go(mut a: App, place: Place, id: str) {
     a.leave_settings()
@@ -1023,6 +1070,7 @@ fn App.go(mut a: App, place: Place, id: str) {
     if place == .Workspace && a.world.is_space(id) { a.trail = []; a.workspace = id.clone(); a.search = "" }
     else if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
+    a.leave_new()
     if a.topic == .App { a.notice = "" }
     a.open_thread(if place == .Thread { id.clone() } else { "" })
     a.settle_in()
@@ -1080,17 +1128,12 @@ fn App.back(mut a: App) {
         if a.sheet == .Space { a.space = ""; a.icon = "" }
         if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
         a.sheet = next
-        // Back to where they were typing.
-        if next == .New { a.typing = .Prompt }
-        return
-    }
-    if a.starting {
-        a.starting = false
-        a.opening = ""
-        for x in mut a.launches { x.open = false }
+        // Back to the message they were typing.
+        if next == .Closed && std.mem.replace(mut a.resume, false) { a.typing = .Draft }
         return
     }
     a.trail.truncate(a.trail.len() - std.num.min(a.trail.len(), 1))
+    a.leave_new()
     a.open_thread(if a.here() == .Thread { a.here_id() } else { "" })
     a.settle_in()
 }
@@ -1103,11 +1146,18 @@ fn App.leave_settings(mut a: App) {
 
 /// The sheet that is under the open one, which goes back to it.
 pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models || a.sheet == .Thing { a.under } else { .Closed } }
-/// Whether the sheet for a new workspace goes back to New Thread.
-pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .New }
+/// Whether the sheet for a new workspace goes back to the settings of a new thread.
+pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .Setup }
 /// The sheet whose settings are on screen. The ones for models and for moving have none of their own, and while a finger slides a
 /// sheet away, what is under it shows.
 fn App.set_on(a: App) -> Sheet { if a.peek || a.sheet == .Models || a.sheet == .Move { a.below() } else { a.sheet } }
+
+/// The page on screen: the open one, or the one before it while a finger slides that away.
+fn App.shown(a: App) -> Spot {
+    let n = a.trail.len()
+    let at = n - std.num.min(n, if a.peek && a.sheet == .Closed { 1u64 } else { 0u64 })
+    if at == 0 { Spot { place: .Root } } else { a.trail[at - 1].clone() }
+}
 
 /// Whether what a page shows still exists. A folder that became a Space has no page any more.
 fn World.has(w: World, s: Spot) -> bool {
@@ -1384,7 +1434,7 @@ fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
     if slot == .Create { a.create_menu(at); return }
     let (now, choices) = a.picks(slot)
     let items = [Item { label: c.name.clone(), symbol: c.symbol.clone(), msg: .Choose { slot, id: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in choices]
-    if slot == .Workspace && a.sheet == .New { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace, apart: true }) }
+    if slot == .Workspace && a.sheet == .Setup { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace, apart: true }) }
     a.menu("", .None, items, .None, .Some(at))
 }
 
@@ -1393,29 +1443,25 @@ fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
     let sheet = a.set_on()
     if sheet == .Space { return (a.above.clone(), workspace_choices(a)) }
     if sheet == .Thing { return (a.making.device.clone(), device_choices(a, "")) }
-    if sheet == .Setup && a.current() is .Some(i) {
-        let s = a.world.threads[i]
-        return match slot {
-            .Driver => (s.driver.clone(), driver_choices(a, s.device)), .Device => (s.device.clone(), device_choices(a, ""))
-            .Model => (s.model.clone(), model_choices(a, s.driver, s.device)), .Effort => (s.effort.clone(), effort_choices(a, s.driver, s.device, s.model))
-            _ => (if s.mode.is_empty() { DEFAULT_MODE.clone() } else { s.mode.clone() }, mode_choices(a.modes(s.driver, s.device)))
-        }
-    }
-    if sheet == .Closed && a.here() == .Thing {
-        let .Some(i) = a.world.thing_ix(a.here_id()) else { return ("", []) }
+    let on = a.shown()
+    if on.place == .New { return a.thread_picks(a.new_thread(), slot) }
+    if on.place == .Thread && a.world.thread_ix(on.id) is .Some(i) { return a.thread_picks(a.world.threads[i], slot) }
+    if on.place == .Thing {
+        let .Some(i) = a.world.thing_ix(on.id) else { return ("", []) }
         if slot == .Workspace { return (a.world.things[i].workspace.clone(), a.places_for(a.world.things[i].id)) }
         return (a.world.things[i].device.clone(), device_choices(a, a.world.things[i].system()))
     }
-    if sheet == .Closed {
-        // In Settings, for the threads to come.
-        let drivers = driver_choices(a, "")
-        return if slot == .Driver { (if a.driver.is_empty() { drivers[0].id.clone() } else { a.driver.clone() }, drivers) } else { (if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }, mode_choices(a.modes(a.driver, ""))) }
-    }
-    let f = a.fresh
+    // In Settings, for the threads to come.
+    let drivers = driver_choices(a, "")
+    if slot == .Driver { (if a.driver.is_empty() { drivers[0].id.clone() } else { a.driver.clone() }, drivers) } else { (if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }, mode_choices(a.modes(a.driver, ""))) }
+}
+
+/// The same for a setting of `s`, which can be the new thread.
+fn App.thread_picks(a: App, s: Thread, slot: Slot) -> (str, Vec<Choice>) {
     match slot {
-        .Workspace => (f.workspace.clone(), workspace_choices(a)), .Driver => (f.driver.clone(), driver_choices(a, f.device)), .Device => (f.device.clone(), device_choices(a, ""))
-        .Model => (f.model.clone(), model_choices(a, f.driver, f.device)), .Effort => (f.effort.clone(), effort_choices(a, f.driver, f.device, f.model))
-        _ => (f.mode.clone(), mode_choices(a.modes(f.driver, f.device)))
+        .Workspace => (s.workspace.clone(), workspace_choices(a)), .Driver => (s.driver.clone(), driver_choices(a, s.device)), .Device => (s.device.clone(), device_choices(a, ""))
+        .Model => (s.model.clone(), model_choices(a, s.driver, s.device)), .Effort => (s.effort.clone(), effort_choices(a, s.driver, s.device, s.model))
+        _ => (if s.mode.is_empty() { DEFAULT_MODE.clone() } else { s.mode.clone() }, mode_choices(a.modes(s.driver, s.device)))
     }
 }
 
@@ -1646,7 +1692,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.advance_at = 0
             if field == .Secret { a.secret_for = a.ask_id() ?? "" }
         }
-        .Send => { let text = a.draft(); if a.say_to_thread(text) { let id = a.thread.clone(); let _ = a.drafts.remove(id) } }
+        .Send => if a.here() == .New { a.start() } else { let text = a.draft(); if a.say_to_thread(text) { let id = a.thread.clone(); let _ = a.drafts.remove(id) } }
         .Retry => {
             let text = a.last_said().trim()
             // A second tap must not send it twice.
@@ -1687,10 +1733,11 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.seen = ""
         }
         .Open { sheet } => a.open_sheet(sheet)
+        .NewThread => a.open_new()
         .NewIn { thing } => {
             let .Some(i) = a.world.thing_ix(thing) else { return }
             let (workspace, device, cwd) = (a.world.things[i].workspace.clone(), a.world.things[i].device.clone(), a.world.things[i].folder())
-            a.open_sheet(.New)
+            a.open_new()
             if !device.is_empty() && device != a.fresh.device { a.set_up(device) }
             a.fresh.workspace = workspace
             a.fresh.cwd = cwd
@@ -1703,7 +1750,6 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let starred = a.is_starred(driver, model)
             if starred { a.favorite_models.retain(|x| x.driver != driver || x.model != model) } else { a.favorite_models.push(ModelRef { driver, model }) }
         }
-        .Start => a.start()
         .Rename => a.rename()
         .Archive => { let id = a.thread.clone(); a.bump(); a.archive_thread(id) }
         // A swipe all the way was felt when it got there.
@@ -1993,11 +2039,14 @@ pub fn App.problem(a: App, driver: str, device: str) -> str {
 }
 
 fn App.open_sheet(mut a: App, sheet: Sheet) {
+    let typing = a.typing == .Draft
     a.leave_settings()
     a.typing = .Nothing
     a.renaming = ""
     a.unpull()
-    a.under = if (sheet == .Space && (a.sheet == .New || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
+    // The keyboard comes back when the last sheet closes.
+    if a.sheet == .Closed { a.resume = typing }
+    a.under = if (sheet == .Space && (a.sheet == .Setup || a.sheet == .Spaces)) || sheet == .Models || sheet == .Thing { a.sheet } else { .Closed }
     a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.icon = ""; a.above = a.open_workspace(); a.typing = .Space }
@@ -2008,17 +2057,91 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     }
     if sheet == .Server { a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.threads[i].title.clone() } }
-    if sheet != .New { return }
-    a.typing = .Prompt
-    let device = ""
-    // One that is online and has the usual driver ready, or else any that is online.
-    let online = [c.id.clone() for c in device_choices(a, "") if a.world.is_online(c.id)]
-    if !online.is_empty() { device = online[0].clone() }
-    for id in online { if a.world.agent(a.driver, id) is .Some(i) && a.world.catalog[i].device == id && a.world.catalog[i].ready { device = id.clone(); break } }
-    a.set_up(device)
 }
 
-/// Sets the New Thread sheet to the usual agent and access on a device, or to what that device has.
+/// Opens the page of a new thread with the keyboard up, set to what is usual. There is one at a time.
+fn App.open_new(mut a: App) {
+    // Where it starts, before the page itself is what is open.
+    let device = a.usual_device()
+    if a.trail.any({ s => s.place == .New }) { a.trail.retain(|s| s.place != .New); a.leave_new() }
+    a.go(.New, "")
+    a.set_up(device)
+    a.typing = .Draft
+}
+
+/// The computer for a new thread: one that is online and has the usual agent ready, or else any that is online.
+fn App.usual_device(a: App) -> str {
+    let online = [c.id.clone() for c in device_choices(a, "") if a.world.is_online(c.id)]
+    for id in online { if a.world.agent(a.driver, id) is .Some(i) && a.world.catalog[i].device == id && a.world.catalog[i].ready { return id.clone() } }
+    if online.is_empty() { "" } else { online[0].clone() }
+}
+
+/// The page can be open before the first snapshot is here, and what it was set to can go. Only that is filled in: what a person
+/// picked stays.
+fn App.fill_fresh(mut a: App) {
+    if a.starting || !a.trail.any({ s => s.place == .New }) { return }
+    if a.world.workspace_ix(a.fresh.workspace) is .None { a.fresh.workspace = a.workspace.clone() }
+    let was = a.fresh.clone()
+    if !was.driver.is_empty() && !was.device.is_empty() && a.world.device_ix(was.device) is .Some(_) { return }
+    let device = a.usual_device()
+    if !was.driver.is_empty() && device == was.device { return }
+    a.set_up(device)
+    a.fresh.workspace = was.workspace.clone()
+    // A folder is only on the computer it was picked with.
+    if was.device.is_empty() { a.fresh.cwd = was.cwd.clone() }
+    if was.driver.is_empty() || a.world.agent(was.driver, device) is .None || !a.problem(was.driver, device).is_empty() { return }
+    a.fresh.driver = was.driver
+    a.fresh.mode = was.mode
+    a.fresh.model = was.model
+    a.fresh.effort = was.effort
+    a.fit_fresh()
+}
+
+/// The new thread as if the server had it already, so its page is drawn as that of any other.
+pub fn App.new_thread(a: App) -> Thread {
+    let f = a.fresh
+    Thread {
+        id: "", workspace: f.workspace.clone(), title: NEW_THREAD.clone(), driver: f.driver.clone(), device: f.device.clone(), cwd: f.cwd.clone(), model: f.model.clone(), effort: f.effort.clone(), mode: f.mode.clone()
+        status: "idle", updated_at: 0, turn_started_at: 0, error: "", has_earlier: false, live_text: "", live_thinking: ""
+        messages: [], approvals: [], inquiries: [], queued: [], helpers: [], ask: .None, asked_secret: false
+    }
+}
+pub const NEW_THREAD: str = "New thread"
+
+/// Why the new thread can't start as it is set, or empty. While the server is away nobody knows, and Send says that.
+pub fn App.obstacle(a: App) -> str {
+    let f = a.fresh
+    if a.link != .Live { return "" }
+    if f.workspace.is_empty() { return "There is no Space to start in" }
+    if a.world.computers().is_empty() && a.world.catalog.is_empty() { return CONNECT.clone() }
+    if !f.device.is_empty() && a.world.device_ix(f.device) is .Some(_) && !a.world.is_online(f.device) { return "${a.world.device_name(f.device)} is offline" }
+    if f.device.is_empty() && !a.world.computers().is_empty() { return "No computer is online" }
+    let problem = a.problem(f.driver, f.device)
+    // On its own "Not ready" doesn't say what isn't.
+    if problem.is_empty() || problem.lower().contains(driver_label(f.driver).lower()) { problem } else { "${driver_label(f.driver)}: $problem" }
+}
+pub const CONNECT: str = "Connect a computer to run agents"
+
+/// Whether Send does something now.
+pub fn App.can_send(a: App) -> bool { !a.draft().trim().is_empty() && (a.here() != .New || (!a.starting && a.obstacle().is_empty())) }
+
+/// The messages on their way to `s`, and whether nobody knows if one arrived. The first one of a thread counts while the server has
+/// it wait for its turn, so it stays where it is.
+pub fn App.on_way(a: App, s: Thread) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    if s.id.is_empty() {
+        if !a.starting { return out }
+        if a.made.is_empty() { if !a.launches.is_empty() { out.push((a.launches[a.launches.len() - 1].prompt.trim(), false)) }; return out }
+    }
+    if s.first_waits() { out.push((s.queued[0].text.trim(), false)) }
+    let id = if s.id.is_empty() { a.made.clone() } else { s.id.clone() }
+    for p in a.pending { if p.thread == id { out.push((p.text.clone(), p.unsure)) } }
+    out
+}
+/// Whether the message a thread begins with is still on its way to the agent, with nothing in between.
+pub fn Thread.first_waits(s: Thread) -> bool { s.messages.is_empty() && !s.queued.is_empty() && s.queued[0].note.is_empty() }
+
+/// Sets the new thread to the usual agent and access on a device, or to what that device has.
 fn App.set_up(mut a: App, device: str) {
     let drivers = a.drivers(device)
     let driver = if drivers.contains(a.driver) { a.driver.clone() } else { drivers[0].clone() }
@@ -2056,7 +2179,7 @@ fn App.fit_fresh(mut a: App) {
 fn App.take_model(mut a: App, driver: str, model: str) {
     if a.sheet != .Models { return }
     a.back()
-    if a.sheet == .New {
+    if a.here() == .New {
         if driver != a.fresh.driver { a.fresh.effort = a.preferred(driver, a.fresh.device).1 }
         a.fresh.driver = driver.clone()
         a.fresh.model = model.clone()
@@ -2089,11 +2212,13 @@ fn App.switch_agent(mut a: App, driver: str, model: str, effort: str) -> bool {
 }
 
 fn App.choose(mut a: App, slot: Slot, id: str) {
-    if a.sheet == .Setup { a.configure(slot, id); return }
-    if a.sheet == .Closed && a.here() == .Thing { a.place_thing(a.here_id(), id); return }
     if a.sheet == .Space { a.above = id.clone(); return }
     if a.sheet == .Thing { a.making.device = id.clone(); return }
-    if a.sheet == .New {
+    if a.here() == .Thread { a.configure(slot, id); return }
+    if a.here() == .Thing { a.place_thing(a.here_id(), id); return }
+    if a.here() == .New {
+        // It is on its way with what it was set to.
+        if a.starting { return }
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
             .Driver => {
@@ -2271,23 +2396,21 @@ fn App.shared(a: App, id: str) -> Option<Shared> {
 /// What the open sheet shares.
 fn App.shared_here(a: App) -> Option<Shared> { if a.sheet == .SpaceSettings || a.sheet == .Share { a.shared(a.moving) } else { .None } }
 
+/// Asks the server for the new thread. The page stays and shows the message, and becomes that of the thread; see `App.bind`.
 fn App.start(mut a: App) {
     if a.starting || !a.reachable() { return }
+    if !a.can_send() { return }
     let f = a.fresh.clone()
-    if f.workspace.is_empty() { a.tell("There is no Space to start in", .App); return }
-    if !a.problem(f.driver, f.device).is_empty() { return }
-    // Nothing to do yet, so this asks for it.
-    if a.prompt.trim().is_empty() { a.typing = .Prompt; return }
     let device = if f.device.is_empty() { "" } else { ",\"device\":${quoted(f.device)}" }
     let model = if f.model.is_empty() { "" } else { ",\"model\":${quoted(f.model)}" }
     let effort = if f.effort.is_empty() { "" } else { ",\"effort\":${quoted(f.effort)}" }
     let cwd = if f.cwd.is_empty() { "" } else { ",\"cwd\":${quoted(f.cwd)}" }
     a.core("thread.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}$model$effort$cwd")
-    a.launches.push(Launch { prompt: a.prompt.clone(), open: true })
-    a.prompt = ""
+    a.launches.push(Launch { prompt: a.draft(), open: true })
+    let _ = a.drafts.remove("")
     a.starting = true
-    a.typing = .Nothing
-    a.sheet = .Closed
+    a.follow = true
+    if a.topic == .New { a.notice = "" }
 }
 
 /// The value goes to the server and nowhere else: it is not saved, shown, or given to the thread. It stays in the
@@ -2321,7 +2444,7 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone(), .ThingName => a.making.name.clone(), .ThingPlace => a.making.place.clone()
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone(), .ThingName => a.making.name.clone(), .ThingPlace => a.making.place.clone()
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
@@ -2332,7 +2455,6 @@ pub fn App.type_text(mut a: App, text: str) {
         .Draft => { let id = a.thread.clone(); a.drafts.insert(id, text.clone()) }
         .Secret => a.secret = text.clone()
         .Name => a.name = text.clone()
-        .Prompt => a.prompt = text.clone()
         .Search => a.search = text.clone()
         .Find => a.find = text.clone()
         .Person => a.person = text.clone()

@@ -101,13 +101,12 @@ test "one answer moves on by itself, several wait, and the last one waits for An
 /// Starts a thread with a prompt and goes back before the server made it.
 fn Host.hurried(mut t: Host) -> str needs { ui.WindowHost } {
     t.tap("New thread")
-    t.tap("What should it do?")
     t.write("Find the receipts")
-    t.tap("Start thread")
+    t.tap("Send")
     let body = t.action()
-    assert t.shows("Starting…") && t.shows("Find the receipts")
+    assert t.shows("Working") && t.shows("Find the receipts")
     t.tap("Back")
-    assert !t.shows("Starting…") && phone_busy(t.h)
+    assert !t.shows("Find the receipts") && phone_busy(t.h)
     body
 }
 
@@ -115,21 +114,20 @@ test "going back while a thread starts still sends its first message" {
     provide { ui.WindowHost } {
         let t = Host.team()
         let _ = t.hurried()
-        assert t.saved().contains("\"prompt\":\"Find the receipts\"")
+        assert t.saved().contains("\"drafts\":[{\"id\":\"\",\"text\":\"Find the receipts\"}]")
         // Another one can be typed meanwhile, and stays.
         t.tap("New thread")
-        assert t.typed("What should it do?") == ""
-        t.tap("What should it do?")
+        assert t.draft().is_empty()
         t.write("Something else")
         assert t.world("{\"host\":{\"created\":\"fresh\"}}")
         let body = t.action()
-        assert body.contains("\"action\":\"thread.send\",\"id\":\"fresh\",\"text\":\"Find the receipts\"") && t.typed("What should it do?") == "Something else"
+        assert body.contains("\"action\":\"thread.send\",\"id\":\"fresh\",\"text\":\"Find the receipts\"") && t.draft() == "Something else"
         let made = TEAM.replace("\"threads\":[", "\"threads\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},")
         // It doesn't open by itself, because the person left.
-        assert t.world(TEAM) && t.world(made) && t.shows("Start thread") && t.action().is_empty()
+        assert t.world(TEAM) && t.world(made) && t.shows("New thread") && t.action().is_empty()
         // The server never took the message, so it is in the box of that thread.
         assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":$body}}")
-        t.tap("Cancel")
+        t.tap("Back")
         t.tap_in("claims", "Fresh one")
         assert t.world(made) && t.typed("Message") == "Find the receipts"
         assert phone_close(t.h)
@@ -140,9 +138,9 @@ test "a thread that couldn't be made gives its prompt back, also after going bac
     provide { ui.WindowHost } {
         let t = Host.team()
         let body = t.hurried()
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Start thread")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Message")
         t.tap("New thread")
-        assert t.typed("What should it do?") == "Find the receipts"
+        assert t.draft() == "Find the receipts" && t.shows("No")
         // Nothing waits any more, so a late answer sends nothing.
         assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.action().is_empty()
         assert phone_close(t.h)
@@ -491,7 +489,7 @@ test "only a finger on wide code can slide it" {
     }
 }
 
-test "the round button is a circle in the middle of its line at every text size" {
+test "the round button is a circle at the end of the composer at every text size" {
     provide { ui.WindowHost } {
         for scale in ["0.85", "1.0", "1.2", "1.45", "2.0"] {
             let t = Host.team()
@@ -500,7 +498,8 @@ test "the round button is a circle in the middle of its line at every text size"
             t.frame()
             let (x, y, w, h) = t.place("Stop")
             let (_, top, _, high) = t.place("Message")
-            assert std.f32.abs(w - h) < 0.1 && std.f32.abs((y + h / 2.0) - (top + high / 2.0)) < 0.6 && x + w <= 390.0 - FOOT_SIDE
+            // In line with the settings, under what is typed.
+            assert w == TOUCH && h == TOUCH && y >= top + high && y == t.place("Model").1 && x + w <= 390.0 - FOOT_SIDE && x + w >= 390.0 - FOOT_SIDE - 6.0
             assert phone_close(t.h)
         }
     }

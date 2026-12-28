@@ -134,25 +134,26 @@ test "a thread opens over the list and Back returns to it" {
     }
 }
 
-test "New thread: the prompt comes first, and Start makes the thread and sends it" {
+test "New thread: the message comes first, and Send makes the thread and sends it" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
-        for name in ["Space", "Agent", "Device", "Access", "Start thread"] { assert t.shows(name) }
-        // The keyboard is up at once, for the prompt.
-        assert t.field().contains("First message") && t.top("What should it do?") < t.top("Agent") && t.value("Access") == "Full access, Never asks"
-        assert t.field().contains("\"kind\":\"text\"")
+        for name in ["Model", "Access", "Send", "Thread settings", "Back"] { assert t.shows(name) }
+        // The keyboard is up at once.
+        assert t.field().contains("Message") && t.field().contains("\"kind\":\"text\"") && t.value("Access") == "Full access, Never asks"
         t.write("Find the receipts")
+        t.tap("Thread settings")
         t.takes("Space", "Claims")
-        assert t.typed("What should it do?") == "Find the receipts"
-        t.tap("Start thread")
+        t.tap("Done")
+        assert t.draft() == "Find the receipts"
+        t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"claims\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\"}"
-        assert t.shows("Starting…") && phone_busy(t.h) && t.action().is_empty()
+        assert t.shows("Working") && phone_busy(t.h) && t.action().is_empty()
         // The server names it before a snapshot has it.
-        assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.shows("Starting…")
+        assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.shows("Working")
         assert sent(t) == ("fresh", "Find the receipts")
         assert t.world(TEAM.replace("\"threads\":[", "\"threads\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},"))
-        assert t.shows("Fresh one") && t.shows("Message") && t.shows("Back") && t.shows("Sending…") && t.action().is_empty()
+        assert t.shows("Fresh one") && t.shows("Message") && t.shows("Back") && t.shows("Working") && t.action().is_empty()
         assert phone_close(t.h)
     }
 }
@@ -164,21 +165,26 @@ fn sent(t: Host) -> (str, str) {
     (text_at(v, "id"), text_at(v, "text"))
 }
 
-test "New thread: an agent that isn't ready says why, and a refusal comes back to the sheet" {
+test "New thread: an agent that isn't ready says why, and a refusal gives the message back" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
         t.write("Find the receipts")
+        t.tap("Thread settings")
         t.takes("Agent", "Codex")
-        t.tap("Start thread")
-        assert t.disabled("Start thread") && t.action().is_empty() && t.shows("Codex isn't signed in")
+        t.tap("Done")
+        t.tap("Send")
+        assert t.disabled("Send") && t.action().is_empty() && t.shows("Codex isn't signed in") && t.top("Codex isn't signed in") < t.top("Message")
+        t.tap("Thread settings")
         t.takes("Agent", "Claude Code")
+        t.tap("Done")
+        assert !t.shows("Codex isn't signed in") && !t.disabled("Send")
         t.takes("Access", "Ask first")
-        t.tap("Start thread")
+        t.tap("Send")
         let body = t.action()
         assert body.contains("\"mode\":\"approval-required\"")
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Start thread")
-        t.tap("Cancel")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && t.draft() == "Find the receipts"
+        t.tap("Back")
         assert t.shows("Broken")
         assert phone_close(t.h)
     }
@@ -415,15 +421,15 @@ test "a new thread starts in the workspace of the thread that was open" {
         t.tap_in("claims", "Match receipts")
         t.tap("Back")
         t.tap("New thread")
-        assert t.value("Space").contains("Claims")
-        t.tap("Cancel")
+        assert t.shows("Claims · Linux Box")
+        t.tap("Back")
         // Back on the first screen, it is the Space of that thread.
         t.update(.Go { place: .Workspace, id: "home" })
         t.update(.Go { place: .Thread, id: "run" })
         t.update(.Back)
-        t.update(.Open { sheet: .New })
+        t.update(.NewThread)
         t.frame()
-        assert t.value("Space") == "ptc"
+        assert t.shows("ptc · Linux Box")
         assert phone_close(t.h)
     }
 }
@@ -1042,28 +1048,6 @@ test "code that slides ends before the edge of its box" {
             assert (t.slid() == 80.0) == takes
             t.send(EV_SLIDE, 9000 * 16, 0, "")
         }
-        assert phone_close(t.h)
-    }
-}
-
-test "Access shows the two that people switch between, and the rest behind the arrows" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("New thread")
-        assert t.shows("Full access") && t.shows("Ask first") && !t.shows("Auto-accept edits") && t.value("Access") == "Full access, Never asks"
-        t.tap("Ask first")
-        assert t.value("Access") == "Ask first, Asks before acting" && t.url().is_empty() && t.field().contains("First message")
-        t.tap("Full access")
-        assert t.value("Access") == "Full access, Never asks"
-        // Another one from the menu takes the second place.
-        t.takes("Access", "Auto-accept edits")
-        assert t.shows("Auto-accept edits") && !t.shows("Ask first") && t.value("Access") == "Auto-accept edits, Asks before commands"
-        // Every setting is as high as the next.
-        for name in ["Agent", "Model", "Effort", "Space", "Device"] { assert t.place(name).3 == 52.0 }
-        let from = TEAM.find("\"devices\":[") ?? 0
-        let rest: view str = TEAM[from..TEAM.len()]
-        assert t.world("${TEAM[0..from]}\"devices\":[${TEAM[from + (rest.find("]") ?? 0)..TEAM.len()]}")
-        assert !t.shows("Device") && t.shows("Access")
         assert phone_close(t.h)
     }
 }

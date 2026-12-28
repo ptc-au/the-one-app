@@ -152,31 +152,34 @@ test "a new thread can be told its model and effort" {
         t.tap("New thread")
         t.write("Book the flights")
         // The agent's usual model has efforts too.
-        assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Default"
+        assert t.value("Model") == "Default (Opus), Claude Code" && t.value("Effort") == "Default"
         t.takes("Effort", "Low")
-        assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Low"
+        assert t.value("Model") == "Default (Opus), Claude Code" && t.value("Effort") == "Low"
         t.takes("Model", "Opus")
         t.takes("Effort", "High")
-        assert t.value("Model") == "Opus" && t.value("Effort") == "High"
+        assert t.value("Model") == "Opus, Claude Code" && t.value("Effort") == "High"
+        // What goes together stands together, and none of it closed the keyboard.
         let (x, y, w, _) = t.place("Model")
-        let (x2, y2, w2, _) = t.place("Effort")
-        assert x == SIDE && y == y2 && w == w2 && x2 + w2 == 390.0 - SIDE
+        let (x2, y2, _, _) = t.place("Effort")
+        assert y == y2 && x2 == x + w + PILL_GAP && t.draft() == "Book the flights"
         // A model without efforts drops the one that was chosen.
         t.takes("Model", "Sonnet")
         assert !t.shows("Effort")
         t.takes("Model", "Opus")
         assert t.value("Effort") == "Default"
         t.takes("Effort", "Low")
-        t.tap("Start thread")
+        t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
         assert phone_close(t.h)
         // Another agent has other models.
         let t = Host.team()
         t.tap("New thread")
         t.takes("Model", "Opus")
+        t.tap("Thread settings")
         t.takes("Agent", "Codex")
+        t.tap("Done")
         // The sheet for models has those of every agent, so there is still a way to it.
-        assert t.value("Model") == "Default" && !t.shows("Effort")
+        assert t.value("Model") == "Default, Codex" && !t.shows("Effort")
         assert phone_close(t.h)
     }
 }
@@ -185,15 +188,15 @@ test "a workspace made for a new thread comes back to it, chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
-        t.tap("What should it do?")
         t.write("Book the flights")
+        t.tap("Thread settings")
         assert !t.shows("New Space")
         t.takes("Space", "New Space")
         assert t.field().contains("Space name") && !t.shows("Inside") && t.disabled("Create Space")
-        // While a finger slides it away, New Thread shows under it.
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start thread") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create Space")
+        // While a finger slides it away, the settings show under it.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create Space")
         t.tap("Cancel")
-        assert t.shows("Start thread") && t.typed("What should it do?") == "Book the flights" && t.value("Space") == "Home"
+        assert t.shows("Agent") && t.value("Space") == "Home"
         assert !t.shows("New Space")
         t.takes("Space", "New Space")
         t.write("Trips")
@@ -204,10 +207,13 @@ test "a workspace made for a new thread comes back to it, chosen" {
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.shows("No")
         t.tap("Create Space")
         assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}")
-        // Its name is there before a snapshot has it, and so is what was typed.
-        assert t.value("Space") == "Trips" && t.typed("What should it do?") == "Book the flights"
+        // Its name is there before a snapshot has it.
+        assert t.value("Space") == "Trips"
         assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Space") == "Trips"
-        t.tap("Start thread")
+        // What was typed is still there, and goes on.
+        t.tap("Done")
+        assert t.draft() == "Book the flights" && t.shows("Trips · Linux Box")
+        t.tap("Send")
         assert t.action().starts_with("{\"action\":\"thread.new\",\"id\":\"trips\"")
         assert phone_close(t.h)
     }
@@ -217,12 +223,13 @@ test "leaving before the workspace is made keeps the one that was chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
+        t.tap("Thread settings")
         assert !t.shows("New Space")
         t.takes("Space", "New Space")
         t.write("Trips")
         t.tap("Create Space")
         t.tap("Cancel")
-        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Start thread") && t.value("Space") == "Home"
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Agent") && t.value("Space") == "Home"
         assert phone_close(t.h)
     }
 }
@@ -572,21 +579,22 @@ test "a secret on a small iPhone on its side keeps its field and buttons over th
     }
 }
 
-test "a new thread on a small iPhone on its side keeps what is typed in sight, and every setting in reach" {
+test "a new thread on a small iPhone on its side keeps what is typed in sight, and its settings in reach" {
     provide { ui.WindowHost } {
         for keyboard in [169.0f32, 210.0] {
             let h = 375.0 - keyboard
             let t = Host.team()
             t.tap("New thread")
             t.on_side(keyboard)
-            for label in ["What should it do?", "Start thread", "Cancel"] { t.in_sight(label, h) }
+            for label in ["Message", "Send", "Back", "Thread settings"] { t.in_sight(label, h) }
             // A long text scrolls in its field, which never gets higher than its place.
             let v = std.json.Value.parse(t.field())?
             t.send(ui.engine.EV_COMMIT, (number_at(v, "id") ?? -1).to_i32(), 400 * 16, "A long one")
             t.frame()
-            t.in_sight("What should it do?", h)
+            for label in ["Message", "Send", "Back"] { t.in_sight(label, h) }
+            t.tap("Thread settings")
             t.send(ui.engine.EV_MOVE, 300 * 16, 90 * 16, "")
-            for label in ["Space", "Agent", "Device", "Full access", "Access"] {
+            for label in ["Space", "Device", "Agent", "Model", "Access"] {
                 for _ in 0..20 { if t.place(label).2 > 0.0 && t.place(label).1 + t.place(label).3 <= h { break }; t.send(ui.engine.EV_SCROLL, 0, -30 * 16, ""); t.frame() }
                 t.in_sight(label, h)
             }
@@ -614,9 +622,13 @@ test "a thread can start in the folder of a repo" {
         t.update(.Go { place: .Thing, id: "repo" })
         t.frame()
         t.tap("New thread in this repo")
-        assert t.shows("In /srv/app") && t.value("Device") == "Linux Box" && t.value("Space") == "Home" && t.value("Agent") == "Codex"
+        // Its name is under that of the page, and where it is under the question.
+        assert t.shows("app · Linux Box") && t.shows("/srv/app on Linux Box")
         t.write("Fix the tests")
-        t.tap("Start thread")
+        t.tap("Thread settings")
+        assert t.value("Device") == "Linux Box" && t.value("Space") == "Home" && t.value("Agent") == "Codex" && t.shows("Folder") && t.shows("/srv/app")
+        t.tap("Done")
+        t.tap("Send")
         let body = t.action()
         assert body.contains("\"action\":\"thread.new\",\"id\":\"home\"") && body.contains("\"device\":\"linux\"") && body.ends_with(",\"cwd\":\"/srv/app\"}")
         assert phone_close(t.h)
@@ -624,12 +636,15 @@ test "a thread can start in the folder of a repo" {
         let t = Host.kinds()
         t.update(.NewIn { thing: "repo" })
         t.frame()
+        t.tap("Thread settings")
         t.takes("Device", "MacBook Air")
-        assert !t.shows("In /srv/app")
-        t.tap("Cancel")
-        t.update(.Open { sheet: .New })
+        assert !t.shows("Folder") && !t.shows("/srv/app")
+        t.tap("Done")
+        assert !t.shows("/srv/app on Linux Box")
+        t.tap("Back")
+        t.update(.NewThread)
         t.frame()
-        assert !t.shows("In /srv/app")
+        assert t.shows(WELCOME) && !t.shows("/srv/app on Linux Box")
         assert phone_close(t.h)
     }
 }
@@ -710,11 +725,11 @@ fn Host.hint_at(t: Host, label: str) -> (f32, f32) {
 
 test "the words in an empty field stay where they are when it is typed in" {
     provide { ui.WindowHost } {
-        for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("new", "What should it do?")] {
+        for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("new", "Message")] {
             let t = if page.is_empty() { Host.open("") } else { Host.ready() }
             if page == "ask" { assert t.world(long_asking(2, 2)) }
             if page == "ask" || page == "s1" { t.update(.Go { place: .Thread, id: page.clone() }) }
-            if page == "new" { t.update(.Open { sheet: .New }); t.update(.Type { field: .Nothing }) }
+            if page == "new" { t.update(.NewThread); t.update(.Type { field: .Nothing }) }
             t.wait(500)
             let was = t.hint_at(name)
             t.tap(name)

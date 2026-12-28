@@ -265,7 +265,8 @@ test "the bar is only on the first screen, and makes room there for a search" {
         }
         t.tap("New thread")
         assert t.bar().2 == 0.0
-        t.tap("Cancel")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
+        t.tap("Back")
         t.tap("Search")
         // The Spaces are gone, and the field is where they were, next to the way out.
         assert t.bar().2 > 0.0 && t.pill().2 == 0.0 && !t.shows("Plans") && t.shows("Cancel search") && t.shows("Read me")

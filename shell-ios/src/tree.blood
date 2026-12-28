@@ -354,7 +354,7 @@ fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32,
 /// What makes something in the open Space or folder: a tap for a thread, and a menu with the rest.
 fn make_buttons(mut v: ui.View<Msg>) {
     v.row("make", ui.Box { w: px(MAKE_W), h: px(TOUCH), align: .Center }) { mut v =>
-        icon_button(mut v, "new", "square.and.pencil", "New thread", .Open { sheet: .New })
+        icon_button(mut v, "new", "square.and.pencil", "New thread", .NewThread)
         let line = v.style(ui.Style { bg: .Some(shade(v, FILL2)) })
         v.rect("line", ui.Box { style: line, w: px(1.0), h: px(18.0) })
         v.stack("else", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>

@@ -8,20 +8,30 @@ fn Host.nudge(mut t: Host, label: str) needs { ui.WindowHost } {
     t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
 }
 
-test "sheets rise and sink, and a thread that starts takes their place" {
+test "sheets rise and sink over the page of a new thread, which came in from the side" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.nudge("New thread")
+        assert phone_turn(t.h) == TURN_ON
+        t.frame()
+        assert t.shows(WELCOME) && phone_sheets(t.h) == 0
+        t.nudge("Back")
+        assert phone_turn(t.h) == TURN_BACK
+        t.frame()
+        t.tap("Read me")
+        t.nudge("Thread settings")
         // The page before it is still there for its picture, which waits until the button doesn't look pressed any more.
-        assert t.shows("Read me") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
+        assert t.shows("Message") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
         for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
-        assert t.shows("Read me") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
+        assert t.shows("Message") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
         t.frame()
-        t.nudge("Cancel")
-        assert t.shows("Start thread") && phone_turn(t.h) == TURN_DOWN
+        t.nudge("Done")
+        assert t.shows("Archive thread") && phone_turn(t.h) == TURN_DOWN
         t.frame()
-        assert t.shows("Read me")
+        assert t.shows("Message")
+        t.tap("Back")
         t.tap("New thread")
+        t.tap("Thread settings")
         let (names, n) = t.offers("Space")
         assert names[names.len() - 1] == "New Space" && phone_sheets(t.h) == 1
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":$n,\"choice\":${names.len() - 1}}}"))
@@ -30,11 +40,15 @@ test "sheets rise and sink, and a thread that starts takes their place" {
         t.nudge("Cancel")
         assert phone_turn(t.h) == TURN_DOWN
         t.frame()
-        t.write("Find the receipts")
-        t.nudge("Start thread")
+        t.nudge("Done")
         assert phone_turn(t.h) == TURN_DOWN
         t.frame()
-        assert t.shows("Starting…")
+        t.write("Find the receipts")
+        // The message shows on the page it was typed on.
+        t.nudge("Send")
+        assert phone_turn(t.h) == 0
+        t.frame()
+        assert t.shows("Find the receipts") && t.shows("Working")
         t.nudge("Back")
         assert phone_turn(t.h) == TURN_BACK
         assert phone_close(t.h)
@@ -90,17 +104,17 @@ test "a new thread needs something to do" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
-        assert t.disabled("Start thread")
+        assert t.disabled("Send")
         for blank in ["", "  \n "] {
             t.write(blank)
-            assert t.disabled("Start thread")
-            t.tap("Start thread")
-            t.update(.Start)
+            assert t.disabled("Send")
+            t.tap("Send")
+            t.update(.Send)
             t.frame()
-            assert t.action().is_empty() && t.shows("Start thread") && t.field().contains("First message")
+            assert t.action().is_empty() && t.shows(WELCOME) && t.field().contains("Message")
         }
         t.write("Find the receipts")
-        assert !t.disabled("Start thread")
+        assert !t.disabled("Send")
         assert phone_close(t.h)
     }
 }
@@ -110,10 +124,14 @@ test "going back from a new workspace goes on typing the first message" {
         let t = Host.team()
         t.tap("New thread")
         t.write("Book the flights")
+        t.tap("Thread settings")
+        assert t.field().is_empty()
         t.takes("Space", "New Space")
         assert t.shows("Create Space") && t.draft().is_empty()
         t.tap("Cancel")
-        assert t.field().contains("First message") && t.draft() == "Book the flights"
+        assert t.field().is_empty()
+        t.tap("Done")
+        assert t.field().contains("Message") && t.draft() == "Book the flights"
         assert phone_close(t.h)
     }
 }
@@ -205,11 +223,11 @@ test "a diff that names a file from the repo's folder is about the same file" {
     assert far.files() == ["/w/a/deploy.toml", "/w/b/deploy.toml", "deploy.toml"]
 }
 
-test "a small chip leaves out Claude under Claude Code" {
+test "a pill leaves out Claude next to the mark of Claude Code" {
     let a = App.restore("")
     assert a.receive(TEAM.replace("\"default_model\":\"opus\"", "\"default_model\":\"Claude Sonnet 4.6\""))
     let models = model_choices(a, "claude-code", "linux")
-    assert models[0].called(true) == "Sonnet 4.6" && models[0].called(false) == "Default (Claude Sonnet 4.6)"
+    assert models[0].name == "Default (Claude Sonnet 4.6)" && brief_model("claude-code", usual_model(a, "claude-code", "linux")) == "Sonnet 4.6"
     assert brief_model("claude-code", "Claude Opus 5.6") == "Opus 5.6"
     // Another agent doesn't say whose model it is.
     assert brief_model("opencode", "Claude Opus 5.6") == "Claude Opus 5.6"
@@ -250,14 +268,11 @@ test "a finger that pulls the conversation down puts the keyboard away" {
     }
 }
 
-test "a small chip says the usual model by its own name" {
+test "a pill says the usual model by its own name, and the agent where nobody knows it" {
     let a = App.restore("")
     assert a.receive(TEAM)
-    let models = model_choices(a, "claude-code", "linux")
-    assert models[0].called(true) == "Opus" && models[0].called(false) == "Default (Opus)"
-    // One that was picked is called the same everywhere, and so is a default nobody knows.
-    assert models[1].called(true) == "Opus" && models[1].called(false) == "Opus"
-    assert model_choices(a, "nobody", "linux")[0].called(true) == "Default"
+    assert model_choices(a, "claude-code", "linux")[0].name == "Default (Opus)" && usual_model(a, "claude-code", "linux") == "Opus"
+    assert model_choices(a, "nobody", "linux")[0].name == "Default" && usual_model(a, "nobody", "linux").is_empty()
 }
 
 test "the buttons of a card are dim until they take taps" {

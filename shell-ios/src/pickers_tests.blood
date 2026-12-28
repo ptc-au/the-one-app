@@ -25,7 +25,7 @@ test "the sheet for models has every agent with its mark, and a search over all 
         let t = Host.agents()
         t.tap("New thread")
         t.tap("Model")
-        assert phone_sheets(t.h) == 2 && t.field().is_empty() && t.url().is_empty()
+        assert phone_sheets(t.h) == 1 && t.field().is_empty() && t.url().is_empty()
         for mark in ["claude", "codex", "antigravity", "opencode"] { assert t.has_icon("one-provider-$mark", "native") }
         for name in ["Claude Opus 5.6", "GPT X", "Gemini Pro", "Zen 6", "23 more"] { assert t.shows(name) }
         assert t.top("Claude Opus 5.6") < t.top("GPT X") && t.top("GPT X") < t.top("Gemini Pro") && t.top("Gemini Pro") < t.top("Zen 6")
@@ -45,27 +45,13 @@ test "the sheet for models has every agent with its mark, and a search over all 
         assert t.shows("GPT X")
         // Another agent's model brings its agent along, and the message is as it was.
         t.tap("GPT X")
-        assert t.value("Agent") == "Codex" && t.value("Model") == "GPT X" && t.field().contains("First message")
+        assert t.value("Model") == "GPT X, Codex" && t.field().contains("Message")
         // What was typed there is gone the next time, and it was never the search of the first page.
         t.tap("Model")
         assert t.typed("Search models").is_empty() && t.shows("Gemini Pro")
         t.tap("Cancel")
-        assert t.shows("Start thread") && t.value("Model") == "GPT X"
+        assert t.shows("Send") && t.value("Model") == "GPT X, Codex"
         assert phone_close(t.h)
-    }
-}
-
-test "Effort is right next to Model, also with three in a row" {
-    provide { ui.WindowHost } {
-        for w in [390i32, 700] {
-            let t = Host.agents()
-            t.send(ui.engine.EV_RESIZE, w * 16, 1000 * 16, "")
-            t.tap("New thread")
-            let (x, y, wide, _) = t.place("Model")
-            let (x2, y2, _, _) = t.place("Effort")
-            assert y == y2 && std.f32.abs(x2 - x - wide - 8.0) < 0.5
-            assert phone_close(t.h)
-        }
     }
 }
 
@@ -97,6 +83,7 @@ test "each agent keeps its own model and effort for a new thread" {
     provide { ui.WindowHost } {
         let t = Host.agents()
         t.tap("New thread")
+        t.tap("Thread settings")
         t.takes("Model", "Claude Opus 5.6")
         t.takes("Effort", "High")
         t.takes("Agent", "Codex")
@@ -107,14 +94,18 @@ test "each agent keeps its own model and effort for a new thread" {
         assert t.value("Model") == "Claude Opus 5.6" && t.value("Effort") == "High"
         t.takes("Agent", "Codex")
         assert t.value("Model") == "GPT X" && t.value("Effort") == "Low"
-        // It is still so after a restart. A model that is gone since is left out.
+        // It is still so after a restart, which leaves the page as it was. A model that is gone since is left out.
         let saved = t.saved()
         let again = Host.agents(saved)
-        again.tap("New thread")
+        again.tap("Thread settings")
+        assert again.value("Agent") == "Codex" && again.value("Model") == "GPT X" && again.value("Effort") == "Low"
+        again.takes("Agent", "Claude Code")
         assert again.value("Agent") == "Claude Code" && again.value("Model") == "Claude Opus 5.6" && again.value("Effort") == "High"
-        again.tap("Cancel")
+        again.tap("Done")
+        again.tap("Back")
         assert again.world(agents().replace("\"opus\"", "\"opus-2\""))
         again.tap("New thread")
+        again.tap("Thread settings")
         assert again.value("Model") == "Default (Claude Opus 5.6)"
         // The default takes it back.
         again.takes("Agent", "Codex")

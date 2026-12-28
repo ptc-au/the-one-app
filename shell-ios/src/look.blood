@@ -243,10 +243,10 @@ pub fn press(mut v: ui.View<Msg>, label: str, look: ui.Style, flags: u8, move ms
     if flags != 0 { v.describe(flags, "") }
 }
 
-pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move msg: Msg, rgb: u32 = T1, size: f32 = 20.0) {
+pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move msg: Msg, rgb: u32 = T1, size: f32 = 20.0, on: bool = true) {
     v.stack(key, ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-        press(mut v, label, ui.Style { radius: 22.0, pressed_bg: .Some(tone(SEL)) }, 0, move msg)
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", name, size, rgb) } }
+        press(mut v, label, ui.Style { radius: 22.0, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", name, size, if on { rgb } else { EDGE }) } }
     }
 }
 

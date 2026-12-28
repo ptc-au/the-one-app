@@ -87,10 +87,9 @@ const KNOCK_MOST: f32 = 180.0
 /// What a page that coasts loses of its speed for each point it moves, which is what `kCoastKeeps` in the host comes to.
 const COAST_DRAG: f32 = 2.0134
 
-/// How many sheets are on each other, and how many pages. A thread that starts is a page already, which the thread
-/// itself takes the place of.
+/// How many sheets are on each other, and how many pages. The page of a new thread becomes that of the thread, so nothing moves then.
 @derive(Copy) struct Depth { sheets: u64, pages: u64 }
-fn App.depth(a: App) -> Depth { Depth { sheets: if a.sheet == .Closed { 0 } else if a.below() != .Closed { 2 } else { 1 }, pages: a.trail.len() + (if a.starting { 1u64 } else { 0u64 }) } }
+fn App.depth(a: App) -> Depth { Depth { sheets: if a.sheet == .Closed { 0 } else if a.below() != .Closed { 2 } else { 1 }, pages: a.trail.len() } }
 
 /// Which way the pages move from `was` to what is open now, or 0. A sheet lies over the pages, so it goes first.
 fn App.way_from(a: App, was: Depth) -> u32 {
@@ -211,7 +210,7 @@ fn Phone.let_up(mut p: Phone, host: u64, typing: Field) needs { ui.WindowHost } 
 
 /// Scrolls a page until the field that is typed in shows. A search stands over its list, and so does a composer under its conversation.
 fn Phone.show_field(mut p: Phone) -> bool {
-    if p.app.typing.seeks() || (p.app.sheet == .Closed && p.app.here() == .Thread) { return false }
+    if p.app.typing.seeks() || (p.app.sheet == .Closed && (p.app.here() == .Thread || p.app.here() == .New)) { return false }
     let .Some(at) = p.surface.window.surface(FIELD_SLOT) else { return false }
     let .Some(i) = p.talk() else { return false }
     let (top, end) = (at.rect.y, at.rect.y + at.rect.h)
@@ -243,8 +242,8 @@ fn Phone.coasts(p: Phone, x: f32, y: f32) -> bool {
     at >= from && at < p.surface.window.slab.v.decl.end[from].to_u64()
 }
 
-/// Whether a conversation is on screen, with no sheet over it.
-fn App.chatting(a: App) -> bool { !a.peek && a.sheet == .Closed && !a.starting && a.current() is .Some(_) }
+/// Whether a conversation is on screen, also one that has yet to begin, with no sheet over it.
+fn App.chatting(a: App) -> bool { !a.peek && a.sheet == .Closed && (a.here() == .New || a.current() is .Some(_)) }
 
 /// Whether the finger is on the messages, and not on the composer or a card under them.
 fn Phone.on_chat(p: Phone) -> bool {
@@ -256,7 +255,7 @@ fn Phone.on_chat(p: Phone) -> bool {
 fn Phone.scrolled_to(p: Phone) -> f32 { match p.talk() { .Some(i) => p.surface.window.scroll_of(p.surface.window.slab.out.hits[i].id), .None => 0.0 } }
 
 /// Whether pulling the page down looks for news.
-fn App.pulls(a: App) -> bool { a.sheet == .Closed && !a.starting && !a.peek && (a.here() == .Root || a.here() == .Workspace) }
+fn App.pulls(a: App) -> bool { a.sheet == .Closed && !a.peek && (a.here() == .Root || a.here() == .Workspace) }
 
 /// The finger let go of the list, which goes back to its place; see `Phone.pull_back`.
 fn Phone.let_go(mut p: Phone, t_ns: u64) {
@@ -311,7 +310,8 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
     if y < page.y || y >= page.y + page.h || !p.app.swiped.is_empty() || p.on_float(x, y) { return .None }
     let keys: Vec<str> = []
-    if p.app.current() is .Some(at) { for m in p.app.world.threads[at].messages { keys.push(m.id.clone()) }; for k in 0..p.app.pending.len() { keys.push("pending-$k") } }
+    if p.app.current() is .Some(at) { for m in p.app.world.threads[at].messages { keys.push(m.id.clone()) }; for k in 0..p.app.on_way(p.app.world.threads[at]).len() { keys.push("pending-$k") } }
+    else if p.app.here() == .New { for k in 0..p.app.on_way(p.app.new_thread()).len() { keys.push("pending-$k") } }
     for s in p.surface.window.slab.shown.surfaces {
         if !inside(s.rect, x, y) { continue }
         for key in keys { if hold_slot(key) == s.slot_id && p.app.pages.get_view(key) is .Some(found) { return .Some(.Message { text: found.source.clone(), manner: found.manner, at: seen_of(s.rect, ui.Rect.new(page.x, page.y + 8.0, page.w, page.h - 16.0)) }) } }
@@ -558,7 +558,7 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
         p.field_text = text.clone()
         p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Prompt => .Start, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .ThingName | .ThingPlace => .MakeThing, .JoinName => .Type { field: .JoinEmail }, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Reply => .Reply, .Person => .AddPerson, .Server | .Token | .JoinEmail => .SignIn, .ThingName | .ThingPlace => .MakeThing, .JoinName => .Type { field: .JoinEmail }, .Space => if p.app.sheet == .SpaceSettings { .RenameSpace } else { .NewWorkspace }, _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -620,7 +620,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .ThingName => "thing-name", .ThingPlace => "thing-place", .Find => "find", _ => "search" }
+    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .ThingName => "thing-name", .ThingPlace => "thing-place", .Find => "find", _ => "search" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -667,7 +667,10 @@ pub fn phone_set_world(handle: u64, json: [u8]) -> bool {
     let same = text == p.app.seen
     let (depth, held) = (p.app.depth(), p.app.peek)
     let left = p.scroll_left()
+    let fresh = p.app.here() == .New
     let taken = p.app.receive(text)
+    // The new thread is there now. Its message goes on in the host's text view, with its caret and what isn't a word yet.
+    if fresh && p.app.here() == .Thread && p.app.thread == p.app.born && p.app.typing == .Draft && p.field_for.is_empty() { p.field_for = p.app.thread.clone() }
     if p.app.grew { p.app.grew = false; p.hold_end = .Some(left) }
     if p.app.swiped.is_empty() { p.row_to = .None }
     // What opens by itself moves in too, and so does a sheet that is done. A finger slid away what closes otherwise, or it is gone.
@@ -702,7 +705,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .ThingName => ("line", "Name"), .ThingPlace => ("url", p.app.place_hint()), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .ThingName => ("line", "Name"), .ThingPlace => ("url", p.app.place_hint()), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
