@@ -597,7 +597,7 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
         p.field_text = text.clone()
         p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => if p.app.sheet == .NewChannel { .MakeChannel } else { .Rename }, .Secret => .SecretSave, .Reply => .Reply, .Branch => .Preview, .Server | .Token | .JoinEmail => .SignIn, .JoinName => .Type { field: .JoinEmail }, _ => .Type { field: .Nothing } }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => if p.app.sheet == .NewChannel { .MakeChannel } else { .Rename }, .Secret => .SecretSave, .Reply => .Reply, .Server | .Token | .JoinEmail => .SignIn, .JoinName => .Type { field: .JoinEmail }, _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -743,7 +743,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
         let (hint, dots) = p.app.input_now()
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Channel name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Branch => ("url", "Branch"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Channel name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

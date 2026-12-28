@@ -422,7 +422,10 @@ priv fn call_running(app: AppServer, v: Viewer, key: str, app_id: str, widget_id
         input = merge_objects(input, object_of("{\"now\":${quoted(local_time(app.utc_offset_minutes()))}}"))
     } else {
         for a in w.apps { if a.id == app_id { path = a.item.app.worker.clone(); screen = a.item.app.entry.clone() } }
-        if path.is_empty() && screen.is_empty() { fail not_found("${key} has no app '${app_id}' with tools") }
+        if path.is_empty() && screen.is_empty() {
+            for a in one.core.plugins.evaluate_as(view, one.core.plugins.Authority.of_compiler()).apps { if a.id == app_id { fail forbidden(who_may_use(a.item.app, now.pin.group)) } }
+            fail not_found("${key} has no app '${app_id}' with tools")
+        }
     }
     let tools = module_in(scope, path)
     if !app_id.is_empty() && (method == "ui_open" || method == "ui_draw" || method == "ui_on") {
@@ -430,6 +433,14 @@ priv fn call_running(app: AppServer, v: Viewer, key: str, app_id: str, widget_id
         return run_screen(drawn, method, input, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, is_automation) })?
     }
     app.run_tool(tools, v, group_id, now, method, input.encode(), is_automation)?
+}
+
+/// What someone reads who can't use this app.
+priv fn who_may_use(app: one.core.plugins.App, group: str) -> str {
+    match app.access {
+        .Groups { names } => "'${app.name}' is only for members of ${std.text.join(names, ", ")}",
+        _ => "'${app.name}' is only for admins of ${group}",
+    }
 }
 
 /// Runs `method` of the code of an app or a widget, for `v`.

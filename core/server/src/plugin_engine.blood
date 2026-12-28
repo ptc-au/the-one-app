@@ -280,7 +280,8 @@ priv fn prepare(
     if !view.faults.is_empty() { fail engine_fault(pin, "", "", view.faults[0].error) }
     let info = engine.info(found, data_dir, pin) catch { e => fail engine_fault(pin, one.core.plugins.PLUGIN_FILE, "", e.describe()) }
     // What can't be read is a fault of the file already, and the others still count.
-    let w = one.core.plugins.evaluate_federated(view)
+    // Apps for admins are compiled too. `call_running` checks who may use them.
+    let w = one.core.plugins.evaluate_as(view, one.core.plugins.Authority.of_compiler())
     let paths: Vec<str> = []
     for a in w.apps { if a.item.app.target == one.core.plugins.CORE_TARGET && !a.item.app.worker.is_empty() && !paths.contains(a.item.app.worker) { paths.push(a.item.app.worker.clone()) } }
     for x in w.widgets { if !paths.contains(x.item.entry) { paths.push(x.item.entry.clone()) } }

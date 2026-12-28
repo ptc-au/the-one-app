@@ -20,10 +20,10 @@ const PILL: f32 = 44.0
 /// How high the name of the Group is.
 fn App.pill_h(a: App) -> f32 { PILL * std.num.clamp(a.text_scale, 1.0, BAR_MOST) }
 
-/// A page of a Group's Home, or the Dock, while someone arranges it. The server takes one of them at a time, so once something is
-/// changed on the page the Dock waits, and the other way around.
-@derive(Eq) pub struct Editing { group: str, index: u64, is_new: bool = false, items: Vec<Tile>, items_was: Vec<Tile>, dock: Vec<Tile>, dock_was: Vec<Tile> }
-fn Editing.moved_page(e: Editing) -> bool { e.items != e.items_was }
+/// All pages of a Group's Home and the Dock, while someone arranges them. The last page is a new one, unless there are `HOME_PAGES`
+/// already. `had` is how many the server has.
+@derive(Eq) pub struct Editing { group: str, had: u64, pages: Vec<HomePage>, pages_were: Vec<HomePage>, dock: Vec<Tile>, dock_was: Vec<Tile> }
+fn Editing.moved_page(e: Editing) -> bool { e.pages != e.pages_were }
 fn Editing.moved_dock(e: Editing) -> bool { e.dock != e.dock_was }
 
 /// What a widget showed last, when it was asked for that, and why it couldn't be had.
@@ -39,16 +39,13 @@ pub fn App.is_locked(a: App) -> bool { match a.group_ix() { .Some(i) => a.world.
 fn App.own_pages(a: App) -> Vec<u64> { let out = [i for i in 0..a.world.pages.len() if a.world.pages[i].group == a.group]; out.sort_by(|x, y| a.world.pages[x].index.cmp(a.world.pages[y].index)); out }
 
 /// How many pages there are to turn to. The last one is the App Library, or an empty page while someone arranges them.
-fn App.home_pages(a: App) -> u64 {
-    let n = a.own_pages().len()
-    if a.editing is .Some(_) && n >= HOME_PAGES { n } else { n + 1 }
-}
+fn App.home_pages(a: App) -> u64 { match a.editing { .Some(e) => e.pages.len(), .None => a.own_pages().len() + 1 } }
 fn App.page_of(a: App, count: u64) -> u64 { std.num.min(a.page, count - std.num.min(count, 1)) }
 
 /// What is on page `n`, or `.None` for the App Library.
 fn App.page_items(a: App, n: u64) -> Option<Vec<Tile>> {
+    if a.editing is .Some(e) { return if n < e.pages.len() { .Some(e.pages[n].items.clone()) } else { .None } }
     let own = a.own_pages()
-    if a.editing is .Some(e) { if n == a.page_of(own.len() + 1) { return .Some(e.items.clone()) } }
     if n < own.len() { .Some(a.world.pages[own[n]].items.clone()) } else { .None }
 }
 
@@ -87,11 +84,7 @@ fn App.turn_page(mut a: App, on: bool) {
     let count = a.home_pages()
     let now = a.page_of(count)
     if if on { now + 1 >= count } else { now == 0 } { return }
-    if a.editing is .Some(e) {
-        if e.moved_page() || e.moved_dock() { a.tell("Tap Done before you go to another page", .App); return }
-    }
     a.page = if on { now + 1 } else { now - 1 }
-    if a.editing is .Some(_) { a.begin_edit() }
     // It comes in from the side; see `Phone.page_on`.
     a.page_x += if on { a.w } else { -a.w }
     a.page_goes = true
@@ -100,49 +93,80 @@ fn App.turn_page(mut a: App, on: bool) {
 // --- Arranging it ---
 
 fn App.begin_edit(mut a: App) {
-    let own = a.own_pages()
-    if a.is_locked() || a.link != .Live || a.doing(HOME_KEY) || own.len() >= HOME_PAGES + 1 { return }
+    if a.is_locked() || a.link != .Live || a.doing(HOME_KEY) { return }
+    let pages = [a.world.pages[i].clone() for i in a.own_pages()]
+    let had = pages.len()
     // The App Library can't be arranged, so from there it is the last page.
-    if a.editing is .None && a.page >= own.len() { a.page = own.len() - std.num.min(own.len(), 1) }
-    let is_new = a.page >= own.len()
-    let items: Vec<Tile> = if is_new { [] } else { a.world.pages[own[a.page]].items.clone() }
-    let index = if is_new { own.len() } else { a.world.pages[own[a.page]].index }
-    a.editing = .Some(Editing { group: a.group.clone(), index, is_new, items: items.clone(), items_was: items, dock: a.world.dock.clone(), dock_was: a.world.dock.clone() })
+    if a.page >= had { a.page = had - std.num.min(had, 1) }
+    if had < HOME_PAGES { pages.push(HomePage { group: a.group.clone(), index: had, title: "", items: [] }) }
+    a.editing = .Some(Editing { group: a.group.clone(), had, pages: pages.clone(), pages_were: pages, dock: a.world.dock.clone(), dock_was: a.world.dock.clone() })
 }
 
-/// Saves what was arranged, all in one commit. Nothing goes to the server when it is as it was.
+/// What the server has to change, in the order it does that. A page goes when it was emptied, but one always stays. Pages go from the
+/// last to the first, so that the ones before keep their place.
+fn Editing.edits(e: Editing) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.moved_dock() { out.push("{\"SetDock\":{\"ids\":${list_of([t.id.clone() for t in e.dock])}}}") }
+    let gone = e.emptied()
+    for i in 0..e.pages.len() {
+        let p = e.pages[i]
+        if p == e.pages_were[i] || gone.contains(i) { continue }
+        out.push("{\"${if i < e.had { "SetPage" } else { "AddPage" }}\":{\"index\":${p.index},\"page\":${page_json(p.title, p.items)}}}")
+    }
+    for k in 0..gone.len() { out.push("{\"RemovePage\":{\"index\":${e.pages[gone[gone.len() - 1 - k]].index}}}") }
+    out
+}
+/// The places of the pages that go.
+fn Editing.emptied(e: Editing) -> Vec<u64> {
+    let gone = [i for i in 0..e.had if e.pages[i].items.is_empty() && !e.pages_were[i].items.is_empty()]
+    if gone.len() == e.had && !e.pages.any({ p => !p.items.is_empty() }) { [i for i in gone if i > 0] } else { gone }
+}
+
+/// Saves all that was arranged in one commit. Nothing goes to the server when it is as it was.
 fn App.end_edit(mut a: App) {
     let .Some(e) = a.editing.clone() else { return }
-    let edit = if e.moved_dock() { "{\"SetDock\":{\"ids\":${list_of([t.id.clone() for t in e.dock])}}}" }
-        else if !e.moved_page() { "" }
-        else if e.is_new { "{\"AddPage\":{\"index\":${e.index},\"page\":${page_json("", e.items)}}}" }
-        else if e.items.is_empty() && a.own_pages().len() > 1 { "{\"RemovePage\":{\"index\":${e.index}}}" }
-        else { "{\"SetPage\":{\"index\":${e.index},\"page\":${page_json(a.page_title(e), e.items)}}}" }
-    if edit.is_empty() { a.editing = .None; return }
-    if !a.act(HOME_KEY, "POST", "$HOME/edit", "{\"group\":${quoted(if e.moved_dock() { YOU.clone() } else { e.group.clone() })},\"edit\":$edit}") { return }
+    let edits = e.edits()
+    if edits.is_empty() { a.editing = .None; return }
+    if !a.act(HOME_KEY, "POST", "$HOME/edit", "{\"group\":${quoted(if e.moved_dock() { YOU.clone() } else { e.group.clone() })},\"edits\":[${std.text.join(edits, ",")}]}") { return }
     // The screen has it at once, and the answer says what the server made of it.
     if e.moved_dock() { a.world.dock = e.dock.clone() }
-    else if e.is_new { a.world.pages.push(HomePage { group: e.group.clone(), index: e.index, title: "", items: e.items.clone() }) }
-    else if e.items.is_empty() && a.own_pages().len() > 1 { a.world.pages.retain(|p| p.group != e.group || p.index != e.index) }
-    else { for p in mut a.world.pages { if p.group == e.group && p.index == e.index { p.items = e.items.clone() } } }
+    if e.moved_page() {
+        let gone = e.emptied()
+        a.world.pages.retain(|p| p.group != e.group)
+        let count: u64 = 0
+        for i in 0..e.pages.len() {
+            if gone.contains(i) || (i >= e.had && e.pages[i].items.is_empty()) { continue }
+            a.world.pages.push(HomePage { index: count, ..e.pages[i].clone() })
+            count += 1
+        }
+        a.page -= [i for i in gone if i < a.page].len()
+    }
     a.saved_home = .Some(e)
     a.editing = .None
     a.settle_home()
 }
 const HOME_KEY: str = "home"
 
-fn App.page_title(a: App, e: Editing) -> str { for p in a.world.pages { if p.group == e.group && p.index == e.index { return p.title.clone() } }; "" }
 fn page_json(title: str, items: Vec<Tile>) -> str {
     let rows = [if t.is_widget { "{\"Widget\":{\"id\":${quoted(t.id)},\"size\":\"${match t.size { "large" => "Large", "medium" => "Medium", _ => "Small" }}\"}}" } else { "{\"App\":{\"id\":${quoted(t.id)}}}" } for t in items]
     "{\"title\":${quoted(title)},\"items\":[${std.text.join(rows, ",")}]}"
 }
 
-/// Whether the Dock, or else the page, can be changed now. The other one has to be saved first.
+/// Whether the Dock, or else the page, can be changed now. The Dock is on the Home of "You", so with the pages of another Group it would be
+/// two commits, and the other one has to be saved first.
 fn App.may_edit(mut a: App, dock: bool) -> bool {
     let .Some(e) = a.editing else { return false }
+    if e.group == YOU { return true }
     if dock && e.moved_page() { a.tell("Tap Done before you change the Dock", .App); return false }
     if !dock && e.moved_dock() { a.tell("Tap Done before you change the page", .App); return false }
     true
+}
+
+/// What is on the page that is being arranged.
+fn App.edited(a: App) -> Vec<Tile> { a.page_items(a.page_of(a.home_pages())) ?? [] }
+fn App.set_edited(mut a: App, items: Vec<Tile>) {
+    let at = a.page_of(a.home_pages())
+    a.edit { mut e => e.pages[at].items = items.clone() }
 }
 
 fn App.edit(mut a: App, change: |mut Editing| -> ()) {
@@ -157,11 +181,11 @@ fn moved(items: Vec<Tile>, at: u64, to: u64) -> Vec<Tile> {
     let out = [items[i].clone() for i in 0..items.len() if i != at]
     [if i == to { items[at].clone() } else { out[if i > to { i - 1 } else { i }].clone() } for i in 0..items.len()]
 }
-fn App.move_tile(mut a: App, at: u64, to: u64) { if a.may_edit(false) { a.edit { mut e => e.items = moved(e.items, at, to) } } }
+fn App.move_tile(mut a: App, at: u64, to: u64) { if a.may_edit(false) { a.set_edited(moved(a.edited(), at, to)) } }
 fn App.move_dock(mut a: App, at: u64, to: u64) { if a.may_edit(true) { a.edit { mut e => e.dock = moved(e.dock, at, to) } } }
-fn App.drop_tile(mut a: App, at: u64) { if a.may_edit(false) { a.edit { mut e => e.items = [e.items[i].clone() for i in 0..e.items.len() if i != at] } } }
+fn App.drop_tile(mut a: App, at: u64) { if a.may_edit(false) { let was = a.edited(); a.set_edited([was[i].clone() for i in 0..was.len() if i != at]) } }
 fn App.drop_dock(mut a: App, at: u64) { if a.may_edit(true) { a.edit { mut e => e.dock = [e.dock[i].clone() for i in 0..e.dock.len() if i != at] } } }
-fn App.size_tile(mut a: App, at: u64, size: str) { if a.may_edit(false) { a.edit { mut e => if at < e.items.len() { e.items[at].size = size.clone() } } } }
+fn App.size_tile(mut a: App, at: u64, size: str) { if a.may_edit(false) { let items = a.edited(); if at < items.len() { items[at].size = size.clone(); a.set_edited(items) } } }
 
 /// Puts an app on the page, or a widget when there is a size.
 fn App.add_tile(mut a: App, id: str, size: str) {
@@ -169,7 +193,8 @@ fn App.add_tile(mut a: App, id: str, size: str) {
     let tile: Option<Tile> = if size.is_empty() { a.world.app(id) } else { .None }
     for k in a.world.widgets { if !size.is_empty() && k.id == id { tile = .Some(Tile { is_widget: true, id: id.clone(), from: k.from.clone(), name: k.name.clone(), size: size.clone() }) } }
     let .Some(t) = tile else { return }
-    a.edit { mut e => if e.items.len() < HOME_ITEMS { e.items.push(t.clone()) } }
+    let items = a.edited()
+    if items.len() < HOME_ITEMS { items.push(t.clone()); a.set_edited(items) }
     a.back()
 }
 fn App.add_dock(mut a: App, id: str) {
@@ -181,13 +206,13 @@ fn App.add_dock(mut a: App, id: str) {
 
 /// What can be done with something on the page while it is arranged. It is all there without dragging too.
 fn App.tile_menu(mut a: App, at: u64) {
-    let .Some(e) = a.editing.clone() else { return }
-    if at >= e.items.len() { return }
-    let t = e.items[at]
+    let there = a.edited()
+    if a.editing is .None || at >= there.len() { return }
+    let t = there[at]
     let items: Vec<Item> = []
     if t.is_widget { for k in a.world.widgets { if k.id == t.id { for s in k.sizes { items.push(Item { label: plain_words(s), symbol: size_symbol(s), msg: .SizeTile { at, size: s.clone() }, on: s == t.size }) } } } }
     if at > 0 { items.push(Item { label: "Move back", symbol: "arrow.left", msg: .MoveTile { at, to: at - 1 }, apart: t.is_widget }) }
-    if at + 1 < e.items.len() { items.push(Item { label: "Move forward", symbol: "arrow.right", msg: .MoveTile { at, to: at + 1 }, apart: t.is_widget && at == 0 }) }
+    if at + 1 < there.len() { items.push(Item { label: "Move forward", symbol: "arrow.right", msg: .MoveTile { at, to: at + 1 }, apart: t.is_widget && at == 0 }) }
     items.push(Item { label: "Remove from Home", symbol: "minus.circle", msg: .DropTile { at }, danger: true })
     a.menu(tile_name(t), .None, items, .None, .None)
 }
@@ -451,7 +476,7 @@ fn few_lines(mut v: ui.View<Msg>, key: str, s: str, room: f32, most: u64, rgb: u
 /// Every app, and for a page every widget in each of its sizes.
 fn add_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
-    let there: Vec<str> = match a.editing { .Some(e) => [t.id.clone() for t in (if a.to_dock { e.dock } else { e.items }) if !t.is_widget], .None => [] }
+    let there: Vec<str> = match a.editing { .Some(e) => [t.id.clone() for t in (if a.to_dock { e.dock.clone() } else { a.edited() }) if !t.is_widget], .None => [] }
     sheet_head(a, mut v, if a.to_dock { "Add to Dock" } else { "Add to Home" }, "", Act { word: "Done", msg: .Back })
     find_field(a, mut v, if a.to_dock { "Search apps" } else { "Search apps and widgets" }, w)
     v.scroll("add", list_box(a)) { mut v =>

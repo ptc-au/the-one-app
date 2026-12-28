@@ -47,36 +47,55 @@ test "Plugins are under their Groups with where they are, how they stand and wha
     }
 }
 
-test "a pull request is looked at before it is merged, and just what was looked at is" {
+test "a pull request is picked and looked at before it is merged, and just what was looked at is" {
     provide { ui.WindowHost } {
         let t = Host.settings("Plugins")
+        t.tap("Claims")
+        assert !t.wants().any({ x => x.ends_with("/prs") })
+        t.tap("Back")
         t.tap("Personal")
-        assert t.disabled("Preview") && t.disabled("Merge PR")
-        t.tap("Branch")
-        t.write("new-home")
-        assert t.disabled("Merge PR")
+        assert t.wants().contains(PULLS) && t.says("Loading…") && !t.shows("Preview")
+        assert t.reads(PULLS, AT_PULLS) && t.disabled("Preview") && t.disabled("Merge PR")
+        t.tap("#12 Add Mail to Home")
+        assert t.chosen("#12 Add Mail to Home") && !t.chosen("fix-typo") && t.disabled("Merge PR")
         t.tap("Preview")
         assert t.asked() == "preview/You/sam/personal POST /api/plugins/preview {\"group\":\"You\",\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\"}"
         t.frame()
         assert t.disabled("Loading…")
         t.answers("preview/You/sam/personal", "{\"group\":\"You\",\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\",\"commit\":\"4444444dddd\",\"home\":$AT_HOME}")
         assert t.says("Home at 4444444") && t.says("Mail") && !t.disabled("Merge PR")
-        // Another branch hasn't been looked at.
-        t.tap("Branch")
-        t.write("other")
-        assert t.disabled("Merge PR")
-        t.write("new-home")
+        // Another one hasn't been looked at.
+        t.tap("fix-typo")
+        assert t.chosen("fix-typo") && !t.chosen("#12 Add Mail to Home") && t.disabled("Merge PR")
+        t.tap("#12 Add Mail to Home")
         t.tap("Merge PR")
         assert t.is_quiet()
         t.yes("Merge 'new-home'?", "Merge")
-        assert t.asked() == "merge/You/sam/personal POST /api/plugins/merge {\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\",\"commit\":\"4444444dddd\"}" && t.is_quiet()
+        assert t.asked() == "merge/You/sam/personal POST /api/plugins/merge {\"owner\":\"sam\",\"repo\":\"personal\",\"branch\":\"new-home\",\"commit\":\"4444444dddd\",\"title\":\"Add Mail to Home\",\"number\":\"12\"}" && t.is_quiet()
         t.refuses("merge/You/sam/personal", "The branch moved on")
         assert t.says("The branch moved on") && !t.disabled("Merge PR")
         t.tap("Merge PR")
         t.yes("Merge 'new-home'?", "Merge")
         let _ = t.asked()
         t.answers("merge/You/sam/personal")
-        assert t.url() == REREAD_URL && t.disabled("Merge PR") && t.typed("Branch").is_empty()
+        assert t.url() == REREAD_URL && t.disabled("Merge PR") && !t.chosen("#12 Add Mail to Home")
+    }
+}
+
+test "a branch of a repo without numbers is merged by its name, and why there are no pull requests is said" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Plugins")
+        t.tap("Personal")
+        assert t.world("{\"host\":{\"read\":{\"path\":\"$PULLS\",\"error\":\"GitHub didn't answer\"}}}") && t.says("GitHub didn't answer")
+        assert t.reads(PULLS, "{\"prs\":[]}") && t.says("No open pull requests") && !t.says("GitHub didn't answer")
+        assert t.reads(PULLS, AT_PULLS)
+        t.tap("fix-typo")
+        t.tap("Preview")
+        assert t.asked().ends_with("\"branch\":\"fix-typo\"}")
+        t.answers("preview/You/sam/personal", "{\"branch\":\"fix-typo\",\"commit\":\"5555555eeee\",\"home\":$AT_HOME}")
+        t.tap("Merge PR")
+        t.yes("Merge 'fix-typo'?", "Merge")
+        assert t.asked().ends_with("\"branch\":\"fix-typo\",\"commit\":\"5555555eeee\",\"title\":\"Fix the name\",\"number\":\"fix-typo\"}")
     }
 }
 
@@ -165,11 +184,14 @@ test "what new channels start with is one agent, model, effort and access" {
     }
 }
 
-test "Groups say who is in them and which can't be changed" {
+test "Groups say who is in them and which can't be changed, also those without a Home" {
     provide { ui.WindowHost } {
         let t = Host.settings("Groups")
-        assert t.says("You") && t.says("Family") && t.says("PTC") && t.written("Read only") == 1 && t.says("Priya") && t.says("Admin")
-        assert t.has_icon("lock.fill", "${T2}")
+        assert t.wants().contains(GROUPS) && !t.wants().contains(PLUGINS) && t.says("Loading…")
+        assert t.reads(GROUPS, AT_GROUPS)
+        assert t.says("You") && t.says("PTC") && t.says("Staff") && t.written("Read only") == 1 && t.says("Priya") && t.written("Admin") == 2 && t.written("Member") == 2
+        // Someone without a name goes by their email address.
+        assert t.says("lee@example.com") && t.has_icon("lock.fill", "${T2}")
     }
 }
 

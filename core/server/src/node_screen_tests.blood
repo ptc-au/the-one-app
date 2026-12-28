@@ -18,38 +18,32 @@ priv fn screen_event(token: str, app: str, state: str, event: str) -> std.json.V
 /// The event as the iPhone sends it, with every field.
 priv fn phone_event(kind: str, id: str, text: str = "") -> str { "{\"kind\":${quoted(kind)},\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":false,\"result\":null}" }
 
-/// A list over the tools of `starters/one-tasks`, and a screen that never stops asking.
-priv const TASKS_SCREEN: str = r#"
-@derive(std.Json)
-pub struct State { titles: Vec<str> = [], draft: str = "", why: str = "" }
-
-@derive(std.Json)
-struct Task { title: str }
-@derive(std.Json)
-struct Tasks { tasks: Vec<Task> }
-
-pub fn open(_init: str) -> State { State {} }
-
-pub fn draw(s: State) -> UiNode {
-    let rows: Vec<UiNode> = [.Text { text: t.clone() } for t in s.titles]
-    .Col { children: [.Input { id: "draft", value: s.draft.clone() }, .Button { id: "add", label: "Add" }, .List { children: rows }, .Text { text: s.why.clone(), tone: .Bad }] }
+/// Opens the screen of an app and tells it that it's open. Gives the state after its first calls.
+priv fn open_screen(token: str, app: str) -> std.json.Value needs { http.App } {
+    let opened = screen_call(token, app, "ui_open", "{}")
+    assert opened.status == 200
+    let blank = screen_call(token, app, "ui_draw", result_of(opened))
+    assert blank.status == 200 && result_of(blank).starts_with("{\"Col\":")
+    let ready = screen_event(token, app, result_of(opened), phone_event("Open", ""))
+    assert raw_at(ready, "calls", "") == "[]"
+    ready
 }
 
-pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
-    match event.kind {
-        .Open => return [UiCall { method: "list" }],
-        .Press => return [UiCall { method: "add", input: "{\"title\":${std.json.encode<str>(s.draft)}}" }],
-        .Input => s.draft = event.text.clone(),
-        .Failed => s.why = event.text.clone(),
-        .Result => {
-            if event.id == "add" { s.draft = ""; s.why = ""; return [UiCall { method: "list" }] }
-            s.titles = [t.title.clone() for t in (std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }).tasks]
-        },
-        .Toggle => (),
-    }
-    []
+/// What the screen shows after a button was pressed or a field was changed.
+priv fn screen_after(token: str, app: str, was: std.json.Value, kind: str, id: str, text: str = "") -> std.json.Value needs { http.App } {
+    let now = screen_event(token, app, raw_at(was, "state", "null"), phone_event(kind, id, text))
+    assert result_of(screen_call(token, app, "ui_draw", raw_at(now, "state", "null"))) == raw_at(now, "node", "")
+    now
 }
-"#
+
+priv fn screen_shows(screen: std.json.Value, text: str) -> bool { raw_at(screen, "node", "").contains(quoted(text)) }
+
+/// The id of the button that starts with `what`, such as `complete:` for `complete:1f0c`.
+priv fn screen_button(screen: std.json.Value, what: str) -> str {
+    let parts = raw_at(screen, "node", "").split("\"id\":\"${what}")
+    assert parts.len() > 1
+    "${what}${parts[1].split("\"")[0]}"
+}
 
 test "the counter opens, draws, and a press goes through its worker and back into the tree" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
@@ -110,7 +104,7 @@ test "the counter opens, draws, and a press goes through its worker and back int
     }
 }
 
-test "a screen works with the tools of the Tasks starter" {
+test "the screens of the three starters open, draw and work through their tools" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -123,24 +117,101 @@ test "a screen works with the tools of the Tasks starter" {
             provide { Routes(move app.core.share()) } {
                 let mac = start_device(owner, "Mac")?
                 let you = group_with(owner, "You", [owner.clone()])
-                add_starter(owner, you, "tasks", [
-                    ("apps/list.blood", "App { id: \"list\", name: \"List\", entry: \"apps/list/screen.blood\", worker: \"apps/tasks/worker.blood\" }"), ("apps/list/screen.blood", TASKS_SCREEN.clone()),
+                let zoe = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "zoe@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), zoe.clone()])
+                add_starter(owner, team, "tasks", [], mac)?
+                add_starter(owner, team, "automations", [], mac)?
+                add_starter(owner, team, "claims", [], mac, "ptc")?
+                assert home_faults(owner).is_empty()
+
+                let tasks = "one/tasks"
+                let t = open_screen(owner, tasks)
+                assert screen_shows(t, "Nothing to do") && screen_shows(t, "New task")
+                // A call that fails shows why, and what was typed stays.
+                let bad = screen_event(owner, tasks, raw_at(t, "state", ""), "{\"kind\":\"Failed\",\"id\":\"add\",\"text\":\"The disk is full.\"}")
+                assert screen_shows(bad, "The disk is full.")
+                t = screen_after(owner, tasks, t, "Input", "draft", "Buy \"milk\"")
+                t = screen_after(owner, tasks, t, "Press", "add")
+                assert screen_shows(t, "Buy \"milk\"") && raw_at(t, "state", "").contains("\"draft\":\"\"") && !screen_shows(t, "Nothing to do")
+                t = screen_after(owner, tasks, t, "Press", screen_button(t, "complete:"))
+                assert screen_shows(t, "Nothing to do")
+                t = screen_after(owner, tasks, t, "Press", "undo")
+                assert screen_shows(t, "Buy \"milk\"")
+                t = screen_after(owner, tasks, t, "Press", screen_button(t, "complete:"))
+                t = screen_event(owner, tasks, raw_at(t, "state", ""), "{\"kind\":\"Toggle\",\"id\":\"done\",\"on\":true}")
+                assert screen_shows(t, "Buy \"milk\"") && screen_button(t, "reopen:").len() > 7
+
+                let automations = "one/automations"
+                let a = open_screen(owner, automations)
+                assert screen_shows(a, "Every weekday at 8:00") && raw_at(a, "node", "").contains("\"id\":\"one/automations:example\"") && raw_at(a, "node", "").contains("\"on\":false")
+                a = screen_event(owner, automations, raw_at(a, "state", ""), "{\"kind\":\"Toggle\",\"id\":\"one/automations:example\",\"on\":true}")
+                assert raw_at(a, "node", "").contains("\"on\":true")
+                // Someone who isn't an admin reads why nothing changed.
+                let refused = screen_event(zoe, automations, raw_at(open_screen(zoe, automations), "state", ""), "{\"kind\":\"Toggle\",\"id\":\"one/automations:example\",\"on\":false}")
+                assert raw_at(refused, "node", "").contains("\"on\":true") && raw_at(refused, "node", "").contains("\"tone\":\"Bad\"")
+
+                let claims = "ptc/claims"
+                assert screen_shows(open_screen(zoe, claims), "Nothing to claim. Send Agent a photo of a receipt to start.")
+                assert screen_call(zoe, claims, "attach_receipt", "{\"file\":\"photo\",\"merchant\":\"Officeworks\",\"date\":\"2026-12-24\"}").status == 200
+                let c = open_screen(zoe, claims)
+                assert screen_shows(c, "Officeworks") && screen_shows(c, "24 Dec") && !screen_shows(c, "To approve")
+                c = screen_after(zoe, claims, c, "Press", screen_button(c, "edit:"))
+                c = screen_after(zoe, claims, c, "Input", "amount", "12.5x")
+                c = screen_after(zoe, claims, c, "Press", "save")
+                assert screen_shows(c, "The amount must be dollars and cents, such as 12.50.")
+                for (field, text) in [("amount", "12.50"), ("gst", "1.14"), ("category", "Office"), ("mfb", "0")] { c = screen_after(zoe, claims, c, "Input", field, text) }
+                c = screen_after(zoe, claims, c, "Press", "save")
+                assert screen_shows(c, "$$12.50") && screen_shows(c, "24 Dec, Office") && !raw_at(c, "node", "").contains("Needs ")
+                c = screen_after(zoe, claims, c, "Press", screen_button(c, "submit:"))
+                assert screen_shows(screen_after(zoe, claims, c, "Press", "sent"), "Waits to be approved")
+                let boss = screen_after(owner, claims, open_screen(owner, claims), "Press", "to_approve")
+                assert screen_shows(boss, "Officeworks")
+                boss = screen_after(owner, claims, boss, "Press", screen_button(boss, "ask_back:"))
+                boss = screen_after(owner, claims, screen_after(owner, claims, boss, "Input", "reason", "Which team?"), "Press", "send_back")
+                assert screen_shows(boss, "Nothing to approve")
+                assert raw_at(open_screen(zoe, claims), "node", "").contains("sent this back: Which team?")
+            }
+        }
+    }
+}
+
+test "an app for admins compiles, and only an admin can use it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let you = group_with(owner, "You", [owner.clone()])
+                let zoe = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "zoe@example.com")
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), zoe.clone()])
+                new_plugin(owner, team, "counter", [
+                    ("apps/counter/app.blood", "App { id: \"kim/counter\", name: \"Counter\", entry: \"apps/counter/screen.blood\", worker: \"apps/counter/worker.blood\", access: .Admin }"),
+                    ("apps/finance.blood", "App { id: \"finance\", name: \"Finance\", entry: \"apps/counter/screen.blood\", worker: \"apps/counter/worker.blood\", access: .Groups([\"Finance\"]) }"),
+                    ("apps/counter/screen.blood", std.sys.Fs.read_text("core/blood_runtime/example/counter.blood")?), ("apps/counter/worker.blood", std.sys.Fs.read_text("core/blood_runtime/example/app.blood")?),
+                    ("data/counter.blood", "Database { id: \"counter\", name: \"Counter\", migrations: [] }"),
                 ], mac)?
                 assert home_faults(owner).is_empty()
-                // The starter's own screen is a `ui.App`, which draws itself.
-                let own = screen_call(owner, "one/tasks", "ui_open", "{}")
-                assert own.status == 404 && own.text.contains("no screen that can be shown here")
 
-                let id = "one/tasks:list"
-                let state = raw_at(screen_event(owner, id, result_of(screen_call(owner, id, "ui_open", "{}")), phone_event("Open", "")), "state", "")
-                assert state == "{\"titles\":[],\"draft\":\"\",\"why\":\"\"}"
-                // An error of a tool is an event, not a failed request.
-                let empty = screen_event(owner, id, state, phone_event("Press", "add"))
-                assert raw_at(empty, "node", "").contains("A task needs a `title`.")
-                state = raw_at(screen_event(owner, id, state, phone_event("Input", "draft", "Buy \"milk\"")), "state", "")
-                let added = screen_event(owner, id, state, phone_event("Press", "add"))
-                assert raw_at(added, "state", "") == "{\"titles\":[\"Buy \\\"milk\\\"\"],\"draft\":\"\",\"why\":\"\"}"
-                assert raw_at(added, "node", "").contains("{\"List\":{\"children\":[{\"Text\":{\"text\":\"Buy \\\"milk\\\"\"")
+                let id = "kim/counter"
+                let pressed = screen_after(owner, id, open_screen(owner, id), "Press", "add")
+                assert raw_at(pressed, "state", "") == "{\"count\":1,\"error\":\"\"}"
+                assert names_at(owner, "app_library").contains("Counter") && !names_at(zoe, "app_library").contains("Counter")
+                for (method, input) in [("count", "{}"), ("ui_open", "{}"), ("ui_draw", "{\"count\":1,\"error\":\"\"}"), ("ui_on", "{\"state\":{\"count\":1,\"error\":\"\"},\"msg\":${phone_event("Press", "add")}}")] {
+                    let no = screen_call(zoe, id, method, input)
+                    assert no.status == 403 && no.text.contains("'Counter' is only for admins of PTC")
+                }
+                assert result_of(screen_call(owner, id, "count", "{}")) == "{\"rows\":[{\"n\":1}]}"
+                let finance = screen_call(zoe, "kim/counter:finance", "count", "{}")
+                assert finance.status == 403 && finance.text.contains("'Finance' is only for members of Finance")
+                // Someone outside the group doesn't hear that the app exists.
+                assert screen_call(sam, id, "count", "{}").status == 404
             }
         }
     }

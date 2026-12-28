@@ -48,7 +48,7 @@ fn plugins(a: App, mut v: ui.View<Msg>) {
 }
 const CORE_KEY: str = "core"
 
-/// Every Group this person is in, by where it is known from. The ones with a Home go first.
+/// The Groups that have Plugins or a Home. The ones with a Home go first.
 fn App.group_names(a: App) -> Vec<str> {
     let out = [g.name.clone() for g in a.world.groups]
     for p in a.world.plugins { if !out.contains(p.group) { out.push(p.group.clone()) } }
@@ -75,7 +75,7 @@ fn plugin(a: App, mut v: ui.View<Msg>) {
             section(mut v, "faults", "Problems", w)
             v.col("wrong", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for k in 0..p.faults.len() { if k > 0 { rule(mut v, "r$k", FILL) }; v.col("fault-$k", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => prose(mut v, "t", p.faults[k], w - CARD * 2.0, BAD, 14.0) } } }
         }
-        if a.world.is_owner && !p.read_only { pull_request(a, mut v, p, w) }
+        if a.can_merge(p) { pull_request(a, mut v, p, w) }
         if p.logs.is_empty() { return }
         v.spacer("gap2", px(1.0), px(12.0))
         if folder(a, mut v, "logs-${p.key()}", "Log") {
@@ -85,15 +85,29 @@ fn plugin(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// Looks at the branch of a pull request, and merges just the commit that was looked at.
+/// Only an owner of the network merges, and nobody can change a Plugin that is read only.
+fn App.can_merge(a: App, p: Plugin) -> bool { a.world.is_owner && !p.read_only }
+fn Plugin.pulls_path(p: Plugin) -> str { "$PLUGINS/${p.owner}/${p.repo}/prs" }
+fn App.picked_pull(a: App, p: Plugin) -> Option<Pull> {
+    for x in a.world.pulls.get_cloned(p.pulls_path()) ?? [] { if x.number == a.pull { return .Some(x.clone()) } }
+    .None
+}
+
+/// The open pull requests, of which one is looked at and then merged as it was looked at.
 fn pull_request(a: App, mut v: ui.View<Msg>, p: Plugin, w: f32) {
+    let path = p.pulls_path()
+    let all = a.world.pulls.get_cloned(path) ?? []
+    section(mut v, "pr", "Pull requests", w)
+    let why = a.why_not(path)
+    if !why.is_empty() { v.col("why", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => prose(mut v, "t", why, w, BAD, 15.0) } }
+    if all.is_empty() { if why.is_empty() { say(mut v, "none", if a.has(path) { "No open pull requests" } else { "Loading…" }, T2, 15.0) }; return }
+    pull_pills(a, mut v, all, w)
     let (looks, merges) = (a.doing("preview/${p.key()}"), a.doing("merge/${p.key()}"))
-    let found = match a.look { .Some(k) => k.plugin == p.key() && k.branch == a.branch.trim(), .None => false }
-    section(mut v, "pr", "Pull request", w)
-    field(a, mut v, "branch", "Branch", a.branch, w, .Branch)
+    let picked = a.picked_pull(p)
+    let found = match a.look { .Some(k) => k.plugin == p.key() && picked is .Some(x) && x.branch == k.branch, .None => false }
     v.spacer("gap-pr", px(1.0), px(10.0))
     v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
-        wide_button(mut v, if looks { "Loading…" } else { "Preview" }, if found { .Plain } else { .Main }, .Preview, !looks && !merges && !a.branch.trim().is_empty())
+        wide_button(mut v, if looks { "Loading…" } else { "Preview" }, if found { .Plain } else { .Main }, .Preview, !looks && !merges && picked is .Some(_))
         wide_button(mut v, if merges { "Merging…" } else { "Merge PR" }, if found { .Main } else { .Plain }, .Merge, found && !merges && !looks)
     }
     let .Some(k) = a.look else { return }
@@ -111,6 +125,35 @@ fn pull_request(a: App, mut v: ui.View<Msg>, p: Plugin, w: f32) {
                 if mine[n].items.is_empty() { say(mut v, "none", "Nothing on this page yet", T2, 15.0) }
                 for t in 0..mine[n].items.len() { let x = mine[n].items[t]; v.row_at("item", t, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v => { app_icon(mut v, "i", x, 28.0); line(mut v, "n", tile_name(x), w - CARD * 2.0 - 110.0, T1, 15.0); v.space(); if x.is_widget { say(mut v, "s", plain_words(x.size), EDGE, 13.0) } } } }
             }
+        }
+    }
+}
+
+/// As many pills on a line as fit.
+fn pull_pills(a: App, mut v: ui.View<Msg>, all: Vec<Pull>, w: f32) {
+    let f = font(v, pill_font(v), ui.FACE_MEDIUM)
+    let wide = [std.num.clamp(v.measure_text(one_line(x.label()), f) + 2.0 + PULL_PAD * 2.0, TOUCH, w) for x in all]
+    let at: u64 = 0
+    while at < all.len() {
+        let (end, used) = (at + 1, wide[at])
+        while end < all.len() && used + PULL_GAP + wide[end] <= w { used += PULL_GAP + wide[end]; end += 1 }
+        v.row_at("pulls", at, ui.Box { w: .Fill, h: px(TOUCH), gap: PULL_GAP }) { mut v => for i in at..end { pull_pill(mut v, all[i], wide[i], all[i].number == a.pull) } }
+        at = end
+    }
+}
+const PULL_PAD: f32 = 12.0
+const PULL_GAP: f32 = 6.0
+
+fn pull_pill(mut v: ui.View<Msg>, x: Pull, w: f32, on: bool) {
+    let z = std.num.clamp(zoom(v), 1.0, BAR_MOST)
+    let label = one_line(x.label())
+    v.stack("pull-${x.number}", ui.Box { w: px(w), h: px(TOUCH) }) { mut v =>
+        press(mut v, label, ui.Style {}, if on { ui.SELECTED } else { 0u8 }, .PickPull { number: x.number.clone() })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let (bg, _, fg) = colours(if on { .Main } else { .Plain })
+            let st = v.style(ui.Style { radius: PILL_H * z / 2.0, bg: .Some(tone(bg)), border_w: if is_sharp(v) { 1.0 } else { 0.0 }, border: .Some(shade(v, RIM)) })
+            v.row("in", ui.Box { style: st, w: .Fill, h: px(PILL_H * z), align: .Center, justify: .Center }) { mut v => line(mut v, "t", label, w - PULL_PAD * 2.0, fg, pill_font(v), ui.FACE_MEDIUM) }
         }
     }
 }

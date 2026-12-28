@@ -1,51 +1,70 @@
 // The screen of Tasks. Everything it shows and changes goes through the tools in worker.blood.
 
-@derive(Eq, std.Json)
-pub struct Task { id: str, title: str, due: str = "", status: str, holder_name: str = "", note: str = "", waiting: i64 = 0 }
+@derive(std.Json)
+struct Task { id: str, title: str, due: str = "", status: str, holder_name: str = "", note: str = "", waiting: i64 = 0 }
 
 @derive(std.Json)
 struct Tasks { tasks: Vec<Task> }
 
-@derive(Eq)
-pub enum Msg {
-    Type { text: str },
-    Add,
-    Tick { id: str, is_done: bool },
-    ShowDone { on: bool },
-    Undo,
-    Listed { json: str },
-    Changed { undo: str, was_add: bool },
-    Failed { why: str },
+/// What each change gives.
+@derive(std.Json)
+struct Changed { undo: i64 = 0 }
+
+@derive(std.Json)
+pub struct State {
+    tasks: Vec<Task> = [],
+    is_loaded: bool = false,
+    shows_done: bool = false,
+    draft: str = "",
+    /// The number that takes back the last change, or 0.
+    undo: i64 = 0,
+    why: str = "",
 }
 
-pub struct App {
-    tasks: Vec<Task> = []
-    is_loaded: bool = false
-    shows_done: bool = false
-    draft: str = ""
-    /// The number that takes back the last change, or `""`.
-    undo: str = ""
-    why: str = ""
-    calls: Vec<Call> = []
+pub fn open(_init: str) -> State { State {} }
+
+fn load(s: State) -> Vec<UiCall> { [UiCall { method: "list", input: if s.shows_done { "{\"status\":\"done\"}" } else { "{}" } }] }
+
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.kind {
+        .Open => return load(s),
+        .Input => {
+            s.draft = event.text.clone()
+            s.why = ""
+        },
+        .Toggle => {
+            s.shows_done = event.on
+            s.tasks = []
+            s.is_loaded = false
+            return load(s)
+        },
+        .Press => {
+            if event.id == "add" {
+                if s.draft.trim().is_empty() { return [] }
+                return [UiCall { method: "add", input: "{\"title\":${std.json.encode<str>(s.draft)}}" }]
+            }
+            if event.id == "undo" { return [UiCall { method: "undo", input: "{\"change\":${s.undo}}" }] }
+            // The button of a task, such as `complete:1f0c`.
+            match try std.text.split_once(event.id, ":") {
+                .Ok(at) => return [UiCall { method: at.before.clone(), input: "{\"id\":${std.json.encode<str>(at.after)}}" }],
+                .Err(_) => (),
+            }
+        },
+        .Result => {
+            s.why = ""
+            if event.id == "list" {
+                s.tasks = (std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }).tasks
+                s.is_loaded = true
+                return []
+            }
+            if event.id == "add" { s.draft = "" }
+            s.undo = (std.json.decode<Changed>(event.result) ?? Changed {}).undo
+            return load(s)
+        },
+        .Failed => s.why = event.text.clone(),
+    }
+    []
 }
-
-pub fn open() -> App {
-    let a = App {}
-    a.load()
-    a
-}
-
-pub fn App.take_call(mut a: App) -> Option<Call> { .Some(a.calls.remove(0) ?? return .None) }
-
-pub fn answered(a: Answer) -> Msg {
-    if !a.error.is_empty() { return .Failed { why: a.error.clone() } }
-    if a.method == "list" { return .Listed { json: a.json.clone() } }
-    .Changed { undo: json_at(a.json, "undo"), was_add: a.method == "add" }
-}
-
-fn App.load(mut a: App) { a.calls.push(Call { method: "list", input: if a.shows_done { "{\"status\":\"done\"}" } else { "{}" } }) }
-
-fn App.send(mut a: App, method: str, input: str) { a.calls.push(Call { method: method.clone(), input: input.clone() }) }
 
 /// `2026-12-24` as `24 Dec`.
 fn short_day(date: str) -> str {
@@ -68,84 +87,22 @@ fn about(t: Task) -> str {
     std.text.join(parts, ", ")
 }
 
-impl ui.App<Msg> for App {
-    fn draw(s: App, mut v: ui.View<Msg>) {
-        let t = ui.Theme.dark()
-        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), color: .Some(t.text) })
-        let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
-        let name = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
-        let muted = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-        let hint = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-        let bad = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xf2857b, 1.0)) })
-        let row = v.style(ui.Style { pad: ui.Insets.all(10.0), radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x151515, 1.0)) })
-        let ring = v.style(ui.Style { radius: 9.0, border_w: 1.5, border: .Some(t.muted), hover_bg: .Some(ui.Color.from_rgb(0x3a3a3a, 1.0)) })
-        let full = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x7cc596, 1.0)) })
-        let bar = v.style(ui.Style { pad: ui.Insets.all(10.0), bg: .Some(ui.Color.from_rgb(0x111111, 1.0)) })
-        let quiet = v.style(ui.Style { radius: 6.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.muted), hover_bg: .Some(ui.Color.from_rgb(0x232323, 1.0)) })
-        let main = v.style(ui.Style { radius: 6.0, font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), bg: .Some(ui.Color.from_rgb(0xededed, 1.0)), color: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
-        v.col("page", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
-            v.row("top", ui.Box { align: .Center, pad: ui.Insets { left: 24.0, top: 20.0, right: 16.0, bottom: 8.0 } }) { mut v =>
-                v.text("title", if s.shows_done { "Done" } else { "Tasks" }, title)
-                v.spacer("push", .Fill, .Hug)
-                v.button_styled("done", if s.shows_done { "Back to tasks" } else { "Show done" }, quiet, .ShowDone { on: !s.shows_done })
-            }
-            v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 14.0 } }) { mut v =>
-                if s.is_loaded && s.tasks.is_empty() {
-                    v.row("none", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => v.text("text", if s.shows_done { "Nothing is done yet" } else { "Nothing to do" }, muted) }
-                }
-                for task in s.tasks {
-                    let is_done = task.status == "done"
-                    let line = about(task)
-                    v.row(task.id, ui.Box { gap: 12.0, align: .Center, style: row }) { mut v =>
-                        v.button_box("tick", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, if is_done { full } else { ring }, .Tick { id: task.id.clone(), is_done })
-                        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
-                            v.text("name", task.title, name)
-                            if !line.is_empty() { v.text("about", line, muted) }
-                        }
-                    }
-                }
-            }
-            if !s.why.is_empty() {
-                v.row("problem", ui.Box { pad: ui.Insets { left: 24.0, top: 8.0, right: 24.0, bottom: 8.0 } }) { mut v => v.text_box("why", s.why, .Fill, .Hug, bad) }
-            }
-            v.row("bar", ui.Box { gap: 8.0, align: .Center, style: bar }) { mut v =>
-                v.field("draft", "New task", s.draft, ui.FieldSpec { style: if s.draft.is_empty() { hint } else { name } }, { move text => .Type { text } })
-                if !s.undo.is_empty() { v.button_styled("undo", "Undo", quiet, .Undo) }
-                v.button_styled("add", "Add", main, .Add)
-                v.key(.Enter, ui.Mods {}, .Add)
-            }
-        }
-    }
+fn row(t: Task) -> UiNode {
+    let words: Vec<UiNode> = [.Text { text: t.title.clone() }]
+    let line = about(t)
+    if !line.is_empty() { words.push(.Text { text: line, size: .Caption, tone: .Muted }) }
+    let button: UiNode = if t.status == "done" { .Button { id: "reopen:${t.id}", label: "Reopen" } } else { .Button { id: "complete:${t.id}", label: "Done" } }
+    .Row { children: [.Col { children: words, gap: 2 }, .Spacer, button] }
+}
 
-    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
-        match msg {
-            .Type { text } => {
-                s.draft = text.clone()
-                s.why = ""
-            },
-            .Add => if !s.draft.trim().is_empty() { s.send("add", "{\"title\":${std.json.encode<str>(s.draft)}}") },
-            .Tick { id, is_done } => s.send(if is_done { "reopen" } else { "complete" }, "{\"id\":${std.json.encode<str>(id)}}"),
-            .ShowDone { on } => {
-                s.shows_done = on
-                s.tasks = []
-                s.is_loaded = false
-                s.load()
-            },
-            .Undo => {
-                s.send("undo", "{\"change\":${s.undo}}")
-                s.undo = ""
-            },
-            .Listed { json } => {
-                s.tasks = (std.json.decode<Tasks>(json) ?? Tasks { tasks: [] }).tasks
-                s.is_loaded = true
-            },
-            .Changed { undo, was_add } => {
-                if was_add { s.draft = "" }
-                s.undo = undo.clone()
-                s.why = ""
-                s.load()
-            },
-            .Failed { why } => s.why = why.clone(),
-        }
-    }
+pub fn draw(s: State) -> UiNode {
+    let page: Vec<UiNode> = [
+        .Row { children: [.Input { id: "draft", value: s.draft.clone(), placeholder: "New task" }, .Button { id: "add", label: "Add", kind: .Primary }] },
+    ]
+    if !s.why.is_empty() { page.push(.Text { text: s.why.clone(), tone: .Bad }) }
+    if !s.tasks.is_empty() { page.push(.List { children: [row(t) for t in s.tasks] }) }
+    else { page.push(.Text { text: if !s.is_loaded { "Loading…" } else if s.shows_done { "Nothing is done yet" } else { "Nothing to do" }, tone: .Muted }) }
+    if s.undo != 0 { page.push(.Button { id: "undo", label: "Undo" }) }
+    page.push(.Toggle { id: "done", label: "Show done", on: s.shows_done })
+    .Col { children: page, gap: 16, align: .Stretch }
 }

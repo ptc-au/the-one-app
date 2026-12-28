@@ -82,26 +82,24 @@ fn defaults(a: App, mut v: ui.View<Msg>) {
 // --- Groups ---
 
 fn groups(a: App, mut v: ui.View<Msg>) {
-    nav_bar(a, mut v, "Groups", "", !a.has(HOME), TOUCH) { mut _v => () }
+    nav_bar(a, mut v, "Groups", "", !a.has(GROUPS), TOUCH) { mut _v => () }
     let w = a.w - SIDE * 2.0
     v.scroll("groups", page(a)) { mut v =>
-        if !a.has(HOME) { waiting(a, mut v, HOME); return }
-        for g in a.group_names() {
-            let locked = a.world.groups.any({ x => x.name == g && x.read_only }) || (!a.world.groups.any({ x => x.name == g }) && a.world.plugins.any({ p => p.group == g && p.read_only }))
-            let people = [m.clone() for m in a.world.members if m.group == g]
-            if g == YOU { people = [Member { group: g.clone(), name: a.world.user.clone(), role: "" }] }
-            v.spacer("gap-$g", px(1.0), px(12.0))
+        if !a.has(GROUPS) { waiting(a, mut v, GROUPS); return }
+        if a.world.all_groups.is_empty() { none_yet(mut v, "No Groups yet") }
+        for g in a.world.all_groups {
+            v.spacer("gap-${g.id}", px(1.0), px(12.0))
             let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 6.0) })
-            v.col("group-$g", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            v.col("group-${g.id}", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
                 let w = w - CARD * 2.0
                 v.row("n", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
-                    line(mut v, "n", g, w - (if locked { v.measure_text("Read only", font(v, 14.0)) + 30.0 } else { 0.0 }), T1, BODY, ui.FACE_SEMIBOLD)
+                    line(mut v, "n", g.name, w - (if g.read_only { v.measure_text("Read only", font(v, 14.0)) + 30.0 } else { 0.0 }), T1, BODY, ui.FACE_SEMIBOLD)
                     v.space()
-                    if locked { icon(mut v, "l", "lock.fill", 12.0, T2); say(mut v, "w", "Read only", T2, 14.0) }
+                    if g.read_only { icon(mut v, "l", "lock.fill", 12.0, T2); say(mut v, "w", "Read only", T2, 14.0) }
                 }
-                for i in 0..people.len() {
+                for i in 0..g.members.len() {
                     rule(mut v, "r$i", FILL)
-                    let m = people[i]
+                    let m = g.members[i]
                     v.row("person-$i", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
                         line(mut v, "n", m.name, w - 8.0 - v.measure_text(plain_words(m.role), font(v, 14.0)), T1, 15.0)
                         v.space()

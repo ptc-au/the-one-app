@@ -5,7 +5,6 @@ namespace one.shell_ios
 /// What the server gives, in the shapes that `core/server` writes.
 const AT_SNAPSHOT: str = r#"{"user":{"id":"u1","name":"Sam","is_owner":true},"connect_hint":"one device --server https://one.example.com",
 "workspaces":[{"id":"w1","name":"PTC","parent":""},{"id":"w2","name":"Family","parent":""}],
-"members":[{"workspace":"w1","name":"Sam","role":"admin","inherited":false},{"workspace":"w1","name":"Priya","role":"member","inherited":false}],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
  {"id":"mac","name":"MacBook Air","os":"macos","online":false,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"},
  {"id":"phone","name":"Sam's iPhone","os":"ios","online":true,"fingerprint":"AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111"}],
@@ -48,6 +47,17 @@ const AT_GENERAL: str = r#"{"id":"general","name":"general","provider":"claude-c
  {"id":"m4","role":"action","body":"Sent the invite to 12 people","meta":{"action_id":"a2"},"created_at":1766664120000,"action":{"id":"a2","undo_kind":"none","undone":false}},
  {"id":"m5","role":"signin","body":"To pay the deposit","meta":{"site":"bank.example.com","url":"https://bank.example.com/login"},"created_at":1766664130000}],
 "has_earlier":false,"watches":[{"child_id":"c1","device_id":"linux","label":"Phone tests","reason":"Runs the tests","provider":"codex","status":"working","updated_at":1766664900000}],"approvals":[],"questions":[],"secret":null,"waiting_for":""}"#
+
+/// No workspace has the name of Staff, and Staff has no Home.
+const AT_GROUPS: str = r#"{"groups":[
+ {"id":"g1","name":"You","read_only":false,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"}],"plugins":[]},
+ {"id":"g2","name":"PTC","read_only":true,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"},{"user_id":"u2","name":"Priya","email":"priya@example.com","role":"member"}],"plugins":[]},
+ {"id":"g3","name":"Staff","read_only":false,"has_home":false,"members":[{"user_id":"u3","name":"","email":"lee@example.com","role":"member"}],"plugins":[]}]}"#
+
+/// One from GitHub, which has a number, and a branch of a repo without pull requests of its own.
+const AT_PULLS: str = r#"{"prs":[{"number":"12","branch":"new-home","base":"main","title":"Add Mail to Home","head_sha":"4444444dddd","status":"open"},
+ {"number":"fix-typo","branch":"fix-typo","base":"main","title":"Fix the name","head_sha":"5555555eeee","status":"open"}]}"#
+const PULLS: str = "/api/plugins/sam/personal/prs"
 
 const AT_PLUGINS: str = r#"{"plugins":[],"problems":[],"git":[
  {"group":"You","owner":"sam","repo":"personal","name":"Personal","icon":"house","host":"artifacts","branch":"main","commit":"1111111aaaa","running_commit":"1111111aaaa","pin":"signed","signed_by":"Sam","read_only":false,"has_home":true,"faults":[],"logs":[]},

@@ -17,12 +17,13 @@ priv fn starter_files(name: str) -> Vec<(str, str)> needs { std.sys.Fs } fails {
     out
 }
 
-priv fn add_starter(owner: str, group: (str, str), repo: str, more: Vec<(str, str)>, mac: TestDevice) needs { http.App, std.sys.Fs, one.core.crypto.Sodium } fails { std.sys.IoError, std.Malformed, one.core.crypto.CryptoError } {
-    assert post("/api/repos", owner, "{\"owner\":\"one\",\"name\":${quoted(repo)}}").status == 200
-    let files = starter_files("one-${repo}")?
+/// Makes the Plugin `<by>/<repo>` from `starters/<by>-<repo>`, with the files of `more` too, and adds it to the group.
+priv fn add_starter(owner: str, group: (str, str), repo: str, more: Vec<(str, str)>, mac: TestDevice, by: str = "one") needs { http.App, std.sys.Fs, one.core.crypto.Sodium } fails { std.sys.IoError, std.Malformed, one.core.crypto.CryptoError } {
+    assert post("/api/repos", owner, "{\"owner\":${quoted(by)},\"name\":${quoted(repo)}}").status == 200
+    let files = starter_files("${by}-${repo}")?
     for f in more { files.push(f.clone()) }
     let changes = ["{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}" for f in files]
-    let pushed = post("/api/repos/one/${repo}/push", owner, "{\"branch\":\"main\",\"message\":\"Add it\",\"changes\":${json_list(changes)}}")
+    let pushed = post("/api/repos/${by}/${repo}/push", owner, "{\"branch\":\"main\",\"message\":\"Add it\",\"changes\":${json_list(changes)}}")
     assert pushed.status == 200
     assert post("/api/groups/${group.0}/plugins", owner, signed_pin(group.1, pushed.json, mac)?).status == 200
 }

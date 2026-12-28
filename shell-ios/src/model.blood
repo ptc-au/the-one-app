@@ -1,5 +1,5 @@
-/// What the phone draws, read from the server's own JSON: `GET /api/home`, `/api/channels`, `/api/channels/{id}`, `/api/plugins` and
-/// `/api/vault/status`, and from `/api/shell/snapshot` who is signed in, the devices, and what each agent can be set to.
+/// What the phone draws, read from the server's own JSON: `GET /api/home`, `/api/channels`, `/api/channels/{id}`, `/api/groups`, `/api/plugins`,
+/// `/api/plugins/{owner}/{repo}/prs` and `/api/vault/status`, and from `/api/shell/snapshot` who is signed in, the devices, and what each agent can be set to.
 namespace one.shell_ios
 
 pub struct Failure { pub message: str }
@@ -66,8 +66,13 @@ pub struct CorePlugin { id: str, name: str, about: str, paths: Vec<str> }
 /// Whether a secret is there. What is in it never comes here.
 pub struct Saved { group: str, plugin: str, name: str, kind: str, there: bool, account: str, updated_at: i64 }
 pub fn Saved.key(s: Saved) -> str { "${s.group}/${s.plugin}/${s.name}" }
-/// Someone in a Group.
-pub struct Member { group: str, name: str, role: str }
+/// Someone in a Group. `role` is "admin" or "member".
+pub struct Member { name: str, role: str }
+/// Any Group this person can see, with or without a Home, and who is in it.
+pub struct FullGroup { id: str, name: str, read_only: bool, members: Vec<Member> }
+/// An open pull request of a Plugin. `number` is the one of its Git host, or the name of the branch where there are no numbers.
+pub struct Pull { number: str, branch: str, title: str }
+pub fn Pull.label(p: Pull) -> str { if p.number == p.branch { p.branch.clone() } else { "#${p.number} ${p.title}" } }
 
 pub struct World {
     user: str = ""
@@ -76,7 +81,6 @@ pub struct World {
     /// The command that connects a computer, for its terminal.
     connect_hint: str = ""
     devices: Vec<Device> = []
-    members: Vec<Member> = []
     catalog: Vec<Agent> = []
     /// What each channel's agent may do by itself, by the channel's id.
     modes: Map<str, str> = Map.new<str, str>()
@@ -88,7 +92,11 @@ pub struct World {
     widgets: Vec<WidgetKind> = []
     /// What is wrong with a Group's Home, each with the name of the Group.
     faults: Vec<(str, str)> = []
+    /// What `/api/groups` gave. `groups` has only those with a Home.
+    all_groups: Vec<FullGroup> = []
     plugins: Vec<Plugin> = []
+    /// The open pull requests of each Plugin that was opened, by the address they are read from.
+    pulls: Map<str, Vec<Pull>> = Map.new<str, Vec<Pull>>()
     core: Vec<CorePlugin> = []
     secrets: Vec<Saved> = []
 }
@@ -157,13 +165,6 @@ pub fn World.take_snapshot(mut w: World, v: std.json.Value) fails { Failure } {
     w.is_owner = flag_or(user, "is_owner", true)
     w.connect_hint = text_at(v, "connect_hint")
     w.devices = read_devices(v, w.user)
-    // Nothing lists who is in a Group. The members of the shared place with its name are the closest the server says.
-    let places = each(v, "workspaces", |r| (text_at(r, "id"), text_at(r, "name"), text_at(r, "parent")))
-    let members: Vec<Member> = []
-    for (place, m) in each(v, "members", |r| (text_at(r, "workspace"), Member { group: "", name: text_at(r, "name"), role: text_at(r, "role") })) {
-        for p in places { if p.0 == place && p.2.is_empty() { members.push(Member { group: p.1.clone(), ..m.clone() }) } }
-    }
-    w.members = move members
     w.catalog = each(v, "catalog", |r| Agent {
         device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
         // One that says nothing about it can be tried.
@@ -247,6 +248,17 @@ pub fn World.take_plugins(mut w: World, v: std.json.Value) {
 }
 /// What is wrong with a Plugin's files, each with the file it is in.
 fn read_faults(v: std.json.Value) -> Vec<str> { each(v, "faults", |f| { let path = text_at(f, "path"); if path.is_empty() { text_at(f, "error") } else { "$path: ${text_at(f, "error")}" } }) }
+
+pub fn World.take_groups(mut w: World, v: std.json.Value) {
+    w.all_groups = each(v, "groups", |g| FullGroup {
+        id: text_at(g, "id"), name: text_at(g, "name"), read_only: flag_at(g, "read_only")
+        members: each(g, "members", |m| Member { name: first_text(m, ["name", "email"]), role: text_at(m, "role") })
+    })
+}
+
+pub fn World.take_pulls(mut w: World, path: str, v: std.json.Value) {
+    w.pulls.insert(path.clone(), each(v, "prs", |p| Pull { number: text_at(p, "number"), branch: text_at(p, "branch"), title: text_at(p, "title") }))
+}
 
 pub fn World.take_secrets(mut w: World, v: std.json.Value) {
     w.secrets = each(v, "secrets", |s| Saved { group: text_at(s, "group"), plugin: text_at(s, "plugin"), name: text_at(s, "name"), kind: text_at(s, "kind"), there: flag_at(s, "configured"), account: text_at(s, "account_label"), updated_at: number_at(s, "updated_at") ?? 0 })

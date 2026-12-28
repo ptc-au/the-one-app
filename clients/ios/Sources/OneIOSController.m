@@ -18,6 +18,8 @@
 
 /// While an agent works, its words should seem to be typed. Otherwise there is little to hear.
 static const NSTimeInterval kBusySeconds = 0.6, kQuietSeconds = 2.5;
+/// How long a list of pull requests holds. For each read the server asks the Git host, which only takes so many.
+static const NSTimeInterval kPullsSeconds = 60;
 /// The slot `rich.blood` draws italics with, and the system's own italic. This is the one name CoreText finds it by:
 /// asked for by its PostScript name it answers with Times New Roman.
 static const uint32_t kItalicFace = 16;
@@ -270,6 +272,8 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     NSMutableDictionary<NSString *, NSURLSessionTask *> *_reading;
     NSMutableDictionary<NSString *, NSData *> *_told;
     NSMutableDictionary<NSString *, NSString *> *_etags;
+    /// When each was answered last.
+    NSMutableDictionary<NSString *, NSNumber *> *_heardAt;
     /// What isn't on disk yet of what is kept there, by path without the query.
     NSMutableDictionary<NSString *, NSData *> *_unsaved;
     /// Requests as `App.request` writes them, the one that `_posting` sends, and those on their way that never wait for it.
@@ -347,6 +351,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     _reading = [NSMutableDictionary dictionary];
     _told = [NSMutableDictionary dictionary];
     _etags = [NSMutableDictionary dictionary];
+    _heardAt = [NSMutableDictionary dictionary];
     _unsaved = [NSMutableDictionary dictionary];
     // Blood keeps the address, so there is one copy of it.
     _server = textIn(jsonOf([NSData dataWithContentsOfURL:url]), @"server") ?: @"";
@@ -1213,10 +1218,13 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     _reads = [self wanted];
     for (NSString *path in _reading.allKeys) if (![_reads containsObject:path]) { [_reading[path] cancel]; [_reading removeObjectForKey:path]; }
     // A page that opens again later hears it in full.
-    for (NSMutableDictionary *each in @[_told, _etags]) for (NSString *path in each.allKeys) if (![_reads containsObject:path]) [each removeObjectForKey:path];
+    for (NSMutableDictionary *each in @[_told, _etags, _heardAt]) for (NSString *path in each.allKeys) if (![_reads containsObject:path]) [each removeObjectForKey:path];
     if (_server.length && !isSafe(_server)) { [self offline:kUnsafe]; return; }
-    for (NSString *path in _reads) if (!_reading[path]) [self get:path];
+    for (NSString *path in _reads) if (!_reading[path] && ![self holds:path]) [self get:path];
 }
+
+/// Whether what `path` gave last is still new enough. Opening its page again, or a change, always reads it anew.
+- (BOOL)holds:(NSString *)path { return [path hasSuffix:@"/prs"] && _heardAt[path] && CACurrentMediaTime() - _heardAt[path].doubleValue < kPullsSeconds; }
 
 - (void)get:(NSString *)path {
     NSMutableURLRequest *request = [self request:path];
@@ -1239,6 +1247,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
 
 /// `status` is 0 when no answer came.
 - (void)got:(NSData *)data of:(NSString *)path status:(NSInteger)status etag:(NSString *)etag {
+    _heardAt[path] = @(CACurrentMediaTime());
     NSString *wrong = status == 200 || status == 304 ? nil : textIn(jsonOf(data), @"error") ?: @"";
     if (status == 200 && ![data isEqual:_told[path]]) {
         if ([self tell:data of:path]) {
@@ -1299,6 +1308,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     [_reading removeAllObjects];
     [_told removeAllObjects];
     [_etags removeAllObjects];
+    [_heardAt removeAllObjects];
 }
 
 - (void)readAnew {

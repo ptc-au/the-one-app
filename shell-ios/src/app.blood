@@ -7,7 +7,7 @@ namespace one.shell_ios
 /// `id` says which channel, app, Plugin or device.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Branch, Input, Server, Token, JoinName, JoinEmail }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Server, Token, JoinName, JoinEmail }
 @derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Networks, Server }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
@@ -109,7 +109,8 @@ pub enum Msg {
     ArchiveNow { channel: str }
     SecretSave
     SecretDecline
-    /// Shows the Home that a branch of the open Plugin would give, and merges it after a yes.
+    /// Picks one of the open Plugin's pull requests. `Preview` shows the Home it would give, and `Merge` merges it after a yes.
+    PickPull { number: str }
     Preview
     Merge
     MergeNow
@@ -331,8 +332,8 @@ pub struct App {
     secret_for: str = ""
     /// The secret was sent. It stays until the server has it.
     saving: bool = false
-    /// The branch that is typed on the page of a Plugin, and what came of looking at one.
-    branch: str = ""
+    /// The number of the pull request that is picked on the page of a Plugin, and what came of looking at one.
+    pull: str = ""
     look: Option<Look> = Option.None
     typing: Field = .Nothing
     /// What happens after a yes to the question numbered `asked`.
@@ -454,13 +455,16 @@ pub fn App.reads(a: App) -> Vec<str> {
         if !out.contains(path) { out.push(path) }
     }
     if !on.is_empty() && a.tracing { out.push("$CHANNELS/$on?limit=${2 * SOME_MESSAGES}&$WITH_ACTIVITY") }
-    if a.searching || [Place.Settings, .Plugins, .Plugin, .Groups, .Secrets].any({ x => x == a.here() }) { out.push(PLUGINS.clone()) }
+    if a.searching || [Place.Settings, .Plugins, .Plugin, .Secrets].any({ x => x == a.here() }) { out.push(PLUGINS.clone()) }
+    if a.here() == .Groups { out.push(GROUPS.clone()) }
+    if a.here() == .Plugin && a.plugin_ix() is .Some(i) && a.can_merge(a.world.plugins[i]) { out.push(a.world.plugins[i].pulls_path()) }
     if a.here() == .Secrets { out.push(SECRETS.clone()) }
     out
 }
 pub const SNAPSHOT: str = "/api/shell/snapshot"
 pub const HOME: str = "/api/home"
 pub const CHANNELS: str = "/api/channels"
+pub const GROUPS: str = "/api/groups"
 pub const PLUGINS: str = "/api/plugins"
 pub const SECRETS: str = "/api/vault/status"
 const WITH_ACTIVITY: str = "include_activity=1"
@@ -587,6 +591,8 @@ fn App.take_read(mut a: App, got: std.json.Value, live: bool) {
         else if base == HOME { if a.doing(HOME_KEY) { return }; a.world.take_home(json)? }
         else if base == CHANNELS { a.world.take_channels(json)? }
         else if base == PLUGINS { a.world.take_plugins(json) }
+        else if base == GROUPS { a.world.take_groups(json) }
+        else if base.starts_with("$PLUGINS/") { a.world.take_pulls(base, json) }
         else if base == SECRETS { a.world.take_secrets(json) }
         else if path.contains(WITH_ACTIVITY) { if base == "$CHANNELS/${a.channel}" { a.trace = read_trace(a.channel, json) } }
         else { a.take_channel(json)? }
@@ -641,7 +647,7 @@ fn App.forget(mut a: App) {
     a.faces = Map.new<str, Face>()
     a.screen = .None
     a.look = .None
-    a.branch = ""
+    a.pull = ""
     a.seen = Set.new<str>()
     a.failed = Map.new<str, str>()
     a.trail = []
@@ -694,7 +700,7 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
             let found = match json.get_first_view("home") { .Some(h) => (try { home.take_home(h)?; true } catch { Failure { .. } => false }), .None => false }
             if found { a.look = .Some(Look { plugin: rest.clone(), branch: text_at(json, "branch"), commit: text_at(json, "commit"), home }) } else { a.tell("Couldn't read the preview", .App) }
         }
-        "merge" => { a.look = .None; a.branch = ""; a.urls.push(REREAD_URL.clone()) }
+        "merge" => { a.look = .None; a.pull = ""; a.urls.push(REREAD_URL.clone()) }
         "tap" => a.stale_face(rest.split("//")[0])
         _ => ()
     }
@@ -853,7 +859,7 @@ fn App.go(mut a: App, place: Place, id: str) {
     a.editing = .None
     if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
-    if place == .Plugin { a.look = .None; a.branch = "" }
+    if place == .Plugin { a.look = .None; a.pull = "" }
     a.arrive()
 }
 
@@ -1214,19 +1220,20 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.drop_secret()
             if a.reachable() { let id = a.channel.clone(); a.core("decline/$id", "secret.decline", id, ",\"secret\":${quoted(ask)}") }
         }
+        .PickPull { number } => a.pull = number
         .Preview => {
             let .Some(i) = a.plugin_ix() else { return }
-            let (p, branch) = (a.world.plugins[i].clone(), a.branch.trim())
-            if branch.is_empty() { a.typing = .Branch; return }
-            a.typing = .Nothing
+            let p = a.world.plugins[i].clone()
+            let .Some(pull) = a.picked_pull(p) else { return }
             a.look = .None
-            let _ = a.act("preview/${p.key()}", "POST", "$PLUGINS/preview", "{\"group\":${quoted(p.group)},\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(branch)}}")
+            let _ = a.act("preview/${p.key()}", "POST", "$PLUGINS/preview", "{\"group\":${quoted(p.group)},\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(pull.branch)}}")
         }
         .Merge => if a.look is .Some(k) && a.plugin_ix() is .Some(i) { a.ask("Merge '${k.branch}'?", "${a.world.plugins[i].name} updates for every Group that uses it.", "Merge", .MergeNow, false) }
         .MergeNow => {
             let (.Some(k), .Some(i)) = (a.look.clone(), a.plugin_ix()) else { return }
-            let (p, branch, commit) = (a.world.plugins[i].clone(), k.branch.clone(), k.commit.clone())
-            let _ = a.act("merge/${p.key()}", "POST", "$PLUGINS/merge", "{\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(branch)},\"commit\":${quoted(commit)}}")
+            let p = a.world.plugins[i].clone()
+            let .Some(pull) = a.picked_pull(p) else { a.tell("This pull request isn't open anymore", .App); return }
+            let _ = a.act("merge/${p.key()}", "POST", "$PLUGINS/merge", "{\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(k.branch)},\"commit\":${quoted(k.commit)},\"title\":${quoted(pull.title)},\"number\":${quoted(pull.number)}}")
         }
         .ConnectGoogle => if !a.doing(GOOGLE_KEY) && a.reachable() { let _ = a.acts.insert(GOOGLE_KEY.clone()); a.urls.push(GOOGLE_URL.clone()) }
         .Forget { key } => if a.world.secrets.find_index({ s => s.key() == key }) is .Some(i) { a.ask("Remove '${secret_name(a.world.secrets[i])}'?", "What uses it has to ask again.", "Remove", .ForgetNow { key }) }
@@ -1628,7 +1635,7 @@ pub fn safe_for_secrets(server: str) -> bool {
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
     match a.typing {
-        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Branch => a.branch.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Server => a.address.clone(), .Token => a.key.clone()
         .Input => match a.screen { .Some(s) => s.typed_in(s.field), .None => "" }
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => ""
@@ -1643,7 +1650,6 @@ pub fn App.type_text(mut a: App, text: str) {
         .Name => a.name = text.clone()
         .Search => a.search = text.clone()
         .Find => a.find = text.clone()
-        .Branch => a.branch = text.clone()
         .Input => a.type_in_screen(text)
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
         .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }

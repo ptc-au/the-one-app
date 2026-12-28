@@ -107,9 +107,13 @@ pub struct Authority {
     pub admin_of: Vec<str>,
     /// The Plugins whose commit an admin signed, as `plugin_key`s.
     priv signed_by_admin: Vec<str>,
+    priv opens_all: bool,
 }
 
-pub fn Authority.none() -> Authority { Authority { admin_of: [], signed_by_admin: [] } }
+pub fn Authority.none() -> Authority { Authority { admin_of: [], signed_by_admin: [], opens_all: false } }
+
+/// Opens every app, whoever it's for. It's for compiling a Plugin and for saying why an app is refused, never for what a person gets.
+pub fn Authority.of_compiler() -> Authority { Authority { admin_of: [], signed_by_admin: [], opens_all: true } }
 
 /// `pins` are those that the view was made from, and `preview` the one it shows, if any. Nobody signed a preview's commit, so its
 /// apps are never public. `is_admin` gets a Group and the signer of a pin, and says whether they're an admin of it.
@@ -123,7 +127,7 @@ pub fn Authority.of(pins: Vec<one.core.federation.PluginPin>, preview: Option<on
         let key = plugin_key(p.group, p.owner, p.repo)
         if is_admin(p.group, p.signer) { approved.push(key) } else { refused.push(key) }
     }
-    Authority { admin_of: admin_of.clone(), signed_by_admin: [k.clone() for k in approved if !refused.contains(k)] }
+    Authority { admin_of: admin_of.clone(), signed_by_admin: [k.clone() for k in approved if !refused.contains(k)], opens_all: false }
 }
 
 fn plugin_key(group: str, owner: str, repo: str) -> str { std.json.encode<Vec<str>>([group.clone(), owner.clone(), repo.clone()]) }
@@ -135,6 +139,7 @@ fn Authority.exposure(a: Authority, app: App, s: Source) -> Exposure {
 
 /// Whether this person can open the app. `groups` are those they're in.
 fn Authority.may_open(a: Authority, app: App, s: Source, groups: Vec<str>) -> bool {
+    if a.opens_all { return true }
     match app.access {
         .Group | .Public => true,
         .Groups { names } => names.any({ n => groups.contains(n) }),

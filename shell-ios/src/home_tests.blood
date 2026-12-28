@@ -179,7 +179,7 @@ test "Done saves a page as one request, and nothing when it is as it was" {
         t.frame()
         assert t.is_quiet()
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edit\":{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:calendar\"}},{\"Widget\":{\"id\":\"ptc/claims:claims\",\"size\":\"Medium\"}},{\"App\":{\"id\":\"ptc/site\"}},{\"App\":{\"id\":\"sam/old\"}},{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Medium\"}}]}}}}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:calendar\"}},{\"Widget\":{\"id\":\"ptc/claims:claims\",\"size\":\"Medium\"}},{\"App\":{\"id\":\"ptc/site\"}},{\"App\":{\"id\":\"sam/old\"}},{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Medium\"}}]}}}]}"
         assert t.is_quiet()
         // It shows at once, also when an older read comes in between, and it can't be arranged again until the server has it.
         assert !t.edits() && !t.shows("Mail")
@@ -220,12 +220,12 @@ test "the Dock is saved as its own commit, for this person, from any Group that 
         t.tap("Tasks")
         t.menu_pick("Move right")
         t.frame()
-        // The server takes one of them at a time, so the page waits for Done.
+        // The Dock is on the Home of You, so the page of another Group waits for Done.
         t.tap("Meals")
         t.menu_pick("Remove from Home")
         assert t.shows("Meals") && t.says("Tap Done before you change the page")
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edit\":{\"SetDock\":{\"ids\":[\"one/google:calendar\",\"one/tasks\"]}}}" && t.is_quiet()
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/google:calendar\",\"one/tasks\"]}}]}" && t.is_quiet()
         assert t.place("Calendar").0 < t.place("Tasks").0
     }
 }
@@ -239,7 +239,7 @@ test "the Dock holds four apps at the most, and an app only once" {
         t.frame()
         assert !t.shows("Add to Dock")
         t.update(.EditDone)
-        assert t.asked().ends_with("{\"SetDock\":{\"ids\":[\"ptc/claims\",\"one/tasks\",\"one/google:mail\",\"one/google:calendar\"]}}}")
+        assert t.asked().ends_with("{\"SetDock\":{\"ids\":[\"ptc/claims\",\"one/tasks\",\"one/google:mail\",\"one/google:calendar\"]}}]}")
     }
 }
 
@@ -254,16 +254,55 @@ test "a new page is added from an empty one, and one that is emptied goes" {
         t.tap("Today")
         t.frame()
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edit\":{\"AddPage\":{\"index\":2,\"page\":{\"title\":\"\",\"items\":[{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Large\"}}]}}}}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"AddPage\":{\"index\":2,\"page\":{\"title\":\"\",\"items\":[{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Large\"}}]}}}]}"
         let t = Host.ready()
         t.tap("Next page")
         assert t.long_press("Cloudflare")
         t.tap("Cloudflare")
         t.menu_pick("Remove from Home")
-        t.tap("Previous page")
-        assert t.says("Tap Done before you go to another page")
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edit\":{\"RemovePage\":{\"index\":1}}}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"RemovePage\":{\"index\":1}}]}"
+    }
+}
+
+test "changes of more than one page and the Dock are saved with one Done" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.long_press("Mail")
+        for i in [5u64, 4, 3, 2, 0] { t.update(.DropTile { at: i }) }
+        t.tap("Claims")
+        t.menu_pick("Remove from Dock")
+        t.tap("Next page")
+        assert t.edits() && t.shows("Cloudflare")
+        t.update(.DropTile { at: 0 })
+        t.tap("Next page")
+        t.update(.AddTile { id: "sam/meals", size: "" })
+        // What was changed is still there on the way back.
+        t.tap("Previous page")
+        t.tap("Previous page")
+        assert t.shows("Mail") && !t.shows("Calendar") && t.is_quiet()
+        t.tap("Done")
+        let page = "\"page\":{\"title\":"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/tasks\"]}},{\"SetPage\":{\"index\":0,$page\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:mail\"}}]}}},{\"AddPage\":{\"index\":2,$page\"\",\"items\":[{\"App\":{\"id\":\"sam/meals\"}}]}}},{\"RemovePage\":{\"index\":1}}]}" && t.is_quiet()
+        assert t.value("Next page") == "Page 1 of 3" && !t.shows("Claims")
+        t.tap("Next page")
+        assert t.shows("Meals") && !t.shows("Cloudflare")
+        // All of it comes back when the server refuses it.
+        t.refuses(HOME_KEY, "home.blood changed in the meantime")
+        assert t.edits()
+        t.tap("Done")
+        assert t.asked().contains("SetDock") && t.is_quiet()
+    }
+}
+
+test "the last page that is left stays when it is emptied" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("You")
+        assert t.long_press("Meals")
+        t.update(.DropTile { at: 0 })
+        t.tap("Done")
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"Family\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"\",\"items\":[]}}}]}"
     }
 }
 
