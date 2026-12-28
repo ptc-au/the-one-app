@@ -17,9 +17,9 @@ const DOCK_APPS: u64 = 4
 const DOCK_SLOT: u32 = 3
 fn dock_slot(k: u64) -> u32 { slide_slot("dock/$k", 0) }
 
-/// Whether it is there: only on Home, also when a finger slides away what lies over that. A search has the page to itself.
+/// Whether it is there: only on Home pages (not App Library), also when a finger slides away what lies over that. A search has the page to itself.
 fn App.footed(a: App) -> bool {
-    if a.group_ix() is .None || a.searching { return false }
+    if a.group_ix() is .None || a.searching || a.in_library() { return false }
     if a.sheet != .Closed { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }

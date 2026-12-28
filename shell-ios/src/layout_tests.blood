@@ -82,9 +82,13 @@ test "nothing on Home or in the Dock lies on something else, and the Dock is as 
     provide { ui.WindowHost } {
         for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for page in ["home", "home-2", "family", "locked", "library", "library-many"] {
             let t = Host.at(page, w, scale)
-            let dock = [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings"]]
-            for i in 0..dock.len() { for k in 0..i { assert apart(dock[i], dock[k]) } }
-            assert dock[0].3 == DOCK_H && std.f32.abs(dock[0].1 + DOCK_H + 34.0 - 760.0) < 0.6
+            if page.starts_with("library") {
+                assert !t.shows("Agent") && !t.shows("Settings")
+            } else {
+                let dock = [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings"]]
+                for i in 0..dock.len() { for k in 0..i { assert apart(dock[i], dock[k]) } }
+                assert dock[0].3 == DOCK_H && std.f32.abs(dock[0].1 + DOCK_H + 34.0 - 760.0) < 0.6
+            }
             let top = if t.group() == "You" { t.first("You") } else { t.first(t.group()) }
             for s in ["Mail", "Calendar", "Staff site", "Cloudflare"] { if t.shows(s) { assert apart(t.place(s), top) } }
             if page == "home" { assert apart(t.place("Mail"), t.place("Calendar")) && apart(t.place("Calendar"), t.place("Staff site")) }

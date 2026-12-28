@@ -49,12 +49,12 @@ test "the App Library has a search bar over two columns of boxes, and a box with
         for s in ["Calendar", "Automations", "Notes", "Reminders", "Done"] { assert t.shows(s) }
         assert t.place("Notes").1 > t.place("Automations").1 && t.place("Automations").1 == t.place("Calendar").1
         t.tap("Done")
-        assert !t.shows("Notes") && t.value("Next page") == "Page 3 of 3"
+        assert !t.shows("Notes") && t.shows("App Library") && !t.shows("Agent")
         t.tap("All of Productivity")
         t.tap("Calendar")
         assert t.shows("Back") && !t.shows("Notes")
         t.tap("Back")
-        assert t.value("Next page") == "Page 3 of 3" && !t.shows("Done")
+        assert t.shows("App Library") && !t.shows("Done") && !t.shows("Agent")
         // An app in a box opens with one tap.
         t.tap("Staff site")
         assert t.url().starts_with(PAGE_URL)
@@ -64,6 +64,7 @@ test "the App Library has a search bar over two columns of boxes, and a box with
 test "a tap on its search bar opens all apps by letter, and what is typed is all that stays" {
     provide { ui.WindowHost } {
         let t = Host.library(many_apps())
+        assert !t.shows("Agent") && !t.shows("Settings")
         t.tap("App Library")
         assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"App Library\"") && !t.shows("Agent")
         assert t.top_of("Automations") < t.top_of("Budgets") && t.top_of("Budgets") < t.top_of("Calendar") && t.top_of("Calendar") < t.top_of("Chat")
@@ -74,13 +75,19 @@ test "a tap on its search bar opens all apps by letter, and what is typed is all
         t.frame()
         assert t.says("Nothing found")
         t.tap("Cancel")
-        assert t.shows("Agent") && t.value("Next page") == "Page 3 of 3"
-        // Pulling the page down opens it too, and the search of Home is the other one.
+        assert t.shows("App Library") && !t.shows("Agent")
+        // Pulling the page down opens it too.
         t.drags(195.0, 300.0, 120.0)
         assert t.field().contains("\"label\":\"App Library\"")
         t.tap("Cancel")
-        t.tap("Search")
-        assert t.field().contains("\"label\":\"Search\"")
+    }
+    provide { ui.WindowHost } {
+        // Sliding up on a short App Library page springs cleanly back to the top instead of getting stuck.
+        let short = Host.library()
+        let before = short.first("You").1
+        short.drags(195.0, 400.0, -140.0)
+        for _ in 0..40 { short.wait(16) }
+        assert std.f32.abs(short.first("You").1 - before) < 1.0
     }
 }
 /// How far down a row starts, whose name also says what is under it.
@@ -91,4 +98,15 @@ test "the list is by letter, whatever the case, with digits at the end" {
     let found = w.by_letter("")
     assert [x.0.clone() for x in found] == ["C", "M", "É", "#"] && [t.name.clone() for t in found[1].1] == ["mail", "Meals"]
     assert [x.0.clone() for x in w.by_letter("fam")] == ["M"] && w.by_letter("nope").is_empty()
+}
+
+test "an app attached to two Groups shows only once in App Library" {
+    let w = World {
+        groups: [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }],
+        library: [Tile { id: "one/tasks", name: "Tasks", from: "You" }, Tile { id: "one/tasks", name: "Tasks", from: "PTC" }, Tile { id: "ptc/claims", name: "Claims", from: "PTC" }],
+    }
+    let cats = w.categories()
+    assert [c.name.clone() for c in cats] == ["You", "PTC"] && [t.id.clone() for t in cats[0].apps] == ["one/tasks"] && [t.id.clone() for t in cats[1].apps] == ["ptc/claims"]
+    let letters = w.by_letter("tasks")
+    assert letters.len() == 1 && letters[0].1.len() == 1 && letters[0].1[0].from == "You"
 }

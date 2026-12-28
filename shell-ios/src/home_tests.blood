@@ -117,13 +117,13 @@ test "pages turn with a finger, the dots and at the ends, and the App Library is
         assert t.value("Next page") == "Page 1 of 3" && t.disabled("Previous page")
         t.swipes(300.0, 300.0, -200.0, 0)
         assert t.value("Next page") == "Page 2 of 3" && t.shows("Cloudflare") && !t.shows("Mail")
-        // A short but quick one does too.
+        // A short but quick one does too; App Library hides the Dock and page dots like iOS.
         t.swipes(300.0, 300.0, -40.0, -900)
-        assert t.value("Next page") == "Page 3 of 3" && t.shows("App Library") && t.shows("Meals") && t.disabled("Next page")
+        assert t.shows("App Library") && t.shows("Meals") && !t.shows("Agent") && !t.shows("Next page")
         t.swipes(300.0, 300.0, -200.0, 0)
-        assert t.value("Next page") == "Page 3 of 3"
-        t.tap("Previous page")
-        assert t.shows("Cloudflare")
+        assert t.shows("App Library") && !t.shows("Agent")
+        t.swipes(100.0, 300.0, 200.0, 0)
+        assert t.shows("Cloudflare") && t.shows("Agent")
         // One that turned around stays.
         t.swipes(100.0, 300.0, 40.0, -900)
         assert t.value("Next page") == "Page 2 of 3"

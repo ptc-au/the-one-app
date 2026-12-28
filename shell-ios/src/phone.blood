@@ -165,8 +165,9 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     }
     if p.app.lay_pages(host) { p.surface.window.invalidate() }
     p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v))
-    // The room past the end of a page only shows once the page is there.
-    if p.app.pulled < 0.0 && p.scroll_to_end() { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
+    // The room past the end of a page only shows once the page is there; as it springs back, clamp any scroll past the real end.
+    let overshoot = p.scroll_left()
+    if (p.app.pulled < 0.0 && p.scroll_to_end()) || (overshoot < -0.5 && p.scroll_talk(overshoot)) { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
     if p.app.chatting() {
         let (read, below) = p.card_at()
         if read != p.app.read_to || below != p.app.below { p.app.read_to = read; p.app.below = below; p.surface.window.invalidate(); p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }

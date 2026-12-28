@@ -31,14 +31,31 @@ fn kind_of(t: Tile) -> u64 {
 /// Whether one of `words` is in `says`.
 fn says_any(says: str, words: str) -> bool { for word in words.split(" ") { if !word.is_empty() && says.contains(word) { return true } }; false }
 
+/// Each unique app once, keeping the first Group it appears in (in `groups` order, so `You` wins over shared Groups).
+fn World.unique_library(w: World) -> Vec<Tile> {
+    let names = [g.name.clone() for g in w.groups]
+    for t in w.library { if !names.contains(t.from) { names.push(t.from.clone()) } }
+    let seen: Vec<str> = []
+    let out: Vec<Tile> = []
+    for name in names {
+        for t in w.library {
+            if t.from != name || seen.contains(t.id) { continue }
+            seen.push(t.id.clone())
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
 /// The apps by the Group they are from. A Group with more of them than a box holds is split by kind, and a kind with one app
 /// joins the others, so no box is empty or nearly so.
 pub fn World.categories(w: World) -> Vec<Category> {
+    let unique = w.unique_library()
     let names = [g.name.clone() for g in w.groups]
-    for t in w.library { if !names.contains(t.from) { names.push(t.from.clone()) } }
+    for t in unique { if !names.contains(t.from) { names.push(t.from.clone()) } }
     let out: Vec<Category> = []
     for name in names {
-        let apps = [t.clone() for t in w.library if t.from == name]
+        let apps = [t.clone() for t in unique if t.from == name]
         if apps.is_empty() { continue }
         let kinds: Vec<Vec<Tile>> = [[] for _ in 0..KINDS.len]
         for t in apps { kinds[kind_of(t)].push(t.clone()) }
@@ -137,7 +154,7 @@ fn category_sheet(a: App, mut v: ui.View<Msg>) {
 
 /// The apps that match, under their first letter. What doesn't start with one is under "#", at the end.
 pub fn World.by_letter(w: World, want: str) -> Vec<(str, Vec<Tile>)> {
-    let found = [(t.name.trim().lower(), t.clone()) for t in w.library if match_of(want, t.name, t.from) is .Some(_)]
+    let found = [(t.name.trim().lower(), t.clone()) for t in w.unique_library() if match_of(want, t.name, t.from) is .Some(_)]
     found.sort_by(|x, y| x.0.cmp(y.0))
     let (out, others): (Vec<(str, Vec<Tile>)>, Vec<Tile>) = ([], [])
     for (low, t) in found {
