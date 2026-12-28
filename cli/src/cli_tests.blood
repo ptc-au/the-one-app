@@ -117,6 +117,7 @@ test "driver names" {
     assert driver_kind("antigravity", none)? == .Acp { program: "agy", args: ["acp"], env: [("AGY_CLI_DISABLE_AUTO_UPDATE", .Some("true"))], profile: .Antigravity }
     assert driver_kind("acp:gemini --acp", none)? == .Acp { program: "gemini", args: ["--acp"], env: [], profile: .Generic }
     assert driver_kind("acp", parse_json("{\"command\":\"gemini\",\"args\":[\"--acp\"]}", "options")?)? == driver_kind("acp:gemini --acp", none)?
+    assert driver_kind("pi", none)? == .Pi
     for bad in ["rm", "agy", "acp:", "acp"] { assert (try driver_kind(bad, none)) is .Err(_) }
     assert has_word(KNOWN_PROGRAMS, "agy") && has_word(AGENTS, "agy")
 }
@@ -399,7 +400,7 @@ test "git can't run programs, read outside the policy or reach this device's key
         for args in refused {
             assert !refusal(try w.run_request(d, run_args("git", args)?)).starts_with("it ran")
         }
-        for agent in ["claude", "codex", "opencode", "agy"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a thread") }
+        for agent in ["claude", "codex", "opencode", "agy", "pi"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a thread") }
 
         let allowed: Vec<(Vec<str>, str)> = [
             (["diff", "--no-ext-diff", "HEAD"], "+two"), (["status", "--porcelain=v2", "--branch", "-z"], "branch.head main"), (["--no-pager", "log", "--format=%s", "main"], "first"),

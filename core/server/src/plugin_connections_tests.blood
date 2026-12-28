@@ -1,0 +1,153 @@
+namespace one.core.server
+
+// What the code of a Plugin reaches with `ctx.call`, tried with the Plugins in `starters/`.
+
+/// The files of a Plugin in `starters/`, with their paths in it.
+priv fn starter_files(name: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let root = "starters/${name}"
+    let out: Vec<(str, str)> = []
+    let folders: Vec<str> = [""]
+    while !folders.is_empty() {
+        let folder = folders.pop() ?? ""
+        for e in std.sys.Fs.list(if folder.is_empty() { root.clone() } else { "${root}/${folder}" })? {
+            let path = if folder.is_empty() { e.name.clone() } else { "${folder}/${e.name}" }
+            if e.kind == .Dir { folders.push(path) } else { out.push((path.clone(), std.sys.Fs.read_text("${root}/${path}")?)) }
+        }
+    }
+    out
+}
+
+priv fn add_starter(owner: str, group: (str, str), repo: str, more: Vec<(str, str)>, mac: TestDevice) needs { http.App, std.sys.Fs, one.core.crypto.Sodium } fails { std.sys.IoError, std.Malformed, one.core.crypto.CryptoError } {
+    assert post("/api/repos", owner, "{\"owner\":\"one\",\"name\":${quoted(repo)}}").status == 200
+    let files = starter_files("one-${repo}")?
+    for f in more { files.push(f.clone()) }
+    let changes = ["{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}" for f in files]
+    let pushed = post("/api/repos/one/${repo}/push", owner, "{\"branch\":\"main\",\"message\":\"Add it\",\"changes\":${json_list(changes)}}")
+    assert pushed.status == 200
+    assert post("/api/groups/${group.0}/plugins", owner, signed_pin(group.1, pushed.json, mac)?).status == 200
+}
+
+/// The automation that a tool of the app gave.
+priv fn one_of(reply: Reply) -> str { raw_at(object_of(raw_at(reply.json, "result", "{}")), "automation", "{}") }
+
+priv fn automations(token: str, tool: str, id: str) -> Reply needs { http.App } {
+    post("/api/plugins/one/automations/call", token, "{\"app\":\"one/automations\",\"method\":${quoted(tool)},\"input\":{\"id\":${quoted(id)}}}")
+}
+
+test "people pause, resume and run the automations of their groups, and only an admin may" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                add_starter(owner, team, "tasks", [], mac)?
+                let more: Vec<(str, str)> = [
+                    ("automations/gone.blood", "Automation { id: \"gone\", name: \"Gone\", schedule: \"0 8 * * *\", action: \"one/gone:list\" }"),
+                    ("automations/loop.blood", "Automation { id: \"loop\", name: \"Loop\", schedule: \"0 8 * * *\", action: \"one/automations:list\" }"),
+                ]
+                add_starter(owner, team, "automations", more, mac)?
+                assert home_faults(owner).is_empty()
+
+                let example = "one/automations:example"
+                let listed = list_in(object_of(raw_at(automations(owner, "list", "").json, "result", "{}")), "automations")
+                assert [text_or(a, "id", "") for a in listed] == [example.clone(), "one/automations:gone", "one/automations:loop"]
+                assert raw_at(listed[0], "enabled", "") == "false" && raw_at(listed[1], "enabled", "") == "true" && text_or(listed[0], "when", "") == "Every weekday at 8:00"
+
+                // Its file says it's off, and people can still turn it on and off again.
+                assert one_of(automations(owner, "resume", example)).contains("\"enabled\":true")
+                assert one_of(automations(owner, "pause", example)).contains("\"enabled\":false")
+                assert one_of(automations(owner, "pause", "one/automations:gone")).contains("\"enabled\":false")
+                assert automations(owner, "pause", "one/automations:nope").text.contains("There is no automation")
+
+                // It runs for real, also while it's off, and says how it went.
+                let ran = automations(owner, "run", example)
+                assert ran.status == 200 && !one_of(ran).contains("\"last_at\":0") && one_of(ran).contains("\"last_error\":\"\"")
+                assert automations(owner, "run", "one/automations:gone").text.contains("none of your groups has the Plugin one/gone")
+                assert automations(owner, "run", "one/automations:loop").text.contains("can't run its own tools as an automation")
+                let after = list_in(object_of(raw_at(automations(owner, "list", "").json, "result", "{}")), "automations")
+                assert text_or(after[1], "last_error", "").contains("one/gone") && raw_at(after[0], "last_error", "") == "\"\""
+
+                // Sam sees them, and can't change them.
+                assert list_in(object_of(raw_at(automations(sam, "list", "").json, "result", "{}")), "automations").len() == 3
+                for tool in ["pause", "resume", "run"] { assert automations(sam, tool, example).text.contains("only an admin of 'PTC' can change") }
+            }
+        }
+    }
+}
+
+priv fn calendar_of(token: str) -> str needs { http.App } {
+    post("/api/plugins/one/apple/call", token, "{\"widget\":\"one/apple:calendar\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}").text
+}
+
+/// What the calendar widget of `one/apple` shows when the Mac answers with `answer`, and what the Mac was asked.
+priv fn look_at_calendar(port: u16, owner: str, mac: TestDevice, answer: str) -> str needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    told(with_device(port, owner, mac, owner, "POST", "/api/plugins/one/apple/call", "{\"widget\":\"one/apple:calendar\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}", answer))
+}
+
+test "a widget reads the calendar of the Mac of whoever looks" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        let mac = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let linux = start_device(owner, "Server")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                add_starter(owner, team, "apple", [], linux)?
+                assert home_faults(owner).is_empty() && calendar_of(owner).contains("this needs a Mac of yours")
+                let mac = start_device(owner, "Laptop", "macos")?
+                // A Mac that has a file shares what is in it, and nothing else.
+                let file = "Device { name: \"Laptop\", signing_key: ${quoted(mac.key.public_hex())}, encryption_key: ${quoted(mac.box_key.public_hex())}, role: .None, capabilities: [SHARES], allowed_paths: [] }"
+                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"terminal\""))], linux)? && calendar_of(owner).contains("Laptop doesn't share 'one-apple-calendar'")
+                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"one-apple-calendar\""))], linux)?
+                mac
+            }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork {
+                let seen = [
+                    look_at_calendar(port, owner, mac, "\"ok\":true,\"result\":[{\"title\":\"Dentist\",\"start\":\"2099-01-01T09:00:00Z\",\"end\":\"2099-01-01T10:00:00Z\",\"location\":\"Main St\"}]"),
+                    look_at_calendar(port, owner, mac, "\"ok\":false,\"error\":\"Allow the calendar in System Settings\""),
+                ].to_vec()
+                stop.shutdown()
+                seen
+            }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert seen.len() == 2
+        assert seen[0].contains("Dentist") && seen[0].contains("Main St") && seen[0].starts_with("200 ")
+        assert seen[0].ends_with("< device.native.call {\"device\":${quoted(mac.id)},\"helper\":\"one-apple-calendar\",\"method\":\"events\",\"params\":{\"days\":1}}")
+        assert seen[1].starts_with("400 ") && seen[1].contains("Laptop: Allow the calendar in System Settings")
+    }
+}
+
+/// Pushes these files to `key`, and signs the new commit for the group.
+priv fn push_to(key: str, owner: str, group: (str, str), files: Vec<(str, str)>, mac: TestDevice) -> bool needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let changes = ["{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}" for f in files]
+    let pushed = post("/api/repos/${key}/push", owner, "{\"branch\":\"main\",\"message\":\"Change it\",\"changes\":${json_list(changes)}}")
+    pushed.status == 200 && post("/api/groups/${group.0}/plugins", owner, signed_pin(group.1, pushed.json, mac)?).status == 200
+}

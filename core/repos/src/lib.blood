@@ -211,6 +211,17 @@ pub fn commit_and_push(
     (commit, event)
 }
 
+/// Takes back what `commit_sha` changed, with a new commit on top of `branch` as the host has it now. Fails `.Conflict` when a
+/// later commit changed the same lines, and `.NothingChanged` when it's already taken back.
+pub fn revert_and_push(repo: RepoSpec, cache_dir: str, branch: str, commit_sha: str, author_name: str, author_email: str) -> (CommitInfo, RepoEvent) needs { Hosts } fails { RepoError } {
+    check_branch(branch)?
+    check_sha(commit_sha)?
+    let author = checked_author(author_name, author_email)?
+    let commit = revert_commit(remote_of(repo, .Write)?, cache_dir, branch, commit_sha, author)?
+    let event = pushed(repo, commit)
+    (commit, event)
+}
+
 /// Asks to merge `branch` into `base`.
 pub fn create_pr(repo: RepoSpec, cache_dir: str, branch: str, base: str, title: str) -> PullRequest needs { Hosts } fails { RepoError } {
     check_names(repo)?

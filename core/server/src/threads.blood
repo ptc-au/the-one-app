@@ -76,6 +76,7 @@ pub fn Core.check_run_settings(mut c: Core, caller: one.core.world.Caller, n: No
     let now = n.config()
     let what = guarded_change(now, next)
     if what.is_empty() { return }
+    if text_or(now, "cwd", "") != text_or(next, "cwd", "") { c.refuse_agent_home_folder(text_or(next, "cwd", ""))? }
     let (from, to) = (text_or(now, "device", ""), text_or(next, "device", ""))
     if !c.decides_for(caller, n.id, from)? || (from != to && !c.decides_for(caller, n.id, to)?) {
         fail forbidden("only the person whose device runs '${n.title}' can change its ${what}")
@@ -192,7 +193,7 @@ pub fn Core.decides_for(mut c: Core, caller: one.core.world.Caller, id: str, dev
 }
 
 /// The id a thread's transcript is under. Its settings are a Thing inside it, which can be changed by its own id too.
-priv fn Core.thread_of(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } { if n.is_workspace { n.id.clone() } else { n.parent_id.clone() ?? "" } }
+pub fn Core.thread_of(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } { if n.is_workspace { n.id.clone() } else { n.parent_id.clone() ?? "" } }
 
 /// Settings for a thread that `caller` makes. One that an agent makes never lets its agent do more than itself may.
 pub fn Core.settings_for_new(mut c: Core, caller: one.core.world.Caller, type_id: str, asked: StoredConfig) -> StoredConfig needs { std.sys.Fs } fails { Fault } {
@@ -649,7 +650,7 @@ priv fn ShownMessage.json(m: ShownMessage, whole: bool) -> str {
 }
 
 /// Shortens text to `most` bytes, and remembers whether it had to.
-priv struct Cutter { most: u64, did_cut: bool = false }
+struct Cutter { most: u64, did_cut: bool = false }
 
 priv fn Cutter.text(mut c: Cutter, from: str) -> str { c.text_to(from, c.most) }
 
@@ -660,7 +661,7 @@ priv fn Cutter.text_to(mut c: Cutter, from: str, most: u64) -> str {
 }
 
 /// An object keeps its shape, with its long texts cut, when that's enough. Anything else becomes the start of its JSON.
-priv fn Cutter.value(mut c: Cutter, json: str) -> str {
+fn Cutter.value(mut c: Cutter, json: str) -> str {
     if json.len() <= c.most { return json.clone() }
     c.did_cut = true
     let out = std.json.object()
@@ -711,6 +712,13 @@ pub fn Core.thread_status(mut c: Core, n: Node, turn: TurnState) -> str needs { 
 /// Whether a thread's agent asked for a secret that nobody typed in yet.
 pub fn Core.wants_secret(mut c: Core, id: str) -> bool needs { std.sys.Fs } fails { Fault } {
     !c.rows("SELECT 1 FROM secret_requests WHERE thread_id = ? LIMIT 1", [text(id)])?.is_empty()
+}
+
+/// The secret that a thread's agent asked for first and that nobody typed in yet, or `null`.
+pub fn Core.asked_secret_json(mut c: Core, id: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE thread_id = ? ORDER BY created_at LIMIT 1", [text(id)])?
+    if asked.is_empty() { return "null" }
+    "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(allowed_places(cell(asked[0], 2)))}}"
 }
 
 /// With the last `most` of its messages. `role` is what the one who asks has here, and `no_send` why they can't send
@@ -770,11 +778,7 @@ pub fn Core.thread_json_with(
     if mode.is_empty() { mode = c.default_mode(device) }
     let live = match c.memory.live.get_view(n.id) { .Some(l) => if status == "running" { LiveText { text: l.text.clone(), thinking: l.thinking.clone() } } else { LiveText { text: "", thinking: "" } }, .None => LiveText { text: "", thinking: "" } }
 
-    let secret: str = "null"
-    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE thread_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
-    if !asked.is_empty() {
-        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(allowed_places(cell(asked[0], 2)))}}"
-    }
+    let secret = c.asked_secret_json(n.id)?
     let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"favorite\":${n.favorite},\"role\":${quoted(role.name())},\"can_send\":${no_send.is_empty()},\"can_send_reason\":${quoted(no_send)},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)},\"branch\":${quoted(place.branch)},\"active_helpers\":${place.helpers}"
     let state = "\"status\":${quoted(status)},\"updated_at\":${updated_at},\"turn_started_at\":${started},\"error\":${error},\"closed_folder\":${closed_folder},\"has_earlier\":${has_earlier},\"live\":{\"text\":${quoted(live.text)},\"thinking\":${quoted(live.thinking)}}"
     "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"

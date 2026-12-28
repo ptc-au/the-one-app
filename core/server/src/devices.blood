@@ -238,14 +238,17 @@ priv fn Core.fail_turns_on(mut c: Core, device_id: str) needs { Base } fails { F
 }
 
 /// Adds the end of a turn to a transcript for a device that can't. See `transcript` in `SERVER_SCHEMA`.
-pub fn Core.end_turn(mut c: Core, thread_id: str, content_json: str) needs { std.sys.Fs } fails { Fault } {
+pub fn Core.end_turn(mut c: Core, thread_id: str, content_json: str) needs { Base } fails { Fault } {
+    let before = c.last_prompt_or_end(thread_id)?
     let (last, head_hash) = c.transcript_head(thread_id)?
     let _ = c.write("INSERT INTO transcript(thread_id, seq, role, content_json, device_id, hash) VALUES(?, ?, 'system', ?, '', ?)", [
         text(thread_id), bsqlite.OwnedVal.Int(last.to_i64() + 1), text(content_json), text(head_hash),
     ])?
     if c.memory.live.remove(thread_id).is_some() { c.changed() }
     let _ = c.memory.handed.remove(thread_id)
-    c.forget_stop(thread_id)?
+    // Whoever took a prompt back or stopped its turn waits for no answer.
+    let was_stopped = c.forget_stop(thread_id)? || text_or(object_of(content_json), "status", "") == "rewound"
+    c.follow_frame(thread_id, "system", content_json, before, was_stopped)?
 }
 
 /// Moves a person's threads that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in

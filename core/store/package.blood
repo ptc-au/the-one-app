@@ -7,6 +7,7 @@ Package {
     test_caps: [.Clock, .Fs, .Stdio, .Env, .Random]
     deps: [
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "toml", caps: [] }
         Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
     ]
 }

@@ -15,7 +15,7 @@ const CORE_SENDER: str = "core"
 /// Shells would turn a request into any command at all.
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
 /// Agents run anything they like, so they only start from a thread's turn.
-priv const AGENTS: [str; 4] = ["claude", "codex", "opencode", "agy"]
+priv const AGENTS: [str; 5] = ["claude", "codex", "opencode", "agy", "pi"]
 /// The longest a program may take.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
 

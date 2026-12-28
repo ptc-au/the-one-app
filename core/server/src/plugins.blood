@@ -61,6 +61,7 @@ priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) n
 /// Runs due jobs and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     app.with_core(|mut c: Core| { c.send_overdue(); c.notice_time(); c.sweep_ptys() })
+    wake_channels(app)
     let things = blood_things_of(app.core)
     defer BloodThings.release(move things)
     things.stop_unused()
@@ -80,6 +81,14 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
     // Drawing a widget or running a plugin leaves megabytes of free memory in the allocator. This takes about 0.1 ms.
     let _ = std.mem.trim_heap()
+}
+
+/// Tells the agents of channels what came of what they watch.
+priv fn wake_channels(app: AppServer, quiet_ms: i64 = WATCH_QUIET_MS) needs { Base, std.sys.Stdio } {
+    let told = try app.with_core(|mut c: Core| {
+        for id in c.channels_to_wake(quiet_ms)? { c.wake_channel(id, Map.new())? }
+    })
+    if told is .Err(f) { std.sys.Stdio.eprintln("a watch report didn't go out: ${f.message}") }
 }
 
 /// `GET /api/plugins`: every plugin, whether it runs and what it adds.

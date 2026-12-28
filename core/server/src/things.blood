@@ -354,6 +354,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         },
     }
     c.check_device_settings(caller, new.parent_id ?? "", new.type_id, title, empty_object(), config)?
+    if c.runs_agents(new.type_id) { c.refuse_agent_home_folder(text_or(config, "cwd", ""))? }
     if is_signed && !members(config).is_empty() {
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
     }
@@ -460,6 +461,7 @@ pub fn Core.store_config(
         Fault { status, message } => fail Fault { status, message },
         e => fail store_fault(e),
     }
+    if c.runs_agents(n.type_id) { c.sync_channel(c.thread_of(n)?)? }
     c.announce(caller, "thing.updated", n.id, n.type_id, changed)
 }
 
@@ -475,6 +477,7 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
             c.store.rename_thing(n.id, name)?
         }
     } catch { e => fail store_fault(e) }
+    if c.runs_agents(n.type_id) { c.sync_channel(c.thread_of(n)?)? }
     c.announce(caller, "thing.updated", n.id, n.type_id, ["title"])
 }
 
@@ -629,6 +632,7 @@ pub fn Core.put_away(mut c: Core, caller: one.core.world.Caller, n: Node) needs 
         Fault { status, message } => fail Fault { status, message },
         e => fail store_fault(e),
     }
+    if c.runs_agents(n.type_id) { c.set_watched(id, "failed")? }
     c.audit(caller, "thing.delete", id)?
     c.announce(caller, "thing.deleted", id, n.type_id, [])
 }

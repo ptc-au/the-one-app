@@ -1022,3 +1022,107 @@ test "a picture that is too big for a model gets smaller" {
     assert small.w == 2000 && small.h == 7
     assert picture_in(image.bmp_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?) is .None
 }
+
+// Pi. Its sample lines are cut down from real output of Pi 1.4.0.
+
+const PI_STATE: str = r#"{"id":"state","type":"response","command":"get_state","success":true,"data":{"model":{"id":"m","provider":"fake"},"thinkingLevel":"medium","sessionId":"p1"}}"#
+const PI_SETUP: str = r#"{"id":"setup","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#
+const PI_STARTED: str = r#"{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#
+
+test "pi streams text, thinking and tools, and is done when it settles" {
+    let got = events_of(.Pi, [
+        PI_STATE,
+        r#"{"id":"models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"m","name":"Fake M","provider":"fake","reasoning":true},{"id":"n","provider":"fake","reasoning":false}]}}"#,
+        PI_SETUP, PI_STARTED,
+        r#"{"type":"agent_start"}"#,
+        r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"say hi"}]}}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"echo hi"}}"#,
+        r#"{"type":"tool_execution_update","toolCallId":"t1","toolName":"bash","args":{"command":"echo hi"},"partialResult":{"content":[{"type":"text","text":"hi\n"}]}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","result":{"content":[{"type":"text","text":"hi\n"}],"structuredContent":{"output":"hi\n","exit_code":0}},"isError":false}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"t2","toolName":"edit","args":{"path":"a.txt","edits":[{"oldText":"one","newText":"two"}]}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"t2","toolName":"edit","result":{"content":[{"type":"text","text":"Replaced 1 block."}],"details":{"diff":"-1 one\n+1 two","patch":"--- a.txt\n+++ a.txt\n@@ -1,1 +1,1 @@\n-one\n+two\n"}},"isError":false}"#,
+        r#"{"type":"tool_execution_start","toolCallId":"t3","toolName":"mcp__one__channel_post","args":{"text":"hello"}}"#,
+        r#"{"type":"tool_execution_end","toolCallId":"t3","toolName":"mcp__one__channel_post","result":{"content":[{"type":"text","text":"No"}]},"isError":true}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Hmm"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"Do"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"ne."}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"Done."}}"#,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stopReason":"stop"}}"#,
+        r#"{"type":"agent_end","messages":[]}"#,
+        r#"{"type":"agent_settled","aborted":false}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"late"}}"#,
+    ])
+    assert got == [
+        .Started { native_id: "p1" },
+        .Catalog { models_json: r#"[{"id":"fake/m","title":"Fake M","efforts":["off","minimal","low","medium","high","xhigh","max"]},{"id":"fake/n","title":"fake/n","efforts":[]}]"# },
+        .ToolStart { tool_id: "t1", name: "bash", kind: "command", title: "echo hi", input_json: r#"{"command":"echo hi"}"# },
+        .ToolEnd { tool_id: "t1", output: "hi\n", is_error: false, exit_code: .Some(0), files_json: "[]" },
+        .ToolStart { tool_id: "t2", name: "edit", kind: "edit", title: "a.txt", input_json: r#"{"path":"a.txt","edits":[{"oldText":"one","newText":"two"}]}"# },
+        .ToolEnd { tool_id: "t2", output: "Replaced 1 block.", is_error: false, exit_code: .None, files_json: r#"[{"path":"a.txt","added":1,"removed":1,"diff":"@@ -1,1 +1,1 @@\n-one\n+two\n"}]"# },
+        .ToolStart { tool_id: "t3", name: "mcp__one__channel_post", kind: "mcp", title: "mcp__one__channel_post", input_json: r#"{"text":"hello"}"# },
+        .ToolEnd { tool_id: "t3", output: "No", is_error: true, exit_code: .None, files_json: "[]" },
+        .Thinking { text: "Hmm" },
+        .Delta { text: "Do" },
+        .Delta { text: "ne." },
+        .Done { resume_id: "p1" },
+    ]
+}
+
+test "pi gets the One App's tools before the prompt, and never on its command line" {
+    let server = McpServer { name: "one", url: "http://127.0.0.1:1/mcp", token: "sekret" }
+    let r = DriverRequest { mcp: .Some(server), pictures: [Picture { mime: "image/png", base64: "aGk=" }], instructions: .Some("Be brief"), model: .Some("fake/m"), effort: .Some("high"), resume_id: .Some("p1"), mode: .Some("full-access"), ..ask(.Pi) }
+    let launch = r.launch()?
+    assert launch.program == "pi" && launch.env == [(PI_ASKS, .None)]
+    assert launch.args == ["--mode", "rpc", "--model", "fake/m", "--thinking", "high", "--session", "p1", "--append-system-prompt", "Be brief"]
+    let d = DriverParser.new(r)
+    let opening = d.opening().lines()
+    assert opening.len() == 3 && opening[0] == r#"{"id":"state","type":"get_state"}"# && opening[2].contains(r#""message":"/one-app {\"server\":{\"name\":\"one\""#) && opening[2].contains("sekret")
+    assert !d.opening().contains("say ")
+    let step = d.feed(PI_SETUP)
+    assert step.events.is_empty() && step.replies == [r#"{"id":"prompt","type":"prompt","message":"say \"hi\"","images":[{"type":"image","data":"aGk=","mimeType":"image/png"}]}"#]
+    for (mode, asks) in [("approval-required", "all"), ("auto", "all"), ("auto-accept-edits", "commands")] { assert DriverRequest { mode: .Some(mode.clone()), ..ask(.Pi) }.launch()?.env == [(PI_ASKS, .Some(asks.clone()))] }
+    for bad in [DriverRequest { effort: .Some("huge"), ..ask(.Pi) }, DriverRequest { mode: .Some("plan"), ..ask(.Pi) }, DriverRequest { model: .Some("--no-session"), ..ask(.Pi) }] { assert (try bad.launch()) is .Err(.InvalidArgument { .. }) }
+}
+
+test "pi's failures end the turn, but not one it recovers from" {
+    let failed = r#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401: bad key"}}"#
+    let settled = r#"{"type":"agent_settled","aborted":false}"#
+    assert events_of(.Pi, [failed.clone(), settled.clone()]) == [.Error { message: "401: bad key" }]
+    assert events_of(.Pi, [PI_STATE, failed, r#"{"type":"agent_end","messages":[],"willRetry":true}"#, r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}"#, settled]) == [.Started { native_id: "p1" }, .Done { resume_id: "p1" }]
+    assert events_of(.Pi, [r#"{"id":"prompt","type":"response","command":"prompt","success":false,"error":"No API key"}"#]) == [.Error { message: "No API key" }]
+    // Without its extension it would ask nobody, so it doesn't get the prompt at all.
+    assert events_of(.Pi, [r#"{"id":"setup","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#])[0] is .Error { .. }
+    // A command of an extension of their own has no turn.
+    assert events_of(.Pi, [PI_STATE, PI_SETUP, r#"{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#]) == [.Started { native_id: "p1" }, .Done { resume_id: "p1" }]
+    assert events_of(.Pi, []) == [.Error { message: "The agent stopped before it finished." }]
+}
+
+test "pi asks before it acts, and is answered and interrupted" {
+    let d = DriverParser.new(ask(.Pi))
+    let _ = feed_all(mut d, [PI_STATE, PI_SETUP, PI_STARTED])
+    let asks = r#"{"type":"extension_ui_request","id":"u1","method":"confirm","title":"one-app-approval","message":"{\"id\":\"t1\",\"tool\":\"bash\",\"input\":{\"command\":\"ls\"}}"}"#
+    assert d.feed(asks).events == [.ApprovalRequest { request_id: "u1", tool: "bash", kind: "command", command: "ls", input_json: r#"{"command":"ls"}"#, tool_id: "t1" }]
+    assert d.answer("u1", true) == .Some(r#"{"type":"extension_ui_response","id":"u1","confirmed":true}"#) && d.answer("u1", true) is .None
+    let _ = d.feed(asks)
+    assert d.answer("u1", false) == .Some(r#"{"type":"extension_ui_response","id":"u1","confirmed":false}"#)
+
+    let select = r#"{"type":"extension_ui_request","id":"u2","method":"select","title":"Which?","options":["A","B"]}"#
+    assert d.feed(select).events == [.QuestionRequest { request_id: "u2", questions_json: r#"[{"question":"Which?","header":"","options":[{"label":"A","description":""},{"label":"B","description":""}],"multi_select":false}]"# }]
+    assert (try d.answer_question("u2", r#"{"Which?":"C"}"#)) is .Err(.InvalidArgument { .. })
+    assert d.answer_question("u2", r#"{"Which?":"B"}"#)? == r#"{"type":"extension_ui_response","id":"u2","value":"B"}"#
+    let _ = d.feed(r#"{"type":"extension_ui_request","id":"u3","method":"confirm","title":"Clear?","message":"All goes."}"#)
+    assert d.answer_question("u3", r#"{"Clear?":"Yes"}"#)? == r#"{"type":"extension_ui_response","id":"u3","confirmed":true}"#
+    let _ = d.feed(r#"{"type":"extension_ui_request","id":"u4","method":"input","title":"Name?"}"#)
+    assert d.answer_question("u4", "")? == r#"{"type":"extension_ui_response","id":"u4","cancelled":true}"#
+    assert d.feed(r#"{"type":"extension_ui_request","id":"u5","method":"setStatus","statusKey":"k"}"#).is_quiet()
+
+    let _ = d.feed(asks)
+    assert d.interrupt() == [r#"{"id":"clear","type":"clear_queue"}"#, r#"{"id":"abort","type":"abort"}"#, r#"{"type":"extension_ui_response","id":"u1","cancelled":true}"#] && d.interrupt().is_empty()
+    assert feed_all(mut d, [r#"{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","errorMessage":"Aborted"}}"#, r#"{"type":"agent_settled","aborted":true}"#]) == [.Done { resume_id: "p1" }]
+    // Stopped before it had the prompt, it never gets it.
+    let early = DriverParser.new(ask(.Pi))
+    assert early.interrupt().is_empty()
+    let step = early.feed(PI_SETUP)
+    assert step.replies.is_empty() && step.events == [.Done { resume_id: "" }]
+}

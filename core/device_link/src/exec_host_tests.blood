@@ -332,8 +332,8 @@ test "nothing this device starts sees the server's tokens" {
             let agent = std.path.join(root, "agent")
             std.sys.write_text(agent, "#!/bin/sh\n$show > seen.tmp; mv seen.tmp seen\nsleep 5\n")?
             let _ = run_command(policy, "sh", ["-c", "chmod 755 agent"], root, 5_000)?
-            for name in ["claude", "codex", "opencode", "agy"] { policy.programs.push(AllowedProgram { name: name.clone(), path: agent.clone() }) }
-            for kind in [DriverKind.Claude, DriverKind.Codex, DriverKind.opencode(), DriverKind.antigravity()] {
+            for name in ["claude", "codex", "opencode", "agy", "pi"] { policy.programs.push(AllowedProgram { name: name.clone(), path: agent.clone() }) }
+            for kind in [DriverKind.Claude, DriverKind.Codex, DriverKind.opencode(), DriverKind.antigravity(), DriverKind.Pi] {
                 let run = DriverRun.start(policy, DriverRequest { cwd: root.clone(), mark: "m", ..ask(kind.clone()) })?
                 defer DriverRun.stop(move run)
                 let seen = std.path.join(root, "seen")

@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 12
+priv const SCHEMA_VERSION: i64 = 13
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -268,4 +268,57 @@ CREATE TABLE vault_secrets(
     updated_at INTEGER NOT NULL,
     UNIQUE(group_id, plugin_key, name)
 );
+"#
+
+/// What version 13 added: channels, where a person talks with their agent. A channel has the id of the thread that its agent
+/// runs in, so whoever may see that thread may see the channel.
+priv const CHANNELS_SCHEMA: str = r#"
+CREATE TABLE channels(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'claude-code',
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    parent_channel_id TEXT NOT NULL DEFAULT '',
+    status_json TEXT NOT NULL DEFAULT '[]',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE channel_messages(
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    body TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX channel_messages_channel ON channel_messages(channel_id, role);
+
+CREATE TABLE channel_watches(
+    channel_id TEXT NOT NULL,
+    session_grant TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    child_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'working',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(channel_id, device_id, child_id)
+);
+CREATE INDEX channel_watches_child ON channel_watches(child_id);
+
+CREATE TABLE channel_actions(
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    undo_kind TEXT NOT NULL DEFAULT 'none',
+    undo_payload_json TEXT NOT NULL DEFAULT '{}',
+    undone INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX channel_actions_channel ON channel_actions(channel_id);
 "#

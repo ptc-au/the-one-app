@@ -2161,7 +2161,7 @@ pub fn App.drivers(a: App, device: str) -> Vec<str> {
     let out: Vec<str> = []
     for c in a.world.catalog { if (device.is_empty() || c.device == device) && !out.contains(c.driver) { out.push(c.driver.clone()) } }
     if out.is_empty() { for c in a.world.catalog { if !out.contains(c.driver) { out.push(c.driver.clone()) } } }
-    if out.is_empty() { ["claude-code", "antigravity", "codex", "opencode"] } else { out }
+    if out.is_empty() { ["claude-code", "antigravity", "codex", "opencode", "pi"] } else { out }
 }
 
 pub fn App.modes(a: App, driver: str, device: str) -> Vec<str> {

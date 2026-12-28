@@ -73,6 +73,23 @@ priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, thread_id: str
     if with_skills && places.len() > 1 { c.files = files_line(d, workspaces, places[places.len() - 2], thread_id)? }
 }
 
+/// What the agent of a channel starts with, which is all from the Plugins of its person's groups. This device can't check who signed
+/// those, and it doesn't have to: only a server that it trusts can start such an agent here.
+fn read_agent_home(channel: str) -> WorkspaceContext needs { Api } {
+    let c = WorkspaceContext { agents_md: "", skills: [], problems: [] }
+    let answer = get("/api/channels/${channel}/home") catch { Failure { message } => {
+        c.problems.push("Couldn't read what your Plugins tell your agent: ${message}")
+        return c
+    } }
+    c.agents_md = text_at(answer, "agents_md")
+    for s in items_at(answer, "skills") {
+        let name = text_at(s, "name")
+        if !is_skill_name(name) { c.problems.push("Left out a skill: '${name}' isn't a name a skill can have"); continue }
+        c.skills.push(Skill { name, description: text_at(s, "description"), text: text_at(s, "text"), files: [SkillFile { path: text_at(f, "path"), text: text_at(f, "text") } for f in items_at(s, "files")] })
+    }
+    c
+}
+
 priv const MAX_LISTED_FILES: u64 = 20
 priv const MAX_LISTED_NAME: u64 = 80
 

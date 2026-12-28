@@ -1,0 +1,20 @@
+/// <reference path="../plugin-api.d.ts" />
+
+// This only offers the agent. The device a thread is on runs it, in `core/device_link/src/pi.blood`.
+export default {
+  id: "pi",
+  setup(ctx) {
+    ctx.contract.provide("ThreadDriver", "pi", {
+      describe: async () => ({
+        title: "Pi",
+        options_schema: {
+          type: "object",
+          properties: {
+            effort: { enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], title: "Effort" },
+            mode: { enum: ["approval-required", "auto-accept-edits", "auto", "full-access"], default: "full-access", title: "When to ask first" },
+          },
+        },
+      }),
+    });
+  },
+} satisfies OnePlugin;

@@ -1,0 +1,363 @@
+namespace one.core.store
+
+// Channels, where a person talks with their agent. `channel_messages` has what people see, and as `activity` everything else
+// that the agent did.
+
+/// `session_id` is Core's own name for the agent's session, and also the grant that its watches carry: only an agent of the
+/// current session may change them. `start_channel_session` puts a new one in its place.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Channel {
+    id: str,
+    name: str,
+    provider: str,
+    model: str,
+    effort: str,
+    session_id: str,
+    parent_channel_id: str,
+    /// The rows of the strip with running work, as a JSON array.
+    status_json: str,
+    archived: bool,
+    created_at: i64,
+    updated_at: i64,
+}
+
+/// `id` is the id of the thread that the channel's agent runs in.
+pub struct NewChannel { id: str, name: str, provider: str = "claude-code", model: str = "", effort: str = "", parent_channel_id: str = "" }
+
+/// Who or what a message is from. Only `Activity` is private: it's the raw trace of the agent.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub enum ChannelRole { User, Post, Action, Signin, Activity }
+
+pub fn ChannelRole.name(r: ChannelRole) -> str {
+    match r { .User => "user", .Post => "post", .Action => "action", .Signin => "signin", .Activity => "activity" }
+}
+
+pub fn ChannelRole.from_name(name: str) -> Option<ChannelRole> {
+    match name { "user" => .Some(.User), "post" => .Some(.Post), "action" => .Some(.Action), "signin" => .Some(.Signin), "activity" => .Some(.Activity), _ => .None }
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ChannelMessage {
+    id: str,
+    /// Goes up with each message of the server, so it's the order they came in.
+    seq: i64,
+    channel_id: str,
+    role: ChannelRole,
+    body: str,
+    meta_json: str,
+    created_at: i64,
+}
+
+/// Something that a channel's agent waits for, such as a worker. `status` is `working`, `completed`, `failed`, `question`, or
+/// `asked` for a question that the agent has heard of.
+@derive(std.Eq, std.Show, std.Json)
+pub struct ChannelWatch {
+    channel_id: str,
+    session_grant: str,
+    device_id: str,
+    child_id: str,
+    reason: str,
+    label: str,
+    provider: str,
+    status: str,
+    updated_at: i64,
+}
+
+/// Something an agent did. `undo_kind` is `git_revert`, `plugin_tool` or `none`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct ChannelAction { id: str, channel_id: str, summary: str, undo_kind: str, undo_payload_json: str, undone: bool, created_at: i64 }
+
+priv const CHANNEL_COLS: str = "id, name, provider, model, effort, session_id, parent_channel_id, status_json, archived, created_at, updated_at"
+priv const MESSAGE_COLS: str = "id, rowid, channel_id, role, body, meta_json, created_at"
+priv const WATCH_COLS: str = "channel_id, session_grant, device_id, child_id, reason, label, provider, status, updated_at"
+priv const ACTION_COLS: str = "id, channel_id, summary, undo_kind, undo_payload_json, undone, created_at"
+priv const UNDO_KINDS: [str; 3] = ["git_revert", "plugin_tool", "none"]
+priv const WATCH_STATES: [str; 5] = ["working", "completed", "failed", "question", "asked"]
+
+priv fn is_one_of(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+priv fn channels_of(rows: Vec<bsqlite.OutRow>) -> Vec<Channel> {
+    [Channel {
+        id: text_at(r, 0), name: text_at(r, 1), provider: text_at(r, 2), model: text_at(r, 3), effort: text_at(r, 4), session_id: text_at(r, 5),
+        parent_channel_id: text_at(r, 6), status_json: text_at(r, 7), archived: bool_at(r, 8), created_at: int_at(r, 9), updated_at: int_at(r, 10),
+    } for r in rows]
+}
+
+priv fn messages_of(rows: Vec<bsqlite.OutRow>) -> Vec<ChannelMessage> {
+    [ChannelMessage {
+        id: text_at(r, 0), seq: int_at(r, 1), channel_id: text_at(r, 2), role: ChannelRole.from_name(text_at(r, 3)) ?? .Activity, body: text_at(r, 4),
+        meta_json: text_at(r, 5), created_at: int_at(r, 6),
+    } for r in rows]
+}
+
+priv fn watches_of(rows: Vec<bsqlite.OutRow>) -> Vec<ChannelWatch> {
+    [ChannelWatch {
+        channel_id: text_at(r, 0), session_grant: text_at(r, 1), device_id: text_at(r, 2), child_id: text_at(r, 3), reason: text_at(r, 4),
+        label: text_at(r, 5), provider: text_at(r, 6), status: text_at(r, 7), updated_at: int_at(r, 8),
+    } for r in rows]
+}
+
+priv fn actions_of(rows: Vec<bsqlite.OutRow>) -> Vec<ChannelAction> {
+    [ChannelAction {
+        id: text_at(r, 0), channel_id: text_at(r, 1), summary: text_at(r, 2), undo_kind: text_at(r, 3), undo_payload_json: text_at(r, 4),
+        undone: bool_at(r, 5), created_at: int_at(r, 6),
+    } for r in rows]
+}
+
+// Channels
+
+pub fn Store.create_channel(mut s: Store, new: NewChannel) -> Channel needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.id.is_empty() || new.name.is_empty() || new.provider.is_empty() { fail .Invalid }
+    let now = now_ms()
+    let _ = write(mut s, "INSERT INTO channels($CHANNEL_COLS) VALUES(?,?,?,?,?,?,?,'[]',0,?,?)",
+        [txt(new.id), txt(new.name), txt(new.provider), txt(new.model), txt(new.effort), txt(new_id()), txt(new.parent_channel_id), int(now), int(now)])?
+    s.get_channel(new.id)?
+}
+
+pub fn Store.get_channel(mut s: Store, id: str) -> Channel needs { std.sys.Fs } fails { StoreError } {
+    let found = channels_of(select(mut s, "SELECT $CHANNEL_COLS FROM channels WHERE id = ?", [txt(id)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+/// Those that aren't archived, with the ones that something happened in last at the front.
+pub fn Store.list_channels(mut s: Store) -> Vec<Channel> needs { std.sys.Fs } fails { StoreError } {
+    channels_of(select(mut s, "SELECT $CHANNEL_COLS FROM channels WHERE archived = 0 ORDER BY updated_at DESC, rowid DESC", [])?)
+}
+
+/// Saves the name, the agent and whether it's archived.
+pub fn Store.update_channel(mut s: Store, c: Channel) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if c.name.is_empty() || c.provider.is_empty() { fail .Invalid }
+    write_one(mut s, "UPDATE channels SET name = ?, provider = ?, model = ?, effort = ?, archived = ?, updated_at = ? WHERE id = ?",
+        [txt(c.name), txt(c.provider), txt(c.model), txt(c.effort), flag(c.archived), int(now_ms()), txt(c.id)])?
+}
+
+pub fn Store.set_channel_status(mut s: Store, id: str, status_json: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE channels SET status_json = ?, updated_at = ? WHERE id = ?", [txt(status_json), int(now_ms()), txt(id)])?
+}
+
+/// Gives the channel a new session, in one step with its watches: they go on for the new session, and the old one has no say over
+/// them any more. The messages stay.
+pub fn Store.start_channel_session(mut s: Store, id: str) -> Channel needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let session = new_id()
+    begin(mut s)?
+    errdefer rollback(mut s)
+    write_one(mut s, "UPDATE channels SET session_id = ?, status_json = '[]', updated_at = ? WHERE id = ?", [txt(session), int(now_ms()), txt(id)])?
+    let _ = write(mut s, "UPDATE channel_watches SET session_grant = ? WHERE channel_id = ?", [txt(session), txt(id)])?
+    let made = s.get_channel(id)?
+    commit(mut s)?
+    made
+}
+
+/// Takes a channel and everything in it away for good.
+pub fn Store.delete_channel(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    for table in ["channel_messages", "channel_watches", "channel_actions"] { let _ = write(mut s, "DELETE FROM $table WHERE channel_id = ?", [txt(id)])? }
+    write_one(mut s, "DELETE FROM channels WHERE id = ?", [txt(id)])?
+}
+
+// Messages
+
+pub fn Store.add_channel_message(mut s: Store, channel_id: str, role: ChannelRole, body: str, meta_json: str) -> ChannelMessage needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let id = new_id()
+    let now = now_ms()
+    write_one(mut s, "INSERT INTO channel_messages(id, channel_id, role, body, meta_json, created_at) SELECT ?, id, ?, ?, ?, ? FROM channels WHERE id = ?",
+        [txt(id), txt(role.name()), txt(body), txt(meta_json), int(now), txt(channel_id)])?
+    // Nobody sees the agent's activity, so that moves no channel up in the list.
+    if role != .Activity { let _ = write(mut s, "UPDATE channels SET updated_at = ? WHERE id = ?", [int(now), txt(channel_id)])? }
+    messages_of(select(mut s, "SELECT $MESSAGE_COLS FROM channel_messages WHERE id = ?", [txt(id)])?)[0].clone()
+}
+
+pub fn Store.set_channel_message_meta(mut s: Store, id: str, meta_json: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE channel_messages SET meta_json = ? WHERE id = ?", [txt(meta_json), txt(id)])?
+}
+
+/// The newest `limit` messages, the oldest of them first. The agent's activity is only there when it's asked for.
+pub fn Store.list_channel_messages(mut s: Store, channel_id: str, with_activity: bool, limit: i64) -> Vec<ChannelMessage> needs { std.sys.Fs } fails { StoreError } {
+    let only = if with_activity { "" } else { " AND role != 'activity'" }
+    let found = messages_of(select(mut s, "SELECT $MESSAGE_COLS FROM channel_messages WHERE channel_id = ?$only ORDER BY rowid DESC LIMIT ?", [txt(channel_id), int(limit)])?)
+    found.reverse()
+    found
+}
+
+/// The newest activity whose `type` in `meta_json` is `kind`.
+pub fn Store.last_channel_activity(mut s: Store, channel_id: str, kind: str) -> Option<ChannelMessage> needs { std.sys.Fs } fails { StoreError } {
+    let found = messages_of(select(mut s, "SELECT $MESSAGE_COLS FROM channel_messages WHERE channel_id = ? AND role = 'activity' AND json_extract(meta_json, '$$.type') = ? ORDER BY rowid DESC LIMIT 1", [txt(channel_id), txt(kind)])?)
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+// Watches
+
+/// Adds a watch, or changes the one of this child. Fails `.Conflict` when `session_grant` isn't the one the channel has now.
+pub fn Store.put_channel_watch(mut s: Store, w: ChannelWatch) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if w.child_id.is_empty() || !is_one_of(WATCH_STATES, w.status) { fail .Invalid }
+    let done = write(mut s, "INSERT INTO channel_watches($WATCH_COLS) SELECT id, session_id, ?, ?, ?, ?, ?, ?, ? FROM channels WHERE id = ? AND session_id = ?
+        ON CONFLICT(channel_id, device_id, child_id) DO UPDATE SET session_grant = excluded.session_grant, reason = excluded.reason, label = excluded.label, provider = excluded.provider, status = excluded.status, updated_at = excluded.updated_at",
+        [txt(w.device_id), txt(w.child_id), txt(w.reason), txt(w.label), txt(w.provider), txt(w.status), int(now_ms()), txt(w.channel_id), txt(w.session_grant)])?
+    if done == 0 { fail .Conflict }
+}
+
+/// In the order that they started, so a list of them stays as it is.
+pub fn Store.list_channel_watches(mut s: Store, channel_id: str) -> Vec<ChannelWatch> needs { std.sys.Fs } fails { StoreError } {
+    watches_of(select(mut s, "SELECT $WATCH_COLS FROM channel_watches WHERE channel_id = ? ORDER BY rowid", [txt(channel_id)])?)
+}
+
+/// The watches of all channels on one child.
+pub fn Store.watches_on(mut s: Store, child_id: str) -> Vec<ChannelWatch> needs { std.sys.Fs } fails { StoreError } {
+    watches_of(select(mut s, "SELECT $WATCH_COLS FROM channel_watches WHERE child_id = ?", [txt(child_id)])?)
+}
+
+/// The channels with news from a watch that their agent hasn't heard, all of it from `until` or before.
+pub fn Store.channels_with_news(mut s: Store, until: i64) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    [text_at(r, 0) for r in select(mut s, "SELECT channel_id FROM channel_watches WHERE status IN ('completed', 'failed', 'question') GROUP BY channel_id HAVING max(updated_at) <= ?", [int(until)])?]
+}
+
+/// Says how a child is doing. What it does itself needs no grant: that's for agents that say what to watch.
+pub fn Store.set_watch_status(mut s: Store, channel_id: str, child_id: str, status: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if !is_one_of(WATCH_STATES, status) { fail .Invalid }
+    write_one(mut s, "UPDATE channel_watches SET status = ?, updated_at = ? WHERE channel_id = ? AND child_id = ?", [txt(status), int(now_ms()), txt(channel_id), txt(child_id)])?
+}
+
+/// Stops watching a child. Fails `.Conflict` when `session_grant` isn't the one the watch has now.
+pub fn Store.delete_channel_watch(mut s: Store, channel_id: str, session_grant: str, child_id: str) needs { std.sys.Fs } fails { StoreError } {
+    if write(mut s, "DELETE FROM channel_watches WHERE channel_id = ? AND child_id = ? AND session_grant = ?", [txt(channel_id), txt(child_id), txt(session_grant)])? > 0 { return }
+    fail if s.list_channel_watches(channel_id)?.any({ w => w.child_id == child_id }) { StoreError.Conflict } else { StoreError.NotFound }
+}
+
+// Actions
+
+pub fn Store.add_channel_action(mut s: Store, channel_id: str, summary: str, undo_kind: str, undo_payload_json: str) -> ChannelAction needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if summary.is_empty() || !is_one_of(UNDO_KINDS, undo_kind) { fail .Invalid }
+    let id = new_id()
+    write_one(mut s, "INSERT INTO channel_actions($ACTION_COLS) SELECT ?, id, ?, ?, ?, 0, ? FROM channels WHERE id = ?",
+        [txt(id), txt(summary), txt(undo_kind), txt(undo_payload_json), int(now_ms()), txt(channel_id)])?
+    s.get_channel_action(channel_id, id)?
+}
+
+pub fn Store.get_channel_action(mut s: Store, channel_id: str, id: str) -> ChannelAction needs { std.sys.Fs } fails { StoreError } {
+    let found = actions_of(select(mut s, "SELECT $ACTION_COLS FROM channel_actions WHERE id = ? AND channel_id = ?", [txt(id), txt(channel_id)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_channel_actions(mut s: Store, channel_id: str) -> Vec<ChannelAction> needs { std.sys.Fs } fails { StoreError } {
+    actions_of(select(mut s, "SELECT $ACTION_COLS FROM channel_actions WHERE channel_id = ? ORDER BY rowid", [txt(channel_id)])?)
+}
+
+/// Marks an action as undone, or with `false` as done again because undoing it failed. Fails `.Conflict` when it's that already,
+/// so two clicks undo it once.
+pub fn Store.set_action_undone(mut s: Store, channel_id: str, id: str, undone: bool) needs { std.sys.Fs } fails { StoreError } {
+    if s.get_channel_action(channel_id, id)?.undone == undone { fail .Conflict }
+    write_one(mut s, "UPDATE channel_actions SET undone = ? WHERE id = ?", [flag(undone), txt(id)])?
+}
+
+// From version 12
+
+/// The server's other database, which has what was said in threads.
+priv const SERVER_FILE: str = "server.sqlite"
+priv const GENERAL: str = "general"
+/// What a thread waits for until its person has a device, in `one.core.server` too.
+priv const GENERAL_CONFIG: str = "driver = \"claude-code\"\ndevice = \"Your computer\"\n\n[options]\nmode = \"full-access\"\n"
+
+/// From version 12 to 13: each thread that isn't archived is a channel too, with all that was said in it. The threads stay as they
+/// are. When none is called `general`, the owner gets one in their own Space.
+priv fn migrate_12_to_13(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    script(mut s, CHANNELS_SCHEMA)?
+    let threads = workspaces_of(select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE kind = 'thread' AND leaf = 1 AND archived_at IS NULL ORDER BY created_at, path", [])?)
+    for t in threads {
+        let settings = s.thread_settings(t.id)?
+        let parent = settings.parent
+        let _ = write(mut s, "INSERT INTO channels($CHANNEL_COLS) VALUES(?,?,?,?,?,?,?,'[]',0,?,?)", [
+            txt(t.id), txt(t.name), txt(settings.driver), txt(settings.model), txt(settings.effort), txt(new_id()),
+            txt(if threads.any({ o => o.id == parent }) { parent } else { "" }), int(t.created_at), int(t.updated_at),
+        ])?
+    }
+    let path = std.path.join(s.data_dir, SERVER_FILE)
+    // A new server has no such file, and an empty one is no database.
+    let has_messages = try { std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len > 0 } catch { std.sys.IoError { .. } => fail StoreError.Io }
+    if has_messages && !threads.is_empty() {
+        let db = bsqlite.Database.open(path) catch { e => fail db_error(e, .None) }
+        defer bsqlite.Database.close(move db)
+        for t in threads { s.take_messages(mut db, t)? }
+    }
+    if !threads.any({ t => std.text.lower(t.name.trim()) == GENERAL }) { s.make_general()? }
+}
+
+priv struct ThreadSettings { driver: str, model: str, effort: str, parent: str }
+
+/// What a thread's Thing says of its agent. A setting is in its TOML or else in its data.
+priv fn Store.thread_settings(mut s: Store, id: str) -> ThreadSettings needs { std.sys.Fs } fails { StoreError } {
+    let rows = select(mut s, "SELECT config_toml, data_json FROM things WHERE workspace_id = ? AND thing_type = 'thread' ORDER BY archived_at IS NOT NULL, created_at LIMIT 1", [txt(id)])?
+    let (written, data) = (std.json.Value.Null, std.json.Value.Null)
+    if !rows.is_empty() {
+        if (try toml.parse(text_at(rows[0], 0))) is .Ok(v) { written = std.json.Value.parse(toml.encode_json(v, false)) ?? .Null }
+        data = std.json.Value.parse(text_at(rows[0], 1)) ?? .Null
+    }
+    let both: Vec<std.json.Value> = [written, data]
+    let driver = first_text(both, "driver")
+    let effort = ""
+    for v in both { if effort.is_empty() && v.get_first_view("options") is .Some(o) { effort = text_in(o, "effort") ?? "" } }
+    ThreadSettings { driver: if driver.is_empty() { "claude-code" } else { driver }, model: first_text(both, "model"), effort, parent: first_text(both, "parent_thread") }
+}
+
+priv fn first_text(all: Vec<std.json.Value>, key: str) -> str {
+    for v in all { if text_in(v, key) is .Some(found) { return found } }
+    ""
+}
+
+priv fn text_in(v: std.json.Value, key: str) -> Option<str> { match v.get_first_view(key) { .Some(found) => found.as_str(), .None => .None } }
+
+/// Copies what was said in a thread: first what devices signed, with after each frame what else was shown there. People's messages
+/// and the agent's replies stay in view, and all else is activity.
+priv fn Store.take_messages(mut s: Store, mut db: bsqlite.Database, t: Workspace) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let rows = try {
+        let tables = [text_at(r, 0) for r in db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")?.rows]
+        // A server from before threads called them sessions, and it only renames that after this.
+        let (shown, key): (str, str) = if tables.contains("session_messages") { ("session_messages", "session_id") } else { ("thread_messages", "thread_id") }
+        let parts: Vec<str> = []
+        if tables.contains("transcript") { parts.push("SELECT seq AS at_seq, 0 AS part, seq AS n, role, content_json, 0 AS waiting, 0 AS created_at FROM transcript WHERE $key = ?1") }
+        if tables.contains(shown) { parts.push("SELECT after_seq, 1, id, role, content_json, waiting, created_at FROM $shown WHERE $key = ?1") }
+        if parts.is_empty() { return }
+        db.query_params("SELECT role, content_json, waiting, created_at FROM (${std.text.join(parts, " UNION ALL ")}) ORDER BY at_seq, part, n", [txt(t.id)])?.rows
+    } catch { e => fail db_error(e, .None) }
+    let last = t.created_at
+    for r in rows {
+        let (from, content) = (text_at(r, 0), text_at(r, 1))
+        let v = std.json.Value.parse(content) ?? .Null
+        let kind = text_in(v, "type") ?? ""
+        // Core sends agents notices in the way that people send messages.
+        let role: ChannelRole = match from { "user" if kind != "notice" => .User, "assistant" => .Post, _ => .Activity }
+        let meta = std.json.object()
+        if v is .Object { keys, values } {
+            for i in 0..keys.len() { if keys[i] != "text" { meta.push(keys[i], values[i]) } }
+        } else { meta.push("content", std.json.Value.Str { value: content.clone() }) }
+        meta.push("from", std.json.Value.Str { value: from.clone() })
+        if int_at(r, 2) != 0 { meta.push("waiting", std.json.Value.Bool { value: true }) }
+        let at = match v.get_first_view("at") { .Some(x) => x.as_i64() ?? 0, .None => 0 }
+        if at == 0 { at = int_at(r, 3) }
+        // Older frames don't say when they were made.
+        if at > 0 { last = at }
+        let _ = write(mut s, "INSERT INTO channel_messages(id, channel_id, role, body, meta_json, created_at) VALUES(?,?,?,?,?,?)",
+            [txt(new_id()), txt(t.id), txt(role.name()), txt(text_in(v, "text") ?? ""), txt(meta.finish().encode()), int(last)])?
+    }
+}
+
+/// The owner's channel `general`, with the thread that its agent runs in. A network without an owner or their Space has none yet.
+priv fn Store.make_general(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let spaces = select(mut s, "SELECT w.id, u.id FROM workspaces w JOIN roles r ON r.target_type = 'workspace' AND r.target_id = w.id AND r.party_type = 'user' AND r.role = 'admin'
+        JOIN users u ON u.id = r.party_id AND u.is_owner = 1 AND u.removed_at IS NULL
+        WHERE w.parent_id IS NULL AND w.leaf = 0 AND w.archived_at IS NULL
+        ORDER BY w.id IN (SELECT workspace_id FROM groups WHERE name = 'You') DESC, w.is_private DESC, w.created_at, w.path LIMIT 1", [])?
+    if spaces.is_empty() { return }
+    let (space, owner) = (text_at(spaces[0], 0), text_at(spaces[0], 1))
+    let (id, thing, now) = (new_id(), new_id(), now_ms())
+    let _ = write(mut s, "INSERT INTO workspaces(id, parent_id, path, name, kind, leaf, created_at, updated_at) VALUES(?,?,?,?,'thread',1,?,?)",
+        [txt(id), txt(space), txt("/$space/$id/"), txt(GENERAL), int(now), int(now)])?
+    let _ = write(mut s, "INSERT INTO things(id, workspace_id, thing_type, name, config_toml, data_json, revision, created_at, updated_at) VALUES(?,?,'thread',?,?,'{}',1,?,?)",
+        [txt(thing), txt(id), txt(GENERAL), txt(GENERAL_CONFIG), int(now), int(now)])?
+    record_revision(mut s, thing, owner, now)?
+    s.audit(owner, "thing.create", id, "{}")?
+    let _ = s.create_channel(NewChannel { id, name: GENERAL })?
+}

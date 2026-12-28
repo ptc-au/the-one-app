@@ -149,6 +149,28 @@ priv fn contract(asked: RepoSpec, root: str, bare: str) needs { Hosts } fails { 
     let _ = commit(repo, mine, "late", "Sneak something in", [put("extra", "x")])?
     same(outcome(try merge_pr(repo, mine, reviewed, "Kim", "kim@example.com")), "Conflict", "a branch that moved after the review")?
 
+    // A commit is undone by a new one, which keeps what came after it.
+    let widget = commit(repo, mine, "main", "Bigger clock\n\nFor Kim", [put("widgets/clock.toml", "size = 9\n"), put("widgets/new.toml", "x = 1\n"), delete("other.toml")])?
+    let after = commit(repo, mine, "main", "Notes", [put("notes/today.md", "hi")])?
+    let _ = fetch(repo, theirs)?
+    let (undone, undo) = revert_and_push(repo, theirs, "main", widget.sha, "Lee", "lee@example.com")?
+    expect(is_right_after(theirs, undone.sha, after.sha)? && !is_right_after(theirs, undone.sha, widget.sha)?, "an undo right on top of the newest commit")?
+    expect(sh(bare, "git rev-parse main main^")? == "${undone.sha}\n${after.sha}" && undo.commit_sha == undone.sha && undo.branch == "main", "the undo is on top of the branch")?
+    expect(undone.message == "Revert \"Bigger clock\"\n\nThis reverts commit ${widget.sha}." && undone.author == "Lee <lee@example.com>", "what the undo says: ${undone.message}")?
+    expect(read_file(repo, theirs, undone.sha, "widgets/clock.toml")? == "size = 4\n" && read_file(repo, theirs, undone.sha, "other.toml")? == "a = 1\n" && read_file(repo, theirs, undone.sha, "notes/today.md")? == "hi", "the files are as before, and later work stays")?
+    same(outcome(try read_file(repo, theirs, undone.sha, "widgets/new.toml")), "NotFound", "a file that the commit added")?
+    same(outcome(try revert_and_push(repo, theirs, "main", widget.sha, "Lee", "lee@example.com")), "NothingChanged", "undoing it twice")?
+    // The other cache has yet to hear of the undo, and it finds out by itself.
+    let _ = fetch(repo, mine)?
+    let clock = commit(repo, mine, "main", "Clock", [put("widgets/clock.toml", "size = 5\n")])?
+    let _ = commit(repo, mine, "main", "Clock again", [put("widgets/clock.toml", "size = 6\n")])?
+    let clash = try revert_and_push(repo, theirs, "main", clock.sha, "Lee", "lee@example.com")
+    expect(outcome(clash) == "Conflict", "undoing what was changed since: ${outcome(clash)}")?
+    same(outcome(try revert_and_push(repo, theirs, "main", first.sha, "Lee", "lee@example.com")), "Invalid", "undoing the first commit")?
+    let side = commit(repo, mine, "side", "Side", [put("side", "x")])?
+    same(outcome(try revert_and_push(repo, theirs, "main", side.sha, "Lee", "lee@example.com")), "NotFound", "a commit of another branch")?
+    let _ = fetch(repo, theirs)?
+
     // Pushes are noticed, whoever made them, and only once.
     let watched = WatchedRepo { repo: repo.clone(), cache_dir: theirs.clone(), heads: [] }
     let polled = poll_events([watched.clone()])

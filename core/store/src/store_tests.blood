@@ -2,11 +2,11 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what the versions after 3 added.
-priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos;"
-/// Takes away what versions 10 to 12 added.
-priv const NO_HOME: str = "ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos;"
-/// Takes away what versions 11 and 12 added.
-priv const AS_10: str = "DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos; UPDATE schema_version SET version = 10;"
+priv const AS_3: str = "ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at; ALTER TABLE things DROP COLUMN created_by_thread; ALTER TABLE users DROP COLUMN removed_at; ALTER TABLE workspaces DROP COLUMN icon; ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE channel_actions; DROP TABLE channel_watches; DROP TABLE channel_messages; DROP TABLE channels; DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos;"
+/// Takes away what versions 10 to 13 added.
+priv const NO_HOME: str = "ALTER TABLE workspaces DROP COLUMN home_json; DROP TABLE channel_actions; DROP TABLE channel_watches; DROP TABLE channel_messages; DROP TABLE channels; DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos;"
+/// Takes away what versions 11 to 13 added.
+priv const AS_10: str = "DROP TABLE channel_actions; DROP TABLE channel_watches; DROP TABLE channel_messages; DROP TABLE channels; DROP TABLE vault_secrets; DROP TABLE group_plugins; DROP TABLE repos; UPDATE schema_version SET version = 10;"
 /// The columns that versions 4 to 7 had.
 priv const PINS: str = "ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1; ALTER TABLE things ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1;"
 
@@ -834,8 +834,10 @@ test "a database from version 8 has its Spaces at the top, and no Home around th
             defer Store.close(move s)
             assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
             assert (try s.get_workspace(o.home)) is .Err(.NotFound)
+            // The owner's own Space also has the thread of #general now.
+            let general = [c.id.clone() for c in s.list_channels()? if c.name == "general"]
             assert all_paths(mut s)? == sorted([
-                "/${o.andre}/", "/${o.andre}/${o.trips}/", "/${o.andre}/${o.trips}/${o.japan}/", "/${o.andre}/${o.trips}/${o.japan}/${o.deep_chat}/", "/${o.andre}/${o.chat}/",
+                "/${o.andre}/", "/${o.andre}/${general[0]}/", "/${o.andre}/${o.trips}/", "/${o.andre}/${o.trips}/${o.japan}/", "/${o.andre}/${o.trips}/${o.japan}/${o.deep_chat}/", "/${o.andre}/${o.chat}/",
                 "/${o.ptc}/", "/${o.ptc}/${o.camps}/", "/${o.family}/", "/${o.sams}/", "/${o.sams}/${o.sams_folder}/",
             ])
             // Each parent is the one its path names.
@@ -847,7 +849,7 @@ test "a database from version 8 has its Spaces at the top, and no Home around th
             assert andre.name == "andre" && andre.is_private && andre.icon == "home" && s.get_workspace(o.sams)?.name == "Home"
 
             for id in [o.linux.clone(), o.mac.clone()] { assert s.get_thing(id)?.workspace_id == o.andre && s.get_thing(id)?.archived_at is .None && s.get_device(id)?.user_id == o.owner }
-            assert s.get_thing(o.note)?.workspace_id == o.japan && select(mut s, "SELECT 1 FROM things", [])?.len() == 3
+            assert s.get_thing(o.note)?.workspace_id == o.japan && select(mut s, "SELECT 1 FROM things", [])?.len() == 4
 
             // A shared Space has the roles that came from Home, but its own ones win, and a private one gets none.
             assert roles_at(mut s, o.ptc)? == sorted(["${o.owner}=admin", "${o.sam}=member", "${o.group}=viewer"])
@@ -1016,11 +1018,13 @@ priv fn device_of(mut s: Store, u: User, name: str, w: Workspace) -> Device need
     })?
 }
 
-/// What versions 11 and 12 make of the database that the next test starts with.
-priv fn check_v12(mut s: Store, before: Vec<Workspace>, owner: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
-    assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 12 && SCHEMA_VERSION == 12
-    // Every Space is as it was, except that ptc is out of the archive.
-    let after = s.list_workspaces()?
+/// What versions 11 to 13 make of the database that the next test starts with.
+priv fn check_v13(mut s: Store, before: Vec<Workspace>, owner: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+    // Every Space is as it was, except that ptc is out of the archive. The owner's own one has the thread of #general in it.
+    let after = [w.clone() for w in s.list_workspaces()? if !w.leaf]
+    let channels = s.list_channels()?
+    assert [c.name.clone() for c in channels] == ["general"] && s.get_workspace(channels[0].id)?.parent_id == s.list_groups()?[2].workspace_id
     assert after.len() == before.len()
     for i in 0..before.len() {
         let want = before[i].clone()
@@ -1084,7 +1088,7 @@ test "a database from version 10 gets its groups, shuts out old keys, and its ba
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            check_v12(mut s, before, owner)?
+            check_v13(mut s, before, owner)?
             // Whoever used the old device can ask for a new one without signing in again.
             assert s.get_auth_session(token)?.user_id == owner
         }
@@ -1101,13 +1105,13 @@ test "a database from version 10 gets its groups, shuts out old keys, and its ba
             assert copy.query("SELECT 1 FROM sqlite_schema WHERE name IN ('repos', 'group_plugins', 'vault_secrets')")?.rows.is_empty() && copy.query("SELECT 1 FROM groups")?.rows.is_empty()
             assert int_at(copy.query("SELECT count(*) FROM devices WHERE length(pub_sign_key) = 64 AND status != 'revoked'")?.rows[0], 0) == 2
         }
-        // Restored somewhere else, it opens and becomes version 12 in the same way.
+        // Restored somewhere else, it opens and becomes the newest version in the same way.
         let restored = std.path.join(tmp.path(), "restored")
         std.sys.Fs.make_dir_all(restored)?
         let _ = std.sys.Fs.copy_file(backup, std.path.join(restored, DB_FILE))?
         let s = Store.open(restored)?
         defer Store.close(move s)
-        check_v12(mut s, before, owner)?
+        check_v13(mut s, before, owner)?
     }
 }
 
@@ -1186,11 +1190,11 @@ test "a version 11 database keeps its repos and pins, and gets room for secrets"
             team = old.create_group("PTC", .None)?.id
             repo = old.upsert_repo(NewRepo { owner: "ptc", name: "home", host: "local", remote: "/repos/ptc/home.git" })?.id
             let _ = old.attach_group_plugin(team, repo, pin)?
-            script(mut old, "DROP TABLE vault_secrets; UPDATE schema_version SET version = 11;")?
+            script(mut old, "DROP TABLE channel_actions; DROP TABLE channel_watches; DROP TABLE channel_messages; DROP TABLE channels; DROP TABLE vault_secrets; UPDATE schema_version SET version = 11;")?
         }
         let s = Store.open(tmp.path())?
         defer Store.close(move s)
-        assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 12
+        assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
         assert [p.pin.clone() for p in s.list_group_plugins(team)?] == [pin] && s.list_repos()?[0].id == repo && s.list_vault_secrets(team)?.is_empty()
         assert std.sys.Fs.list(std.path.join(tmp.path(), BACKUPS_DIR))?[0].name.starts_with("one-v11-")
     }
@@ -1216,5 +1220,149 @@ test "a group keeps one secret of each name for a Plugin" {
         assert (try s.delete_vault_secret(team, "ptc/claims", "XERO_TOKEN")) is .Err(.NotFound) && (try s.get_vault_secret(team, "ptc/claims", "XERO_TOKEN")) is .Err(.NotFound)
         s.delete_group(team)?
         assert s.list_vault_secrets(team)?.is_empty() && s.list_vault_secrets(family)?.len() == 1
+    }
+}
+
+priv fn channel(mut s: Store, name: str) -> Channel needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } { s.create_channel(NewChannel { id: "id-$name", name: name.clone() })? }
+
+test "a channel keeps its messages in order, and the agent's activity apart from what people see" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let made = s.create_channel(NewChannel { id: "c1", name: "general", provider: "codex", model: "gpt", effort: "high" })?
+        assert made.status_json == "[]" && !made.session_id.is_empty() && s.get_channel("c1")? == made
+        assert (try s.create_channel(NewChannel { id: "c1", name: "again" })) is .Err(.Conflict) && (try s.create_channel(NewChannel { id: "c2", name: "" })) is .Err(.Invalid)
+        let other = channel(mut s, "other")?
+        for (role, body) in [(ChannelRole.User, "hi"), (ChannelRole.Activity, "thinking"), (ChannelRole.Post, "hello"), (ChannelRole.Activity, "done")] {
+            let _ = s.add_channel_message("c1", role, body, "{\"type\":${std.json.encode<str>(body)}}")?
+        }
+        assert [m.body.clone() for m in s.list_channel_messages("c1", false, 10)?] == ["hi", "hello"]
+        assert [m.body.clone() for m in s.list_channel_messages("c1", true, 3)?] == ["thinking", "hello", "done"]
+        assert s.last_channel_activity("c1", "thinking")?.is_some() && s.last_channel_activity("c1", "hello")?.is_none() && s.list_channel_messages(other.id, true, 10)?.is_empty()
+        assert (try s.add_channel_message("nope", .User, "hi", "{}")) is .Err(.NotFound)
+
+        s.set_channel_status("c1", "[{\"label\":\"Fix\"}]")?
+        s.update_channel(Channel { name: "main", provider: "pi", archived: true, ..s.get_channel("c1")? })?
+        let now = s.get_channel("c1")?
+        assert now.name == "main" && now.provider == "pi" && now.status_json.contains("Fix") && now.session_id == made.session_id
+        assert [c.name.clone() for c in s.list_channels()?] == ["other"]
+        s.delete_channel("c1")?
+        assert (try s.get_channel("c1")) is .Err(.NotFound) && s.list_channel_messages("c1", true, 10)?.is_empty()
+    }
+}
+
+test "only the current session of a channel changes what it watches" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let c = channel(mut s, "general")?
+        let w = ChannelWatch { channel_id: c.id.clone(), session_grant: c.session_id.clone(), device_id: "mac", child_id: "t1", reason: "fix it", label: "Fix", provider: "codex", status: "working", updated_at: 0 }
+        s.put_channel_watch(w)?
+        s.put_channel_watch(ChannelWatch { label: "Fix it", ..w.clone() })?
+        assert [x.label.clone() for x in s.list_channel_watches(c.id)?] == ["Fix it"] && s.watches_on("t1")?.len() == 1 && s.channels_with_news(LATER)?.is_empty()
+
+        let next = s.start_channel_session(c.id)?
+        assert next.session_id != c.session_id
+        // The watch goes on, for the new session.
+        assert s.list_channel_watches(c.id)?[0].session_grant == next.session_id
+        assert (try s.put_channel_watch(w)) is .Err(.Conflict) && (try s.delete_channel_watch(c.id, c.session_id, "t1")) is .Err(.Conflict)
+        s.set_watch_status(c.id, "t1", "completed")?
+        assert s.channels_with_news(LATER)? == [c.id.clone()] && s.channels_with_news(0)?.is_empty()
+        assert (try s.set_watch_status(c.id, "t1", "gone")) is .Err(.Invalid)
+        s.delete_channel_watch(c.id, next.session_id, "t1")?
+        assert (try s.delete_channel_watch(c.id, next.session_id, "t1")) is .Err(.NotFound)
+    }
+}
+
+test "an action is undone once" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let c = channel(mut s, "general")?
+        let a = s.add_channel_action(c.id, "Changed the title", "git_revert", "{\"commit\":\"c1\"}")?
+        assert !a.undone && s.list_channel_actions(c.id)? == [a.clone()]
+        assert (try s.add_channel_action(c.id, "x", "magic", "{}")) is .Err(.Invalid) && (try s.add_channel_action("nope", "x", "none", "{}")) is .Err(.NotFound)
+        s.set_action_undone(c.id, a.id, true)?
+        assert s.get_channel_action(c.id, a.id)?.undone && (try s.set_action_undone(c.id, a.id, true)) is .Err(.Conflict)
+        assert (try s.set_action_undone("other", a.id, false)) is .Err(.NotFound)
+    }
+}
+
+/// The part of the server's own database that has what was said, as version 12 had it, or as it was before threads.
+priv fn write_said(path: str, is_old: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (table, key) = if is_old { ("session_messages", "session_id") } else { ("thread_messages", "thread_id") }
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE transcript ($key TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY ($key, seq))")?
+    let _ = db.exec("CREATE TABLE $table (id INTEGER PRIMARY KEY, $key TEXT NOT NULL, after_seq INTEGER NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL, waiting INTEGER NOT NULL, created_at INTEGER NOT NULL)")?
+}
+
+test "a database from version 12 has its threads as channels, with all that was said" {
+    for is_old in [false, true] {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+            let tmp = std.r#test.TempDir.with_prefix("one-store")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let dir = std.path.join(tmp.path(), "data")
+            let ids: Vec<str> = []
+            let old = Store.open(dir)?
+            let made = try {
+                let kim = old.create_user(NewUser { email: "kim@example.com", username: "kim", name: "Kim", is_owner: true })?
+                let me = root(mut old, "Me")?
+                old.set_role(.Workspace, me.id, Party.user(kim.id), "admin")?
+                for name in ["Fix the door", "Look at it", "Gone"] {
+                    let t = old.create_workspace(NewWorkspace { parent_id: .Some(me.id.clone()), name: name.clone(), kind: "thread", leaf: true })?
+                    ids.push(t.id.clone())
+                    let toml = if name == "Fix the door" { "driver = \"codex\"\nmodel = \"gpt-5\"\n\n[options]\neffort = \"high\"\n" } else { "driver = \"claude-code\"\n" }
+                    let _ = old.create_thing(NewThing { workspace_id: t.id.clone(), thing_type: "thread", name: name.clone(), config_toml: toml, data_json: if name == "Look at it" { "{\"parent_thread\":\"${ids[0]}\"}" } else { "{}" } }, kim.id)?
+                }
+                old.archive_workspace(ids[2])?
+                script(mut old, "DROP TABLE channel_actions; DROP TABLE channel_watches; DROP TABLE channel_messages; DROP TABLE channels; UPDATE schema_version SET version = 12;")?
+            }
+            Store.close(move old)
+            assert made is .Ok
+            write_said(std.path.join(dir, SERVER_FILE), is_old)?
+            {
+                let db = bsqlite.Database.open_rw(std.path.join(dir, SERVER_FILE))?
+                defer bsqlite.Database.close(move db)
+                let frames: Vec<(str, str)> = [
+                    ("user", r#"{"text":"The door squeaks","at":100}"#), ("system", r#"{"type":"thinking","text":"Oil it","at":101}"#), ("tool", r#"{"type":"tool_start","id":"t1","name":"Bash","at":102}"#),
+                    ("assistant", r#"{"text":"It's quiet now 🚪","at":103}"#), ("system", r#"{"type":"done","at":104}"#), ("user", r#"{"text":"A helper is done","type":"notice","at":105}"#),
+                ]
+                for i in 0..frames.len() { let _ = db.exec_params("INSERT INTO transcript VALUES(?,?,?,?,'mac','h')", [txt(ids[0]), int(i.to_i64() + 1), txt(frames[i].0), txt(frames[i].1)])? }
+                let table = if is_old { "session_messages" } else { "thread_messages" }
+                for (after, role, said, waiting) in [(3i64, "system", "Running on Mac", 0i64), (6i64, "user", "And the window?", 1i64)] {
+                    let _ = db.exec_params("INSERT INTO $table VALUES(NULL,?,?,?,?,?,200)", [txt(ids[0]), int(after), txt(role), txt("{\"text\":\"$said\"}"), int(waiting)])?
+                }
+            }
+
+            // The second time it's current.
+            for _ in 0..2 {
+                let s = Store.open(dir)?
+                defer Store.close(move s)
+                assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 13 && SCHEMA_VERSION == 13
+                let names = [c.name.clone() for c in s.list_channels()?]
+                names.sort()
+                assert names == ["Fix the door", "Look at it", "general"]
+                let door = s.get_channel(ids[0])?
+                assert door.provider == "codex" && door.model == "gpt-5" && door.effort == "high" && door.parent_channel_id.is_empty() && !door.session_id.is_empty()
+                assert s.get_channel(ids[1])?.parent_channel_id == ids[0] && (try s.get_channel(ids[2])) is .Err(.NotFound)
+                assert ["${m.role.name()}: ${m.body}" for m in s.list_channel_messages(ids[0], false, 100)?] == ["user: The door squeaks", "post: It's quiet now 🚪", "user: And the window?"]
+                let all = s.list_channel_messages(ids[0], true, 100)?
+                assert [m.body.clone() for m in all] == ["The door squeaks", "Oil it", "", "Running on Mac", "It's quiet now 🚪", "", "A helper is done", "And the window?"]
+                assert [m.created_at for m in all] == [100, 101, 102, 200, 103, 104, 105, 200]
+                assert all[2].meta_json == r#"{"type":"tool_start","id":"t1","name":"Bash","at":102,"from":"tool"}"# && all[7].meta_json.contains("\"waiting\":true")
+                // The threads are still there as they were, and general has one too.
+                assert [w.name.clone() for w in s.list_workspaces()? if w.leaf] == ["Fix the door", "Look at it", "Gone", "general"]
+                let general = [c.clone() for c in s.list_channels()? if c.name == "general"][0].clone()
+                assert s.list_things(general.id)?.len() == 1 && s.list_things(general.id)?[0].thing_type == "thread"
+            }
+            let backups = std.path.join(dir, BACKUPS_DIR)
+            let files = std.sys.Fs.list(backups)?
+            assert files.len() == 1 && files[0].name.starts_with("one-v12-")
+            let copy = bsqlite.Database.open(std.path.join(backups, files[0].name))?
+            defer bsqlite.Database.close(move copy)
+            assert text_at(copy.query("PRAGMA integrity_check")?.rows[0], 0) == "ok" && int_at(copy.query("SELECT version FROM schema_version")?.rows[0], 0) == 12
+            assert copy.query("SELECT 1 FROM sqlite_schema WHERE name = 'channels'")?.rows.is_empty() && copy.query("SELECT 1 FROM workspaces WHERE kind = 'thread'")?.rows.len() == 3
+        }
     }
 }

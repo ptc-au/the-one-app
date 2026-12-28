@@ -1701,9 +1701,9 @@ test "SQL's clock is the real one, and code knows the caller's name" {
 priv struct TestDevice { id: str, key: one.core.crypto.KeyPair, box_key: one.core.crypto.KeyPair, line: i64 }
 
 /// A device of `token`'s owner that's approved and online.
-priv fn start_device(token: str, name: str) -> TestDevice needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+priv fn start_device(token: str, name: str, os: str = "linux") -> TestDevice needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
     let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
-    let id = id_of(post("/api/devices/enroll", token, "{\"name\":${quoted(name)},\"os\":\"linux\",\"arch\":\"x86_64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+    let id = id_of(post("/api/devices/enroll", token, "{\"name\":${quoted(name)},\"os\":${quoted(os)},\"arch\":\"x86_64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
     assert act(token, "grant.approve", id, "").status == 200
     let line = connect_test_device(token, id, key)?
     TestDevice { id, key, box_key, line }

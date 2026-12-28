@@ -7,7 +7,8 @@ priv const SESSION_MS: i64 = 30 * DAY_MS
 priv const CHALLENGE_MS: i64 = 300_000
 /// How many things one person or device can have started at once. The oldest makes room.
 priv const MAX_CHALLENGES: u64 = 16
-/// An auth session with this method belongs to an agent, and the rest is its thread's id.
+/// An auth session with this method belongs to an agent, and the rest is its thread's id. After a `#` comes the session of the
+/// channel that it's the agent of.
 priv const AGENT_METHOD: str = "agent:"
 /// The method of the token in `owner.token`.
 priv const OWNER_METHOD: str = "owner-token"
@@ -20,6 +21,8 @@ priv struct Who {
     token: str
     /// How they signed in. Only `who_has` says.
     method: str = ""
+    /// Which session of its channel an agent belongs to, or `""`.
+    session: str = ""
 }
 
 /// Something handed out that must come back once, soon.
@@ -65,10 +68,10 @@ pub fn Core.who_has(mut c: Core, token: str) -> Who needs { Base } fails { Fault
     if s.expires_at < now + SESSION_MS - DAY_MS && !s.method.starts_with(AGENT_METHOD) {
         try { c.store.extend_auth_session(token, now + SESSION_MS)? } catch { e => fail store_fault(e) }
     }
-    let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) {
-        .Agent { thread_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
-    } else { .User { user_id: s.user_id.clone() } }
-    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone(), method: s.method.clone() }
+    let parts = after(s.method, AGENT_METHOD).split("#")
+    let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) { .Agent { thread_id: parts[0].clone(), user_id: s.user_id.clone() } } else { .User { user_id: s.user_id.clone() } }
+    let session = if caller is .Agent { .. } && parts.len() == 2 { parts[1].clone() } else { "" }
+    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone(), method: s.method.clone(), session }
 }
 
 /// Signing in, devices and secrets are for people. An agent may not do these for its person.
@@ -205,13 +208,15 @@ pub fn Core.agent_in_thread(mut c: Core, who: Who, thread_id: str) -> one.core.w
 }
 
 /// `POST /api/auth/agent`: a token for an agent working in one thread. It can do no more than the person,
-/// and `one.core.world` caps it further.
+/// and `one.core.world` caps it further. The agent of a channel has the `session` that came with its prompt.
 pub fn Core.agent_token(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
-    let id = need_text(body_object(req)?, "thread_id")?
+    let body = body_object(req)?
+    let (id, session) = (need_text(body, "thread_id")?, maybe_text_at(body, "session")? ?? "")
     if !c.need(who.caller, id, .Editor)?.is_workspace { fail bad_request("an agent works in a workspace") }
-    let token = c.new_token(who.user_id, .None, "${AGENT_METHOD}${id}", DAY_MS)?
+    if !session.is_empty() && !(c.channel(id)? is .Some(ch) && ch.session_id == session) { fail conflict("a newer session took over in this channel") }
+    let token = c.new_token(who.user_id, .None, "${AGENT_METHOD}${id}${if session.is_empty() { "" } else { "#${session}" }}", DAY_MS)?
     try { c.store.use_where(token, who.token)? } catch { e => fail store_fault(e) }
     json_ok("{\"token\":${quoted(token)}}")
 }

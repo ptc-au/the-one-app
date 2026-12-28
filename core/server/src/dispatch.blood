@@ -10,8 +10,9 @@ namespace one.core.server
 //
 // - `{ type: "command", signed }`: a `SignedCommand`. The device checks it as always.
 // - `{ type: "sign_and_run", thread_id, message_id, user_id, sent_at_ms, next_seq, head_hash, command, model, options,
-//   cwd }`: the device signs and runs `command` if its own trust policy or its owner says so. `next_seq` and `head_hash`
+//   cwd, session }`: the device signs and runs `command` if its own trust policy or its owner says so. `next_seq` and `head_hash`
 //   are where the thread's transcript ended when this was sent. A device that has gone further itself keeps its own.
+//   `session` is only there for the agent of a channel: with another one than before, it starts without what it remembers.
 //   To stop a turn or answer its agent, `command` is a `ThreadInterrupt`, `ThreadApproval` or `ThreadAnswer`, and only
 //   `thread_id`, `user_id` and `sent_at_ms` come with it. An approval also has `always`.
 //
@@ -375,8 +376,9 @@ priv const LISTENING_MS: i64 = 15_000
 
 /// Shows a frame in a thread without a device's signature, beside the transcript. `waiting` ones still have to be sent.
 pub fn Core.keep_message(mut c: Core, thread_id: str, role: str, content_json: str, user_id: str, signed: str, waiting: bool) -> i64 needs { Base } fails { Fault } {
+    let content = if role == "user" { c.show_sent(thread_id, content_json, user_id)? } else { content_json.clone() }
     let _ = c.write("INSERT INTO thread_messages(thread_id, after_seq, role, content_json, user_id, signed_json, about, waiting, created_at) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?)", [
-        text(thread_id), bsqlite.OwnedVal.Int(c.last_seq(thread_id)?), text(role), text(content_json), text(user_id), text(signed),
+        text(thread_id), bsqlite.OwnedVal.Int(c.last_seq(thread_id)?), text(role), text(content), text(user_id), text(signed),
         bsqlite.OwnedVal.bool(waiting), bsqlite.OwnedVal.Int(now_ms()),
     ])?
     int_cell(c.rows("SELECT last_insert_rowid()", [])?[0], 0)
@@ -429,11 +431,13 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
         return
     }
     if signed.is_empty() {
-        let prompt = text_or(object_of(cell(row[0], 1)), "text", "")
+        let content = object_of(cell(row[0], 1))
+        let prompt = text_or(content, "text", "")
+        let session = if bool_at(content, "channel") == .Some(true) && c.channel(n.id)? is .Some(ch) { ",\"session\":${quoted(ch.session_id)}" } else { "" }
         let driver = text_or(config, "driver", "")
         let command = std.json.encode(one.core.device_link.DeviceCommand.ThreadTurn { thread_id: n.id.clone(), driver, prompt })
         let (next_seq, head_hash) = c.transcript_head(n.id)?
-        let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"thread_id\":${quoted(n.id)},\"message_id\":${id},\"user_id\":${quoted(user_id)},\"sent_at_ms\":${int_cell(row[0], 4)},\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"command\":${command},\"model\":${raw_at(config, "model", "null")},\"options\":${raw_at(config, "options", "{}")},\"cwd\":${raw_at(config, "cwd", "null")}}")?
+        let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"thread_id\":${quoted(n.id)},\"message_id\":${id},\"user_id\":${quoted(user_id)},\"sent_at_ms\":${int_cell(row[0], 4)},\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"command\":${command},\"model\":${raw_at(config, "model", "null")},\"options\":${raw_at(config, "options", "{}")},\"cwd\":${raw_at(config, "cwd", "null")}${session}}")?
         c.tell_about(n.id, id, "Running on ${d.name}…")?
     } else {
         let _ = c.post_to(d, "{\"type\":\"command\",\"signed\":${signed}}")?
@@ -525,11 +529,12 @@ pub fn Core.unqueue(mut c: Core, who: Who, id: str, body: std.json.Value) needs 
     need_person(who)?
     let n = c.need_thread(who.caller, id)?
     let message = std.text.parse_i64(after(need_text(body, "message_id")?, "m")) ?? fail bad_request("'message_id' must be the id of a queued message")
-    let found = c.rows("SELECT user_id FROM thread_messages WHERE id = ? AND thread_id = ? AND role = 'user' AND waiting = 1", [bsqlite.OwnedVal.Int(message), text(n.id)])?
+    let found = c.rows("SELECT user_id, content_json FROM thread_messages WHERE id = ? AND thread_id = ? AND role = 'user' AND waiting = 1", [bsqlite.OwnedVal.Int(message), text(n.id)])?
     if found.is_empty() { fail conflict("that message isn't waiting any more: the agent already has it") }
     if cell(found[0], 0) != who.user_id && !c.decides_for(who.caller, n.id, text_or(n.config(), "device", ""))? {
         fail forbidden("only who sent it, or the person whose device runs '${n.title}', can take it back")
     }
+    c.mark_dropped(cell(found[0], 1), cell(found[0], 0))?
     let _ = c.write("DELETE FROM thread_messages WHERE id = ?", [bsqlite.OwnedVal.Int(message)])?
     let _ = c.write("DELETE FROM thread_messages WHERE about = ?", [bsqlite.OwnedVal.Int(message)])?
     c.audit(who.caller, "thread.unqueue", n.id)?
@@ -540,12 +545,13 @@ pub fn Core.unqueue(mut c: Core, who: Who, id: str, body: std.json.Value) needs 
 pub fn Core.clear_queue(mut c: Core, thread_id: str, told_device: bool) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let is_starting = !c.has_open_turn(thread_id)?
     let dropped: Vec<str> = []
-    for r in c.rows("SELECT id, waiting, content_json FROM thread_messages WHERE thread_id = ? AND role = 'user' AND waiting != 0 ORDER BY id", [text(thread_id)])? {
+    for r in c.rows("SELECT id, waiting, content_json, user_id FROM thread_messages WHERE thread_id = ? AND role = 'user' AND waiting != 0 ORDER BY id", [text(thread_id)])? {
         if int_cell(r, 1) == WITH_DEVICE {
             if !told_device { continue }
             if is_starting { is_starting = false; continue }
         }
         let _ = c.write("DELETE FROM thread_messages WHERE id = ?1 OR about = ?1", [bsqlite.OwnedVal.Int(int_cell(r, 0))])?
+        c.mark_dropped(cell(r, 2), cell(r, 3))?
         // Nobody wrote a notice, so nobody gets it back to send again.
         let said = object_of(cell(r, 2))
         if text_at(said, "type") != .Some(NOTICE.clone()) { dropped.push(text_or(said, "text", "")) }
@@ -565,16 +571,23 @@ pub fn Core.send_waiting(mut c: Core) needs { Base } fails { Fault } {
 pub fn Core.send_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
     if body.get_first_view("signed") is .Some(signed) { return c.send_signed(who.caller, n.id, signed.encode())? }
     need_person(who)?
+    let _ = c.send_text(who, n, need_text(body, "text")?, false)?
+}
+
+/// Sends what a person typed to a thread's device, and gives the message's id in `thread_messages`. With `is_for_channel` the
+/// thread's agent runs as that of its channel.
+pub fn Core.send_text(mut c: Core, who: Who, n: Node, typed: str, is_for_channel: bool) -> i64 needs { Base } fails { Fault } {
     let _ = c.need(who.caller, n.id, .Editor)?
     let wanted = text_or(n.config(), "device", "")
     // Its device only takes prompts from its owner, so the message would wait forever.
     if c.owner_of(who.user_id, wanted)? == .SomeoneElse { fail forbidden("Only the owner of '${c.device_name(wanted)?}' can send messages in this thread.") }
-    let said = need_text(body, "text")?.trim()
+    let said = typed.trim()
     if said.is_empty() { fail bad_request("write a message first") }
     c.name_after(who.caller, n, said)?
-    let id = c.keep_message(n.id, "user", "{\"text\":${quoted(said)}}", who.user_id, "", true)?
+    let id = c.keep_message(n.id, "user", "{\"text\":${quoted(said)}${if is_for_channel { ",\"channel\":true" } else { "" }}}", who.user_id, "", true)?
     c.audit(who.caller, "thread.send", n.id)?
     c.send_message(id)?
+    id
 }
 
 /// `thread.stop` from the Shell, for a thread that runs on a device: ends the turn that runs now, and drops the messages
@@ -684,12 +697,13 @@ pub fn Core.stopped_at(mut c: Core, thread_id: str) -> i64 needs { std.sys.Fs } 
 
 /// Says how stopping goes, in place of what was said before. It goes when the turn ends.
 pub fn Core.tell_stop(mut c: Core, thread_id: str, said: str) needs { Base } fails { Fault } {
-    c.forget_stop(thread_id)?
+    let _ = c.forget_stop(thread_id)?
     let _ = c.keep_message(thread_id, "system", "{\"type\":\"stop\",\"text\":${quoted(said)}}", "", "", false)?
 }
 
-pub fn Core.forget_stop(mut c: Core, thread_id: str) needs { std.sys.Fs } fails { Fault } {
-    let _ = c.write("DELETE FROM thread_messages WHERE thread_id = ? AND role = 'system' AND content_json LIKE '{\"type\":\"stop\",%'", [text(thread_id)])?
+/// Gives whether anybody had stopped the turn.
+pub fn Core.forget_stop(mut c: Core, thread_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    c.write("DELETE FROM thread_messages WHERE thread_id = ? AND role = 'system' AND content_json LIKE '{\"type\":\"stop\",%'", [text(thread_id)])? > 0
 }
 
 /// Whether there is anything to move for `thread.handoff`: false when the thread runs on `wanted` already. Only a person
@@ -753,19 +767,21 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     if checked is .Err(why) { fail conflict("frame ${f.seq} was refused: ${why}") }
     if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
     let seq = chain.next_seq.to_i64()
+    let (before, content) = (c.last_prompt_or_end(thread.id)?, c.marked(f)?)
     // An end without a start is how a device says it won't run the message it got.
     if ends_turn(f.content_json) && !c.has_open_turn(thread.id)? { c.settle_first(thread.id)? }
     c.heard_from(thread.id)?
     let _ = c.write("INSERT INTO transcript(thread_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
-        text(thread.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(c.marked(f)?), text(d.id), text(chain.head_hash),
+        text(thread.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(content), text(d.id), text(chain.head_hash),
     ])?
     c.make_room(thread.id, f, seq)?
     // Whatever was still being written is in this frame, or comes again.
     if c.memory.live.remove(thread.id).is_some() { c.changed() }
     if f.role is .User || ends_turn(f.content_json) { let _ = c.memory.handed.remove(thread.id) }
-    if ends_turn(f.content_json) { c.forget_stop(thread.id)? }
+    let was_stopped = ends_turn(f.content_json) && c.forget_stop(thread.id)?
     // An agent that starts again can use the same id for something else it asks.
     if f.role is .System { let _ = c.memory.answered.remove("${thread.id}/${text_or(object_of(f.content_json), "id", "")}") }
+    c.follow_frame(thread.id, role_text(f), content, before, was_stopped)?
     seq
 }
 
@@ -781,15 +797,18 @@ priv fn Core.settle_first(mut c: Core, thread_id: str) needs { std.sys.Fs } fail
 /// notice.
 priv const NOTICE: str = "notice"
 
-/// What the server keeps of a signed frame. A device signs all it's sent as said by a person, so one that Core sent gets its
-/// mark back.
+/// What the server keeps of a signed frame. A device only signs the words of a message, so what Core knew of it comes back: that
+/// it's a notice, and which one it is in a channel.
 priv fn Core.marked(mut c: Core, f: one.core.device_link.SignedTranscriptFrame) -> str needs { std.sys.Fs } fails { Fault } {
     if !(f.role is .User) { return f.content_json.clone() }
     let content = object_of(f.content_json)
     for r in c.rows("SELECT content_json FROM thread_messages WHERE thread_id = ? AND role = 'user' AND waiting != 1 ORDER BY id", [text(f.thread_id)])? {
         let sent = object_of(cell(r, 0))
         if text_at(sent, "text") != text_at(content, "text") { continue }
-        return if text_at(sent, "type") == .Some(NOTICE.clone()) { merge_objects(content, object_of("{\"type\":${quoted(NOTICE)}}")).encode() } else { f.content_json.clone() }
+        let marks = std.json.object()
+        for key in ["type", "channel", "channel_message"] { if sent.get_first_view(key) is .Some(mark) { marks.push(key, mark.clone()) } }
+        let known = marks.finish()
+        return if members(known).is_empty() { f.content_json.clone() } else { merge_objects(content, known).encode() }
     }
     f.content_json.clone()
 }

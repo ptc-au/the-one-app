@@ -376,5 +376,5 @@ fn capital(s: str) -> str {
 
 /// What people call a driver. The server only sends its id. One it doesn't know keeps its own name.
 pub fn driver_label(driver: str) -> str {
-    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
+    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "pi" => "Pi", "acp" => "ACP", _ => driver.clone() }
 }

@@ -1,0 +1,7 @@
+id = "pi"
+name = "Pi"
+version = "0.1.0"
+description = "Runs threads with the Pi CLI."
+entry = "index.ts"
+requires = ["thread"]
+caps = []
