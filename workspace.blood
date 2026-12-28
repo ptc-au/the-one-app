@@ -36,6 +36,7 @@ Workspace {
         "core/crypto"
         "core/store"
         "core/world"
+        "core/wasm_host"
         "core/repos"
         "core/federation"
         "core/plugin_host"

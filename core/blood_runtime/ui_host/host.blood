@@ -1,0 +1,37 @@
+/// The exports of a screen, which has these:
+///
+///     @derive(std.Json) pub struct State { ... }
+///     pub fn open(init: str) -> State                          // `init` is JSON
+///     pub fn draw(s: State) -> UiNode
+///     pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall>
+namespace one.thing
+
+@derive(std.Json)
+priv struct UiTurn { state: State, msg: UiEvent }
+
+@derive(std.Json)
+priv struct UiReply { state: State, calls: Vec<UiCall> }
+
+@export("ui_open")
+pub fn ui_open(n: u32) -> u32 {
+    provide { Host } { give(std.json.encode<State>(open(take(n)))); 0 }
+}
+
+@export("ui_draw")
+pub fn ui_draw(n: u32) -> u32 {
+    provide { Host } {
+        try { give(std.json.encode<UiNode>(draw(std.json.decode<State>(take(n))?))); 0 } catch { e => { give("$e"); 1 } }
+    }
+}
+
+@export("ui_on")
+pub fn ui_on(n: u32) -> u32 {
+    provide { Host } {
+        try {
+            let UiTurn { state, msg } = std.json.decode<UiTurn>(take(n))?
+            let calls = on(mut state, msg)
+            give(std.json.encode<UiReply>(UiReply { state, calls }))
+            0
+        } catch { e => { give("$e"); 1 } }
+    }
+}

@@ -1,0 +1,11 @@
+/// `build.sh server` puts this around a Plugin's code. The only imports are the three `one_` functions, so the code
+/// reaches nothing but what the host answers. `.Stdio` is for the `main` in `worker/host.blood`, which isn't in the module.
+Package {
+    name: "one.thing"
+    src: "src"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["one_call", "one_read", "one_write", "tools", "call", "http", "init", "health"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

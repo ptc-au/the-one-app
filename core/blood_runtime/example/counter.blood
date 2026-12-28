@@ -1,0 +1,31 @@
+// The counter's screen for `ui_host`: the app draws it. It uses the same `add` and `count` as `screen.blood`.
+
+@derive(std.Json)
+pub struct State { count: Option<i64>, error: str = "" }
+
+pub fn open(_init: str) -> State { State { count: .None } }
+
+pub fn draw(s: State) -> UiNode {
+    let page: Vec<UiNode> = [
+        .Text { text: if s.count is .Some(n) { "$n" } else { "..." }, size: .Display },
+        .Button { id: "add", label: "+1", kind: .Primary, disabled: s.count.is_none() },
+    ]
+    if !s.error.is_empty() { page.push(.Text { text: s.error.clone(), tone: .Bad }) }
+    .Col { children: page, gap: 16, pad: 24, align: .Center }
+}
+
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.kind {
+        .Open => return [UiCall { method: "count" }],
+        .Press => return [UiCall { method: "add" }],
+        .Result => { s.count = .Some(count_in(event.result) ?? 0); s.error = "" },
+        .Failed => s.error = event.text.clone(),
+        .Input | .Toggle => (),
+    }
+    []
+}
+
+/// The number in `{"rows":[{"n":3}]}`.
+priv fn count_in(result: str) -> i64 fails { std.json.Bad, std.NotFound } {
+    std.json.Cursor.new(std.bytes.of_str(result)).field("rows")?.index(0)?.field("n")?.as_i64()?
+}

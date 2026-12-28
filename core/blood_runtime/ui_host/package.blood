@@ -1,0 +1,11 @@
+/// `wasm/build.sh ui` puts this around a screen. There's no `ui` package here: the host draws, so the module has no layout,
+/// fonts or canvas in it.
+Package {
+    name: "one.thing"
+    src: "src"
+    caps: []
+    ffi: Ffi {
+        symbols: ["one_call", "one_read", "one_write", "ui_open", "ui_draw", "ui_on"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

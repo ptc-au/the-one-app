@@ -1,0 +1,207 @@
+namespace one.core.wasm_host
+
+const RUNTIME: str = "core/blood_runtime"
+const PROBE: str = "core/wasm_host/testdata/probe.blood"
+
+/// Plays Core: a table with one row, and no secrets.
+priv layer FakeCore: WasmHost {
+    fn ask(name: str, input_json: str) -> str fails { Refused } {
+        match name {
+            "db.query" => "[{\"n\":41,\"asked\":$input_json}]",
+            "db.exec" => "3",
+            "log" => "null",
+            _ => fail Refused { message: "$name isn't allowed" },
+        }
+    }
+}
+
+/// Compiles Blood `source` with `core/blood_runtime/wasm/build.sh`.
+fn built(kind: str, source: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = std.r#test.TempDir.with_prefix("wasm-host")?
+    defer dir.close_quiet()
+    let (from, to) = (dir.join("app.blood")?, dir.join("app.wasm")?)
+    std.sys.write_text(from, source)?
+    let args: Vec<str> = [kind.clone(), from, to.clone()]
+    let _ = std.sys.Process.run(std.sys.Command { program: "$RUNTIME/wasm/build.sh", args, cwd: "", stdout: .Null, stderr: .Inherit, timeout_ns: 60_000_000_000 })?
+    std.sys.Fs.read(to)?
+}
+
+fn probe() -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } { built("server", std.sys.Fs.read_text(PROBE)?)? }
+
+/// Calls a tool as Core does.
+fn tool(m: Module, name: str, input: str = "{}", limits: Limits = Limits {}) -> str needs { Wasm, WasmHost } fails { WasmError } {
+    m.call("call", "{\"method\":\"$name\",\"input\":$input,\"actor\":{}}", limits)?
+}
+
+test "Blood code runs and asks the host" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let m = Module.compile(probe()?)?
+        defer m.close()
+        assert m.call("tools", "{}")? == "[]"
+        assert tool(m, "echo", "{\"a\":[1,\"héllo\"]}")? == "{\"a\":[1,\"héllo\"]}"
+        assert tool(m, "rows")? == "{\"rows\":[{\"n\":41,\"asked\":{\"sql\":\"SELECT n FROM t WHERE n > ?1\",\"params\":[1]}}],\"changed\":3}"
+        // The host's "no" reaches the code as an error, and the code passes it on.
+        assert (try tool(m, "secret")) == .Err(.Failed { message: "secret.get isn't allowed" })
+        assert (try tool(m, "nope")) == .Err(.Failed { message: "there is no tool 'nope'" })
+        assert (try m.call("nope", "")) == .Err(.NoFunction { name: "nope" })
+    }
+}
+
+test "code that misbehaves ends, and the next call works" {
+    provide { std.sys.Host, Wasm, NoHost } {
+        let m = Module.compile(probe()?)?
+        defer m.close()
+        assert (try tool(m, "spin")) == .Err(.OutOfFuel)
+        assert (try tool(m, "echo", "1", Limits { fuel: 100 })) == .Err(.OutOfFuel)
+        assert (try tool(m, "hoard", "{}", Limits { fuel: 2_000_000_000 })) == .Err(.OutOfMemory)
+        assert (try tool(m, "echo", "1", Limits { memory: 65_536 })) == .Err(.OutOfMemory)
+        assert (try tool(m, "crash")) == .Err(.Crashed { message: "blood trap: bounds_check" })
+        assert (try tool(m, "secret")) == .Err(.Failed { message: "this code can't use secret.get" })
+        assert tool(m, "echo", "1")? == "1"
+    }
+}
+
+test "what isn't usable WebAssembly is refused" {
+    provide { Wasm } {
+        let .Err(.Invalid { message }) = try Module.compile(b"not wasm") else { assert false; return }
+        assert !message.is_empty()
+        // The smallest module there is: nothing in it.
+        let empty = Module.compile(b"\x00asm\x01\x00\x00\x00")?
+        assert empty.close()
+        assert !empty.close()
+    }
+}
+
+/// One revision of a Plugin, as `server.wasm`.
+fn revision(name: str, extra: str = "") -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    built("server", "${std.sys.Fs.read_text(PROBE)?.replace("REVISION", name)}\n$extra")?
+}
+
+fn running(r: ScopeRegistry, key: str) -> PluginScope fails { std.NotFound } {
+    let .Some(scope) = r.get(key) else { fail std.NotFound {} }
+    scope.to_owned()
+}
+
+const HEALTHY: str = r#"
+pub fn init(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.db_exec("CREATE TABLE t (n INTEGER)")? }
+pub fn health(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.db_query("SELECT 1")? }
+"#
+
+const SICK: str = r#"
+pub fn health(mut ctx: ThingCtx) needs { One } fails { ThingError } { let _ = ctx.secret("mail")? }
+"#
+
+const STUCK: str = r#"
+pub fn init(mut ctx: ThingCtx) needs { One } fails { ThingError } { while !ctx.actor.is_empty() { ctx.log("waiting") } }
+"#
+
+test "a reload swaps the whole revision, or nothing" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let r = ScopeRegistry {}
+        let key = "andre/notes"
+        r.load_or_reload("andre/other", "o1", revision("other")?, PluginMeta {})?
+        r.load_or_reload(key, "v1", revision("one", HEALTHY)?, PluginMeta { tools: ["add"], widgets: ["today"], events: ["thing.created"] })?
+        let v1 = Module { handle: running(r, key)?.server.handle }
+
+        let v3 = revision("three", HEALTHY)?
+        for (sha, wasm, stage) in [
+            ("cut", v3.view_of()[0..v3.len() / 2].to_vec(), ReloadStage.Compile),
+            ("sick", revision("sick", SICK)?, ReloadStage.Health),
+            ("stuck", revision("stuck", STUCK)?, ReloadStage.Init),
+        ] {
+            let .Err(e) = try r.load_or_reload(key, sha, wasm, PluginMeta { tools: ["other"] }) else { assert false; return }
+            assert e.plugin_key == key && e.commit_sha == sha && e.stage == stage && e.file == "server.wasm"
+            assert e.cause != .Closed
+            if stage == .Health { assert e.cause == .Failed { message: "secret.get isn't allowed" } }
+            if stage == .Init { assert e.cause == .OutOfFuel }
+            assert running(r, key)?.commit_sha == "v1"
+            assert running(r, key)?.tools == ["add"]
+            assert tool(running(r, key)?.server, "revision")? == "\"one\""
+        }
+
+        r.load_or_reload(key, "v3", v3, PluginMeta { tools: ["add", "remove"] })?
+        assert running(r, key)?.commit_sha == "v3"
+        assert running(r, key)?.tools == ["add", "remove"]
+        assert running(r, key)?.widgets.is_empty()
+        assert tool(running(r, key)?.server, "revision")? == "\"three\""
+        assert (try tool(v1, "revision")) == .Err(.Closed)
+        assert !v1.close()
+        assert tool(running(r, "andre/other")?.server, "revision")? == "\"other\""
+
+        assert r.unload(key)
+        assert !r.unload(key)
+        assert r.get(key).is_none()
+        assert r.unload("andre/other")
+    }
+}
+
+test "a screen that can't be used keeps the revision out" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let r = ScopeRegistry {}
+        let server = revision("one")?
+        let screen = built("ui", std.sys.Fs.read_text("$RUNTIME/example/counter.blood")?)?
+        r.load_or_reload("a/b", "v1", server, PluginMeta { screens: [ScreenFile { name: "main", wasm: screen }] })?
+        let .Err(e) = try r.load_or_reload("a/b", "v2", server, PluginMeta { screens: [ScreenFile { name: "main", wasm: [1, 2] }] }) else { assert false; return }
+        assert e.stage == .Compile && e.file == "main"
+        assert running(r, "a/b")?.screens[0].name == "main"
+        assert running(r, "a/b")?.screens[0].module.ui_open("{}")? == "{\"count\":null,\"error\":\"\"}"
+        assert r.unload("a/b")
+    }
+}
+
+test "the counter's screen and its server work together" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let screen = Module.compile(built("ui", std.sys.Fs.read_text("$RUNTIME/example/counter.blood")?)?)?
+        defer screen.close()
+        let server = Module.compile(built("server", std.sys.Fs.read_text("$RUNTIME/example/app.blood")?)?)?
+        defer server.close()
+
+        let state = screen.ui_open("{}")?
+        assert screen.ui_draw(state)?.contains("\"label\":\"+1\",\"kind\":\"Primary\",\"disabled\":true")
+        let opened = screen.ui_on(state, "{\"kind\":\"Open\"}")?
+        assert opened.calls == [UiCall { method: "count", input: "{}" }]
+
+        let result = tool(server, opened.calls[0].method, opened.calls[0].input)?
+        let answered = screen.ui_on(opened.state, "{\"kind\":\"Result\",\"id\":\"count\",\"result\":$result}")?
+        assert answered.calls.is_empty()
+        let tree = screen.ui_draw(answered.state)?
+        assert tree.starts_with("{\"Col\":{\"children\":[{\"Text\":{\"text\":\"41\",\"size\":\"Display\",\"tone\":\"Normal\"}},{\"Button\":{\"id\":\"add\"")
+
+        assert screen.ui_on(answered.state, "{\"kind\":\"Press\",\"id\":\"add\"}")?.calls == [UiCall { method: "add", input: "{}" }]
+        let failed = screen.ui_on(answered.state, "{\"kind\":\"Failed\",\"id\":\"add\",\"text\":\"no \\\"db\\\"\"}")?
+        assert screen.ui_draw(failed.state)?.contains("{\"Text\":{\"text\":\"no \\\"db\\\"\",\"size\":\"Body\",\"tone\":\"Bad\"}}")
+        assert (try screen.ui_draw("[]")) is .Err(.Failed { .. })
+        assert (try screen.ui_on(state, "nonsense")) is .Err(.Failed { .. })
+    }
+}
+
+/// How long `runs` of `work` take on average, in microseconds.
+fn average_us(runs: u64, work: () -> () fails E) -> u64 needs { std.sys.Clock } fails E {
+    let began = std.sys.Clock.now()
+    for _ in 0..runs { work()? }
+    (std.sys.Clock.now() - began) / runs / 1000
+}
+
+// `blood test core/wasm_host -k fast --show-output` prints the times.
+test "calls are fast" {
+    provide { std.sys.Host, Wasm, FakeCore } {
+        let wasm = probe()?
+        let counter = built("ui", std.sys.Fs.read_text("$RUNTIME/example/counter.blood")?)?
+        let compile = average_us(20) { let _ = Module.compile(wasm)?.close() }?
+        let m = Module.compile(wasm)?
+        defer m.close()
+        let screen = Module.compile(counter)?
+        defer screen.close()
+        let echo = average_us(500) { let _ = tool(m, "echo")? }?
+        let rows = average_us(500) { let _ = tool(m, "rows")? }?
+        let draw = average_us(500) { let _ = screen.ui_draw("{\"count\":3}")? }?
+        let on = average_us(500) { let _ = screen.ui_on("{\"count\":3}", "{\"kind\":\"Press\",\"id\":\"add\"}")? }?
+        let began = std.sys.Clock.now()
+        assert (try tool(m, "spin")) == .Err(.OutOfFuel)
+        let spin = (std.sys.Clock.now() - began) / 1000
+        std.sys.Stdio.eprintln("server.wasm ${wasm.len()} bytes, counter.wasm ${counter.len()} bytes")
+        std.sys.Stdio.eprintln("compile $compile us, echo $echo us, 3 host calls $rows us, ui_draw $draw us, ui_on $on us, all the fuel $spin us")
+        // They take well under 1 ms. This is only here to notice something much slower on a busy computer.
+        for us in [echo, rows, draw, on] { assert us < 20_000 }
+    }
+}

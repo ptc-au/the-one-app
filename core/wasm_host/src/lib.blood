@@ -1,0 +1,143 @@
+namespace one.core.wasm_host
+
+/// `libone_wasm.a`. Functions that call it say `needs { one.core.wasm_host.Wasm }`; provide it once at the program's root.
+pub shareable extern service Wasm {
+    priv fn compile(wasm: [u8], mut err: [u8], @ptr mut err_len: [u64]) -> u64 = "one_wasm_compile";
+    priv fn drop_module(module: u64) -> i32 = "one_wasm_drop";
+    priv fn start(module: u64, function: [u8], input: [u8], fuel: u64, max_memory: u64, @ptr mut call: [u64]) -> i32 = "one_wasm_start";
+    priv fn resume(call: u64, answer: [u8], ok: i32) -> i32 = "one_wasm_resume";
+    priv fn text(call: u64, name: i32, mut out: [u8]) -> u64 = "one_wasm_text";
+    priv fn end(call: u64) = "one_wasm_end";
+}
+
+/// Answers what a module's code asks for, such as `db.query`. The one who calls provides it, so it knows which Plugin,
+/// Thing and person the call is for, and says no to what they may not do.
+///
+/// `name` and `input_json` are those of `core/blood_runtime/worker/host.blood`: `db.query`, `db.exec`, `http.fetch`,
+/// `secret.get`, `connected.list`, `call` and `log`.
+pub service WasmHost {
+    fn ask(name: str, input_json: str) -> str fails { Refused }
+}
+
+/// Why `WasmHost` didn't do what the code asked for. The code gets `message`.
+@derive(std.Eq, std.Show)
+pub struct Refused { pub message: str }
+
+/// For code that may ask for nothing, such as a screen.
+pub layer NoHost: WasmHost {
+    fn ask(name: str, _input_json: str) -> str fails { Refused } { fail Refused { message: "this code can't use ${name}" } }
+}
+
+/// What one call may use.
+@derive(std.Eq, std.Show, Copy)
+pub struct Limits {
+    /// About as many instructions. Copying data to or from the host costs 1 for each byte, and asking it something 10,000.
+    pub fuel: u64 = 200_000_000
+    /// In bytes. A module compiled from Blood starts with a little over 1 MiB.
+    pub memory: u64 = 67_108_864
+}
+
+@derive(std.Eq, std.Show)
+pub enum WasmError {
+    /// It isn't WebAssembly that runs here.
+    Invalid { message: str },
+    /// The function ended with an error message of its own.
+    Failed { message: str },
+    /// The code did something it can't, such as reading past the end of a list.
+    Crashed { message: str },
+    OutOfFuel,
+    OutOfMemory,
+    NoFunction { name: str },
+    /// The module was closed before the call began.
+    Closed,
+}
+
+pub fn WasmError.message(e: WasmError) -> str {
+    match e {
+        .Invalid { message } => "this WebAssembly can't be used: $message",
+        .Failed { message } => message.clone(),
+        .Crashed { message } => "the code crashed: $message",
+        .OutOfFuel => "the code ran for too long",
+        .OutOfMemory => "the code needs too much memory",
+        .NoFunction { name } => "the code has no function '$name'",
+        .Closed => "this code was replaced or removed",
+    }
+}
+
+/// A compiled module. It takes no memory for running until something calls it.
+pub struct Module { priv handle: u64 }
+
+/// Checks and compiles `wasm`. Nothing in it runs yet. Whoever has the module has to `close` it.
+pub fn Module.compile(wasm: [u8]) -> Module needs { Wasm } fails { WasmError } {
+    let err = std.bytes.Bytes.zeroed(1000)
+    let err_len: [u64; 1] = [0]
+    let handle = Wasm.compile(wasm, mut err.slice_mut(0, 1000), mut err_len)
+    if handle == 0 { fail .Invalid { message: std.text.from_utf8_lossy(err.view_of()[0..std.num.min(err_len[0], 1000)]) } }
+    Module { handle }
+}
+
+/// Frees the module, and says whether it was still open. Calls that are running finish first.
+pub fn Module.close(m: Module) -> bool needs { Wasm } { Wasm.drop_module(m.handle) == 1 }
+
+/// Calls an exported function with `input` and gives what it wrote. Each call starts with fresh memory, and nothing of it
+/// is left afterwards.
+pub fn Module.call(m: Module, function: str, input: str, limits: Limits = Limits {}) -> str needs { Wasm, WasmHost } fails { WasmError } {
+    let started: [u64; 1] = [0]
+    let status = Wasm.start(m.handle, std.bytes.of_str(function), std.bytes.of_str(input), limits.fuel, limits.memory, mut started)
+    let call = started[0]
+    defer Wasm.end(call)
+    while status == 1 {
+        let answer = try WasmHost.ask(text(call, 1), text(call, 0))
+        status = match answer {
+            .Ok(said) => Wasm.resume(call, std.bytes.of_str(said), 1),
+            .Err(Refused { message }) => Wasm.resume(call, std.bytes.of_str(message), 0),
+        }
+    }
+    let said = text(call, 0)
+    match status {
+        0 => said,
+        -2 => fail .OutOfFuel,
+        -3 => fail .OutOfMemory,
+        -4 => fail .Failed { message: said },
+        -5 => fail .Closed,
+        -6 => fail .NoFunction { name: function.clone() },
+        _ => fail .Crashed { message: said },
+    }
+}
+
+/// A call's text, or with `name` 1 the name of what it asks for.
+priv fn text(call: u64, name: i32) -> str needs { Wasm } {
+    let none: [u8; 0] = []
+    let out = std.bytes.Bytes.zeroed(Wasm.text(call, name, mut none))
+    let _ = Wasm.text(call, name, mut out.slice_mut(0, out.len()))
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// Screens: `core/blood_runtime/ui_host/protocol.blood` has the JSON. They can't ask the host for anything themselves.
+
+/// What a screen made of an event.
+@derive(std.Eq, std.Show, std.Json)
+pub struct UiReply {
+    @std.Json(raw) pub state: str
+    pub calls: Vec<UiCall>
+}
+
+/// A call to the Plugin's own code. Its answer goes back to the screen as another event.
+@derive(std.Eq, std.Show, std.Json)
+pub struct UiCall { pub method: str, @std.Json(raw) pub input: str }
+
+/// The state a screen starts with, as JSON.
+pub fn Module.ui_open(m: Module, init_json: str) -> str needs { Wasm } fails { WasmError } { m.ui_call("ui_open", init_json)? }
+
+/// The tree of nodes to show for `state_json`.
+pub fn Module.ui_draw(m: Module, state_json: str) -> str needs { Wasm } fails { WasmError } { m.ui_call("ui_draw", state_json)? }
+
+/// Gives an event to a screen.
+pub fn Module.ui_on(m: Module, state_json: str, event_json: str) -> UiReply needs { Wasm } fails { WasmError } {
+    let said = m.ui_call("ui_on", "{\"state\":$state_json,\"msg\":$event_json}")?
+    std.json.decode<UiReply>(said) ?? fail .Failed { message: "the screen didn't answer with { state, calls }" }
+}
+
+priv fn Module.ui_call(m: Module, function: str, input: str) -> str needs { Wasm } fails { WasmError } {
+    provide { NoHost } { m.call(function, input)? }
+}

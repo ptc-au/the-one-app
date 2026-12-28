@@ -1,0 +1,10 @@
+/// For code with a `pub fn init`, which the host runs once for each new revision, before anything else calls it.
+namespace one.thing
+
+@export("init")
+pub fn export_init(_n: u32) -> u32 {
+    provide { Host, Imports } {
+        let ctx = ThingCtx { actor: "null" }
+        try { init(mut ctx)?; 0 } catch { ThingError { message } => { give(message); 1 } }
+    }
+}

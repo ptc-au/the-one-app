@@ -1,0 +1,78 @@
+/// What a screen and the app that draws it say to each other, as JSON. The app compiles this file too.
+///
+///     ui_open(init) -> state               once
+///     ui_draw(state) -> UiNode             whenever the state changed
+///     ui_on({ state, msg }) -> UiReply     `msg` is a `UiEvent`. The first one is `{"kind":"Open"}`
+///
+/// The app keeps the state between calls, and the module keeps nothing. A node is `{"Text":{"text":"Hi",...}}`, or its name
+/// alone when it has no fields, such as `"Divider"`. A field that's left out has the default below.
+namespace one.thing
+
+/// A part of the screen. The app picks the fonts, colours and sizes, so there are only names for what a part means.
+///
+/// `id` says which part an event is about, so it's unique on the screen and stays the same between draws.
+@derive(std.Eq, std.Json)
+pub enum UiNode {
+    /// Children below each other. `gap` and `pad` are in points.
+    Col { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Start },
+    /// Children beside each other.
+    Row { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Center },
+    Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },
+    Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false },
+    Input { id: str, value: str = "", placeholder: str = "", secret: bool = false },
+    Toggle { id: str, label: str, on: bool = false },
+    /// A box around things that belong together.
+    Card { children: Vec<UiNode> = [] },
+    Badge { text: str, tone: UiTone = .Normal },
+    /// Rows below each other with lines between them, which scrolls when it's long.
+    List { children: Vec<UiNode> = [] },
+    /// One of the app's own icons.
+    Icon { name: str, tone: UiTone = .Normal },
+    /// Takes the room that's left, so that what comes after it is at the end.
+    Spacer,
+    Divider,
+}
+
+/// Where children are across the direction of a `Col` or `Row`.
+@derive(std.Eq, Copy, std.Json)
+pub enum UiAlign { Start, Center, End, Stretch }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiSize { Caption, Body, Heading, Title, Display }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiTone { Normal, Muted, Accent, Good, Warning, Bad }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiButton { Primary, Secondary, Destructive }
+
+/// Something that happened. It's one struct, because reading an enum with fields takes 40 KB more in every screen.
+@derive(std.Eq, std.Json)
+pub struct UiEvent {
+    pub kind: UiEventKind
+    /// The `id` of the part, or the method of the `UiCall` that this answers.
+    pub id: str = ""
+    /// All of the text in an `Input`, or why a `UiCall` failed.
+    pub text: str = ""
+    /// Whether a `Toggle` is on now.
+    pub on: bool = false
+    /// What a `UiCall` gave, as JSON.
+    @std.Json(raw) pub result: str = "null"
+}
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiEventKind {
+    /// The screen just opened. It's when to ask for what it shows.
+    Open,
+    Press,
+    Input,
+    Toggle,
+    /// A `UiCall` worked.
+    Result,
+    /// A `UiCall` didn't work.
+    Failed,
+}
+
+/// A call to the Plugin's own code. The answer comes as a `Result` or `Failed` event.
+@derive(std.Eq, std.Json)
+pub struct UiCall { pub method: str, @std.Json(raw) pub input: str = "{}" }

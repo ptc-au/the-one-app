@@ -1,0 +1,18 @@
+/// `one.core.wasm_host`: runs the WebAssembly of Plugins in a sandbox, and swaps a Plugin's code while everything else
+/// keeps running.
+///
+/// It's the only package that talks to `libone_wasm.a`, which `native/build.sh` builds from `native/` (wasmi, in Rust).
+/// Run that once per checkout. It doesn't depend on the rest of Core: what the code may ask for comes in through the
+/// `WasmHost` service.
+Package {
+    name: "one.core.wasm_host"
+    src: "src"
+    caps: []
+    // The tests compile Blood to WebAssembly, and time it.
+    test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {
+        symbols: ["one_wasm_compile", "one_wasm_drop", "one_wasm_start", "one_wasm_resume", "one_wasm_text", "one_wasm_end"]
+        linux: Link { lib_dirs: ["lib/linux"], libs: ["one_wasm"] }
+        macos: Link { lib_dirs: ["lib/macos"], libs: ["one_wasm"] }
+    }
+}

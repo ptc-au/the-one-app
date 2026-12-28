@@ -1,0 +1,2 @@
+# The root .gitignore drops lib/*/libone_wasm.a too: native/build.sh makes it.
+native/target/

@@ -1,0 +1,10 @@
+/// For code with a `pub fn health`, which fails when this revision can't be used. It runs after `init`.
+namespace one.thing
+
+@export("health")
+pub fn export_health(_n: u32) -> u32 {
+    provide { Host, Imports } {
+        let ctx = ThingCtx { actor: "null" }
+        try { health(mut ctx)?; 0 } catch { ThingError { message } => { give(message); 1 } }
+    }
+}

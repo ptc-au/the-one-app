@@ -1,0 +1,25 @@
+/// Runs the same code as `worker/`, as a `server.wasm`. `worker/host.blood` has `ThingCtx` and `run`, and its `main` isn't
+/// used here.
+namespace one.thing
+
+/// Asks the host directly. The names are those that `worker/host.blood` sends to Core.
+priv layer Imports: One needs { Host } {
+    fn ask(method: str, params_json: str) -> str fails { ThingError } {
+        let n = Host.call(std.bytes.of_str(method), std.bytes.of_str(params_json))
+        if n < 0 { fail ThingError { message: take((-(n + 1)).to_u32()) } }
+        take(n.to_u32())
+    }
+}
+
+priv fn serve(method: str, n: u32) -> u32 needs { Host, One } {
+    try { give(run(method, take(n))?); 0 } catch { ThingError { message } => { give(message); 1 } }
+}
+
+@export("tools")
+pub fn export_tools(n: u32) -> u32 { provide { Host, Imports } { serve("tools", n) } }
+
+@export("call")
+pub fn export_call(n: u32) -> u32 { provide { Host, Imports } { serve("call", n) } }
+
+@export("http")
+pub fn export_http(n: u32) -> u32 { provide { Host, Imports } { serve("http", n) } }

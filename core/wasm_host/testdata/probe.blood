@@ -1,0 +1,30 @@
+// Misbehaves on request, for the tests of `core/wasm_host`.
+
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "echo" => input.clone(),
+        "revision" => "\"REVISION\"",
+        "rows" => {
+            ctx.log("reading")
+            "{\"rows\":${ctx.db_query("SELECT n FROM t WHERE n > ?1", "[1]")?},\"changed\":${ctx.db_exec("DELETE FROM t")?}}"
+        },
+        "secret" => json_text(ctx.secret("mail")?),
+        "spin" => {
+            let n: u32 = 0
+            while n < 2 { n = 1 - n }
+            "null"
+        },
+        "hoard" => {
+            let all: Vec<u64> = []
+            while all.len() < 1_000_000_000 { all.push(all.len()) }
+            "null"
+        },
+        "crash" => {
+            let none: Vec<u64> = []
+            "${none[input.len()]}"
+        },
+        _ => fail ThingError { message: "there is no tool '$method'" },
+    }
+}

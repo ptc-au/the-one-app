@@ -1,0 +1,24 @@
+[package]
+name = "one_wasm"
+description = "The C functions `one.core.wasm_host` needs: runs a Plugin's WebAssembly in a sandbox, on the wasmi interpreter."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# An interpreter, because the App Store allows no JIT. Blood's own Wasm uses SIMD.
+wasmi = { version = "2.0", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
+
+[dev-dependencies]
+wat = "1"
+
+[profile.release]
+# A panic must not unwind into Blood. Speed over size: this runs every instruction of every Plugin.
+opt-level = 3
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,21 @@
+/// What a WebAssembly module gets from the host that runs it (`core/wasm_host`). Messages are text, nearly always JSON.
+/// An export takes the length of its input and returns 0, or 1 when it failed and `give` got the reason.
+namespace one.thing
+
+priv extern service Host {
+    /// Asks the host for something, and gives the length of the answer `n`, or `-n - 1` when that's an error message.
+    priv fn call(name: [u8], input: [u8]) -> i32 = "one_call";
+    /// Copies out the message that's waiting: the input at first, and then the answer to each `call`.
+    priv fn read(mut out: [u8]) = "one_read";
+    /// Sets the output.
+    priv fn write(output: [u8]) = "one_write";
+}
+
+/// The message that's waiting, which has `n` bytes.
+priv fn take(n: u32) -> str needs { Host } {
+    let message = std.bytes.Bytes.zeroed(n.to_u64())
+    Host.read(mut message.slice_mut(0, n.to_u64()))
+    std.text.from_utf8_lossy(message.view_of())
+}
+
+priv fn give(output: str) needs { Host } { Host.write(std.bytes.of_str(output)) }
