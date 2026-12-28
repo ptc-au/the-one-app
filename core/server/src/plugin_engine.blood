@@ -1,7 +1,7 @@
 namespace one.core.server
 
 // Runs the Plugins that groups have pinned: it reads their files at the commit that was signed, keeps their databases up to date,
-// and runs the server side of their apps and widgets as WebAssembly.
+// and runs the server side of their apps and widgets, and the screens of their apps, as WebAssembly.
 //
 // A new commit takes the place of the running one as a whole. When anything of it doesn't work, the database goes back to how it
 // was, the running one stays, and the reason is one of the faults that people see on their Home Screen.
@@ -22,7 +22,7 @@ priv struct Revision {
 priv struct RunningPlugin {
     group_id: str,
     now: Option<Revision> = .None,
-    /// Has the workers of `now`.
+    /// Has the workers and screens of `now`.
     scopes: one.core.wasm_host.ScopeRegistry,
     /// The commit that was tried last. It's another one than that of `now` when it didn't work.
     tried: str = "",
@@ -122,7 +122,7 @@ priv fn all_patterns() -> Vec<str> {
 // --- Putting in new commits ---
 
 /// What a commit needs to run, all compiled and read.
-priv struct Prepared { revision: Revision, workers: Vec<one.core.wasm_host.WorkerFile>, migrations: Vec<(str, str)> }
+priv struct Prepared { revision: Revision, workers: Vec<one.core.wasm_host.WorkerFile>, screens: Vec<one.core.wasm_host.ScreenFile>, migrations: Vec<(str, str)> }
 
 /// What `scope.json` beside a Plugin's database says: whose data it is, and the last commit that worked.
 @derive(std.Json)
@@ -226,7 +226,8 @@ priv fn start_revision(
     let folder = plugin_folder(data_dir, key)
     engine.begin_swap(key)
     defer engine.end_swap(key)
-    if ready.workers.is_empty() && ready.revision.db.is_empty() {
+    let has_code = !ready.workers.is_empty() || !ready.screens.is_empty()
+    if !has_code && ready.revision.db.is_empty() {
         engine.change(key, |mut p: RunningPlugin| { let _ = p.scopes.unload(key); p.now = .Some(ready.revision.clone()) })
         return
     }
@@ -245,7 +246,7 @@ priv fn start_revision(
     let at_file = ""
     try { if !db.is_empty() { migrate_plugin_db(db, ready.migrations, mut at_file)? } } catch { Fault { message, .. } => fail engine_fault(a.pin, at_file, "data", message) }
 
-    if ready.workers.is_empty() {
+    if !has_code {
         engine.change(key, |mut p: RunningPlugin| { let _ = p.scopes.unload(key) })
     } else {
         // Its `init` can ask for things, which takes the engine's lock.
@@ -254,7 +255,7 @@ priv fn start_revision(
         defer engine.change(key, |mut p: RunningPlugin| { std.mem.swap(mut p.scopes, mut scopes) })
         let call = WorkerCall { key: key.clone(), group_id: a.group_id.clone(), hosts: ready.revision.hosts.clone(), helpers: ready.revision.helpers.clone(), db: db.clone() }
         provide { PluginHost(app, call) } {
-            try { scopes.load_or_reload(key, a.pin.commit_sha, ready.workers, one.core.wasm_host.PluginMeta {})? } catch {
+            try { scopes.load_or_reload(key, a.pin.commit_sha, ready.workers, one.core.wasm_host.PluginMeta { screens: ready.screens.clone() })? } catch {
                 one.core.wasm_host.ReloadError { file, cause, .. } => fail engine_fault(a.pin, file, "apps", cause.message()),
             }
         }
@@ -293,6 +294,25 @@ priv fn prepare(
         workers.push(one.core.wasm_host.WorkerFile { path: path.clone(), wasm })
     }
 
+    let screens: Vec<one.core.wasm_host.ScreenFile> = []
+    for a in w.apps {
+        let path = a.item.app.entry
+        if a.item.app.target != one.core.plugins.CORE_TARGET || a.item.app.kind != .Blood || screens.any({ s => s.name == path }) { continue }
+        // An app without a screen that runs here can still have tools, and `ui_open` says that the screen is missing.
+        let source = try { one.core.repos.read_file(spec_of(repo)?, repo_cache(data_dir, repo.owner, repo.name), pin.tree_sha, path)? } catch {
+            one.core.repos.RepoError.NotFound { .. } => continue,
+            one.core.repos.RepoError.Git { .. } => fail engine_fault(pin, path, "apps", "this file can't be read"),
+            Fault { message, .. } => fail engine_fault(pin, path, "apps", message),
+            e => fail engine_fault(pin, path, "apps", e.describe()),
+        }
+        if !is_node_screen(source) { continue }
+        let wasm = try { std.sys.Fs.read(build_plugin_screen(things, tools, data_dir, source)?)? } catch {
+            std.sys.IoError { .. } => fail engine_fault(pin, path, "apps", "the compiled screen can't be read"),
+            Fault { message, .. } => fail engine_fault(pin, path, "apps", message),
+        }
+        screens.push(one.core.wasm_host.ScreenFile { name: path.clone(), wasm })
+    }
+
     if w.data.len() > 1 { fail engine_fault(pin, w.data[1].source.path, "data", "a Plugin has one database, and this one has ${w.data.len()}") }
     let (db, migrations): (str, Vec<(str, str)>) = ("", [])
     if !w.data.is_empty() {
@@ -300,7 +320,7 @@ priv fn prepare(
         db = std.path.join(plugin_folder(data_dir, plugin_key_of(pin)), "${if d.id == plugin_key_of(pin) { pin.repo.clone() } else { after(d.id, "${plugin_key_of(pin)}:") }}.sqlite")
         for path in d.item.migrations { migrations.push((path.clone(), read_pinned(data_dir, pin, repo, path, "data")?)) }
     }
-    Prepared { revision: Revision { pin: pin.clone(), files: view.files.clone(), hosts: info.hosts.clone(), helpers: info.helpers.clone(), db }, workers, migrations }
+    Prepared { revision: Revision { pin: pin.clone(), files: view.files.clone(), hosts: info.hosts.clone(), helpers: info.helpers.clone(), db }, workers, screens, migrations }
 }
 
 /// The text of any file at the commit of `pin`. `plugin_id` is whose fault it is when that doesn't work.

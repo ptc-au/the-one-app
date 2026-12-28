@@ -69,13 +69,14 @@ priv fn payload_of(app: AppServer, v: Viewer) -> str needs { Hosted } fails { Fa
     engine.evaluate(v, .None)?.home_json()
 }
 
-/// `POST /api/home/edit` with `{ group, edit }`: changes the Home Screen of a group, or the caller's own without a `group`, and
-/// gives the new `HomePayload`. `edit` is a `HomeEdit`, such as `{"SetDock":{"ids":["<owner>/<repo>"]}}`. It's a commit in the repo
-/// that has the `home.blood`, signed by this server for the owner who asked.
+/// `POST /api/home/edit` with `{ group, edit }` or `{ group, edits }`: changes the Home Screen of a group, or the caller's own
+/// without a `group`, and gives the new `HomePayload`. `edit` is a `HomeEdit`, such as `{"SetDock":{"ids":["<owner>/<repo>"]}}`, and
+/// `edits` a list of them, done in order: all of them or none. It's one commit in the repo that has the `home.blood`, signed by
+/// this server for the owner who asked.
 priv fn change_home(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
     let body = body_object(req)?
     let group = text_or(body, "group", one.core.federation.YOU)
-    let edit = std.json.decode<one.core.plugins.HomeEdit>(raw_at(body, "edit", "null")) ?? fail bad_request("'edit' must be SetDock, SetPage, AddPage or RemovePage with its fields")
+    let edits = home_edits(body)?
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     {
@@ -91,18 +92,7 @@ priv fn change_home(app: AppServer, req: http.Request) -> http.Response needs { 
         let .Ok(all) = files else { fail not_found("'${group}' has no Home Screen to change") }
         let old = [f.content.clone() for f in all if f.path == at.path]
         let file = one.core.federation.MatchedFile { owner: at.owner.clone(), repo: at.repo.clone(), group: group.clone(), path: at.path.clone(), item_id: "", plugin_id: "home", content: old[0].clone(), read_only: at.read_only }
-        let new = one.core.plugins.edit_home(file, edit) catch { e => fail bad_request(e.describe()) }
-        // Nothing to commit when it's like that already.
-        if new != old[0] {
-            let changes: Vec<one.core.repos.FileChange> = [one.core.repos.FileChange { path: at.path.clone(), content: .Some(new) }]
-            let event = provide { HostKeysOf(keys) } {
-                // On top of the signed commit only, so that this signs nothing that somebody else pushed.
-                try { one.core.repos.commit_and_push(spec_of(repo)?, repo_cache(v.data_dir, repo.owner, repo.name), pin.branch, v.user.name, v.user.email, "Change the Home Screen", changes, .Some(pin.commit_sha.clone()))?.1 } catch {
-                    Fault { status, message } => fail Fault { status, message },
-                    one.core.repos.RepoError.Conflict { .. } => fail conflict("${at.owner}/${at.repo} has a newer commit that isn't signed yet. Sign it for '${group}' first"),
-                    e => fail repo_fault(e),
-                }
-            }
+        if (provide { HostKeysOf(keys) } { commit_home(v, pin, repo, file, edits)? }) is .Some(event) {
             app.with_core(|mut c: Core| {
                 c.pushed(v.who, repo, event, "home.edit")?
                 c.move_pin(group, repo, event)?
@@ -112,6 +102,60 @@ priv fn change_home(app: AppServer, req: http.Request) -> http.Response needs { 
     refresh_plugins(app)
     let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
     json_ok(payload_of(app, v)?)
+}
+
+priv fn home_edits(body: std.json.Value) -> Vec<one.core.plugins.HomeEdit> fails { Fault } {
+    let has_list = body.get_first_view("edits") is .Some(_)
+    if has_list && body.get_first_view("edit") is .Some(_) { fail bad_request("give either 'edit' or 'edits'") }
+    let given: Vec<std.json.Value> = if has_list { items(body, "edits")? } else { [object_of(raw_at(body, "edit", "null"))] }
+    if given.is_empty() { fail bad_request("'edits' needs at least one edit") }
+    [std.json.decode<one.core.plugins.HomeEdit>(e.encode()) ?? fail bad_request("an edit must be SetDock, SetPage, AddPage or RemovePage with its fields") for e in given]
+}
+
+priv const HOME_TRIES: u64 = 3
+
+/// Does the edits on `file`, which is the `home.blood` at `pin`, and pushes them as one commit. `.None` when it's like that already.
+///
+/// When the branch has a newer commit, the edits are done again on top of that one, but only if nothing but the Home Screen is
+/// different there. This server signs the result, and it never signs code that somebody else pushed.
+priv fn commit_home(
+    v: Viewer, pin: one.core.federation.PluginPin, repo: one.core.store.Repo, file: one.core.federation.MatchedFile, edits: Vec<one.core.plugins.HomeEdit>,
+) -> Option<one.core.repos.RepoEvent> needs { one.core.repos.Hosts } fails { Fault } {
+    let (spec, cache) = (spec_of(repo)?, repo_cache(v.data_dir, repo.owner, repo.name))
+    let (now, base) = (file.clone(), pin.commit_sha.clone())
+    try {
+        for _ in 0..HOME_TRIES {
+            let new = now.clone()
+            for e in edits { new.content = one.core.plugins.edit_home(new, e)? }
+            if base == pin.commit_sha && new.content == now.content { return .None }
+            let changes: Vec<one.core.repos.FileChange> = [one.core.repos.FileChange { path: file.path.clone(), content: .Some(new.content.clone()) }]
+            match try one.core.repos.commit_and_push(spec, cache, pin.branch, v.user.name, v.user.email, "Change the Home Screen", changes, .Some(base.clone())) {
+                .Ok(done) => return .Some(done.1.clone()),
+                // Someone pushed the same edit, so what's left is to use their commit.
+                .Err(.NothingChanged) => {
+                    let same = one.core.repos.commit_at(cache, base, pin.branch)?
+                    return .Some(one.core.repos.RepoEvent { owner: repo.owner.clone(), name: repo.name.clone(), branch: pin.branch.clone(), commit_sha: same.sha.clone(), tree_sha: same.tree_sha.clone() })
+                },
+                .Err(.Conflict { .. }) => (),
+                .Err(e) => fail e.clone(),
+            }
+            let _ = one.core.repos.fetch(spec, cache)?
+            let head = one.core.repos.head_of(cache, pin.branch)?
+            if !is_same_but(spec, cache, pin.tree_sha, head.tree_sha, file.path)? { break }
+            base = head.sha.clone()
+            now.content = one.core.repos.read_file(spec, cache, head.tree_sha, file.path)?
+        }
+    } catch {
+        one.core.plugins.ConfigError { line, message } => fail bad_request(one.core.plugins.ConfigError { line, message }.describe()),
+        e => fail repo_fault(e),
+    }
+    fail conflict("${repo.owner}/${repo.name} has a newer commit that isn't signed yet. Sign it for '${pin.group}' first")
+}
+
+/// Whether two trees have the same files, apart from the one at `path`, which both have.
+priv fn is_same_but(spec: one.core.repos.RepoSpec, cache: str, a: str, b: str, path: str) -> bool needs { one.core.repos.Git } fails { one.core.repos.RepoError } {
+    let (before, after) = ([e.clone() for e in one.core.repos.read_tree(spec, cache, a)? if !e.is_dir], [e.clone() for e in one.core.repos.read_tree(spec, cache, b)? if !e.is_dir])
+    after.any({ e => e.path == path }) && [e.clone() for e in before if e.path != path] == [e.clone() for e in after if e.path != path]
 }
 
 /// The pin of a Plugin in a group, and its repo.
@@ -228,6 +272,68 @@ priv fn preview_plugin(app: AppServer, req: http.Request) -> http.Response needs
     json_ok("{\"preview\":true,\"group\":${quoted(group)},\"owner\":${quoted(pin.owner)},\"repo\":${quoted(pin.repo)},\"branch\":${quoted(as_pin.branch)},\"commit\":${quoted(head.sha)},\"base\":${quoted(pin.commit_sha)},\"home\":${w.home_json()}}")
 }
 
+/// `GET /api/plugins/<owner>/<repo>/prs`: what can be previewed and merged into the default branch, for the network's owner. Each has
+/// the `number` that `merge_plugin` wants, which is GitHub's own or else the name of the branch. On hosts without pull requests that's
+/// every other branch with something in it that isn't merged yet, titled by its newest commit.
+priv fn list_pull_requests(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
+    let (repo, keys, data_dir) = app.with_core(|mut c: Core| -> (one.core.store.Repo, RepoKeys, str) {
+        let _ = c.need_owner(req)?
+        (c.known_repo(req.param(0) ?? "", req.param(1) ?? "")?, c.memory.repo_keys.clone(), c.cfg.data_dir.clone())
+    })?
+    let spec = spec_of(repo)?
+    let found = if spec.host == .GitHub { github_pull_requests(spec, keys.github_token)? } else {
+        let turn = take_repo_turn(app)
+        defer end_repo_turn(move turn)
+        provide { HostKeysOf(keys) } { try { unmerged_branches(spec, repo_cache(data_dir, repo.owner, repo.name))? } catch { e => fail repo_fault(e) } }
+    }
+    json_ok("{\"prs\":${json_list([pull_request_json(p) for p in found])}}")
+}
+
+priv fn pull_request_json(p: one.core.repos.PullRequest) -> str {
+    "{\"number\":${quoted(p.number)},\"branch\":${quoted(p.branch)},\"base\":${quoted(p.base)},\"title\":${quoted(p.title)},\"head_sha\":${quoted(p.head_sha)},\"status\":${quoted(p.status)}}"
+}
+
+priv fn unmerged_branches(spec: one.core.repos.RepoSpec, cache: str) -> Vec<one.core.repos.PullRequest> needs { one.core.repos.Hosts } fails { one.core.repos.RepoError } {
+    let _ = one.core.repos.fetch(spec, cache)?
+    // The cache is a bare repo with every branch now, so asking it as a local one saves going to the host for each of them.
+    let here = one.core.repos.RepoSpec { host: .Local, remote: cache.clone(), ..spec.clone() }
+    let all = one.core.repos.poll_events([one.core.repos.WatchedRepo { repo: here.clone(), cache_dir: cache.clone(), heads: [] }])
+    if !all.faults.is_empty() { fail all.faults[0].error.clone() }
+    let out: Vec<one.core.repos.PullRequest> = []
+    for b in all.events {
+        if b.branch == spec.default_branch { continue }
+        let subject = one.core.repos.commit_at(cache, b.commit_sha, b.branch)?.message.split("\n")[0].trim()
+        match try one.core.repos.create_pr(here, cache, b.branch, spec.default_branch, if subject.is_empty() { b.branch } else { subject }) {
+            .Ok(p) => out.push(p.clone()),
+            .Err(.NothingChanged) => (),
+            .Err(e) => fail e.clone(),
+        }
+    }
+    out
+}
+
+/// The open pull requests on GitHub into the default branch. One from a fork is left out, as its branch isn't in this repo.
+/// https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+priv fn github_pull_requests(spec: one.core.repos.RepoSpec, token: str) -> Vec<one.core.repos.PullRequest> needs { http.Client } fails { Fault } {
+    let failed = Fault { status: 502, message: "can't get the pull requests of ${spec.owner}/${spec.name} from GitHub" }
+    let res = try {
+        let ask = http.ClientRequest.get("https://api.github.com/repos/${spec.owner}/${spec.name}/pulls?state=open&per_page=100").with_header("accept", "application/json")?.with_header("user-agent", "one")?.with_header("x-github-api-version", "2022-11-28")?
+        http.Client.execute(if token.is_empty() { ask } else { ask.with_bearer(token)? })?
+    } catch { _ => fail failed }
+    if res.status != 200 { fail failed }
+    let list = std.json.Value.parse_bytes(res.body) ?? fail failed
+    let out: Vec<one.core.repos.PullRequest> = []
+    for i in 0..list.len() {
+        let .Some(p) = list.at_view(i) else { continue }
+        let (head, base) = (object_of(raw_at(p, "head", "{}")), object_of(raw_at(p, "base", "{}")))
+        if text_or(base, "ref", "") != spec.default_branch || raw_at(object_of(raw_at(head, "repo", "{}")), "id", "") != raw_at(object_of(raw_at(base, "repo", "{}")), "id", "") { continue }
+        out.push(one.core.repos.PullRequest {
+            number: raw_at(p, "number", ""), branch: text_or(head, "ref", ""), base: spec.default_branch.clone(), title: text_or(p, "title", ""), head_sha: text_or(head, "sha", ""), status: text_or(p, "state", "open"),
+        })
+    }
+    out
+}
+
 /// `POST /api/plugins/merge` with `{ owner, repo, branch, commit, title, number }`: merges a pull request, where `commit` is the one
 /// that was looked at. `number` is only for GitHub. Each group that was on the commit before it moves along, signed by this
 /// server. A group that was behind stays where it is, because the merge has more in it than what was looked at.
@@ -269,7 +375,8 @@ priv fn merge_plugin(app: AppServer, req: http.Request) -> http.Response needs {
 // --- Calls ---
 
 /// `POST /api/plugins/<owner>/<repo>/call` with `{ app, method, input }` or `{ widget, method, input }`: runs a tool of an app, or
-/// `widget` or `press` of a widget. `app` and `widget` are ids. A widget gets the time from here.
+/// `widget` or `press` of a widget. `app` and `widget` are ids. A widget gets the time from here. `ui_open`, `ui_draw` and `ui_on`
+/// are for the screen of an app; see `AppServer.run_screen`.
 priv fn call_plugin(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     let body = body_object(req)?
     let key = "${req.param(0) ?? ""}/${req.param(1) ?? ""}"
@@ -307,20 +414,72 @@ priv fn call_running(app: AppServer, v: Viewer, key: str, app_id: str, widget_id
     let view = one.core.federation.FederatedView { user_id: v.who.user_id.clone(), groups: [p.group.clone() for (p, _) in v.found], files: now.files.clone(), faults: [], revision: "" }
     let w = one.core.plugins.evaluate_as(view, v.authority([now.pin.clone()], .None))
     let input = given.clone()
-    let path = ""
+    let (path, screen) = ("", "")
     if !widget_id.is_empty() {
         for x in w.widgets { if x.id == widget_id { path = x.item.entry.clone() } }
         if path.is_empty() { fail not_found("${key} has no widget '${widget_id}'") }
         if method != "widget" && method != "press" { fail bad_request("a widget only has 'widget' and 'press'") }
         input = merge_objects(input, object_of("{\"now\":${quoted(local_time(app.utc_offset_minutes()))}}"))
     } else {
-        for a in w.apps { if a.id == app_id { path = a.item.app.worker.clone() } }
-        if path.is_empty() { fail not_found("${key} has no app '${app_id}' with tools") }
+        for a in w.apps { if a.id == app_id { path = a.item.app.worker.clone(); screen = a.item.app.entry.clone() } }
+        if path.is_empty() && screen.is_empty() { fail not_found("${key} has no app '${app_id}' with tools") }
     }
-    let .Some(module) = module_in(scope, path) else { fail not_found("nothing runs for this in ${key}") }
+    let tools = module_in(scope, path)
+    if !app_id.is_empty() && (method == "ui_open" || method == "ui_draw" || method == "ui_on") {
+        let .Some(drawn) = screen_in(scope, screen) else { fail not_found("the app '${app_id}' has no screen that can be shown here") }
+        return run_screen(drawn, method, input, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, is_automation) })?
+    }
+    app.run_tool(tools, v, group_id, now, method, input.encode(), is_automation)?
+}
+
+/// Runs `method` of the code of an app or a widget, for `v`.
+priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, is_automation: bool) -> str needs { Hosted } fails { Fault } {
+    let .Some(module) = tools else { fail not_found("nothing runs for '${method}' in ${plugin_key_of(now.pin)}") }
     // Members can change what's in a Plugin, and what only admins may do is up to its code.
     let actor = "{\"id\":${quoted(v.user.id)},\"kind\":\"user\",\"user\":${quoted(v.user.id)},\"name\":${quoted(v.user.name)},\"role\":${quoted(if v.is_owner { "admin" } else { "editor" })},\"thread_id\":\"\"}"
-    app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input.encode()},\"actor\":${actor}}", .Some(v.clone()), is_automation)?
+    app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), is_automation)?
+}
+
+/// The most tools that a screen gets for one event before its client hears of it.
+priv const MAX_SCREEN_CALLS: u64 = 20
+
+/// Runs `ui_open`, `ui_draw` or `ui_on` of a screen, whose JSON is in `core/blood_runtime/ui_host/protocol.blood`.
+///
+/// `ui_on` also runs the tools that the screen asks for, with `ask`, and gives it what they said. Its answer is
+/// `{ state, calls, node }`, where `node` is the new tree. `calls` has only what is left after `MAX_SCREEN_CALLS`, for the client to run.
+priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.json.Value, ask: |str, str| -> Result<str, Fault>) -> str needs { one.core.wasm_host.Wasm } fails { Fault } {
+    try {
+        if method == "ui_open" { return screen.ui_open(input.encode())? }
+        if method == "ui_draw" { return screen.ui_draw(input.encode())? }
+        let state = raw_at(input, "state", "null")
+        let events: Vec<str> = [raw_at(input, "msg", "null")]
+        let left: Vec<one.core.wasm_host.UiCall> = []
+        let (at, ran): (u64, u64) = (0, 0)
+        while at < events.len() {
+            let reply = screen.ui_on(state, events[at])?
+            at += 1
+            state = reply.state.clone()
+            for c in reply.calls {
+                if ran == MAX_SCREEN_CALLS { left.push(c.clone()); continue }
+                ran += 1
+                events.push(match ask(c.method, c.input) {
+                    .Ok(said) => "{\"kind\":\"Result\",\"id\":${quoted(c.method)},\"result\":${said}}",
+                    .Err(f) => "{\"kind\":\"Failed\",\"id\":${quoted(c.method)},\"text\":${quoted(f.message)}}",
+                })
+            }
+        }
+        "{\"state\":${state},\"calls\":${std.json.encode<Vec<one.core.wasm_host.UiCall>>(left)},\"node\":${screen.ui_draw(state)?}}"
+    } catch { e => fail wasm_fault(e) }
+}
+
+/// What the code itself says is for whoever called it.
+priv fn wasm_fault(e: one.core.wasm_host.WasmError) -> Fault {
+    match e { .Failed { message } => bad_request(message), _ => Fault { status: 502, message: e.message() } }
+}
+
+priv fn screen_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> Option<one.core.wasm_host.Module> {
+    if scope is .Some(s) { for x in s.screens { if x.name == path { return .Some(x.module.clone()) } } }
+    .None
 }
 
 priv fn module_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> Option<one.core.wasm_host.Module> { match scope { .Some(s) => s.worker(path), .None => .None } }
@@ -329,11 +488,7 @@ priv fn module_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> O
 priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, is_automation: bool) -> str needs { Hosted } fails { Fault } {
     let call = WorkerCall { key: plugin_key_of(now.pin), group_id: group_id.clone(), hosts: now.hosts.clone(), helpers: now.helpers.clone(), db: now.db.clone(), viewer: viewer.clone(), is_automation }
     provide { PluginHost(app, call) } {
-        try { module.call(function, input)? } catch {
-            // What the code itself says is for whoever called it.
-            one.core.wasm_host.WasmError.Failed { message } => fail bad_request(message),
-            e => fail Fault { status: 502, message: e.message() },
-        }
+        try { module.call(function, input)? } catch { e => fail wasm_fault(e) }
     }
 }
 

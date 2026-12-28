@@ -155,6 +155,25 @@ pub fn Store.list_group_members(mut s: Store, group_id: str) -> Vec<Party> needs
     parties_of(select(mut s, "SELECT member_type, member_id FROM group_members WHERE group_id = ? ORDER BY member_type, member_id", [txt(group_id)])?)
 }
 
+/// Everyone who is in a group, directly or through another group, by name.
+pub fn Store.list_people_in(mut s: Store, group_id: str) -> Vec<User> needs { std.sys.Fs } fails { StoreError } {
+    let groups: Vec<str> = [group_id.clone()]
+    let ids: Vec<str> = []
+    let next = 0u64
+    while next < groups.len() {
+        for p in s.list_group_members(groups[next])? {
+            match p {
+                .User { id } => if !ids.contains(id) { ids.push(id.clone()) },
+                .Group { id } => if !groups.contains(id) { groups.push(id.clone()) },
+            }
+        }
+        next += 1
+    }
+    let people = [s.get_user(id)? for id in ids]
+    people.sort_by({ (a: User, b: User) -> std.Ordering => a.name.cmp(b.name) })
+    people
+}
+
 /// The user, then every group they are in, directly or through another group. Groups that contain
 /// each other are fine.
 pub fn Store.parties_of_user(mut s: Store, user_id: str) -> Vec<Party> needs { std.sys.Fs } fails { StoreError } {

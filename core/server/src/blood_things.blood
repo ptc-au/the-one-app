@@ -31,8 +31,10 @@ priv struct BloodTools {
 /// The parts of `pkg` that a screen is made of.
 priv const SCREEN_PACKAGES: [str; 9] = ["abi", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
 
-/// What goes around a Plugin's code, in the folder `wasm`.
-priv const PLUGIN_FILES: [str; 5] = ["package.blood", "guest.blood", "server.blood", "init.blood", "health.blood"]
+/// What goes around the code and the screens of a Plugin.
+priv const PLUGIN_FILES: [str; 8] = [
+    "wasm/package.blood", "wasm/guest.blood", "wasm/server.blood", "wasm/init.blood", "wasm/health.blood", "ui_host/package.blood", "ui_host/protocol.blood", "ui_host/host.blood",
+]
 
 priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } {
     let home = std.sys.Env.var("HOME") ?? ""
@@ -51,7 +53,7 @@ priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sy
     for name in ["worker/package.blood", "worker/host.blood", "worker/pages.blood", "worker/no_pages.blood", "screen/package.blood", "screen/host.blood", "screen/calls.blood", "screen/with_calls.blood", "screen/no_calls.blood"] {
         parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, name)) ?? "")
     }
-    for name in PLUGIN_FILES { parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, "wasm/${name}")) ?? "") }
+    for name in PLUGIN_FILES { parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, name)) ?? "") }
     for name in ["surface.blood", "js/abi.js"] { parts.push(std.sys.Fs.read_text(std.path.join(out.pkg_dir, "ui/web/${name}")) ?? "") }
     out.version = hash_of(parts)
     out
@@ -162,6 +164,14 @@ priv fn build_plugin_worker(things: BloodThings, tools: BloodTools, data_dir: st
     build(things, tools, data_dir, "plugin", "server.wasm", source, files)?
 }
 
+/// The same for a screen that `ui_host` can draw. The module has no layout or fonts in it, as whoever shows the screen draws it.
+priv fn build_plugin_screen(things: BloodThings, tools: BloodTools, data_dir: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
+    build(things, tools, data_dir, "plugin-screen", "screen.wasm", source, [("../wasm/guest.blood", "guest.blood"), ("protocol.blood", "protocol.blood"), ("host.blood", "host.blood")])?
+}
+
+/// Whether a screen is one for `ui_host`, which has a `draw` that gives `UiNode`s. The others are a `ui.App`, which draws itself.
+priv fn is_node_screen(source: str) -> bool { has_fn(source, "draw") }
+
 priv fn has_fn(source: str, name: str) -> bool { source.starts_with("pub fn ${name}(") || source.contains("\npub fn ${name}(") }
 
 /// Puts the packages a screen is made of in `dir`. The compiler takes no links there, so they are real copies.
@@ -199,7 +209,8 @@ priv fn build(
     let out = std.path.join(home, file)
     if std.sys.Fs.exists(out) ?? false { return out }
     let is_screen = kind == "wasm"
-    let is_plugin = kind == "plugin"
+    let is_node_screen = kind == "plugin-screen"
+    let is_plugin = kind == "plugin" || is_node_screen
     if tools.runtime_dir.is_empty() || (is_screen && tools.pkg_dir.is_empty()) { fail Fault { status: 500, message: "this server doesn't have the files that Blood code needs: set ONE_BLOOD_RUNTIME and ONE_PKG" } }
     std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.acquire(1) })
     defer std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.release(1) })
@@ -211,7 +222,7 @@ priv fn build(
         std.sys.Fs.make_dir_all(home)?
         std.sys.Fs.remove_tree(std.path.join(dir, "src"))?
         std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
-        let from = std.path.join(tools.runtime_dir, if is_screen { "screen" } else if is_plugin { "wasm" } else { "worker" })
+        let from = std.path.join(tools.runtime_dir, if is_screen { "screen" } else if is_node_screen { "ui_host" } else if is_plugin { "wasm" } else { "worker" })
         std.sys.Fs.write_atomic(std.path.join(dir, "package.blood"), std.sys.Fs.read(std.path.join(from, "package.blood"))?)?
         for (name, to) in files { std.sys.Fs.write_atomic(std.path.join(dir, "src/${to}"), std.sys.Fs.read(std.path.join(from, name))?)? }
         if is_screen { copy_packages(tools, dir)? }

@@ -734,6 +734,25 @@ test "a database from version 6 keeps its workspaces, which have no icon yet" {
     }
 }
 
+test "the people in a group are also those of the groups in it, each once" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let (zoe, amy, lee, bob) = (person(mut s, "zoe")?, person(mut s, "amy")?, person(mut s, "lee")?, person(mut s, "bob")?)
+        let (all, team, camps) = (s.create_group("all", .None)?, s.create_group("team", .None)?, s.create_group("camps", .None)?)
+        for (group, party) in [(all.id.clone(), Party.user(zoe.id)), (all.id.clone(), Party.group(team.id)), (team.id.clone(), Party.user(amy.id)), (team.id.clone(), Party.user(zoe.id)), (team.id.clone(), Party.group(camps.id)), (camps.id.clone(), Party.user(lee.id)), (camps.id.clone(), Party.group(all.id))] {
+            s.add_group_member(group, party)?
+        }
+        // They contain each other, so each has everyone.
+        for id in [all.id.clone(), team.id.clone(), camps.id.clone()] { assert [u.name.clone() for u in s.list_people_in(id)?] == ["amy", "lee", "zoe"] }
+        s.remove_group_member(camps.id, Party.group(all.id))?
+        assert [u.id.clone() for u in s.list_people_in(camps.id)?] == [lee.id.clone()]
+        s.remove_user(lee.id)?
+        assert s.list_people_in(camps.id)?.is_empty() && s.list_people_in("nope")?.is_empty()
+        assert !s.list_people_in(all.id)?.any({ u => u.id == bob.id })
+    }
+}
+
 test "removing a person ends their sign-ins, roles, groups and invites, and keeps their name" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?

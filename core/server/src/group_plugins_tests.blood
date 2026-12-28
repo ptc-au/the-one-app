@@ -193,3 +193,47 @@ test "a picture in a Plugin is left out, and one with too many files is a fault"
         assert away is .Err(e) && !e.message.contains(data)
     }
 }
+
+test "everyone sees who is in their groups and what each has, and the owner sees all groups" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let space = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (sam, zoe) = (join(owner, space, "viewer", "sam@example.com"), join(owner, space, "viewer", "zoe@example.com"))
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                let camps = group_with(owner, "Camps", [zoe.clone()])
+                // Whoever is in Camps is in PTC too.
+                app.with_core(|mut c: Core| { try { c.store.add_group_member(team.0, one.core.store.Party.group(camps.0))? } catch { e => fail store_fault(e) } })?
+                new_plugin(owner, team, "team", [("home.blood", "Home { group: \"PTC\", dock: [], pages: [] }")], mac)?
+
+                let mine = list_in(get("/api/groups", sam).json, "groups")
+                assert mine.len() == 1 && id_of(mine[0]) == team.0 && text_or(mine[0], "name", "") == "PTC" && bool_at(mine[0], "read_only") == .Some(true) && bool_at(mine[0], "has_home") == .Some(true)
+                let people = list_in(mine[0], "members")
+                assert ["${text_or(m, "name", "")} ${text_or(m, "role", "")}" for m in people] == ["kim admin", "sam member", "zoe member"]
+                assert text_or(people[1], "email", "") == "sam@example.com" && text_or(people[1], "user_id", "") == id_of(get("/api/auth/me", sam).json)
+                // The rows are those of the list of Plugins.
+                assert raw_at(mine[0], "plugins", "") == raw_at(get("/api/plugins", sam).json, "git", "-") && list_in(mine[0], "plugins").len() == 1
+                assert [text_or(g, "name", "") for g in list_in(get("/api/groups", zoe).json, "groups")].len() == 2
+
+                // The owner isn't in Camps, and manages it.
+                let all = get("/api/groups", owner).json
+                let theirs = find(all, "groups", "name", "Camps")
+                assert list_in(all, "groups").len() == app.with_core(|mut c: Core| -> u64 { try { c.store.list_groups()?.len() } catch { e => fail store_fault(e) } })?
+                assert bool_at(theirs, "read_only") == .Some(false) && bool_at(theirs, "has_home") == .Some(false) && list_in(theirs, "members").len() == 1 && list_in(theirs, "plugins").is_empty()
+
+                let chat = id_of(act(owner, "thing.new", space, "\"type\":\"chat\",\"name\":\"Chat\"").json)
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
+                assert get("/api/groups", agent).status == 403 && get("/api/groups", "").status == 401
+                assert post("/api/people/remove", owner, "{\"user_id\":${quoted(id_of(get("/api/auth/me", zoe).json))}}").status == 200
+                assert list_in(list_in(get("/api/groups", sam).json, "groups")[0], "members").len() == 2
+            }
+        }
+    }
+}

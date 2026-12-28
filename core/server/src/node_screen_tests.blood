@@ -1,0 +1,147 @@
+namespace one.core.server
+
+// The screens of apps that the server runs and the phone draws, from `ui_open` to what a press changed.
+
+priv fn screen_call(token: str, app: str, method: str, input: str) -> Reply needs { http.App } {
+    post("/api/plugins/${app.split(":")[0]}/call", token, "{\"app\":${quoted(app)},\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+priv fn result_of(reply: Reply) -> str { raw_at(reply.json, "result", "nothing") }
+
+/// Tells a screen what happened, and gives its answer.
+priv fn screen_event(token: str, app: str, state: str, event: str) -> std.json.Value needs { http.App } {
+    let reply = screen_call(token, app, "ui_on", "{\"state\":${state},\"msg\":${event}}")
+    assert reply.status == 200
+    object_of(result_of(reply))
+}
+
+/// The event as the iPhone sends it, with every field.
+priv fn phone_event(kind: str, id: str, text: str = "") -> str { "{\"kind\":${quoted(kind)},\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":false,\"result\":null}" }
+
+/// A list over the tools of `starters/one-tasks`, and a screen that never stops asking.
+priv const TASKS_SCREEN: str = r#"
+@derive(std.Json)
+pub struct State { titles: Vec<str> = [], draft: str = "", why: str = "" }
+
+@derive(std.Json)
+struct Task { title: str }
+@derive(std.Json)
+struct Tasks { tasks: Vec<Task> }
+
+pub fn open(_init: str) -> State { State {} }
+
+pub fn draw(s: State) -> UiNode {
+    let rows: Vec<UiNode> = [.Text { text: t.clone() } for t in s.titles]
+    .Col { children: [.Input { id: "draft", value: s.draft.clone() }, .Button { id: "add", label: "Add" }, .List { children: rows }, .Text { text: s.why.clone(), tone: .Bad }] }
+}
+
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.kind {
+        .Open => return [UiCall { method: "list" }],
+        .Press => return [UiCall { method: "add", input: "{\"title\":${std.json.encode<str>(s.draft)}}" }],
+        .Input => s.draft = event.text.clone(),
+        .Failed => s.why = event.text.clone(),
+        .Result => {
+            if event.id == "add" { s.draft = ""; s.why = ""; return [UiCall { method: "list" }] }
+            s.titles = [t.title.clone() for t in (std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }).tasks]
+        },
+        .Toggle => (),
+    }
+    []
+}
+"#
+
+test "the counter opens, draws, and a press goes through its worker and back into the tree" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let zoe = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "zoe@example.com")
+                let you = group_with(owner, "You", [owner.clone()])
+                let counter = std.sys.Fs.read_text("core/blood_runtime/example/counter.blood")?
+                let endless = counter.replace(".Result => { s.count", ".Result if event.id == \"add\" => return [UiCall { method: \"add\" }],\n        .Result => { s.count")
+                new_plugin(owner, you, "counter", [
+                    ("apps/counter/app.blood", "App { id: \"kim/counter\", name: \"Counter\", entry: \"apps/counter/screen.blood\", worker: \"apps/counter/worker.blood\" }"),
+                    ("apps/counter/screen.blood", counter), ("apps/counter/worker.blood", std.sys.Fs.read_text("core/blood_runtime/example/app.blood")?),
+                    ("apps/loop.blood", "App { id: \"loop\", name: \"Loop\", entry: \"apps/loop/screen.blood\", worker: \"apps/counter/worker.blood\" }"), ("apps/loop/screen.blood", endless),
+                    ("apps/bare.blood", "App { id: \"bare\", name: \"Bare\", entry: \"apps/counter/screen.blood\" }"),
+                    ("data/counter.blood", "Database { id: \"counter\", name: \"Counter\", migrations: [] }"),
+                ], mac)?
+                assert home_faults(owner).is_empty()
+
+                let id = "kim/counter"
+                let opened = screen_call(owner, id, "ui_open", "{}")
+                assert opened.status == 200 && result_of(opened) == "{\"count\":null,\"error\":\"\"}"
+                let blank = result_of(screen_call(owner, id, "ui_draw", result_of(opened)))
+                assert blank.starts_with("{\"Col\":{\"children\":[{\"Text\":{\"text\":\"...\"") && blank.contains("\"disabled\":true")
+
+                // The tools ran here already, so the client gets none to run.
+                let ready = screen_event(owner, id, result_of(opened), phone_event("Open", ""))
+                assert raw_at(ready, "state", "") == "{\"count\":0,\"error\":\"\"}" && raw_at(ready, "calls", "") == "[]"
+                let pressed = screen_event(owner, id, raw_at(ready, "state", ""), phone_event("Press", "add"))
+                assert raw_at(pressed, "state", "") == "{\"count\":1,\"error\":\"\"}" && raw_at(pressed, "node", "").contains("{\"Text\":{\"text\":\"1\",\"size\":\"Display\"")
+                assert result_of(screen_call(owner, id, "ui_draw", raw_at(pressed, "state", ""))) == raw_at(pressed, "node", "")
+                assert result_of(screen_call(owner, id, "count", "{}")) == "{\"rows\":[{\"n\":1}]}"
+
+                // A screen that asks for more after each answer hands the rest to the client.
+                let looped = screen_event(owner, "kim/counter:loop", "{\"count\":1}", phone_event("Press", "add"))
+                assert raw_at(looped, "calls", "") == "[{\"method\":\"add\",\"input\":{}}]" && result_of(screen_call(owner, id, "count", "{}")) == "{\"rows\":[{\"n\":${MAX_SCREEN_CALLS + 1}}]}"
+                // One without tools still draws, and hears why its call failed.
+                let bare = screen_event(owner, "kim/counter:bare", "{\"count\":null}", phone_event("Open", ""))
+                assert raw_at(bare, "node", "").contains("nothing runs for 'count'")
+
+                assert screen_call(owner, id, "ui_draw", "{\"count\":\"x\"}").status == 400 && screen_call(owner, id, "ui_on", "{}").status == 400
+                assert screen_call(zoe, id, "ui_open", "{}").status == 404 && screen_call("", id, "ui_open", "{}").status == 401 && screen_call(owner, "kim/counter:nope", "ui_open", "{}").status == 404
+
+                // A screen that doesn't compile keeps the commit out.
+                change_plugin(owner, you, "counter", [("apps/counter/screen.blood", "pub fn draw(s: State) -> Nope {")], mac)?
+                let wrong = home_faults(owner)
+                assert wrong.len() == 1 && wrong[0].starts_with("counter:apps/counter/screen.blood ") && wrong[0].contains("doesn't compile")
+                assert result_of(screen_call(owner, id, "ui_open", "{}")) == result_of(opened)
+            }
+        }
+    }
+}
+
+test "a screen works with the tools of the Tasks starter" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let you = group_with(owner, "You", [owner.clone()])
+                add_starter(owner, you, "tasks", [
+                    ("apps/list.blood", "App { id: \"list\", name: \"List\", entry: \"apps/list/screen.blood\", worker: \"apps/tasks/worker.blood\" }"), ("apps/list/screen.blood", TASKS_SCREEN.clone()),
+                ], mac)?
+                assert home_faults(owner).is_empty()
+                // The starter's own screen is a `ui.App`, which draws itself.
+                let own = screen_call(owner, "one/tasks", "ui_open", "{}")
+                assert own.status == 404 && own.text.contains("no screen that can be shown here")
+
+                let id = "one/tasks:list"
+                let state = raw_at(screen_event(owner, id, result_of(screen_call(owner, id, "ui_open", "{}")), phone_event("Open", "")), "state", "")
+                assert state == "{\"titles\":[],\"draft\":\"\",\"why\":\"\"}"
+                // An error of a tool is an event, not a failed request.
+                let empty = screen_event(owner, id, state, phone_event("Press", "add"))
+                assert raw_at(empty, "node", "").contains("A task needs a `title`.")
+                state = raw_at(screen_event(owner, id, state, phone_event("Input", "draft", "Buy \"milk\"")), "state", "")
+                let added = screen_event(owner, id, state, phone_event("Press", "add"))
+                assert raw_at(added, "state", "") == "{\"titles\":[\"Buy \\\"milk\\\"\"],\"draft\":\"\",\"why\":\"\"}"
+                assert raw_at(added, "node", "").contains("{\"List\":{\"children\":[{\"Text\":{\"text\":\"Buy \\\"milk\\\"\"")
+            }
+        }
+    }
+}

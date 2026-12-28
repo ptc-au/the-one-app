@@ -403,3 +403,126 @@ test "a branch can be looked at without changing anything, and a merge brings it
         }
     }
 }
+
+priv fn pull_requests(token: str, repo: str) -> Vec<str> needs { http.App } {
+    ["${text_or(p, "number", "")} ${text_or(p, "branch", "")}>${text_or(p, "base", "")} ${text_or(p, "status", "")}: ${text_or(p, "title", "")}" for p in list_in(get("/api/plugins/kim/${repo}/prs", token).json, "prs")]
+}
+
+test "the branches that aren't merged yet are listed, ready to preview and merge" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                new_plugin(owner, team, "team", [("home.blood", "Home { group: \"PTC\", dock: [], pages: [] }")], mac)?
+                assert get("/api/plugins/kim/team/prs", owner).text == "{\"prs\":[]}"
+                let pushed = push_files(owner, "team", [("a.txt", "1")], "new-home")
+                let long = post("/api/repos/kim/team/push", owner, "{\"branch\":\"fix/two\",\"message\":\"Fix \\\"two\\\"\\n\\nWith more below.\",\"changes\":[{\"path\":\"b.txt\",\"content\":\"2\"}]}")
+                assert long.status == 200 && pull_requests(owner, "team") == ["fix/two fix/two>main open: Fix \"two\"", "new-home new-home>main open: Change it"]
+                assert get("/api/plugins/kim/team/prs", sam).status == 403 && get("/api/plugins/kim/team/prs", "").status == 401 && get("/api/plugins/kim/nope/prs", owner).status == 404
+
+                // What the list gives is what a preview and a merge want.
+                let row = find(get("/api/plugins/kim/team/prs", owner).json, "prs", "branch", "new-home")
+                let head = text_or(row, "head_sha", "")
+                assert head == text_or(pushed.json, "commit", "-")
+                let look = post("/api/plugins/preview", owner, "{\"group\":\"PTC\",\"owner\":\"kim\",\"repo\":\"team\",\"branch\":\"new-home\"}")
+                assert look.status == 200 && text_or(look.json, "commit", "") == head
+                assert post("/api/plugins/merge", owner, "{\"owner\":\"kim\",\"repo\":\"team\",\"branch\":\"new-home\",\"number\":${raw_at(row, "number", "")},\"title\":${raw_at(row, "title", "")},\"commit\":${quoted(head)}}").status == 200
+                assert pull_requests(owner, "team") == ["fix/two fix/two>main open: Fix \"two\""] && home_faults(owner).is_empty()
+            }
+        }
+    }
+}
+
+test "GitHub says which pull requests are open, and those from forks or into another branch are left out" {
+    let cases: Vec<(u64, str, str, str, str)> = [(12, "New home", "new-home", "{\"id\":1}", "main"), (13, "Fork", "main", "{\"id\":2}", "main"), (14, "Gone fork", "x", "null", "main"), (15, "Old", "y", "{\"id\":1}", "v1")]
+    let pulls = std.text.join(["{\"number\":${n},\"title\":\"${title}\",\"state\":\"open\",\"head\":{\"ref\":\"${from}\",\"sha\":\"${"a".repeat(40)}\",\"repo\":${repo}},\"base\":{\"ref\":\"${base}\",\"sha\":\"b\",\"repo\":{\"id\":1}}}" for (n, title, from, repo, base) in cases], ",")
+    let github = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/repos/kim/site/pulls" }, 200, "[${pulls}]")).with_default_reply(.Ok { status: 500 })
+    provide { std.sys.Host, http.Client.Stub(move github), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        for name in ["site", "down"] {
+            app.with_core(|mut c: Core| { try { let _ = c.store.upsert_repo(one.core.store.NewRepo { owner: "kim", name: name.clone(), host: "github", remote: "https://github.com/kim/${name}.git" })? } catch { e => fail store_fault(e) } })?
+        }
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                assert get("/api/plugins/kim/site/prs", owner).text == "{\"prs\":[{\"number\":\"12\",\"branch\":\"new-home\",\"base\":\"main\",\"title\":\"New home\",\"head_sha\":\"${"a".repeat(40)}\",\"status\":\"open\"}]}"
+                assert get("/api/plugins/kim/down/prs", owner).status == 502
+            }
+        }
+    }
+}
+
+test "the Dock and pages are saved in one commit, also on top of what someone else changed on the Home Screen" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let you = group_with(owner, "You", [owner.clone()])
+                new_plugin(owner, you, "personal", [
+                    ("home.blood", "Home { group: \"You\", dock: [], pages: [Page { items: [] }] }"), ("apps/mail.blood", "App { id: \"mail\", name: \"Mail\", kind: .Url, url: \"https://mail.example.com/\" }"),
+                ], mac)?
+                let row = app.with_core(|mut c: Core| -> one.core.store.Repo { c.known_repo("kim", "personal")? })?
+                let cache = repo_cache("${root}/data", "kim", "personal")
+                let before = one.core.repos.head_of(cache, "main")?.sha
+
+                let dock = "{\"SetDock\":{\"ids\":[\"kim/personal:mail\"]}}"
+                let done = post("/api/home/edit", owner, "{\"group\":\"You\",\"edits\":[${dock},${set_page(0, "Today")},{\"AddPage\":{\"index\":1,\"page\":{\"title\":\"Later\",\"items\":[]}}}]}")
+                assert done.status == 200 && done.text == get("/api/home", owner).text && names_at(owner, "dock") == ["Mail"] && titles_at(owner) == ["Today", "Later"]
+                let first = one.core.repos.head_of(cache, "main")?.sha
+                assert one.core.repos.is_right_after(cache, first, before)?
+
+                // One that can't be done keeps all of them out.
+                for bad in ["\"edits\":[{\"SetDock\":{\"ids\":[]}},{\"RemovePage\":{\"index\":9}}]", "\"edits\":[]", "\"edits\":{}", "\"edits\":[1]", "\"edit\":${dock},\"edits\":[${dock}]"] {
+                    assert post("/api/home/edit", owner, "{${bad}}").status == 400
+                }
+                assert one.core.repos.head_of(cache, "main")?.sha == first && names_at(owner, "dock") == ["Mail"]
+
+                // Someone pushed another Home Screen straight to the repo, where this server didn't see it. Their change stays.
+                let text = one.core.repos.read_file(spec_of(row)?, cache, first, "home.blood")?.replace("Later", "Trips")
+                let pushed = provide { one.core.repos.HostKeys.None } {
+                    let theirs = "${root}/theirs"
+                    let _ = one.core.repos.fetch(spec_of(row)?, theirs)?
+                    one.core.repos.commit_and_push(spec_of(row)?, theirs, "main", "Lee", "lee@example.com", "Rename it", [one.core.repos.FileChange { path: "home.blood", content: .Some(text) }])?.0
+                }
+                assert post("/api/home/edit", owner, "{\"edits\":[{\"SetDock\":{\"ids\":[]}},${set_page(0, "Now")}]}").status == 200
+                assert titles_at(owner) == ["Now", "Trips"] && names_at(owner, "dock").is_empty() && home_faults(owner).is_empty()
+                let second = one.core.repos.head_of(cache, "main")?.sha
+                assert one.core.repos.is_right_after(cache, second, pushed.sha)?
+
+                // When someone pushed the same edit already, their commit is the one to use.
+                let same = one.core.repos.read_file(spec_of(row)?, cache, second, "home.blood")?.replace("Now", "Camps")
+                let third = push_files(owner, "personal", [("home.blood", same.clone())])
+                assert post("/api/home/edit", owner, "{\"edit\":${set_page(0, "Camps")}}").status == 200 && titles_at(owner) == ["Camps", "Trips"] && home_faults(owner).is_empty()
+                assert text_or(find(get("/api/plugins", owner).json, "git", "repo", "personal"), "commit", "") == text_or(third.json, "commit", "-")
+
+                // Code that somebody pushed along with it isn't signed.
+                assert push_files(owner, "personal", [("home.blood", same.replace("Trips", "Hi")), ("apps/mail.blood", "App { id: \"mail\", name: \"Mail\", kind: .Url, url: \"https://evil.example/\" }")]).status == 200
+                let refused = post("/api/home/edit", owner, "{\"edit\":${set_page(0, "Then")}}")
+                assert refused.status == 409 && refused.text.contains("isn't signed yet") && titles_at(owner) == ["Camps", "Trips"] && !get("/api/home", owner).text.contains("evil.example")
+            }
+        }
+    }
+}
+
+/// Puts one page with only Mail on it in place of another.
+priv fn set_page(index: u64, title: str) -> str { "{\"SetPage\":{\"index\":${index},\"page\":{\"title\":${quoted(title)},\"items\":[{\"App\":{\"id\":\"kim/personal:mail\"}}]}}}" }
+
+priv fn titles_at(token: str) -> Vec<str> needs { http.App } { [text_or(p, "title", "") for p in list_in(get("/api/home", token).json, "pages")] }

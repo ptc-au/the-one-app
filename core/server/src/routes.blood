@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 105] = [
+priv const ROUTES: [str; 107] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -36,6 +36,7 @@ priv const ROUTES: [str; 105] = [
     "POST /api/workspaces",
     "POST /api/workspaces/{id}/share",
     "POST /api/people/remove",
+    "GET /api/groups",
     "POST /api/groups",
     "DELETE /api/groups/{id}",
     "POST /api/groups/{id}/members",
@@ -66,6 +67,7 @@ priv const ROUTES: [str; 105] = [
     "POST /api/plugins/reload",
     "POST /api/plugins/preview",
     "POST /api/plugins/merge",
+    "GET /api/plugins/{owner}/{repo}/prs",
     "POST /api/plugins/{owner}/{repo}/call",
     "GET /api/home",
     "POST /api/home/edit",
@@ -233,6 +235,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
             res
         },
         "POST /api/groups/{id}/plugins" => pin_plugin(app, req)?,
+        "GET /api/groups" => list_groups(app, req)?,
         "GET /api/federation" => federated_view(app, req)?,
         "GET /api/home" => home(app, req)?,
         "POST /api/home/edit" => {
@@ -246,6 +249,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
             deliver_soon(app)
             res
         },
+        "GET /api/plugins/{owner}/{repo}/prs" => list_pull_requests(app, req)?,
         "POST /api/plugins/{owner}/{repo}/call" => call_plugin(app, req)?,
         "GET /api/vault/status" => vault_status(app, req)?,
         "GET /api/channels/{id}/home" => channel_home(app, req)?,

@@ -190,9 +190,14 @@ pub fn Core.sign_pin(mut c: Core, group: str, r: one.core.store.Repo, branch: st
 
 /// The pins of all groups a person is in, with the repo of each. `read_only` is whether they may only look.
 pub fn Core.pins_of(mut c: Core, user_id: str, read_only: bool) -> Vec<(one.core.federation.PluginPin, one.core.store.Repo)> needs { Base } fails { Fault } {
+    c.pins_in(c.groups_of(user_id)?, read_only)?
+}
+
+/// The same for these groups.
+pub fn Core.pins_in(mut c: Core, groups: Vec<one.core.store.Group>, read_only: bool) -> Vec<(one.core.federation.PluginPin, one.core.store.Repo)> needs { Base } fails { Fault } {
     let repos = try { c.store.list_repos()? } catch { e => fail store_fault(e) }
     let out: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = []
-    for g in c.groups_of(user_id)? {
+    for g in groups {
         for p in c.plugins_in(g.id)? { for r in repos { if r.id == p.repo_id { out.push((c.pin_of(g.name, r, p.pin, read_only)?, r.clone())) } } }
     }
     out
@@ -224,6 +229,29 @@ pub fn Core.pin_of(mut c: Core, group: str, r: one.core.store.Repo, pin: one.cor
     let .Some(d) = c.known_device(pin.signer)? else { return unsigned }
     if d.status != "active" || !c.is_network_owner(.User { user_id: d.user_id.clone() })? { return unsigned }
     unsigned.verified(d.pub_sign_key)
+}
+
+/// `GET /api/groups`: the caller's groups with who is in them and their Plugins, which are rows as in `GET /api/plugins`. The
+/// network's owner gets all groups, and is an `admin` in each that they're in. Everyone else is a `member`.
+priv fn list_groups(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let (v, groups) = app.with_core(|mut c: Core| -> (Viewer, Vec<(one.core.store.Group, Vec<one.core.store.User>)>) {
+        let v = c.viewer(req)?
+        let mine = if v.is_owner { try { c.store.list_groups()? } catch { e => fail store_fault(e) } } else { c.groups_of(v.user.id)? }
+        let found = c.pins_in(mine, !v.is_owner)?
+        let groups = try { [(g.clone(), c.store.list_people_in(g.id)?) for g in mine] } catch { e => fail store_fault(e) }
+        (Viewer { found, ..v }, groups)
+    })?
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let w = engine.evaluate(v, .None)?
+    let out: Vec<str> = []
+    for (g, people) in groups {
+        let members = ["{\"user_id\":${quoted(u.id)},\"name\":${quoted(u.name)},\"email\":${quoted(u.email)},\"role\":${quoted(if u.is_owner { "admin" } else { "member" })}}" for u in people]
+        let plugins = [engine.plugin_row(v, w, pin, repo) for (pin, repo) in v.found if pin.group == g.name]
+        let has_home = w.homes.any({ h => h.source.group == g.name })
+        out.push("{\"id\":${quoted(g.id)},\"name\":${quoted(g.name)},\"read_only\":${!v.is_owner},\"has_home\":${has_home},\"members\":${json_list(members)},\"plugins\":${json_list(plugins)}}")
+    }
+    json_ok("{\"groups\":${json_list(out)}}")
 }
 
 /// `GET /api/groups/<id>/plugins`, for whoever is in the group and the network's owner.
