@@ -100,7 +100,7 @@ test "one answer moves on by itself, several wait, and the last one waits for An
 
 /// Starts a thread with a prompt and goes back before the server made it.
 fn Host.hurried(mut t: Host) -> str needs { ui.WindowHost } {
-    t.tap("New thread")
+    t.creates(0)
     t.write("Find the receipts")
     t.tap("Send")
     let body = t.action()
@@ -116,7 +116,7 @@ test "going back while a thread starts still sends its first message" {
         let _ = t.hurried()
         assert t.saved().contains("\"drafts\":[{\"id\":\"\",\"text\":\"Find the receipts\"}]")
         // Another one can be typed meanwhile, and stays.
-        t.tap("New thread")
+        t.creates(0)
         assert t.draft().is_empty()
         t.write("Something else")
         assert t.world("{\"host\":{\"created\":\"fresh\"}}")
@@ -139,7 +139,7 @@ test "a thread that couldn't be made gives its prompt back, also after going bac
         let t = Host.team()
         let body = t.hurried()
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Message")
-        t.tap("New thread")
+        t.creates(0)
         assert t.draft() == "Find the receipts" && t.shows("No")
         // Nothing waits any more, so a late answer sends nothing.
         assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.action().is_empty()

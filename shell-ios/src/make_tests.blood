@@ -3,7 +3,7 @@ namespace one.shell_ios
 
 /// Opens the form for a new Thing of the type called `name`, from the menu of the open Space or folder.
 fn Host.new_thing(mut t: Host, name: str) needs { ui.WindowHost } {
-    t.creates(3)
+    t.creates(4)
     assert phone_sheets(t.h) == 1 && t.shows("New")
     t.tap(name)
 }
@@ -17,14 +17,14 @@ test "New thread is one tap, and the menu next to it makes a folder and a Space"
             let t = Host.ready()
             t.update(.Go { place: .Workspace, id: place.clone() })
             t.frame()
-            assert t.has_icon("square.and.pencil", "$T1") && t.has_icon("chevron.down", "$T1") && !t.has_icon("plus", "$T1")
-            t.tap("New thread")
+            assert t.has_icon("plus", "$T1") && !t.has_icon("chevron.down", "$T1")
+            t.creates(0)
             assert t.shows(WELCOME) && t.url().is_empty() && t.shows(if place == "ptc" { "ptc" } else { "Claims" })
             t.tap("Back")
-            t.creates(1)
+            t.creates(2)
             assert t.shows("Create folder") && t.field().contains("Folder name")
             t.tap("Cancel")
-            t.creates(2)
+            t.creates(3)
             assert t.shows("Create Space") && !t.shows("Inside")
             assert phone_close(t.h)
         }
@@ -34,10 +34,10 @@ test "New thread is one tap, and the menu next to it makes a folder and a Space"
 test "a new browser tab says where it goes, and which Space that is in" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.creates(0)
+        t.creates(1)
         assert t.url() == new_tab("home", "home") && phone_sheets(t.h) == 0
         t.tap_in("ptc", "Claims")
-        t.creates(0)
+        t.creates(1)
         assert t.url() == new_tab("claims", "ptc") && t.action().is_empty()
         assert phone_close(t.h)
     }
@@ -56,7 +56,7 @@ test "every type of Thing is made in the open folder" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap_in("ptc", "Claims")
-        t.creates(3)
+        t.creates(4)
         for (_, name) in NEW_THINGS { assert t.place(name).3 >= TOUCH }
         for other in ["Link", "Browser tab"] { assert !t.shows(other) }
         t.tap("Cancel")
@@ -148,13 +148,13 @@ test "the buttons and forms to make something fit at every width and text size" 
                 assert t.world("{\"host\":{\"text_scale\":$scale}}")
                 t.send(ui.engine.EV_RESIZE, w * 16, 1000 * 16, "")
                 t.tap_in("ptc", "Claims")
-                let head = [t.place("Back"), t.first("Claims"), t.place("New thread"), t.place("Create"), t.place("Folder options")]
+                let head = [t.place("Back"), t.first("Claims"), t.place("Create"), t.place("Folder options")]
                 for i in 0..head.len() {
                     let (x, _, ww, h) = head[i]
                     assert x >= 0.0 && x + ww <= wide && (i == 1 || (ww >= TOUCH && h >= TOUCH))
                     for k in 0..i { assert apart(head[i], head[k]) }
                 }
-                t.creates(3)
+                t.creates(4)
                 for (_, name) in NEW_THINGS { let (x, _, ww, h) = t.place(name); assert h >= TOUCH && x >= 0.0 && x + ww <= wide }
                 for (name, fields) in [("Repo", "Name,Folder,Device"), ("MCP server", "Address,Name")] {
                     t.tap(name)

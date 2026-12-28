@@ -149,7 +149,7 @@ test "half given answers stay with their thread, also after a restart" {
 test "a new thread can be told its model and effort" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Book the flights")
         // The agent's usual model has efforts too.
         assert t.value("Model") == "Default (Opus), Claude Code" && t.value("Effort") == "Default"
@@ -173,7 +173,7 @@ test "a new thread can be told its model and effort" {
         assert phone_close(t.h)
         // Another agent has other models.
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.takes("Model", "Opus")
         t.tap("Thread settings")
         t.takes("Agent", "Codex")
@@ -187,7 +187,7 @@ test "a new thread can be told its model and effort" {
 test "a workspace made for a new thread comes back to it, chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Book the flights")
         t.tap("Thread settings")
         assert !t.shows("New Space")
@@ -222,7 +222,7 @@ test "a workspace made for a new thread comes back to it, chosen" {
 test "leaving before the workspace is made keeps the one that was chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Thread settings")
         assert !t.shows("New Space")
         t.takes("Space", "New Space")
@@ -268,10 +268,10 @@ fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
 fn Host.creates(mut t: Host, choice: u64) needs { ui.WindowHost } {
     let (x, y, w, h) = t.place("Create")
     t.tap("Create")
-    let v = t.picks("", ["New browser tab", "New folder", "New Space", "More"], choice)
+    let v = t.picks("", ["New thread", "New browser tab", "New folder", "New Space", "More"], choice)
     let from = v.get_first_view("from") ?? std.json.Value.Null
     for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
-    assert each(v, "choices", |c| flag_at(c, "apart")) == [false, false, false, true]
+    assert each(v, "choices", |c| flag_at(c, "apart")) == [false, false, false, false, true]
 }
 /// The same with the menu of the open folder, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
@@ -584,7 +584,7 @@ test "a new thread on a small iPhone on its side keeps what is typed in sight, a
         for keyboard in [169.0f32, 210.0] {
             let h = 375.0 - keyboard
             let t = Host.team()
-            t.tap("New thread")
+            t.creates(0)
             t.on_side(keyboard)
             for label in ["Message", "Send", "Back", "Thread settings"] { t.in_sight(label, h) }
             // A long text scrolls in its field, which never gets higher than its place.

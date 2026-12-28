@@ -104,7 +104,7 @@ test "a folder keeps Move and its settings in the menu of its bar" {
         t.tap_in("ptc", "Claims")
         assert !t.shows("Rename folder") && !t.shows("Delete folder") && !t.shows("New folder") && !t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Folder options")
-        assert x + w == 386.0 && t.place("Create").0 + TOUCH == x && t.place("New thread").0 + TOUCH + 1.0 == t.place("Create").0 && y < 52.0
+        assert x + w == 386.0 && t.place("Create").0 + TOUCH == x && y < 52.0
         t.choose(1)
         assert t.shows("Shared with (2)") && t.typed("Folder name") == "Claims"
         t.tap("Done")

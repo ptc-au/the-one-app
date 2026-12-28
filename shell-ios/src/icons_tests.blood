@@ -52,7 +52,7 @@ test "threads and Things show their icons in every list" {
 test "the agent of a new thread shows its mark, and so does the menu of agents" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         assert t.has_icon("one-provider-claude", "native")
         t.tap("Thread settings")
         assert t.has_icon("one-provider-claude", "native")
@@ -242,7 +242,7 @@ test "a new Space can have an icon from the start, and a folder can't" {
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.chosen("Explore") && !t.shows("Inside")
         t.tap("Cancel")
         // A new folder has no icon grid and sends no icon.
-        t.creates(1)
+        t.creates(2)
         assert !t.shows("Explore") && t.value("Inside") == "Base"
         t.write("Trips")
         t.tap("Create folder")
@@ -257,7 +257,7 @@ test "a new Space can have an icon from the start, and a folder can't" {
 test "a Space made for a new thread has its icon before a snapshot does" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Thread settings")
         t.takes("Space", "New Space")
         t.write("Trips")

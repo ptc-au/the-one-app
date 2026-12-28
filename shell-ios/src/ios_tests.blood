@@ -182,7 +182,7 @@ test "only a snapshot or host news is taken" {
 test "the Tree is all of one Space: its threads, Things and folders, and no widgets" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        for s in ["New thread", "Create", "Space settings", "Search", "Tree"] { assert t.shows(s) }
+        for s in ["Create", "Space settings", "Search", "Everything"] { assert t.shows(s) }
         // Its name is at the top, right over its threads and every Thing, whatever it is. A computer that waits goes before the others.
         assert t.first("Home").1 < 60.0 && t.place("Home").1 > 600.0 && t.count("Home") == 2 && t.place("Fix grants").1 < 80.0
         assert t.top("Fix grants") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Agent Board") && t.top("Agent Board") < t.top("Relay token")
@@ -228,7 +228,7 @@ test "a swipe back shows the page before while the finger is down, and changes n
         assert phone_deep(t.h) && t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent Board") && !t.shows("Secret value") && t.saved() == saved
         assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Secret value")
         assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Agent Board")
-        t.tap("New thread")
+        t.creates(0)
         assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Agent Board") && !t.shows("Message")
         assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Message")
         // A sheet goes away on its own first.
@@ -287,7 +287,7 @@ test "widgets act at once, and sharing asks first" {
         t.tap("Home")
         t.tap("Run again")
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
-        t.tap("Tree")
+        t.tap("Everything")
         t.tap_in("ptc", "Claims")
         assert !t.shows("Private folder")
         t.choose(1)
@@ -507,7 +507,7 @@ test "the defaults for new threads are kept" {
         t.update(.Choose { slot: .Driver, id: "codex" })
         t.update(.Choose { slot: .Mode, id: "auto" })
         assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"auto\"")
-        t.tap("New thread")
+        t.creates(0)
         t.write("Check the grants")
         t.tap("Send")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
@@ -603,7 +603,7 @@ test "a banner is under the name of the page, not over it" {
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("Space settings") < t.top("Sign in required") && t.top("Sign in required") < t.top("Fix grants")
         t.tap_in("ptc", "Claims")
         assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("claims.db")
-        t.tap("New thread")
+        t.creates(0)
         assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Back") < t.top("No") && t.top("No") < t.top("Message")
         assert phone_close(t.h)
     }

@@ -389,19 +389,13 @@ fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32,
     }
 }
 
-/// What makes something in the open Space or folder: a tap for a thread, and a menu with the rest.
-fn make_buttons(mut v: ui.View<Msg>) {
-    v.row("make", ui.Box { w: px(MAKE_W), h: px(TOUCH), align: .Center }) { mut v =>
-        icon_button(mut v, "new", "square.and.pencil", "New thread", .NewThread)
-        let line = v.style(ui.Style { bg: .Some(shade(v, FILL2)) })
-        v.rect("line", ui.Box { style: line, w: px(1.0), h: px(18.0) })
-        v.stack("else", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-            v.surface("at", pick_slot(.Create), .Fill, .Fill)
-            icon_button(mut v, "b", "chevron.down", "Create", .Pick { slot: .Create }, T1, 14.0)
-        }
+/// Opens the menu that makes a thread, browser tab, folder, Space or Thing.
+fn make_button(mut v: ui.View<Msg>) {
+    v.stack("make", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+        v.surface("at", pick_slot(.Create), .Fill, .Fill)
+        icon_button(mut v, "b", "plus", "Create", .Pick { slot: .Create }, T1, 21.0)
     }
 }
-const MAKE_W: f32 = TOUCH * 2.0 + 1.0
 
 /// The settings of a Space, or what can be done with a folder.
 fn options_button(mut v: ui.View<Msg>, x: Workspace) { icon_button(mut v, "more", "ellipsis", if x.is_folder() { "Folder options" } else { "Space settings" }, .WorkspaceMenu) }
@@ -412,7 +406,7 @@ fn options_button(mut v: ui.View<Msg>, x: Workspace) { icon_button(mut v, "more"
 fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(at) = a.world.workspace_ix(id) else { return }
     let x = a.world.workspaces[at]
-    nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { a.world.path(x.parent) } else { "Deleting…" }, false, MAKE_W + TOUCH) { mut v => { make_buttons(mut v); options_button(mut v, x) } }
+    nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { a.world.path(x.parent) } else { "Deleting…" }, false, TOUCH * 2.0) { mut v => { make_button(mut v); options_button(mut v, x) } }
     refresh_row(a, mut v)
     v.scroll("workspace-$id", list_box(a)) { mut v => inside_of(a, mut v, at, a.w - SIDE * 2.0) }
 }

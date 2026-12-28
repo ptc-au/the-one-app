@@ -87,7 +87,7 @@ test "the first Space to open is one where something waits, and one that is gone
 test "a new Space is made from the menu next to New thread, and opens when it is there" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
-        t.creates(2)
+        t.creates(3)
         assert phone_sheets(t.h) == 1 && !t.shows("Inside") && t.field().contains("Space name")
         t.write("Trips")
         t.tap("Create Space")
@@ -332,15 +332,15 @@ test "everything has its own place and is large enough for a finger, at every wi
                     let wide = w.to_f32()
                     let bar = t.bar()
                     assert bar.0 == DOCK_SIDE && bar.2 == wide - DOCK_SIDE * 2.0 && bar.1 + bar.3 <= 760.0 - DOCK_UP
-                    // The two tabs share the left, next to what makes something on the right.
+                    // The two tabs share the left, next to the single Create button on the right.
                     let tabs = t.tabs()
-                    let row = [t.place("Home"), t.place("Tree"), t.place("New thread"), t.place("Create")]
-                    assert tabs.0 >= bar.0 - 0.1 && row[3].0 + row[3].2 <= bar.0 + bar.2 + 0.1 && tabs.0 + tabs.2 + DOCK_APART <= row[2].0 + 0.1 && std.f32.abs(row[0].2 - row[1].2) < 0.1
+                    let row = [t.place("Home"), t.place("Everything"), t.place("Create")]
+                    assert tabs.0 >= bar.0 - 0.1 && row[2].0 + row[2].2 <= bar.0 + bar.2 + 0.1 && tabs.0 + tabs.2 + DOCK_APART <= row[2].0 + 0.1 && std.f32.abs(row[0].2 - row[1].2) < 0.1
                     for at in row { assert at.1 >= bar.1 && at.1 + at.3 <= bar.1 + bar.3 + 0.1 }
                     // The header: the name with its arrow, and the two buttons at the right.
                     let top = [t.first("Work"), t.place("Search"), t.place("Space settings")]
                     assert top[0].0 == SIDE && top[1].0 + TOUCH == top[2].0 && t.dots() == 1
-                    let all = [top[0], top[1], top[2], row[0], row[1], row[2], row[3]]
+                    let all = [top[0], top[1], top[2], row[0], row[1], row[2]]
                     for i in 0..all.len() { assert all[i].2 >= TOUCH && all[i].3 >= TOUCH && all[i].0 >= 0.0 && all[i].0 + all[i].2 <= wide; for k in 0..i { assert apart(all[i], all[k]) } }
                     let tiles = [t.place(s) for s in ["A favorite with quite a long name to it", "Match receipts", "old.db"]]
                     for i in 0..tiles.len() { assert tiles[i].2 >= 120.0 && tiles[i].3 >= TOUCH && tiles[i].0 >= SIDE && tiles[i].0 + tiles[i].2 <= wide - SIDE + 0.1; for k in 0..i { assert apart(tiles[i], tiles[k]) } }
@@ -384,18 +384,18 @@ test "a long name doesn't push the header" {
 test "the bar is only on the first screen, and leaves it to a search" {
     provide { ui.WindowHost } {
         let t = Host.docks(three())
-        assert t.bar().2 > 0.0 && t.chosen("Tree") && !t.chosen("Home")
+        assert t.bar().2 > 0.0 && t.chosen("Everything") && !t.chosen("Home")
         for page in ["Read me", "Claims"] {
             t.tap(page)
-            assert t.bar().2 == 0.0 && !t.shows("Tree")
+            assert t.bar().2 == 0.0 && !t.shows("Everything")
             // It is there as soon as a finger slides the page away.
             assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
-            // The page of a folder has the buttons that make something at its top.
-            if page == "Claims" { assert t.shows("New thread") && t.top("Create") < 60.0 }
+            // The page of a folder has the button that makes something at its top.
+            if page == "Claims" { assert t.shows("Create") && t.top("Create") < 60.0 }
             t.tap("Back")
             assert t.bar().2 > 0.0
         }
-        t.tap("New thread")
+        t.creates(0)
         assert t.bar().2 == 0.0 && t.shows("Message")
         assert t.world("{\"host\":{\"peek\":true}}") && t.bar().2 > 0.0 && t.world("{\"host\":{\"peek\":false}}") && t.bar().2 == 0.0
         t.tap("Back")
@@ -456,7 +456,7 @@ test "what lies under the bar can't be opened or swiped through it" {
 
 /// A finger that goes down on the bar and moves `by` points sideways, and lets go at `speed`.
 fn Host.flicks(mut t: Host, by: i32, speed: i32) needs { ui.WindowHost } {
-    let (x, y) = t.find("Tree") ?? (0.0, 0.0)
+    let (x, y) = t.find("Everything") ?? (0.0, 0.0)
     t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
     assert phone_slides(t.h)
     for _ in 0..4 { t.send(EV_SLIDE, by * 4, 0, "") }
@@ -480,13 +480,13 @@ test "a swipe on the bar goes to the next Space or the one before, and a finger 
         assert t.open_space() == "family" && t.url() == BUMP_URL
         // One that turns back goes nowhere.
         t.flicks(80, -400)
-        assert t.open_space() == "family" && t.action().is_empty() && t.chosen("Tree")
+        assert t.open_space() == "family" && t.action().is_empty() && t.chosen("Everything")
         t.hold("Home")
         t.frame()
         // The tab under the finger doesn't open as well.
         assert t.url() == BUMP_URL && phone_sheets(t.h) == 1 && t.shows("Spaces")
         t.tap("Work")
-        assert t.chosen("Tree")
+        assert t.chosen("Everything")
         // The rows over it still slide to their Archive button.
         t.swipe("Read me", -60)
         t.let_go(0)

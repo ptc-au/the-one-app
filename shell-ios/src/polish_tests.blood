@@ -11,7 +11,10 @@ fn Host.nudge(mut t: Host, label: str) needs { ui.WindowHost } {
 test "sheets rise and sink over the page of a new thread, which came in from the side" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.nudge("New thread")
+        t.tap("Create")
+        let url = t.url()
+        let v = std.json.Value.parse(url[MENU_URL.len()..url.len()].clone()) ?? std.json.Value.Null
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":0}}"))
         assert phone_turn(t.h) == TURN_ON
         t.frame()
         assert t.shows(WELCOME) && phone_sheets(t.h) == 0
@@ -30,7 +33,7 @@ test "sheets rise and sink over the page of a new thread, which came in from the
         t.frame()
         assert t.shows("Message")
         t.tap("Back")
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Thread settings")
         let (names, n) = t.offers("Space")
         assert names[names.len() - 1] == "New Space" && phone_sheets(t.h) == 1
@@ -103,7 +106,7 @@ test "a finger that moves down takes a sheet with it, and only a sheet" {
 test "a new thread needs something to do" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         assert t.disabled("Send")
         for blank in ["", "  \n "] {
             t.write(blank)
@@ -122,7 +125,7 @@ test "a new thread needs something to do" {
 test "going back from a new workspace goes on typing the first message" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Book the flights")
         t.tap("Thread settings")
         assert t.field().is_empty()

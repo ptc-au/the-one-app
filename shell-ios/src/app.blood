@@ -1420,6 +1420,7 @@ fn App.create_menu(mut a: App, at: ui.Rect) {
     if a.world.workspace_ix(id) is .None || !a.doing("gone/$id").is_empty() { return }
     a.typing = .Nothing
     a.menu("", .None, [
+        Item { label: "New thread", symbol: "square.and.pencil", msg: .NewThread }
         Item { label: "New browser tab", symbol: "globe", msg: .NewTab }
         Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }
         Item { label: "New Space", symbol: "square.grid.2x2", msg: .NewSpace }

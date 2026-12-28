@@ -163,7 +163,7 @@ test "notifications are asked for with the switch and with nothing else" {
         assert t.url() == "${NOTIFY_URL}on" && t.action().is_empty()
         // A tap on one opens its thread, over whatever is open.
         t.tap("Back")
-        t.tap("New thread")
+        t.creates(0)
         assert t.world("{\"host\":{\"open\":\"doc\"}}") && !t.shows(WELCOME) && t.shows("Thread settings") && t.shows("Read me")
         assert phone_close(t.h)
     }
@@ -235,7 +235,7 @@ test "nothing leaves the screen at the largest text" {
             t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
             assert t.world("{\"host\":{\"text_scale\":2,\"bold\":true}}")
             for page in ["", "Settings", "New thread"] {
-                if page == "Settings" { t.app_settings() } else if !page.is_empty() { t.tap(page) }
+                if page == "Settings" { t.app_settings() } else if page == "New thread" { t.creates(0) } else if !page.is_empty() { t.tap(page) }
                 t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
                 let p = std.hot.box_take<Phone>(t.h)
                 for n in p.surface.shell.a11y_nodes { assert n.x >= -0.5 && n.x + n.w <= w.to_f32() + 0.5 }
@@ -291,7 +291,7 @@ test "the first page is a form to sign in" {
         assert t.world("{\"host\":{\"refused\":\"The server didn't take this token\"}}") && t.shows("The server didn't take this token") && !t.disabled("Sign in")
         t.tap("Sign in")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"signed_in\":true,\"link\":\"connecting\"}}") && t.world(TEAM)
-        assert t.shows("Space settings") && t.shows("New thread") && !t.shows("Sign in") && !t.saved().contains("tok-123")
+        assert t.shows("Space settings") && t.shows("Create") && !t.shows("Sign in") && !t.saved().contains("tok-123")
         assert phone_close(t.h)
     }
 }
@@ -328,7 +328,7 @@ test "the host knows how many sheets are open" {
 test "a new thread shows its settings over the keyboard of the smallest iPhone" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         // 667 points, less the time, and the keyboard with its row of words.
         t.send(ui.engine.EV_RESIZE, 375 * 16, 387 * 16, "")
         for name in ["Model", "Effort", "Access", "Send", "Message"] {

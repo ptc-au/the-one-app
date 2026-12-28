@@ -63,32 +63,37 @@ fn dock(a: App, mut v: ui.View<Msg>) {
                     let box = v.style(dock_box(v, DOCK_ROUND))
                     v.stack("tabs", ui.Box { style: box, w: .Fill, h: .Fill }) { mut v =>
                         v.surface("at", TABS_SLOT, .Fill, .Fill)
-                        let each = (a.w - DOCK_SIDE * 2.0 - MAKE_W - DOCK_APART - DOCK_PAD * 4.0 - DOCK_GAP) / 2.0
                         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: DOCK_GAP, align: .Center, pad: ui.Insets.all(DOCK_PAD) }) { mut v =>
-                            tab_button(mut v, "home", "Home", "house", a.tab == .Home, false, each, .Show { tab: .Home })
+                            tab_button(mut v, "home", "Home", "square.grid.2x2", a.tab == .Home, false, .Show { tab: .Home })
                             // Home only has what someone put there, so it can't be counted on to show what waits.
-                            tab_button(mut v, "tree", "Tree", "list.bullet.indent", a.tab == .Tree, a.tab == .Home && a.tallies()[here].waits, each, .Show { tab: .Tree })
+                            tab_button(mut v, "tree", "Everything", "list.bullet.indent", a.tab == .Tree, a.tab == .Home && a.tallies()[here].waits, .Show { tab: .Tree })
                         }
                     }
-                    v.row("new", ui.Box { style: box, w: px(MAKE_W + DOCK_PAD * 2.0), h: .Fill, align: .Center, justify: .Center }) { mut v => make_buttons(mut v) }
+                    v.stack("new", ui.Box { w: px(high), h: px(high) }) { mut v =>
+                        v.surface("at", pick_slot(.Create), .Fill, .Fill)
+                        press(mut v, "Create", ui.Style { pressed_bg: .Some(tone(FILL2)), ..dock_box(v, DOCK_ROUND) }, 0, .Pick { slot: .Create })
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "plus", 22.0, T1) } }
+                    }
                 }
             }
         }
     }
 }
 
-fn tab_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, on: bool, waits: bool, w: f32, move msg: Msg) {
+fn tab_button(mut v: ui.View<Msg>, key: str, name: str, symbol: str, on: bool, waits: bool, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let flags = if on { ui.SELECTED } else { 0u8 }
         press(mut v, name, ui.Style { radius: 14.0, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
         if waits { v.describe(flags, "Needs you") }
-        let size = up_to(v, 15.0, BAR_MOST)
-        let words = v.measure_text(name, font(v, size, ui.FACE_MEDIUM))
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
+        let size = up_to(v, 11.0, BAR_MOST)
+        let ink = if on { T1 } else { T2 }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            if words + 26.0 + (if waits { DOT + 7.0 } else { 0.0 }) + 12.0 <= w { icon(mut v, "i", symbol, 19.0, if on { T1 } else { T2 }) }
-            say(mut v, "t", name, if on { T1 } else { T2 }, size, ui.FACE_MEDIUM)
-            if waits { blue_dot(mut v) }
+            v.stack("mark", ui.Box { w: px(32.0), h: px(22.0) }) { mut v =>
+                v.row("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", symbol, 19.0, ink) }
+                if waits { v.row("waits", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => blue_dot(mut v) } }
+            }
+            say(mut v, "t", name, ink, size, ui.FACE_MEDIUM)
         }
     }
 }

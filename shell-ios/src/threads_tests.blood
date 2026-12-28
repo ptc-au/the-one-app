@@ -137,7 +137,7 @@ test "a thread opens over the list and Back returns to it" {
 test "New thread: the message comes first, and Send makes the thread and sends it" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         for name in ["Model", "Access", "Send", "Thread settings", "Back"] { assert t.shows(name) }
         // The keyboard is up at once.
         assert t.field().contains("Message") && t.field().contains("\"kind\":\"text\"") && t.value("Access") == "Full access, Never asks"
@@ -168,7 +168,7 @@ fn sent(t: Host) -> (str, str) {
 test "New thread: an agent that isn't ready says why, and a refusal gives the message back" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Find the receipts")
         t.tap("Thread settings")
         t.takes("Agent", "Codex")
@@ -420,7 +420,7 @@ test "a new thread starts in the workspace of the thread that was open" {
         let t = Host.team()
         t.tap_in("claims", "Match receipts")
         t.tap("Back")
-        t.tap("New thread")
+        t.creates(0)
         assert t.shows("Claims · Linux Box")
         t.tap("Back")
         // Back on the first screen, it is the Space of that thread.

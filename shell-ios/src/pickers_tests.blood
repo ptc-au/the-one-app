@@ -23,7 +23,7 @@ fn Host.agents(saved: str = "", status: str = "idle") -> Host needs { ui.WindowH
 test "the sheet for models has every agent with its mark, and a search over all of them" {
     provide { ui.WindowHost } {
         let t = Host.agents()
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Model")
         assert phone_sheets(t.h) == 1 && t.field().is_empty() && t.url().is_empty()
         for mark in ["claude", "codex", "antigravity", "opencode"] { assert t.has_icon("one-provider-$mark", "native") }
@@ -58,13 +58,12 @@ test "the sheet for models has every agent with its mark, and a search over all 
 test "a favorite model is first, says whose it is, and is there after a restart" {
     provide { ui.WindowHost } {
         let t = Host.agents()
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Model")
         assert !t.shows("Favorites") && !t.shows("Add 'Default' to Favorites")
         t.tap("Add 'GPT Y' to Favorites")
         assert t.shows("Favorites") && t.count("GPT Y") == 1 && t.top("Favorites") < t.top("GPT Y") && t.top("GPT Y") < t.top("Claude Opus 5.6") && t.has_icon("star.fill", "$STAR")
         let again = Host.agents(t.saved())
-        again.tap("New thread")
         again.tap("Model")
         assert again.top("GPT Y") < again.top("Claude Opus 5.6")
         // A search finds it as well, and only when it answers that.
@@ -82,7 +81,7 @@ test "a favorite model is first, says whose it is, and is there after a restart"
 test "each agent keeps its own model and effort for a new thread" {
     provide { ui.WindowHost } {
         let t = Host.agents()
-        t.tap("New thread")
+        t.creates(0)
         t.tap("Thread settings")
         t.takes("Model", "Claude Opus 5.6")
         t.takes("Effort", "High")
@@ -104,7 +103,7 @@ test "each agent keeps its own model and effort for a new thread" {
         again.tap("Done")
         again.tap("Back")
         assert again.world(agents().replace("\"opus\"", "\"opus-2\""))
-        again.tap("New thread")
+        again.creates(0)
         again.tap("Thread settings")
         assert again.value("Model") == "Default (Claude Opus 5.6)"
         // The default takes it back.

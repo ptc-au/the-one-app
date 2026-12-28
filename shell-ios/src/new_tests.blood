@@ -34,7 +34,7 @@ test "New thread is a page with the keyboard up, and going back leaves nothing b
     provide { ui.WindowHost } {
         for swipes in [false, true] {
             let t = Host.team()
-            t.tap("New thread")
+            t.creates(0)
             assert t.spots() == [(Place.New, "")] && phone_sheets(t.h) == 0 && phone_deep(t.h)
             assert t.field().contains("\"label\":\"Message\"") && t.shows(WELCOME) && t.shows("Home · Linux Box") && t.has_icon("one-provider-claude", "native")
             assert !t.shows("Cancel") && !t.shows("Start thread") && t.disabled("Send")
@@ -53,7 +53,7 @@ test "it goes back to the folder it was opened from, and there is only one" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap_in("ptc", "Claims")
-        t.tap("New thread")
+        t.creates(0)
         assert t.spots() == [(Place.Workspace, "claims"), (Place.New, "")] && t.shows("Claims · Linux Box")
         t.update(.NewThread)
         t.frame()
@@ -67,7 +67,7 @@ test "it goes back to the folder it was opened from, and there is only one" {
 test "a tap next to the message puts the keyboard away, and so does pulling down" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.press(195.0, 200.0)
         assert t.field().is_empty() && t.shows(WELCOME)
         t.tap("Message")
@@ -84,7 +84,7 @@ test "the model, effort and access of a new thread are set in its composer" {
         let t = Host.agents()
         // Letters are wider here than on a phone.
         t.send(ui.engine.EV_RESIZE, 430 * 16, 760 * 16, "")
-        t.tap("New thread")
+        t.creates(0)
         t.write("Find the receipts")
         // What nobody picked says what it comes to.
         assert t.value("Model") == "Default (Claude Opus 5.6), Claude Code" && t.words_at(t.place("Model")) == ["Opus 5.6"] && t.words_at(t.place("Effort")) == ["Effort"]
@@ -104,7 +104,7 @@ test "the model, effort and access of a new thread are set in its composer" {
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"gpt-y\",\"effort\":\"low\"}"
         assert phone_close(t.h)
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         for (name, word, id) in [("Ask first", "Ask", "approval-required"), ("Auto-accept edits", "Accept edits", "auto-accept-edits"), ("Full access", "Full access", "full-access")] {
             t.takes("Access", name)
             assert t.value("Access").starts_with(name) && t.words_at(t.place("Access")) == [word.clone()] && t.saved().contains("\"mode\":\"$id\"") && !t.field().is_empty()
@@ -117,7 +117,7 @@ test "the model, effort and access of a new thread are set in its composer" {
 test "the same composer sets a thread that is there already" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         let names = ["Message", "Model", "Effort", "Access", "Send", "Thread settings", "Back"]
         let on_new = [t.place(n) for n in names]
         t.tap("Back")
@@ -138,7 +138,7 @@ test "the Space and the device of a new thread are in its settings, at the top" 
     provide { ui.WindowHost } {
         let t = Host.open("")
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(TEAM.replace("\"online\":false", "\"online\":true"))
-        t.tap("New thread")
+        t.creates(0)
         t.write("Find the receipts")
         t.tap("Thread settings")
         assert phone_sheets(t.h) == 1 && t.field().is_empty() && !t.shows("Archive thread") && !t.shows("Thread name") && !t.shows("Folder")
@@ -158,7 +158,7 @@ test "the Space and the device of a new thread are in its settings, at the top" 
 test "a new thread becomes the thread on the same page, with nothing moved" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("  Find the receipts\n")
         t.nudge("Send")
         assert phone_turn(t.h) == 0 && t.spots() == [(Place.New, "")]
@@ -199,7 +199,7 @@ test "a new thread becomes the thread on the same page, with nothing moved" {
 test "a new thread that is refused says why over the message, which is back" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Find the receipts")
         t.takes("Effort", "Low")
         t.tap("Send")
@@ -248,7 +248,7 @@ test "what stops a new thread is said over its composer" {
         assert phone_close(t.h)
         let t = Host.open("")
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(TEAM.replace("\"online\":true", "\"online\":false"))
-        t.tap("New thread")
+        t.creates(0)
         assert t.shows("No computer is online")
         assert phone_close(t.h)
     }
@@ -257,7 +257,7 @@ test "what stops a new thread is said over its composer" {
 test "a restart comes back to the page as it was set, and to a message that was on its way" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.takes("Access", "Ask first")
         t.takes("Model", "Sonnet")
         t.write("Find the receipts")
@@ -279,7 +279,7 @@ test "a restart comes back to the page as it was set, and to a message that was 
 test "a notification opens over a thread that starts, which is there on the way back" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New thread")
+        t.creates(0)
         t.write("Find the receipts")
         t.tap("Send")
         let _ = t.action()

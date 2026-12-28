@@ -55,7 +55,7 @@ fn Host.stays(mut t: Host, label: str) needs { ui.WindowHost } {
 test "a phone starts on Home, which has the widgets and favorites of the Space until someone arranges it" {
     provide { ui.WindowHost } {
         let t = Host.at_home()
-        assert t.chosen("Home") && !t.chosen("Tree") && t.open_space() == "Den" && t.first("Den").1 < 60.0
+        assert t.chosen("Home") && !t.chosen("Everything") && t.open_space() == "Den" && t.first("Den").1 < 60.0
         for s in ["Look again", "Plan the trip", "Hotel booking", "Edit Home"] { assert t.shows(s) }
         assert t.drawn().contains("Sunny") && t.drawn().contains("12 days") && !t.drawn().contains("Socks")
         // The widgets go first, then the favorites next to each other. One that is in a folder too is there once.
@@ -79,8 +79,8 @@ test "a phone starts on Home, which has the widgets and favorites of the Space u
 test "the Tree has everything but the widgets, right from the top, and the phone remembers which of the two was open" {
     provide { ui.WindowHost } {
         let t = Host.at_home()
-        t.tap("Tree")
-        assert t.chosen("Tree") && !t.chosen("Home") && t.place("Favorites").1 < 90.0
+        t.tap("Everything")
+        assert t.chosen("Everything") && !t.chosen("Home") && t.place("Favorites").1 < 90.0
         for s in ["Plan the trip", "Hotel booking", "Read me", "Best repo", "Notes app", "Trip"] { assert t.shows(s) }
         for gone in ["Look again", "Edit Home"] { assert !t.shows(gone) }
         for gone in ["Sunny", "12 days", "Socks"] { assert !t.drawn().contains(gone) }
@@ -89,10 +89,10 @@ test "the Tree has everything but the widgets, right from the top, and the phone
         t.tap("Back")
         let again = Host { h: phone_open(std.bytes.of_str(t.saved())) }
         again.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
-        assert again.world(den()) && again.chosen("Tree") && again.shows("Best repo")
+        assert again.world(den()) && again.chosen("Everything") && again.shows("Best repo")
         // Another Space opens the same way.
         t.visit("Plans")
-        assert t.chosen("Tree") && t.shows("Somewhere else")
+        assert t.chosen("Everything") && t.shows("Somewhere else")
         assert phone_close(t.h) && phone_close(again.h)
     }
 }
@@ -100,9 +100,9 @@ test "the Tree has everything but the widgets, right from the top, and the phone
 test "a dot on the Tree says that something in this Space waits which Home may not have" {
     provide { ui.WindowHost } {
         let t = Host.at_home()
-        assert t.dots() == 0 && t.world(asks(den(), "Read me")) && t.value("Tree") == "Needs you" && t.dots() == 1 && t.value("Den") == "Switch Space"
-        t.tap("Tree")
-        assert t.value("Tree").is_empty() && t.value("Read me") == "Needs you" && t.dots() == 0
+        assert t.dots() == 0 && t.world(asks(den(), "Read me")) && t.value("Everything") == "Needs you" && t.dots() == 1 && t.value("Den") == "Switch Space"
+        t.tap("Everything")
+        assert t.value("Everything").is_empty() && t.value("Read me") == "Needs you" && t.dots() == 0
         assert phone_close(t.h)
     }
 }
@@ -190,7 +190,7 @@ test "a finger turns the pages, far or fast enough" {
         t.flicks(80, 0)
         assert t.open_space() == "Den" && t.page() == "Page 1 of 3"
         // One page has nothing to turn to, and the Tree isn't a page.
-        t.tap("Tree")
+        t.tap("Everything")
         let (x, y) = t.find("Best repo") ?? (0.0, 0.0)
         t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
         assert !phone_slides(t.h)
@@ -424,7 +424,7 @@ test "a finger that stays puts something on Home or takes it off" {
         t.menu_pick("Remove from Home")
         assert t.action() == saves("[{\"title\":\"\",\"items\":[${item("w1", "widget", "wide")},${item("w2", "widget", "wide")},${item("fav", "thing", "tile")}]}]") && !t.shows("Plan the trip")
         // It is still a favorite.
-        t.tap("Tree")
+        t.tap("Everything")
         assert t.shows("Plan the trip") && t.top("Favorites") < t.top("Plan the trip")
         t.stays("Plan the trip")
         t.menu_pick("Add to Home")
@@ -457,12 +457,12 @@ test "a finger that stays puts something on Home or takes it off" {
 test "what was just made shows, because the Tree has everything" {
     provide { ui.WindowHost } {
         let t = Host.at_home()
-        t.creates(1)
+        t.creates(2)
         t.tap("Folder name")
         t.write("Receipts")
         t.tap("Create folder")
         let body = t.action()
-        assert t.chosen("Home") && t.world("{\"host\":{\"done\":$body,\"made\":\"new\"}}") && t.chosen("Tree")
+        assert t.chosen("Home") && t.world("{\"host\":{\"done\":$body,\"made\":\"new\"}}") && t.chosen("Everything")
         assert phone_close(t.h)
     }
 }
@@ -476,7 +476,7 @@ test "Home and its sheets fit every phone and text size, with everything large e
                 t.send(ui.engine.EV_RESIZE, w * 16, 844 * 16, "")
                 let wide = w.to_f32()
                 let bar = t.bar()
-                for s in ["Previous page", "Next page"] { let at = t.place(s); assert at.2 >= TOUCH && at.3 >= TOUCH && at.1 >= bar.1 && at.1 + at.3 <= t.place("Home").1 && apart(at, t.place("Tree")) }
+                for s in ["Previous page", "Next page"] { let at = t.place(s); assert at.2 >= TOUCH && at.3 >= TOUCH && at.1 >= bar.1 && at.1 + at.3 <= t.place("Home").1 && apart(at, t.place("Everything")) }
                 for on in [["Plan the trip", "Best repo", "Look again"], ["Notes app", "Read me", "Hotel booking"]] {
                     if on[0] == "Notes app" { t.tap("Next page") }
                     let all = [t.place(s) for s in on]
