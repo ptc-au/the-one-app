@@ -49,7 +49,7 @@ fn part_row(a: App, mut v: ui.View<Msg>, part: Part, name: str, room: Option<f32
 fn part_icon(mut v: ui.View<Msg>, a: App, part: Part) {
     for (x, _, name, rgb) in PARTS { if x == part {
         let st = v.style(ui.Style { radius: 5.5, bg: .Some(tone(rgb)) })
-        v.row("i", ui.Box { style: st, w: px(22.0), h: px(22.0), align: .Center, justify: .Center }) { mut v => glyph(mut v, a, "g", name, 13.0, WHITE) }
+        v.row("i", ui.Box { style: st, w: px(22.0), h: px(22.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "g", name, 14.0, WHITE) }
     } }
 }
 

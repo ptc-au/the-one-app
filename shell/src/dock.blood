@@ -1,15 +1,17 @@
-/// The Dock: the Agent, Settings and the person's own apps, at the same place whatever else is on screen.
+/// The Dock: the Agent, the person's own apps and Settings, at the same place whatever else is on screen.
 namespace one.shell
 
-pub const DOCK: u32 = 0x141414
-pub const DOCK_RIM: u32 = 0x262626
+pub const DOCK: u32 = 0x18181d
+/// White over that, at 11%.
+pub const DOCK_RIM: u32 = 0x313136
 /// The room that the Dock takes at the foot of the window. Nothing else is drawn there.
 pub const DOCK_SPACE: f32 = 80.0
-const TRAY_H: f32 = 62.0
+const TRAY_H: f32 = 64.0
 const DOCK_SIDE: f32 = 44.0
 /// From the left side of one icon to that of the next.
-pub const SLOT: f32 = 56.0
-const TRAY_PAD: f32 = 9.0
+pub const SLOT: f32 = 54.0
+/// The same on every side, and between two icons.
+const TRAY_PAD: f32 = 10.0
 /// A computer or an agent that is at work.
 pub const WORKING: u32 = 0x30d158
 
@@ -60,18 +62,17 @@ pub fn App.dock_rect(a: App) -> Rect {
 fn draw_dock(a: App, mut v: ui.View<Msg>) {
     let r = a.dock_rect()
     let apps = a.dock_shown()
-    let st = v.style(ui.Style { radius: 20.0, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(tone(DOCK)) })
+    let st = v.style(ui.Style { radius: 21.0, squircle: true, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(tone(DOCK)) })
     let here = a.areas[a.at].owner.clone()
     put(mut v, "dock", r, st) { mut v =>
         v.stack("slots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let agent = a.shows_channels()
-            dock_slot(a, mut v, "agent", 0.0, "Agent", agent, .GoAgent, .None) { mut v => own_icon(a, mut v, "robot", 0x2a2a2e) }
+            dock_slot(a, mut v, "agent", 0.0, "Agent", agent, .GoAgent, .None) { mut v => own_icon(a, mut v, "agent") }
             if a.agents_work() {
                 let ring = v.style(ui.Style { radius: 7.0, bg: .Some(tone(DOCK)) })
                 let light = v.style(ui.Style { radius: 5.0, bg: .Some(tone(WORKING)) })
-                put(mut v, "ring", Rect { x: TRAY_PAD + DOCK_SIDE - 11.0, y: 6.0, w: 14.0, h: 14.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("light", ui.Box { style: light, w: px(10.0), h: px(10.0) }) } }
+                put(mut v, "ring", Rect { x: TRAY_PAD + DOCK_SIDE - 11.0, y: 5.0, w: 14.0, h: 14.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("light", ui.Box { style: light, w: px(10.0), h: px(10.0) }) } }
             }
-            dock_slot(a, mut v, "settings", SLOT, "Settings", here == "settings", .Show { view: .Settings }, .None) { mut v => own_icon(a, mut v, "gear-six", 0x3a3a3f) }
             let ids = dock_ids(apps)
             let drag = a.dock_drag.clone()
             for i in 0..apps.len() {
@@ -84,8 +85,9 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
                 }
                 let name = tile_name(t)
                 let menu = Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: t.id.clone(), up: true }
-                dock_slot(a, mut v, "app-${t.id}", SLOT * 2.0 + x, name, here == "$APP${t.id}", .OpenTile { id: t.id.clone() }, .Some(menu), t.id) { mut v => app_icon(mut v, a, "icon", t.icon, name, DOCK_SIDE, t.available) }
+                dock_slot(a, mut v, "app-${t.id}", SLOT + x, name, here == "$APP${t.id}", .OpenTile { id: t.id.clone() }, .Some(menu), t.id) { mut v => app_icon(mut v, a, "icon", t.icon, name, DOCK_SIDE, t.available) }
             }
+            dock_slot(a, mut v, "settings", SLOT * (apps.len() + 1).to_f32(), "Settings", here == "settings", .Show { view: .Settings }, .None) { mut v => own_icon(a, mut v, "settings") }
         }
     }
 }
@@ -94,13 +96,9 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
 @inline
 fn dock_slot(a: App, mut v: ui.View<Msg>, key: str, x: f32, name: str, on: bool, move msg: Msg, menu: Option<Menu>, move_id: str = "", draw: |mut ui.View<Msg>| -> ()) {
     put(mut v, key, Rect { x: TRAY_PAD + x, y: 0.0, w: DOCK_SIDE, h: TRAY_H }, ui.StyleId.none()) { mut v =>
-        v.spacer("top", px(1.0), px(TRAY_PAD - 1.0))
-        press(mut v, "b", name, ui.Style { radius: DOCK_SIDE * 0.235 }, ui.Box { w: px(DOCK_SIDE), h: px(DOCK_SIDE), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => draw(mut v) }, .None, menu, .Some((name.clone(), a.tip == name)), move_id)
+        v.spacer("top", px(1.0), px(TRAY_PAD))
+        press(mut v, "b", name, ui.Style { radius: DOCK_SIDE * TILE_ROUND }, ui.Box { w: px(DOCK_SIDE), h: px(DOCK_SIDE), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => draw(mut v) }, .None, menu, .Some((name.clone(), a.tip == name)), move_id)
         // What is on screen.
-        if on { v.row("on", ui.Box { w: .Fill, h: px(8.0), align: .Center, justify: .Center }) { mut v => { let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(T2)) }); v.rect("d", ui.Box { style: st, w: px(4.0), h: px(4.0) }) } } }
+        if on { v.row("on", ui.Box { w: .Fill, h: px(TRAY_PAD), align: .Center, justify: .Center }) { mut v => { let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(WHITE)) }); v.rect("d", ui.Box { style: st, w: px(4.0), h: px(4.0) }) } } }
     }
-}
-fn own_icon(a: App, mut v: ui.View<Msg>, name: str, fill: u32) {
-    let st = v.style(ui.Style { radius: DOCK_SIDE * 0.235, bg: .Some(tone(fill)) })
-    v.row("icon", ui.Box { style: st, w: px(DOCK_SIDE), h: px(DOCK_SIDE), align: .Center, justify: .Center }) { mut v => glyph(mut v, a, "g", name, 25.0, T1) }
 }

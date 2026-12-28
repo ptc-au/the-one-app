@@ -37,9 +37,9 @@ pub fn demo_home() -> one.core.plugins.HomePayload {
 
 fn demo_card(id: str) -> str {
     match id {
-        "one/google:day" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Today","style":"title"},{"type":"row_item","title":"Staff prayer","subtitle":"9:00, Zoom"},{"type":"row_item","title":"Budget review","subtitle":"11:30, Level 2"}]}"#
-        "one/tasks:today" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Tasks","style":"title"},{"type":"row_item","title":"Book the van","subtitle":"Today"},{"type":"row_item","title":"Call Sam","subtitle":"Tomorrow"}]}"#
-        "one/google:inbox" => r#"{"type":"col","gap":7,"children":[{"type":"row","children":[{"type":"text","text":"Inbox","style":"title"},{"type":"spacer"},{"type":"badge","text":"3 new"}]},{"type":"row_item","title":"Priya Nair","subtitle":"Conference numbers for March","unread":true},{"type":"divider"},{"type":"row_item","title":"Jonah Reid","subtitle":"Receipts from the Suva trip","unread":true},{"type":"divider"},{"type":"row_item","title":"Finance","subtitle":"Your December claim was paid","unread":true},{"type":"divider"},{"type":"row_item","title":"Sam","subtitle":"Dates for the campervan"}]}"#
+        "one/google:day" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Today","style":"title"},{"type":"row_item","title":"Staff prayer","subtitle":"9:00, Zoom"},{"type":"row_item","title":"Budget review","subtitle":"11:30, Level 2"},{"type":"row_item","title":"Call with Jonah","subtitle":"3:00, Phone"}]}"#
+        "one/tasks:today" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"Tasks","style":"title"},{"type":"row_item","title":"Book the van","subtitle":"Today"},{"type":"row_item","title":"Call Sam","subtitle":"Tomorrow"},{"type":"row_item","title":"Renew passport","subtitle":"Friday"}]}"#
+        "one/google:inbox" => r#"{"type":"col","gap":7,"children":[{"type":"row","children":[{"type":"text","text":"Inbox","style":"title"},{"type":"spacer"},{"type":"badge","text":"3 new"}]},{"type":"row_item","title":"Priya Nair","subtitle":"Conference numbers for March","unread":true},{"type":"divider"},{"type":"row_item","title":"Jonah Reid","subtitle":"Receipts from the Suva trip","unread":true},{"type":"divider"},{"type":"row_item","title":"Finance","subtitle":"Your December claim was paid","unread":true},{"type":"divider"},{"type":"row_item","title":"Sam","subtitle":"Dates for the campervan"},{"type":"divider"},{"type":"row_item","title":"Mele Tora","subtitle":"Photos from the Suva team"},{"type":"divider"},{"type":"row_item","title":"Qantas","subtitle":"Your flight to Nadi on 14 March"},{"type":"divider"},{"type":"row_item","title":"City Library","subtitle":"Two books are due on Monday"}]}"#
         "family/home:week" => r#"{"type":"col","gap":7,"children":[{"type":"text","text":"This week","style":"title"},{"type":"row_item","title":"Swimming","subtitle":"Wednesday, 4:00"},{"type":"row_item","title":"Camping at Noosa","subtitle":"Friday to Sunday"}]}"#
         _ => r#"{"type":"col","gap":7,"children":[{"type":"row","children":[{"type":"text","text":"Claims","style":"title"},{"type":"spacer"},{"type":"badge","text":"2 to finish"}]},{"type":"row_item","title":"Suva trip","subtitle":"3 receipts, $214.60"},{"type":"progress","value":0.66},{"type":"button","title":"Send claim","action":"send"}]}"#
     }
@@ -88,7 +88,7 @@ fn demo_channel(id: str) -> str {
  "has_earlier":false,"watches":[]}"##
         "c-general" => r##"{"messages":[
  {"id":"i1","role":"user","body":"What is on today?","meta":{},"created_at":@7200000},
- {"id":"i2","role":"post","body":"Two things:\n\n- **9:00** Staff prayer\n- **11:30** Budget review\n\nYour December claim was paid this morning.","meta":{},"created_at":@7190000}],
+ {"id":"i2","role":"post","body":"Three things:\n\n- **9:00** Staff prayer\n- **11:30** Budget review\n- **3:00** Call with Jonah\n\nYour December claim was paid this morning.","meta":{},"created_at":@7190000}],
  "has_earlier":false,"watches":[]}"##
         "c-family" => r##"{"messages":[
  {"id":"j1","role":"user","body":"Make a packing list for four people and three nights.","meta":{},"created_at":@86000000},

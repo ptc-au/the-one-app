@@ -42,7 +42,7 @@ test "each Group has pages of its own, side by side in a wide window and under e
     let n = a.home_pages(YOU).len()
     assert n >= 2 && pages_across(a.w) >= 2 && pages_across(500.0) == 1
     let said = outline_of(a)
-    for word in ["Today", "Gmail", "Tasks"] { assert said.contains(word) }
+    for word in ["Today", "Gmail", "TASKS", "CALENDAR"] { assert said.contains(word) }
     provide { ui.WindowHost } { host_press(mut a, group_id(a, "PTC")) }
     assert a.shown_group() == "PTC" && a.home_pages("PTC").all({ p => p.group == "PTC" }) && !a.home_pages("PTC").is_empty()
     a.demo_feed()
@@ -62,7 +62,11 @@ test "the Dock stays where it is, whatever is open and whichever Group shows" {
     let first = places(a, ids, draw_main)
     for r in first { assert r.w == 44.0 && r.y > a.h - DOCK_SPACE }
     let tray = a.dock_rect()
-    assert (tray.x + tray.w / 2.0 - a.w / 2.0).abs() <= 1.0 && DOCK == 0x141414 && DOCK_RIM == 0x262626
+    // The Agent is first and Settings last, and all of them are as far from the next.
+    for i in 0..a.dock_shown().len() { assert places(a, [dock_id("app-${a.dock_shown()[i].id}")], draw_main)[0].x == first[0].x + SLOT * (i + 1).to_f32() }
+    assert first[1].x == first[0].x + SLOT * (a.dock_shown().len() + 1).to_f32()
+    assert first[0].x - tray.x == tray.x + tray.w - first[1].x - first[1].w
+    assert (tray.x + tray.w / 2.0 - a.w / 2.0).abs() <= 1.0 && DOCK == 0x18181d && DOCK_RIM == 0x313136
     for msg in [Msg.PickGroup { name: "Family" }, .PickGroup { name: "PTC" }, .Library { on: true }, .GoAgent, .Show { view: .Settings }, .PickThread { id: "s3" }, .SplitHere] {
         send(mut a, msg.clone())
         a.demo_feed()
@@ -170,6 +174,71 @@ test "the App Library has the apps of every Group" {
     for word in ["Tasks", "Meals", "Finance", "This week"] { assert said.contains(word) }
     send(mut a, .PickGroup { name: YOU })
     assert !a.library
+}
+
+test "the App Library has a shelf for each Group, by kind when there are many apps, and a search" {
+    let a = home_app()
+    send(mut a, .Library { on: true })
+    assert [s.name.clone() for s in a.shelves()] == ["You", "Family", "PTC"]
+    let total: u64 = 0
+    for s in a.shelves() { total += s.apps.len(); assert s.apps.all({ t => t.from_group == s.group }) }
+    assert a.feeds.home is .Some(h) && total == h.app_library.len()
+    // It has the keys, and shows only what is looked for: by the name of an app or of a Group.
+    assert a.find_field() is .Some(_)
+    send(mut a, .LibraryText { text: " CLAI " })
+    assert a.shelves().len() == 1 && [t.name.clone() for t in a.shelves()[0].apps] == ["Claims"]
+    assert !outline_of(a).contains("Meals")
+    send(mut a, .LibraryText { text: "family" })
+    assert [s.name.clone() for s in a.shelves()] == ["Family"]
+    send(mut a, .LibraryText { text: "zebra" })
+    assert a.shelves().is_empty() && outline_of(a).contains("Nothing called \"zebra\"")
+    // It is empty again the next time.
+    send(mut a, .Library { on: false })
+    send(mut a, .Library { on: true })
+    assert a.shelves().len() == 3
+    if a.feeds.home is .Some(h) {
+        let more = h.clone()
+        for i in 0..5u64 { more.app_library.push(one.core.plugins.HomeTile { kind: "app", id: "ptc/x$i", group: "PTC", from_group: "PTC", name: "Thing $i", icon: "globe", size: "", url: "", available: true }) }
+        a.feeds.home = .Some(more)
+    }
+    assert [s.name.clone() for s in a.shelves()] == ["You", "Family", "PTC, productivity", "PTC, communication", "PTC, finance", "PTC, other"]
+}
+
+test "a widget draws only the rows that fit whole" {
+    // A row, the line with its room, and the next row.
+    assert fits_whole([(38.0, true), (38.0, true), (38.0, true)], 124.0) == 3
+    assert fits_whole([(38.0, true), (38.0, true), (38.0, true)], 123.0) == 2
+    assert fits_whole([(38.0, true)], 20.0) == 0 && fits_whole([], 20.0) == 0
+    let a = home_app()
+    let say = ""
+    for i in 0..30u64 { say.push("${if i == 0 { "" } else { "," }}{\"type\":\"row_item\",\"title\":\"Row ${i}x\",\"subtitle\":\"Under it\"}") }
+    for w in mut a.feeds.widgets { w.layout = std.json.Value.parse("{\"type\":\"col\",\"children\":[$say]}")? }
+    let said = outline_of(a)
+    assert said.contains("Row 0x") && said.contains("Row 2x") && !said.contains("Row 20x")
+}
+
+fn parts_of(text: str) -> Vec<std.json.Value> { let out: Vec<std.json.Value> = []; flat_parts(std.json.Value.parse(text) ?? .Null, 0, mut out); out }
+test "the title and the badge of a widget go in its header" {
+    let title = r#"{"type":"text","text":"Tasks","style":"title"}"#
+    let row = r#"{"type":"row_item","title":"Book the van"}"#
+    // The same word isn't said twice.
+    let all = parts_of("{\"type\":\"col\",\"children\":[$title,$row]}")
+    assert take_headline(mut all, "TASKS").says.is_empty() && all.len() == 1
+    let all = parts_of("{\"type\":\"col\",\"children\":[$title,$row]}")
+    assert take_headline(mut all, "Reminders").says == "Tasks" && all.len() == 1
+    let all = parts_of("{\"type\":\"col\",\"children\":[{\"type\":\"row\",\"children\":[$title,{\"type\":\"spacer\"},{\"type\":\"badge\",\"text\":\"3 new\"}]},$row]}")
+    assert text_at(take_headline(mut all, "Mail").badge, "text") == "3 new" && all.len() == 1
+    // Without a title nothing is taken away.
+    let all = parts_of("{\"type\":\"col\",\"children\":[$row,$row]}")
+    assert take_headline(mut all, "Mail").says.is_empty() && all.len() == 2
+}
+
+test "each widget has the colour of its app" {
+    let a = home_app()
+    for (id, name, word, tint) in [("one/google:day", "Today", "Calendar", 0xff453au32), ("one/tasks:today", "Tasks", "Tasks", 0x30d158), ("one/apple:reminders", "Reminders", "Reminders", 0xff9f0a), ("one/google:inbox", "Inbox", "Mail", 0x4e9af1), ("ptc/claims:claims", "Claims", "Claims", 0xa78bfa)] {
+        let look = a.widget_look(id, name)
+        assert look.word == word && look.tint == tint
+    }
 }
 
 test "a page that is somewhere else opens in the person's own browser" {

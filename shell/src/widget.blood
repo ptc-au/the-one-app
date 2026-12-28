@@ -37,50 +37,94 @@ fn text_look(node: std.json.Value) -> (f32, u8, u32) {
     if text_at(node, "color") == "danger" { (look.0, look.1, BAD) } else { look }
 }
 
-/// Parts side by side. Buttons and badges stay whole, and what is left goes to the text and rows, which are cut to fit.
-fn children(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, gap: f32, depth: u64, mut left: u64) {
-    let .Some(rows) = node.get_first_view("children") else { return }
-    let free = room
+/// How wide each of some parts side by side is. Buttons and badges stay whole, and what is left goes to the text and rows, which are cut
+/// to fit. A spacer has nothing of its own.
+fn shares(mut v: ui.View<Msg>, all: Vec<std.json.Value>, room: f32, gap: f32) -> Vec<f32> {
+    let free = room - gap * std.u64.saturating_sub(all.len(), 1).to_f32()
     let open: u64 = 0
-    let shown: u64 = 0
     let last: u64 = 0
-    for i in 0..rows.len() { if rows.at_view(i) is .Some(child) {
-        let kind = text_at(child, "type")
-        shown += 1
-        if kind == "button" || is_pill(child) { free -= own_width(mut v, child) ?? 0.0 } else if kind != "spacer" { open += 1; last = i }
-    } }
-    free = std.num.max(free - gap * std.u64.saturating_sub(shown, 1).to_f32(), 0.0)
-    for i in 0..rows.len() { if rows.at_view(i) is .Some(child) {
-        let kind = text_at(child, "type")
-        let fixed = kind == "button" || is_pill(child) || kind == "spacer"
+    for i in 0..all.len() {
+        let kind = text_at(all[i], "type")
+        if kind == "button" || is_pill(all[i]) { free -= own_width(mut v, all[i]) ?? 0.0 } else if kind != "spacer" { open += 1; last = i }
+    }
+    free = std.num.max(free, 0.0)
+    let out: Vec<f32> = []
+    for i in 0..all.len() {
+        let kind = text_at(all[i], "type")
+        if kind == "button" || is_pill(all[i]) { out.push(room); continue }
+        if kind == "spacer" { out.push(0.0); continue }
         // Short text only takes what it needs, so that the others get more.
-        let most = if fixed { room } else { let share = if i == last { free } else { free / std.num.max(open, 1).to_f32() }; std.num.min(own_width(mut v, child) ?? share, share) }
-        if !fixed { free = std.num.max(free - most, 0.0); open = std.u64.saturating_sub(open, 1) }
-        v.col_ix(i, ui.Box { w: if kind == "spacer" { .Fill } else { .Hug }, h: .Hug }) { mut v => part(mut v, a, widget, child, most, depth + 1, mut left) }
+        let share = if i == last { free } else { free / std.num.max(open, 1).to_f32() }
+        let most = std.num.min(own_width(mut v, all[i]) ?? share, share)
+        out.push(most)
+        free = std.num.max(free - most, 0.0)
+        open = std.u64.saturating_sub(open, 1)
+    }
+    out
+}
+fn children(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, gap: f32, depth: u64, mut left: u64, tint: u32) {
+    let all = each(node, "children", |x| x.clone())
+    let widths = shares(mut v, all, room, gap)
+    for i in 0..all.len() { v.col_ix(i, ui.Box { w: if text_at(all[i], "type") == "spacer" { .Fill } else { .Hug }, h: .Hug }) { mut v => part(mut v, a, widget, all[i], widths[i], depth + 1, mut left, tint) } }
+}
+
+fn gap_of(node: std.json.Value) -> f32 { match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 } }
+fn is_column(node: std.json.Value) -> bool { " column col list ".contains(" ${text_at(node, "type")} ") }
+/// The lines of a text. A title, or a sliver of a row, is always one.
+fn text_lines(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> Vec<str> {
+    let (size, face, _) = text_look(node)
+    if text_at(node, "style") == "title" || room < WRAP_MIN { [text_at(node, "text")] } else { broken(mut v, text_at(node, "text"), room, size, face).split("\n") }
+}
+/// Lines under each other, at most `most` of them. The last one says with an ellipsis that there was more.
+fn draw_words(mut v: ui.View<Msg>, key: str, all: Vec<str>, most: u64, room: f32, rgb: u32, size: f32, face: u8) {
+    let n = std.num.min(all.len(), most)
+    v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v => for i in 0..n {
+        let text = if i + 1 == n { std.text.join([all[j].clone() for j in i..all.len()], " ") } else { all[i].clone() }
+        line(mut v, "$i", text, std.num.min(text_w(mut v, text, size, face), room), rgb, size, face)
     } }
 }
 
-pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, depth: u64, mut left: u64) {
+const ROW_PAD: f32 = 3.0
+/// How tall a part is that is this wide.
+fn part_h(mut v: ui.View<Msg>, node: std.json.Value, room: f32, depth: u64) -> f32 {
+    if depth > DEPTH_MAX { return 0.0 }
+    let all = each(node, "children", |x| x.clone())
+    let out: f32 = 0.0
+    match text_at(node, "type") {
+        "column" | "col" | "list" => { for x in all { out += part_h(mut v, x, room, depth + 1) }; out + gap_of(node) * std.u64.saturating_sub(all.len(), 1).to_f32() }
+        "row" => { let widths = shares(mut v, all, room, gap_of(node)); for i in 0..all.len() { out = std.num.max(out, part_h(mut v, all[i], widths[i], depth + 1)) }; out }
+        "text" if is_pill(node) => 18.0
+        "text" => text_lines(mut v, node, room).len().to_f32() * line_h(text_look(node).0)
+        "badge" => 18.0
+        "button" => 30.0
+        "row_item" => line_h(13.0) + ROW_PAD * 2.0 + (if text_at(node, "subtitle").is_empty() { 0.0 } else { line_h(12.0) + 1.0 })
+        "progress" => 5.0
+        "divider" | "spacer" => 1.0
+        _ => 0.0
+    }
+}
+
+/// `tint` is the colour of what shows how far something is.
+pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, depth: u64, mut left: u64, tint: u32 = T2) {
     if depth > DEPTH_MAX || left == 0 { return }
     left -= 1
-    let gap = match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 }
+    let gap = gap_of(node)
     let action = text_at(node, "action")
     match text_at(node, "type") {
         "column" | "col" | "list" => {
             let .Some(rows) = node.get_first_view("children") else { return }
             v.col("c", ui.Box { w: px(room), h: .Hug, gap }) { mut v =>
                 for i in 0..rows.len() {
-                    if rows.at_view(i) is .Some(child) { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => part(mut v, a, widget, child, room, depth + 1, mut left) } }
+                    if rows.at_view(i) is .Some(child) { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => part(mut v, a, widget, child, room, depth + 1, mut left, tint) } }
                 }
             }
         }
-        "row" => v.row("r", ui.Box { w: px(room), h: .Hug, gap, align: .Center }) { mut v => children(mut v, a, widget, node, room, gap, depth, mut left) }
+        "row" => v.row("r", ui.Box { w: px(room), h: .Hug, gap, align: .Center }) { mut v => children(mut v, a, widget, node, room, gap, depth, mut left, tint) }
         "text" if is_pill(node) => pill(mut v, node)
         "text" => {
             let (size, face, rgb) = text_look(node)
-            let text = text_at(node, "text")
-            // Help and errors are there to be read, so they go on over more lines. A title, or a sliver of a row, stays one.
-            if text_at(node, "style") == "title" || room < WRAP_MIN { line(mut v, "t", text, std.num.min(text_w(mut v, text, size, face), room), rgb, size, face) } else { prose(mut v, "t", text, room, size, face, rgb) }
+            let rows = text_lines(mut v, node, room)
+            draw_words(mut v, "t", rows, rows.len(), room, rgb, size, face)
         }
         "badge" => pill(mut v, node)
         "button" => {
@@ -92,7 +136,7 @@ pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room
             let subtitle = text_at(node, "subtitle")
             let msg = if action.is_empty() { Option<Msg>.None } else { Option<Msg>.Some(.Act { widget: widget.clone(), action: action.clone() }) }
             let look = ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }
-            press(mut v, "i", if subtitle.is_empty() { name.clone() } else { "$name, $subtitle" }, look, ui.Box { w: px(room), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 3.0) }, false, move msg) { mut v =>
+            press(mut v, "i", if subtitle.is_empty() { name.clone() } else { "$name, $subtitle" }, look, ui.Box { w: px(room), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, ROW_PAD) }, false, move msg) { mut v =>
                 v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                     line(mut v, "a", name, room - 20.0, T1, 13.0, SANS_MEDIUM)
                     if !subtitle.is_empty() { line(mut v, "b", subtitle, room - 20.0, T2, 12.0) }
@@ -104,7 +148,7 @@ pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room
         "progress" => {
             let value = match node.get_first_view("value") { .Some(n) => std.num.clamp((n.as_f64() ?? 0.0).to_f32(), 0.0, 1.0), .None => 0.0 }
             let track = v.style(ui.Style { radius: 2.5, bg: .Some(tone(FILL2)) })
-            let bar = v.style(ui.Style { radius: 2.5, bg: .Some(tone(T2)) })
+            let bar = v.style(ui.Style { radius: 2.5, bg: .Some(tone(tint)) })
             v.stack("p", ui.Box { style: track, w: px(room), h: px(5.0) }) { mut v => v.rect("f", ui.Box { style: bar, w: px(room * value), h: px(5.0) }) }
         }
         "spacer" => v.spacer("s", .Fill, px(1.0))

@@ -88,6 +88,7 @@ fn App.hold_find(mut a: App) {
 /// The field of the search bar in the focused pane, while that is open.
 pub fn App.find_field(a: App) -> Option<ui.Id> {
     let group = a.areas[a.at].focused
+    if a.library && a.view_in(group) == .Some(ViewRef.Home) { return .Some(a.areas[a.at].view_id(group)?.child("home").child("seek").child("in").child("f").child("field")) }
     let id = a.areas[a.at].lay_id(group)?.child("over")
     let open = match a.view_in(group)? {
         .Chat { thread } => { a.chats[a.chat_ix(thread)?].find is .Some(_) }

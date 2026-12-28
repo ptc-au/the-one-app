@@ -1,0 +1,137 @@
+/// The icons of apps: a glyph in white on a tile in the colour of the app, lit from the top. The same colour is on its widgets.
+namespace one.shell
+
+/// How an app looks, by the symbol that its Plugin names.
+struct AppLook {
+    symbol: str
+    /// The outline of the same thing, for a screen that asks for it.
+    line: str
+    /// The colour of its tile, and the lighter one that its widgets write their name in.
+    rgb: u32, tint: u32
+    /// What a widget is called that belongs to such an app, and what its header says. Without a word it says the name of the widget.
+    words: str = "", word: str = ""
+    /// Its name in `GLYPH_NAMES`.
+    glyph: str
+}
+
+pub const APP_LOOKS: [AppLook; 25] = [
+    AppLook { symbol: "receipt", line: "receipt-fill", rgb: 0x7a4df0, tint: 0xa78bfa, words: "claim receipt expense", word: "Claims", glyph: "receipt" }
+    AppLook { symbol: "list.bullet", line: "check", rgb: 0xff8a00, tint: 0xff9f0a, words: "reminder", word: "Reminders", glyph: "list" }
+    AppLook { symbol: "checklist", line: "check", rgb: 0x24b648, tint: 0x30d158, words: "task todo checklist", word: "Tasks", glyph: "check" }
+    AppLook { symbol: "envelope", line: "tray", rgb: 0x1a7cf5, tint: 0x4e9af1, words: "mail gmail inbox envelope", word: "Mail", glyph: "mail" }
+    AppLook { symbol: "calendar", line: "scroll", rgb: 0xf0372e, tint: 0xff453a, words: "calendar event agenda day today week", word: "Calendar", glyph: "calendar" }
+    AppLook { symbol: "clock.arrow.circlepath", line: "zap", rgb: 0x0fa3b8, tint: 0x40c8e0, glyph: "bolt" }
+    AppLook { symbol: "note.text", line: "file-text", rgb: 0xf0ac00, tint: 0xffd60a, glyph: "note" }
+    AppLook { symbol: "house", line: "home", rgb: 0xff7a1a, tint: 0xff9f0a, glyph: "house" }
+    AppLook { symbol: "home", line: "home", rgb: 0xff7a1a, tint: 0xff9f0a, glyph: "house" }
+    AppLook { symbol: "cloud", line: "cloud", rgb: 0x1c9cf0, tint: 0x64c4ff, glyph: "cloud" }
+    AppLook { symbol: "apple.logo", line: "laptop", rgb: 0x6b7280, tint: 0xa1a1aa, glyph: "laptop" }
+    AppLook { symbol: "rectangle.stack", line: "stack", rgb: 0x5555e8, tint: 0x8b8bff, glyph: "board" }
+    AppLook { symbol: "person.2", line: "users", rgb: 0xff8f0a, tint: 0xffb340, glyph: "people" }
+    AppLook { symbol: "person", line: "user", rgb: 0xff8f0a, tint: 0xffb340, glyph: "person" }
+    AppLook { symbol: "chart.bar", line: "gauge", rgb: 0x0a9f7a, tint: 0x3ddbb0, glyph: "bars" }
+    AppLook { symbol: "chart.pie", line: "gauge", rgb: 0xf0325f, tint: 0xff6482, glyph: "pie" }
+    AppLook { symbol: "message", line: "chat-circle", rgb: 0x24b648, tint: 0x30d158, glyph: "message" }
+    AppLook { symbol: "folder", line: "folder", rgb: 0x1a7cf5, tint: 0x4e9af1, glyph: "folder" }
+    AppLook { symbol: "globe", line: "globe-simple", rgb: 0x0fa3b8, tint: 0x40c8e0, glyph: "globe" }
+    AppLook { symbol: "terminal", line: "terminal-window", rgb: 0x3f3f48, tint: 0xa1a1aa, glyph: "prompt" }
+    AppLook { symbol: "key", line: "key", rgb: 0xf0ac00, tint: 0xffd60a, glyph: "key" }
+    AppLook { symbol: "book", line: "book-open", rgb: 0xb8622a, tint: 0xe0935c, glyph: "book" }
+    AppLook { symbol: "heart", line: "heart", rgb: 0xe8388a, tint: 0xff6fae, glyph: "heart" }
+    AppLook { symbol: "bell", line: "squares-four", rgb: 0xf0372e, tint: 0xff453a, glyph: "bell" }
+    AppLook { symbol: "square.grid.2x2", line: "squares-four", rgb: 0x1a7cf5, tint: 0x4e9af1, glyph: "grid" }
+]
+/// The tile of the Agent and of Settings, which are in the Dock and no app.
+const OWN_TILE: u32 = 0x3d3d44
+
+/// The sides of the pictures of a glyph: in white, which a list draws smaller, and for the header of a widget.
+pub const ART_BIG: u64 = 56
+pub const ART_HEAD: u64 = 14
+/// A glyph as a picture: in white, or in the colour of a widget.
+pub struct Art { glyph: str, side: u64, rgb: u32 = WHITE }
+fn Art.key(x: Art) -> str { "art:${x.glyph}:${x.side}:${x.rgb}" }
+
+/// Every picture of a glyph that the views ask for, once.
+pub fn all_art() -> Vec<Art> {
+    let out: Vec<Art> = [Art { glyph: "agent", side: ART_BIG }, Art { glyph: "settings", side: ART_BIG }]
+    for x in APP_LOOKS {
+        if !out.any({ y => y.glyph == x.glyph }) { out.push(Art { glyph: x.glyph.clone(), side: ART_BIG }) }
+        if !x.words.is_empty() { out.push(Art { glyph: x.glyph.clone(), side: ART_HEAD, rgb: x.tint }) }
+    }
+    out
+}
+/// The end of the light on a white glyph.
+const SHADE: u32 = 0xe2e6f3
+/// A glyph as RGBA. In a header it fills its square, and on a tile it has room around it.
+pub fn art_pixels(atlas: image.Image, x: Art, dots: u64) -> Vec<u8> {
+    let at = GLYPH_NAMES.to_vec().find_index({ name => name == x.glyph }) ?? return []
+    let trim = if x.side == ART_HEAD { GLYPH_CELL.to_f32() * 0.15 } else { 0.0 }
+    let from = ((at % GLYPH_COLS * GLYPH_CELL).to_f32() + trim, (at / GLYPH_COLS * GLYPH_CELL).to_f32() + trim)
+    let step = (GLYPH_CELL.to_f32() - trim * 2.0) / dots.to_f32()
+    let out = Vec.with_capacity<u8>(dots * dots * 4)
+    for j in 0..dots {
+        let down = j.to_f32() / dots.to_f32()
+        for i in 0..dots {
+            for shift in [65536u32, 256, 1] { out.push(if x.rgb == WHITE { mix_part(SHADE, WHITE, shift, down) } else { (x.rgb / shift % 256).to_u8() }) }
+            out.push((coverage(atlas, from.0 + i.to_f32() * step, from.1 + j.to_f32() * step, step) * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}
+
+fn app_look(symbol: str) -> Option<AppLook> {
+    for x in APP_LOOKS { if symbol == x.symbol { return .Some(x.clone()) } }
+    for x in APP_LOOKS { if symbol.starts_with("${x.symbol}.") { return .Some(x.clone()) } }
+    .None
+}
+fn art_image(mut v: ui.View<Msg>, a: App, key: str, art: Art, side: f32) {
+    match a.icons.get_view(art.key()) { .Some(id) => v.image(key, ui.Size { w: side, h: side }, id), .None => v.spacer(key, px(side), px(side)) }
+}
+
+/// The colours of the apps whose symbol the Shell doesn't have. Each shows the first letter of its name.
+const LETTER_TONES: [u32; 6] = [0x5555e8, 0x0a9f7a, 0xff8f0a, 0xe8388a, 0x1a7cf5, 0x7a4df0]
+fn letter_tone(name: str) -> u32 { let n: u64 = 0; for i in 0..name.len() { n += name.byte(i).to_u64() * (i + 1) }; LETTER_TONES[n % LETTER_TONES.len()] }
+
+/// A tile with round corners, lit from the top, with a thin bright edge. `draw` puts the glyph on it.
+@inline
+fn tile(mut v: ui.View<Msg>, key: str, rgb: u32, side: f32, lit: bool, draw: |mut ui.View<Msg>| -> ()) {
+    let round = side * TILE_ROUND
+    let base = v.style(ui.Style { radius: round, squircle: true, gradient: if lit { .Some(ui.Gradient { from: mix(WHITE, 0.16, rgb), to: mix(BG, 0.12, rgb), vertical: true }) } else { .None }, bg: .Some(tone(rgb)) })
+    let sheen = v.style(ui.Style { radii: .Some(ui.CornerRadii.new(round, round, 0.0, 0.0)), squircle: true, gradient: .Some(ui.Gradient { from: tone(WHITE, 0.07), to: tone(WHITE, 0.0), vertical: true }) })
+    let rim = v.style(ui.Style { radius: round, squircle: true, bg: .Some(tone(0, 0.0)), border_w: 1.0, border: .Some(tone(WHITE, TILE_RIM)) })
+    v.stack(key, ui.Box { style: base, w: px(side), h: px(side) }) { mut v =>
+        if lit { v.rect("sheen", ui.Box { style: sheen, w: px(side), h: px(side * 0.5) }) }
+        v.row("on", ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v => draw(mut v) }
+        v.rect("rim", ui.Box { style: rim, w: px(side), h: px(side) })
+    }
+}
+const TILE_RIM: f32 = 0.14
+/// Its corners, as a part of its side.
+const TILE_ROUND: f32 = 0.27
+
+/// The icon of an app.
+pub fn app_icon(mut v: ui.View<Msg>, a: App, key: str, symbol: str, name: str, side: f32, lit: bool = true) {
+    let look = app_look(symbol)
+    tile(mut v, key, if !lit { 0x1c1c20u32 } else if look is .Some(x) { x.rgb } else { letter_tone(name) }, side, lit) { mut v =>
+        if look is .Some(x) && lit { art_image(mut v, a, "g", Art { glyph: x.glyph.clone(), side: ART_BIG }, side); return }
+        let first = name.trim()
+        let end: u64 = if first.is_empty() { 0 } else { 1 }
+        while end > 0 && !first.is_char_boundary(end) { end += 1 }
+        say(mut v, "l", first[0..end].upper(), if lit { WHITE } else { EDGE }, side * 0.5, SANS_BOLD)
+    }
+}
+/// The icon of the Agent or Settings.
+fn own_icon(a: App, mut v: ui.View<Msg>, name: str) { tile(mut v, "icon", OWN_TILE, DOCK_SIDE, true) { mut v => art_image(mut v, a, "g", Art { glyph: name.clone(), side: ART_BIG }, DOCK_SIDE) } }
+/// The icon of the app with this id.
+fn draw_glyph(mut v: ui.View<Msg>, a: App, key: str, id: str, side: f32) {
+    let found = a.app_tile(id)
+    match found { .Some(t) => app_icon(mut v, a, key, t.icon, tile_name(t), side), .None => app_icon(mut v, a, key, "", id_name(id), side, false) }
+}
+
+/// The look of a widget: by what it is called, else that of the first app of its Plugin.
+fn App.widget_look(a: App, id: str, name: str) -> AppLook {
+    let said = lower("${id.replace("/", " ").replace(":", " ").replace("-", " ")} $name").split(" ")
+    for x in APP_LOOKS { for word in x.words.split(" ") { if !word.is_empty() && said.any({ s => s.starts_with(word) }) { return x.clone() } } }
+    if a.home_apps().find({ t => t.id.split(":")[0] == id.split(":")[0] }) is .Some(t) && app_look(t.icon) is .Some(x) { return AppLook { word: "", ..x } }
+    APP_LOOKS[APP_LOOKS.len() - 1].clone()
+}
