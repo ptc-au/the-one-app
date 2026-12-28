@@ -3186,3 +3186,39 @@ priv fn mcp_result(token: str, tool: str, input: str) -> std.json.Value needs { 
     let said = list_in(result, "content")
     if said.is_empty() { empty_object() } else { object_of(text_or(said[0], "text", "{}")) }
 }
+
+test "signed skills and instructions kept in data_json show their text in the shell snapshot" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let space = id_of(list_in(snap(owner), "workspaces")[0])
+                let skill_id = id_of(act(owner, "thing.new", space, "\"type\":\"agent-skill\",\"name\":\"demo-skill\"").json)
+                let md_id = id_of(act(owner, "thing.new", space, "\"type\":\"agents-md\",\"name\":\"AGENTS.md\"").json)
+                let body = "---\nname: demo-skill\ndescription: \"Do the thing\"\n---\n# Demo\nStep 1.\n"
+                app.with_core(|mut c: Core| {
+                    let s = try { c.store.get_thing(skill_id)? } catch { e => fail store_fault(e) }
+                    let s_data = "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":{\"type\":\"agent-skill\",\"thing_id\":${quoted(skill_id)},\"name\":\"demo-skill\",\"description\":\"Do the thing\",\"text\":${quoted(body)}}}}"
+                    let _ = try { c.store.update_thing(skill_id, s.revision, "", s_data, "owner")? } catch { e => fail store_fault(e) }
+                    let m = try { c.store.get_thing(md_id)? } catch { e => fail store_fault(e) }
+                    let m_data = "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":{\"type\":\"agents-md\",\"thing_id\":${quoted(md_id)},\"text\":\"Always verify.\"}}}"
+                    let _ = try { c.store.update_thing(md_id, m.revision, "", m_data, "owner")? } catch { e => fail store_fault(e) }
+                    c.changed()
+                })?
+                let got = snap(owner)
+                let skill_toml = text_or(find(got, "things", "id", skill_id), "toml", "")
+                let sv = toml.parse(skill_toml)?
+                let s_text = if sv.get("signed") is .Some(s) && s.get("payload") is .Some(p) { p.get_str("text") ?? "" } else { "" }
+                assert s_text == body
+                let md_toml = text_or(find(got, "things", "id", md_id), "toml", "")
+                let mv = toml.parse(md_toml)?
+                let m_text = if mv.get("signed") is .Some(s) && s.get("payload") is .Some(p) { p.get_str("text") ?? "" } else { "" }
+                assert m_text == "Always verify."
+            }
+        }
+    }
+}

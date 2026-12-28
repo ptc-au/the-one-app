@@ -215,6 +215,14 @@ pub fn Core.keep_stuck(mut c: Core, who: Who, n: Node, offset: i64) needs { std.
     })
 }
 
+priv fn shell_toml(n: Node, config: std.json.Value, is_secret: bool) -> str {
+    if !n.config_toml.is_empty() || is_secret { return n.config_toml.clone() }
+    if n.type_id != "agents-md" && n.type_id != "agent-skill" { return "" }
+    if config.get_first_view("signed") is .Some(signed) { return "signed = ${toml_value(signed.clone())}\n" }
+    if config.get_first_view("text") is .Some(t) { return "text = ${toml_value(t.clone())}\n" }
+    ""
+}
+
 priv fn made_from(n: Node, offset: i64) -> str { "${offset} ${n.config_toml}${n.data_json}" }
 
 /// Drops the drawings of widgets that follow one of these events. A Thing's own events start with its id,
@@ -409,7 +417,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         } else { "" }
         // Only for what tells agents what to do, since that counts only while its signature does.
         let signature = if shape.is_signed { ",\"signature_note\":${quoted(c.signature_note(who, n)?)}" } else { "" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}}")
+        let shown_toml = shell_toml(n, config, is_secret)
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(shown_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let wplace = n.parent_id ?? ""
