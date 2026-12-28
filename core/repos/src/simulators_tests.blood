@@ -1,0 +1,222 @@
+namespace one.core.repos
+
+// Cloudflare and GitHub on this computer. They keep real bare repos in `<root>/repos`, and git's own `http-backend` talks to git.
+
+priv const API_TOKEN: str = "api-secret"
+
+@derive(std.Eq)
+struct SimMessage { body: str, content_type: str, lease: str, is_out: bool }
+
+struct SimPull { repo: str, number: u64, branch: str, base: str, is_blocked: bool }
+
+struct Sim {
+    root: str,
+    port: u16,
+    /// Each token for one repo of Artifacts, as `<scope> <repo> <token>`.
+    tokens: Vec<str>,
+    queue: Vec<SimMessage>,
+    pulls: Vec<SimPull>,
+    /// Every request, as `<method> <path>`.
+    seen: Vec<str>,
+    count: u64,
+    /// Whether the queue is broken.
+    is_queue_down: bool,
+    /// Whether the next push works but its answer gets lost.
+    loses_answer: bool,
+}
+
+fn Sim.new(root: str, port: u16) -> Sim {
+    Sim { root: root.clone(), port, tokens: [], queue: [], pulls: [], seen: [], count: 0, is_queue_down: false, loses_answer: false }
+}
+
+priv layer Simulator(sim: std.sync.Shared<std.sync.Mutex<Sim>>): http.App needs { std.sys.Fs, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/*path", 0u32)?
+        b.add(.Post, "/*path", 1u32)?
+        b.add(.Put, "/*path", 2u32)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        let asked = SimRequest {
+            method: http.method_name(req.method()), path: std.text.from_utf8_lossy(req.path().to_vec()), query: std.text.from_utf8_lossy(req.query().to_vec()),
+            auth: req.header("authorization") ?? "", agent: req.header("user-agent") ?? "", content_type: req.header("content-type") ?? "",
+            encoding: req.header("content-encoding") ?? "", protocol: req.header("git-protocol") ?? "", body: req.body_bytes().to_vec(),
+        }
+        std.sync.Shared.with_mutex(sim, |mut s: Sim| -> http.Response {
+            s.seen.push("${asked.method} ${asked.path}")
+            let answer = try { s.answer(asked)? } catch { e => sim_error(500, "the simulator broke: ${e.describe()}") }
+            move answer
+        })
+    }
+}
+
+struct SimRequest { method: str, path: str, query: str, auth: str, agent: str, content_type: str, encoding: str, protocol: str, body: Vec<u8> }
+
+priv fn sim_json(status: u16, text: str) -> http.Response { http.Response.text(status, text.clone()).with_content_type("application/json") }
+
+/// The way both hosts put a message, one beside the other.
+priv fn sim_error(status: u16, message: str) -> http.Response {
+    sim_json(status, "{\"message\":${quoted(message)},\"success\":false,\"errors\":[{\"code\":1,\"message\":${quoted(message)}}],\"result\":null}")
+}
+
+priv fn github_error(status: u16, message: str) -> http.Response { sim_json(status, "{\"message\":${quoted(message)},\"documentation_url\":\"https://docs.github.com/rest\"}") }
+
+priv fn cloudflare_ok(result: str) -> http.Response { sim_json(200, "{\"success\":true,\"errors\":[],\"messages\":[],\"result\":${result}}") }
+
+fn Sim.bare(s: Sim, repo: str) -> str { "${s.root}/repos/${repo}.git" }
+
+fn Sim.answer(mut s: Sim, r: SimRequest) -> http.Response needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    if r.path.contains(".git/") { return serve_git(mut s, r)? }
+    if r.auth != "Bearer ${API_TOKEN}" { return sim_error(401, "Bad credentials") }
+    if r.agent.is_empty() { return sim_error(403, "Request forbidden by administrative rules. Please make sure your request has a User-Agent header") }
+    let body = std.json.Value.parse_bytes(r.body) ?? std.json.object().finish()
+    if r.path.starts_with("/cf/accounts/acc/") { answer_cloudflare(mut s, r, body)? } else { answer_github(mut s, r, body)? }
+}
+
+/// Git over HTTP. Cloudflare's repos are below `/git/default/`, and each takes only its own tokens.
+priv fn serve_git(mut s: Sim, r: SimRequest) -> http.Response needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    let end = r.path.find(".git/") ?? 0
+    let is_push = r.path.ends_with("/git-receive-pack") || r.query.contains("git-receive-pack")
+    let is_artifact = r.path.starts_with("/git/default/")
+    let repo: str = r.path[if is_artifact { "/git/default/".len() } else { 1 }..end].clone()
+    let may = if is_artifact { s.tokens.any({ t => (t.starts_with("write ") || !is_push) && t.ends_with(" ${repo} ${r.auth.replace("Bearer ", "")}") }) }
+        else { r.auth == "Basic ${std.enc.base64_str(std.bytes.of_str("x-access-token:${API_TOKEN}"), .Standard)}" }
+    if !may { return sim_error(401, "no").with_header("WWW-Authenticate", "Basic realm=git") }
+
+    s.count += 1
+    let input = "${s.root}/input-${s.count}"
+    std.sys.Fs.write(input, r.body) catch { _ => fail .Git { message: "can't write" } }
+    let before = if is_push { sim_heads(s, repo)? } else { [] }
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-c", "exec git http-backend < \"$$1\"", "sh", input] { std.sys.arg(mut cmd, word) }
+    cmd.env = .Some([
+        "PATH=/usr/bin:/bin", "GIT_PROJECT_ROOT=${s.root}/repos", "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=kim", "PATH_INFO=/${repo}${r.path[end..r.path.len()]}", "REQUEST_METHOD=${r.method}",
+        "QUERY_STRING=${r.query}", "CONTENT_TYPE=${r.content_type}", "CONTENT_LENGTH=${r.body.len()}", "HTTP_CONTENT_ENCODING=${r.encoding}", "GIT_PROTOCOL=${r.protocol}",
+    ])
+    let out = try { std.sys.run_bytes(cmd, 50_000_000)? } catch { _ => fail .Git { message: "can't run git http-backend" } }
+    if is_push && is_artifact {
+        for head in sim_heads(s, repo)? { if !before.contains(head) { s.queue_push(repo, head) } }
+    }
+    if s.loses_answer && r.path.ends_with("/git-receive-pack") { s.loses_answer = false; return sim_error(502, "Bad gateway") }
+
+    // CGI: headers, an empty line, and the answer.
+    let at = find_blank_line(out.stdout)
+    if at == out.stdout.len() { fail .Git { message: "http-backend: ${std.text.from_utf8_lossy(out.stderr)}" } }
+    let (status, content_type) = (200u16, "")
+    for line in std.text.from_utf8_lossy(out.stdout.view_of()[0..at].to_vec()).lines() {
+        if line.starts_with("Status: ") { status = (std.text.parse_u64(line[8..11]) ?? 500).to_u16() }
+        if line.starts_with("Content-Type: ") { content_type = line[14..line.len()].trim() }
+    }
+    http.Response.bytes(status, out.stdout.view_of()[at + 4..out.stdout.len()].to_vec()).with_content_type(content_type)
+}
+
+/// Where the headers end, or the length when there's no empty line.
+priv fn find_blank_line(bytes: Vec<u8>) -> u64 {
+    let all = bytes.view_of()
+    for i in 0..all.len() { if i + 4 <= all.len() && all[i] == 13u8 && all[i + 1] == 10u8 && all[i + 2] == 13u8 && all[i + 3] == 10u8 { return i } }
+    all.len()
+}
+
+priv fn sim_heads(s: Sim, repo: str) -> Vec<BranchHead> needs { std.sys.Process } fails { RepoError } {
+    let out: Vec<BranchHead> = []
+    for line in sh(s.root, "git --git-dir='${s.bare(repo)}' for-each-ref '--format=%(objectname) %(refname:short)' refs/heads")?.lines() {
+        if line.len() > 41 { out.push(BranchHead { commit_sha: line[0..40].clone(), branch: line[41..line.len()].clone() }) }
+    }
+    out
+}
+
+/// What Artifacts sends when a branch moves. It says nothing about the tree.
+fn Sim.queue_push(mut s: Sim, repo: str, head: BranchHead) {
+    let event = "{\"type\":\"cf.artifacts.repo.pushed\",\"source\":{\"type\":\"artifacts.repo\",\"namespace\":\"default\",\"repoName\":${quoted(repo)}},\"payload\":{\"ref\":${quoted("refs/heads/${head.branch}")},\"before\":\"\",\"after\":${quoted(head.commit_sha)},\"commits\":[],\"totalCommitsCount\":0,\"commitsTruncated\":false},\"metadata\":{\"accountId\":\"acc\",\"eventSchemaVersion\":1}}"
+    // The queue may hand out either kind.
+    if s.queue.len() % 2 == 0 { s.enqueue(std.enc.base64_str(std.bytes.of_str(event), .Standard), "json") } else { s.enqueue(event, "text") }
+}
+
+fn Sim.enqueue(mut s: Sim, body: str, content_type: str) {
+    s.count += 1
+    s.queue.push(SimMessage { body: body.clone(), content_type: content_type.clone(), lease: "lease-${s.count}", is_out: false })
+}
+
+/// As if the time of every lease ran out.
+fn Sim.return_messages(mut s: Sim) { for m in mut s.queue { m.is_out = false; m.lease.push("x") } }
+
+priv fn answer_cloudflare(mut s: Sim, r: SimRequest, body: std.json.Value) -> http.Response needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    let place: str = "/cf/accounts/acc/artifacts/namespaces/default"
+    let what = "${r.method} ${r.path.replace(place, "").replace("/cf/accounts/acc", "")}"
+    match what {
+        "POST /repos" => {
+            let name = text_at(body, ["name"])
+            if std.sys.Fs.exists(s.bare(name)) ?? true { return sim_error(400, "that name is taken") }
+            let _ = sh(s.root, "git init -q --bare -b '${text_at(body, ["default_branch"])}' '${s.bare(name)}'")?
+            cloudflare_ok("{\"id\":\"r1\",\"name\":${quoted(name)},\"default_branch\":\"main\",\"remote\":\"http://127.0.0.1:${s.port}/git/default/${name}.git\",\"token\":\"art_v2_x\"}")
+        },
+        "POST /tokens" => {
+            let (repo, scope) = (text_at(body, ["repo"]), text_at(body, ["scope"]))
+            if !(std.sys.Fs.exists(s.bare(repo)) ?? false) { return sim_error(404, "no such repo") }
+            s.count += 1
+            let token = "art_v2_${s.count}?expires=1900000000"
+            s.tokens.push("${scope} ${repo} ${token}")
+            cloudflare_ok("{\"id\":\"t1\",\"plaintext\":${quoted(token)},\"scope\":${quoted(scope)},\"expires_at\":\"2030-01-01T00:00:00Z\"}")
+        },
+        "POST /queues/q1/messages/pull" => {
+            if s.is_queue_down { return sim_error(503, "the queue is asleep") }
+            let out: Vec<str> = []
+            for m in mut s.queue {
+                if m.is_out { continue }
+                m.is_out = true
+                out.push("{\"id\":\"m\",\"timestamp_ms\":1,\"attempts\":1,\"body\":${quoted(m.body)},\"lease_id\":${quoted(m.lease)},\"metadata\":{\"CF-Content-Type\":${quoted(m.content_type)}}}")
+            }
+            cloudflare_ok("{\"message_backlog_count\":0,\"messages\":[${std.text.join(out, ",")}]}")
+        },
+        "POST /queues/q1/messages/ack" => {
+            let done = [text_at(a, ["lease_id"]) for a in items_at(body, ["acks"])]
+            s.queue.retain({ m => !done.contains(m.lease) })
+            cloudflare_ok("{\"ackCount\":${done.len()},\"retryCount\":0,\"warnings\":{}}")
+        },
+        _ => {
+            if what.starts_with("GET /repos/") && (std.sys.Fs.exists(s.bare(what["GET /repos/".len()..what.len()])) ?? false) { return cloudflare_ok("{\"id\":\"r1\"}") }
+            sim_error(404, "no such route")
+        },
+    }
+}
+
+/// Merges `$1` into `$2`, or exits 3 when both changed the same lines.
+priv const SIM_MERGE: str = "tree=$$(git merge-tree --write-tree --no-messages \"refs/heads/$$2\" \"refs/heads/$$1\") || exit 3
+    export GIT_AUTHOR_NAME=GitHub GIT_AUTHOR_EMAIL=noreply@github.com GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL=noreply@github.com
+    new=$$(git commit-tree \"$$tree\" -p \"refs/heads/$$2\" -p \"refs/heads/$$1\" -m \"Merge pull request\") && git update-ref \"refs/heads/$$2\" \"$$new\" && echo \"$$new\""
+
+priv fn answer_github(mut s: Sim, r: SimRequest, body: std.json.Value) -> http.Response needs { std.sys.Fs, std.sys.Process } fails { RepoError } {
+    if r.method == "GET" && r.path == "/user" { return sim_json(200, "{\"login\":\"Kim\",\"id\":1}") }
+    if r.method == "POST" && (r.path == "/user/repos" || r.path == "/orgs/ptc/repos") {
+        let name = "${if r.path == "/user/repos" { "kim" } else { "ptc" }}/${text_at(body, ["name"])}"
+        if std.sys.Fs.exists(s.bare(name)) ?? true {
+            return sim_json(422, "{\"message\":\"Repository creation failed.\",\"errors\":[{\"resource\":\"Repository\",\"code\":\"custom\",\"field\":\"name\",\"message\":\"name already exists on this account\"}]}")
+        }
+        let _ = sh(s.root, "git init -q --bare -b main '${s.bare(name)}'")?
+        return sim_json(201, "{\"id\":1,\"full_name\":${quoted(name)},\"private\":true,\"clone_url\":\"http://127.0.0.1:${s.port}/${name}.git\",\"default_branch\":\"main\"}")
+    }
+    let parts = r.path.split("/")
+    if parts.len() < 5 || parts[1] != "repos" || parts[4] != "pulls" { return github_error(404, "Not Found") }
+    let repo = "${parts[2]}/${parts[3]}"
+    let bare = s.bare(repo)
+    if r.method == "POST" && parts.len() == 5 {
+        let (branch, base) = (text_at(body, ["head"]), text_at(body, ["base"]))
+        if sh(bare, "git rev-list --count '${base}..${branch}'")? == "0" {
+            return sim_json(422, "{\"message\":\"Validation Failed\",\"errors\":[{\"resource\":\"PullRequest\",\"code\":\"custom\",\"message\":\"No commits between ${base} and ${branch}\"}]}")
+        }
+        s.count += 1
+        s.pulls.push(SimPull { repo, number: s.count, branch: branch.clone(), base, is_blocked: branch == "needs-review" })
+        return sim_json(201, "{\"number\":${s.count},\"state\":\"open\",\"title\":${quoted(text_at(body, ["title"]))},\"head\":{\"ref\":${quoted(branch)},\"sha\":${quoted(sh(bare, "git rev-parse 'refs/heads/${branch}'")?)}}}")
+    }
+    let number = std.text.parse_u64(parts[parts.len() - 2]) ?? 0
+    let at = s.pulls.find_index({ p => p.repo == repo && p.number == number }) ?? return github_error(404, "Not Found")
+    let pull = (s.pulls[at].branch.clone(), s.pulls[at].base.clone(), s.pulls[at].is_blocked)
+    if r.method != "PUT" || parts[parts.len() - 1] != "merge" { return github_error(404, "Not Found") }
+    if text_at(body, ["sha"]) != sh(bare, "git rev-parse 'refs/heads/${pull.0}'")? { return github_error(409, "Head branch was modified. Review and try the merge again.") }
+    if pull.2 { return github_error(405, "At least 1 approving review is required by reviewers with write access.") }
+    let merge = std.sys.command("/bin/sh")
+    for word in ["-c", SIM_MERGE.clone(), "sh", pull.0, pull.1] { std.sys.arg(mut merge, word) }
+    std.sys.in_dir(mut merge, bare)
+    let out = try { std.sys.run_bytes(merge, 100_000)? } catch { _ => fail .Git { message: "can't run sh" } }
+    if !(out.status is .Code { code: 0 }) { return github_error(405, "Pull Request is not mergeable") }
+    sim_json(200, "{\"sha\":${quoted(std.text.from_utf8_lossy(out.stdout).trim())},\"merged\":true,\"message\":\"Pull Request successfully merged\"}")
+}

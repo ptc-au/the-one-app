@@ -1,0 +1,286 @@
+namespace one.core.repos
+
+// The system's `git`, on bare repos only. It gets no shell, no settings of the user's, no hooks, and no protocol other than
+// the one its remote needs.
+
+/// A remote as git sees it.
+priv struct Remote {
+    url: str,
+    /// Whether `url` is a folder on this computer.
+    is_local: bool,
+    /// The `Authorization` header, or `""`. Git gets it in a variable, because anybody can read a program's arguments.
+    auth: str = "",
+}
+
+/// All of git's environment. Without a `HOME` it finds no `.gitconfig`, and curl no `.netrc`.
+priv const GIT_VARS: [str; 12] = [
+    "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "GIT_EDITOR=true", "GIT_PAGER=cat",
+    "GIT_SSH_COMMAND=false", "GIT_LITERAL_PATHSPECS=1", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C", "TZ=UTC",
+]
+/// `gc` would throw away pinned commits that no branch has any more.
+priv const GIT_SETTINGS: [str; 9] = [
+    "core.hooksPath=/dev/null", "core.fsmonitor=false", "credential.helper=", "http.followRedirects=false", "gc.auto=0", "maintenance.auto=false",
+    "submodule.recurse=false", "protocol.allow=never", "protocol.ext.allow=never",
+]
+priv const NO_ID: str = "0000000000000000000000000000000000000000"
+priv const LOCAL_MS: u64 = 60_000
+priv const NETWORK_MS: u64 = 300_000
+priv const MAX_OUTPUT: u64 = 67_108_864
+/// The largest file that `read_file` gives.
+pub const MAX_FILE: u64 = 4_194_304
+
+/// What a git command said, once it ended by itself.
+priv struct Ran { is_ok: bool, code: u8, stdout: Vec<u8>, stderr: str }
+
+/// Git in the bare repo at `dir`. `remote` is the one it talks to, if any, and `vars` go on top of the usual ones.
+priv fn git_command(dir: str, remote: Option<Remote>, vars: Vec<str>, words: Vec<str>, ms: u64) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    let settings = [s.clone() for s in GIT_SETTINGS]
+    let env = [v.clone() for v in GIT_VARS]
+    if remote is .Some(r) {
+        let allowed: Vec<str> = if r.is_local { ["protocol.file.allow=always"] } else { ["protocol.file.allow=never", "protocol.https.allow=always", "protocol.http.allow=always"] }
+        settings.append_move(move allowed)
+        if !r.auth.is_empty() { for v in ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.${r.url}.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: ${r.auth}"] { env.push(v.clone()) } }
+    }
+    for word in ["--no-replace-objects", "--git-dir=${dir}"] { std.sys.arg(mut cmd, word) }
+    for setting in settings { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, setting) }
+    for word in words { std.sys.arg(mut cmd, word) }
+    for v in vars { env.push(v.clone()) }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = ms * 1_000_000
+    cmd
+}
+
+priv fn run_git(cmd: std.sys.Command, what: str) -> Ran needs { std.sys.Process } fails { RepoError } {
+    let out = try { std.sys.run_bytes(cmd, MAX_OUTPUT)? } catch { std.sys.IoError { kind, .. } => fail .Git { message: if kind is .TimedOut { "${what} took too long" } else { "can't run git" } } }
+    if out.spawn is .Some(_) { fail .Git { message: "can't run git" } }
+    if out.timed_out { fail .Git { message: "${what} took too long" } }
+    if out.truncated { fail .TooLarge { path: "what git printed" } }
+    Ran { is_ok: out.status is .Code { code: 0 }, code: match out.status { .Code { code } => code, _ => 255 }, stdout: out.stdout.clone(), stderr: said_by_git(out.stderr) }
+}
+
+/// The end of what git wrote to stderr, where the reason is.
+priv fn said_by_git(bytes: Vec<u8>) -> str {
+    let text = std.text.from_utf8_lossy(bytes).trim()
+    if text.len() <= 1000 { text } else { text[text.floor_char_boundary(text.len() - 1000)..text.len()].clone() }
+}
+
+/// What a command in the cache prints, when it works.
+priv fn git(dir: str, vars: Vec<str>, words: Vec<str>) -> str needs { Git } fails { RepoError } {
+    let ran = run_git(git_command(dir, .None, vars, words, LOCAL_MS), words[0])?
+    if !ran.is_ok { fail .Git { message: ran.stderr } }
+    std.text.from_utf8_lossy(ran.stdout)
+}
+
+/// The same for one that reads `input`, which must read all of it before it prints much. What it prints is cut at `max_output`.
+priv fn git_with_input(dir: str, vars: Vec<str>, words: Vec<str>, input: [u8], max_output: u64) -> Vec<u8> needs { Git } fails { RepoError } {
+    let out = std.bytes.Bytes.new()
+    let is_ok = try {
+        let child = std.sys.spawn_io(git_command(dir, .None, vars, words, LOCAL_MS), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        match try talk(mut child, input, mut out, max_output) {
+            .Ok(true) => std.sys.IoChild.wait(move child)? is .Code { code: 0 },
+            // Cut short, so how it ends says nothing.
+            .Ok(false) => { std.sys.IoChild.abort(move child); true },
+            .Err(_) => { std.sys.IoChild.abort(move child); false },
+        }
+    } catch { std.sys.IoError { .. } => false }
+    if !is_ok { fail .Git { message: "git ${words[0]} failed" } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Whether the program closed its output before it wrote more than `max_output`.
+priv fn talk(mut child: std.sys.IoChild, input: [u8], mut out: std.bytes.Bytes, max_output: u64) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(input)?
+    child.close_stdin()
+    while out.len() <= max_output { if child.read_stdout_within(mut out, LOCAL_MS * 1_000_000)? == 0 { return true } }
+    false
+}
+
+priv fn has_cache(dir: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(dir, "HEAD")) ?? false }
+
+/// Makes a bare repo at `dir`, without hooks.
+priv fn init_bare(dir: str, branch: str) needs { Git } fails { RepoError } {
+    if !std.path.is_abs(dir) { fail .Invalid { reason: "'${dir}' isn't an absolute path" } }
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail .Git { message: "can't make ${dir}" } }
+    let _ = git(dir, [], ["init", "--quiet", "--bare", "--template=", "--initial-branch=${branch}"])?
+}
+
+priv fn open_cache(dir: str) needs { Git } fails { RepoError } { if !has_cache(dir) { init_bare(dir, "main")? } }
+
+/// Runs a command that talks to `remote`.
+priv fn git_remote(remote: Remote, dir: str, words: Vec<str>) -> Ran needs { Git } fails { RepoError } {
+    open_cache(dir)?
+    run_git(git_command(dir, .Some(remote.clone()), [], words, NETWORK_MS), words[0])?
+}
+
+priv fn remote_fault(remote: Remote, said: str) -> RepoError {
+    if said.contains("not found") || said.contains("does not appear to be a git repository") { .NotFound { what: "repo at ${remote.url}" } } else { .Git { message: said.clone() } }
+}
+
+/// Makes the cache's branches the same as the remote's.
+priv fn fetch_all(remote: Remote, dir: str) needs { Git } fails { RepoError } {
+    let ran = git_remote(remote, dir, ["fetch", "--quiet", "--prune", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--", remote.url.clone(), "+refs/heads/*:refs/heads/*"])?
+    if !ran.is_ok { fail remote_fault(remote, ran.stderr) }
+}
+
+/// The remote's branches, without fetching them.
+priv fn list_heads(remote: Remote, dir: str) -> Vec<BranchHead> needs { Git } fails { RepoError } {
+    let ran = git_remote(remote, dir, ["ls-remote", "--heads", "--", remote.url.clone()])?
+    if !ran.is_ok { fail remote_fault(remote, ran.stderr) }
+    let out: Vec<BranchHead> = []
+    for line in std.text.from_utf8_lossy(ran.stdout).lines() {
+        let tab = line.find("\trefs/heads/") ?? continue
+        let head = BranchHead { branch: line[tab + "\trefs/heads/".len()..line.len()].clone(), commit_sha: line[0..tab].clone() }
+        if (try check_branch(head.branch)) is .Ok(_) && (try check_sha(head.commit_sha)) is .Ok(_) { out.push(head) }
+    }
+    out
+}
+
+/// Moves the remote's `branch` from `expected` to `sha`, or makes it when `expected` is `""`. `sha` must come after
+/// `expected`. Fails `.Conflict` when the branch is somewhere else by now.
+priv fn push(remote: Remote, dir: str, sha: str, branch: str, expected: str) needs { Git } fails { RepoError } {
+    let ran = git_remote(remote, dir, [
+        "push", "--quiet", "--no-verify", "--recurse-submodules=no", "--force-with-lease=refs/heads/${branch}:${expected}", "--", remote.url.clone(), "${sha}:refs/heads/${branch}",
+    ])?
+    if !ran.is_ok {
+        // Hosts word a refusal in many ways, so what the branch is now says why. A lost answer can also hide a push that worked.
+        let now = ""
+        for head in list_heads(remote, dir)? { if head.branch == branch { now = head.commit_sha.clone() } }
+        if now != sha {
+            if now != expected { fail .Conflict { reason: "'${branch}' has newer commits" } }
+            fail remote_fault(remote, ran.stderr)
+        }
+    }
+    let _ = git(dir, [], ["update-ref", "refs/heads/${branch}", sha.clone()])?
+}
+
+/// The commit that a branch of the cache is at, or `.None` when there's no such branch.
+priv fn find_head(dir: str, branch: str) -> Option<str> needs { Git } fails { RepoError } {
+    check_branch(branch)?
+    let sha = git(dir, [], ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/${branch}"])?
+    // The pattern also finds what's below it, such as `fix/two` for `fix`.
+    for line in sha.lines() { if line.ends_with(" refs/heads/${branch}") { return .Some(line.split(" ")[0].clone()) } }
+    .None
+}
+
+/// The newest commit of a branch, as of the last `fetch`.
+pub fn head_of(cache_dir: str, branch: str) -> CommitInfo needs { Git } fails { RepoError } {
+    commit_at(cache_dir, find_head(cache_dir, branch)? ?? fail .NotFound { what: "branch '${branch}'" }, branch)?
+}
+
+priv fn commit_at(dir: str, sha: str, branch: str) -> CommitInfo needs { Git } fails { RepoError } {
+    check_sha(sha)?
+    let said = git(dir, [], ["log", "-1", "--no-show-signature", "--format=%H%x00%T%x00%an <%ae>%x00%B", sha.clone(), "--"])?
+    let parts = said.split("\0")
+    if parts.len() != 4 { fail .Git { message: "can't read commit ${sha}" } }
+    CommitInfo { sha: parts[0].clone(), tree_sha: parts[1].clone(), branch: branch.clone(), author: parts[2].clone(), message: parts[3].trim() }
+}
+
+priv fn has_commit(dir: str, sha: str) -> bool needs { Git } fails { RepoError } {
+    run_git(git_command(dir, .None, [], ["cat-file", "-e", "${sha}^{tree}"], LOCAL_MS), "cat-file")?.is_ok
+}
+
+/// All files and folders of a commit or tree, sorted by path. Submodules are left out, as their files are elsewhere.
+pub fn read_tree(repo: RepoSpec, cache_dir: str, commit_sha: str) -> Vec<TreeEntry> needs { Git } fails { RepoError } {
+    check_sha(commit_sha)?
+    if !has_commit(cache_dir, commit_sha)? { fail .NotFound { what: "commit ${commit_sha} in ${repo.owner}/${repo.name}" } }
+    let listed = git(cache_dir, [], ["ls-tree", "-r", "-t", "-z", "--long", "--full-tree", commit_sha.clone()])?
+    let out: Vec<TreeEntry> = []
+    for line in listed.split("\0") {
+        // `<mode> <type> <id> <size>\t<path>`, with `-` for the size of a folder.
+        let tab = line.find("\t") ?? continue
+        let about: str = line[0..tab].clone()
+        let parts = [p.clone() for p in about.split(" ") if !p.is_empty()]
+        if parts.len() != 4 || parts[1] == "commit" { continue }
+        out.push(TreeEntry { path: line[tab + 1..line.len()].clone(), blob_sha: parts[2].clone(), size: std.text.parse_u64(parts[3]) ?? 0, is_dir: parts[1] == "tree" })
+    }
+    out
+}
+
+/// The text of a file at a commit or tree. A link is followed inside the tree, and refused when it leads out.
+pub fn read_file(repo: RepoSpec, cache_dir: str, commit_sha: str, path: str) -> str needs { Git } fails { RepoError } {
+    check_sha(commit_sha)?
+    check_path(path)?
+    let got = git_with_input(cache_dir, [], ["cat-file", "--batch", "--follow-symlinks"], std.bytes.of_str("${commit_sha}:${path}\n"), MAX_FILE + 200)?
+    // `<id> blob <size>`, then the file. For anything else, the first word or the last says what's wrong.
+    let end = got.find_index({ b => b == '\n' }) ?? fail .Git { message: "can't read ${path}" }
+    let head = std.text.from_utf8_lossy(got.view_of()[0..end].to_vec()).split(" ")
+    if head[0] == "symlink" { fail .Invalid { reason: "'${path}' is a link that leads out of the repo" } }
+    if head.len() != 3 || head[1] != "blob" { fail .NotFound { what: "file '${path}' in ${repo.owner}/${repo.name} at ${commit_sha}" } }
+    let size = std.text.parse_u64(head[2]) ?? 0
+    if size > MAX_FILE { fail .TooLarge { path: path.clone() } }
+    if got.len() < end + 1 + size { fail .Git { message: "can't read all of ${path}" } }
+    let text = std.text.from_utf8_slice(got.view_of()[end + 1..end + 1 + size]) catch { _ => fail .NotText { path: path.clone() } }
+    if text.contains("\0") { fail .NotText { path: path.clone() } }
+    text
+}
+
+/// Writes a commit into the cache, with `changes` on top of `parent`, and gives its id. No branch has it yet.
+/// The first commit of a repo has `""` for a parent.
+priv fn write_commit(dir: str, parent: str, author: Author, message: str, changes: Vec<FileChange>) -> str needs { Git, std.sys.Random } fails { RepoError } {
+    // An index of its own, so that nothing is checked out.
+    let index = std.path.join(dir, "index-${random_name()?}")
+    defer { let _ = try std.sys.Fs.remove(index) }
+    let vars: Vec<str> = ["GIT_INDEX_FILE=${index}"]
+    let _ = git(dir, vars, ["read-tree", if parent.is_empty() { "--empty" } else { parent.clone() }])?
+    let before = git(dir, vars, ["write-tree"])?.trim()
+
+    // Mode 0 takes a file out of the index.
+    let gone = std.text.join(["0 ${NO_ID}\t${c.path}\0" for c in changes if c.content is .None], "")
+    if !gone.is_empty() { let _ = git_with_input(dir, vars, ["update-index", "-z", "--index-info"], std.bytes.of_str(gone), 1000)? }
+    let words: Vec<str> = ["update-index", "--add"]
+    for change in changes {
+        let .Some(text) = change.content else { continue }
+        let blob = std.text.from_utf8_lossy(git_with_input(dir, [], ["hash-object", "-w", "--stdin"], std.bytes.of_str(text), 1000)?).trim()
+        // A script stays executable.
+        let mode = if git(dir, vars, ["ls-files", "--stage", "--", change.path.clone()])?.starts_with("100755 ") { "100755" } else { "100644" }
+        words.push("--cacheinfo")
+        words.push("${mode},${blob},${change.path}")
+    }
+    // Git refuses a file where a folder is, and the other way round.
+    if words.len() > 2 { let _ = git(dir, vars, words)? }
+
+    let tree = git(dir, vars, ["write-tree"])?.trim()
+    if tree == before { fail .NothingChanged }
+    commit_tree(dir, tree, if parent.is_empty() { [] } else { [parent.clone()] }, author, message)?
+}
+
+priv fn commit_tree(dir: str, tree: str, parents: Vec<str>, author: Author, message: str) -> str needs { Git } fails { RepoError } {
+    let words: Vec<str> = ["commit-tree", tree.clone()]
+    for parent in parents { words.push("-p"); words.push(parent.clone()) }
+    words.push("-m")
+    words.push(message.clone())
+    git(dir, ["GIT_AUTHOR_NAME=${author.name}", "GIT_AUTHOR_EMAIL=${author.email}", "GIT_COMMITTER_NAME=${author.name}", "GIT_COMMITTER_EMAIL=${author.email}"], words)?.trim()
+}
+
+/// Whether `commit` is in the history of `of`.
+priv fn is_ancestor(dir: str, commit: str, of: str) -> bool needs { Git } fails { RepoError } {
+    let ran = run_git(git_command(dir, .None, [], ["merge-base", "--is-ancestor", commit.clone(), of.clone()], LOCAL_MS), "merge-base")?
+    if !ran.is_ok && ran.code != 1 { fail .Git { message: ran.stderr } }
+    ran.is_ok
+}
+
+/// A pull request on a host that has none of its own: the branch as it is now.
+priv fn propose_branch(remote: Remote, dir: str, branch: str, base: str, title: str) -> PullRequest needs { Git } fails { RepoError } {
+    fetch_all(remote, dir)?
+    let (head, onto) = (head_of(dir, branch)?.sha, head_of(dir, base)?.sha)
+    if is_ancestor(dir, head, onto)? { fail .NothingChanged }
+    PullRequest { number: branch.clone(), branch: branch.clone(), base: base.clone(), title: title.clone(), head_sha: head, status: "open" }
+}
+
+/// Moves the base to the branch when it can, and otherwise makes a merge commit.
+priv fn merge_branch(remote: Remote, dir: str, pr: PullRequest, author: Author) -> CommitInfo needs { Git } fails { RepoError } {
+    fetch_all(remote, dir)?
+    if head_of(dir, pr.branch)?.sha != pr.head_sha { fail .Conflict { reason: "'${pr.branch}' has newer commits than this pull request" } }
+    let onto = head_of(dir, pr.base)?.sha
+    if is_ancestor(dir, pr.head_sha, onto)? { fail .NothingChanged }
+    let sha = if is_ancestor(dir, onto, pr.head_sha)? { pr.head_sha.clone() } else {
+        let ran = run_git(git_command(dir, .None, [], ["merge-tree", "--write-tree", "--no-messages", "--name-only", onto.clone(), pr.head_sha.clone()], LOCAL_MS), "merge-tree")?
+        let lines = std.text.from_utf8_lossy(ran.stdout).lines()
+        if ran.code == 1 { fail .Conflict { reason: "'${pr.branch}' and '${pr.base}' changed the same lines in ${std.text.join([l.clone() for l in lines[1..lines.len()] if !l.is_empty()], ", ")}" } }
+        if !ran.is_ok { fail .Git { message: ran.stderr } }
+        commit_tree(dir, lines[0], [onto.clone(), pr.head_sha.clone()], author, "Merge branch '${pr.branch}' into ${pr.base}\n\n${pr.title}")?
+    }
+    push(remote, dir, sha, pr.base, onto)?
+    commit_at(dir, sha, pr.base)?
+}

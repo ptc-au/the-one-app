@@ -1,0 +1,48 @@
+namespace one.core.federation
+
+/// Whether `path` matches at least one of `patterns`.
+pub fn matches_any(patterns: Vec<str>, path: str) -> bool { patterns.any({ p => matches(p, path) }) }
+
+/// Whether `pattern` matches all of `path`: `home.toml` only itself, `widgets/*` what is right in `widgets`, and `apps/**` all
+/// that is below `apps`, however deep. `**` in the middle may also stand for no folder. Case counts.
+///
+/// A path that could lead out of its repo matches nothing.
+pub fn matches(pattern: str, path: str) -> bool {
+    let names = path.split("/")
+    if names.any({ n => n.is_empty() || n == "." || n == ".." }) { return false }
+    let parts = pattern.split("/")
+    // `is_match[j]` says whether the parts so far match the first `j` names. This way no pattern takes long.
+    let is_match = [j == 0 for j in 0..names.len() + 1]
+    for i in 0..parts.len() {
+        let next = [false for _ in 0..names.len() + 1]
+        if parts[i] == "**" {
+            // At the end it needs at least one name, so `apps/**` isn't `apps` itself.
+            let least: u64 = if i + 1 == parts.len() { 1 } else { 0 }
+            let is_open = false
+            for j in 0..names.len() + 1 {
+                if j >= least && is_match[j - least] { is_open = true }
+                next[j] = is_open
+            }
+        } else {
+            for j in 0..names.len() { next[j + 1] = is_match[j] && matches_name(parts[i], names[j]) }
+        }
+        is_match = next
+    }
+    is_match[names.len()]
+}
+
+/// The same for one name, where `*` is any text.
+priv fn matches_name(pattern: str, name: str) -> bool {
+    let pieces = pattern.split("*")
+    if pieces.len() == 1 { return pattern == name }
+    let (first, last) = (pieces[0].clone(), pieces[pieces.len() - 1].clone())
+    if name.len() < first.len() + last.len() || !name.starts_with(first) || !name.ends_with(last) { return false }
+    // Each piece in between goes to the first place that's left for it.
+    let at = first.len()
+    for piece in pieces[1..pieces.len() - 1] {
+        if piece.is_empty() { continue }
+        let found = name.find_from(piece, at) ?? return false
+        at = found + piece.len()
+    }
+    at + last.len() <= name.len()
+}

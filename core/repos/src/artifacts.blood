@@ -1,0 +1,85 @@
+namespace one.core.repos
+
+// Cloudflare Artifacts: git over HTTPS, its REST API for new repos and tokens, and a Cloudflare Queue that says what was pushed.
+// https://developers.cloudflare.com/artifacts/api/rest-api/ and https://developers.cloudflare.com/queues/configuration/pull-consumers/
+
+/// How long the token for one git command lasts, in seconds.
+priv const GIT_TOKEN_S: u64 = 900
+/// How long the queue keeps a message from others while we fetch what it's about.
+priv const LEASE_MS: u64 = 600_000
+priv const MAX_MESSAGES: u64 = 100
+
+/// A message of the queue that says somebody pushed to `repo`. For any other message, `repo` is `""`.
+priv struct QueuedPush { lease: str, repo: str }
+
+priv fn CloudflareAccess.git_root(a: CloudflareAccess) -> str { if a.git.is_empty() { "https://${a.account_id}.artifacts.cloudflare.net" } else { a.git.clone() } }
+
+priv fn CloudflareAccess.artifacts(a: CloudflareAccess) -> str { "${a.api}/accounts/${a.account_id}/artifacts/namespaces/${a.artifacts_namespace}" }
+
+/// Cloudflare wraps every answer as `{ result, success, errors: [{ code, message }] }`.
+priv fn ask_cloudflare(access: CloudflareAccess, method: http.Method, url: str, body: str) -> Answer needs { http.Client } fails { RepoError } {
+    let ask = http.ClientRequest.new(method, url)
+    let answer = call_api(if body.is_empty() { ask } else { ask.with_json_body(body) }, access.token)?
+    if is_success(answer) { return answer }
+    let reasons = [text_at(e, ["message"]) for e in items_at(answer.body, ["errors"])]
+    if answer.status == 404 { fail .NotFound { what: "such thing on Cloudflare" } }
+    fail .Api { status: answer.status, message: if reasons.is_empty() { "Cloudflare refused" } else { std.text.join(reasons, ", ") } }
+}
+
+/// What Artifacts calls the repo, by its remote: `<git_root>/git/<namespace>/<name>.git`.
+priv fn artifact_name(repo: RepoSpec) -> str fails { RepoError } {
+    let parts = repo.remote.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if !last.ends_with(".git") || last.len() < 5 { fail .Invalid { reason: "'${repo.remote}' isn't a remote on Artifacts" } }
+    last[0..last.len() - 4].clone()
+}
+
+priv fn create_on_artifacts(repo: RepoSpec) -> RepoSpec needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.cloudflare()?
+    let name = "${repo.owner}.${repo.name}"
+    let made = ask_cloudflare(access, .Post, "${access.artifacts()}/repos", "{\"name\":${quoted(name)},\"default_branch\":${quoted(repo.default_branch)}}") catch {
+        e => {
+            // Cloudflare doesn't say how it refuses a name that's taken.
+            if (try ask_cloudflare(access, .Get, "${access.artifacts()}/repos/${name}", "")) is .Ok(_) { fail .AlreadyExists { name: "${repo.owner}/${repo.name}" } }
+            fail e
+        },
+    }
+    RepoSpec { remote: need_text(made, ["result", "remote"])?, ..repo.clone() }
+}
+
+/// The remote, with a new token that only works for this repo.
+priv fn artifacts_remote(repo: RepoSpec, use: RemoteUse) -> Remote needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.cloudflare()?
+    check_remote_url(repo.remote, "${access.git_root()}/git/${access.artifacts_namespace}")?
+    let scope = match use { .Read => "read", .Write => "write" }
+    let made = ask_cloudflare(access, .Post, "${access.artifacts()}/tokens", "{\"repo\":${quoted(artifact_name(repo)?)},\"scope\":\"${scope}\",\"ttl\":${GIT_TOKEN_S}}")?
+    Remote { url: repo.remote.clone(), is_local: false, auth: "Bearer ${need_text(made, ["result", "plaintext"])?}" }
+}
+
+priv fn CloudflareAccess.messages(a: CloudflareAccess) -> str { "${a.api}/accounts/${a.account_id}/queues/${a.queue_id}/messages" }
+
+/// Takes what's in the queue. Whatever isn't acknowledged within `LEASE_MS` comes again.
+priv fn pull_pushes() -> Vec<QueuedPush> needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.cloudflare()?
+    let got = ask_cloudflare(access, .Post, "${access.messages()}/pull", "{\"batch_size\":${MAX_MESSAGES},\"visibility_timeout_ms\":${LEASE_MS}}")?
+    let out: Vec<QueuedPush> = []
+    for m in items_at(got.body, ["result", "messages"]) {
+        let event = event_in(m)
+        let is_push = text_at(event, ["type"]) == "cf.artifacts.repo.pushed" && text_at(event, ["source", "namespace"]) == access.artifacts_namespace
+        out.push(QueuedPush { lease: text_at(m, ["lease_id"]), repo: if is_push { text_at(event, ["source", "repoName"]) } else { "" } })
+    }
+    out
+}
+
+/// The event in a message's `body`. A queue gives JSON as base64, but text as it is.
+priv fn event_in(message: std.json.Value) -> std.json.Value {
+    let body = text_at(message, ["body"])
+    if (try std.json.Value.parse(body)) is .Ok(v) && v.is_object() { return v }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard) ?? []
+    std.json.Value.parse_bytes(bytes) ?? std.json.object().finish()
+}
+
+priv fn ack_pushes(leases: Vec<str>) needs { http.Client, HostKeys } fails { RepoError } {
+    let access = HostKeys.cloudflare()?
+    let _ = ask_cloudflare(access, .Post, "${access.messages()}/ack", "{\"acks\":[${std.text.join(["{\"lease_id\":${quoted(l)}}" for l in leases], ",")}],\"retries\":[]}")?
+}

@@ -1,0 +1,220 @@
+/// Merges the Plugins attached to a person and to their Groups into one view.
+///
+/// Each Plugin is a git repo, pinned to one commit. Which files count is up to `PathRule`s, which come from plugins: nothing
+/// here knows what a file means. Nothing is stored, so a preview is a second view beside the live one.
+namespace one.core.federation
+
+/// The Group that holds what a person attached for themselves. It always comes first.
+pub const YOU: str = "You"
+/// The `error` of a Plugin whose pinned commit nobody signed yet. A signed pin of the same Plugin keeps working beside it.
+pub const UPDATE_READY: str = "Update ready"
+
+/// A Plugin attached to a Group, at one commit.
+@derive(std.Eq, std.Show)
+pub struct PluginPin {
+    pub group: str,
+    pub owner: str,
+    pub repo: str,
+    pub branch: str,
+    pub commit_sha: str,
+    pub tree_sha: str,
+    /// Who signed `statement`, and their signature in hex.
+    pub signer: str,
+    pub signature: str,
+    /// Whether the signature was checked. Set it with `verified`.
+    pub signed: bool,
+    /// Whether this person may only look at the Plugin's files.
+    pub read_only: bool,
+}
+
+/// Which files a plugin reads, as paths where `*` stands for any part of one name and `**` for any number of folders.
+@derive(std.Eq, std.Show)
+pub struct PathRule {
+    pub plugin_id: str,
+    pub patterns: Vec<str>,
+}
+
+/// A file as its loader gives it.
+@derive(std.Eq, std.Show)
+pub struct SourceFile {
+    pub path: str,
+    pub content: str,
+}
+
+/// Why a Plugin can't be loaded.
+@derive(std.Eq, std.Show)
+pub struct LoadError { pub message: str }
+
+@derive(std.Eq, std.Show)
+pub struct MatchedFile {
+    pub owner: str,
+    pub repo: str,
+    pub group: str,
+    pub path: str,
+    /// `<owner>/<repo>:<path>`. A Plugin attached to two Groups has the same ids in both, so `group` belongs to the key.
+    pub item_id: str,
+    /// Whose rule matched.
+    pub plugin_id: str,
+    pub content: str,
+    pub read_only: bool,
+}
+
+@derive(std.Eq, std.Show)
+pub struct PluginFault {
+    pub group: str,
+    pub owner: str,
+    pub repo: str,
+    pub error: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct FederatedView {
+    pub user_id: str,
+    pub groups: Vec<str>,
+    pub files: Vec<MatchedFile>,
+    /// The Plugins that aren't in `files`, or not at their newest commit, and why.
+    pub faults: Vec<PluginFault>,
+    /// The same for two views of one person when their files and faults are the same.
+    pub revision: str,
+}
+
+/// Another commit to show in place of the one that a Group has.
+@derive(std.Eq, std.Show)
+pub struct Preview {
+    pub group: str,
+    pub owner: str,
+    pub repo: str,
+    pub branch: str,
+    pub commit_sha: str,
+    pub tree_sha: str,
+}
+
+/// There's no such Plugin to preview.
+@derive(std.Eq, std.Show)
+pub struct NotAttached { pub group: str, pub owner: str, pub repo: str }
+
+/// The id of something in a Plugin. Fails unless `owner` and `repo` are plain names, as `a/b` and `c` would otherwise get the
+/// same id as `a` and `b/c`.
+pub fn item_id(owner: str, repo: str, item: str) -> str fails { LoadError } {
+    for name in [owner.clone(), repo.clone()] {
+        if name.is_empty() || name.contains("/") || name.contains(":") || std.bytes.of_str(name).any({ b => b <= ' ' || b == 0x7f }) { fail LoadError { message: "'${name}' can't be the name of an owner or a repo" } }
+    }
+    "${owner}/${repo}:${item}"
+}
+
+/// What a pin's signer signs. A signature for one Group, repo, branch or commit is no good for another.
+pub fn PluginPin.statement(pin: PluginPin) -> str {
+    "one.core.federation.pin.v1 ${std.json.encode<Vec<str>>([pin.group.clone(), pin.owner.clone(), pin.repo.clone(), pin.branch.clone(), pin.commit_sha.clone(), pin.tree_sha.clone()])}"
+}
+
+/// The pin with `signed` set to whether its signature is by `public_key`, in hex. The caller looks up the key of `signer`, and
+/// whether they may sign for the Group.
+pub fn PluginPin.verified(pin: PluginPin, public_key: str) -> PluginPin needs { one.core.crypto.Sodium } {
+    let is_signed = !pin.signer.is_empty() && one.core.crypto.verify_detached_hex(public_key, std.bytes.of_str(pin.statement()), pin.signature)
+    PluginPin { signed: is_signed, ..pin.clone() }
+}
+
+/// Merges `pins`, which are all those of `YOU` and of the Groups that the person is in.
+///
+/// `loader` gets a pin and all patterns, and gives the files that match any of them at the pin's commit; others it gives are
+/// left out. A Plugin that it fails for adds a fault and no files, and the others load as usual. An unsigned pin is never
+/// loaded.
+pub fn federate(
+    user_id: str, pins: Vec<PluginPin>, rules: Vec<PathRule>, loader: (PluginPin, Vec<str>) -> Result<Vec<SourceFile>, LoadError>,
+) -> FederatedView {
+    merge(user_id, pins, .None, rules, loader)
+}
+
+/// The same with one Plugin at another commit, for the person who asked to see it. That commit needs no signature, and all
+/// other pins still do. Whether the files are `read_only` stays as it is.
+pub fn federate_preview(
+    user_id: str, pins: Vec<PluginPin>, preview: Preview, rules: Vec<PathRule>, loader: (PluginPin, Vec<str>) -> Result<Vec<SourceFile>, LoadError>,
+) -> FederatedView fails { NotAttached } {
+    if !pins.any({ p => preview.is_of(p) }) { fail NotAttached { group: preview.group.clone(), owner: preview.owner.clone(), repo: preview.repo.clone() } }
+    merge(user_id, pins, .Some(preview.clone()), rules, loader)
+}
+
+fn Preview.is_of(v: Preview, pin: PluginPin) -> bool { v.group == pin.group && v.owner == pin.owner && v.repo == pin.repo }
+
+priv fn merge(
+    user_id: str, pins: Vec<PluginPin>, preview: Option<Preview>, rules: Vec<PathRule>, loader: (PluginPin, Vec<str>) -> Result<Vec<SourceFile>, LoadError>,
+) -> FederatedView {
+    let patterns: Vec<str> = []
+    for rule in rules { for p in rule.patterns { if !patterns.contains(p) { patterns.push(p.clone()) } } }
+
+    let view = FederatedView { user_id: user_id.clone(), groups: [], files: [], faults: [], revision: "" }
+    let loaded: Set<str> = Set.new()
+    for pin in in_order(pins) {
+        if !view.groups.contains(pin.group) { view.groups.push(pin.group.clone()) }
+        let key = std.json.encode<Vec<str>>([pin.group.clone(), pin.owner.clone(), pin.repo.clone()])
+        let shown = pin.clone()
+        let may_load = pin.signed && !pin.signer.is_empty() && !pin.signature.is_empty()
+        if preview is .Some(v) && v.is_of(pin) {
+            // One preview stands for every pin of the Plugin.
+            if loaded.contains(key) { continue }
+            shown = PluginPin { branch: v.branch.clone(), commit_sha: v.commit_sha.clone(), tree_sha: v.tree_sha.clone(), signer: "", signature: "", signed: false, ..shown }
+            may_load = true
+        }
+        let found = try {
+            if !may_load { fail LoadError { message: UPDATE_READY } }
+            if loaded.contains(key) { fail LoadError { message: "this Plugin is attached to ${pin.group} twice" } }
+            let _ = loaded.insert(key.clone())
+            let _ = item_id(shown.owner, shown.repo, "")?
+            match loader(shown, patterns) {
+                .Ok(files) => matched(shown, rules, files)?,
+                .Err(e) => fail e.clone(),
+            }
+        } catch {
+            LoadError { message } => {
+                view.faults.push(PluginFault { group: pin.group.clone(), owner: pin.owner.clone(), repo: pin.repo.clone(), error: message })
+                continue
+            },
+        }
+        view.files.append_move(move found)
+    }
+    view.revision = revision_of(view)
+    view
+}
+
+/// `YOU` first, then the Groups, owners and repos by name. A signed pin comes before an unsigned one of the same Plugin.
+priv fn in_order(pins: Vec<PluginPin>) -> Vec<PluginPin> {
+    let out = pins.clone()
+    out.sort_by({ (a: PluginPin, b: PluginPin) -> std.Ordering =>
+        let (first, second) = (sort_key(a), sort_key(b))
+        first.cmp(second)
+    })
+    out
+}
+
+/// A zero byte sorts before all that names can have.
+priv fn sort_key(p: PluginPin) -> str {
+    "${if p.group == YOU { "0" } else { "1" }}\0${p.group}\0${p.owner}\0${p.repo}\0${if p.signed { "0" } else { "1" }}\0${p.commit_sha}"
+}
+
+/// The files that some rule wants, by path, and by the order of the rules for a file that several want.
+priv fn matched(pin: PluginPin, rules: Vec<PathRule>, files: Vec<SourceFile>) -> Vec<MatchedFile> fails { LoadError } {
+    let sorted = files.clone()
+    sorted.sort_by({ (a: SourceFile, b: SourceFile) -> std.Ordering => a.path.cmp(b.path) })
+    let out: Vec<MatchedFile> = []
+    for i in 0..sorted.len() {
+        let file = sorted[i].clone()
+        if i > 0 && sorted[i - 1].path == file.path { fail LoadError { message: "'${file.path}' is there twice" } }
+        for rule in rules {
+            if !matches_any(rule.patterns, file.path) { continue }
+            out.push(MatchedFile {
+                owner: pin.owner.clone(), repo: pin.repo.clone(), group: pin.group.clone(), path: file.path.clone(), item_id: item_id(pin.owner, pin.repo, file.path)?,
+                plugin_id: rule.plugin_id.clone(), content: file.content.clone(), read_only: pin.read_only,
+            })
+        }
+    }
+    out
+}
+
+priv fn revision_of(view: FederatedView) -> str {
+    let parts: Vec<str> = [view.user_id.clone()]
+    for g in view.groups { parts.push(g.clone()) }
+    for f in view.files { for part in [f.group.clone(), f.item_id.clone(), f.plugin_id.clone(), "${f.read_only}", f.content.clone()] { parts.push(part.clone()) } }
+    for f in view.faults { for part in [f.group.clone(), f.owner.clone(), f.repo.clone(), f.error.clone()] { parts.push(part.clone()) } }
+    // With each length in front, no two lists give the same text.
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(["${p.len()}:${p}" for p in parts], ""))))
+}
