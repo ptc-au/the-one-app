@@ -2588,7 +2588,7 @@ priv fn first_counter(root: str, things: str) -> Counters needs { Base, http.Cli
 priv fn make_older(root: str, made_later: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let server = open_db("${root}/data/${SERVER_DB_FILE}")?
     defer bsqlite.Database.close(move server)
-    let _ = server.exec("DROP TABLE seeded_things")?
+    let _ = server.exec("DROP TABLE seeded_things; PRAGMA user_version = 0")?
     let db = open_db("${root}/data/${one.core.store.DB_FILE}")?
     defer bsqlite.Database.close(move db)
     for id in made_later { let _ = db.exec_params("UPDATE things SET created_at = created_at + 3600000 WHERE id = ?", [text(id)])? }

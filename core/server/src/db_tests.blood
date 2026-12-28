@@ -1,0 +1,64 @@
+namespace one.core.server
+
+priv fn version_of(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_cell(db.query("PRAGMA user_version")?.rows[0], 0) }
+
+test "a server database from before versions becomes version 1 with all its rows, and a newer one is refused" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), SERVER_DB_FILE)
+        {
+            // Every build before versions made these tables, and left the version at 0.
+            let old = open_db(path)?
+            defer bsqlite.Database.close(move old)
+            for sql in SERVER_SCHEMA { let _ = old.exec(sql)? }
+            let _ = old.exec("INSERT INTO passkeys VALUES('c', 'u', 'k', 3, 'r', 1); INSERT INTO plugin_kv VALUES('p', 'k', '1');
+                INSERT INTO transcript VALUES('t', 1, 'user', '{}', 'mac', 'h');
+                INSERT INTO thread_messages VALUES(7, 't', 1, 'user', '{}', 'u', '', 0, 2, 1, 5, 2)")?
+            assert version_of(mut old)? == 0
+        }
+        for _ in 0..2 {
+            let db = open_server_db(tmp.path())?
+            defer bsqlite.Database.close(move db)
+            assert version_of(mut db)? == 1 && SERVER_SCHEMA_VERSION == 1
+            for table in ["passkeys", "plugin_kv", "transcript", "thread_messages"] { assert int_cell(db.query("SELECT count(*) FROM ${table}")?.rows[0], 0) == 1 }
+            let kept = db.query("SELECT handed_at, tries FROM thread_messages WHERE id = 7")?.rows
+            assert int_cell(kept[0], 0) == 5 && int_cell(kept[0], 1) == 2
+        }
+        assert !std.sys.Fs.exists(std.path.join(tmp.path(), one.core.store.BACKUPS_DIR))?
+        {
+            let db = open_db(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("PRAGMA user_version = 99")?
+        }
+        let refused = try {
+            bsqlite.Database.close(open_server_db(tmp.path())?)
+            false
+        } catch {
+            one.core.store.StoreError.TooNew => true,
+            e => fail e,
+        }
+        assert refused
+    }
+}
+
+test "a server database with a version is backed up before the next one" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let backups = std.path.join(tmp.path(), one.core.store.BACKUPS_DIR)
+        let db = open_server_db(tmp.path())?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("INSERT INTO plugin_kv VALUES('p', 'k', '1')")?
+        assert !std.sys.Fs.exists(backups)?
+        for _ in 0..2 { migrate_server_db(mut db, tmp.path(), SERVER_SCHEMA_VERSION + 1)? }
+        assert version_of(mut db)? == SERVER_SCHEMA_VERSION + 1
+
+        let files = std.sys.Fs.list(backups)?
+        assert files.len() == 1 && files[0].name.starts_with("server-v${SERVER_SCHEMA_VERSION}-")
+        let copy = bsqlite.Database.open(std.path.join(backups, files[0].name))?
+        defer bsqlite.Database.close(move copy)
+        assert cell(copy.query("PRAGMA integrity_check")?.rows[0], 0) == "ok" && version_of(mut copy)? == SERVER_SCHEMA_VERSION
+        assert copy.query("SELECT 1 FROM plugin_kv")?.rows.len() == 1
+    }
+}

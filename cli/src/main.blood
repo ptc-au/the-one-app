@@ -48,6 +48,11 @@ Accounts
   one connect google [--open]       Sign in to Google, and open the page with --open
       --client-id ID  --client-secret SECRET
 
+Backups
+  one backup                        Copy a server's databases, also while it runs, and check the copies
+      --data-dir DIR                The server's data folder
+      --out DIR                     Where to, instead of backups/<time> in the data folder
+
 Moving
   one import-v1 [--dry-run]         Copy the board, AGENTS.md and skills from the first version
       --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
@@ -122,6 +127,7 @@ priv fn commands() -> Vec<Command> {
         Command { name: "thread approve", most: 2, values: "device-dir", switches: "deny" },
         Command { name: "thread answer", most: 3, values: "device-dir" },
         Command { name: "mcp" },
+        Command { name: "backup", values: "data-dir out" },
         Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
         Command { name: "import-v1", values: "device-dir v1-bin workspace board-id", switches: "dry-run" },
@@ -167,6 +173,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
             return
         },
         "device sign-helpers" => return sign_own_helpers(a)?,
+        "backup" => return back_up(a)?,
         _ => if name == "device" { a.check_device_server()? },
     }
     // `Args.server_url` makes sure that plain http stays on this computer or inside Tailscale.

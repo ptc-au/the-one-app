@@ -64,12 +64,13 @@ pub fn Store.total_changes(s: Store) -> i64 { s.db.total_changes() }
 
 pub fn Store.data_dir(s: Store) -> str { s.data_dir.clone() }
 
-priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+priv fn migrate(mut s: Store) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     // A table, not `PRAGMA user_version`: bsqlite can't read a pragma as a row.
     let made = !select(mut s, "SELECT 1 FROM sqlite_schema WHERE name = 'schema_version'", [])?.is_empty()
     let version = if made { int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) } else { 0i64 }
     if version == SCHEMA_VERSION { return }
     if version > SCHEMA_VERSION { fail .TooNew }
+    if version > 0 { back_up_before_migration(mut s.db, s.data_dir, "one", version)? }
     begin(mut s)?
     errdefer rollback(mut s)
     if version == 0 {

@@ -41,19 +41,46 @@ priv fn is_hash(text: str) -> bool { text.len() == 64 && std.enc.is_lower_hex(te
 
 priv fn blob_path(s: Store, hash: str) -> str { std.path.join(std.path.join(s.data_dir, "blobs"), hash) }
 
+/// The folder in a data folder that backups go in.
+pub const BACKUPS_DIR: str = "backups"
+
+/// The time now in UTC for a file name, such as `2026-12-28T143000Z`.
+pub fn backup_stamp() -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    std.time.format_rfc3339(std.time.Timestamp { ns: ns - ns % 1_000_000_000 }).replace(":", "")
+}
+
 /// Copies the database to `dest_path` as one complete SQLite file. `dest_path` gets the whole
 /// snapshot or is not touched. Blobs are not included.
 pub fn Store.snapshot_db(mut s: Store, dest_path: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    snapshot_open(mut s.db, std.path.join(s.data_dir, DB_FILE), dest_path)?
+}
+
+/// Like `Store.snapshot_db`, for any SQLite file. It never migrates the file, so it's safe on one that a running server
+/// of another version uses.
+pub fn snapshot_file(path: str, dest_path: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    if !(std.sys.Fs.exists(path) ?? fail StoreError.Io) { fail .NotFound }
+    let db = try { bsqlite.Database.open_rw(path)? } catch { e => fail db_error(e, .None) }
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.seconds(5))
+    snapshot_open(mut db, path, dest_path)?
+}
+
+/// Copies `<data_dir>/<name>.sqlite`, open as `db`, to `backups/<name>-v<from>-<time>.sqlite` before its schema changes.
+pub fn back_up_before_migration(mut db: bsqlite.Database, data_dir: str, name: str, from: i64) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let dir = std.path.join(data_dir, BACKUPS_DIR)
+    make_private_dir(dir)?
+    snapshot_open(mut db, std.path.join(data_dir, "$name.sqlite"), std.path.join(dir, "$name-v$from-${backup_stamp()}.sqlite"))?
+}
+
+/// `db` is the open database in the file `path`. The copy has to pass `PRAGMA integrity_check` before it gets its name.
+priv fn snapshot_open(mut db: bsqlite.Database, path: str, dest_path: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
     let tmp = "$dest_path.${one.core.crypto.random_hex(8)}.tmp"
     defer remove_quiet(tmp)
     defer remove_quiet("$tmp-wal")
     defer remove_quiet("$tmp-shm")
-    copy_db_files(mut s, tmp)?
-    // Fold the log into the copy. Opening it also checks every page.
-    let db = try { bsqlite.Database.open_rw(tmp)? } catch { e => fail db_error(e, .None) }
-    let folded = try db.exec("PRAGMA journal_mode=DELETE")
-    bsqlite.Database.close(move db)
-    if folded is .Err(e) { fail db_error(e, .None) }
+    copy_db_files(mut db, path, tmp)?
+    if !(try { fold_and_check(tmp)? } catch { e => fail db_error(e, .None) }) { fail .Corrupt }
     try {
         let fd = std.sys.Fs.open(tmp, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -66,14 +93,22 @@ pub fn Store.snapshot_db(mut s: Store, dest_path: str) needs { std.sys.Fs, one.c
 
 /// Copies the database and its log while holding the write lock. No commit can land between the two
 /// copies, and pages a checkpoint moves meanwhile are still in the log.
-priv fn copy_db_files(mut s: Store, tmp: str) needs { std.sys.Fs } fails { StoreError } {
-    let main = std.path.join(s.data_dir, DB_FILE)
-    begin(mut s)?
-    defer rollback(mut s)
+priv fn copy_db_files(mut db: bsqlite.Database, path: str, tmp: str) needs { std.sys.Fs } fails { StoreError } {
+    try { let _ = db.exec("BEGIN IMMEDIATE")? } catch { e => fail db_error(e, .None) }
+    defer { let _ = try db.exec("ROLLBACK") }
     try {
-        let _ = std.sys.Fs.copy_file(main, tmp)?
-        if std.sys.Fs.exists("$main-wal")? { let _ = std.sys.Fs.copy_file("$main-wal", "$tmp-wal")? }
+        let _ = std.sys.Fs.copy_file(path, tmp)?
+        if std.sys.Fs.exists("$path-wal")? { let _ = std.sys.Fs.copy_file("$path-wal", "$tmp-wal")? }
     } catch { std.sys.IoError { .. } => fail StoreError.Io }
+}
+
+/// Folds the log into the copy, and says whether the copy is sound.
+priv fn fold_and_check(path: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=DELETE")?
+    let rows = db.query("PRAGMA integrity_check")?.rows
+    rows.len() == 1 && text_at(rows[0], 0) == "ok"
 }
 
 priv fn remove_quiet(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }

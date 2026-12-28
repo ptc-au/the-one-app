@@ -707,7 +707,8 @@ test "a database from before threads keeps its transcripts, messages, secrets an
                 INSERT INTO secret_requests VALUES('k', 'chat', 'Key', '[]', 1);
                 INSERT INTO transcript VALUES('chat', 1, 'user', '{}', 'mac', 'h');
                 INSERT INTO session_messages VALUES(7, 'chat', 1, 'user', '{}', 'u', '', 0, 1, 1, 0, 2);
-                INSERT INTO plugin_jobs VALUES('p', 'n', 'k', 5, '', '', '{}', '{\"thing_id\":\"t\",\"actor\":\"u\",\"is_agent\":true,\"session_id\":\"chat\",\"chain\":[\"thing/a\"]}');")?
+                INSERT INTO plugin_jobs VALUES('p', 'n', 'k', 5, '', '', '{}', '{\"thing_id\":\"t\",\"actor\":\"u\",\"is_agent\":true,\"session_id\":\"chat\",\"chain\":[\"thing/a\"]}');
+                PRAGMA user_version = 0;")?
         }
         for _ in 0..2 {
             let db = open_server_db(tmp.path())?

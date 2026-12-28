@@ -949,3 +949,60 @@ test "a workspace keeps its Home Screen pages until they are set again" {
         assert s.create_workspace(NewWorkspace { name: "new", kind: "folder", home_json: pages.clone() })?.home_json == pages
     }
 }
+
+test "an older database is backed up as it was before it changes, and a new or current one isn't" {
+    for version in [8i64, 9i64] {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+            let tmp = std.r#test.TempDir.with_prefix("one-store")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let dir = std.path.join(tmp.path(), "data")
+            let backups = std.path.join(dir, BACKUPS_DIR)
+            let old = Store.open(dir)?
+            let made = try {
+                let _ = root(mut old, "kept")?
+                script(mut old, "${NO_HOME} UPDATE schema_version SET version = $version;")?
+            }
+            Store.close(move old)
+            assert made is .Ok && !std.sys.Fs.exists(backups)?
+
+            // The second time it's current.
+            for _ in 0..2 {
+                let s = Store.open(dir)?
+                defer Store.close(move s)
+                assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == SCHEMA_VERSION
+                assert s.list_workspaces()?.len() == 1
+            }
+            let files = std.sys.Fs.list(backups)?
+            assert files.len() == 1 && files[0].name.starts_with("one-v$version-") && files[0].name.ends_with("Z.sqlite")
+            assert std.sys.Fs.stat(backups)?.mode & 0o077u16 == 0u16
+
+            let copy = bsqlite.Database.open(std.path.join(backups, files[0].name))?
+            defer bsqlite.Database.close(move copy)
+            assert text_at(copy.query("PRAGMA integrity_check")?.rows[0], 0) == "ok"
+            assert int_at(copy.query("SELECT version FROM schema_version")?.rows[0], 0) == version
+            assert text_at(copy.query("SELECT name FROM workspaces")?.rows[0], 0) == "kept"
+            assert !copy.query("SELECT * FROM workspaces LIMIT 0")?.columns.any({ c => c.name == "home_json" })
+        }
+    }
+}
+
+test "a database that can't be backed up isn't migrated" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let old = Store.open(dir)?
+        let made = try script(mut old, "${NO_HOME} UPDATE schema_version SET version = 9;")
+        Store.close(move old)
+        assert made is .Ok
+        // A file is in the way of the folder.
+        std.sys.Fs.write(std.path.join(dir, BACKUPS_DIR), b"")?
+        match try Store.open(dir) {
+            .Ok(s) => { Store.close(move s); assert false }
+            .Err(e) => { assert e == StoreError.Io }
+        }
+        let db = bsqlite.Database.open(std.path.join(dir, DB_FILE))?
+        defer bsqlite.Database.close(move db)
+        assert int_at(db.query("SELECT version FROM schema_version")?.rows[0], 0) == 9
+    }
+}

@@ -1,7 +1,11 @@
 namespace one.core.server
 
 // What the server keeps that `one.core.store` has no place for, in `<data_dir>/server.sqlite`.
-priv const SERVER_DB_FILE: str = "server.sqlite"
+pub const SERVER_DB_FILE: str = "server.sqlite"
+
+/// Goes up with each change to `SERVER_SCHEMA`, and `migrate_server_db` gets the step from the version before. It's in
+/// `PRAGMA user_version`. A database from before it had versions says 0, like a new one.
+priv const SERVER_SCHEMA_VERSION: i64 = 1
 
 priv const SERVER_SCHEMA: [str; 14] = [
     "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
@@ -47,9 +51,28 @@ priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock
     db
 }
 
-priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { bsqlite.Error, one.core.store.StoreError } {
     let db = open_db(std.path.join(data_dir, SERVER_DB_FILE))?
     errdefer bsqlite.Database.close(move db)
+    migrate_server_db(mut db, data_dir, SERVER_SCHEMA_VERSION)?
+    db
+}
+
+/// Brings the database to version `to`, all or nothing. Only tests give another `to` than `SERVER_SCHEMA_VERSION`.
+priv fn migrate_server_db(mut db: bsqlite.Database, data_dir: str, to: i64) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { bsqlite.Error, one.core.store.StoreError } {
+    let current = int_cell(db.query("PRAGMA user_version")?.rows[0], 0)
+    if current == to { return }
+    if current > to { fail one.core.store.StoreError.TooNew }
+    if current > 0 { one.core.store.back_up_before_migration(mut db, data_dir, "server", current)? }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.exec("ROLLBACK") }
+    if current < 1 { migrate_server_0_to_1(mut db)? }
+    let _ = db.exec("PRAGMA user_version = ${to}")?
+    let _ = db.exec("COMMIT")?
+}
+
+/// Makes the tables of a new database, or brings one from before versions up to date.
+priv fn migrate_server_0_to_1(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     name_threads(mut db)?
     for sql in SERVER_SCHEMA { let _ = db.exec(sql)? }
     // A database from before a device had to say it got a message. What is stuck in there may be days old, so it's given
@@ -60,15 +83,12 @@ priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, st
         let _ = db.exec("UPDATE thread_messages SET tries = ${MAX_TRIES} WHERE waiting = 2")?
     }
     let _ = db.exec("CREATE INDEX IF NOT EXISTS thread_messages_with_device ON thread_messages(waiting, handed_at)")?
-    db
 }
 
-/// Renames what a database from before threads calls sessions, once.
+/// Renames what a database from before threads calls sessions.
 priv fn name_threads(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let old = [cell(r, 0) for r in db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")?.rows]
     if !old.contains("session_messages") { return }
-    let _ = db.exec("BEGIN IMMEDIATE")?
-    errdefer { let _ = try db.exec("ROLLBACK") }
     for index in ["session_messages_by_session", "session_messages_with_device", "secret_requests_by_session"] { let _ = db.exec("DROP INDEX IF EXISTS ${index}")? }
     for table in ["session_messages", "transcript", "secret_requests"] {
         if old.contains(table) { let _ = db.exec("ALTER TABLE ${table} RENAME COLUMN session_id TO thread_id")? }
@@ -78,7 +98,6 @@ priv fn name_threads(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsql
         let _ = db.exec("UPDATE plugin_jobs SET scope_json = json_remove(json_set(scope_json, '$.thread_id', json_extract(scope_json, '$.session_id')), '$.session_id')
             WHERE json_extract(scope_json, '$.session_id') IS NOT NULL")?
     }
-    let _ = db.exec("COMMIT")?
 }
 
 pub fn Core.rows(mut c: Core, sql: str, params: [bsqlite.OwnedVal]) -> Vec<bsqlite.OutRow> needs { std.sys.Fs } fails { Fault } {

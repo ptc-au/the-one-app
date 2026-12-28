@@ -1,0 +1,31 @@
+namespace one.cli
+
+/// Copies the databases in a server's data folder, which a server may be using. It doesn't open them as a store: that would
+/// migrate them, and a running server may need the version they have.
+fn back_up(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
+    let names = [name.clone() for name in [one.core.store.DB_FILE, one.core.server.SERVER_DB_FILE] if is_there(std.path.join(data_dir, name))?]
+    if !has_word(names, one.core.store.DB_FILE) { fail Failure { message: "there is no ${one.core.store.DB_FILE} in ${data_dir}" } }
+    let usual = std.path.join(std.path.join(data_dir, one.core.store.BACKUPS_DIR), one.core.store.backup_stamp())
+    let out = full_path(a.get("out") ?? usual)?
+    // An older backup stays, and so does the server's own database when `--out` is its data folder.
+    for name in names { if is_there(std.path.join(out, name))? { fail Failure { message: "${out} already has a ${name}: choose another folder" } } }
+    // Only this user can read the copies, whatever folder they are in.
+    let _ = FileModes.umask(0o077)
+    make_private_dir(out)?
+    for name in names {
+        try { one.core.store.snapshot_file(std.path.join(data_dir, name), std.path.join(out, name))? } catch {
+            one.core.store.StoreError.Busy => fail Failure { message: "${name} is busy: try again" },
+            one.core.store.StoreError.Corrupt => fail Failure { message: "${name} is damaged, so it has no backup" },
+            e => fail Failure { message: "can't back up ${name} to ${out}: ${e}" },
+        }
+        // A copy has the mode of its source.
+        set_mode(std.path.join(out, name), 0o600)?
+    }
+    say("Backed up to ${out}")
+    for name in names { say("  ${name}: verified, integrity_check ok") }
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.exists(path) ?? fail Failure { message: "can't read ${path}" }
+}
