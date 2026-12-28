@@ -9,13 +9,14 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
     let word = up_to(v, 15.0, BAR_MOST)
     let out = v.measure_text("Cancel", font(v, word)) + 20.0
     v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: SIDE, top: 6.0, right: SIDE - 10.0, bottom: 6.0 } }) { mut v =>
-        field(a, mut v, "search", "Search", a.search, w - out + 10.0, .Search)
+        field(a, mut v, "search", if a.listing { LIBRARY.clone() } else { "Search" }, a.search, w - out + 10.0, .Search)
         v.stack("leave", ui.Box { w: px(out), h: px(TOUCH) }) { mut v =>
             press(mut v, "Cancel", ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .LeaveSearch)
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Cancel", T1, word) } }
         }
     }
     banners(a, mut v, false)
+    if a.listing { library_list(a, mut v, w); return }
     v.scroll("found", list_box(a)) { mut v =>
         let want = a.search.trim()
         if want.is_empty() {

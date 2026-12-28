@@ -4,7 +4,7 @@ namespace one.shell_ios
 
 /// Everything that can be opened, by a name for it.
 fn pages() -> Vec<str> {
-    ["home", "home-2", "library", "family", "locked", "edit", "edit-new", "add", "add-dock", "search", "found", "agent", "steps", "channels", "new-channel", "rename", "setup", "models", "approval", "question", "secret"
+    ["home", "home-2", "library", "library-many", "library-list", "category", "family", "locked", "edit", "edit-new", "add", "add-dock", "search", "found", "agent", "steps", "channels", "new-channel", "rename", "setup", "models", "approval", "question", "secret"
      "settings", "plugins", "plugin", "preview", "devices", "device", "secrets", "defaults", "groups", "connect", "networks", "server", "app", "welcome", "connecting", "offline"]
 }
 /// The phone with `page` open, `w` wide and with text of this size.
@@ -13,13 +13,14 @@ fn Host.at(page: str, w: i32, scale: str) -> Host needs { ui.WindowHost } {
         "agent" | "steps" | "channels" | "new-channel" | "rename" | "setup" | "models" => Host.agent()
         "approval" => Host.agent(both(rows_of(30))), "question" => Host.agent(asking())
         "secret" => Host.agent(waits("\"secret\":{\"id\":\"k1\",\"label\":\"Stripe key\",\"allow\":\"api.stripe.com\"}", "running"))
-        "welcome" | "connecting" | "offline" => Host.open(), _ => Host.ready()
+        "welcome" | "connecting" | "offline" => Host.open(), "library-many" | "library-list" | "category" => Host.ready("", many_apps()), _ => Host.ready()
     }
     if page != "welcome" && page != "connecting" && page != "offline" { assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS) && t.reads(GROUPS, AT_GROUPS) }
     assert t.world("{\"host\":{\"text_scale\":$scale,\"full_h\":760,\"home_h\":34}}")
     t.sized(w, 760)
     let steps: Vec<Msg> = match page {
-        "home-2" => [.TurnPage { on: true }], "library" => [.TurnPage { on: true }, .TurnPage { on: true }], "family" => [.Roll { on: true }], "locked" => [.Roll { on: false }]
+        "home-2" => [.TurnPage { on: true }], "library" | "library-many" => [.TurnPage { on: true }, .TurnPage { on: true }], "library-list" => [.SearchLibrary]
+        "category" => [.OpenCategory { name: "Productivity" }], "family" => [.ToGroup { name: "Family" }], "locked" => [.ToGroup { name: "PTC" }]
         "edit" => [.EditHome], "edit-new" => [.EditHome, .TurnPage { on: true }, .TurnPage { on: true }], "add" => [.EditHome, .AddTo { dock: false }], "add-dock" => [.EditHome, .AddTo { dock: true }]
         "search" | "found" => [.Search], "steps" => [.Activity], "channels" => [.Open { sheet: .Channels }], "new-channel" => [.Open { sheet: .NewChannel }], "rename" => [.Open { sheet: .Rename }]
         "setup" => [.Open { sheet: .Setup }], "models" => [.Pick { slot: .Model }]
@@ -79,7 +80,7 @@ test "every button is at least 44 points and on the screen with the largest text
 
 test "nothing on Home or in the Dock lies on something else, and the Dock is as high as ever" {
     provide { ui.WindowHost } {
-        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for page in ["home", "home-2", "family", "locked", "library"] {
+        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "1.5", "2.0"] { for page in ["home", "home-2", "family", "locked", "library", "library-many"] {
             let t = Host.at(page, w, scale)
             let dock = [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings"]]
             for i in 0..dock.len() { for k in 0..i { assert apart(dock[i], dock[k]) } }

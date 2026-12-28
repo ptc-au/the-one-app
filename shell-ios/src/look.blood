@@ -8,6 +8,8 @@ pub const BAND: u32 = 0x111111
 pub const POP: u32 = 0x191919
 /// A sheet, a little lighter than the page it lies over.
 pub const SHEET: u32 = 0x161616
+/// A field to search in over Home.
+pub const SEEK: u32 = 0x1c1c1e
 /// Under a finger, and what is chosen.
 pub const SEL: u32 = 0x1f1f1f
 pub const BUBBLE: u32 = 0x1c1c1c
@@ -17,9 +19,13 @@ pub const FILL3: u32 = 0x3a3a3a
 pub const LINE: u32 = 0x1c1c1c
 /// Around what floats or takes input, and nothing else.
 pub const RIM: u32 = 0x292929
-/// The Dock and what is on Home, and the edge around those.
+/// The composer and other quiet bars, and the edge around those.
 pub const DOCK: u32 = 0x141414
 pub const DOCK_RIM: u32 = 0x262626
+/// What stands on Home: the Dock, a widget and a group of the App Library. The edge around each is `rim`.
+pub const TRAY: u32 = 0x19191d
+pub const CARD_BG: u32 = 0x161619
+pub const POD: u32 = 0x17171b
 pub const T1: u32 = 0xededed
 pub const T2: u32 = 0xa0a0a0
 /// The third ink. Too faint on `FILL`.
@@ -158,6 +164,9 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, si
 
 /// The look of a quiet floating bar or button over the page.
 pub fn dock_box(v: ui.View<Msg>, radius: f32) -> ui.Style { ui.Style { radius, bg: .Some(tone(DOCK)), border_w: 1.0, border: .Some(shade(v, DOCK_RIM)) } }
+
+/// The edge of something on Home: white at `a` over the colour that is `under` it.
+pub fn rim(v: ui.View<Msg>, a: f32, under: u32) -> ui.Color { if is_sharp(v) { tone(sharper(RIM)) } else { mix(0xffffff, a, under) } }
 
 /// An SF Symbol.
 pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32 = T2) {

@@ -1,78 +1,290 @@
-/// Draws a widget's JSON `LayoutTree` with native views, the same parts the desktop Shell knows.
+/// Draws a widget's JSON `LayoutTree` with native views, the same parts the desktop Shell knows. A widget here has a fixed height, so every
+/// part says how high it is before it is drawn, and one that doesn't fit whole isn't drawn at all.
 namespace one.shell_ios
 
 /// A widget comes from someone's code, so its size is capped here too.
 const DEPTH_MAX: u64 = 12
 const PARTS_MAX: u64 = 200
+/// The largest that text in a widget gets, whose room doesn't grow with it.
+const WIDGET_MOST: f32 = 1.4
+/// Between two parts, and from the line at the top to the first one.
+const PART_GAP: f32 = 8.0
+const HEAD_GAP: f32 = 5.0
+/// How far the words of something that can be ticked off stand in.
+const TICK: f32 = 26.0
 
-pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, depth: u64, mut left: u64) {
-    if depth > DEPTH_MAX || left == 0 { return }
-    left -= 1
-    let gap = match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 }
-    let action = text_at(node, "action")
-    // Asked, and not answered yet.
-    let on = !a.doing("tap/$widget//$action")
-    match text_at(node, "type") {
-        "column" | "col" | "list" => {
-            let .Some(rows) = node.get_first_view("children") else { return }
-            v.col("c", ui.Box { w: px(room), h: .Hug, gap }) { mut v =>
-                for i in 0..rows.len() {
-                    if rows.at_view(i) is .Some(child) { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => part(mut v, a, widget, child, room, depth + 1, mut left) } }
-                }
-            }
+/// What the line at the top of a widget says. `bars` puts a line of its colour before each thing, as a calendar does.
+pub struct Header { symbol: str, rgb: u32, word: str, bars: bool = false }
+
+/// By what the widget is called, since it has no symbol of its own.
+pub fn header_of(t: Tile) -> Header {
+    let says = "${t.id} ${t.name} ${t.icon}".lower()
+    if says_any(says, "calendar event") { return Header { symbol: "calendar", rgb: 0xFF453A, word: "Calendar", bars: true } }
+    if says_any(says, "reminder") { return Header { symbol: "list.bullet", rgb: 0xFF9F0A, word: "Reminders" } }
+    if says_any(says, "claim receipt expense") { return Header { symbol: "doc.text.fill", rgb: 0xA78BFA, word: "Claims" } }
+    if says_any(says, "mail envelope") { return Header { symbol: "envelope.fill", rgb: 0x4E9AF1, word: "Mail" } }
+    if says_any(says, "task checklist") { return Header { symbol: "checklist", rgb: 0x30D158, word: "Tasks" } }
+    Header { symbol: "square.grid.2x2", rgb: 0x4E9AF1, word: tile_name(t) }
+}
+
+/// A widget in its place on Home, with what it showed last.
+pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
+    let st = v.style(ui.Style { radius: HOME_ROUND, squircle: true, bg: .Some(tone(CARD_BG)), border_w: 1.0, border: .Some(rim(v, 0.09, CARD_BG)), pad: ui.Insets.all(HOME_PAD), clip_children: true })
+    let (room, head) = (w - HOME_PAD * 2.0, header_of(t))
+    let top = 16.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)
+    let high = h - HOME_PAD * 2.0 - top - HEAD_GAP
+    v.col("card", ui.Box { style: st, w: px(w), h: px(h), gap: HEAD_GAP }) { mut v =>
+        v.row("head", ui.Box { w: px(room), h: px(top), gap: 5.0, align: .Center }) { mut v =>
+            let ink = if t.available { head.rgb } else { EDGE }
+            v.system_symbol("i", head.symbol, top, top * 0.75, ui.FACE_SEMIBOLD, .Color { color: shade(v, ink) })
+            line(mut v, "n", head.word, room - top - 5.0, ink, up_to(v, 11.0, BAR_MOST), ui.FACE_BOLD)
         }
-        "row" => {
-            let .Some(rows) = node.get_first_view("children") else { return }
-            let rooms = shares(mut v, rows, room, gap)
-            v.row("r", ui.Box { w: px(room), h: .Hug, gap, align: .Center }) { mut v =>
-                for i in 0..rows.len() {
-                    let .Some(child) = rows.at_view(i) else { continue }
-                    v.col_ix(i, ui.Box { w: if text_at(child, "type") == "spacer" { .Fill } else { .Hug }, h: .Hug }) { mut v => part(mut v, a, widget, child, rooms[i], depth + 1, mut left) }
-                }
-            }
-        }
-        "text" => {
-            let (rgb, size, face) = words_of(node)
-            prose(mut v, "t", text_at(node, "text"), room, rgb, size, face)
-        }
-        "badge" => { let (rgb, size, face) = words_of(node); prose(mut v, "b", text_at(node, "text"), room, rgb, size, face) }
-        "button" => {
-            let title = text_at(node, "title")
-            button(mut v, "b", if title.is_empty() { text_at(node, "label") } else { title }, .Plain, .Act { widget: widget.clone(), action }, on)
-        }
-        "row_item" => {
-            let name = text_at(node, "title")
-            let subtitle = text_at(node, "subtitle")
-            v.stack("i", ui.Box { w: px(room), h: .Hug }) { mut v =>
-                if !action.is_empty() { press(mut v, if subtitle.is_empty() { name.clone() } else { "$name, $subtitle" }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() }) }
-                v.row("face", ui.Box { w: .Fill, h: .Hug, min_h: TOUCH, gap: 8.0, align: .Center }) { mut v =>
-                    if !action.is_empty() { v.decorative() }
-                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
-                        prose(mut v, "a", name, room, if !on { T2 } else if text_at(node, "color") == "danger" { BAD } else { T1 }, BODY, if flag_at(node, "unread") { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
-                        if !subtitle.is_empty() { prose(mut v, "b", subtitle, room, T2, 14.0) }
-                    }
-                }
-            }
-        }
-        "divider" => rule(mut v, "l")
-        "progress" => {
-            let value = match node.get_first_view("value") { .Some(n) => std.num.clamp((n.as_f64() ?? 0.0).to_f32(), 0.0, 1.0), .None => 0.0 }
-            let track = v.style(ui.Style { radius: 3.0, bg: .Some(tone(FILL2)) })
-            let bar = v.style(ui.Style { radius: 3.0, bg: .Some(tone(T2)) })
-            v.stack("p", ui.Box { style: track, w: px(room), h: px(6.0) }) { mut v => v.rect("f", ui.Box { style: bar, w: px(room * value), h: px(6.0) }) }
-        }
-        "spacer" => v.spacer("s", .Fill, px(1.0))
-        _ => ()
+        if !t.available { note(mut v, "Not available", room, high); return }
+        let .Some(f) = a.faces.get_view(face_key(t)) else { note(mut v, "Loading…", room, high); return }
+        let .Some(tree) = f.tree else { note(mut v, f.trouble, room, high); return }
+        parts(mut v, a, t, tree, head, room, high)
     }
+}
+
+/// Words that have the widget to themselves: that there is nothing, or why it couldn't be had. They break into as many lines as fit, and
+/// many words are a little smaller, so that they can be read to the end.
+fn note(mut v: ui.View<Msg>, text: str, room: f32, high: f32) {
+    let size: f32 = if broken(mut v, text, room, 13.0, ui.FACE_REGULAR, 100).len() <= lines_in(v, high, 13.0) { 13.0 } else { 11.0 }
+    words(mut v, "note", broken(mut v, text, room, size, ui.FACE_REGULAR, lines_in(v, high, size)), room, T2, size, ui.FACE_REGULAR)
+}
+fn lines_in(v: ui.View<Msg>, high: f32, size: f32) -> u64 { std.num.max((high / line_h(v, size)).to_u64(), 1) }
+
+// --- Text ---
+
+fn text_size(v: ui.View<Msg>, size: f32) -> f32 { up_to(v, size, WIDGET_MOST) }
+/// How high a line is. Every line gets just this, whatever its letters need.
+fn line_h(v: ui.View<Msg>, size: f32) -> f32 { std.f32.ceil(size * std.num.min(zoom(v), WIDGET_MOST) * 1.24) }
+/// `s` in at most `most` lines. The last one holds all that is left, and is cut when it is drawn.
+fn broken(mut v: ui.View<Msg>, s: str, room: f32, size: f32, face: u8, most: u64) -> Vec<str> {
+    let f = font(v, text_size(v, size), face)
+    let rows = wrap(s[0..s.floor_char_boundary(std.num.min(s.len(), 400))].clone(), room - 1.0, |t| v.measure_text(t, f)).split("\n")
+    [if i + 1 < most { rows[i].clone() } else { std.text.join([rows[k].clone() for k in i..rows.len()], " ") } for i in 0..std.num.min(rows.len(), most)]
+}
+fn words(mut v: ui.View<Msg>, key: str, rows: Vec<str>, room: f32, rgb: u32, size: f32, face: u8) {
+    let high = line_h(v, size)
+    v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v => for i in 0..rows.len() { v.row_ix(i, ui.Box { w: .Hug, h: px(high), align: .Center }) { mut v => line(mut v, "t", rows[i], room, rgb, text_size(v, size), face) } } }
 }
 
 /// The colour, size and face of a text or a badge. "danger" is the only colour a widget can ask for.
 pub fn words_of(node: std.json.Value) -> (u32, f32, u8) {
     let (rgb, size, face) = match if text_at(node, "type") == "badge" { "badge" } else { text_at(node, "style") } {
-        "title" => (T1, 17.0f32, ui.FACE_SEMIBOLD), "caption" => (T2, 14.0f32, ui.FACE_REGULAR), "mono" => (T1, 13.0f32, ui.FACE_MONO)
-        "badge" => (T2, 14.0f32, ui.FACE_MEDIUM), _ => (T1, BODY, ui.FACE_REGULAR)
+        "title" => (T1, 13.0f32, ui.FACE_SEMIBOLD), "caption" => (T2, 11.0f32, ui.FACE_REGULAR), "mono" => (T1, 12.0f32, ui.FACE_MONO)
+        "badge" => (T2, 11.0f32, ui.FACE_MEDIUM), _ => (T1, 13.0f32, ui.FACE_REGULAR)
     }
     (if text_at(node, "color") == "danger" { BAD } else { rgb }, size, face)
+}
+
+// --- What fits ---
+
+/// The parts under each other, whatever columns they are in.
+fn flat(node: std.json.Value, depth: u64, mut out: Vec<std.json.Value>) {
+    if depth > DEPTH_MAX || out.len() >= PARTS_MAX { return }
+    if !is_column(node) { out.push(node.clone()); return }
+    let .Some(rows) = node.get_first_view("children") else { return }
+    for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { flat(child, depth + 1, mut out) } }
+}
+
+/// The words of a `row_item`: its name, and what is under that. One that is `alone` may take more lines.
+fn item_words(mut v: ui.View<Msg>, x: std.json.Value, room: f32, alone: bool) -> (Vec<str>, Vec<str>) {
+    let sub = text_at(x, "subtitle")
+    (broken(mut v, text_at(x, "title"), room, 13.0, item_face(x), if alone { 2 } else { 1 }), if sub.is_empty() { [] } else { broken(mut v, sub, room, 11.0, ui.FACE_REGULAR, if alone { 3 } else { 1 }) })
+}
+fn item_face(x: std.json.Value) -> u8 { if flag_at(x, "unread") { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM } }
+fn item_h(v: ui.View<Msg>, title: Vec<str>, sub: Vec<str>) -> f32 { line_h(v, 13.0) * title.len().to_f32() + line_h(v, 11.0) * sub.len().to_f32() }
+
+/// A row of a button that says it is done and what that is about, which shows as a circle to tick off.
+fn tick_of(node: std.json.Value) -> Option<(std.json.Value, std.json.Value)> {
+    if text_at(node, "type") != "row" { return .None }
+    let rows = node.get_first_view("children")?
+    let (first, second): (std.json.Value, std.json.Value) = (rows.at(0) ?? std.json.Value.Null, rows.at(1) ?? std.json.Value.Null)
+    if rows.len() == 2 && text_at(first, "type") == "button" && title_of(first) == "Done" && text_at(second, "type") == "row_item" { .Some((first, second)) } else { .None }
+}
+fn title_of(node: std.json.Value) -> str { let title = text_at(node, "title"); if title.is_empty() { text_at(node, "label") } else { title } }
+
+/// Whether a finger can press it, which takes room of its own.
+fn is_tap(node: std.json.Value) -> bool {
+    if text_at(node, "type") == "row" && node.get_first_view("children") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(x) && is_tap(x) { return true } } }
+    text_at(node, "type") == "button" || !text_at(node, "action").is_empty()
+}
+
+/// How high a part is.
+fn part_h(mut v: ui.View<Msg>, head: Header, node: std.json.Value, room: f32, alone: bool, depth: u64) -> f32 {
+    if depth > DEPTH_MAX { return 0.0 }
+    let least = if is_tap(node) { TOUCH } else { 0.0 }
+    match text_at(node, "type") {
+        "text" | "badge" => { let (_, size, face) = words_of(node); line_h(v, size) * broken(mut v, text_at(node, "text"), room, size, face, if text_at(node, "style").is_empty() && text_at(node, "type") == "text" { 2 } else { 1 }).len().to_f32() }
+        "row_item" => { let (title, sub) = item_words(mut v, node, item_room(head, room), alone); std.num.max(item_h(v, title, sub), least) }
+        "button" => TOUCH
+        "divider" => 1.0
+        "progress" => 6.0
+        "row" => {
+            let .Some(rows) = node.get_first_view("children") else { return 0.0 }
+            let (rooms, most) = (shares(mut v, rows, room, gap_of(node)), least)
+            for i in 0..rows.len() { if rows.at_view(i) is .Some(x) { most = std.num.max(most, part_h(mut v, head, x, rooms[i], false, depth + 1)) } }
+            most
+        }
+        "column" | "col" | "list" => {
+            let inner: Vec<std.json.Value> = []
+            flat(node, depth, mut inner)
+            let sum: f32 = 0.0
+            for i in 0..inner.len() { sum += part_h(mut v, head, inner[i], room, false, depth + 1) + (if i == 0 { 0.0 } else { gap_between(inner[i - 1], inner[i]) }) }
+            sum
+        }
+        _ => 0.0
+    }
+}
+fn gap_of(node: std.json.Value) -> f32 { match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 } }
+/// What a finger can press has air around its words already.
+fn gap_between(over: std.json.Value, under: std.json.Value) -> f32 { if is_tap(over) || is_tap(under) { 0.0 } else { PART_GAP } }
+fn item_room(head: Header, room: f32) -> f32 { if head.bars { room - 11.0 } else { room } }
+
+fn is_column(node: std.json.Value) -> bool { match text_at(node, "type") { "column" | "col" | "list" => true, _ => false } }
+/// Whether it is something of the person's own, such as an event or an email, and not words around those.
+fn is_thing(node: std.json.Value) -> bool { match text_at(node, "type") { "row_item" | "row" => true, _ => false } }
+
+/// How many things a part stands for that doesn't show. The server's own "3 more" counts as that many.
+fn stands_for(node: std.json.Value) -> u64 {
+    if is_thing(node) { return 1 }
+    let text = text_at(node, "text")
+    if text.ends_with(" more") { std.text.parse_u64(text[0..text.len() - " more".len()].clone()) ?? 0 } else { 0 }
+}
+
+/// How many things a widget of this size shows at the most.
+fn things_in(size: str) -> u64 { match size { "small" => 2, "medium" => 3, _ => 12 } }
+
+/// The parts that fit whole, and how many more there are when that fits too.
+fn parts(mut v: ui.View<Msg>, a: App, t: Tile, tree: std.json.Value, head: Header, room: f32, high: f32) {
+    let all: Vec<std.json.Value> = []
+    flat(tree, 0, mut all)
+    // One line that says there is nothing.
+    if all.len() == 1 && text_at(all[0], "type") == "text" { note(mut v, text_at(all[0], "text"), room, high); return }
+    let (used, things, shown): (f32, u64, u64) = (0.0, 0, 0)
+    let places: Vec<(f32, f32)> = []
+    for i in 0..all.len() {
+        let counts = is_thing(all[i])
+        let (gap, h) = (if i == 0 { 0.0 } else { gap_between(all[i - 1], all[i]) }, part_h(mut v, head, all[i], room, all.len() == 1, 0))
+        if used + gap + h > high || (counts && things == things_in(t.size)) { break }
+        used += gap + h
+        if counts { things += 1 }
+        shown += 1
+        places.push((gap, h))
+    }
+    let left: u64 = 0
+    for i in shown..all.len() { left += stands_for(all[i]) }
+    v.col("parts", ui.Box { w: px(room), h: .Hug }) { mut v =>
+        for i in 0..shown {
+            let (gap, h) = places[i]
+            if gap > 0.0 { v.spacer("gap-$i", px(1.0), px(gap)) }
+            v.col_ix(i, ui.Box { w: px(room), h: px(h) }) { mut v => part(mut v, a, t.id, head, all[i], room, h, all.len() == 1, 0) }
+        }
+        let gap = if shown > 0 && !is_tap(all[shown - 1]) { PART_GAP } else { 0.0 }
+        if left > 0 && used + gap + line_h(v, 11.0) <= high {
+            v.spacer("gap", px(1.0), px(gap))
+            words(mut v, "more", ["$left more"], room, T2, 11.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+// --- Drawing ---
+
+/// One part, in a box of the height that `part_h` gave.
+fn part(mut v: ui.View<Msg>, a: App, widget: str, head: Header, node: std.json.Value, room: f32, h: f32, alone: bool, depth: u64) {
+    if depth > DEPTH_MAX { return }
+    if tick_of(node) is .Some((done, x)) { tick(mut v, a, widget, head, done, x, room, h); return }
+    match text_at(node, "type") {
+        "text" | "badge" => {
+            let (rgb, size, face) = words_of(node)
+            words(mut v, "t", broken(mut v, text_at(node, "text"), room, size, face, std.num.max((h / line_h(v, size) + 0.1).to_u64(), 1)), room, rgb, size, face)
+        }
+        "row_item" => item(mut v, a, widget, head, node, room, h, alone)
+        "button" => act_button(mut v, a, widget, node)
+        "divider" => rule(mut v, "l", FILL)
+        "progress" => {
+            let value = match node.get_first_view("value") { .Some(n) => std.num.clamp((n.as_f64() ?? 0.0).to_f32(), 0.0, 1.0), .None => 0.0 }
+            let track = v.style(ui.Style { radius: 3.0, bg: .Some(tone(FILL2)) })
+            let bar = v.style(ui.Style { radius: 3.0, bg: .Some(tone(head.rgb)) })
+            v.stack("p", ui.Box { style: track, w: px(room), h: px(6.0) }) { mut v => v.rect("f", ui.Box { style: bar, w: px(room * value), h: px(6.0) }) }
+        }
+        "row" => {
+            let .Some(rows) = node.get_first_view("children") else { return }
+            let gap = gap_of(node)
+            let rooms = shares(mut v, rows, room, gap)
+            v.row("r", ui.Box { w: px(room), h: px(h), gap, align: .Center }) { mut v =>
+                for i in 0..rows.len() {
+                    let .Some(child) = rows.at_view(i) else { continue }
+                    if text_at(child, "type") == "spacer" { v.space(); continue }
+                    let ch = part_h(mut v, head, child, rooms[i], false, depth + 1)
+                    v.col_ix(i, ui.Box { w: .Hug, h: px(ch) }) { mut v => part(mut v, a, widget, head, child, rooms[i], ch, false, depth + 1) }
+                }
+            }
+        }
+        "column" | "col" | "list" => {
+            let inner: Vec<std.json.Value> = []
+            flat(node, depth, mut inner)
+            v.col("c", ui.Box { w: px(room), h: px(h) }) { mut v =>
+                for i in 0..inner.len() {
+                    let ch = part_h(mut v, head, inner[i], room, false, depth + 1)
+                    if i > 0 { v.spacer("gap-$i", px(1.0), px(gap_between(inner[i - 1], inner[i]))) }
+                    v.col_ix(i, ui.Box { w: px(room), h: px(ch) }) { mut v => part(mut v, a, widget, head, inner[i], room, ch, false, depth + 1) }
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+/// Whether what `action` asked for isn't on its way already.
+fn App.can_act(a: App, widget: str, action: str) -> bool { !a.doing("tap/$widget//$action") }
+
+fn item(mut v: ui.View<Msg>, a: App, widget: str, head: Header, x: std.json.Value, room: f32, h: f32, alone: bool) {
+    let (name, under, action) = (text_at(x, "title"), text_at(x, "subtitle"), text_at(x, "action"))
+    let on = a.can_act(widget, action)
+    let wide = item_room(head, room)
+    let (title, sub) = item_words(mut v, x, wide, alone)
+    v.stack("i", ui.Box { w: px(room), h: px(h) }) { mut v =>
+        if !action.is_empty() { press(mut v, if under.is_empty() { name.clone() } else { "$name, $under" }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(FILL)) }, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() }) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if !action.is_empty() { v.decorative() }
+            if head.bars { let st = v.style(ui.Style { radius: 1.5, bg: .Some(tone(head.rgb)) }); v.rect("bar", ui.Box { style: st, w: px(3.0), h: px(item_h(v, title, sub) - 3.0) }) }
+            v.col("t", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                words(mut v, "a", title, wide, if !on { T2 } else if text_at(x, "color") == "danger" { BAD } else { T1 }, 13.0, item_face(x))
+                words(mut v, "b", sub, wide, T2, 11.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+}
+
+/// Something with a circle before it, which says that it is done. The circle takes a finger from the edge of the card to a little into the words.
+fn tick(mut v: ui.View<Msg>, a: App, widget: str, head: Header, done: std.json.Value, x: std.json.Value, room: f32, h: f32) {
+    let action = text_at(done, "action")
+    let on = a.can_act(widget, action)
+    // Words that can be pressed too stay clear of it.
+    let in_ = if text_at(x, "action").is_empty() { TICK } else { TOUCH }
+    v.stack("tick", ui.Box { w: px(room), h: px(h) }) { mut v =>
+        v.row("x", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("in", px(in_), px(1.0)); item(mut v, a, widget, Header { bars: false, ..head.clone() }, x, room - in_, h, false) } }
+        v.stack("done", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+            press(mut v, "${title_of(done)}, ${text_at(x, "title")}", ui.Style {}, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() })
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => { v.decorative(); if on { icon(mut v, "i", "circle", 20.0, EDGE) } else { icon(mut v, "i", "checkmark.circle.fill", 20.0, head.rgb) } } }
+        }
+    }
+}
+
+fn act_button(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value) {
+    let action = text_at(node, "action")
+    let on = a.can_act(widget, action)
+    let st = v.style(ui.Style { radius: 15.0, bg: .Some(tone(FILL2)) })
+    v.stack("b", ui.Box { w: .Hug, h: px(TOUCH), min_w: TOUCH }) { mut v =>
+        press(mut v, title_of(node), ui.Style {}, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() })
+        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.row("pill", ui.Box { style: st, w: .Hug, h: px(30.0), min_w: TOUCH, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => say(mut v, "t", title_of(node), if on { T1 } else { T2 }, text_size(v, 12.0), ui.FACE_SEMIBOLD) }
+        }
+    }
 }
 
 /// How wide each part of a row may be. Buttons and short words keep their width, and the rest share what is left.
@@ -82,25 +294,12 @@ fn shares(mut v: ui.View<Msg>, rows: std.json.Value, room: f32, gap: f32) -> Vec
     for i in 0..rows.len() {
         let .Some(child) = rows.at_view(i) else { wants.push(0.0); continue }
         wants.push(match text_at(child, "type") {
-            "text" | "badge" => { let (_, size, face) = words_of(child); v.measure_text(text_at(child, "text"), font(v, size, face)) + 1.0 }
-            "button" => { let title = text_at(child, "title"); v.measure_text(if title.is_empty() { text_at(child, "label") } else { title }, font(v, 15.0, ui.FACE_MEDIUM)) + 32.0 }
+            "text" | "badge" => { let (_, size, face) = words_of(child); v.measure_text(text_at(child, "text"), font(v, text_size(v, size), face)) + 2.0 }
+            "button" => std.num.max(v.measure_text(title_of(child), font(v, text_size(v, 12.0), ui.FACE_SEMIBOLD)) + 24.0, TOUCH)
             "spacer" => 0.0
             _ => room
         })
     }
     for w in wants { if w > room * 0.5 { open += 1 } else { free -= w } }
     [if w > room * 0.5 { std.num.max(free / open.to_f32(), 40.0) } else { w } for w in wants]
-}
-
-/// A widget in its place on Home, with what it showed last. What doesn't fit is cut off, as on the iPhone's own.
-pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(HOME_PAD), clip_children: true, ..dock_box(v, HOME_ROUND) })
-    let room = w - HOME_PAD * 2.0
-    v.col("card", ui.Box { style: st, w: px(w), h: px(h) }) { mut v =>
-        if !t.available { prose(mut v, "gone", "Not available", room, EDGE, 14.0); return }
-        let .Some(f) = a.faces.get_view(face_key(t)) else { say(mut v, "wait", "Loading…", EDGE, 14.0); return }
-        let .Some(tree) = f.tree else { few_lines(mut v, "trouble", f.trouble, room, 4, T2, 14.0, ui.FACE_REGULAR); return }
-        let left = PARTS_MAX
-        part(mut v, a, t.id, tree, room, 0, mut left)
-    }
 }

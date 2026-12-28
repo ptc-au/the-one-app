@@ -5,8 +5,8 @@ namespace one.shell_ios
 /// Left and right of the Dock, inside of it, and how high it is.
 const DOCK_SIDE: f32 = 12.0
 const DOCK_PAD: f32 = 8.0
-const DOCK_H: f32 = 76.0
-const DOCK_ROUND: f32 = 26.0
+const DOCK_H: f32 = 74.0
+const DOCK_ROUND: f32 = 28.0
 /// The least room under it, on a phone without a home indicator.
 const DOCK_UP: f32 = 8.0
 /// How far over it a page starts to run out.
@@ -43,13 +43,13 @@ fn dock(a: App, mut v: ui.View<Msg>) {
             v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 pager(a, mut v)
                 v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
-                    let tray = v.style(ui.Style { pad: ui.Insets.xy(DOCK_PAD, 0.0), ..dock_box(v, DOCK_ROUND) })
+                    let tray = v.style(ui.Style { radius: DOCK_ROUND, squircle: true, bg: .Some(tone(TRAY)), border_w: 1.0, border: .Some(rim(v, 0.10, TRAY)), pad: ui.Insets.xy(DOCK_PAD, 0.0) })
                     v.row("tray", ui.Box { style: tray, w: .Fill, h: .Fill, align: .Center }) { mut v =>
                         let slots = shown + (if adds { 3 } else { 2 })
                         let w = (a.w - DOCK_SIDE * 2.0 - DOCK_PAD * 2.0) / slots.to_f32()
                         let size = std.num.min(54.0, w - 8.0)
                         dock_item(mut v, "agent", "Agent", w, .OpenChannel { id: "" }, edits, a.agent_word()) { mut v =>
-                            pinned_icon(mut v, AGENT_ICON, 0x5A6BE0, size, a.agent_dot())
+                            pinned_icon(mut v, AGENT_ICON, 0x5555E8, size, a.agent_dot())
                         }
                         for k in 0..shown {
                             v.stack("slot-$k", ui.Box { w: px(w), h: .Fill }) { mut v =>
@@ -59,7 +59,7 @@ fn dock(a: App, mut v: ui.View<Msg>) {
                             }
                         }
                         if adds { dock_item(mut v, "add", "Add to Dock", w, .AddTo { dock: true }, false, "") { mut v => empty_place(mut v, size) } }
-                        dock_item(mut v, "settings", "Settings", w, .Go { place: .Settings, id: "" }, edits, "") { mut v => pinned_icon(mut v, "gearshape.fill", 0x5A6472, size, 0) }
+                        dock_item(mut v, "settings", "Settings", w, .Go { place: .Settings, id: "" }, edits, "") { mut v => pinned_icon(mut v, "gearshape.fill", 0x5C6169, size, 0) }
                     }
                 }
             }
@@ -78,7 +78,7 @@ fn dock_item(mut v: ui.View<Msg>, key: str, name: str, w: f32, move msg: Msg, of
 
 /// Where one more app fits.
 fn empty_place(mut v: ui.View<Msg>, size: f32) {
-    let st = v.style(ui.Style { radius: size * 0.225, border_w: 1.0, border: .Some(shade(v, FILL3)) })
+    let st = v.style(ui.Style { radius: size * ICON_ROUND, border_w: 1.0, border: .Some(shade(v, FILL3)) })
     v.row("i", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, "p", "plus", size * 0.4, T2) }
 }
 
@@ -87,11 +87,11 @@ const AGENT_ICON: str = "one-agent"
 
 /// The icon of Agent or Settings, which are always in the Dock, with a dot of a colour on its corner, or 0 for none.
 fn pinned_icon(mut v: ui.View<Msg>, symbol: str, rgb: u32, size: f32, dot: u32) {
-    let st = v.style(ui.Style { radius: size * 0.225, bg: .Some(tone(rgb)) })
+    let st = v.style(squircle(rgb, size))
     v.stack("i", ui.Box { w: px(size), h: px(size) }) { mut v =>
-        v.row("box", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if symbol == AGENT_ICON { v.system_symbol("s", symbol, size * 0.58, size * 0.58, ui.FACE_REGULAR, .Native {}) } else { icon(mut v, "s", symbol, size * 0.5, 0xffffff) } }
+        v.row("box", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if symbol == AGENT_ICON { v.system_symbol("s", symbol, size * 0.58, size * 0.58, ui.FACE_REGULAR, .Native {}) } else { glyph(mut v, symbol, size, 0xffffff) } }
         if dot != 0 {
-            let ring = v.style(ui.Style { radius: 8.0, bg: .Some(tone(DOCK)) })
+            let ring = v.style(ui.Style { radius: 8.0, bg: .Some(tone(TRAY)) })
             let lit = v.style(ui.Style { radius: 5.0, bg: .Some(shade(v, dot)) })
             v.row("dot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.row("ring", ui.Box { style: ring, w: px(16.0), h: px(16.0), align: .Center, justify: .Center }) { mut v => v.rect("lit", ui.Box { style: lit, w: px(10.0), h: px(10.0) }) } }
         }

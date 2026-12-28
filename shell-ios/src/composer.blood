@@ -40,7 +40,7 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, w
     let shown = if long && !on { first_lines(wrap(start, w - 30.0, |t| v.measure_text(t, f)), FIELD_LINES) } else { "" }
     // On a card it is a hole in it. The composer draws its own box.
     let hole = which == .Secret || which == .Reply
-    let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else { BAND })) } }
+    let look = if which == .Draft { ui.Style {} } else { ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(if hole { BG } else if which == .Search { SEEK } else { BAND })) } }
     v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
         press(mut v, label, look, 0, .Type { field: which })
         // Blood draws it as a button, so VoiceOver has to be told that this takes text. The host's own text view says so itself.

@@ -1,0 +1,94 @@
+/// The App Library: its groups, the sheet of one, and the list by letter.
+namespace one.shell_ios
+
+/// The Home of the other tests with more apps in the library, one of which starts with a digit.
+fn many_apps() -> str {
+    let more = ""
+    for (id, group, name, icon) in [("one/automations", "You", "Automations", "clock.arrow.circlepath"), ("one/notes", "You", "Notes", "note.text"), ("one/reminders", "You", "Reminders", "list.bullet"), ("one/chat", "You", "Chat", "bubble.left"), ("one/2fa", "You", "2FA codes", "lock"), ("ptc/budget", "PTC", "Budgets", "dollarsign.circle")] {
+        more.push(",{\"kind\":\"app\",\"id\":\"$id\",\"group\":\"\",\"from_group\":\"$group\",\"name\":\"$name\",\"icon\":\"$icon\",\"size\":\"\",\"url\":\"\",\"available\":true}")
+    }
+    AT_HOME.replace("],\n\"widgets\"", "$more],\n\"widgets\"")
+}
+fn an_app(name: str, from: str, icon: str = "") -> Tile { Tile { id: name.lower(), name: name.clone(), from: from.clone(), icon: icon.clone() } }
+fn Host.library(home: str = AT_HOME) -> Host needs { ui.WindowHost } {
+    let t = Host.ready("", home)
+    t.tap("Next page")
+    t.tap("Next page")
+    t
+}
+
+test "apps are grouped by the Group they are from, and by kind when that has more than fit in a box" {
+    let few = World { groups: [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }], library: [an_app("Claims", "PTC", "receipt"), an_app("Tasks", "You", "checklist"), an_app("Mail", "You", "envelope")] }
+    assert [c.name.clone() for c in few.categories()] == ["You", "PTC"]
+    let many = World { groups: few.groups.clone(), library: [an_app("Tasks", "You", "checklist"), an_app("Calendar", "You", "calendar"), an_app("Mail", "You", "envelope"), an_app("Chat", "You", "bubble.left"), an_app("Cloudflare", "You", "cloud"), an_app("Budget", "You"), an_app("Claims", "PTC", "receipt")] }
+    let all = many.categories()
+    // Budget is the only one of its kind, so it is with the others.
+    assert [c.name.clone() for c in all] == ["Productivity", "Communication", "Utilities", "PTC"] && [t.name.clone() for t in all[2].apps] == ["Cloudflare", "Budget"]
+    // However many there are, every app is in one group, and no group is empty.
+    for n in [0u64, 1, 4, 5, 40] {
+        let kinds = ["checklist", "envelope", "receipt", "star", "cloud"]
+        let w = World { groups: few.groups.clone(), library: [an_app("App $i", if i % 3 == 0 { "PTC" } else { "You" }, kinds[i % 5]) for i in 0..n] }
+        let sum: u64 = 0
+        for c in w.categories() { assert !c.apps.is_empty() && !c.name.is_empty(); sum += c.apps.len() }
+        assert sum == n
+    }
+    assert World { library: [an_app("Loose", "")] }.categories()[0].name == "Other"
+}
+
+test "the App Library has a search bar over two columns of boxes, and a box with more than four apps opens a sheet with all of them" {
+    provide { ui.WindowHost } {
+        let t = Host.library(many_apps())
+        assert t.has_icon("magnifyingglass", "${T2}") && t.place("App Library").2 == 390.0 - SIDE * 2.0
+        for s in ["Productivity", "Communication", "Utilities", "PTC", "Family"] { assert t.says(s) }
+        // Three apps in full, and the rest in the last place.
+        let (rest, first) = (t.place("All of Productivity"), t.place("Calendar"))
+        assert t.value("All of Productivity") == "5 apps" && rest.2 == first.2 && rest.3 == first.3 && t.shows("Automations") && !t.shows("Notes")
+        // Two boxes next to each other.
+        assert t.place("Mail").1 == t.first("Tasks").1 && t.place("Mail").0 > 195.0 && rest.0 < 195.0
+        t.tap("All of Productivity")
+        for s in ["Calendar", "Automations", "Notes", "Reminders", "Done"] { assert t.shows(s) }
+        assert t.place("Notes").1 > t.place("Automations").1 && t.place("Automations").1 == t.place("Calendar").1
+        t.tap("Done")
+        assert !t.shows("Notes") && t.value("Next page") == "Page 3 of 3"
+        t.tap("All of Productivity")
+        t.tap("Calendar")
+        assert t.shows("Back") && !t.shows("Notes")
+        t.tap("Back")
+        assert t.value("Next page") == "Page 3 of 3" && !t.shows("Done")
+        // An app in a box opens with one tap.
+        t.tap("Staff site")
+        assert t.url().starts_with(PAGE_URL)
+    }
+}
+
+test "a tap on its search bar opens all apps by letter, and what is typed is all that stays" {
+    provide { ui.WindowHost } {
+        let t = Host.library(many_apps())
+        t.tap("App Library")
+        assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"App Library\"") && !t.shows("Agent")
+        assert t.top_of("Automations") < t.top_of("Budgets") && t.top_of("Budgets") < t.top_of("Calendar") && t.top_of("Calendar") < t.top_of("Chat")
+        t.write("cl")
+        t.frame()
+        assert t.top_of("Claims") < t.top_of("Cloudflare") && t.count("Budgets") == 0 && t.count("Automations") == 0
+        t.write("zzz")
+        t.frame()
+        assert t.says("Nothing found")
+        t.tap("Cancel")
+        assert t.shows("Agent") && t.value("Next page") == "Page 3 of 3"
+        // Pulling the page down opens it too, and the search of Home is the other one.
+        t.drags(195.0, 300.0, 120.0)
+        assert t.field().contains("\"label\":\"App Library\"")
+        t.tap("Cancel")
+        t.tap("Search")
+        assert t.field().contains("\"label\":\"Search\"")
+    }
+}
+/// How far down a row starts, whose name also says what is under it.
+fn Host.top_of(t: Host, name: str) -> f32 { let at = t.first(name); if at.2 <= 0.0 { dbg(name.clone()); assert false }; at.1 }
+
+test "the list is by letter, whatever the case, with digits at the end" {
+    let w = World { library: [an_app("mail", "You"), an_app("2FA", "You"), an_app("Meals", "Family"), an_app("Étude", "You"), an_app("Claims", "PTC")] }
+    let found = w.by_letter("")
+    assert [x.0.clone() for x in found] == ["C", "M", "É", "#"] && [t.name.clone() for t in found[1].1] == ["mail", "Meals"]
+    assert [x.0.clone() for x in w.by_letter("fam")] == ["M"] && w.by_letter("nope").is_empty()
+}
