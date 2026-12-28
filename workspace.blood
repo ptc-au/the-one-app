@@ -42,6 +42,5 @@ Workspace {
         "cli"
         "shell"
         "shell-ios"
-        "browser-sidecar"
     ]
 }

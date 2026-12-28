@@ -7,7 +7,6 @@ namespace one.shell
 
 @derive(Eq) pub enum ViewRef {
     Chat { thread: str }
-    Web { key: u64 }
     /// The screen of a Thing written in Blood, run by the Shell itself.
     BloodUi { key: u64 }
     /// `repo` is the folder of the checkout.
@@ -35,7 +34,7 @@ pub struct Pane { id: u64, tabs: Vec<Tab>, active: u64 }
 /// The panes of one thread or workspace. `next` is the next free id for a tab, group or split in it. `key` names it
 /// among the drawn things, and stays the same when a new thread gets its real id.
 pub struct Area { owner: str, key: str, is_thread: bool, root: PaneNode, focused: u64, next: u64
-    /// The workspace of something that is neither a thread nor a Thing, such as a loose page.
+    /// The workspace of something that is neither a thread nor a Thing, such as a scratch terminal.
     workspace: str = ""
 }
 
@@ -345,16 +344,6 @@ pub fn Area.turn_into(mut a: Area, from: ViewRef, to: ViewRef) {
         other => .Some(move other)
     })
     a.focused = group
-}
-
-/// Shows `to` in every tab that showed `from`. Nothing else moves.
-pub fn Area.swap(mut a: Area, from: ViewRef, to: ViewRef) {
-    for p in a.panes() {
-        a.edit(p.id, |move n| match move n {
-            .Group { id, tabs, active } => .Some(.Group { id, active, tabs: [if t.view == from { Tab { id: t.id, view: to.clone(), pinned: t.pinned } } else { t.clone() } for t in tabs] })
-            other => .Some(move other)
-        })
-    }
 }
 
 /// Points everything that showed thread `from` at `to`.

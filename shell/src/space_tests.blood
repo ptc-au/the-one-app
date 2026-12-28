@@ -19,8 +19,9 @@ test "a Space has its favorites, then its threads and Things in one list, its fo
     a.unfolded = []
     a.h = 2000.0
     send(mut a, .Pick { id: "one" })
-    a.open_web("", "Example", "https://example.com/")
-    let page = a.areas[a.at].owner.clone()
+    let shell = a.fresh_term()
+    let page = a.item_of(shell)
+    a.own(shell)
     a.settle()
     let r = places(a, [tile_of(a, "s6"), row_id("thread-s5"), row_id("thread-s7"), row_id("thing-plan"), row_id("ws-links"), row_id("ws-agent-docs"), row_id("loose-line"), row_id("open-$page"), row_id("archived-one")], draw_main)
     for i in 0..r.len() { assert r[i].h > 0.0 && (i == 0 || r[i].y >= r[i - 1].y + r[i - 1].h) }
@@ -36,18 +37,19 @@ test "the line only shows over something that is open without being saved" {
     let a = flat_app()
     assert a.loose_items().is_empty() && place_of(a, row_id("loose-line")) is .None && place_of(a, row_id("thread-s7")) is .Some(_)
     // In a Space with nothing in it there is nothing to part it from.
-    let b = with_tabs(1)
+    let b = with_terms(1)
     b.world.threads = []
     b.world.things = []
     b.settle()
-    assert b.root_items().is_empty() && place_of(b, row_id("open-web-1")) is .Some(_) && place_of(b, row_id("loose-line")) is .None
+    assert b.root_items().is_empty() && place_of(b, row_id("open-term-1")) is .Some(_) && place_of(b, row_id("loose-line")) is .None
 }
 
 test "the rows are where the sidebar thinks they are, whatever is in it" {
     let a = starred_app()
     a.h = 3000.0
     send(mut a, .Pick { id: "one" })
-    a.open_web("", "Example", "https://example.com/")
+    let shell = a.fresh_term()
+    a.own(shell)
     a.settle()
     assert a.loose_items().len() == 1
     for filter in [Option<str>.None, .Some("e")] {
@@ -113,10 +115,10 @@ test "every row can be a favorite, split, renamed and archived from its menu" {
 }
 
 test "a row only has its menu under the pointer, and what is loose only its cross" {
-    let a = with_tabs(1)
+    let a = with_terms(1)
     a.space = "one"
     a.world.workspaces[a.world.workspace_ix("one") ?? 0].parent = ""
-    for x in mut a.areas { if x.owner == "web-1" { x.workspace = "one" } }
+    for x in mut a.areas { if x.owner == "term-1" { x.workspace = "one" } }
     a.settle()
     a.todo = []
     for row in ["thread-s7", "thing-repo"] {
@@ -124,8 +126,8 @@ test "a row only has its menu under the pointer, and what is loose only its cros
         assert a.menu is .Some(_) && a.todo.is_empty()
         a.menu = .None
     }
-    provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1").child("end").child("x"), 0, .Some(row_id("open-web-1"))) }
-    assert a.todo.any({ x => x is .WebClose { .. } })
+    provide { ui.WindowHost } { host_press(mut a, row_id("open-term-1").child("end").child("x"), 0, .Some(row_id("open-term-1"))) }
+    assert a.area_ix("term-1") is .None
 }
 
 test "Ctrl+W puts a thread or a Thing away, and never archives it" {
@@ -302,19 +304,6 @@ test "the search has a name over each group, and Enter still runs the best match
     assert a.found("settings")[0].msg is .Show { .. }
 }
 
-test "a loose page can be saved, and then it is a link" {
-    let a = with_tabs(1)
-    assert a.can_keep("web-1") && ids_of(a, a.loose_items()) == "web-1"
-    let words = labels(a, Menu { kind: .Loose, group: 1, about: "web-1" })
-    assert words == "Open · Save · Add to Favorites · Open in split · Close"
-    for (msg, star) in [(Msg.Keep { id: "web-1" }, false), (Msg.Favorite { id: "web-1", on: true }, true)] {
-        a.todo = []
-        a.web[0].saving = ""
-        send(mut a, msg.clone())
-        assert sent(a).contains("\"thing.new\",\"id\":\"andre\",\"type\":\"link\"") && sent(a).contains("\"favorite\":$star") && sent(a).contains("https://example.com/0") && !sent(a).contains("pinned")
-    }
-}
-
 test "the Space, its splits and loose pages are there after a restart" {
     let a = flat_app()
     send(mut a, .PickThread { id: "s2" })
@@ -342,9 +331,9 @@ test "what an agent wrote is above the word that it was stopped, also before Cor
     assert text.find("Half a")? < text.find("Stopped")?
 }
 
-test "the name of Code or Save goes when it is pressed" {
+test "the name of a button goes when it is pressed" {
     let a = live_app()
-    for (tip, msg) in [("Code", Msg.CodeHere), ("Save", Msg.Keep { id: "s1" })] {
+    for (tip, msg) in [("Code", Msg.CodeHere), ("Terminal", Msg.TermHere)] {
         send(mut a, .Hover { text: tip.clone(), rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
         send(mut a, msg.clone())
         // The pointer hadn't rested long enough yet when it was pressed.

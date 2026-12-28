@@ -1,6 +1,6 @@
 /// <reference path="../plugin-api.d.ts" />
 
-// Links open in a browser tab, so only web addresses are allowed. `javascript:` and `file:` are not.
+// Links open in the person's own browser, so only web addresses are allowed. `javascript:` and `file:` are not.
 function checkUrl(text: string): string {
   if (!URL.canParse(text)) throw new Error(`"${text}" isn't a web address. Use one like https://example.com.`);
   const url = new URL(text);

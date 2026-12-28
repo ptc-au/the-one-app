@@ -21,7 +21,6 @@ test "tabs, panes and drafts are back after a restart" {
     a.w = 1440.0
     send(mut a, .PickThread { id: "s3" })
     send(mut a, .Show { view: .Things { workspace: "claims" } })
-    a.open_web("", "Example", "https://example.com/a?b=1")
     a.insert(.Draft { thread: "s3" }, "half \"written\"\nmessage")
     send(mut a, .PickThread { id: "s5" })
     send(mut a, .TermHere)
@@ -36,7 +35,6 @@ test "tabs, panes and drafts are back after a restart" {
         for n in 0..x.panes().len() { assert near(b.areas[i].layout_rects(stage)[n].1.w, x.layout_rects(stage)[n].1.w) }
     }
     assert chat_of(b, "s3").draft.text == "half \"written\"\nmessage" && chat_of(b, "s5").draft.text == "another one"
-    assert b.web.len() == 1 && b.web[0].url == "https://example.com/a?b=1" && b.web[0].tab.is_empty() && !b.web[0].asked
     assert b.terms.len() == 1 && b.terms[0].dir == a.terms[0].dir && !b.terms[0].started
     // Writing it again says the same.
     assert b.keep() == a.keep()
@@ -91,17 +89,6 @@ test "a new thread with something written in it comes back, and a secret never d
     b.todo = []
     send(mut b, .Send { thread: f.id })
     assert sent(b).contains("thread.new")
-}
-
-test "a page of a Thing is kept without its ticket" {
-    let a = live_app()
-    let ticket = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    for t in mut a.world.things { if t.id == "builds" { t.url = "/s/builds/~$ticket/" } }
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.web[0].url.contains(ticket) && !a.keep().contains(ticket)
-    let fresh = "f${ticket[1..64]}"
-    let b = again(a) { mut w => for t in mut w.things { if t.id == "builds" { t.url = "/s/builds/~$fresh/" } } }
-    assert b.web.len() == 1 && b.web[0].url == "http://127.0.0.1:8780/s/builds/~$fresh/"
 }
 
 // --- Editor ---

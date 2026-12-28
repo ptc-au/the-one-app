@@ -14,7 +14,6 @@ const QUICK_W: f32 = 260.0
 fn view_name(a: App, view: ViewRef) -> str {
     match view {
         .Chat { thread } => match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].title.clone(), .None => "Thread" }
-        .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_name(a.web[i]) ?? a.web[i].title.clone(), .None => "Browser" }
         .BloodUi { .. } => match a.world.thing_ix(a.thing_of(view)) { .Some(i) => a.world.things[i].name.clone(), .None => "Screen" }
         // Two checkouts in one place are told apart by where they are and their branch.
         .Diff { repo } => code_name(a, repo)
@@ -48,17 +47,16 @@ fn App.is_dirty(a: App, view: ViewRef) -> bool { (view is .Unit { thing } && a.u
 fn view_mark(mut v: ui.View<Msg>, a: App, view: ViewRef) {
     let id = a.thing_of(view)
     if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }
-    if view is .Web { key } && a.web_ix(key) is .Some(i) && a.favicon_of(tab_icon(a.web[i].icon)) is .Some(pic) { v.image("mark", ui.Size { w: MARK_W, h: MARK_W }, pic); return }
     draw_mark(mut v, a, "mark", mark_of(a, view))
 }
 /// The Thing that a tab shows, if it shows one.
-fn App.thing_of(a: App, view: ViewRef) -> str { match view { .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_here(a.web[i]), .None => "" }, .BloodUi { key } => match a.blood_ix(key) { .Some(i) => a.blood[i].thing.clone(), .None => "" }, .Unit { thing } => thing.clone(), _ => "" } }
+fn App.thing_of(a: App, view: ViewRef) -> str { match view { .BloodUi { key } => match a.blood_ix(key) { .Some(i) => a.blood[i].thing.clone(), .None => "" }, .Unit { thing } => thing.clone(), _ => "" } }
 fn mark_of(a: App, view: ViewRef) -> Mark {
     if a.world.thing_ix(a.thing_of(view)) is .Some(i) { return a.world.things[i].mark() }
     match view {
         .Chat { thread } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
-        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { workspace } => if a.place_word(workspace) == "folder" { thing_mark("folder", "") } else { space_mark(match a.world.workspace_ix(workspace) { .Some(i) => a.world.workspaces[i].icon.clone(), .None => "" }) }
-        .Unit { .. } => thing_mark("", ""), .Settings => Mark { name: "gear-six" }
+        .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { workspace } => if a.place_word(workspace) == "folder" { thing_mark("folder", "") } else { space_mark(match a.world.workspace_ix(workspace) { .Some(i) => a.world.workspaces[i].icon.clone(), .None => "" }) }
+        .Unit { .. } | .BloodUi { .. } => thing_mark("", ""), .Settings => Mark { name: "gear-six" }
         .Archived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
     }
 }
@@ -209,7 +207,6 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
 fn is_passing(msg: Msg) -> bool {
     match msg {
         .Hover { .. } | .Over { .. } => true
-        .PageIn { ev, .. } => ev.kind is .Move
         .BloodIn { ev, .. } => ev.kind is .Move || ev.kind is .Leave
         .TermIn { ev, .. } => match ev.kind { .Down { .. } | .Key { .. } | .Text { .. } | .Composing { .. } => false, _ => true }
         _ => false
@@ -221,7 +218,6 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     let .Some(view) = p.shown() else { return }
     match view {
         .Chat { thread } => draw_chat(a, mut v, thread, p.id, r)
-        .Web { key } => browser(a, mut v, key, w)
         .BloodUi { key } => blood_pane(a, mut v, key)
         .Diff { repo } => diff(a, mut v, repo, p.id, r)
         .Terminal { id } => terminal(a, mut v, id, w)
@@ -253,146 +249,11 @@ fn draw_drag(a: App, mut v: ui.View<Msg>, d: TabDrag) {
     }
 }
 
-/// What the address bar says about a page: the name of a Thing, or the address without what every address has.
-pub fn page_name(a: App, t: WebTab) -> str {
-    // A page of the One App that belongs to no Thing has only its address to say what it is.
-    // The name of a link doesn't say where its tab is now.
-    if !a.is_link(t.thing) && a.thing_name(t) is .Some(name) && is_own(a, t.url) { return name }
-    let s = display_url(t.url)
-    for start in ["https://", "http://"] { if s.starts_with(start) { s = s[start.len()..s.len()].clone(); break } }
-    if s.starts_with("www.") { s = s[4..s.len()].clone() }
-    if s.ends_with("/") && s.split("/").len() == 2 { s[0..s.len() - 1].clone() } else { s }
-}
-
-/// The name of the Thing that a page is of. A page of the One App says whatever it likes as its title, such as how much is
-/// new, so it goes by its Thing however it was opened: by that Thing, a link or its address.
-pub fn App.thing_name(a: App, t: WebTab) -> Option<str> {
-    if a.world.thing_ix(a.thing_here(t)) is .Some(i) { return .Some(a.world.things[i].name.clone()) }
-    if !is_own(a, t.url) { return .None }
-    // Where its own Thing sent it, still on the same server.
-    let i = a.world.thing_ix(t.thing)?
-    if is_own(a, address_of(a.world.things[i].url, a.server)) { .Some(a.world.things[i].name.clone()) } else { .None }
-}
-/// Whether an address is `home` or below it. The server's own first page has everything below it, which says nothing.
-fn is_under(at: str, home: str) -> bool {
-    // Each snapshot may bring another ticket for the same page.
-    let url = display_url(at)
-    let top = display_url(home).split("?")[0].clone()
-    while top.ends_with("/") { top = top[0..top.len() - 1].clone() }
-    if top.split("/").len() < 4 || !url.starts_with(top) { return false }
-    url.len() == top.len() || url.byte(top.len()) == '/' || url.byte(top.len()) == '?' || url.byte(top.len()) == '#'
-}
-
-/// The Thing whose page a tab shows, however it got there. Nothing when it is somewhere else.
-pub fn App.thing_here(a: App, t: WebTab) -> str {
-    if a.world.thing_ix(t.thing) is .Some(i) && a.is_at(t.url, address_of(a.world.things[i].url, a.server)) { return t.thing.clone() }
-    if !is_own(a, t.url) { return "" }
-    for x in a.world.things { if x.has_page() { let home = address_of(x.url, a.server); if is_own(a, home) && is_under(t.url, home) { return x.id.clone() } } }
-    ""
-}
-/// Whether `url` is a page of the Thing at `home`.
-fn App.is_at(a: App, url: str, home: str) -> bool { if is_own(a, home) { display_url(url).starts_with(display_url(home).split("?")[0].clone()) } else { host_of(url) == host_of(home) } }
+/// The website of an address.
 fn host_of(url: str) -> str { let host = lower(url.replace("https://", "").replace("http://", "").split("/")[0].split("?")[0].clone()); if host.starts_with("www.") { host[4..host.len()].clone() } else { host } }
 
 /// Whether an address is one of the One App's own pages.
 fn is_own(a: App, url: str) -> bool { !a.server.is_empty() && (url == a.server || url.starts_with("${a.server}/")) }
-
-/// Whether a page has the bar with its address. A tab that belongs to a Thing says nothing with it on the One App's own
-/// pages, so there it only has one while something is typed, when the page doesn't load, and while its profile is in a
-/// sign-in window. A plain browser tab and a link always have one, wherever they go.
-pub fn App.has_bar(a: App, i: u64) -> bool { a.world.thing_ix(a.web[i].thing) is .None || a.is_link(a.web[i].thing) || !is_own(a, a.web[i].url) || a.web[i].typing || !a.web[i].problem.is_empty() || a.is_signing_in(i) }
-
-/// The narrowest page whose bar has room for the buttons of a link that went somewhere else, and for their words.
-const STRAY_MIN: f32 = 260.0
-const STRAY_WORDS: f32 = 560.0
-
-/// A button at the end of the address bar, `w` wide. Without room for its word it is only the icon.
-fn bar_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, tip: str, w: f32, move msg: Msg) {
-    press(mut v, key, label, ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(move msg), { mut v => { icon(mut v, a, "i", mark); if w > 28.0 { say(mut v, "t", label, T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
-}
-
-fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
-    let .Some(i) = a.web_ix(key) else { return }
-    let t = a.web[i]
-    let away = a.is_signing_in(i)
-    let loading = t.loading && !t.url.is_empty() && t.problem.is_empty() && !away
-    let signs = !away && is_web(t.url) && !is_own(a, t.url)
-    let sign_w = if !signs { 0.0 } else if w >= ROOMY { text_w(mut v, "Sign in", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
-    // A link that went somewhere else can go back, or stay there from now on.
-    let strays = a.has_strayed(i) && !away && w >= STRAY_MIN
-    let stray_words = w >= STRAY_WORDS
-    let reset_w = if stray_words { text_w(mut v, "Reset", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
-    let update_w = if !is_web(t.url) { 0.0 } else if stray_words { text_w(mut v, "Update", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
-    let stray_w = if !strays { 0.0 } else { reset_w + 4.0 + (if update_w > 0.0 { update_w + 4.0 } else { 0.0 }) }
-    if a.has_bar(i) { v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        // Both always keep their place, so nothing moves under the pointer.
-        step_button(mut v, a, "back", "arrow-left", "Back", t.can_back, key)
-        step_button(mut v, a, "forward", "arrow-right", "Forward", t.can_forward, key)
-        if loading { icon_button(mut v, a, "stop", "x", "Stop loading", false, .Nav { key, what: "stop" }) } else { icon_button(mut v, a, "reload", "arrow-clockwise", "Reload", false, .Nav { key, what: "reload" }) }
-        let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)), clip_children: true })
-        v.row("url", ui.Box { style: st, w: .Fill, h: px(28.0), align: .Center }) { mut v =>
-            v.stack("f", ui.Box { w: .Fill, h: px(28.0) }) { mut v =>
-                if t.typing {
-                    entry(mut v, "address", "Search or enter an address", t.address, 28.0, 13.0, BAND, 0.0) { move text => Msg.Address { key, text } }
-                    v.on_key(.Enter, ui.Mods {}, .Go { key })
-                } else {
-                    let name = page_name(a, t)
-                    // All that the buttons on both sides leave, so that as much of the path shows as fits.
-                    let room = w - 16.0 - 32.0 * 3.0 - 20.0 - (if signs { sign_w + 4.0 } else { 0.0 }) - stray_w - (if loading { 20.0 } else { 0.0 })
-                    press(mut v, "name", "Address: $name", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(.AddressOn { key })) { mut v => { line(mut v, "t", name, std.num.max(std.num.min(text_w(mut v, name), room), 20.0)); if loading { pulse(mut v, a, "loading", EDGE) } } }
-                }
-            }
-        }
-        if strays {
-            bar_button(mut v, a, "reset", "arrow-u-down-left", "Reset", "Go back to the saved address", reset_w, .LinkReset { key })
-            if update_w > 0.0 { bar_button(mut v, a, "update", "check", "Update", "Save this address in the link", update_w, .LinkUpdate { key }) }
-        }
-        if signs { bar_button(mut v, a, "sign-in", "key", "Sign in", "Sign in to ${a.place(a.world.top_of(t.workspace))} in a Chrome window", sign_w, .SignIn { key }) }
-    }; rule(mut v, "under") }
-    if away {
-        let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
-        v.row("signing", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-            icon(mut v, a, "i", "key")
-            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", "Signed-in browser window is open. Finish signing in there, then click Done.", std.num.max(w - 62.0 - button_w(mut v, "Done"), 60.0)) }
-            button(mut v, "done", "Done", .Main, .SignInDone { key })
-        }
-    }
-    let clip = v.style(ui.Style { clip_children: true })
-    v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
-        // At its own size, so a page being resized is cut off for a moment instead of squashed.
-        if a.web_ix(key) is .Some(i) && a.is_demo_page(i) {
-            let (name, rows) = demo_page(t.url)
-            v.col("demo", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.all(28.0) }) { mut v =>
-                say(mut v, "name", name, T1, 20.0, SANS_SEMIBOLD)
-                for n in 0..rows.len() { v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => { say(mut v, "a", rows[n].0, T1, 14.0); if !rows[n].1.is_empty() { say(mut v, "b", rows[n].1, T2, 14.0) } } } }
-            }
-        } else if !away && !t.frame.is_none() && t.problem.is_empty() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
-            v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                if away { icon(mut v, a, "i", "key") } else if !t.problem.is_empty() { icon(mut v, a, "i", "warning", 16.0, BAD); prose(mut v, "t", t.problem, std.num.max(w - 40.0, 60.0), 13.0, SANS, T2) } else if !t.url.is_empty() { say(mut v, "t", "Loading", T2) }
-            }
-        }
-    }
-    v.on_input { move ev =>
-        if a.covered() { return ui.Reply.Pass }
-        match ev.kind {
-            .Down { .. } | .Up { .. } | .Move | .Text { .. } | .Wheel { .. } => ui.Reply.Send(Msg.PageIn { key, ev: move ev })
-            .Key { key: k, .. } => if is_typing(k, ev.mods) || is_shell_key(k, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.PageIn { key, ev: move ev }) }
-            _ => ui.Reply.Pass
-        }
-    }
-}
-
-/// Back or Forward, dimmed when there is nowhere to go.
-fn step_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, live: bool, web: u64) {
-    if live { icon_button(mut v, a, key, mark, label, false, .Nav { key: web, what: key.clone() }); return }
-    press(mut v, key, label, ui.Style { radius: 7.0 }, ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center }, false, .None) { mut v => icon(mut v, a, "i", mark, 16.0, FILL3) }
-}
-
-/// Searches in the page.
-fn find_bar(a: App, mut v: ui.View<Msg>, key: u64, text: str, matches: Option<u64>, w: f32) {
-    let count = if text.is_empty() { "" } else { match matches { .Some(n) => if n == 0 { "Not found" } else if n == 1 { "1 match" } else { "$n matches" }, .None => "" } }
-    find_row(mut v, a, w, "Find in page", text, count, .FindStep { key, back: true }, .FindStep { key, back: false }, false, .FindOff { key }) { move text => Msg.FindText { key, text } }
-}
 
 /// The bar of a search: a field, what it found, and the way to the places before and after. Enter goes to the next one,
 /// which is `up` in a chat, and Shift with it goes the other way.
@@ -421,7 +282,6 @@ fn draw_find(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     let .Some(view) = p.shown() else { return }
     if !a.holds_find(p.id) { return }
     let down: f32 = match view {
-        .Web { key } => if a.web_ix(key) is .Some(i) && a.has_bar(i) { TOOL_H } else { 0.0 }
         .Diff { repo } => TOOL_H * 2.0 + (if a.repo_ix(repo) is .Some(n) && a.repos[n].log_on { COMMIT_H } else { 0.0 })
         .Unit { thing } => if a.can_preview(thing) || (a.unit_ix(thing) is .Some(u) && a.units[u].config) || (a.unit_ix(thing) is .Some(u) && a.units[u].file) { DOC_BAR } else { 0.0 }
         _ => 0.0
@@ -431,38 +291,10 @@ fn draw_find(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     let w = std.num.min(FIND_W, r.w - FIND_GAP * 2.0)
     v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: down + 8.0, right: FIND_GAP, bottom: 0.0 } }) { mut v => match view {
         .Chat { thread } => if a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(text) { chat_find(a, mut v, thread, text, a.chats[c].find_at, w) }
-        .Web { key } => if a.web_ix(key) is .Some(i) && a.web[i].find is .Some(text) { find_bar(a, mut v, key, text, a.web[i].matches, w) }
         .Unit { thing } => if a.unit_ix(thing) is .Some(u) && a.units[u].find is .Some(x) { look_bar(a, mut v, "Find", view, x, a.places_in(u, r.w).len(), w) }
         .Diff { repo } => if a.shown_ix(repo) is .Some(n) && a.repos[n].find is .Some(x) { look_bar(a, mut v, if a.repos[n].files_on { "Find in file" } else { "Find in changes" }, view, x, if a.repos[n].files_on { a.code_places(a.repos[n], r.w).len() } else { x.hits.len() }, w) }
         _ => ()
     } }
-}
-
-pub fn page_dialog_field() -> ui.Id { ui.key("root").child("page-dialog").child("mid").child("card").child("text").child("field") }
-
-/// What a page asks. It says which page, because anyone can write a page.
-fn draw_page_dialog(a: App, mut v: ui.View<Msg>, key: u64) {
-    let .Some(i) = a.web_ix(key) else { return }
-    let .Some(d) = a.web[i].dialog else { return }
-    let host = if is_own(a, a.web[i].url) && a.thing_name(a.web[i]) is .Some(_) { page_name(a, a.web[i]) } else { page_name(a, a.web[i]).split("/")[0].clone() }
-    let leaving = d.kind == "beforeunload"
-    // An alert only has one way out.
-    let only = d.kind == "alert"
-    dialog(mut v, a, "page-dialog", 420.0, .Dialog { key, accept: only }, .Dialog { key, accept: !leaving }) { mut v, w =>
-        prose(mut v, "t", if leaving { "Leave this page?" } else { "$host says" }, w, 15.0, SANS_SEMIBOLD)
-        prose(mut v, "b", if leaving { "What you changed on $host may not be saved." } else { d.message.clone() }, w, 13.0, SANS, T2)
-        if d.kind == "prompt" { dialog_field(mut v, "text", "Answer", d.text, .Dialog { key, accept: true }, .Dialog { key, accept: false }) { move text => Msg.DialogText { key, text } } }
-        dialog_end(mut v) { mut v =>
-            // Staying loses nothing, so that is what Enter does.
-            if leaving {
-                button(mut v, "yes", "Leave", .Danger, .Dialog { key, accept: true })
-                button(mut v, "no", "Stay", .Main, .Dialog { key, accept: false })
-                return
-            }
-            if !only { button(mut v, "no", "Cancel", .Plain, .Dialog { key, accept: false }) }
-            button(mut v, "yes", "OK", .Main, .Dialog { key, accept: true })
-        }
-    }
 }
 
 fn terminal(a: App, mut v: ui.View<Msg>, id: str, w: f32) {
@@ -1528,8 +1360,8 @@ fn plain_host(s: str) -> str { lower(s).replace(".local", "").replace("-", " ").
 const FOR_OWNER: str = "Waiting for the owner"
 
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
-pub const SHORTCUTS: [(str, str); 21] = [
-    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
+pub const SHORTCUTS: [(str, str); 19] = [
+    ("K", "Search"), ("N", "New thread"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
     ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next pane, or the last item"), ("1 to 9", "Go to a Space"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 
@@ -1569,7 +1401,7 @@ fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
             let (mode, _) = mode_mark(a.prefs.mode)
             setting(mut v, "mode", "Permissions", true) { mut v => choose(mut v, a, "pick", "Usual permissions", mode, T1, Menu { kind: .UsualMode, group }, w - 170.0) }
             heading(mut v, "h3", "Connection")
-            let where = display_url(a.server)
+            let where = a.server
             // Each has a row of its own, so that neither is cut while there is room.
             setting(mut v, "server", "Server", true) { mut v =>
                 line(mut v, "v", where, std.num.min(text_w(mut v, where), w - 24.0 - text_w(mut v, "Server") - button_w(mut v, "Change")), T2)
@@ -1709,13 +1541,6 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'j' }, cmd, .TermHere)
     // With Shift it can come in as a G or as a g.
     for ch in [71u32, 103] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .CodeHere) }
-    // In the page itself these get here through `page_input`.
-    if a.areas[a.at].current() is .Some(view) && view is .Web { key } {
-        let mods = if a.is_mac { cmd } else { ui.Mods { opt: true } }
-        for (k, what) in [(if a.is_mac { ui.KeyIn.Char { ch: '[' } } else { ui.KeyIn.Left }, "back"), (if a.is_mac { ui.KeyIn.Char { ch: ']' } } else { ui.KeyIn.Right }, "forward")] { v.key(k, mods, .Nav { key, what: what.clone() }) }
-    }
-    v.key(.Char { ch: 't' }, cmd, .BrowserHere)
-    v.key(.Char { ch: 'l' }, cmd, .AddressHere)
     v.key(.Char { ch: 'f' }, cmd, .FindHere)
     v.key(.Char { ch: 's' }, cmd, .SaveHere)
     v.key(.Up, ui.Mods { opt: true }, .NearThread { step: -1 })
@@ -1770,7 +1595,6 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         draw_slashes(a, mut v)
         if a.menu is .Some(m) { draw_menu(a, mut v, m) }
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
-        if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
         if a.moving_to is .Some(m) { draw_move(a, mut v, m) }
         if a.connecting { draw_connect(a, mut v) }
@@ -1810,7 +1634,7 @@ fn connecting(a: App, mut v: ui.View<Msg>) {
         if a.why.is_empty() { say(mut v, "t", "Connecting…", T2, 15.0) } else {
             say(mut v, "t", "Can't reach the server", T1, 15.0, SANS_SEMIBOLD)
             prose(mut v, "why", a.why, room, 13.0, SANS, T2)
-            prose(mut v, "at", display_url(a.server), room, 12.0, SANS, T2)
+            prose(mut v, "at", a.server, room, 12.0, SANS, T2)
         }
         v.spacer("g", px(1.0), px(10.0))
         v.row("go", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>

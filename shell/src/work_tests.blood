@@ -403,26 +403,6 @@ test "a split from last time can be clicked and typed in on both sides" {
     }
 }
 
-test "a page of a Thing opens without its own header" {
-    for (url, want) in [("/s/b/", "/s/b/?embedded=1"), ("/s/b/?ticket=x", "/s/b/?ticket=x&embedded=1"), ("/s/b/?q=1#top?a", "/s/b/?q=1&embedded=1#top?a"), ("/s/b/#top", "/s/b/?embedded=1#top"), ("/s/b/?", "/s/b/?embedded=1"), ("/s/b/?embedded=1&q=2", "/s/b/?embedded=1&q=2"), ("/s/b/?notembedded=1", "/s/b/?notembedded=1&embedded=1")] {
-        assert embedded(url) == want && embedded(want) == want
-    }
-    let a = live_app()
-    send(mut a, .OpenThing { id: "builds" })
-    let plain = a.web[0].url.clone()
-    assert a.page_url(0) == embedded(plain) && a.page_url(0) != plain
-    a.web[0].tab = "t1"
-    a.todo = []
-    a.go_to(0, "${a.server}/things/builds/?ticket=x")
-    assert a.todo[0] is .WebCall { params, .. } && params.contains("/things/builds/?ticket=x&embedded=1")
-    // Not out on the web, and not in a plain tab.
-    a.web[0].url = "https://example.com/"
-    assert a.page_url(0) == "https://example.com/"
-    a.web[0].url = plain.clone()
-    a.web[0].thing = ""
-    assert a.page_url(0) == plain
-}
-
 /// Whether a chat on screen has the button that opens a closed folder.
 fn offers_folder(a: App) -> bool { for p in a.pages { for b in p.blocks { if b.kind is .Alert { allow, .. } && allow { return true } } }; false }
 

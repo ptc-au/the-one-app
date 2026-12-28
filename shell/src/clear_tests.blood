@@ -259,12 +259,6 @@ test "Split offers one Terminal" {
     assert [x.label.clone() for x in menu_rows(a, Menu { kind: .New, group: p.id, tab: p.active }, p) if x.label == "Terminal"].len() == 1
 }
 
-test "an address keeps its path when nobody types in it" {
-    let a = live_app()
-    a.open_web("", "Core", "http://127.0.0.1:8780/health")
-    assert page_name(a, a.web[a.web.len() - 1]) == "127.0.0.1:8780/health"
-}
-
 test "changed files of the same name say which folder they are in" {
     let files = [FileDiff { path: path.clone(), add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "a" }] } for path in ["web/app/index.ts", "web/lib/index.ts", "x/lib/index.ts", "README.md"]]
     assert [folder_apart(files, i) for i in 0..4u64] == ["app", "web/lib", "x/lib", ""]

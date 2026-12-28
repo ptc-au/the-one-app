@@ -109,7 +109,7 @@ fn detail_page(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, room: f32) {
     bar_of(mut v, a, "detail")
 }
 
-/// Over the unit file of a Thing that has a page: the way back to that.
+/// Over the unit file of a Thing: the way back to its details.
 fn config_bar(mut v: ui.View<Msg>, a: App, thing: str) {
     v.row("config", ui.Box { w: .Fill, h: px(DOC_BAR), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
         icon_button(mut v, a, "back", "arrow-left", "Back to details", false, .EditConfig { thing: thing.clone(), on: false })

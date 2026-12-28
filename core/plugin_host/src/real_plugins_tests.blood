@@ -126,7 +126,7 @@ priv fn real_host() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, htt
     PsHost.load("plugins")?
 }
 
-test "all 21 plugins the repo ships start" {
+test "all 20 plugins the repo ships start" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -138,17 +138,17 @@ test "all 21 plugins the repo ships start" {
             }
             let ids = [p.manifest.id.clone() for p in host.plugins]
             ids.sort()
-            assert std.text.join(ids, " ") == "acp agent-skill agents-md antigravity browser claude-code codex database device device-service file link mcp-server notifications opencode repo schedule server-service terminal thread widget"
+            assert std.text.join(ids, " ") == "acp agent-skill agents-md antigravity claude-code codex database device device-service file link mcp-server notifications opencode repo schedule server-service terminal thread widget"
             let types = [t.type_id.clone() for t in host.registry.things]
             types.sort()
-            assert std.text.join(types, " ") == "agent-skill agents-md browser-profile database device device-service file folder link mcp-server repo schedule server-service terminal thread widget"
+            assert std.text.join(types, " ") == "agent-skill agents-md database device device-service file folder link mcp-server repo schedule server-service terminal thread widget"
             let workspaces = [t.type_id.clone() for t in host.registry.things if t.is_workspace_type]
             workspaces.sort()
             assert std.text.join(workspaces, " ") == "folder thread"
             let drivers = [p.provider_id.clone() for p in host.registry.providers if p.contract == "ThreadDriver"]
             drivers.sort()
             assert std.text.join(drivers, " ") == "acp antigravity claude-code codex opencode"
-            assert host.registry.tools.len() == 64
+            assert host.registry.tools.len() == 54
         }
     }
 }
@@ -268,7 +268,7 @@ test "notifications go through their own hook, and can be muted" {
     }
 }
 
-test "schedules, skills, terminals, browsers and repos work" {
+test "schedules, skills, terminals and repos work" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -300,15 +300,6 @@ test "schedules, skills, terminals, browsers and repos work" {
             script("device.pty.read", r#"{"data":"$ ","next":2,"screen":"$ ","exited":false,"code":null}"#)?
             expect_part(ask(mut host, "kim", term, "terminal_read", "{}"), r#""next":2"#)?
             expect(ask(mut host, "kim", term, "terminal_close", "{}"), r#"{"ok":true}"#)?
-
-            let profile = new_thing("browser-profile", "{}")?
-            let tab = "{\"id\":\"t1\",\"profile_id\":\"$profile\",\"url\":\"https://example.com/\",\"title\":\"Example\"}"
-            script("browser.open", tab)?
-            expect_part(ask(mut host, "kim", profile, "browser_tabs_open", r#"{"url":"https://example.com"}"#), r#""id":"t1""#)?
-            script("browser.tabs", "[$tab]")?
-            expect(ask(mut host, "kim", profile, "browser_click", r#"{"tab":"t1","ref":"e1"}"#), r#"{"ok":true}"#)?
-            script("browser.tabs", "[$tab]")?
-            expect_part(ask(mut host, "kim", profile, "browser_click", r#"{"tab":"t2","ref":"e1"}"#), "has no tab t2")?
 
             let repo = new_thing("repo", r#"{"device":"mac","path":"/work"}"#)?
             script("device.process.run", r##"{"code":0,"stdout":"# branch.head main\u0000# branch.ab +1 -2\u0000? new.txt\u0000","stderr":""}"##)?

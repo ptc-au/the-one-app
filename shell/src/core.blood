@@ -251,7 +251,7 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .Action { action, body, .. } if action == "oauth.client" => http.ClientRequest.post("$server/api/oauth/google/client").with_json_body(body)
         .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
-        .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }
+        .Favicon { thing, .. } => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}")
         .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
         .Me => http.ClientRequest.get("$server/api/auth/me")
         .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
@@ -262,8 +262,8 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .History { thing } => http.ClientRequest.get("$server/api/shell/thing/${path_part(thing)}/history")
         .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
     }
-    // Core's token goes to nobody else, such as the website that an icon comes from.
-    let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } || job is .Exchange { .. } || (job is .Favicon { thing, .. } && page_icon(thing).is_some()) { "" } else { using.clone() }
+    // Core's token goes to nobody else.
+    let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } || job is .Exchange { .. } { "" } else { using.clone() }
     if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return .None } }
     if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return .None } }
     let ms: u64 = match job {

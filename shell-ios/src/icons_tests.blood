@@ -27,7 +27,7 @@ test "each type of Thing has its icon and colour" {
         ("link", "", "globe", 0x60A5FAu32), ("repo", "", "arrow.triangle.branch", 0x4ADE80), ("folder", "", "folder", 0x60A5FA), ("agents-md", "", "book", 0xA78BFA)
         ("agent-skill", "", "bolt", 0x818CF8), ("terminal", "", "terminal", 0x4ADE80), ("database", "", "cylinder.split.1x2", 0x2DD4BF), ("server-service", "", "app.badge", 0x818CF8)
         ("device-service", "", "app.badge", 0x818CF8), ("widget", "", "square.grid.2x2", 0xA78BFA), ("mcp-server", "", "puzzlepiece.extension", 0x2DD4BF), ("server-encrypted", "", "lock", 0xF472B6)
-        ("e2e-encrypted", "", "lock", 0xF472B6), ("schedule", "", "clock", 0x818CF8), ("browser-profile", "", "safari", 0x38BDF8), ("agent-board", "", "app.badge", 0x818CF8)
+        ("e2e-encrypted", "", "lock", 0xF472B6), ("schedule", "", "clock", 0x818CF8), ("agent-board", "", "app.badge", 0x818CF8)
         ("file", "docs/README.MD", "doc.text", 0xCBD5E1), ("file", "a.tsx", "chevron.left.forwardslash.chevron.right", 0xCBD5E1), ("file", "a.js", "chevron.left.forwardslash.chevron.right", 0xCBD5E1)
         ("file", "a.py", "chevron.left.forwardslash.chevron.right", 0xCBD5E1), ("file", "a.blood", "chevron.left.forwardslash.chevron.right", 0xCBD5E1), ("file", "a.yml", "chevron.left.forwardslash.chevron.right", 0xCBD5E1)
         ("file", "LICENSE", "doc.text", 0xCBD5E1)

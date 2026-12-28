@@ -149,11 +149,16 @@ test "Home is one press away in the sidebar, and a press on a tile opens what it
     assert a.lit() == "s1" && place_of(a, row) is .Some(r) && place_of(a, ui.key("root").child("frame").child("rail").child("start").child("make")) is .Some(m) && r.y < m.y
     provide { ui.WindowHost } { host_press(mut a, row) }
     assert a.areas[a.at].owner == "ptc" && a.lit() == "ptc"
-    for (n, i, id) in [(0u64, 1u64, "mail"), (1, 0, "repo"), (2, 0, "trips")] {
+    for (n, i, id) in [(1u64, 0u64, "repo"), (2, 0, "trips")] {
         send(mut a, .Pick { id: "ptc" })
         provide { ui.WindowHost } { host_press(mut a, item_box(a, n, i).child("open")) }
         assert a.areas[a.at].owner == id
     }
+    // A link opens in their own browser, and Home stays.
+    send(mut a, .Pick { id: "ptc" })
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, item_box(a, 0, 1).child("open")) }
+    assert outside(a) == ["https://mail.google.com/"] && a.areas[a.at].owner == "ptc"
     // A thread opens as a chat.
     give_home(mut a, "ptc", [HomePage { items: [HomeItem { id: "s6", kind: "thread", size: "wide" }] }])
     send(mut a, .Pick { id: "ptc" })

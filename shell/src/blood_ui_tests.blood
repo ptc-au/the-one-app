@@ -13,8 +13,8 @@ fn blood_app() -> (App, u64) {
 }
 fn code_said(code: str, owner_trusted: bool) -> str { "{\"ok\":true,\"thing_id\":\"b\",\"hash\":\"h\",\"ui_code\":${quoted(code)},\"wasm_url\":\"/things/b/blood-ui/\",\"owner_trusted\":$owner_trusted}" }
 fn shows_blood(a: App, key: u64) -> bool { a.areas[a.at].find(.BloodUi { key }) is .Some(_) }
-/// The Thing's web page that is open, or nothing.
-fn blood_page(a: App) -> str { for t in a.web { if t.thing == "b" { return t.url.clone() } }; "" }
+/// The addresses that go to the person's own browser.
+fn outside(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .OpenOutside { url } { out.push(url.clone()) } }; out }
 fn told(a: App) -> str { std.text.join(["$m $p" for (m, p) in [match job { .BloodSend { method, params, .. } => (method.clone(), params.clone()), _ => ("", "") } for job in a.todo]], "\n") }
 
 test "a snapshot says which Things have a Blood screen, and one without a word on it has none" {
@@ -31,7 +31,7 @@ test "only code by an owner runs here, and only where it can be built" {
 
 test "a Blood screen opens in one tab, asks for its code once, and runs when it may" {
     let (a, key) = blood_app()
-    assert shows_blood(a, key) && a.web.is_empty()
+    assert shows_blood(a, key) && outside(a).is_empty()
     assert a.blood_due() == [(key, "b")] && a.blood_due().is_empty()
     // Opening it again goes to the same tab.
     send(mut a, .OpenThing { id: "b" })
@@ -40,30 +40,25 @@ test "a Blood screen opens in one tab, asks for its code once, and runs when it 
     assert a.blood[0].code == "pub fn open()" && shows_blood(a, key)
 }
 
-test "a screen that can't run here opens as a web page in the same tab" {
+test "a screen that can't run here opens as a web page in the person's own browser" {
     for (status, text, can_build) in [(200u64, code_said("x", false), true), (200, code_said("x", true), false), (404, "{\"error\":\"none\"}", true), (0, "", true), (200, "not json", true)] {
         let (a, key) = blood_app()
-        let tabs = a.areas[a.at].views().len()
         assert !a.blood_said(key, status, text, can_build)
         // Its ticket is in the address that the snapshot has.
-        assert !shows_blood(a, key) && a.blood.is_empty() && blood_page(a) == "${a.server}/things/b/blood-ui/~t1/"
-        assert a.areas[a.at].views().len() == tabs
-        // The person goes back to that page and not to another program.
-        send(mut a, .OpenThing { id: "b" })
-        assert a.blood.is_empty() && a.web.len() == 1
+        assert !shows_blood(a, key) && a.blood.is_empty() && outside(a) == ["${a.server}/things/b/blood-ui/~t1/"]
     }
 }
 
-test "a program that ends before anything was seen becomes a web page, and one that was in use says so" {
+test "a program that ends before anything was seen opens as a web page, and one that was in use says so" {
     let (a, key) = blood_app()
     a.blood[0].stage = .Running
     a.blood_ended(key)
-    assert !shows_blood(a, key) && !blood_page(a).is_empty()
+    assert !shows_blood(a, key) && outside(a) == ["${a.server}/things/b/blood-ui/~t1/"]
     let (b, k) = blood_app()
     b.blood[0].stage = .Running
     b.blood[0].frame = ui.ImageId { raw: 7 }
     b.blood_ended(k)
-    assert shows_blood(b, k) && b.blood[0].stage == .Stopped && blood_page(b).is_empty()
+    assert shows_blood(b, k) && b.blood[0].stage == .Stopped && outside(b).is_empty()
     // Nothing is asked until the person wants it back.
     assert b.blood_due().is_empty()
     send(mut b, .BloodReload { key: k })

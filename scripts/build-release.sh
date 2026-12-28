@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds the small release binaries: one-v2, one-shell and one-browser-sidecar.
+# Builds the small release binaries: one-v2 and one-shell.
 #
 #   scripts/build-release.sh [--out-dir DIR] [--strip-locations]
 #
-#   --out-dir DIR       Where to put them (default: bin/). Nothing there changes unless all three build.
+#   --out-dir DIR       Where to put them (default: bin/). Nothing there changes unless both build.
 #   --strip-locations   About 11% smaller, but a crash then says "in ? (expr -1)" instead of "at main.blood:5".
 set -euo pipefail
 
@@ -46,12 +46,11 @@ cd "$repo"
 build() { # NAME PACKAGE OPT
     blood build "$2" --release --opt="$3" ${extra[@]+"${extra[@]}"} -o "$stage/$1"
 }
-# The server runs plugins and SQL, which -Os makes about 20% slower. The other two mostly wait.
+# The server runs plugins and SQL, which -Os makes about 20% slower. The Shell mostly waits.
 build one-v2 cli 2
 build one-shell shell s
-build one-browser-sidecar browser-sidecar s
 
-for name in one-v2 one-shell one-browser-sidecar; do
+for name in one-v2 one-shell; do
     mv -f "$stage/$name" "$out/$name"
     printf '%-20s %9d bytes, %9d gzipped\n' "$name" "$(wc -c < "$out/$name")" "$(gzip -9c "$out/$name" | wc -c)"
 done

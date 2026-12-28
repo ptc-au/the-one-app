@@ -347,29 +347,6 @@ test "the search bar stays in the pane where the search was started" {
     if other != left && other != right { assert has_bar(a, left) && !has_bar(a, right) }
 }
 
-test "a page of the One App goes by the name of its Thing" {
-    let a = live_app()
-    send(mut a, .OpenThing { id: "builds" })
-    let key = a.web[0].key
-    a.web[0].title = "Nothing needs an answer · Build Status"
-    for url in ["/things/builds/", "/things/builds", "/things/builds/?ticket=1", "/things/builds/inbox#a", "/t/elsewhere"] {
-        a.web[0].url = "${a.server}$url"
-        assert view_name(a, .Web { key }) == "Build Status" && page_name(a, a.web[0]) == "Build Status"
-    }
-    // Opened by its address, and gone on to another Thing.
-    a.web[0].url = "${a.server}/things/groceries/"
-    assert view_name(a, .Web { key }) == "Groceries"
-    a.web[0].thing = ""
-    a.web[0].url = "${a.server}/things/builds/"
-    assert view_name(a, .Web { key }) == "Build Status"
-    a.web[0].url = "${a.server}/things/builds-old/"
-    assert view_name(a, .Web { key }) == a.web[0].title
-    // Out on the web a page has its own title.
-    a.web[0].thing = "builds"
-    a.web[0].url = "https://example.com/things/builds/"
-    assert view_name(a, .Web { key }) == a.web[0].title
-}
-
 fn label_of(mut a: App, id: str) -> str { let i = thread_at(a, "s3"); a.world.threads[i].model = id.clone(); a.model_label(a.world.threads[i]) }
 
 test "a model goes by its name, whichever id it was kept under" {

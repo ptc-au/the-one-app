@@ -118,10 +118,7 @@ pub fn App.near(a: App, group: u64, n: u64, h: f32, room: f32) -> (u64, u64) {
     (std.num.min(std.num.max((top - 500.0) / h, 0.0).to_u64(), n), std.num.min(((top + room + 500.0) / h).to_u64() + 1, n))
 }
 
-/// The address bar of a pane with a page, while it is a field.
-fn App.address_id(a: App, group: u64) -> Option<ui.Id> { .Some(a.areas[a.at].view_id(group)?.child("tools").child("url").child("f").child("address")) }
-
-/// Where typing goes in a pane: the message box, the editor, the page or its address bar, or the terminal.
+/// Where typing goes in a pane: the message box, the editor, the Blood screen or the terminal.
 pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
     let id = a.areas[a.at].view_id(group)?
     let p = a.areas[a.at].pane(group)?
@@ -130,7 +127,6 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
             // A secret that is asked for is what the keyboard is for, until the person picks the message box.
             .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); let first = a.chat_ix(thread) is .Some(c) && a.chats[c].to_secret; .Some(if a.wants_secret(thread) && (first || a.keys != foot.child("composer").child("say")) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
             .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
-            .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
             .BloodUi { .. } => .Some(id.child("page"))
             .Terminal { .. } => .Some(id.child("term"))
             .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].files_on && a.repos[n].loaded && !a.repos[n].shows_page() { .Some(id.child("body").child("edit").child("text").child("lines").child("in")) } else { .None }
@@ -811,8 +807,6 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if action == "thread.favorite" || action == "thing.favorite" { a.favorite_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.icon" { a.icon_done(id, ok); if !ok { a.notice = problem.clone() }; return }
     if action == "workspace.home" { a.home_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "link.new" { a.link_made(id, problem, made); return }
-    if action == "link.save" { a.link_saved(id, problem); return }
     if action == "workspace.new" && a.move_made(id, problem, made) { return }
     if action == "workspace.new" || action == "thing.new" {
         if ok { a.naming = .None; a.goal = made.clone(); return }

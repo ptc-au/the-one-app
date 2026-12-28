@@ -104,7 +104,7 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
         "sign.request" => fail unavailable("one of your devices has to sign this, and One Core can't ask them yet"),
         "code.fetch" => fail unavailable("One Core can't get code from git yet"),
         _ => {
-            if op.starts_with("device.") || op.starts_with("browser.") || op == "helper.call" { fail unavailable("One Core can't do '${op}' on a device yet") }
+            if op.starts_with("device.") || op == "helper.call" { fail unavailable("One Core can't do '${op}' on a device yet") }
             fail not_found("there is no '${op}'")
         },
     }
@@ -115,7 +115,7 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
 priv fn acts_for_person(op: str) -> bool {
     match op {
         "thing.create" | "thing.update" | "thing.delete" | "thing.connect" | "sign.request" | "helper.call" => true,
-        _ => op.starts_with("device.") || op.starts_with("browser."),
+        _ => op.starts_with("device."),
     }
 }
 

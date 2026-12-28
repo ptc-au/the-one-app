@@ -173,7 +173,7 @@ pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
 /// Forgets everything of the person who was signed in: what was open, every draft and all that could be undone. Only what
 /// belongs to this computer stays, so nothing that is added to the window later can be left behind by mistake.
 pub fn App.sign_off(mut a: App) {
-    // Pages and shells end with the tabs they are in, and pictures with what they were of.
+    // Screens and shells end with the tabs they are in, and pictures with what they were of.
     a.areas = []
     a.at = 0
     a.world = World {}
@@ -181,15 +181,15 @@ pub fn App.sign_off(mut a: App) {
     for x in a.favicons { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
     for x in a.thumbs { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
     let left: Vec<Do> = []
-    for x in a.todo { if x is .WebClose { .. } || x is .DropImage { .. } { left.push(x.clone()) } }
+    for x in a.todo { if x is .DropImage { .. } { left.push(x.clone()) } }
     a = App {
         world: World {}, link: .Connecting, signed_out: true, wants_keys: true, todo: move left
         server: a.server.clone(), token_path: a.token_path.clone(), home_dir: a.home_dir.clone(), host: a.host.clone(), here: a.here.clone()
         networks: a.networks.clone(), switching: a.switching.clone(), dir: a.dir.clone(), has_repo: a.has_repo, is_mac: a.is_mac, prefs: a.prefs.clone(), now: a.now
         w: a.w, h: a.h, scale: a.scale, rail: a.rail, widgets_h: a.widgets_h, keys: a.keys
         widths: a.widths.clone(), cell: a.cell, cell_w: a.cell_w, icons: a.icons.clone(), rev: a.rev
-        // A key is never used twice, and the browser still has to say that these are gone.
-        next_key: a.next_key, closed: a.closed.clone()
+        // A key is never used twice.
+        next_key: a.next_key
     }
     a.settle()
 }
