@@ -48,7 +48,7 @@ fn root(a: App, mut v: ui.View<Msg>) {
         // Says when the server isn't there, unless the page below does. A long name or large text leaves no room for it beside the name.
         let mark = if going { "Deleting…" } else if blank || a.link == .Live || a.link == .SignIn { "" } else { link_name(a.link) }
         let tint = if going { T2 } else { link_tone(a.link) }
-        let beside = wide + v.measure_text(mark, font(v, 14.0)) + 12.0 <= room
+        let beside = wide + v.measure_text(mark, font(v, 14.0)) + 20.0 <= room
         // The gear itself ends at the margin, not the space around it that takes a finger.
         v.row("head", ui.Box { w: .Fill, h: px(48.0 * z), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if blank { line(mut v, "t", name, room, T1, size, ui.FACE_SEMIBOLD) }
@@ -64,7 +64,7 @@ fn root(a: App, mut v: ui.View<Msg>) {
                 }
             }
             v.space()
-            if beside && !mark.is_empty() { say(mut v, "s", mark, tint, 14.0) }
+            if beside && !mark.is_empty() { say(mut v, "s", mark, tint, 14.0); v.spacer("mg", px(8.0), px(1.0)) }
             if space is .Some(i) { make_buttons(mut v); options_button(mut v, a.world.workspaces[i]) }
             icon_button(mut v, "settings", "gearshape", "Settings", .Go { place: .Settings, id: "" })
         }
@@ -353,17 +353,13 @@ fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32,
 
 /// What makes something in the open Space or folder: a tap for a thread, and a menu with the rest.
 fn make_buttons(mut v: ui.View<Msg>) {
-    let st = v.style(glass(v, TOUCH / 2.0))
-    v.stack("make", ui.Box { style: st, w: px(MAKE_W), h: px(TOUCH) }) { mut v =>
-        gleam(mut v, MAKE_W, TOUCH / 2.0)
-        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            icon_button(mut v, "new", "square.and.pencil", "New thread", .Open { sheet: .New })
-            let line = v.style(ui.Style { bg: .Some(shade(v, FILL3)) })
-            v.rect("line", ui.Box { style: line, w: px(1.0), h: px(20.0) })
-            v.stack("else", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-                v.surface("at", pick_slot(.Create), .Fill, .Fill)
-                icon_button(mut v, "b", "chevron.down", "Create", .Pick { slot: .Create }, T1, 15.0)
-            }
+    v.row("make", ui.Box { w: px(MAKE_W), h: px(TOUCH), align: .Center }) { mut v =>
+        icon_button(mut v, "new", "square.and.pencil", "New thread", .Open { sheet: .New })
+        let line = v.style(ui.Style { bg: .Some(shade(v, FILL2)) })
+        v.rect("line", ui.Box { style: line, w: px(1.0), h: px(18.0) })
+        v.stack("else", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+            v.surface("at", pick_slot(.Create), .Fill, .Fill)
+            icon_button(mut v, "b", "chevron.down", "Create", .Pick { slot: .Create }, T1, 14.0)
         }
     }
 }

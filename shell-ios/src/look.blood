@@ -17,9 +17,9 @@ pub const FILL3: u32 = 0x3a3a3a
 pub const LINE: u32 = 0x1c1c1c
 /// Around what floats or takes input, and nothing else.
 pub const RIM: u32 = 0x292929
-/// What floats as glass: the bar with the Spaces and the buttons in the head of a page, and the edge around it.
+/// The bar with the Spaces, which floats over the first screen, and the edge around it.
 pub const DOCK: u32 = 0x141414
-pub const DOCK_RIM: u32 = 0x303030
+pub const DOCK_RIM: u32 = 0x262626
 pub const T1: u32 = 0xededed
 pub const T2: u32 = 0xa0a0a0
 /// The third ink. Too faint on `FILL`.
@@ -156,12 +156,8 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, si
     say(mut v, key, out, rgb, size, face)
 }
 
-/// The look of something that floats as glass does.
-pub fn glass(v: ui.View<Msg>, radius: f32) -> ui.Style { ui.Style { radius, bg: .Some(tone(DOCK)), border_w: 1.0, border: .Some(shade(v, DOCK_RIM)) } }
-/// The light along its top edge, between the round ends.
-pub fn gleam(mut v: ui.View<Msg>, w: f32, radius: f32) {
-    if w > radius * 2.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(radius, 1.0, w - radius * 2.0, 1.0), fill: tone(0xffffff, 0.1) }) }
-}
+/// The look of a quiet floating bar or button over the page.
+pub fn dock_box(v: ui.View<Msg>, radius: f32) -> ui.Style { ui.Style { radius, bg: .Some(tone(DOCK)), border_w: 1.0, border: .Some(shade(v, DOCK_RIM)) } }
 
 /// An SF Symbol.
 pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32 = T2) {

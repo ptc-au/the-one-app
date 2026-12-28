@@ -80,9 +80,8 @@ fn spaces_bar(a: App, mut v: ui.View<Msg>) {
     let gaps = DOCK_GAP * (count - 1).to_f32()
     let each = std.num.min(DOCK_EACH * a.dock_h() / DOCK_H, (a.dock_wide() - gaps) / count.to_f32())
     let wide = each * count.to_f32() + gaps + DOCK_PAD * 2.0
-    let st = v.style(glass(v, a.dock_h() / 2.0))
+    let st = v.style(dock_box(v, 18.0))
     v.stack("bar", ui.Box { style: st, w: px(wide), h: .Fill }) { mut v =>
-        gleam(mut v, wide, a.dock_h() / 2.0)
         v.surface("at", PILL_SLOT, .Fill, .Fill)
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: DOCK_GAP, align: .Center, pad: ui.Insets.all(DOCK_PAD) }) { mut v => dock_buttons(a, mut v, shown, more) }
     }
@@ -91,19 +90,18 @@ fn spaces_bar(a: App, mut v: ui.View<Msg>) {
 /// What is typed to search, and the way out of that.
 fn search_bar(a: App, mut v: ui.View<Msg>) {
     let wide = a.w - DOCK_SIDE * 2.0 - a.dock_h() - 8.0
-    let st = v.style(glass(v, a.dock_h() / 2.0))
+    let st = v.style(dock_box(v, 18.0))
     v.stack("bar", ui.Box { style: st, w: px(wide), h: .Fill }) { mut v =>
-        gleam(mut v, wide, a.dock_h() / 2.0)
         v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => field(a, mut v, "f", "Search", a.search, wide - 12.0, .Search) }
     }
     orb(a, mut v, "leave", "xmark", "Cancel search", .LeaveSearch)
 }
 
-/// A round button as high as the bar, next to it.
+/// A button as high as the bar, next to it.
 fn orb(a: App, mut v: ui.View<Msg>, key: str, symbol: str, label: str, move msg: Msg) {
     let high = a.dock_h()
     v.stack(key, ui.Box { w: px(high), h: px(high) }) { mut v =>
-        press(mut v, label, ui.Style { pressed_bg: .Some(tone(FILL2)), ..glass(v, high / 2.0) }, 0, move msg)
+        press(mut v, label, ui.Style { pressed_bg: .Some(tone(FILL2)), ..dock_box(v, 18.0) }, 0, move msg)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", symbol, 21.0, T1) } }
     }
 }
@@ -131,7 +129,7 @@ fn space_face(mut v: ui.View<Msg>, x: Workspace, size: f32, rgb: u32) {
 fn dock_button(a: App, mut v: ui.View<Msg>, key: str, name: str, on: bool, waits: bool, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let flags = if on { ui.SELECTED } else { 0u8 }
-        press(mut v, name, ui.Style { radius: a.dock_h() / 2.0 - DOCK_PAD, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
+        press(mut v, name, ui.Style { radius: 14.0, bg: .Some(if on { tone(FILL2) } else { tone(0, 0.0) }), pressed_bg: .Some(tone(if on { FILL3 } else { SEL })) }, flags, move msg)
         if waits { v.describe(flags, "Needs you") }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
