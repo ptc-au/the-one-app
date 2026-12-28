@@ -6,6 +6,12 @@ namespace one.core.server
 /// How many devices of one person can wait for approval at once.
 priv const MAX_PENDING: u64 = 10
 
+/// The `os` of an iPhone or iPad, which only signs and opens.
+priv const PHONE_OS: str = "ios"
+
+/// Whether agents can run on a device.
+priv fn is_computer(d: one.core.store.Device) -> bool { d.os != PHONE_OS }
+
 /// `POST /api/devices/enroll`: asks for a device to be let in. It stays `pending`, and can do nothing,
 /// until the network's owner approves it. Its Thing goes in the person's `home_of`, and
 /// they can move it from there.
@@ -252,13 +258,13 @@ pub fn Core.end_turn(mut c: Core, thread_id: str, content_json: str) needs { Bas
 }
 
 /// Moves a person's threads that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in
-/// them. Does nothing when they have a device with that name.
+/// them. Does nothing when they have a device with that name, or when no agent can run on `d`.
 ///
 /// Only threads whose settings are all their own. Someone else's settings could run anything on their device.
 ///
 /// One that can't move stays as it was and doesn't hold up the others. It gets another try each time the device connects.
 pub fn Core.adopt_starters(mut c: Core, d: one.core.store.Device) needs { Base } {
-    if !((try c.find_device(d.user_id, STARTER_DEVICE)) is .Ok(.None)) { return }
+    if !is_computer(d) || !((try c.find_device(d.user_id, STARTER_DEVICE)) is .Ok(.None)) { return }
     let seen = try c.visible(one.core.world.Caller.User { user_id: d.user_id.clone() })
     let .Ok(nodes) = seen else { return }
     for n in nodes { let _ = try c.adopt_starter(n, d) }

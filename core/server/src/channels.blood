@@ -200,10 +200,11 @@ pub fn Core.send_to_channel(mut c: Core, req: http.Request) -> http.Response nee
     json_ok("{\"ok\":true,\"id\":${quoted(if kept.is_empty() { "" } else { text_or(object_of(cell(kept[0], 0)), "channel_message", "") })},\"channel\":${quoted(ch.id)}}")
 }
 
-/// The thread of a channel that still waits for its person's first device, on one that they have by now.
+/// The thread of a channel that still waits for its person's first computer, or that is on their phone, on one that they have by now.
 priv fn Core.on_a_device(mut c: Core, who: Who, n: Node) -> Node needs { Base } fails { Fault } {
     let device = text_or(n.config(), "device", "")
-    if !device.is_empty() && device != STARTER_DEVICE { return n.clone() }
+    let is_on_phone = c.known_device(device)? is .Some(d) && !is_computer(d)
+    if !device.is_empty() && device != STARTER_DEVICE && !is_on_phone { return n.clone() }
     let usual = c.usual_device(who.user_id)?
     if usual == device || !c.decides_for(who.caller, n.id, device)? { return n.clone() }
     let next = c.changed_config(n, object_of("{\"device\":${quoted(usual)}}"))?

@@ -870,10 +870,10 @@ pub fn Core.is_checkout(c: Core, type_id: str) -> bool {
     false
 }
 
-/// The id of an active device of this person, wherever its Thing is, and one that's online if there is one. Without any, the
+/// The id of an active computer of this person, wherever its Thing is, and one that's online if there is one. Without any, the
 /// thread waits for `STARTER_DEVICE`, as the first one does.
 pub fn Core.usual_device(mut c: Core, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let active = [d.id.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status == "active"]
+    let active = [d.id.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status == "active" && is_computer(d)]
     for id in active { if c.is_online(id) { return id.clone() } }
     if active.is_empty() { STARTER_DEVICE.clone() } else { active[0].clone() }
 }
