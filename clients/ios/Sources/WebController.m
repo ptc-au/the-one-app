@@ -125,9 +125,6 @@ static NSString *shortSite(NSURL *url) {
     return [host hasPrefix:@"www."] ? [host substringFromIndex:4] : host;
 }
 
-/// How high the bar is that says a link's page is not where it started.
-static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
-
 @interface WebController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate, UITextFieldDelegate>
 @end
 
@@ -148,11 +145,8 @@ static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
     NSLayoutConstraint *_addressHeight;
     /// Somebody types in `_address`, so what is there stays.
     BOOL _typing;
-    /// Under the page's top edge, which makes room for it while the page is not where the link starts.
-    UIView *_drift;
-    UILabel *_saved;
+    /// Whether the page is currently away from the link's saved start address.
     BOOL _drifted;
-    NSLayoutConstraint *_webTop;
     /// On its way to `_url`, and where that led: a site may send each visitor on to another address, and that is no drift.
     WKNavigation *_homing;
     NSURL *_home;
@@ -254,7 +248,6 @@ static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
     [self.view addSubview:_head];
     _head.translatesAutoresizingMaskIntoConstraints = _web.translatesAutoresizingMaskIntoConstraints = NO;
     _headHeight = [_head.heightAnchor constraintEqualToConstant:52];
-    _webTop = [_web.topAnchor constraintEqualToAnchor:line.bottomAnchor];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         _headHeight,
@@ -276,12 +269,11 @@ static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
         [line.heightAnchor constraintEqualToConstant:1],
         [line.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [line.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        _webTop,
+        [_web.topAnchor constraintEqualToAnchor:line.bottomAnchor],
         [_web.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_web.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
-    if (self.isLink) [self addDrift];
     [self sizeHead];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification]) [nc addObserver:self selector:@selector(sizeHead) name:name object:nil];
@@ -293,7 +285,6 @@ static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
     _address.font = [UIFont systemFontOfSize:16 * barScale()];
     _addressHeight.constant = 36 * MAX(barScale(), 1.0);
     _address.layer.cornerRadius = _addressHeight.constant / 2;
-    _webTop.constant = _drifted ? driftHeight() : 0;
 }
 
 - (void)addAddress {
@@ -322,61 +313,6 @@ static CGFloat driftHeight(void) { return 38 * MAX(barScale(), 1.0); }
     _address.rightViewMode = UITextFieldViewModeUnlessEditing;
     _addressHeight = [_address.heightAnchor constraintEqualToConstant:36];
     _addressHeight.active = YES;
-}
-
-/// What shows under the bar at the top when the page is not the one the link is saved with.
-- (void)addDrift {
-    _drift = [[UIView alloc] init];
-    _drift.backgroundColor = grey(0x12);
-    _drift.hidden = YES;
-    // Its words grow as far as `barScale` lets the bar above it.
-    _drift.maximumContentSizeCategory = UIContentSizeCategoryExtraExtraExtraLarge;
-    _saved = [[UILabel alloc] init];
-    _saved.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    _saved.adjustsFontForContentSizeCategory = YES;
-    _saved.textColor = grey(0xa0);
-    _saved.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    [_saved setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UIButton *reset = [self small:@"Reset" symbol:@"arrow.uturn.backward" color:grey(0xed) does:^(WebController *me) { [me reset]; }];
-    UIButton *update = [self small:@"Update" symbol:@"checkmark" color:UIColor.systemBlueColor does:^(WebController *me) { [me update]; }];
-    UIView *line = [[UIView alloc] init];
-    line.backgroundColor = grey(0x1c);
-    for (UIView *view in @[_saved, reset, update, line]) { view.translatesAutoresizingMaskIntoConstraints = NO; [_drift addSubview:view]; }
-    _drift.translatesAutoresizingMaskIntoConstraints = NO;
-    // The page lies over it, and slides down to show it.
-    [self.view insertSubview:_drift belowSubview:_web];
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [_drift.topAnchor constraintEqualToAnchor:_head.bottomAnchor constant:1],
-        [_drift.bottomAnchor constraintEqualToAnchor:_web.topAnchor],
-        [_drift.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_drift.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_saved.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
-        [_saved.trailingAnchor constraintLessThanOrEqualToAnchor:reset.leadingAnchor constant:-4],
-        [_saved.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
-        [reset.trailingAnchor constraintEqualToAnchor:update.leadingAnchor],
-        [reset.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
-        [update.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-6],
-        [update.centerYAnchor constraintEqualToAnchor:_drift.centerYAnchor],
-        [line.bottomAnchor constraintEqualToAnchor:_drift.bottomAnchor],
-        [line.heightAnchor constraintEqualToConstant:1],
-        [line.leadingAnchor constraintEqualToAnchor:_drift.leadingAnchor],
-        [line.trailingAnchor constraintEqualToAnchor:_drift.trailingAnchor],
-    ]];
-}
-
-- (UIButton *)small:(NSString *)title symbol:(NSString *)symbol color:(UIColor *)color does:(void (^)(WebController *))does {
-    UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
-    look.buttonSize = UIButtonConfigurationSizeSmall;
-    look.title = title;
-    look.image = [UIImage systemImageNamed:symbol];
-    look.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleCaption1];
-    look.imagePadding = 4;
-    look.baseForegroundColor = color;
-    __weak WebController *weak = self;
-    UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; WebController *me = weak; if (me) does(me); }]];
-    [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    return button;
 }
 
 /// What shows where a page paints nothing. It is black until a page turns out to need white, so a dark one never flashes.
@@ -712,21 +648,6 @@ static NSString *siteOf(NSURL *url) {
     return !urlsMatch(at, _url) && !urlsMatch(at, _home);
 }
 
-- (void)showDrift {
-    if (!_drift) return;
-    NSString *path = _url.path.length > 1 ? _url.path : @"";
-    _saved.text = [NSString stringWithFormat:@"Saved: %@%@", shortSite(_url), path];
-    BOOL drifted = [self hasDrifted];
-    if (drifted == _drifted) return;
-    _drifted = drifted;
-    // Whatever waits to be laid out goes first, so that only this moves.
-    BOOL moves = self.view.window && !UIAccessibilityIsReduceMotionEnabled();
-    if (moves) [self.view layoutIfNeeded];
-    _drift.hidden = !drifted;
-    _webTop.constant = drifted ? driftHeight() : 0;
-    if (moves) [UIView animateWithDuration:0.2 animations:^{ [self.view layoutIfNeeded]; }];
-}
-
 - (void)reset {
     [self.view endEditing:YES];
     _wanted = nil;
@@ -826,7 +747,7 @@ static NSString *siteOf(NSURL *url) {
 
 - (void)showWhere {
     [self showTitle];
-    [self showDrift];
+    _drifted = [self hasDrifted];
     // A blank tab has nothing to reload, share or delete.
     _blank.hidden = _url != nil;
     _more.hidden = !_url;
