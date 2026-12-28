@@ -1,6 +1,7 @@
 #import "OneIOSController.h"
 #import "Alerts.h"
 #import "BloodApp.h"
+#import "DeviceKeys.h"
 #import "Keychain.h"
 #import "Look.h"
 #import "Server.h"
@@ -81,6 +82,8 @@ static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:jo
 static NSString *const kNetwork = @"one-ios:network:";
 /// The same for a Google account to connect; see `google:`.
 static NSString *const kGoogle = @"one-ios:google:";
+/// Before `{"id":"..","record":{..}}`, a `SealedSecret` of `core/vault` that is sealed to this phone.
+static NSString *const kUnseal = @"one-ios:unseal:";
 /// Where the saved networks are in the defaults.
 static NSString *const kNetworks = @"one.networks";
 
@@ -302,6 +305,12 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
     NSString *_server;
     /// `_server` is new here and hasn't sent a snapshot yet, so its address may be a typo.
     BOOL _untried;
+    /// What makes this phone a device of `_server`, once someone is signed in there; see `keys`.
+    DeviceKeys *_keys;
+    /// The server was asked about this phone since the app was last opened.
+    BOOL _enrolled;
+    /// Someone typed a token since. Only then does a phone that was revoked ask to be let in again.
+    BOOL _newcomer;
     NSURLSession *_session;
     /// Gets the icons of websites. A site that is slow to answer must not hold up `_session`.
     NSURLSession *_iconSession;
@@ -592,6 +601,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
 - (void)start {
     if (_timer || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
     [self poll:kQuietSeconds];
+    _enrolled = NO;
     // Blood counts on from here, but its clock stands still while the phone sleeps.
     if (_introduced) [self news:@{@"now": [self now]}];
     if (_atGoogle) { _atGoogle = NO; [self readAnew]; } else [self read];
@@ -674,6 +684,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
         host[@"cached"] = [self savedSnapshot];
         host[@"favicons"] = keptIcons();
         host[@"networks"] = [self networks];
+        [host addEntriesFromDictionary:[self device]];
         [self news:host];
         [self read];
     }
@@ -709,6 +720,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             else if ([url hasPrefix:kInvite]) [self seeInvite:jsonAfter(url, kInvite)];
             else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
             else if ([url hasPrefix:kNetwork]) [self network:jsonAfter(url, kNetwork)];
+            else if ([url hasPrefix:kUnseal]) [self unseal:jsonAfter(url, kUnseal)];
             else if ([url hasPrefix:kGoogle]) [self google:jsonAfter(url, kGoogle)];
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
@@ -1315,6 +1327,7 @@ static BOOL keepIcon(NSData *data, NSString *thing) {
             me->_problem = nil;
         // The page says that it is offline, and why is for the server's own log.
         } else [me offline:status == 200 ? @"Couldn't read the server's answer" : @""];
+        if (me->_live) [me enroll];
         [me pace];
         if (me->_readAgain) { me->_readAgain = NO; [me read]; }
     }];
@@ -1373,6 +1386,7 @@ static void (^moreTime(void))(void) {
     request.HTTPBody = body;
     request.timeoutInterval = 60;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [[self keys] signRequest:request];
     // Someone who taps Allow and locks the phone still allowed it.
     void (^done)(void) = moreTime();
     __weak OneIOSController *weak = self;
@@ -1470,6 +1484,7 @@ static void (^moreTime(void))(void) {
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"thread_read", @"thing_id": thread, @"input": @{@"after": which[@"after"] ?: @0, @"limit": which[@"limit"] ?: @100}} options:0 error:nil];
     request.timeoutInterval = 30;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [[self keys] signRequest:request];
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         OneIOSController *me = weak;
         if (!me || ![me->_server isEqual:server]) return;
@@ -1496,6 +1511,7 @@ static void (^moreTime(void))(void) {
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"file_read", @"thing_id": thing, @"input": @{}} options:0 error:nil];
     request.timeoutInterval = 30;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [[self keys] signRequest:request];
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         OneIOSController *me = weak;
         if (!me || ![me->_server isEqual:server]) return;
@@ -1677,22 +1693,24 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [self.navigationController pushViewController:app animated:YES];
 }
 
-/// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong.
-- (void)ask:(NSString *)path with:(NSDictionary *)body then:(void (^)(id answer, NSString *wrong))then {
+/// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong, and the HTTP
+/// status, which is 0 when none came.
+- (void)ask:(NSString *)path with:(NSDictionary *)body then:(void (^)(id answer, NSString *wrong, NSInteger status))then {
     NSMutableURLRequest *request = [self request:path];
-    if (!request) { then(nil, kUnsafe); return; }
+    if (!request) { then(nil, kUnsafe, 0); return; }
     request.timeoutInterval = 60;
     if (body) {
         request.HTTPMethod = @"POST";
         request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [[self keys] signRequest:request];
     }
     void (^done)(void) = moreTime();
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
         id answer = jsonOf(data);
         BOOL took = status >= 200 && status < 300;
-        then(took ? answer : nil, took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server");
+        then(took ? answer : nil, took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server", status);
         done();
     }] resume];
 }
@@ -1706,8 +1724,8 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     if (![op isEqual:@"setup"]) return;
     NSDictionary *client = @{@"client_id": textIn(asked, @"client_id") ?: @"", @"client_secret": textIn(asked, @"client_secret") ?: @""};
     __weak OneIOSController *weak = self;
-    [self ask:@"/api/oauth/google/client" with:client then:^(id answer, NSString *wrong) {
-        (void)answer;
+    [self ask:@"/api/oauth/google/client" with:client then:^(id answer, NSString *wrong, NSInteger status) {
+        (void)answer; (void)status;
         OneIOSController *me = weak;
         if (!me || ![me->_server isEqual:server]) return;
         if (wrong) { [me leftGoogle:thing wrong:wrong]; return; }
@@ -1721,7 +1739,8 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
 - (void)signInAtGoogle:(NSString *)thing {
     NSString *server = _server;
     __weak OneIOSController *weak = self;
-    [self ask:[@"/api/oauth/google/start?thing_id=" stringByAppendingString:[self escaped:thing]] with:nil then:^(id answer, NSString *wrong) {
+    [self ask:[@"/api/oauth/google/start?thing_id=" stringByAppendingString:[self escaped:thing]] with:nil then:^(id answer, NSString *wrong, NSInteger status) {
+        (void)status;
         OneIOSController *me = weak;
         if (!me || ![me->_server isEqual:server]) return;
         NSURL *url = [NSURL URLWithString:textIn(answer, @"url") ?: @""];
@@ -1834,17 +1853,102 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     if (moves) {
         [self dropActions];
         // Someone who types another address after one that never worked corrects it.
-        if (_untried) { keychainSetToken(_server, nil); [self saveNetwork:_server name:nil]; }
+        if (_untried) { keychainSetToken(_server, nil); [DeviceKeys forget:_server]; [self saveNetwork:_server name:nil]; }
         _untried = [self addNetwork:server];
     }
     _server = server;
+    _keys = nil;
+    _enrolled = NO;
+    _newcomer = token.length > 0;
     [Alerts.shared follow:server];
-    [self news:@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken]), @"networks": [self networks]}];
+    NSMutableDictionary *news = [@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken]), @"networks": [self networks]} mutableCopy];
+    [news addEntriesFromDictionary:[self device]];
+    [self news:news];
     // It was on its way to this same server, so the next snapshot says whether it got there.
     if (cut) [self failed:cut notice:nil unknown:YES];
     [self read];
     [self post];
     return nil;
+}
+
+#pragma mark This phone as a device
+
+/// The keys of this phone on the server, or nil while nobody is signed in.
+- (DeviceKeys *)keys {
+    if (!_keys && [self hasToken]) _keys = [DeviceKeys keysFor:_server];
+    return _keys;
+}
+
+/// Which device this phone is, for Blood. The id is "" until the server knows it.
+- (NSDictionary *)device {
+    DeviceKeys *keys = [self keys];
+    return @{@"device_id": keys.deviceID ?: @"", @"fingerprint": keys.fingerprint ?: @""};
+}
+
+/// Finds this phone among the devices on the server, or adds it. It can sign from then on, and the network's owner approves it
+/// like any other device.
+- (void)enroll {
+    DeviceKeys *keys = _enrolled ? nil : [self keys];
+    if (!keys) return;
+    _enrolled = YES;
+    __weak OneIOSController *weak = self;
+    [self ask:@"/api/devices" with:nil then:^(id answer, NSString *wrong, NSInteger status) {
+        OneIOSController *me = weak;
+        id rows = [answer isKindOfClass:NSDictionary.class] ? answer[@"devices"] : nil;
+        if (!me || me->_keys != keys) return;
+        if (![rows isKindOfClass:NSArray.class]) { NSLog(@"Cannot look for this phone: %ld %@", (long)status, wrong); return; }
+        for (id row in rows) {
+            if (![textIn(row, @"pub_sign_key") isEqual:keys.publicSignKeyHex]) continue;
+            if (![textIn(row, @"status") isEqual:@"revoked"]) { me->_newcomer = NO; [me became:textIn(row, @"id")]; return; }
+            [me became:@""];
+            if (!me->_newcomer) return;
+            // The server never takes a revoked key again.
+            [me renewKeys];
+            break;
+        }
+        [me enrollAs:UIDevice.currentDevice.name again:YES];
+    }];
+}
+
+/// Adds this phone as a device that only signs and opens: without `capabilities`, nothing ever runs on it. `again` is whether to
+/// try under another name when the server has that one.
+- (void)enrollAs:(NSString *)name again:(BOOL)again {
+    DeviceKeys *keys = [self keys];
+    if (!keys) return;
+    NSDictionary *device = @{
+        @"name": name, @"os": @"ios", @"arch": @"aarch64", @"capabilities": @[], @"role": @"admin",
+        @"sign_key": keys.publicSignKeyHex, @"box_key": keys.publicBoxKeyHex,
+    };
+    __weak OneIOSController *weak = self;
+    [self ask:@"/api/devices/enroll" with:device then:^(id answer, NSString *wrong, NSInteger status) {
+        OneIOSController *me = weak;
+        if (!me || me->_keys != keys) return;
+        NSString *made = textIn(answer, @"id");
+        if (made.length) { me->_newcomer = NO; [me became:made]; [me readAnew]; return; }
+        NSLog(@"Cannot enroll this phone: %ld %@", (long)status, wrong);
+        if (status != 409 || !again) return;
+        // iOS calls most phones just "iPhone". Or these keys are of someone who used this phone before, whose device it stays.
+        [me renewKeys];
+        [me enrollAs:[NSString stringWithFormat:@"%@ %@", name, [[me keys].fingerprint substringToIndex:4].uppercaseString ?: @""] again:NO];
+    }];
+}
+
+- (void)renewKeys {
+    [DeviceKeys forget:_server];
+    _keys = nil;
+}
+
+- (void)became:(NSString *)deviceID {
+    [self keys].deviceID = deviceID;
+    [self news:[self device]];
+}
+
+/// Opens a secret here, so that the server never sees it. Blood hears it as `unsealed`, without a `text` when it can't be opened.
+- (void)unseal:(NSDictionary *)asked {
+    id record = [asked isKindOfClass:NSDictionary.class] ? asked[@"record"] : nil;
+    NSMutableDictionary *got = [@{@"id": textIn(asked, @"id") ?: @""} mutableCopy];
+    got[@"text"] = [record isKindOfClass:NSDictionary.class] ? [[self keys] openSecret:record] : nil;
+    [self news:@{@"unsealed": got}];
 }
 
 #pragma mark Networks
@@ -1900,9 +2004,10 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     }
 }
 
-/// Forgets a network and its token. After the one in use comes the first that is left, or none.
+/// Forgets a network, its token and what this phone was there. After the one in use comes the first that is left, or none.
 - (void)removeNetwork:(NSString *)server {
     if (!keychainSetToken(server, nil)) { [self news:@{@"notice": @"The Keychain didn't let go of the token"}]; return; }
+    [DeviceKeys forget:server];
     [self saveNetwork:server name:nil];
     if (![server isEqual:_server]) { [self news:@{@"networks": [self networks]}]; return; }
     for (NSDictionary *each in [self savedNetworks]) if (![self useServer:each[@"server"] token:@""]) return;
@@ -1911,6 +2016,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [self forgetSnapshot];
     [Alerts.shared forget];
     _server = @"";
+    _keys = nil;
     _untried = NO;
     [self news:@{@"server": @"", @"signed_out": @YES, @"networks": [self networks]}];
 }
@@ -1958,6 +2064,9 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         if (!me) return;
         [me->_buzz notificationOccurred:UINotificationFeedbackTypeWarning];
         if (!keychainSetToken(me->_server, nil)) { [me news:@{@"notice": @"The Keychain didn't let go of the token"}]; return; }
+        // Whoever signs in next may be someone else, so this phone is a new device then.
+        [DeviceKeys forget:me->_server];
+        me->_keys = nil;
         [me dropRequests];
         [me dropActions];
         [me forgetSnapshot];

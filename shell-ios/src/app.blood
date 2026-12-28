@@ -320,6 +320,8 @@ pub struct App {
     menu_for: Option<(u64, u64)> = Option.None
     /// Every network this phone is signed in to, or none when the host doesn't say.
     networks: Vec<Network> = []
+    /// Which device this phone is on the open one; see `World.enrolled`.
+    own: OwnDevice = OwnDevice {}
     /// What was typed on the other networks and never sent, by their address.
     parted: Map<str, Map<str, str>> = Map.new<str, Map<str, str>>()
     /// What is typed to sign in is for one more network.
@@ -674,6 +676,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
     }
     if host.get_first_view("networks") is .Some(_) { a.networks = each(host, "networks", |x| Network { server: text_at(x, "server"), name: text_at(x, "name"), active: flag_at(x, "active") }) }
     if flag_at(host, "signed_out") { a.forget(); a.link = .SignIn; a.token = false }
+    if host.get_first_view("device_id") is .Some(_) { a.own = OwnDevice { id: text_at(host, "device_id"), fingerprint: text_at(host, "fingerprint") } }
     if host.get_first_view("signed_in") is .Some(_) { a.token = flag_at(host, "signed_in") }
     if host.get_first_view("version") is .Some(v) { a.version = v.as_str() ?? "" }
     if number_at(host, "now") is .Some(now) { a.clock = now }
@@ -786,6 +789,7 @@ fn App.know_space(mut a: App, made: str, sent: std.json.Value) {
 /// Another server's Things, or another person's, must not stay on screen.
 fn App.forget(mut a: App) {
     a.world = World {}
+    a.own = OwnDevice {}
     for id in a.open_folders() { let _ = a.unfolded.remove(folder_key(id)) }
     a.find = ""
     a.page = 0

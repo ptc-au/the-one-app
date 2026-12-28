@@ -218,10 +218,10 @@ pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, nam
     let (symbol, rgb) = if kind == DEVICE_KIND && a.world.thing_ix(id) is .Some(i) && a.world.things[i].computer is .Some(d) { device_look(name, d) } else { kind_look(kind, name, runtime) }
     icon(mut v, key, symbol, size, rgb)
 }
-/// The SF Symbol of a computer and the colour of how it does. Nothing but its name says that it is a laptop.
+/// The SF Symbol of a computer or phone and the colour of how it does. Nothing but its name says that one is a laptop.
 pub fn device_look(name: str, d: Device) -> (str, u32) {
     let low = name.lower()
-    let symbol = if ["book", "laptop", "thinkpad", "surface"].any({ x => low.contains(x) }) { "laptopcomputer" } else { "desktopcomputer" }
+    let symbol = if d.only_signs() { "iphone" } else if ["book", "laptop", "thinkpad", "surface"].any({ x => low.contains(x) }) { "laptopcomputer" } else { "desktopcomputer" }
     (symbol, if d.waits() { BLUE } else if d.online { ONLINE } else { EDGE })
 }
 const ONLINE: u32 = 0x38BDF8

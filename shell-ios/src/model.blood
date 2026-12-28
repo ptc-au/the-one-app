@@ -28,6 +28,14 @@ pub const DEVICE_KIND: str = "device"
 /// Whether it keeps a Google account, which is the only kind that a server signs in to.
 pub fn Thing.is_google(t: Thing) -> bool { t.oauth_subtype == "oauth2" }
 pub fn Device.waits(d: Device) -> bool { d.status == "pending" }
+/// Whether it's a phone, which only signs what its person asks for and opens what is sealed to it. Nothing ever runs on one, so it
+/// isn't online or offline either.
+pub fn Device.only_signs(d: Device) -> bool { d.os == PHONE_OS }
+const PHONE_OS: str = "ios"
+/// This very phone as a device on the network that is open. The host says it, since the keys are in its Keychain. `id` is empty until
+/// the server knows the phone, and `fingerprint` until someone is signed in.
+@derive(Eq) pub struct OwnDevice { id: str = "", fingerprint: str = "" }
+@derive(Copy, Eq, Show) pub enum Enrolled { No, Waits, Yes }
 pub struct Helper { name: str, driver: str, status: str }
 /// A secret a thread asked for. The value never comes back here.
 pub struct Ask { id: str, label: str, allow: str }
@@ -792,6 +800,11 @@ pub fn World.asks(w: World, t: Thing) -> bool { w.is_owner && t.computer is .Som
 pub fn World.asking(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.asks(w.things[i])] }
 
 /// The computers that threads and apps can be set to run on, as indexes of their Things.
-pub fn World.computers(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.things[i].computer is .Some(d) && d.status == "active" && w.has_say(d)] }
+pub fn World.computers(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.things[i].computer is .Some(d) && d.status == "active" && !d.only_signs() && w.has_say(d)] }
+/// Whether this phone is a device here. Each one waits for the network's owner at first, also while no snapshot has it yet.
+pub fn World.enrolled(w: World, own: OwnDevice) -> Enrolled {
+    if own.id.is_empty() { return .No }
+    if w.device_ix(own.id) is .Some(i) && w.things[i].computer is .Some(d) && d.status == "active" { .Yes } else { .Waits }
+}
 /// Whether the computer with this id is there now.
 pub fn World.is_online(w: World, id: str) -> bool { w.device_ix(id) is .Some(i) && w.things[i].computer is .Some(d) && d.online }

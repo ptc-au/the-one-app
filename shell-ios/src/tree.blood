@@ -125,7 +125,7 @@ fn lead(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) { v.row("lead", u
 const NEEDS_APPROVAL: str = "Needs approval"
 
 /// How a computer does, in a word or two.
-fn App.device_word(a: App, t: Thing, d: Device) -> str { if a.world.asks(t) { NEEDS_APPROVAL.clone() } else if d.waits() { "Waiting for approval" } else if d.online { "Online" } else { "Offline" } }
+fn App.device_word(a: App, t: Thing, d: Device) -> str { if a.world.asks(t) { NEEDS_APPROVAL.clone() } else if d.waits() { "Waiting for approval" } else if d.only_signs() { "Approved" } else if d.online { "Online" } else { "Offline" } }
 /// What the end of the row of a Thing says: what it is, unless its name says so, and how a computer does.
 fn App.row_word(a: App, t: Thing) -> str { if t.computer is .Some(d) { a.device_word(t, d) } else if a.says_kind(t) { "" } else { kind_word(t.kind) } }
 

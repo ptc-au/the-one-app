@@ -6,12 +6,17 @@
 //!   never the expanded 4032 bytes: the seed gives the same key pair every time, and nothing else has to be stored.
 //! - **P-256**: ECDSA with SHA-256, as WebAuthn's ES256 passkeys sign.
 //!
+//! The iPhone app has no libsodium, so it also gets what `one.core.crypto` does with it, byte for byte: hybrid keys and
+//! signatures (`one_pq_hybrid_*`) and BLAKE2b-256. `clients/ios/Sources/OnePQ.h` declares everything for it.
+//!
 //! # Safety
 //!
 //! Every pointer must be valid for the length passed with it, or for the fixed length its function names. A pointer may
 //! be null when its length is 0. What's written must not overlap what's read.
 #![allow(clippy::missing_safety_doc)]
 
+use blake2::digest::consts::U32;
+use blake2::{Blake2b, Digest};
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::XWing;
@@ -30,6 +35,15 @@ const XWING_OVERHEAD: usize = XWING_ENC_LEN + 16;
 const MLDSA65_PK_LEN: usize = 1952;
 const MLDSA65_SEED_LEN: usize = 32;
 const MLDSA65_SIG_LEN: usize = 3309;
+
+const ED25519_PK_LEN: usize = 32;
+/// libsodium's form: the 32-byte seed and the public key.
+const ED25519_SK_LEN: usize = 64;
+const ED25519_SIG_LEN: usize = 64;
+/// Ed25519 comes first in each of these, and ML-DSA-65 after it.
+const HYBRID_PK_LEN: usize = ED25519_PK_LEN + MLDSA65_PK_LEN;
+const HYBRID_SK_LEN: usize = ED25519_SK_LEN + MLDSA65_SEED_LEN;
+const HYBRID_SIG_LEN: usize = ED25519_SIG_LEN + MLDSA65_SIG_LEN;
 
 const OK: i32 = 0;
 /// A length is wrong, or `out` is too small.
@@ -187,3 +201,56 @@ pub unsafe extern "C" fn one_pq_p256_verify_der(
     let Ok(sig) = DerSignature::try_from(sig) else { return 0 };
     key.verify(msg, &sig).is_ok().into()
 }
+
+/// Makes a hybrid key pair from the system's random numbers. `pk_out` gets 1984 bytes: Ed25519 (32), then ML-DSA-65 (1952).
+/// `sk_out` gets 96: Ed25519 as libsodium has it (the 32-byte seed and the public key), then ML-DSA-65's seed (32).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_hybrid_keypair(pk_out: *mut u8, sk_out: *mut u8) -> i32 {
+    let mut seed = Zeroizing::new([0u8; ed25519_dalek::SECRET_KEY_LENGTH]);
+    if getrandom::fill(seed.as_mut_slice()).is_err() { return FAILED }
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let pair = Zeroizing::new(key.to_keypair_bytes());
+    unsafe {
+        put(key.verifying_key().as_bytes(), pk_out);
+        put(pair.as_slice(), sk_out);
+        one_pq_mldsa65_keypair(pk_out.add(ED25519_PK_LEN), sk_out.add(ED25519_SK_LEN))
+    }
+}
+
+/// Writes the 3373-byte signature of `msg` by the 96-byte key at `sk`: Ed25519 (64), then ML-DSA-65 (3309). Each signs the
+/// whole message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_hybrid_sign(sk: *const u8, msg: *const u8, msg_len: usize, sig_out: *mut u8) -> i32 {
+    let (sk, text) = unsafe { (bytes(sk, HYBRID_SK_LEN), bytes(msg, msg_len)) };
+    let (pair, seed) = sk.split_at(ED25519_SK_LEN);
+    // This also checks that the public half belongs to the seed. Signing with another one would give the seed away.
+    let Ok(pair) = pair.try_into() else { return BAD_LENGTH };
+    let Ok(key) = ed25519_dalek::SigningKey::from_keypair_bytes(pair) else { return FAILED };
+    let sig = ed25519_dalek::Signer::sign(&key, text);
+    unsafe {
+        put(&sig.to_bytes(), sig_out);
+        one_pq_mldsa65_sign(seed.as_ptr(), msg, msg_len, sig_out.add(ED25519_SIG_LEN), MLDSA65_SIG_LEN)
+    }
+}
+
+/// 1 if both halves of the 3373-byte signature at `sig` are of `msg` by the 1984-byte key at `pk`, and 0 if either isn't.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_hybrid_verify(pk: *const u8, msg: *const u8, msg_len: usize, sig: *const u8) -> i32 {
+    let (pk, text, sig) = unsafe { (bytes(pk, HYBRID_PK_LEN), bytes(msg, msg_len), bytes(sig, HYBRID_SIG_LEN)) };
+    let ((pk, pq_pk), (sig, pq_sig)) = (pk.split_at(ED25519_PK_LEN), sig.split_at(ED25519_SIG_LEN));
+    let Ok(key) = ed25519_dalek::VerifyingKey::try_from(pk) else { return 0 };
+    let Ok(sig) = ed25519_dalek::Signature::try_from(sig) else { return 0 };
+    // Strict, because libsodium doesn't take weak keys either.
+    if key.verify_strict(text, &sig).is_err() { return 0 }
+    unsafe { one_pq_mldsa65_verify(pq_pk.as_ptr(), msg, msg_len, pq_sig.as_ptr(), pq_sig.len()) }
+}
+
+/// Writes the 32-byte BLAKE2b-256 of `data`, as libsodium's `crypto_generichash` without a key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_blake2b256(data: *const u8, data_len: usize, out: *mut u8) -> i32 {
+    unsafe { put(&Blake2b::<U32>::digest(bytes(data, data_len)), out) }
+    OK
+}
+
+#[cfg(test)]
+mod tests;

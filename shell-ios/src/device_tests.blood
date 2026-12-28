@@ -201,3 +201,35 @@ test "a computer fits on its page and in its Space at every text size" {
         }
     }
 }
+
+test "this phone is a device that only signs, with its own fingerprint, and nothing can be set to run on it" {
+    provide { ui.WindowHost } {
+        let own = "0a1b 2c3d 4e5f 6071 8293 a4b5 c6d7 e8f9"
+        let row = "{\"id\":\"phone\",\"workspace\":\"home\",\"type\":\"device\",\"name\":\"iPhone\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false,\"device_id\":\"phone\",\"os\":\"ios\",\"arch\":\"aarch64\",\"status\":\"pending\",\"online\":false,\"fingerprint\":\"$own\",\"drivers\":[],\"folders\":[],\"is_owner\":true},"
+        let waits = FLEET.replace("\"things\":[", "\"things\":[$row")
+        let a = App {}
+        assert a.own == OwnDevice {} && a.world.enrolled(a.own) == .No
+        // Signed in, but the server doesn't know this phone yet.
+        assert a.receive("{\"host\":{\"server\":\"https://one.example.com\",\"device_id\":\"\",\"fingerprint\":\"$own\"}}") && a.receive(FLEET)
+        assert a.own.fingerprint == own && a.world.enrolled(a.own) == .No
+        // It does now, though no snapshot has it, and other news from the host leaves it alone.
+        assert a.receive("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"$own\"}}") && a.receive("{\"host\":{\"now\":5}}")
+        assert a.own == OwnDevice { id: "phone", fingerprint: own.clone() } && a.world.enrolled(a.own) == .Waits
+        assert a.receive(waits) && a.world.enrolled(a.own) == .Waits
+        let was = a.world.computers().len()
+        let active = waits.replace("\"status\":\"pending\",\"online\":false,\"fingerprint\":\"$own\"", "\"status\":\"active\",\"online\":false,\"fingerprint\":\"$own\"")
+        assert a.receive(active) && a.world.enrolled(a.own) == .Yes
+        assert a.world.computers().len() == was && was == 2 && !a.world.computers().any({ i => a.world.things[i].id == "phone" })
+        // Its own fingerprint is the one that the server shows of it.
+        assert a.world.device_ix("phone") is .Some(i) && a.world.things[i].computer is .Some(d) && d.fingerprint == a.own.fingerprint && d.only_signs()
+        // On another network it's another device, and after signing out it's none.
+        assert a.receive("{\"host\":{\"server\":\"https://two.example.com\",\"device_id\":\"\",\"fingerprint\":\"ffff\"}}")
+        assert a.own == OwnDevice { id: "", fingerprint: "ffff" } && a.receive("{\"host\":{\"signed_out\":true}}") && a.own == OwnDevice {}
+        // It's in its Space like the others, and only someone who hears from it calls it offline.
+        let t = Host.fleet(active)
+        assert t.value("iPhone") == "Approved" && t.has_icon("iphone", "$EDGE")
+        t.tap("iPhone")
+        for s in ["iOS · aarch64", "Approved", own, "Revoke"] { assert t.shows(s) }
+        assert !t.shows("Offline") && phone_close(t.h)
+    }
+}

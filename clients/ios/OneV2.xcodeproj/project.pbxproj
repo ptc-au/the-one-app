@@ -31,6 +31,7 @@
 		5D1E0A7C93B24F6E8A10C701 /* Words.m in Sources */ = {isa = PBXBuildFile; fileRef = 5D1E0A7C93B24F6E8A10C702 /* Words.m */; };
 		4CE14CC2903F6C2A5097CB18 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 30609B38DF61EC562729EFE4 /* UserNotifications.framework */; };
 		EACDCEFE0D5E720BE4B7A9CF /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6F6BC60AA8A7B61BAE6640EA /* BackgroundTasks.framework */; };
+		7C0DE5A1D3F24B8E9A61C301 /* DeviceKeys.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C0DE5A1D3F24B8E9A61C302 /* DeviceKeys.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -68,6 +69,9 @@
 		AA55CB6C273DEBE6E370C1E6 /* Look.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Look.h; path = Sources/Look.h; sourceTree = SOURCE_ROOT; };
 		30609B38DF61EC562729EFE4 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		6F6BC60AA8A7B61BAE6640EA /* BackgroundTasks.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = BackgroundTasks.framework; path = System/Library/Frameworks/BackgroundTasks.framework; sourceTree = SDKROOT; };
+		7C0DE5A1D3F24B8E9A61C302 /* DeviceKeys.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = DeviceKeys.m; path = Sources/DeviceKeys.m; sourceTree = SOURCE_ROOT; };
+		7C0DE5A1D3F24B8E9A61C303 /* DeviceKeys.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = DeviceKeys.h; path = Sources/DeviceKeys.h; sourceTree = SOURCE_ROOT; };
+		7C0DE5A1D3F24B8E9A61C304 /* OnePQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = OnePQ.h; path = Sources/OnePQ.h; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,11 +117,14 @@
 				496AD3F94030E9373E8718BD /* Alerts.m */,
 				D87CDC1D1CF809624B4F2C6D /* AppDelegate.h */,
 				A8350EF2C4DA4A86907C3D5D /* AppDelegate.m */,
+				7C0DE5A1D3F24B8E9A61C303 /* DeviceKeys.h */,
+				7C0DE5A1D3F24B8E9A61C302 /* DeviceKeys.m */,
 				DA92607FEE21FAEDF09150B0 /* Keychain.h */,
 				CC7984B7A2C3A500EC4999B1 /* Keychain.m */,
 				AA55CB6C273DEBE6E370C1E6 /* Look.h */,
 				7C9AB5943F3CDCA0EA650743 /* OneIOSController.h */,
 				FF3285641C6D7680C00DBC1B /* OneIOSController.m */,
+				7C0DE5A1D3F24B8E9A61C304 /* OnePQ.h */,
 				1CBC48D780D6CDC4FFA11953 /* Server.h */,
 				5D1E0A7C93B24F6E8A10C703 /* Words.h */,
 				A492069E074C4B5F9FF04FE6 /* Server.m */,
@@ -233,6 +240,7 @@
 				02485EAB90440C2F274743BE /* AppDelegate.m in Sources */,
 				A503A1DC28AEC56D2906EEEE /* OneIOSController.m in Sources */,
 				85877C70A99D24CDDF1ABD1C /* WebAppHost.m in Sources */,
+				7C0DE5A1D3F24B8E9A61C301 /* DeviceKeys.m in Sources */,
 				5C7BEDA45D8B62435AFE1CFE /* Keychain.m in Sources */,
 				397AACF96B541EE370B9158F /* Alerts.m in Sources */,
 				0C73DEC13F6A0BC22BDE747E /* Server.m in Sources */,
@@ -314,10 +322,12 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"$(SRCROOT)/Generated/libone_ios.a",
+					"$(SRCROOT)/../../core/crypto/lib/ios/libone_pq.a",
 				);
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
 					"$(inherited)",
 					"$(SRCROOT)/Generated/libone_ios_sim.a",
+					"$(SRCROOT)/../../core/crypto/lib/ios-sim/libone_pq.a",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.drevan.one.v2;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -351,10 +361,12 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"$(SRCROOT)/Generated/libone_ios.a",
+					"$(SRCROOT)/../../core/crypto/lib/ios/libone_pq.a",
 				);
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
 					"$(inherited)",
 					"$(SRCROOT)/Generated/libone_ios_sim.a",
+					"$(SRCROOT)/../../core/crypto/lib/ios-sim/libone_pq.a",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.drevan.one.v2;
 				PRODUCT_NAME = "$(TARGET_NAME)";

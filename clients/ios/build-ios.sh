@@ -14,9 +14,12 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$udid" ] && [ $sdk != iphoneos ]; then echo "--install is for a phone, not a simulator" >&2; exit 2; fi
 
-PATH=$PATH:$HOME/.blood/bin
+PATH=$PATH:$HOME/.blood/bin:$HOME/.cargo/bin
 mkdir -p "$here/Generated"
 cd "$here/../.."
+# The phone's own keys come from the first; `OnePQ.h` declares it.
+core/crypto/pq/build.sh --ios
+core/wasm_host/native/build.sh --ios
 blood build shell-ios --emit staticlib --emit-header clients/ios/Generated/BloodApp.h --target $target -o clients/ios/Generated/$lib
 xcodebuild -project clients/ios/OneV2.xcodeproj -scheme OneV2 -configuration Debug -destination "$destination" \
     -derivedDataPath clients/ios/build -allowProvisioningUpdates build
