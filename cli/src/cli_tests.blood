@@ -65,6 +65,7 @@ test "keys are made once, only this user can read them, and what they sign check
         let message = std.bytes.of_str("hello")
         assert verify(again.sign_public, message, first.sign(message))
         assert !verify(again.sign_public, std.bytes.of_str("hallo"), first.sign(message))
+        assert is_key(first.sign_public) && !is_key(first.sign_public[0..64]) && !is_key("")
         // Someone else can be the owner.
         let other = one.core.crypto.sign_keypair().public_hex()
         assert owner_key(dir, first)? == first.sign_public
@@ -100,6 +101,13 @@ test "signed instructions and skills keep the plugins' form, and any change brea
         assert is_signed_context(signed, keys.sign_public)
         assert !is_signed_context(signed, keys.box_public)
         assert !is_signed_context(parse_json(signed.encode().replace("Do it.", "Do more."), "config")?, keys.sign_public)
+        // One changed bit in the Ed25519 half, and one in the ML-DSA-65 half.
+        let sig = text_at(signed.get("signature") ?? .Null, "payload_sig")
+        for at in [0u64, 63, 64, 3372] {
+            let bytes = one.core.crypto.from_hex(sig)?
+            bytes[at] = bytes[at] ^ 1u8
+            assert !is_signed_context(parse_json(signed.encode().replace(sig, one.core.crypto.to_hex(bytes)), "config")?, keys.sign_public)
+        }
 
         let md = parse_json(signed_context(keys, agents_md_payload("t-2", "Be kind."), 5), "config")?
         assert is_signed_context(md.get("signed") ?? config, keys.sign_public)
@@ -380,7 +388,7 @@ test "an opened request is answered at the server, even when it's refused" {
     }
 }
 
-test "box keys of both lengths are taken, and an outdated one of our own is replaced" {
+test "box keys of both lengths are taken, and outdated keys of our own are replaced" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -402,6 +410,13 @@ test "box keys of both lengths are taken, and an outdated one of our own is repl
         assert new.sign_public == sign_key && new.box_public.len() == now.box_public.len()
         assert Keys.open(dir)?.box_public == new.box_public
         // The server has the old key, so this device asks to join again.
+        assert load<Enrolled>(dir, ENROLLED_FILE)? is .Some(e) && e.device_id.is_empty()
+
+        // A signing key from before ML-DSA-65 is replaced too, and never signs again.
+        save(dir, KEYS_FILE, Keys { sign_public: new.sign_public[0..64].clone(), sign_secret: new.sign_secret[0..128].clone(), ..new.clone() })?
+        save(dir, ENROLLED_FILE, Enrolled { server: "http://one", device_id: "d1" })?
+        let hybrid = Keys.open(dir)?
+        assert is_key(hybrid.sign_public) && !hybrid.sign_public.starts_with(new.sign_public[0..64]) && Keys.open(dir)?.sign_public == hybrid.sign_public
         assert load<Enrolled>(dir, ENROLLED_FILE)? is .Some(e) && e.device_id.is_empty()
     }
 }
@@ -718,17 +733,17 @@ test "another admin's signature steers no agent here until this device trusts it
             // This person's other computer, and the network's owner.
             for thing in [signed_by("me", false)?, signed_by("boss", true)?] { assert text_at(signed_text(d, thing, "agents_md_read")?, "text") == "Be kind" }
             let left_out = refusal_of(try signed_text(d, signed_by("lee", false)?, "agents_md_read"))
-            assert left_out == "Left out 'AGENTS.md': Lee signed it. To follow what they sign, run 'one device trust-instructions ${key}' on this device."
+            assert left_out == "Left out 'AGENTS.md': Lee signed it. To follow what they sign, run 'one device trust-instructions ${key_hash(key)}' on this device."
             // A server that doesn't say who it was gets nothing in either.
             assert refusal_of(try signed_text(d, parse_json("{\"id\":\"t\",\"type\":\"agents-md\",\"name\":\"AGENTS.md\"}", "thing")?, "agents_md_read")).contains("someone else signed it")
             // Nor does the word of a server this device doesn't trust count.
             d.shell_user = ""
             assert !refusal_of(try signed_text(d, signed_by("boss", true)?, "agents_md_read")).is_empty()
 
-            assert (try trust_instructions(d.dir, "nope")) is .Err(_)
-            for _ in 0..2 { trust_instructions(d.dir, key)? }
+            for bad in ["nope", key.clone()] { assert (try trust_instructions(d.dir, bad)) is .Err(_) }
+            for _ in 0..2 { trust_instructions(d.dir, key_hash(key))? }
             let again = Device.open(d.dir, "")?
-            assert again.instruction_signers == [key.clone()] && again.trust.trusted_publishers.is_empty()
+            assert again.instruction_signers == [key_hash(key)] && again.trust.trusted_publishers.is_empty()
             for user in ["me", ""] {
                 again.shell_user = user.clone()
                 assert text_at(signed_text(again, signed_by("lee", false)?, "agents_md_read")?, "text") == "Be kind"

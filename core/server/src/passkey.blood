@@ -139,7 +139,7 @@ priv fn ed25519_key(der: Vec<u8>) -> str fails { Fault } {
 
 /// Whether the passkey with this `key`, as the database has it, signed `message`.
 priv fn signed_by(key: Vec<u8>, message: Vec<u8>, signature: Vec<u8>) -> bool needs { one.core.crypto.Sodium } {
-    if key.len() != 64 { return one.core.crypto.verify_detached(key, message, signature) }
+    if key.len() != 64 { return one.core.crypto.ed25519_verify(key, message, signature) }
     one.core.crypto.verify_p256_der(key.view_of()[0..32], key.view_of()[32..64], message, signature)
 }
 

@@ -19,7 +19,7 @@ Devices
   one device revoke ID              Shut a device out
   one device key                    Show this device's public keys
   one device trust ID SIGN BOX      Let another device get answers from this one, by its two public keys
-  one device trust-instructions KEY Let agents here follow instructions that another admin signed with this key
+  one device trust-instructions KEY Let agents here follow instructions that another admin signs, by the hash of their key
   one device sign-helpers           Let this device run the macOS helpers in --helpers-dir, after each build
 
 Every day
@@ -168,7 +168,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
         "device key" => return show_keys(a)?,
         "device trust" => return trust_device(a)?,
         "device trust-instructions" => {
-            trust_instructions(a.device_dir("data-dir")?, a.need(0, "the signing key")?)?
+            trust_instructions(a.device_dir("data-dir")?, a.need(0, "the hash of the signing key")?)?
             say("Agents on this device now follow what this key signs. Restart `one device` if it's running.")
             return
         },

@@ -608,7 +608,7 @@ test "a passkey signs in once per challenge, on the site it was made for" {
             provide { Routes(move app.core.share()) } {
                 let key = one.core.crypto.sign_keypair()
                 let made = text_or(post("/api/auth/passkey/register/options", owner, "").json, "challenge", "")
-                let der = one.core.crypto.from_hex("${ED25519_DER_PREFIX}${key.public_hex()}")?
+                let der = one.core.crypto.from_hex("${ED25519_DER_PREFIX}${key.public_hex()[0..64]}")?
                 let new_key = ",\"publicKeyAlgorithm\":-8,\"publicKey\":${quoted(std.enc.base64_str(der, .UrlNoPad))}"
                 assert post("/api/auth/passkey/register", owner, passkey_answer(key, "webauthn.create", made, "http://localhost", new_key)?).status == 200
 
@@ -627,15 +627,15 @@ test "a passkey signs in once per challenge, on the site it was made for" {
     }
 }
 
-/// What a browser sends for a passkey with the id `test-key`.
+/// What a browser sends for a passkey with the id `test-key`. The passkey is the Ed25519 half of `key`.
 priv fn passkey_answer(key: one.core.crypto.KeyPair, kind: str, challenge: str, origin: str, more: str) -> str needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
     let client = std.bytes.of_str("{\"type\":${quoted(kind)},\"challenge\":${quoted(challenge)},\"origin\":${quoted(origin)}}")
     let data: Vec<u8> = one.core.crypto.sha256(std.bytes.of_str("localhost"))
     for b in [5u8, 0u8, 0u8, 0u8, 0u8] { data.push(b) }
     let message = data.clone()
     for b in one.core.crypto.sha256(client) { message.push(b) }
-    let signature = one.core.crypto.from_hex(one.core.crypto.sign_detached_hex(key.secret_hex(), message)?)?
-    "{\"id\":\"test-key\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":${quoted(std.enc.base64_str(client, .UrlNoPad))},\"authenticatorData\":${quoted(std.enc.base64_str(data, .UrlNoPad))},\"signature\":${quoted(std.enc.base64_str(signature, .UrlNoPad))}${more}}}"
+    let signature = one.core.crypto.sign_detached(key.secret_key, message)?
+    "{\"id\":\"test-key\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":${quoted(std.enc.base64_str(client, .UrlNoPad))},\"authenticatorData\":${quoted(std.enc.base64_str(data, .UrlNoPad))},\"signature\":${quoted(std.enc.base64_str(signature.view_of()[0..64], .UrlNoPad))}${more}}}"
 }
 
 test "a provider sign-in keeps to the browser that started it, and new people need an invite" {
@@ -1372,7 +1372,7 @@ test "a signed Thing says why agents don't follow it, and who signed it" {
                     test_sleep(2)
                     assert act(lee, "thing.save", id, "\"toml\":${quoted(new_config(object_of(signed_config(lee_key, payload)?))?.config_toml)}").status == 200
                     assert note_of(lee, id).is_empty()
-                    for who in [owner.clone(), vi.clone()] { assert note_of(who, id).starts_with("Not active on your computers: signed by lee,") && note_of(who, id).contains("trust-instructions ${lee_key.public_hex()}'") }
+                    for who in [owner.clone(), vi.clone()] { assert note_of(who, id).starts_with("Not active on your computers: signed by lee,") && note_of(who, id).contains("trust-instructions ${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(lee_key.public_hex()))}'") }
                     let shown = get("/api/things/${id}", owner).json
                     assert text_at(shown, "signer_name") == .Some("lee") && bool_at(shown, "signer_is_owner") == .Some(false) && !text_or(shown, "signer_id", "").is_empty()
 

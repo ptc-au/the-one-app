@@ -1,6 +1,6 @@
 [package]
 name = "one_pq"
-description = "The C functions `one.core.crypto` needs that libsodium doesn't have: X-Wing HPKE and P-256."
+description = "The C functions `one.core.crypto` needs that libsodium doesn't have: X-Wing HPKE, ML-DSA-65 and P-256."
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,7 +9,9 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+getrandom = { version = "0.4", features = ["sys_rng"] }
 hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "aes"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 zeroize = "1"
 # Not called here: these turn on wiping keys from memory inside what `hpke` uses.

@@ -33,6 +33,13 @@ test "instructions and skills are signed for their Thing, and open again as thei
             let .Table { .. } = toml.parse(file)? else { assert false; return }
             assert toml.encode_json(toml.parse(file)?, false).starts_with("{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":{")
             assert holds(file) && !holds(file.replace("Say", "Sag")) && !holds(file.replace("new-1", "new-2"))
+            // One changed bit in the Ed25519 half, and one in the ML-DSA-65 half.
+            let sig = text_at(part_of(file, "signature"), "payload_sig")
+            for at in [0u64, 63, 64, 3372] {
+                let bytes = one.core.crypto.from_hex(sig)?
+                bytes[at] = bytes[at] ^ 1u8
+                assert !holds(file.replace(sig, one.core.crypto.to_hex(bytes)))
+            }
             let p = payload_of(file)
             assert text_at(p, "type") == kind && text_at(p, "thing_id") == "new-1" && text_at(p, "text") == text
             if kind == "agent-skill" { assert text_at(p, "name") == "tidy-up" && text_at(p, "path") == ".agents/skills/tidy-up/SKILL.md" && text_at(p, "description") == "Say \"hi\"" }

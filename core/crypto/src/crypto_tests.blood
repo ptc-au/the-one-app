@@ -40,14 +40,96 @@ test "signatures verify, and fail for another message, key or length" {
         assert verify_detached(k.public_key, b"hello", sig)
         assert !verify_detached(k.public_key, b"hellO", sig)
         assert !verify_detached(sign_keypair().public_key, b"hello", sig)
-        assert !verify_detached(k.public_key, b"hello", sig[0..63])
+        assert !verify_detached(k.public_key, b"hello", sig[0..SIGNATURE_LEN - 1])
         assert !verify_detached([], b"hello", sig)
+        assert verify_detached(k.public_key, [], sign_detached(k.secret_key, [])?)
         assert (try sign_detached(b"short", b"hello")) == .Err(CryptoError.BadLength)
 
         let hex = sign_detached_hex(k.secret_hex(), b"hello")?
-        assert hex == to_hex(sig)
+        assert hex.len() == 6746 && k.public_hex().len() == 3968 && k.secret_hex().len() == 192
         assert verify_detached_hex(k.public_hex(), b"hello", hex)
-        assert !verify_detached_hex("zz", b"hello", hex)
+        assert !verify_detached_hex("zz", b"hello", hex) && !verify_detached_hex(k.public_hex(), b"hello", "zz")
+    }
+}
+
+/// `data` with one bit changed. Which bit depends on `at`, so a run over all bytes tries all eight.
+priv fn flipped(data: Vec<u8>, at: u64) -> Vec<u8> {
+    let bad = data.clone()
+    bad[at] = bad[at] ^ (1u8 << (at % 8).to_u8())
+    bad
+}
+
+test "red team: one changed bit anywhere in either half of a signature or a key fails" {
+    provide { Sodium } {
+        let k = sign_keypair()
+        let sig = sign_detached(k.secret_key, b"rm -rf /")?
+        for at in 0..SIGNATURE_LEN { assert !verify_detached(k.public_key, b"rm -rf /", flipped(sig, at)) }
+        for at in 0..SIGN_PUBLIC_LEN { assert !verify_detached(flipped(k.public_key, at), b"rm -rf /", sig) }
+        assert verify_detached(k.public_key, b"rm -rf /", sig)
+    }
+}
+
+/// The Ed25519 half of `a` with the ML-DSA-65 half of `b`. `len` is how long the first half is.
+priv fn spliced(a: Vec<u8>, b: Vec<u8>, len: u64) -> Vec<u8> {
+    let out = a.view_of()[0..len].to_vec()
+    out.append_copy(b.view_of()[len..b.len()].to_vec())
+    out
+}
+
+test "red team: whoever breaks only one of the two algorithms still can't forge" {
+    provide { Sodium } {
+        let (owner, thief) = (sign_keypair(), sign_keypair())
+        let (real, forged) = (sign_detached(owner.secret_key, b"list")?, sign_detached(thief.secret_key, b"rm")?)
+        // Someone with one of the owner's two secret keys, and their own for the other.
+        for secret in [spliced(owner.secret_key, thief.secret_key, 64), spliced(thief.secret_key, owner.secret_key, 64)] {
+            assert !verify_detached(owner.public_key, b"rm", sign_detached(secret, b"rm")?)
+        }
+        // One good half with one for another message, of another key, or of zeros.
+        let blank = Vec.filled(SIGNATURE_LEN, 0u8)
+        let other = sign_detached(owner.secret_key, b"rm")?
+        for with in [other, forged, blank] {
+            for sig in [spliced(real, with, 64), spliced(with, real, 64)] { assert !verify_detached(owner.public_key, b"list", sig) }
+        }
+        // Halves of two real signatures of one message are both good, so that isn't a forgery.
+        assert verify_detached(owner.public_key, b"list", spliced(real, sign_detached(owner.secret_key, b"list")?, 64))
+    }
+}
+
+test "red team: neither half counts on its own" {
+    provide { Sodium } {
+        let k = sign_keypair()
+        let sig = sign_detached(k.secret_key, b"hello")?
+        let (old_key, old_sig) = (k.public_key.view_of()[0..32].to_vec(), sig.view_of()[0..64].to_vec())
+        // The Ed25519 half is a good Ed25519 signature, which only `ed25519_verify` takes.
+        assert ed25519_verify(old_key, b"hello", old_sig)
+        assert !ed25519_verify(old_key, b"hello", flipped(old_sig, 9)) && !ed25519_verify(old_key, b"hellO", old_sig)
+        assert !ed25519_verify(k.public_key, b"hello", sig)
+        for key in [k.public_key.clone(), old_key, k.public_key.view_of()[32..1984].to_vec()] {
+            for bad in [old_sig.clone(), sig.view_of()[64..3373].to_vec(), sig.view_of()[0..3372].to_vec(), []] { assert !verify_detached(key, b"hello", bad) }
+        }
+        assert !verify_detached(k.public_key.view_of()[0..32], b"hello", sig)
+        // A secret key from before ML-DSA-65.
+        assert (try sign_detached(k.secret_key.view_of()[0..64], b"hello")) == .Err(CryptoError.BadLength)
+    }
+}
+
+test "a hybrid signature takes a few milliseconds" {
+    provide { Sodium } {
+        let k = sign_keypair()
+        let message = random_bytes(1024)
+        let rounds: u64 = 200
+        let sig = sign_detached(k.secret_key, message)?
+        let began = std.perf.now_ns()
+        for _ in 0..rounds { sig = sign_detached(k.secret_key, message)? }
+        let signed = std.perf.now_ns()
+        for _ in 0..rounds { assert verify_detached(k.public_key, message, sig) }
+        let checked = std.perf.now_ns()
+        let (sign_us, verify_us) = ((signed - began) / rounds / 1000, (checked - signed) / rounds / 1000)
+        // `--show-output` prints these.
+        dbg(sign_us)
+        dbg(verify_us)
+        // Far more than it takes, for busy computers.
+        assert sign_us < 50_000 && verify_us < 50_000
     }
 }
 

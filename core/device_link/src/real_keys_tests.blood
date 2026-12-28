@@ -4,6 +4,13 @@ priv fn sign_with(k: one.core.crypto.KeyPair, message: [u8]) -> str needs { one.
     one.core.crypto.sign_detached_hex(k.secret_hex(), message) ?? ""
 }
 
+/// A signature in hex with one bit of byte `at` changed.
+priv fn flipped(sig_hex: str, at: u64) -> str {
+    let sig = one.core.crypto.from_hex(sig_hex) ?? []
+    sig[at] = sig[at] ^ 1u8
+    one.core.crypto.to_hex(sig)
+}
+
 test "with real keys, a compromised server can't get a command past a device" {
     provide { one.core.crypto.Sodium } {
         one.core.crypto.init()?
@@ -51,6 +58,52 @@ test "with real keys, a compromised server can't get a command past a device" {
         }
 
         let good = SignedCommand.signed(base.clone()) { m => sign_with(agent, m) }
+        // One bit in the Ed25519 half, and one in the ML-DSA-65 half. The same for the grant that the owner signed.
+        for at in [0u64, 63, 64, 3372] {
+            let bad = SignedCommand { payload_sig: flipped(good.payload_sig, at), ..good.clone() }
+            let got = verify_incoming(trust, mut replay, bad, NOW) { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }
+            assert got.err() == .Some(.BadSignature)
+            let weak = trust.clone()
+            weak.grants[0].owner_sig = flipped(trust.grants[0].owner_sig, at)
+            let by_grant = SignedCommand.signed(SignedCommand { grant_sig: weak.grants[0].owner_sig.clone(), ..base.clone() }) { m => sign_with(agent, m) }
+            let refused = verify_incoming(weak, mut replay, by_grant, NOW) { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }
+            assert refused.err() == .Some(.BadGrantSignature)
+        }
         assert verify_incoming(trust, mut replay, good, NOW) { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }.is_ok()
+    }
+}
+
+test "with real keys, a transcript frame, an envelope and a helper each need both halves of their signature" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let key = one.core.crypto.sign_keypair()
+        let chain = TranscriptChain.new("t1", "laptop")
+        let frame = chain.append(.Assistant, "{}", { m => one.core.crypto.sha256_or_blake2b_hex(m) }, { m => sign_with(key, m) })
+        let envelope = RelayEnvelope.signed(RelayEnvelope {
+            envelope_id: "e1", from_device: "laptop", to_device: "phone", sender_pub_key: key.public_hex(), ciphertext_hex: "ab", sig_hex: "", sent_at_ms: NOW,
+        }) { m => sign_with(key, m) }
+        let t = std.r#test.TempDir.with_prefix("one-helper")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let program = "#!/bin/sh\n"
+        std.sys.write_text("${t.path()}/helper", program)?
+        let helper = HelperPackage { name: "helper", path: "${t.path()}/helper", args: [], publisher_pub_key: key.public_hex(), sig_hex: "" }
+        helper.sig_hex = sign_with(key, helper.signing_bytes(std.bytes.of_str(program)))
+        let trust = DeviceTrustConfig { device_id: "laptop", owner_pub_key: key.public_hex(), trusted_publishers: [], grants: [] }
+        for at in [0u64, 63, 64, 3372] {
+            let bad = SignedTranscriptFrame { device_sig: flipped(frame.device_sig, at), ..frame.clone() }
+            let reader = TranscriptChain.new("t1", "laptop")
+            assert reader.accept(bad, key.public_hex(), { m => one.core.crypto.sha256_or_blake2b_hex(m) }, { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }).err() == .Some(.BadSignature)
+            let changed = RelayEnvelope { sig_hex: flipped(envelope.sig_hex, at), ..envelope.clone() }
+            assert !changed.is_from(key.public_hex(), "phone") { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }
+            let package = HelperPackage { sig_hex: flipped(helper.sig_hex, at), ..helper.clone() }
+            let refused = try {
+                NativeHelper.stop(NativeHelper.launch(trust, package, { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) })?)
+                false
+            } catch { HostError.UntrustedHelper { .. } => true, _ => false }
+            assert refused
+        }
+        let reader = TranscriptChain.new("t1", "laptop")
+        assert reader.accept(frame, key.public_hex(), { m => one.core.crypto.sha256_or_blake2b_hex(m) }, { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }).is_ok()
+        assert envelope.is_from(key.public_hex(), "phone") { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }
     }
 }

@@ -6,9 +6,9 @@ pub shareable extern service Sodium {
     priv fn init() -> i32 = "sodium_init";
     priv fn random(mut out: [u8]) = "randombytes_buf";
     priv fn generichash(mut out: [u8], data: [u8], key: [u8]) -> i32 = "crypto_generichash";
-    priv fn sign_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_sign_keypair";
-    priv fn sign_detached(@ptr mut sig: [u8], sig_len: Option<std.ffi.MutPtr<u64>>, msg: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached";
-    priv fn sign_verify_detached(@ptr sig: [u8], msg: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached";
+    priv fn ed25519_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_sign_keypair";
+    priv fn ed25519_sign(@ptr mut sig: [u8], sig_len: Option<std.ffi.MutPtr<u64>>, msg: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached";
+    priv fn ed25519_verify(@ptr sig: [u8], msg: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached";
     priv fn sha256(@ptr mut out: [u8], data: [u8]) -> i32 = "crypto_hash_sha256";
     priv fn hmac_init(@ptr mut state: [u64], key: [u8]) -> i32 = "crypto_auth_hmacsha256_init";
     priv fn hmac_update(@ptr mut state: [u64], data: [u8]) -> i32 = "crypto_auth_hmacsha256_update";
@@ -36,13 +36,27 @@ pub shareable extern service Sodium {
     priv fn xwing_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "one_pq_xwing_keypair";
     priv fn xwing_seal(pk: [u8], msg: [u8], mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>) -> i32 = "one_pq_xwing_seal";
     priv fn xwing_open(sk: [u8], sealed: [u8], mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>) -> i32 = "one_pq_xwing_open";
+    priv fn mldsa65_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "one_pq_mldsa65_keypair";
+    priv fn mldsa65_sign(@ptr sk: [u8], msg: [u8], mut sig: [u8]) -> i32 = "one_pq_mldsa65_sign";
+    priv fn mldsa65_verify(@ptr pk: [u8], msg: [u8], sig: [u8]) -> i32 = "one_pq_mldsa65_verify";
     priv fn p256_verify_der(@ptr x: [u8], @ptr y: [u8], msg: [u8], sig: [u8]) -> i32 = "one_pq_p256_verify_der";
 }
 
 pub const HASH_LEN: u64 = 32
-pub const SIGN_PUBLIC_LEN: u64 = 32
-pub const SIGN_SECRET_LEN: u64 = 64
-pub const SIGNATURE_LEN: u64 = 64
+priv const ED25519_PUBLIC_LEN: u64 = 32
+/// libsodium's form: the 32-byte seed and the public key.
+priv const ED25519_SECRET_LEN: u64 = 64
+priv const ED25519_SIGNATURE_LEN: u64 = 64
+priv const MLDSA65_PUBLIC_LEN: u64 = 1952
+/// The seed that the key pair is made from (`xi` in FIPS 204), not the expanded key.
+priv const MLDSA65_SECRET_LEN: u64 = 32
+priv const MLDSA65_SIGNATURE_LEN: u64 = 3309
+/// A hybrid public key: Ed25519 (32 bytes), then ML-DSA-65 (1952).
+pub const SIGN_PUBLIC_LEN: u64 = 1984
+/// A hybrid secret key: Ed25519 (64 bytes), then ML-DSA-65's seed (32).
+pub const SIGN_SECRET_LEN: u64 = 96
+/// A hybrid signature: Ed25519 (64 bytes), then ML-DSA-65 (3309).
+pub const SIGNATURE_LEN: u64 = 3373
 /// An X-Wing public key.
 pub const BOX_PK_LEN: u64 = 1216
 /// An X-Wing secret key, which is the seed it's made from.
@@ -162,29 +176,46 @@ pub fn verify_p256_der(x: [u8], y: [u8], message: [u8], sig_der: [u8]) -> bool n
     Sodium.p256_verify_der(x, y, message, sig_der) == 1
 }
 
-// Ed25519 signatures
+/// Whether `sig` is the Ed25519 signature of `msg`. Only for passkeys, since WebAuthn has no hybrid signatures. False for a
+/// key or signature of the wrong length.
+pub fn ed25519_verify(pk: [u8], msg: [u8], sig: [u8]) -> bool needs { Sodium } {
+    if pk.len() != ED25519_PUBLIC_LEN || sig.len() != ED25519_SIGNATURE_LEN { return false }
+    ensure_init()
+    Sodium.ed25519_verify(sig, msg, pk) == 0
+}
+
+// Hybrid signatures: Ed25519 and ML-DSA-65 (FIPS 204) each sign the whole message, and both have to be right. So a
+// forger has to break both, with or without a quantum computer.
 
 pub fn sign_keypair() -> KeyPair needs { Sodium } {
     ensure_init()
-    let public_key = Vec.filled(SIGN_PUBLIC_LEN, 0u8)
-    let secret_key = Vec.filled(SIGN_SECRET_LEN, 0u8)
-    assert Sodium.sign_keypair(mut public_key, mut secret_key) == 0
+    let public_key = Vec.filled(ED25519_PUBLIC_LEN, 0u8)
+    let secret_key = Vec.filled(ED25519_SECRET_LEN, 0u8)
+    assert Sodium.ed25519_keypair(mut public_key, mut secret_key) == 0
+    let pq_public = Vec.filled(MLDSA65_PUBLIC_LEN, 0u8)
+    let pq_secret = Vec.filled(MLDSA65_SECRET_LEN, 0u8)
+    assert Sodium.mldsa65_keypair(mut pq_public, mut pq_secret) == 0
+    public_key.append_copy(pq_public)
+    secret_key.append_copy(pq_secret)
     KeyPair { public_key, secret_key }
 }
 
 pub fn sign_detached(sk: [u8], msg: [u8]) -> Vec<u8> needs { Sodium } fails { CryptoError } {
     if sk.len() != SIGN_SECRET_LEN { fail .BadLength }
     init()?
-    let sig = Vec.filled(SIGNATURE_LEN, 0u8)
-    assert Sodium.sign_detached(mut sig, .None, msg, sk) == 0
+    let sig = Vec.filled(ED25519_SIGNATURE_LEN, 0u8)
+    assert Sodium.ed25519_sign(mut sig, .None, msg, sk[0..ED25519_SECRET_LEN]) == 0
+    let pq_sig = Vec.filled(MLDSA65_SIGNATURE_LEN, 0u8)
+    assert Sodium.mldsa65_sign(sk[ED25519_SECRET_LEN..SIGN_SECRET_LEN], msg, mut pq_sig) == 0
+    sig.append_copy(pq_sig)
     sig
 }
 
-/// False for a wrong signature, and for a key or signature of the wrong length.
+/// True only when both halves of `sig` are right. False for a key or signature of the wrong length.
 pub fn verify_detached(pk: [u8], msg: [u8], sig: [u8]) -> bool needs { Sodium } {
     if pk.len() != SIGN_PUBLIC_LEN || sig.len() != SIGNATURE_LEN { return false }
-    ensure_init()
-    Sodium.sign_verify_detached(sig, msg, pk) == 0
+    ed25519_verify(pk[0..ED25519_PUBLIC_LEN], msg, sig[0..ED25519_SIGNATURE_LEN])
+        && Sodium.mldsa65_verify(pk[ED25519_PUBLIC_LEN..SIGN_PUBLIC_LEN], msg, sig[ED25519_SIGNATURE_LEN..SIGNATURE_LEN]) == 1
 }
 
 pub fn sign_detached_hex(sk_hex: str, msg: [u8]) -> str needs { Sodium } fails { CryptoError } {

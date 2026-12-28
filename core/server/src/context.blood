@@ -102,7 +102,7 @@ pub fn Core.signature_note(mut c: Core, who: Who, n: Node) -> str needs { std.sy
         return if is_known { "Not active: signed by someone who is no longer an admin here. Save again to activate." } else { "Not active: signed on a computer that isn't approved here any more. Save again to activate." }
     }
     match c.signer_of(n.id, key)? {
-        .Some(u) if !u.is_owner && u.id != who.user_id => "Not active on your computers: signed by ${u.name}, who doesn't own this network. To follow it, run 'one device trust-instructions ${key}' on your computer.",
+        .Some(u) if !u.is_owner && u.id != who.user_id => "Not active on your computers: signed by ${u.name}, who doesn't own this network. To follow it, run 'one device trust-instructions ${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(key))}' on your computer.",
         _ => "",
     }
 }

@@ -94,7 +94,7 @@ test "strangers who start sign-ins keep nobody out" {
             provide { Routes(move app.core.share()) } {
                 let key = one.core.crypto.sign_keypair()
                 let made = text_or(post("/api/auth/passkey/register/options", owner, "").json, "challenge", "")
-                let der = one.core.crypto.from_hex("${ED25519_DER_PREFIX}${key.public_hex()}")?
+                let der = one.core.crypto.from_hex("${ED25519_DER_PREFIX}${key.public_hex()[0..64]}")?
                 let new_key = ",\"publicKeyAlgorithm\":-8,\"publicKey\":${quoted(std.enc.base64_str(der, .UrlNoPad))}"
                 assert post("/api/auth/passkey/register", owner, passkey_answer(key, "webauthn.create", made, "http://localhost", new_key)?).status == 200
                 let begun = text_or(post("/api/auth/passkey/options", "", "").json, "challenge", "")
@@ -1521,6 +1521,75 @@ test "a blocked secret says why, and one that isn't connected says so" {
                     let missing = draws(owner, widget)
                     assert missing.status == 403 && missing.text.contains("no connection here has that secret")
                 }
+            }
+        }
+    }
+}
+
+/// `text` with one bit changed in byte `at` of `sig`, a signature in it.
+priv fn with_bad_bit(text: str, sig: str, at: u64) -> str fails { one.core.crypto.CryptoError } {
+    let bytes = one.core.crypto.from_hex(sig)?
+    bytes[at] = bytes[at] ^ 1u8
+    text.replace(sig, one.core.crypto.to_hex(bytes))
+}
+
+test "commands, connections, frames and instructions are refused when either half of their signature is wrong" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        // The first and last byte of the Ed25519 half, then of the ML-DSA-65 half.
+        let spots = [0u64, 63, 64, 3372]
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "thread.new", ptc, "\"driver\":\"claude-code\",\"device\":\"Mac\"").json)
+                assert chat != ""
+
+                // A command. The good one still counts after the bad ones, so they used nothing up.
+                let command = signed_prompt(mac.key, mac.id, chat, "Go")?
+                let sig = text_or(object_of(command), "payload_sig", "")
+                assert sig.len() == 2 * one.core.crypto.SIGNATURE_LEN
+                for at in spots { assert post("/api/devices/dispatch", owner, "{\"signed\":${with_bad_bit(command, sig, at)?}}").status == 403 }
+                // Only the half that a device from before ML-DSA-65 would send.
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${command.replace(sig, sig[0..128])}}").status == 403
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${command}}").status == 200
+
+                // Going online.
+                for at in spots {
+                    let challenge = text_or(post("/relay/connect", owner, "{\"device_id\":${quoted(mac.id)}}").json, "challenge", "")
+                    let proof = one.core.crypto.sign_detached_hex(key_of(mac), std.bytes.of_str("one-relay-connect:${challenge}"))?
+                    let body = "{\"device_id\":${quoted(mac.id)},\"challenge\":${quoted(challenge)},\"signature\":${quoted(proof)}}"
+                    assert post("/relay/connect", owner, with_bad_bit(body, proof, at)?).status == 401
+                }
+
+                // A frame of a transcript.
+                let me = one.core.world.Caller.User { user_id: id_of(get("/api/auth/me", owner).json) }
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                let frame = chain.append(.Assistant, "{\"text\":\"Done\"}",
+                    |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
+                    |b: [u8]| -> str { one.core.crypto.sign_detached_hex(key_of(mac), b) ?? "" })
+                for at in spots {
+                    let bad = one.core.device_link.SignedTranscriptFrame { device_sig: with_bad_bit(frame.device_sig, frame.device_sig, at)?, ..frame.clone() }
+                    assert (try app.with_core(|mut c: Core| -> i64 { c.keep_frame(me, bad)? })) is .Err(Fault { message, .. }) && message.contains("BadSignature")
+                }
+
+                // Instructions and skills.
+                for (type_id, name, more) in [("agents-md", "AGENTS.md", ""), ("agent-skill", "tidy", ",\"name\":\"tidy\",\"description\":\"Tidies up\",\"files\":[]")] {
+                    let id = make(owner, ptc, type_id, name, "")
+                    let config = signed_config(mac.key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"Be kind\"${more}}"))?
+                    let mark = text_or(object_of(raw_at(object_of(raw_at(object_of(config), "signed", "{}")), "signature", "{}")), "payload_sig", "")
+                    assert mark.len() == 2 * one.core.crypto.SIGNATURE_LEN
+                    for at in spots { assert send(.Patch, "/api/things/${id}", owner, toml_body(with_bad_bit(config, mark, at)?)?).status == 400 }
+                    assert send(.Patch, "/api/things/${id}", owner, toml_body(config)?).status == 200
+                }
+
+                // A device whose key is only Ed25519 isn't let in.
+                let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+                assert post("/api/devices/enroll", owner, "{\"name\":\"Old\",\"os\":\"linux\",\"sign_key\":${quoted(key.public_hex()[0..64])},\"box_key\":${quoted(box_key.public_hex())}}").status == 400
             }
         }
     }

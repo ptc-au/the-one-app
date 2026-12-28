@@ -5,6 +5,8 @@ namespace one.cli
 struct Keys { sign_public: str, sign_secret: str, box_public: str, box_secret: str }
 
 priv const KEYS_FILE: str = "keys.json"
+/// How long a public signing key was before ML-DSA-65 came with it.
+priv const ED25519_HEX: u64 = 64
 /// The owner's public signing key, when this device belongs to someone who signs on another one.
 priv const OWNER_KEY_FILE: str = "owner-sign.pub"
 
@@ -14,19 +16,16 @@ fn Keys.open(dir: str) -> Keys needs { std.sys.Fs, one.core.crypto.Sodium } fail
     try {
         // Two commands started together must not each make keys.
         std.sys.Fs.with_lock<Keys>(std.path.join(dir, "keys.lock"), .Exclusive) { =>
-            let seal = one.core.crypto.box_keypair()
-            if load<Keys>(dir, KEYS_FILE)? is .Some(k) {
-                if k.box_public.len() == seal.public_hex().len() { return k.clone() }
-                // Made before box keys were post-quantum. The signing key stays, so this is still the same owner, but the
-                // server has the old box key and the device must enroll again.
-                k.box_public = seal.public_hex()
-                k.box_secret = seal.secret_hex()
-                forget_enrollment(dir)?
-                save(dir, KEYS_FILE, k)?
-                return k.clone()
-            }
-            let sign = one.core.crypto.sign_keypair()
+            let (sign, seal) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
             let made = Keys { sign_public: sign.public_hex(), sign_secret: sign.secret_hex(), box_public: seal.public_hex(), box_secret: seal.secret_hex() }
+            if load<Keys>(dir, KEYS_FILE)? is .Some(k) {
+                let is_old_sign = k.sign_public.len() == ED25519_HEX
+                if !is_old_sign && k.box_public.len() == made.box_public.len() { return k.clone() }
+                // Made before these keys were post-quantum. The server has the old ones, so the device must enroll again. A
+                // good signing key stays, since that keeps this the same owner.
+                if !is_old_sign { made.sign_public = k.sign_public.clone(); made.sign_secret = k.sign_secret.clone() }
+                forget_enrollment(dir)?
+            }
             save(dir, KEYS_FILE, made)?
             made
         }?
@@ -63,7 +62,11 @@ fn owner_key(dir: str, keys: Keys) -> str needs { std.sys.Fs } fails { Failure }
     }
 }
 
+/// Whether `hex` is a public signing key: Ed25519 and ML-DSA-65 together.
 fn is_key(hex: str) -> bool { (one.core.crypto.from_hex(hex) ?? return false).len() == one.core.crypto.SIGN_PUBLIC_LEN }
+
+/// A short name for a signing key, which takes 3968 hex digits itself: its BLAKE2b-256. Two keys never share one.
+fn key_hash(sign_key: str) -> str needs { one.core.crypto.Sodium } { one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(sign_key)) }
 
 /// A post-quantum X-Wing key, or a classical one from an older device.
 fn is_box_key(hex: str) -> bool {

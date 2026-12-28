@@ -457,8 +457,10 @@ def start(): return subprocess.Popen([SHELL, *([] if PART == "ask" else ["--repo
 # What `one device` keeps for the computer it runs on.
 pathlib.Path(TMP, "device.json").write_text(json.dumps({"server": env["ONE_SERVER_URL"], "device_id": "linux-box"}))
 # The first test key of RFC 8032.
-PUBLIC = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-pathlib.Path(TMP, "keys.json").write_text(json.dumps({"sign_public": PUBLIC, "sign_secret": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" + PUBLIC, "box_public": "", "box_secret": ""}))
+ED25519_PUBLIC = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+# The ML-DSA-65 half is all zeros, both its public key and its seed: signing takes any seed, and nothing here verifies.
+PUBLIC = ED25519_PUBLIC + "00" * 1952
+pathlib.Path(TMP, "keys.json").write_text(json.dumps({"sign_public": PUBLIC, "sign_secret": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" + ED25519_PUBLIC + "00" * 32, "box_public": "", "box_secret": ""}))
 shell = start()
 
 

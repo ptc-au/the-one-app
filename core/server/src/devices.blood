@@ -25,7 +25,7 @@ pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs
         new.workspace_id = .Some(home_of(mut c.store, who.user_id)?)
         c.store.create_device(new)?
     } catch {
-        one.core.store.StoreError.Invalid => fail bad_request("sign_key must be 32 bytes and box_key 1216 bytes (X-Wing) as hex"),
+        one.core.store.StoreError.Invalid => fail bad_request("sign_key must be 1984 bytes (Ed25519 and ML-DSA-65) and box_key 1216 bytes (X-Wing) as hex"),
         e => fail store_fault(e),
     }
     c.sign_in_on(who, d.id)?
@@ -295,7 +295,7 @@ pub fn Core.own_device(mut c: Core, user_id: str, id: str) -> one.core.store.Dev
 /// `POST /relay/connect`: puts a device online, once it proves it holds its key.
 ///
 /// `{ device_id }` answers with a `challenge`. `{ device_id, challenge, signature }` answers with a
-/// `connection`, where `signature` is the device's Ed25519 signature over `one-relay-connect:<challenge>`, and the
+/// `connection`, where `signature` is the device's hybrid signature over `one-relay-connect:<challenge>`, and the
 /// device's `open_threads` and `ptys`, the terminals it should still have.
 pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?

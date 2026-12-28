@@ -266,7 +266,7 @@ priv fn open_trust(dir: str) -> TrustFile needs { std.sys.Fs } fails { Failure }
 
 /// Lets `peer` ask this device for answers, in place of what was there for its id.
 fn trust_peer(dir: str, peer: Peer) needs { std.sys.Fs } fails { Failure } {
-    if !is_key(peer.sign_key) { fail Failure { message: "a signing key is 64 hex digits" } }
+    if !is_key(peer.sign_key) { fail Failure { message: "a signing key is 3968 hex digits" } }
     if !is_box_key(peer.box_key) { fail Failure { message: "a box key is 2432 hex digits, or 64 from an older device" } }
     make_private_dir(dir)?
     let trust = open_trust(dir)?
@@ -275,12 +275,12 @@ fn trust_peer(dir: str, peer: Peer) needs { std.sys.Fs } fails { Failure } {
     save(dir, TRUST_FILE, trust)?
 }
 
-/// Lets agents here follow the instructions and skills that this key signs.
-fn trust_instructions(dir: str, sign_key: str) needs { std.sys.Fs } fails { Failure } {
-    if !is_key(sign_key) { fail Failure { message: "a signing key is 64 hex digits" } }
+/// Lets agents here follow the instructions and skills that the key with this `key_hash` signs.
+fn trust_instructions(dir: str, hash: str) needs { std.sys.Fs } fails { Failure } {
+    if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail Failure { message: "the hash of a signing key is 64 hex digits" } }
     make_private_dir(dir)?
     let trust = open_trust(dir)?
-    if !trust.instruction_signers.contains(sign_key) { trust.instruction_signers.push(sign_key.clone()) }
+    if !trust.instruction_signers.contains(hash) { trust.instruction_signers.push(hash.clone()) }
     save(dir, TRUST_FILE, trust)?
 }
 

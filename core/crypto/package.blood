@@ -1,6 +1,6 @@
 /// `one.core.crypto`: keys, signatures, sealed boxes and AEAD, plus the URL allow-rule
 /// matcher and secret redaction. This is the only package that talks to libsodium and to `libone_pq.a`,
-/// which `pq/build.sh` builds from `pq/` (X-Wing and P-256, in Rust). Run that once per checkout.
+/// which `pq/build.sh` builds from `pq/` (X-Wing, ML-DSA-65 and P-256, in Rust). Run that once per checkout.
 Package {
     name: "one.core.crypto"
     src: "src"
@@ -24,6 +24,9 @@ Package {
             "one_pq_xwing_keypair",
             "one_pq_xwing_seal",
             "one_pq_xwing_open",
+            "one_pq_mldsa65_keypair",
+            "one_pq_mldsa65_sign",
+            "one_pq_mldsa65_verify",
             "one_pq_p256_verify_der",
         ]
         // `lib/linux/libsodium.so` is a one-line linker script, so libsodium-dev is not needed.

@@ -256,7 +256,7 @@ pub fn Store.list_all_roles(mut s: Store, target_type: TargetType) -> Vec<RoleRo
 /// Everything else about the device is only in `devices`, so nobody can change it by editing the Thing.
 pub const DEVICE: str = "device"
 
-/// Keys are hex: Ed25519 for `pub_sign_key` and X-Wing for `pub_box_key`. `status` is `pending`, `active` or `revoked`.
+/// Keys are hex: Ed25519 and ML-DSA-65 together (1984 bytes) for `pub_sign_key`, and X-Wing for `pub_box_key`. `status` is `pending`, `active` or `revoked`.
 @derive(std.Eq, std.Show, std.Json)
 pub struct Device {
     id: str,

@@ -2,6 +2,8 @@
 //!
 //! - **X-Wing**: HPKE (RFC 9180) in its base mode, with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and AES-256-GCM.
 //!   `info` and `aad` are empty.
+//! - **ML-DSA-65** (FIPS 204), pure, with an empty context. A secret key is always its 32-byte seed (`xi` in FIPS 204),
+//!   never the expanded 4032 bytes: the seed gives the same key pair every time, and nothing else has to be stored.
 //! - **P-256**: ECDSA with SHA-256, as WebAuthn's ES256 passkeys sign.
 //!
 //! # Safety
@@ -14,6 +16,7 @@ use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
+use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, Keypair, MlDsa65, Seed, Signature, SigningKey};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{DerSignature, VerifyingKey};
 use zeroize::Zeroizing;
@@ -23,6 +26,10 @@ const XWING_SK_LEN: usize = 32;
 const XWING_ENC_LEN: usize = 1120;
 /// The encapsulated key (1120 bytes), which comes first, and the AES-GCM tag (16), which comes last.
 const XWING_OVERHEAD: usize = XWING_ENC_LEN + 16;
+
+const MLDSA65_PK_LEN: usize = 1952;
+const MLDSA65_SEED_LEN: usize = 32;
+const MLDSA65_SIG_LEN: usize = 3309;
 
 const OK: i32 = 0;
 /// A length is wrong, or `out` is too small.
@@ -111,6 +118,53 @@ pub unsafe extern "C" fn one_pq_xwing_open(
         if let Some(len) = out_len.as_mut() { *len = pt.len() }
     }
     OK
+}
+
+/// Makes a key pair from the system's random numbers: `pk_out` gets 1952 bytes, and `sk_out` the 32-byte seed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_mldsa65_keypair(pk_out: *mut u8, sk_out: *mut u8) -> i32 {
+    let mut seed = Zeroizing::new([0u8; MLDSA65_SEED_LEN]);
+    if getrandom::fill(seed.as_mut_slice()).is_err() { return FAILED }
+    let key = SigningKey::<MlDsa65>::from_seed(<&Seed>::from(&*seed));
+    unsafe {
+        put(&key.verifying_key().encode(), pk_out);
+        put(seed.as_slice(), sk_out);
+    }
+    OK
+}
+
+/// Writes the 3309-byte signature of `msg` by the key whose 32-byte seed is at `sk32`. `sig_len` is the room at `sig_out`
+/// and must be exactly that. It's the hedged variant that FIPS 204 recommends, so signing twice gives two signatures.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_mldsa65_sign(
+    sk32: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig_out: *mut u8,
+    sig_len: usize,
+) -> i32 {
+    if sig_len != MLDSA65_SIG_LEN { return BAD_LENGTH }
+    let (seed, msg) = unsafe { (bytes(sk32, MLDSA65_SEED_LEN), bytes(msg, msg_len)) };
+    let Ok(seed) = <&Seed>::try_from(seed) else { return BAD_LENGTH };
+    let key = ExpandedSigningKey::<MlDsa65>::from_seed(seed);
+    let Ok(sig) = key.sign_randomized(msg, b"", &mut getrandom::SysRng) else { return FAILED };
+    unsafe { put(&sig.encode(), sig_out) }
+    OK
+}
+
+/// 1 if `sig` is the signature of `msg` by the 1952-byte key at `pk`, and 0 if it isn't, or has another length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_pq_mldsa65_verify(
+    pk: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig: *const u8,
+    sig_len: usize,
+) -> i32 {
+    let (pk, msg, sig) = unsafe { (bytes(pk, MLDSA65_PK_LEN), bytes(msg, msg_len), bytes(sig, sig_len)) };
+    let Ok(pk) = <&EncodedVerifyingKey<MlDsa65>>::try_from(pk) else { return 0 };
+    let Ok(sig) = Signature::<MlDsa65>::try_from(sig) else { return 0 };
+    ml_dsa::VerifyingKey::<MlDsa65>::decode(pk).verify_with_context(msg, b"", &sig).into()
 }
 
 /// 1 if `sig_der` (ASN.1 DER) is the ECDSA-SHA256 signature of `msg` by the key at `x32`, `y32` (32 bytes each, big

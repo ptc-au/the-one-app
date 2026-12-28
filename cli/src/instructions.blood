@@ -122,11 +122,11 @@ priv fn signed_text(d: Device, thing: std.json.Value, tool: str) -> std.json.Val
         if text_at(payload, "thing_id") != id || text_at(payload, "type") != text_at(thing, "type") { fail Failure { message: "Left out '${name}': it was signed for another Thing" } }
         let author = match signed.get_first_view("signature") { .Some(s) => text_at(s, "author_pub_key"), .None => "" }
         if !is_signed_context(signed, author) { fail Failure { message: "Left out '${name}': its signature is wrong" } }
-        if author == d.trust.owner_pub_key || has_word(d.trust.trusted_publishers, author) || has_word(d.instruction_signers, author) { return payload }
+        if author == d.trust.owner_pub_key || has_word(d.trust.trusted_publishers, author) || has_word(d.instruction_signers, key_hash(author)) { return payload }
         if !d.shell_user.is_empty() {
             if text_at(thing, "signer_id") == d.shell_user || bool_at(thing, "signer_is_owner") { return payload }
             let signer = text_at(thing, "signer_name")
-            fail Failure { message: "Left out '${name}': ${if signer.is_empty() { "someone else" } else { signer }} signed it. To follow what they sign, run 'one device trust-instructions ${author}' on this device." }
+            fail Failure { message: "Left out '${name}': ${if signer.is_empty() { "someone else" } else { signer }} signed it. To follow what they sign, run 'one device trust-instructions ${key_hash(author)}' on this device." }
         }
     } else {
         let is_empty = text_at(answer, "text").trim().is_empty() && text_at(answer, "description").trim().is_empty() && items_at(answer, "files").is_empty()
