@@ -1,0 +1,152 @@
+namespace one.core.server
+
+// What the code of a Plugin reaches with `ctx.call(connection, tool, input)`: the helpers on the Mac of whoever uses it, which its
+// `plugin.blood` names, and `automations`, which Core has itself.
+
+priv const AUTOMATIONS: str = "automations"
+
+/// Answers one `ctx.call`. The answer is JSON.
+priv fn answer_connection(app: AppServer, call: WorkerCall, connection: str, tool: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let .Some(v) = call.viewer else { fail forbidden("'${connection}' only works for someone who is signed in") }
+    if connection == AUTOMATIONS { return answer_automations(app, call, v, tool, input)? }
+    for h in call.helpers {
+        if h.name != connection { continue }
+        if !h.methods.contains(tool) { fail not_found("${PLUGIN_FILE_NAME} doesn't name '${tool}' in the methods of '${connection}'") }
+        return call_mac_helper(app, call, v, connection, tool, input)?
+    }
+    fail not_found("${call.key} has no connection '${connection}'. ${PLUGIN_FILE_NAME} has to name it")
+}
+
+priv const PLUGIN_FILE_NAME: str = one.core.plugins.PLUGIN_FILE
+
+// --- Helpers on a Mac ---
+
+/// Asks a helper on a Mac of the caller, and waits for its answer.
+priv fn call_mac_helper(app: AppServer, call: WorkerCall, v: Viewer, helper: str, method: str, params: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let in_groups = engine.evaluate(v, .None)?.devices
+    let asked = app.with_core(|mut c: Core| -> AskedDevice {
+        let mac = c.mac_for(v.user.id, helper, in_groups)?
+        let scope = one.core.plugin_host.Scope { plugin_id: call.key.clone(), thing_id: "", actor: v.user.id.clone(), caller: caller_info(v.who.caller) }
+        c.post_request(mac, scope, "device.native.call", object_of("{\"device\":${quoted(mac.id)},\"helper\":${quoted(helper)},\"method\":${quoted(method)},\"params\":${params.encode()}}"), DEVICE_WAIT_MS)?
+    })?
+    let replies = replies_of(app.core)
+    defer std.sync.Shared.release_mutex(move replies)
+    wait_for_device(replies, asked)?
+}
+
+/// The caller's own Mac that is on and shares this helper. A `devices/*.blood` file of a Mac says what it shares, and a Mac
+/// without one shares it with its owner.
+pub fn Core.mac_for(mut c: Core, user_id: str, helper: str, in_groups: Vec<one.core.plugins.GroupDevice>) -> one.core.store.Device needs { Base } fails { Fault } {
+    let macs = [d.clone() for d in (try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) }) if d.os == "macos" && d.status == "active"]
+    if macs.is_empty() { fail not_found("this needs a Mac of yours. Install the One App on it first") }
+    let sharing = [m.clone() for m in macs if shares_helper(m, helper, in_groups)]
+    if sharing.is_empty() { fail forbidden("${macs[0].name} doesn't share '${helper}'. Add it to its `capabilities` in devices/") }
+    for m in sharing { if c.is_online(m.id) { return m.clone() } }
+    fail offline(sharing[0].name)
+}
+
+priv fn shares_helper(mac: one.core.store.Device, helper: str, in_groups: Vec<one.core.plugins.GroupDevice>) -> bool {
+    let files = [g.device.clone() for g in in_groups if g.device.signing_key == mac.pub_sign_key]
+    files.is_empty() || files.any({ (d: one.core.plugins.Device) -> bool => d.capabilities.contains(helper) })
+}
+
+// --- Automations ---
+
+/// What people changed of an automation, and how it went last time. It's in `plugin_kv` of `AUTOMATIONS`.
+@derive(std.Json)
+priv struct AutomationState {
+    /// Whether someone turned it on or off. Without that, its file says.
+    enabled: Option<bool> = .None,
+    last_at: i64 = 0,
+    last_error: str = "",
+}
+
+/// An automation as a Plugin gets it. Times are Unix seconds, and 0 is never.
+@derive(std.Json)
+priv struct AutomationRow {
+    id: str,
+    group: str,
+    name: str,
+    schedule: str,
+    event: str,
+    action: str,
+    enabled: bool,
+    last_at: i64,
+    last_error: str,
+    /// Whether the caller can't change it.
+    read_only: bool,
+}
+
+priv fn state_key(a: one.core.plugins.Owned<one.core.plugins.Automation>) -> str { "${a.source.group} ${a.id}" }
+
+/// `list`, or `pause`, `resume` or `run_now` with `{ id }`.
+priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let all = engine.evaluate(v, .None)?.automations
+    if tool == "list" {
+        let rows = app.with_core(|mut c: Core| -> Vec<AutomationRow> { [automation_row(a, c.automation_state(a)?) for a in all] })?
+        return std.json.encode<Vec<AutomationRow>>(rows)
+    }
+    let id = need_text(input, "id")?
+    let found = [a.clone() for a in all if a.id == id && (text_or(input, "group", a.source.group) == a.source.group)]
+    if found.is_empty() { fail not_found("none of your groups has the automation '${id}'") }
+    let mine = [a.clone() for a in found if !a.source.read_only]
+    if mine.is_empty() { fail forbidden("only an admin of '${found[0].source.group}' can change '${found[0].item.name}'") }
+    let a = mine[0].clone()
+    match tool {
+        "pause" | "resume" => {
+            app.with_core(|mut c: Core| {
+                let s = c.automation_state(a)?
+                s.enabled = .Some(tool == "resume")
+                c.keep_automation_state(a, s)?
+                c.audit(v.who.caller, "automation.${tool}", a.id)?
+                c.changed()
+            })?
+            "true"
+        },
+        "run" | "run_now" => {
+            let done = try run_automation(app, call, v, a)
+            app.with_core(|mut c: Core| {
+                let s = c.automation_state(a)?
+                s.last_at = now_ms() / 1000
+                s.last_error = match done { .Ok(_) => "", .Err(f) => f.message.clone() }
+                c.keep_automation_state(a, s)?
+                c.audit(v.who.caller, "automation.run", a.id)?
+                c.changed()
+            })?
+            done?
+        },
+        _ => fail not_found("'${AUTOMATIONS}' has list, pause, resume and run_now, not '${tool}'"),
+    }
+}
+
+/// Runs the tool that an automation names, as the caller.
+priv fn run_automation(app: AppServer, call: WorkerCall, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>) -> str needs { Hosted } fails { Fault } {
+    if call.is_automation { fail conflict("an automation can't run another automation") }
+    let at = std.text.split_once(a.item.action, ":") catch { _ => fail bad_request("the action of '${a.item.name}' must be a Plugin and one of its tools, written `<owner>/<repo>:<tool>`") }
+    // It would wait for itself when a new commit of it is put in.
+    if at.before == call.key { fail conflict("${call.key} can't run its own tools as an automation") }
+    if !v.found.any({ (f: (one.core.federation.PluginPin, one.core.store.Repo)) -> bool => f.0.signed && plugin_key_of(f.0) == at.before }) { fail not_found("none of your groups has the Plugin ${at.before}") }
+    call_running(app, v, at.before.clone(), at.before.clone(), "", at.after.clone(), empty_object(), true)?
+}
+
+priv fn automation_row(a: one.core.plugins.Owned<one.core.plugins.Automation>, s: AutomationState) -> AutomationRow {
+    AutomationRow {
+        id: a.id.clone(), group: a.source.group.clone(), name: a.item.name.clone(), schedule: a.item.schedule.clone(), event: a.item.event.clone(), action: a.item.action.clone(),
+        enabled: s.enabled ?? a.item.enabled, last_at: s.last_at, last_error: s.last_error.clone(), read_only: a.source.read_only,
+    }
+}
+
+pub fn Core.automation_state(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>) -> AutomationState needs { std.sys.Fs } fails { Fault } {
+    let rows = c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(AUTOMATIONS), text(state_key(a))])?
+    if rows.is_empty() { return AutomationState {} }
+    std.json.decode<AutomationState>(cell(rows[0], 0)) catch { _ => fail Fault { status: 500, message: "what is kept of the automation '${a.id}' can't be read" } }
+}
+
+pub fn Core.keep_automation_state(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, s: AutomationState) needs { std.sys.Fs } fails { Fault } {
+    let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?) ON CONFLICT(owner, key) DO UPDATE SET value_json = excluded.value_json",
+        [text(AUTOMATIONS), text(state_key(a)), text(std.json.encode<AutomationState>(s))])?
+}

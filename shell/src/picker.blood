@@ -75,7 +75,7 @@ fn offered(s: Thread, o: Offer) -> Vec<Model> {
 fn App.providers(a: App, device: str) -> Vec<Offer> {
     let all = a.offers(device)
     let out: Vec<Offer> = []
-    for d in ["claude-code", "codex", "antigravity", "opencode"] { for o in all { if o.driver == d { out.push(o.clone()) } } }
+    for d in ["claude-code", "codex", "antigravity", "opencode", "pi"] { for o in all { if o.driver == d { out.push(o.clone()) } } }
     for o in all { if !out.any({ x => x.driver == o.driver }) { out.push(o.clone()) } }
     out
 }

@@ -4,7 +4,11 @@ namespace one.cli
 // restart nor a lost connection breaks the chain or drops a frame.
 
 @derive(std.Json)
-struct Prompt { driver: str, text: str }
+struct Prompt {
+    driver: str, text: str
+    /// Which session of its channel the agent belongs to, or `""` for a thread's own agent. Core names them.
+    session: str = ""
+}
 
 @derive(std.Json)
 struct ThreadLog {
@@ -34,6 +38,8 @@ struct ThreadLog {
     allowed: Option<Allowed> = .None
     /// The last rewind of the thread that this device heard of.
     rewind: i64 = 0
+    /// The `Prompt.session` of the last one that ran.
+    session: str = ""
 }
 
 /// The tools that need no more answers in a thread, for as long as it keeps this agent and mode.
@@ -77,6 +83,17 @@ fn ThreadLog.keep_session(mut s: ThreadLog, driver: str, native_id: str, seq: u6
 fn ThreadLog.forget_allowed_unless(mut s: ThreadLog, driver: str, mode: Option<str>) {
     if s.allowed is .Some(a) && a.driver == driver && a.mode == mode { return }
     s.allowed = .None
+}
+
+/// When the next prompt is for another session of a channel, or for the thread's own agent again, no agent goes on with what it
+/// had. Between two sessions of a channel the last messages don't go along either: people asked for a fresh start.
+fn ThreadLog.go_to_session(mut s: ThreadLog, session: str) {
+    if s.session == session { return }
+    if !s.session.is_empty() && !session.is_empty() { s.recent = [] }
+    s.session = session.clone()
+    s.native_id = ""
+    s.driver_sessions = Map.new()
+    s.driver_seen = Map.new()
 }
 
 fn ThreadLog.forget_session(mut s: ThreadLog, driver: str) {
@@ -140,6 +157,8 @@ linear struct Turn {
     stop_by_ms: i64
     /// What it was started with. A later prompt can only go to the same agent when nothing but its text differs.
     request: one.core.device_link.DriverRequest
+    /// The `session` of its prompts.
+    session: str = ""
     /// Since when an agent at rest has had nothing left in the background, or 0.
     quiet_since: i64 = 0
 }
@@ -283,6 +302,7 @@ fn driver_kind(name: str, options: std.json.Value) -> one.core.device_link.Drive
         "claude" | "claude-code" => one.core.device_link.DriverKind.claude(),
         "codex" => one.core.device_link.DriverKind.codex(),
         "opencode" => one.core.device_link.DriverKind.opencode(),
+        "pi" => one.core.device_link.DriverKind.pi(),
         "antigravity" => one.core.device_link.DriverKind.antigravity(),
         "acp" => {
             let program = text_at(options, "command")

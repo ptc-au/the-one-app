@@ -10,11 +10,29 @@ pub struct PluginInfo {
     pub icon: str,
     /// Where its workers may send requests, such as `api.example.com/v1`. A path covers everything below it.
     pub hosts: Vec<str>,
+    /// The programs on a person's Mac that its workers may call.
+    pub helpers: Vec<HelperInfo> = [],
 }
+
+/// A program that the One App runs on a Mac. The other fields of a `Helper` are for whoever builds it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct HelperInfo { pub name: str, pub methods: Vec<str> }
 
 pub fn parse_plugin(text: str) -> PluginInfo fails { ConfigError } {
     let r = root_record(text, "Plugin", ["id", "name", "icon", "helpers", "hosts", "connections", "deploy_targets"])?
     let hosts = r.texts("hosts")?
     for h in hosts { if h.contains("://") || !is_web_address("https://$h") { fail r.error("hosts", "each of `hosts` must be a host with an optional path, such as `api.example.com/v1`") } }
-    PluginInfo { id: r.text("id")?, name: r.text("name")?, icon: r.text_or("icon", "")?, hosts }
+    PluginInfo { id: r.text("id")?, name: r.text("name")?, icon: r.text_or("icon", "")?, hosts, helpers: helpers_of(r)? }
+}
+
+fn helpers_of(r: Record) -> Vec<HelperInfo> fails { ConfigError } {
+    let out: Vec<HelperInfo> = []
+    for i in r.items("helpers")? {
+        let h = record(i.value, i.line, "Helper", ["name", "title", "bundle_id", "platform", "permissions", "methods"])?
+        let name = h.text("name")?
+        if !is_plain_name(name) { fail h.error("name", "the name of a helper has only letters, digits, `-`, `_` and `.`") }
+        if out.any({ (o: HelperInfo) -> bool => o.name == name }) { fail h.error("name", "there are two helpers `${name}`") }
+        out.push(HelperInfo { name, methods: h.texts("methods")? })
+    }
+    out
 }

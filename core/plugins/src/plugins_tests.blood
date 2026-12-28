@@ -493,8 +493,11 @@ test "an edit from a phone goes into the file, and the next view has it" {
 }
 
 test "plugin.blood says what a Plugin is and which hosts it uses" {
-    let p = parse_plugin("Plugin { id: \"one/x\", name: \"X\", hosts: [\"api.example.com/v1\", \"a.example.com\"], helpers: [Helper { name: \"h\" }] }")?
-    assert p == PluginInfo { id: "one/x", name: "X", icon: "", hosts: ["api.example.com/v1", "a.example.com"] }
+    let p = parse_plugin("Plugin { id: \"one/x\", name: \"X\", hosts: [\"api.example.com/v1\", \"a.example.com\"], helpers: [Helper { name: \"h\", platform: .MacOS, methods: [\"list\"] }] }")?
+    assert p == PluginInfo { id: "one/x", name: "X", icon: "", hosts: ["api.example.com/v1", "a.example.com"], helpers: [HelperInfo { name: "h", methods: ["list"] }] }
+    for wrong in ["Helper { name: \"a b\" }", "Helper { }", "Helper { name: \"h\", method: [] }", "Helper { name: \"h\" }, Helper { name: \"h\" }", "\"h\""] {
+        assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", helpers: [${wrong}] }")) is .Err(_)
+    }
     for host in ["https://api.example.com", "", "a b", "me@evil.example", "/v1"] { assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", hosts: [${std.json.encode<str>(host)}] }")) is .Err(_) }
     assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", host: [] }")) is .Err(_)
 }

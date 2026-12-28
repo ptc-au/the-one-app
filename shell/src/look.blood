@@ -350,11 +350,11 @@ pub fn kind_label(kind: str) -> str {
 }
 
 /// The drivers a new thread can start with. The first is what one click gives.
-pub const DRIVERS: [str; 4] = ["claude-code", "antigravity", "codex", "opencode"]
+pub const DRIVERS: [str; 5] = ["claude-code", "antigravity", "codex", "opencode", "pi"]
 
 /// What people call a driver. Core only sends its id. One it doesn't know keeps its own name.
 pub fn driver_label(driver: str) -> str {
-    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
+    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "pi" => "Pi", "acp" => "ACP", _ => driver.clone() }
 }
 
 /// An icon and its colour. The ones of agents that have several colours of their own have 0.

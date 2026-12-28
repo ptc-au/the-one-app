@@ -1426,7 +1426,7 @@ fn App.model_groups(a: App) -> Vec<ModelGroup> {
     let groups: Vec<ModelGroup> = []
     // The order the desktop has them in, and then any other.
     let there = a.drivers(device)
-    let order = [d.clone() for d in ["claude-code", "codex", "antigravity", "opencode"] if there.contains(d)]
+    let order = [d.clone() for d in ["claude-code", "codex", "antigravity", "opencode", "pi"] if there.contains(d)]
     for d in there { if !order.contains(d) { order.push(d.clone()) } }
     for d in order {
         let found: Vec<(u64, ModelRow)> = []

@@ -25,6 +25,7 @@ priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted }
         "ping" => "{}",
         "tools/list" => {
             let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}}" for t in catalog(app, who.caller)? if !is_unfinished(t)]
+            if app.with_core(|mut c: Core| -> bool { c.is_channel_agent(who)? })? { for t in CHANNEL_TOOLS { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${core_schema(t)}}") } }
             "{\"tools\":${json_list(tools)}}"
         },
         "tools/call" => call_mcp_tool(app, who, params)?,
@@ -57,7 +58,7 @@ priv fn is_unfinished(t: CatalogTool) -> bool { t.description.contains("Doesn't 
 priv fn call_mcp_tool(app: AppServer, who: Who, params: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let input = object_of(raw_at(params, "arguments", "{}"))
     let name = text_or(params, "name", "")
-    let called = try call_tool(app, who.caller, name, text_or(input, "thing_id", ""), without(input, "thing_id"))
+    let called = try { if is_channel_tool(name) { channel_tool(app, who, name, input)? } else { call_tool(app, who.caller, name, text_or(input, "thing_id", ""), without(input, "thing_id"))? } }
     match called {
         .Ok(json) => {
             let structured = if json.starts_with("{") { ",\"structuredContent\":${json}" } else { "" }
@@ -93,6 +94,7 @@ priv fn rpc_error(id: str, code: i64, message: str) -> http.Response {
 priv fn rpc(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
     let body = body_object(req)?
-    let out = call_tool(app, who.caller, need_text(body, "tool")?, text_or(body, "thing_id", ""), object_of(raw_at(body, "input", "{}")))?
+    let (name, input) = (need_text(body, "tool")?, object_of(raw_at(body, "input", "{}")))
+    let out = if is_channel_tool(name) { channel_tool(app, who, name, input)? } else { call_tool(app, who.caller, name, text_or(body, "thing_id", ""), input)? }
     json_ok("{\"ok\":true,\"result\":${out}}")
 }

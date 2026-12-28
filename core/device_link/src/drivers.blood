@@ -1,7 +1,7 @@
 /// Runs an AI agent's own CLI on this device and turns its output into one set of events.
 ///
 /// `DriverParser` is the pure half: lines in, events and replies out. `DriverRun` adds the process.
-/// Every agent talks in JSON lines over stdin and stdout.
+/// Every agent talks in JSON lines over stdin and stdout. Pi's own part is in `pi.blood`.
 namespace one.core.device_link
 
 /// What an ACP agent does differently from the standard.
@@ -18,6 +18,8 @@ pub enum DriverKind {
     Claude,
     /// `codex app-server`.
     Codex,
+    /// Pi, over `pi --mode rpc`.
+    Pi,
     /// Any agent that speaks the Agent Client Protocol. `program` is an allowlisted name. In `env`,
     /// `.Some(value)` sets a variable and `.None` removes it.
     Acp { program: str, args: Vec<str>, env: Vec<(str, Option<str>)>, profile: AcpProfile },
@@ -26,6 +28,8 @@ pub enum DriverKind {
 pub fn DriverKind.claude() -> DriverKind { .Claude }
 
 pub fn DriverKind.codex() -> DriverKind { .Codex }
+
+pub fn DriverKind.pi() -> DriverKind { .Pi }
 
 pub fn DriverKind.opencode() -> DriverKind {
     .Acp { program: "opencode", args: ["acp"], env: [], profile: .OpenCode }
@@ -150,7 +154,7 @@ priv fn AccessMode.parse(mode: Option<str>) -> Option<AccessMode> {
 /// `launch` rejects unknown modes, so the strictest mode here is only a safeguard.
 priv fn DriverRequest.access(r: DriverRequest) -> AccessMode { AccessMode.parse(r.mode) ?? .Ask }
 
-/// The request a Codex or ACP agent is working on. They're sent one at a time, in this order.
+/// The request a Codex, Pi or ACP agent is working on. They're sent one at a time, in this order.
 @derive(Copy, std.Eq)
 priv enum Stage {
     Starting,
@@ -183,7 +187,7 @@ pub struct DriverParser {
     priv announced: bool,
     /// What each unanswered approval needs for its answer, by request ID.
     priv approvals: Map<str, str>,
-    /// What each unanswered question needs for its answer, by request ID: Claude's questions, or an ACP agent's options.
+    /// What each unanswered question needs for its answer, by request ID: Claude's questions, or the options of an ACP agent or Pi.
     priv questions: Map<str, str>,
     /// The titles of the tools Codex has started, by ID.
     priv codex_tools: Map<str, str>,
@@ -292,6 +296,7 @@ pub fn DriverRequest.launch(r: DriverRequest) -> DriverLaunch fails { HostError 
             }
         },
         .Codex => DriverLaunch { program: "codex", args: ["app-server", "-c", "thread_unload_delay_secs=0"] },
+        .Pi => r.pi_launch(access)?,
         .Acp { program, args, env, profile } => {
             let env = env.clone()
             if profile == .OpenCode { env.push(("OPENCODE_CONFIG_CONTENT", .Some(opencode_config(access)))) }
@@ -326,6 +331,7 @@ pub fn DriverParser.opening(d: DriverParser) -> str {
             "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":$setup}\n$servers${claude_prompt(d.request.prompt, d.request.pictures)}\n"
         },
         .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"one\",\"title\":\"the One App\",\"version\":\"2.0.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n",
+        .Pi => d.pi_opening(),
         .Acp { .. } => "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n",
     }
 }
@@ -348,6 +354,7 @@ pub fn DriverParser.feed(mut d: DriverParser, line: str) -> DriverStep {
     match d.request.kind {
         .Claude => d.feed_claude(root, mut step),
         .Codex => d.feed_codex(root, mut step),
+        .Pi => d.feed_pi(root, mut step),
         .Acp { profile, .. } => {
             let profile = profile
             d.feed_acp(profile, root, mut step)
@@ -416,6 +423,7 @@ pub fn DriverParser.answer(mut d: DriverParser, request_id: str, approved: bool)
             }
             .Some("{\"id\":$request_id,\"result\":$result}")
         },
+        .Pi => .Some(pi_reply(request_id, "\"confirmed\":$approved")),
         .Acp { .. } => {
             let option = acp_choice(saved, approved)
             let outcome = match option {
@@ -441,6 +449,7 @@ pub fn DriverParser.answer_question(mut d: DriverParser, request_id: str, answer
             }
             acp_outcome(request_id, outcome)
         },
+        .Pi => pi_answer(request_id, saved, answers)?,
         _ => {
             let decision = if answers.is_empty() { "{\"behavior\":\"deny\",\"message\":\"The user dismissed the question\"}" } else {
                 let pairs = std.text.join(["${json_text(question)}:${json_text(said)}" for (question, said) in answers], ",")
@@ -482,6 +491,7 @@ pub fn DriverParser.interrupt(mut d: DriverParser) -> Vec<str> {
     match d.request.kind {
         .Claude => ["{\"type\":\"control_request\",\"request_id\":\"interrupt\",\"request\":{\"subtype\":\"interrupt\"}}"],
         .Codex => if d.turn_id.is_empty() { [] } else { [d.codex_interrupt()] },
+        .Pi => d.pi_interrupt(),
         .Acp { .. } => {
             if d.stage != .Prompting { return [] }
             let out: Vec<str> = ["{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${json_text(d.resume_id)}}}"]
@@ -510,13 +520,13 @@ priv fn claude_prompt(text: str, pictures: [Picture]) -> str {
     "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[${std.text.join(shown, "")}{\"type\":\"text\",\"text\":${json_text(text)}}]}}"
 }
 
-priv fn DriverParser.finish(mut d: DriverParser, mut step: DriverStep) {
+fn DriverParser.finish(mut d: DriverParser, mut step: DriverStep) {
     d.finished = true
     step.events.push(.Done { resume_id: d.resume_id.clone() })
 }
 
 /// However an interrupted turn ends, it ended because someone asked for it.
-priv fn DriverParser.finish_with_error(mut d: DriverParser, mut step: DriverStep, message: str) {
+fn DriverParser.finish_with_error(mut d: DriverParser, mut step: DriverStep, message: str) {
     if d.interrupted {
         d.finish(mut step)
         return
@@ -526,7 +536,7 @@ priv fn DriverParser.finish_with_error(mut d: DriverParser, mut step: DriverStep
 }
 
 /// Notes the agent's session ID, and reports it the first time.
-priv fn DriverParser.session_opened(mut d: DriverParser, id: str, mut step: DriverStep) {
+fn DriverParser.session_opened(mut d: DriverParser, id: str, mut step: DriverStep) {
     if !id.is_empty() { d.resume_id = id.clone() }
     if d.announced || d.resume_id.is_empty() { return }
     d.announced = true
@@ -1595,6 +1605,7 @@ pub fn DriverRun.start(
 ) -> DriverRun needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     let launch = request.launch()?
     let parser = DriverParser.new(request)
+    if request.kind == .Pi { launch.args.push("--extension"); launch.args.push(write_pi_extension(policy)?) }
     if !request.mark.is_empty() { launch.env.push((MARK_VAR, .Some(request.mark.clone()))) }
     let process = LineProcess.start(policy, launch.program, launch.args, request.cwd, launch.env)?
     errdefer LineProcess.stop(move process)

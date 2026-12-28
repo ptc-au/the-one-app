@@ -1195,7 +1195,7 @@ priv fn Core.go_on_with_secret(mut c: Core, who: Who, thread_id: str, label: str
     let said = "The requested secret '${label}' has been saved and is now available for ${places}."
     let device = text_or(n.config(), "device", "")
     if device.is_empty() || c.role(who.caller, n.id)? < .Editor || c.owner_of(who.user_id, device)? == .SomeoneElse { return c.tell(n.id, said)? }
-    let id = c.keep_message(n.id, "user", "{\"type\":${quoted(NOTICE)},\"text\":${quoted("${said} Continue.")}}", who.user_id, "", true)?
+    let id = c.keep_message(n.id, "user", "{\"type\":${quoted(NOTICE)},\"channel\":${c.last_ran_for_channel(n.id)?},\"text\":${quoted("${said} Continue.")}}", who.user_id, "", true)?
     // The secret is saved whatever happens to the message, which waits here for its next try.
     if (try c.send_message(id)) is .Err(f) { c.tell_about(n.id, id, "The agent doesn't know yet: ${f.message}")? }
 }

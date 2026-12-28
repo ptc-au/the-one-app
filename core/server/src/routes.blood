@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 97] = [
+priv const ROUTES: [str; 105] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -47,6 +47,14 @@ priv const ROUTES: [str; 97] = [
     "POST /api/repos/{owner}/{name}/push",
     "GET /api/federation",
     "POST /api/threads/{id}/rewind",
+    "GET /api/channels",
+    "POST /api/channels",
+    "GET /api/channels/{id}",
+    "GET /api/channels/{id}/home",
+    "POST /api/channels/{id}/send",
+    "POST /api/channels/{id}/fresh",
+    "POST /api/channels/{id}/watch-report",
+    "POST /api/channels/{id}/actions/{action_id}/undo",
     "GET /api/things",
     "POST /api/things",
     "GET /api/things/{id}",
@@ -121,7 +129,7 @@ pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.
     fn handle(mut req: http.Request) -> http.Response {
         let app = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
         defer AppServer.close(move app)
-        answer(app, req)
+        checked_answer(app, req)
     }
 }
 
@@ -133,7 +141,9 @@ priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): htt
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let app = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
         defer AppServer.close(move app)
-        provide { Services(move app.core.share()) } { http.Outcome.Reply(answer(app, req)) }
+        // `LongPolls` has checked the signature of a snapshot, and a second look would take it for a replay.
+        let is_checked = ROUTES[req.route_id().to_u64()] == SNAPSHOT_ROUTE
+        provide { Services(move app.core.share()) } { http.Outcome.Reply(if is_checked { answer(app, req) } else { checked_answer(app, req) }) }
     }
 }
 
@@ -153,6 +163,12 @@ priv fn is_quick(route: str) -> bool {
 
 priv fn method_named(name: str) -> http.Method {
     match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, "OPTIONS" => .Options, _ => .Get }
+}
+
+/// Answers a request whose signature nobody has looked at yet.
+priv fn checked_answer(app: AppServer, req: http.Request) -> http.Response needs { Hosted, IconSite, std.sys.Random } {
+    if (try check_signature(app.core, req)) is .Err(f) { return refusal(f) }
+    answer(app, req)
 }
 
 priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hosted, IconSite, std.sys.Random } {
@@ -232,6 +248,8 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         },
         "POST /api/plugins/{owner}/{repo}/call" => call_plugin(app, req)?,
         "GET /api/vault/status" => vault_status(app, req)?,
+        "GET /api/channels/{id}/home" => channel_home(app, req)?,
+        "POST /api/channels/{id}/actions/{action_id}/undo" => undo_action(app, req)?,
         _ => {
             let res = app.with_core(|mut c: Core| -> http.Response { c.answer_route(req, route)? })?
             // Running plugins can take a while, so after a quick route the next `tick` does it.
@@ -291,6 +309,12 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "GET /api/shell/thread/{id}/message/{seq}" => c.thread_message(req)?,
         "POST /api/threads/{id}/rewind" => c.rewind_thread(req)?,
         "GET /api/shell/blood-ui" => c.blood_ui_source(req)?,
+        "GET /api/channels" => c.list_channels(req)?,
+        "POST /api/channels" => c.make_channel(req)?,
+        "GET /api/channels/{id}" => c.show_channel(req)?,
+        "POST /api/channels/{id}/send" => c.send_to_channel(req)?,
+        "POST /api/channels/{id}/fresh" => c.start_fresh(req)?,
+        "POST /api/channels/{id}/watch-report" => c.report_watches(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,

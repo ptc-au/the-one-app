@@ -78,7 +78,7 @@ fn host_failure(e: one.core.device_link.HostError) -> Failure {
 fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand) -> str needs { Api, Hands } fails { Failure } {
     match command {
         .ThreadTurn { thread_id, driver, prompt } => {
-            let _ = w.take_prompt(d, thread_id, driver, prompt, "")?
+            let _ = w.take_prompt(d, thread_id, Prompt { driver: driver.clone(), text: prompt.clone() }, "")?
             "{}"
         },
         .ThreadApproval { thread_id, request_id, approved } => w.approve(d, thread_id, request_id, approved, false)?,
@@ -121,7 +121,7 @@ const OWN_SERVICES: [str; 2] = ["files", "pty"]
 
 /// Keeps a prompt for the thread and starts it when its agent is free. Gives false for one that came before, which never
 /// runs again. `message` tells Core's messages apart, and is `""` for a signed prompt, whose nonce does that.
-fn Work.take_prompt(mut w: Work, d: Device, thread_id: str, driver: str, prompt: str, message: str) -> bool needs { Api, Hands } fails { Failure } {
+fn Work.take_prompt(mut w: Work, d: Device, thread_id: str, prompt: Prompt, message: str) -> bool needs { Api, Hands } fails { Failure } {
     let s = ThreadLog.open(d, thread_id)?
     if !message.is_empty() {
         if s.handled.contains(message) {
@@ -132,7 +132,7 @@ fn Work.take_prompt(mut w: Work, d: Device, thread_id: str, driver: str, prompt:
         s.handled.push(message.clone())
         if s.handled.len() > MAX_HANDLED { s.handled = s.handled[s.handled.len() - MAX_HANDLED..s.handled.len()].to_vec() }
     }
-    s.waiting.push(Prompt { driver: driver.clone(), text: prompt.clone() })
+    s.waiting.push(prompt.clone())
     // One write keeps both, before anything runs, so neither a crash nor a restart can run it twice.
     s.keep(d)?
     w.start_next(d, thread_id)?
@@ -240,6 +240,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
     while !s.waiting.is_empty() {
         let next = s.waiting[0].clone()
         s.waiting = s.waiting[1..s.waiting.len()].to_vec()
+        s.go_to_session(next.session)
         let earlier = s.carry_over(next.driver, next.text)
         // Before the message, so that it stands on its own and not among what the agent does.
         let news = session_news(d, s, next.driver, !earlier.is_empty(), has_moved)
@@ -256,7 +257,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
             let run = start_agent(d, mut s, next, request, earlier)?
             w.places.insert(id.clone(), request.cwd.clone())
             if !w.marks.contains(thread_mark(d, id)) { w.marks.push(thread_mark(d, id)) }
-            w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said { driver: next.driver.clone() }, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
+            w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said { driver: next.driver.clone() }, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request, session: next.session.clone() })
             return
         } catch { Failure { message } => plain_problem(d, next.driver, message) }
         s.add(d, .System, if problem == one.core.device_link.FOLDER_NOT_ALLOWED { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
@@ -274,7 +275,7 @@ priv fn Work.pass_on(mut w: Work, d: Device, id: str, at: u64) -> bool needs { A
     if s.waiting.is_empty() { return false }
     let next = s.waiting[0].clone()
     let asked = try thread_request(d, id, next)
-    let is_same = asked is .Ok(r) && one.core.device_link.DriverRequest { prompt: "", ..r.clone() } == one.core.device_link.DriverRequest { prompt: "", ..w.turns[at].request.clone() }
+    let is_same = w.turns[at].session == next.session && asked is .Ok(r) && one.core.device_link.DriverRequest { prompt: "", ..r.clone() } == one.core.device_link.DriverRequest { prompt: "", ..w.turns[at].request.clone() }
     if is_same || asked is .Err(_) {
         let (text, pictures) = d.with_pictures(next.text)
         let sent: Option<()> = if is_same { try w.turns[at].run.prompt(text, pictures) } else { .Some(()) }
@@ -332,10 +333,20 @@ fn ThreadLog.reads_attachment(s: ThreadLog, tool: str, input_json: str) -> bool 
     is_attachment(real) && s.attached.contains(real)
 }
 
-/// What a thread's settings ask for now, in a folder this device has.
-priv fn thread_request(d: Device, id: str, p: Prompt) -> one.core.device_link.DriverRequest needs { Api } fails { Failure } {
+/// Where the agents of channels work. What's in it tells them what to do, so no other agent may write there.
+fn Device.agent_home(d: Device) -> str { std.path.join(d.policy.worktree_dir, "agent-home") }
+
+/// What a thread's settings ask for now, in a folder this device has. The agent of a channel has its own folder.
+priv fn thread_request(d: Device, id: str, p: Prompt) -> one.core.device_link.DriverRequest needs { Api, std.sys.Fs } fails { Failure } {
     let request = agent_request(d, thing_config(id)?, p)?
+    let home = d.agent_home()
+    if !p.session.is_empty() {
+        make_private_dir(home)?
+        request.cwd = home
+        return request
+    }
     request.cwd = d.full_folder(request.cwd)
+    if (try std.path.resolve(request.cwd)) is .Ok(real) && holds(home, real) { fail Failure { message: "No thread can work in ${home}, which is only for the agents of channels. Pick the folder of a project." } }
     request
 }
 
@@ -373,7 +384,7 @@ priv fn picture_on_server(id: str) -> Option<one.core.device_link.Picture> needs
 
 /// What people call the agent that a driver's name stands for.
 priv fn agent_name(driver: str) -> str {
-    match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", _ => driver.clone() }
+    match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", "pi" => "Pi", _ => driver.clone() }
 }
 
 /// What agents say, in small letters, when nobody is signed in to them or the sign-in doesn't count any more.
@@ -409,8 +420,8 @@ fn session_news(d: Device, s: ThreadLog, driver: str, gets_earlier: bool, has_mo
 }
 
 /// The server's tools, for the agent of a thread. Its token is the thread's own, which may do less than this device's.
-priv fn thread_mcp(d: Device, id: str) -> Option<one.core.device_link.McpServer> needs { Api } fails { Failure } {
-    let made = post("/api/auth/agent", "{\"thread_id\":${quoted(id)}}")?
+priv fn thread_mcp(d: Device, id: str, session: str) -> Option<one.core.device_link.McpServer> needs { Api } fails { Failure } {
+    let made = post("/api/auth/agent", "{\"thread_id\":${quoted(id)},\"session\":${quoted(session)}}")?
     let token = text_at(made, "token")
     if token.is_empty() { fail Failure { message: "the server gave no token" } }
     .Some(one.core.device_link.McpServer { name: "one", url: "${d.server}/mcp", token })
@@ -425,14 +436,14 @@ priv fn start_agent(d: Device, mut s: ThreadLog, p: Prompt, asked: one.core.devi
     request.pictures = pictures
     request.resume_id = s.driver_sessions.lookup(p.driver)
     let is_first = request.resume_id.is_none()
-    let context = read_context(d, s.chain.thread_id, is_first)
+    let context = if p.session.is_empty() { read_context(d, s.chain.thread_id, is_first) } else { read_agent_home(s.chain.thread_id) }
     context.write_files(here, request.cwd, s.chain.thread_id)
     // An agent keeps these with its thread, and takes no others when it goes on with one.
     if is_first {
         request.instructions = context.instructions(s.chain.thread_id)
         for why in context.problems { s.add(d, .System, note_frame(why, now_ms())) }
     }
-    request.mcp = thread_mcp(d, s.chain.thread_id) catch { Failure { message } => {
+    request.mcp = thread_mcp(d, s.chain.thread_id, p.session) catch { Failure { message } => {
         s.add(d, .System, note_frame("The agent can't use the workspace's tools this time: ${message}", now_ms()))
         .None
     } }

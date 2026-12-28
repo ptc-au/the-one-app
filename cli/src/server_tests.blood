@@ -287,11 +287,11 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     // The Shell hears which agents are here, and that this device doesn't take full access yet.
                     w.send_catalog(d)
                     let careful = items_at(get("/api/shell/snapshot")?, "catalog")
-                    assert [text_at(a, "driver") for a in careful] == ["claude-code", "antigravity", "codex", "opencode"] && text_at(careful[0], "device") == id
+                    assert [text_at(a, "driver") for a in careful] == ["claude-code", "antigravity", "codex", "opencode", "pi"] && text_at(careful[0], "device") == id
                     assert bool_at(careful[0], "ready") && !bool_at(careful[2], "ready") && text_at(careful[2], "problem").contains("isn't installed") && items_at(careful[0], "modes").len() == 1
                     // Every agent has models to pick from before any of them ever ran.
                     for a in careful { assert !items_at(a, "models").is_empty() }
-                    assert [text_at(items_at(a, "models")[0], "id") for a in careful] == ["claude-opus-5-6", "gemini-4-neon", "gpt-6.3-astra", ""]
+                    assert [text_at(items_at(a, "models")[0], "id") for a in careful] == ["claude-opus-5-6", "gemini-4-neon", "gpt-6.3-astra", "", ""]
                     for a in careful[0..3] { assert !items_at(a, "efforts").is_empty() && !items_at(items_at(a, "models")[0], "efforts").is_empty() }
                     d.shell_user = text_at(get("/api/auth/me")?, "id")
                     w.offer_models(d, "claude", "[{\"id\":\"new\",\"title\":\"New\",\"efforts\":[]}]")?

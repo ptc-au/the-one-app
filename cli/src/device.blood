@@ -365,6 +365,8 @@ struct Incoming {
     /// Which of Core's messages a prompt is, or `""` for a signed one. Core gives an id again once the message that had it
     /// is gone, so this has the time it was sent too.
     message: str
+    /// The `Prompt.session`, which only comes with a prompt from the server.
+    session: str
     /// Why this must not run, for a prompt, a stop or an answer from the Shell that this device doesn't take.
     refusal: str
 }
@@ -386,7 +388,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
     let kind = text_at(v, "type")
     let refusal: str = ""
     let always = false
-    let message: str = ""
+    let (message, session): (str, str) = ("", "")
     let signed = match kind {
         "" => text,
         "command" => match v.get_first_view("signed") { .Some(s) => s.encode(), .None => "" },
@@ -406,6 +408,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
             // The Shell only sends prompts, stops them and answers what their agents ask. Anything more needs a real signature.
             if !(command is .ThreadTurn { .. } | .ThreadInterrupt { .. } | .ThreadApproval { .. } | .ThreadAnswer { .. }) { fail Failure { message: "only a prompt, a stop or an answer can come without a signature" } }
             always = bool_at(v, "always")
+            session = text_at(v, "session")
             if int_at(v, "message_id") > 0 { message = "${int_at(v, "message_id")}@${int_at(v, "sent_at_ms")}" }
             std.json.encode(d.keys.command(d.trust.device_id, command, now))
         },
@@ -418,7 +421,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
         if p.device_id == e.from_device && p.sign_key == command.author_pub_key
             && e.is_from(p.sign_key, d.trust.device_id, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) }) { reply_to = .Some(p.clone()) }
     }
-    Incoming { command, reply_to, always, message, refusal }
+    Incoming { command, reply_to, always, message, session, refusal }
 }
 
 /// `message` sealed to `to` and signed by this device.

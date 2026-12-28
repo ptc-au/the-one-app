@@ -14,6 +14,7 @@ priv struct Revision {
     /// The files that say which apps and widgets it has.
     files: Vec<one.core.federation.MatchedFile>,
     hosts: Vec<str>,
+    helpers: Vec<one.core.plugins.HelperInfo>,
     /// The path of its database, or `""`.
     db: str,
 }
@@ -251,8 +252,8 @@ priv fn start_revision(
         let scopes = one.core.wasm_host.ScopeRegistry.new()
         engine.change(key, |mut p: RunningPlugin| { std.mem.swap(mut p.scopes, mut scopes) })
         defer engine.change(key, |mut p: RunningPlugin| { std.mem.swap(mut p.scopes, mut scopes) })
-        let call = WorkerCall { key: key.clone(), group_id: a.group_id.clone(), hosts: ready.revision.hosts.clone(), db: db.clone(), automations: "[]" }
-        provide { PluginHost(move app.core.share(), call) } {
+        let call = WorkerCall { key: key.clone(), group_id: a.group_id.clone(), hosts: ready.revision.hosts.clone(), helpers: ready.revision.helpers.clone(), db: db.clone() }
+        provide { PluginHost(app, call) } {
             try { scopes.load_or_reload(key, a.pin.commit_sha, ready.workers, one.core.wasm_host.PluginMeta {})? } catch {
                 one.core.wasm_host.ReloadError { file, cause, .. } => fail engine_fault(a.pin, file, "apps", cause.message()),
             }
@@ -299,7 +300,7 @@ priv fn prepare(
         db = std.path.join(plugin_folder(data_dir, plugin_key_of(pin)), "${if d.id == plugin_key_of(pin) { pin.repo.clone() } else { after(d.id, "${plugin_key_of(pin)}:") }}.sqlite")
         for path in d.item.migrations { migrations.push((path.clone(), read_pinned(data_dir, pin, repo, path, "data")?)) }
     }
-    Prepared { revision: Revision { pin: pin.clone(), files: view.files.clone(), hosts: info.hosts.clone(), db }, workers, migrations }
+    Prepared { revision: Revision { pin: pin.clone(), files: view.files.clone(), hosts: info.hosts.clone(), helpers: info.helpers.clone(), db }, workers, migrations }
 }
 
 /// The text of any file at the commit of `pin`. `plugin_id` is whose fault it is when that doesn't work.
@@ -371,22 +372,23 @@ priv struct WorkerCall {
     key: str,
     group_id: str,
     hosts: Vec<str>,
+    helpers: Vec<one.core.plugins.HelperInfo>,
     db: str,
-    /// The caller's automations, as a JSON list.
-    automations: str,
+    /// Who it's for. Nobody when a commit starts, and for a public page.
+    viewer: Option<Viewer> = .None,
+    /// Whether an automation runs it. Such a call can't run another automation.
+    is_automation: bool = false,
 }
 
 /// Answers the code of one Plugin, for one call. It takes Core's lock for a moment at a time.
-priv layer PluginHost(move handle: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall): one.core.wasm_host.WasmHost needs { Base, http.Client, std.sys.Process } {
-    let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
-    defer release_core(move core)
-
+priv layer PluginHost(app: AppServer, call: WorkerCall): one.core.wasm_host.WasmHost needs { Hosted } {
     fn ask(name: str, input_json: str) -> str fails { one.core.wasm_host.Refused } {
-        try { answer_worker(core, call, name, input_json)? } catch { one.core.plugin_host.HostError { message, .. } => fail one.core.wasm_host.Refused { message } }
+        try { answer_worker(app, call, name, input_json)? } catch { one.core.plugin_host.HostError { message, .. } => fail one.core.wasm_host.Refused { message } }
     }
 }
 
-priv fn answer_worker(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, name: str, input_json: str) -> str needs { Base, http.Client, std.sys.Process } fails { one.core.plugin_host.HostError } {
+priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: str) -> str needs { Hosted } fails { one.core.plugin_host.HostError } {
+    let core = app.core
     let input = object_of(input_json)
     match name {
         "db.query" => {
@@ -414,10 +416,7 @@ priv fn answer_worker(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerC
             let mine = with_lock(core, |mut c: Core| -> Vec<one.core.store.VaultSecret> { c.store.list_vault_secrets(call.group_id) ?? [] })
             json_list(["{\"name\":${quoted(s.name)},\"type\":${quoted(s.kind)},\"title\":${quoted(s.account_label)}}" for s in mine if s.plugin_key == call.key])
         },
-        "call" => match (text_or(input, "connection", ""), text_or(input, "tool", "")) {
-            ("automations", "list") => call.automations.clone(),
-            (to, tool) => fail one.core.plugin_host.HostError.not_found("nothing here answers '${tool}' of '${to}' yet"),
-        },
+        "call" => try { answer_connection(app, call, text_or(input, "connection", ""), text_or(input, "tool", ""), object_of(raw_at(input, "input", "{}")))? } catch { f => fail host_error(f) },
         "log" => {
             let line = text_or(input, "line", "")
             let engine = engine_of(core)

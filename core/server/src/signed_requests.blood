@@ -1,0 +1,64 @@
+namespace one.core.server
+
+// Requests that a device signed, which so far only the iPhone app sends. `clients/ios/Sources/DeviceKeys.h` says what is signed.
+// The signature comes on top of the sign-in. A request without one is taken as before.
+
+priv const SIGNED_REQUEST: str = "one-request:v1"
+/// How far the clock of the device may be off, either way.
+priv const REQUEST_AGE_MS: i64 = 300_000
+/// How many signatures the server remembers at once.
+priv const MAX_SIGNATURES: u64 = 100_000
+
+/// What the headers of a signed request say. `message` is what the signature has to be of.
+priv struct RequestSignature { device_id: str, signed_at_ms: i64, message: str, signature: Vec<u8> }
+
+/// Refuses a request with a signature that isn't right, or that came before. Call it once for each request, before any of it is
+/// acted on: the second time looks like a replay.
+priv fn check_signature(core: std.sync.Shared<std.sync.Mutex<Core>>, req: http.Request) needs { Base } fails { Fault } {
+    // Core's lock isn't needed to hash a long body.
+    let .Some(s) = signature_in(req)? else { return }
+    with_lock(core, |mut c: Core| { c.use_signature(req, s)? })?
+}
+
+/// `.None` when the request has none of the headers.
+priv fn signature_in(req: http.Request) -> Option<RequestSignature> needs { one.core.crypto.Sodium } fails { Fault } {
+    let (device, at, sig) = (req.header("X-One-Device-Id"), req.header("X-One-Timestamp"), req.header("X-One-Signature"))
+    if device is .None && at is .None && sig is .None { return .None }
+    let incomplete = unauthorized("a signed request needs X-One-Device-Id, X-One-Timestamp and X-One-Signature")
+    let device_id = device ?? fail incomplete
+    let at_text = at ?? fail incomplete
+    let signed_at_ms = std.text.parse_i64(at_text) ?? fail incomplete
+    let signature = try { std.enc.base64_decode_vec(std.bytes.of_str(sig ?? fail incomplete), .Standard)? } catch {
+        std.Malformed { .. } => fail unauthorized("X-One-Signature is not base64"),
+        Fault { status, message } => fail Fault { status, message },
+    }
+    let target = req.head().target
+    let start = target.off.to_u64()
+    let path = std.text.from_utf8_lossy(req.rx.view_range(start, start + target.len.to_u64()))
+    let hash = one.core.crypto.sha256_or_blake2b_hex(req.body_bytes())
+    let message = std.text.join([SIGNED_REQUEST, device_id.clone(), at_text, http.method_name(req.method()), path, hash], "\n")
+    .Some(RequestSignature { device_id, signed_at_ms, message, signature })
+}
+
+/// Takes a signature once, from an approved device of whoever sent the request.
+priv fn Core.use_signature(mut c: Core, req: http.Request, s: RequestSignature) needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let wrong = unauthorized("none of your devices signed this request")
+    let device = c.known_device(s.device_id)? ?? fail wrong
+    if device.user_id != who.user_id || device.status == "revoked" { fail wrong }
+    let now = now_ms()
+    if s.signed_at_ms < now - REQUEST_AGE_MS || s.signed_at_ms > now + REQUEST_AGE_MS {
+        fail unauthorized("this request was signed more than five minutes from now: check the clock of '${device.name}'")
+    }
+    let key = one.core.crypto.from_hex(device.pub_sign_key) catch { _ => fail wrong }
+    if !one.core.crypto.verify_detached(key, std.bytes.of_str(s.message), s.signature) { fail wrong }
+    // Not a 401: the sign-in is fine, and signing in again wouldn't help.
+    if device.status != "active" { fail forbidden("'${device.name}' waits until the network's owner approves it") }
+
+    c.memory.seen_signatures.retain({ (_k: str, until: i64) -> bool => until >= now })
+    // Of the bytes, because the same ones can be written as base64 in more than one way.
+    let seen = one.core.crypto.sha256_or_blake2b_hex(s.signature)
+    if c.memory.seen_signatures.contains(seen) { fail unauthorized("this request was already sent") }
+    if c.memory.seen_signatures.len() >= MAX_SIGNATURES { fail Fault { status: 503, message: "too many requests at once, try again soon" } }
+    c.memory.seen_signatures.insert(seen, s.signed_at_ms + REQUEST_AGE_MS)
+}

@@ -61,11 +61,13 @@ priv const CORE_TOOLS: [CoreTool; 10] = [
     },
 ]
 
+priv fn core_schema(t: CoreTool) -> str { "{\"type\":\"object\",\"properties\":{${t.properties}},\"required\":[${t.needed}]}" }
+
 /// The tools `caller` can use somewhere.
 priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogTool> needs { Base } fails { Fault } {
     let out = [CatalogTool {
         name: t.name.clone(), description: t.description.clone(),
-        input_schema_json: "{\"type\":\"object\",\"properties\":{${t.properties}},\"required\":[${t.needed}]}", is_core: true,
+        input_schema_json: core_schema(t), is_core: true,
     } for t in CORE_TOOLS]
     // For each type, the caller's best role on any Thing of it.
     let best: Map<str, one.core.world.Role> = Map.new()

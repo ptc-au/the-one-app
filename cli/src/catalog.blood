@@ -9,7 +9,7 @@ priv struct KnownAgent { driver: str, title: str, program: str, efforts: str, mo
 
 /// The agents Core can start. `models` are there until an agent says which ones it has, so a first message can already
 /// pick one. Their ids are the ones each agent takes: a made-up one would fail that message.
-priv const KNOWN_AGENTS: [KnownAgent; 4] = [
+priv const KNOWN_AGENTS: [KnownAgent; 5] = [
     KnownAgent {
         driver: "claude-code", title: "Claude Code", program: "claude", efforts: r#"["low","medium","high","xhigh","max"]"#
         models: r#"[{"id":"claude-opus-5-6","title":"Claude Opus 5.6","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-sonnet-5-6","title":"Claude Sonnet 5.6","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-haiku-5-5","title":"Claude Haiku 5.5","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-haiku-4-5","title":"Claude Haiku 4.5","efforts":[]}]"#
@@ -24,6 +24,8 @@ priv const KNOWN_AGENTS: [KnownAgent; 4] = [
     },
     // Its models depend on the providers someone set up. No model leaves the choice to its own settings.
     KnownAgent { driver: "opencode", title: "OpenCode", program: "opencode", efforts: r#"["low","medium","high"]"#, models: r#"[{"id":"","title":"OpenCode default","efforts":["low","medium","high"]}]"# },
+    // Its models depend on the providers someone set up. It says which there are when it first runs.
+    KnownAgent { driver: "pi", title: "Pi", program: "pi", efforts: r#"["off","minimal","low","medium","high","xhigh","max"]"#, models: r#"[{"id":"","title":"Pi default","efforts":["off","minimal","low","medium","high","xhigh","max"]}]"# },
 ]
 
 priv const MODELS_FILE: str = "models.json"
@@ -93,7 +95,7 @@ fn Work.catalog_json(w: Work, d: Device) -> str {
         for m in w.models {
             if m.driver != a.driver { continue }
             // Its default stays on top of what it offers.
-            models = if a.driver == "opencode" { "${models[0..models.len() - 1]},${m.models_json.trim()[1..m.models_json.trim().len()]}" } else { m.models_json.clone() }
+            models = if a.driver == "opencode" || a.driver == "pi" { "${models[0..models.len() - 1]},${m.models_json.trim()[1..m.models_json.trim().len()]}" } else { m.models_json.clone() }
         }
         let problem = if is_ready { "" } else { "${a.title} isn't installed on this device" }
         rows.push("{\"driver\":${quoted(a.driver)},\"title\":${quoted(a.title)},\"ready\":${is_ready},\"problem\":${quoted(problem)},\"modes\":${modes},\"efforts\":${a.efforts},\"models\":${models}}")

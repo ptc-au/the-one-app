@@ -53,6 +53,8 @@ priv struct Memory {
     types: Map<str, TypeShape>,
     /// The nonces of signed commands Core took, and until when each command would still be fresh.
     seen_nonces: Map<str, i64>,
+    /// The signatures of requests that devices signed, hashed, and until when each request would still be fresh.
+    seen_signatures: Map<str, i64>,
     /// The Google client from the environment, which goes before the one in the vault.
     google_client: Option<GoogleClient>,
     /// `ONE_PUBLIC_URL`: the address people reach this server at, or `""`.
@@ -208,7 +210,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
         let cfg = ServerConfig { dev_user_email: open_owner(mut store, cfg)?, ..cfg.clone() }
         // Those from before devices had Things, and those whose person had no workspace to put one in.
         for u in store.list_users()? { place_devices(mut store, u.id)? }
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", repo_keys: RepoKeys {}, blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new(), ptys: [], pty_changes: 0 }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), seen_signatures: Map.new(), google_client: .None, public_url: "", fonts_dir: "", repo_keys: RepoKeys {}, blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), changes: 0, online: [], noticed_at: 0, refreshed_at: now_ms(), is_undrawn: false, snap_rev: 0, snap_online: 0, snap_cache: Map.new(), ptys: [], pty_changes: 0 }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {

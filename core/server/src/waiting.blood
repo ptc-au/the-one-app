@@ -175,6 +175,14 @@ pub fn LongPolls.wait_or_submit(
 ) -> Result<(), (http.Overloaded, http.Request)> needs { Base, http.WorkerLane } {
     let route = ROUTES[meta.route_id.to_u64()]
     let wait = wait_ns(req)
+    // Whatever may wait is looked at more than once, so its signature is checked here. The pool does it for the others.
+    if (route == POLL_ROUTE || route == PTY_READ_ROUTE || route == SNAPSHOT_ROUTE) && (try check_signature(polls.core, req)) is .Err(f) {
+        std.sync.Shared.with_mutex<PollState, ()>(polls.state, |mut st: PollState| {
+            st.ready.push(http.OffloadResult { conn, value: .Reply(refusal(f)) })
+        })
+        signal_wake(polls.core)
+        return .Ok(())
+    }
     if route == POLL_ROUTE || route == PTY_READ_ROUTE {
         let device_id = if route == POLL_ROUTE { req.param(0) ?? "" } else { "" }
         let until_ns = std.sys.Clock.now() + wait

@@ -254,6 +254,34 @@ priv fn commit_tree(dir: str, tree: str, parents: Vec<str>, author: Author, mess
     git(dir, ["GIT_AUTHOR_NAME=${author.name}", "GIT_AUTHOR_EMAIL=${author.email}", "GIT_COMMITTER_NAME=${author.name}", "GIT_COMMITTER_EMAIL=${author.email}"], words)?.trim()
 }
 
+/// Puts a commit on `branch` that undoes `sha`, one of its own.
+priv fn revert_commit(remote: Remote, dir: str, branch: str, sha: str, author: Author) -> CommitInfo needs { Git } fails { RepoError } {
+    fetch_all(remote, dir)?
+    let head = head_of(dir, branch)?.sha
+    if !has_commit(dir, sha)? || !is_ancestor(dir, sha, head)? { fail .NotFound { what: "commit ${sha} on '${branch}'" } }
+    let undone = commit_at(dir, sha, branch)?
+    let parent = run_git(git_command(dir, .None, [], ["rev-parse", "--verify", "--quiet", "${sha}^1"], LOCAL_MS), "rev-parse")?
+    if !parent.is_ok { fail .Invalid { reason: "the first commit of a repo can't be undone" } }
+    let before = std.text.from_utf8_lossy(parent.stdout).trim()
+    // A merge that starts at the commit itself, so that its parent counts as the change.
+    let tree = merged_tree(dir, ["--merge-base=${sha}", head.clone(), before], "a later commit changed the same lines")?
+    if tree == commit_at(dir, head, branch)?.tree_sha { fail .NothingChanged }
+    let made = commit_tree(dir, tree, [head.clone()], author, "Revert \"${undone.message.split("\n")[0]}\"\n\nThis reverts commit ${sha}.")?
+    push(remote, dir, made, branch, head)?
+    commit_at(dir, made, branch)?
+}
+
+/// The tree that a merge gives, without checking anything out. When git can't merge, it fails with `why` and the files.
+priv fn merged_tree(dir: str, what: Vec<str>, why: str) -> str needs { Git } fails { RepoError } {
+    let words: Vec<str> = ["merge-tree", "--write-tree", "--no-messages", "--name-only"]
+    for w in what { words.push(w.clone()) }
+    let ran = run_git(git_command(dir, .None, [], words, LOCAL_MS), "merge-tree")?
+    let lines = std.text.from_utf8_lossy(ran.stdout).lines()
+    if ran.code == 1 { fail .Conflict { reason: "${why} in ${std.text.join([l.clone() for l in lines[1..lines.len()] if !l.is_empty()], ", ")}" } }
+    if !ran.is_ok { fail .Git { message: ran.stderr } }
+    lines[0].clone()
+}
+
 /// Whether `commit` is only what merging `head` into `onto` gives, with nothing that came in between.
 pub fn is_merge_of(dir: str, commit: str, onto: str, head: str) -> bool needs { Git } fails { RepoError } {
     for sha in [commit.clone(), onto.clone(), head.clone()] { check_sha(sha)? }
@@ -261,6 +289,14 @@ pub fn is_merge_of(dir: str, commit: str, onto: str, head: str) -> bool needs { 
     let ran = run_git(git_command(dir, .None, [], ["rev-list", "--parents", "-n", "1", commit.clone()], LOCAL_MS), "rev-list")?
     if !ran.is_ok { fail .Git { message: ran.stderr } }
     std.text.from_utf8_lossy(ran.stdout).trim() == "${commit} ${onto} ${head}"
+}
+
+/// Whether `commit` was made right on top of `before`, with nothing in between.
+pub fn is_right_after(dir: str, commit: str, before: str) -> bool needs { Git } fails { RepoError } {
+    for sha in [commit.clone(), before.clone()] { check_sha(sha)? }
+    let ran = run_git(git_command(dir, .None, [], ["rev-list", "--parents", "-n", "1", commit.clone()], LOCAL_MS), "rev-list")?
+    if !ran.is_ok { fail .Git { message: ran.stderr } }
+    std.text.from_utf8_lossy(ran.stdout).trim() == "${commit} ${before}"
 }
 
 /// Whether `commit` is in the history of `of`.
@@ -285,11 +321,8 @@ priv fn merge_branch(remote: Remote, dir: str, pr: PullRequest, author: Author) 
     let onto = head_of(dir, pr.base)?.sha
     if is_ancestor(dir, pr.head_sha, onto)? { fail .NothingChanged }
     let sha = if is_ancestor(dir, onto, pr.head_sha)? { pr.head_sha.clone() } else {
-        let ran = run_git(git_command(dir, .None, [], ["merge-tree", "--write-tree", "--no-messages", "--name-only", onto.clone(), pr.head_sha.clone()], LOCAL_MS), "merge-tree")?
-        let lines = std.text.from_utf8_lossy(ran.stdout).lines()
-        if ran.code == 1 { fail .Conflict { reason: "'${pr.branch}' and '${pr.base}' changed the same lines in ${std.text.join([l.clone() for l in lines[1..lines.len()] if !l.is_empty()], ", ")}" } }
-        if !ran.is_ok { fail .Git { message: ran.stderr } }
-        commit_tree(dir, lines[0], [onto.clone(), pr.head_sha.clone()], author, "Merge branch '${pr.branch}' into ${pr.base}\n\n${pr.title}")?
+        let tree = merged_tree(dir, [onto.clone(), pr.head_sha.clone()], "'${pr.branch}' and '${pr.base}' changed the same lines")?
+        commit_tree(dir, tree, [onto.clone(), pr.head_sha.clone()], author, "Merge branch '${pr.branch}' into ${pr.base}\n\n${pr.title}")?
     }
     push(remote, dir, sha, pr.base, onto)?
     commit_at(dir, sha, pr.base)?

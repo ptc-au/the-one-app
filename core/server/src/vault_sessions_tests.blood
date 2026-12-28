@@ -68,7 +68,7 @@ priv fn login_in(app: AppServer, caller: one.core.world.Caller, task_id: str) ->
 priv fn person(token: str) -> one.core.world.Caller needs { http.App } { .User { user_id: id_of(get("/api/auth/me", token).json) } }
 
 /// The agent of a thread, that works for `who`.
-priv fn agent_of(thread: str, who: one.core.world.Caller) -> one.core.world.Caller { .Agent { thread_id: thread.clone(), user_id: person_of(who) } }
+priv fn agent_at(thread: str, who: one.core.world.Caller) -> one.core.world.Caller { .Agent { thread_id: thread.clone(), user_id: person_of(who) } }
 
 test "Just once: a task has the login until it ends, and it's never on disk" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
@@ -127,9 +127,9 @@ test "Just once: a login is only for its person's own task, and goes when the th
 
                 assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, chat)?).status == 200
                 assert post("/api/vault/ephemeral", owner, good_login(owner, mac, ONCE, "task-1")?).status == 200
-                assert login_in(app, agent_of(chat, kim), chat) == COOKIES
+                assert login_in(app, agent_at(chat, kim), chat) == COOKIES
                 // Another person, another thread's agent, and this agent in another task.
-                assert login_in(app, person(sam), chat) == "" && login_in(app, agent_of("other", kim), chat) == "" && login_in(app, agent_of(chat, kim), "task-1") == ""
+                assert login_in(app, person(sam), chat) == "" && login_in(app, agent_at("other", kim), chat) == "" && login_in(app, agent_at(chat, kim), "task-1") == ""
 
                 // An agent can't give itself a login, save one or end another task. Sam ending the same task leaves Kim's.
                 assert post("/api/vault/ephemeral", agent, good_login(owner, mac, ONCE, chat)?).status == 403 && get("/api/vault/key", agent).status == 403

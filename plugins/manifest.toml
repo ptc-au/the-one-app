@@ -97,6 +97,11 @@ path = "opencode"
 enabled = true
 
 [[plugin]]
+id = "pi"
+path = "pi"
+enabled = true
+
+[[plugin]]
 id = "acp"
 path = "acp"
 enabled = true

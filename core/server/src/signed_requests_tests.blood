@@ -1,0 +1,127 @@
+namespace one.core.server
+
+/// Signs a request exactly as `signRequest` in `clients/ios/Sources/DeviceKeys.m` does, and gives its headers.
+priv fn phone_headers(token: str, id: str, key: one.core.crypto.KeyPair, at: i64, method: str, path: str, body: str) -> str needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let said = "one-request:v1\n${id}\n${at}\n${method}\n${path}\n${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(body))}"
+    let signature = one.core.crypto.sign_detached(key.secret_key, std.bytes.of_str(said))?
+    assert signature.len() == 3373
+    "Authorization: Bearer ${token}\r\nX-One-Device-Id: ${id}\r\nX-One-Timestamp: ${at}\r\nX-One-Signature: ${std.enc.base64_str(signature, .Standard)}\r\n"
+}
+
+/// The status and the text of the answer to a request with these headers.
+priv fn call_with(method: http.Method, path: str, headers: str, body: str) -> (u16, str) needs { http.App } {
+    let res = http.call(method, path, headers, body)
+    (res.status, body_text(res))
+}
+
+priv const ACTIONS: str = "/api/shell/action"
+
+test "a request that the iPhone signed is taken once, and not when any of it changed" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let key = one.core.crypto.sign_keypair()
+                let phone = enroll_test_device(owner, "iPhone", key)
+                let body = "{\"parent\":${quoted(family)},\"name\":\"Trips\"}"
+                let path = "/api/workspaces?from=phone%20app"
+                // One that nobody approved yet has no say, but the sign-in is fine.
+                assert call_with(.Post, path, phone_headers(owner, phone, key, now_ms(), "POST", path, body)?, body).0 == 403
+                assert act(owner, "grant.approve", phone, "").status == 200
+
+                let good = phone_headers(owner, phone, key, now_ms(), "POST", path, body)?
+                // A wrong one uses nothing up: the body, the path, the query and the method are all signed.
+                assert call_with(.Post, path, good, body.replace("Trips", "Trap5")).0 == 401
+                assert call_with(.Post, "/api/workspaces?from=elsewhere", good, body).0 == 401
+                assert call_with(.Post, "/api/workspaces", good, body).0 == 401
+                assert call_with(.Get, path, good, body).0 == 401
+                assert !snap(owner).encode().contains("Trap5")
+                assert call_with(.Post, path, good, body).0 == 200
+                assert snap(owner).encode().contains("Trips")
+                let again = call_with(.Post, path, good, body)
+                assert again.0 == 401 && again.1.contains("already sent")
+
+                // Five minutes either way.
+                for (off, status) in [(-310_000i64, 401u16), (310_000, 401), (-290_000, 200), (290_000, 200)] {
+                    let named = "{\"parent\":${quoted(family)},\"name\":\"At ${off}\"}"
+                    assert call_with(.Post, path, phone_headers(owner, phone, key, now_ms() + off, "POST", path, named)?, named).0 == status
+                }
+                for at in [i64.MIN, i64.MAX] { assert call_with(.Post, path, phone_headers(owner, phone, key, at, "POST", path, body)?, body).0 == 401 }
+
+                // Another key, a device that isn't there, and headers that are missing or no use.
+                let other = one.core.crypto.sign_keypair()
+                assert call_with(.Post, path, phone_headers(owner, phone, other, now_ms(), "POST", path, body)?, body).0 == 401
+                assert call_with(.Post, path, phone_headers(owner, "nope", key, now_ms(), "POST", path, body)?, body).0 == 401
+                let signed_in = "Authorization: Bearer ${owner}\r\n"
+                for more in ["X-One-Device-Id: ${phone}\r\n", "X-One-Signature: AAAA\r\n", "X-One-Device-Id: ${phone}\r\nX-One-Timestamp: soon\r\nX-One-Signature: AAAA\r\n", "X-One-Device-Id: ${phone}\r\nX-One-Timestamp: ${now_ms()}\r\nX-One-Signature: ?\r\n"] {
+                    assert call_with(.Get, "/api/auth/me", "${signed_in}${more}", "").0 == 401
+                }
+                // Both halves of the signature count.
+                let at = now_ms()
+                let said = std.bytes.of_str("one-request:v1\n${phone}\n${at}\nGET\n/api/auth/me\n${one.core.crypto.sha256_or_blake2b_hex([])}")
+                for broken in [0u64, 3372] {
+                    let sig = one.core.crypto.sign_detached(key.secret_key, said)?
+                    sig[broken] = sig[broken] ^ 1u8
+                    assert call_with(.Get, "/api/auth/me", "${signed_in}X-One-Device-Id: ${phone}\r\nX-One-Timestamp: ${at}\r\nX-One-Signature: ${std.enc.base64_str(sig, .Standard)}\r\n", "").0 == 401
+                }
+
+                // Someone else can't use it, and it says nothing once it's revoked. Without a signature all is as before.
+                let sam = join(owner, family, "admin", "sam@example.com")
+                assert call_with(.Get, "/api/auth/me", phone_headers(sam, phone, key, now_ms(), "GET", "/api/auth/me", "")?, "").0 == 401
+                assert call_with(.Get, "/api/auth/me", phone_headers(owner, phone, key, now_ms(), "GET", "/api/auth/me", "")?, "").0 == 200
+                assert act(owner, "grant.revoke", phone, "").status == 200
+                assert call_with(.Get, "/api/auth/me", phone_headers(owner, phone, key, now_ms(), "GET", "/api/auth/me", "")?, "").0 == 401
+                assert get("/api/auth/me", owner).status == 200
+            }
+        }
+    }
+}
+
+test "a real server checks each signed request once, also those that wait for news" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let phone = provide { Services(move app.core.share()) } { provide { Routes(move app.core.share()) } { start_device(owner, "iPhone")? } }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(WAIT_STEP_MS) })?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork { send_signed_twice(port, owner, phone, stop) }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        // A worker, a snapshot, one that waits, a device's mail and a quick one.
+        assert seen == ["200 401 401", "200 401 401", "200 401 401", "200 401 401", "200 401 401"]
+    }
+}
+
+/// For each kind of route: what came of a signed request, of the same one again, and of one that was signed too long ago.
+priv fn send_signed_twice(port: u16, owner: str, phone: TestDevice, stop: http.ServerHandle) -> Vec<str> needs { std.sys.Net, std.sys.Clock, one.core.crypto.Sodium } {
+    defer stop.shutdown()
+    let out: Vec<str> = []
+    for path in ["/api/auth/me", "/api/shell/snapshot", "/api/shell/snapshot?wait=300&since=1", "/relay/poll/${phone.id}?connection=${phone.line}&wait=300", "/health"] {
+        let fresh = phone_headers(owner, phone.id, phone.key, now_ms(), "GET", path, "") ?? ""
+        let old = phone_headers(owner, phone.id, phone.key, now_ms() - 400_000, "GET", path, "") ?? ""
+        // `call_over_socket` writes `Authorization: Bearer ` itself.
+        let status = [call_over_socket(port, "GET", path, after(h, "Authorization: Bearer ").trim(), "").status for h in [fresh.clone(), fresh, old]]
+        out.push("${status[0]} ${status[1]} ${status[2]}")
+    }
+    out
+}

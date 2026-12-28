@@ -315,7 +315,7 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
         return !r.op.starts_with(PTY_OPS)
     }
     let now = now_ms()
-    let Incoming { command, reply_to, refusal, always, message } = d.read_envelope(e, now)?
+    let Incoming { command, reply_to, refusal, always, message, session } = d.read_envelope(e, now)?
     if !refusal.is_empty() {
         // Whoever typed it is looking at the thread, not at this log. Only a prompt that didn't run ends with an error:
         // the others are about a turn that goes on.
@@ -339,7 +339,7 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
     let result = match command.command {
         .ThreadApproval { thread_id, request_id, approved } => try w.approve(d, thread_id, request_id, approved, always),
         .ThreadTurn { thread_id, driver, prompt } => try {
-            if !w.take_prompt(d, thread_id, driver, prompt, message)? { log("Got the message ${message} for ${thread_id} again, so it didn't run") }
+            if !w.take_prompt(d, thread_id, Prompt { driver: driver.clone(), text: prompt.clone(), session }, message)? { log("Got the message ${message} for ${thread_id} again, so it didn't run") }
             "{}"
         },
         .DeviceToolCall { service, method, args_json } => if has_word(OWN_SERVICES, service) { try w.run(d, command.command) } else {
