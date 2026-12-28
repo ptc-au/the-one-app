@@ -1,0 +1,38 @@
+// The widget with what's left in Apple Calendar today. Agents call the helper itself, so this has no tools.
+
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if method != "widget" { fail ThingError { message: "This widget has no tool '$method'." } }
+    let now = std.time.parse_rfc3339(text_in(json_at(input, "now"))) catch { _ => fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
+    let json = ctx.call("one-apple-calendar", "events", "{\"days\":1}")?
+    let events = std.json.decode<Vec<Event>>(json) catch { e => fail ThingError { message: "The events can't be read: $e" } }
+    let out: Vec<str> = []
+    for e in events {
+        // What is over already. An event that takes all day has days here, which aren't times.
+        if (std.time.parse_rfc3339(e.end) ?? now) < now { continue }
+        let place = e.location ?? ""
+        let when = if e.all_day ?? false { "All day" } else { clock(e.start) }
+        out.push("{\"type\":\"row_item\",\"title\":${json_text(if e.title.is_empty() { "Untitled event" } else { e.title })},\"subtitle\":${json_text(if place.is_empty() { when } else { "$when, ${place.split("\n")[0]}" })}}")
+    }
+    let rows: u64 = if text_in(json_at(input, "size")) == "small" { 3 } else { 4 }
+    if out.is_empty() { out.push(small_text("Nothing left today")) }
+    if out.len() > rows {
+        let more = out.len() - rows
+        out.truncate(rows)
+        out.push(small_text("$more more"))
+    }
+    "{\"type\":\"column\",\"gap\":8,\"children\":[${std.text.join(out, ",")}]}"
+}
+
+@derive(std.Json)
+struct Event { title: str = "", start: str, end: str, all_day: Option<bool> = .None, location: Option<str> = .None }
+
+fn small_text(text: str) -> str { "{\"type\":\"text\",\"text\":${json_text(text)},\"style\":\"caption\"}" }
+
+/// `2026-12-24T14:05:00+10:00` as `2:05 pm`.
+fn clock(time: str) -> str {
+    if time.len() < 16 { return time.clone() }
+    let hour = std.text.parse_u64(time[11..13]) ?? 0
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${time[14..16]} ${if hour < 12 { "am" } else { "pm" }}"
+}

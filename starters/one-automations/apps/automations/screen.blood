@@ -1,0 +1,115 @@
+// The screen of Automations. Click a row to pick it, and the bar at the bottom has what you can do with it.
+
+@derive(Eq, std.Json)
+pub struct Automation { id: str, name: str, when: str = "", enabled: bool = true, last_at: i64 = 0, last_error: str = "" }
+
+@derive(std.Json)
+struct Automations { automations: Vec<Automation> }
+
+@derive(Eq)
+pub enum Msg {
+    Pick { at: u64 },
+    Move { down: bool },
+    Run,
+    Switch,
+    Listed { json: str },
+    Did { method: str },
+    Failed { why: str },
+}
+
+pub struct App {
+    all: Vec<Automation> = []
+    is_loaded: bool = false
+    picked: u64 = 0
+    note: str = ""
+    why: str = ""
+    calls: Vec<Call> = []
+}
+
+pub fn open() -> App { App { calls: [Call { method: "list" }] } }
+
+pub fn App.take_call(mut a: App) -> Option<Call> { .Some(a.calls.remove(0) ?? return .None) }
+
+pub fn answered(a: Answer) -> Msg {
+    if !a.error.is_empty() { return .Failed { why: a.error.clone() } }
+    if a.method == "list" { .Listed { json: a.json.clone() } } else { .Did { method: a.method.clone() } }
+}
+
+/// Calls a tool for the picked automation.
+fn App.send(mut a: App, method: str) {
+    if a.picked >= a.all.len() { return }
+    a.note = ""
+    a.why = ""
+    a.calls.push(Call { method: method.clone(), input: "{\"id\":${std.json.encode<str>(a.all[a.picked].id)}}" })
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        let t = ui.Theme.dark()
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), color: .Some(t.text) })
+        let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+        let name = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+        let muted = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+        let bad = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xf2857b, 1.0)) })
+        let row = v.style(ui.Style { pad: ui.Insets.all(10.0), radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0x151515, 1.0)) })
+        let row_on = v.style(ui.Style { pad: ui.Insets.all(10.0), radius: 8.0, bg: .Some(ui.Color.from_rgb(0x1f1f1f, 1.0)) })
+        let bar = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 10.0, right: 10.0, bottom: 10.0 }, bg: .Some(ui.Color.from_rgb(0x111111, 1.0)) })
+        let quiet = v.style(ui.Style { radius: 6.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.muted), hover_bg: .Some(ui.Color.from_rgb(0x232323, 1.0)) })
+        let main = v.style(ui.Style { radius: 6.0, font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), bg: .Some(ui.Color.from_rgb(0xededed, 1.0)), color: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
+            v.row("top", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 8.0 } }) { mut v => v.text("title", "Automations", title) }
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+                if s.is_loaded && s.all.is_empty() {
+                    v.row("none", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => v.text("text", "No automations yet. Ask Agent to make one.", muted) }
+                }
+                for i in 0..s.all.len() {
+                    v.row(s.all[i].id, ui.Box { gap: 12.0, align: .Center, style: if i == s.picked { row_on } else { row } }) { mut v =>
+                        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                            v.text("name", s.all[i].name, name)
+                            v.text("when", s.all[i].when, muted)
+                            if !s.all[i].last_error.is_empty() { v.text_box("error", "Failed last time: ${s.all[i].last_error}", .Fill, .Hug, bad) }
+                        }
+                        if !s.all[i].enabled { v.text("paused", "Paused", muted) }
+                    }
+                    v.on_click(.Pick { at: i })
+                }
+            }
+            if !s.why.is_empty() {
+                v.row("problem", ui.Box { pad: ui.Insets { left: 24.0, top: 8.0, right: 24.0, bottom: 8.0 } }) { mut v => v.text_box("why", s.why, .Fill, .Hug, bad) }
+            }
+            v.key(.Up, ui.Mods {}, .Move { down: false })
+            v.key(.Down, ui.Mods {}, .Move { down: true })
+            if s.picked < s.all.len() {
+                v.row("bar", ui.Box { gap: 8.0, align: .Center, style: bar }) { mut v =>
+                    v.text("note", s.note, muted)
+                    v.spacer("push", .Fill, .Hug)
+                    v.button_styled("switch", if s.all[s.picked].enabled { "Pause" } else { "Resume" }, quiet, .Switch)
+                    v.button_styled("run", "Run now", main, .Run)
+                }
+            }
+        }
+    }
+
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Pick { at } => {
+                s.picked = at
+                s.note = ""
+                s.why = ""
+            },
+            .Move { down } => if down { if s.picked + 1 < s.all.len() { s.picked += 1 } } else if s.picked > 0 { s.picked -= 1 },
+            .Run => s.send("run"),
+            .Switch => if s.picked < s.all.len() { s.send(if s.all[s.picked].enabled { "pause" } else { "resume" }) },
+            .Listed { json } => {
+                s.all = (std.json.decode<Automations>(json) ?? Automations { automations: [] }).automations
+                s.is_loaded = true
+                if s.picked >= s.all.len() { s.picked = 0 }
+            },
+            .Did { method } => {
+                s.note = match method { "run" => "Started", "pause" => "Paused", _ => "On again" }
+                s.calls.push(Call { method: "list" })
+            },
+            .Failed { why } => s.why = why.clone(),
+        }
+    }
+}

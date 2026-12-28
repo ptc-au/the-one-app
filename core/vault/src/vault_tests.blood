@@ -1,0 +1,234 @@
+namespace one.core.vault
+
+priv const COOKIE: str = "sid=Zx81-cookie-hunter2; path=/; \"q\""
+
+priv fn meta(name: str, kind: str, label: str) -> SecretMeta {
+    SecretMeta { owner_key_id: "key-kim", group_id: "group-you", plugin_key: "one/google", name: name.clone(), kind: kind.clone(), account_label: label.clone(), updated_at: 1_000 }
+}
+
+/// Whether `text` has `secret` in it: as it is, or in one of the forms it could have been written in.
+priv fn leaks(text: str, secret: str) -> bool {
+    let bytes = std.bytes.of_str(secret)
+    let json = std.json.encode<str>(secret)
+    let base64 = std.enc.base64_str(bytes, .StandardNoPad)
+    for form in [secret.clone(), json[1..json.len() - 1].clone(), std.enc.hex_str(bytes), base64[0..base64.len() - 1].clone()] {
+        if std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(form)) { return true }
+    }
+    false
+}
+
+/// `hex` with one bit changed, in the byte at `at`.
+priv fn flipped(hex: str, at: u64) -> str fails { one.core.crypto.CryptoError } {
+    let bytes = one.core.crypto.from_hex(hex)?
+    bytes[at] = bytes[at] ^ (1u8 << (at % 8).to_u8())
+    one.core.crypto.to_hex(bytes)
+}
+
+test "a sealed secret opens with its own key, and says nothing about what's in it" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        for (name, kind, value) in [("API_KEY", SECRET, "sk-live-0123456789"), ("GOOGLE_OAUTH", OAUTH, "{\"refresh_token\":\"1//0abc\",\"n\":[1,2]}"), ("github.com", SESSION, COOKIE), ("NOTE", SECRET, "pässwörd 🔑\nline 2\0end"), ("LONG", SECRET, "0123456789".repeat(20_000)), ("X", SECRET, "?")] {
+            let sealed = vault.seal_and_store(keys.public_key, meta(name, kind, "kim@example.com"), value)?
+            assert open_secret(keys.secret_key, sealed)? == value
+            assert sealed.name == name && sealed.kind == kind && sealed.account_label == "kim@example.com" && sealed.updated_at == 1_000
+            if value.len() > 1 { assert !leaks(std.json.encode(sealed), value) && !leaks("$sealed", value) }
+        }
+        // The same secret never looks the same twice, so nobody can tell that two are equal.
+        let once = vault.seal_and_store(keys.public_key, meta("A", SECRET, ""), "same")?
+        let again = vault.seal_and_store(keys.public_key, meta("A", SECRET, ""), "same")?
+        assert once.sealed_hex != again.sealed_hex && once.sealed_hex.len() == again.sealed_hex.len()
+    }
+}
+
+test "the vault keeps one record per owner, Group, Plugin and name, and still opens after it was saved" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        for m in [
+            meta("TOKEN", SECRET, "old"), SecretMeta { group_id: "group-ptc", ..meta("TOKEN", SECRET, "ptc") }, SecretMeta { plugin_key: "ptc/claims", ..meta("TOKEN", SECRET, "claims") },
+            SecretMeta { owner_key_id: "key-lee", ..meta("TOKEN", SECRET, "lee") }, meta("OTHER", SECRET, "other"), meta("TOKEN", SECRET, "new"),
+        ] { let _ = vault.seal_and_store(keys.public_key, m, "value of ${m.account_label}")? }
+        assert [s.account_label.clone() for s in vault.secrets] == ["ptc", "claims", "lee", "other", "new"]
+
+        let saved = std.json.encode(vault)
+        assert !leaks(saved, "value of")
+        let loaded = std.json.decode<Vault>(saved)?
+        assert loaded == vault
+        for s in loaded.secrets { assert open_secret(keys.secret_key, s)? == "value of ${s.account_label}" }
+
+        // One that can't be sealed leaves the old one alone.
+        assert (try vault.seal_and_store(keys.public_key, meta("TOKEN", SECRET, "newest"), "")) is .Err(VaultError.Invalid)
+        assert vault == loaded
+    }
+}
+
+test "red team: another key doesn't open it" {
+    provide { one.core.crypto.Sodium } {
+        let (keys, others) = (one.core.crypto.box_keypair(), one.core.crypto.box_keypair())
+        let vault = Vault {}
+        let sealed = vault.seal_and_store(keys.public_key, meta("TOKEN", SECRET, ""), "hunter2")?
+        assert (try open_secret(others.secret_key, sealed)) == .Err(VaultError.OpenFailed)
+        // Nor do the public key, which everybody has, or a part of the right one.
+        for key in [keys.public_key.clone(), [], keys.secret_key.view_of()[0..31].to_vec()] { assert (try open_secret(key, sealed)) == .Err(VaultError.BadKey) }
+        for key in [keys.secret_key.clone(), [], keys.public_key.view_of()[0..1215].to_vec()] { assert (try vault.seal_and_store(key, meta("B", SECRET, ""), "hunter2")) == .Err(VaultError.BadKey) }
+        assert vault.secrets.len() == 1 && open_secret(keys.secret_key, sealed)? == "hunter2"
+    }
+}
+
+test "red team: one changed bit anywhere, or a cut, and it doesn't open" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        let sealed = vault.seal_and_store(keys.public_key, meta("TOKEN", SECRET, ""), "hunter2")?
+        let len = sealed.sealed_hex.len() / 2
+        assert len > one.core.crypto.SEAL_OVERHEAD
+        for at in 0..len { assert (try open_secret(keys.secret_key, SealedSecret { sealed_hex: flipped(sealed.sealed_hex, at)?, ..sealed.clone() })) == .Err(VaultError.OpenFailed) }
+        for bad in ["", "00", "zz", "${sealed.sealed_hex}00", sealed.sealed_hex[2..sealed.sealed_hex.len()].clone(), sealed.sealed_hex[0..sealed.sealed_hex.len() - 2].clone(), sealed.sealed_hex[0..sealed.sealed_hex.len() - 1].clone()] {
+            assert (try open_secret(keys.secret_key, SealedSecret { sealed_hex: bad.clone(), ..sealed.clone() })) == .Err(VaultError.OpenFailed)
+        }
+        assert open_secret(keys.secret_key, sealed)? == "hunter2"
+    }
+}
+
+test "red team: a secret moved to another record doesn't open there" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        let sealed = vault.seal_and_store(keys.public_key, meta("TOKEN", SECRET, "kim@example.com"), "hunter2")?
+        for moved in [
+            SealedSecret { owner_key_id: "key-lee", ..sealed.clone() }, SealedSecret { group_id: "group-ptc", ..sealed.clone() }, SealedSecret { plugin_key: "evil/plugin", ..sealed.clone() },
+            SealedSecret { name: "TOKEN2", ..sealed.clone() }, SealedSecret { name: "", ..sealed.clone() }, SealedSecret { kind: OAUTH, ..sealed.clone() },
+            // What one field ends with can't move into the next.
+            SealedSecret { plugin_key: "one/google\",\"TOKEN", name: "", ..sealed.clone() }, SealedSecret { group_id: "group-you\",\"one/google", plugin_key: "TOKEN", ..sealed.clone() },
+        ] { assert (try open_secret(keys.secret_key, moved)) == .Err(VaultError.OpenFailed) }
+        // These two are only for show.
+        assert open_secret(keys.secret_key, SealedSecret { account_label: "Work", updated_at: 2_000, ..sealed })? == "hunter2"
+    }
+}
+
+test "red team: no secret ever shows in a status" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        let values: Vec<str> = ["hunter2-hunter2", "{\"access_token\":\"ya29.A0\",\"refresh_token\":\"1//0g\"}", COOKIE, "pässwörd 🔑\nline 2"]
+        let kinds: Vec<str> = [SECRET, OAUTH, SESSION, SECRET]
+        for i in 0..values.len() { let _ = vault.seal_and_store(keys.public_key, meta("NAME_$i", kinds[i], "kim@example.com"), values[i])? }
+        vault.secrets.push(SealedSecret { name: "MISSING", updated_at: 0, account_label: "", sealed_hex: "", ..vault.secrets[0].clone() })
+
+        let status = safe_status(vault.secrets)
+        let json = std.json.encode(status)
+        for text in [json.clone(), "$status"] {
+            for value in values { assert !leaks(text, value) }
+            for s in vault.secrets { assert s.sealed_hex.is_empty() || !text.contains(s.sealed_hex[0..16]) }
+            for hidden in ["sealed", "owner", "key-kim", "group", "ya29", "1//0g", "hunter2", one.core.crypto.to_hex(keys.secret_key)] { assert !text.contains(hidden) }
+        }
+        // Exactly these fields, so that a new one has to come past this test.
+        assert std.json.encode(status[0]) == "{\"name\":\"NAME_0\",\"kind\":\"secret\",\"configured\":true,\"account_label\":\"kim@example.com\",\"updated_at\":1000}"
+        assert std.json.encode(status[4]) == "{\"name\":\"MISSING\",\"kind\":\"secret\",\"configured\":false,\"account_label\":\"\",\"updated_at\":0}"
+        assert status.len() == 5 && safe_status([]).is_empty()
+    }
+}
+
+test "a secret in a field that people see is refused, and so is a record that makes no sense" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let vault = Vault {}
+        let good = meta("TOKEN", SECRET, "kim@example.com")
+        for bad in [
+            SecretMeta { account_label: "hunter2", ..good.clone() }, SecretMeta { account_label: "kim: hunter2!", ..good.clone() }, SecretMeta { name: "hunter2", ..good.clone() },
+            SecretMeta { group_id: "hunter2", ..good.clone() }, SecretMeta { plugin_key: "a/hunter2", ..good.clone() }, SecretMeta { owner_key_id: "hunter2", ..good.clone() },
+            SecretMeta { kind: "password", ..good.clone() }, SecretMeta { kind: "", ..good.clone() }, SecretMeta { name: "", ..good.clone() }, SecretMeta { owner_key_id: "", ..good.clone() },
+            SecretMeta { group_id: "", ..good.clone() }, SecretMeta { plugin_key: "", ..good.clone() }, SecretMeta { account_label: "a\nb", ..good.clone() }, SecretMeta { account_label: "a".repeat(255), ..good.clone() },
+        ] { assert (try vault.seal_and_store(keys.public_key, bad, "hunter2")) == .Err(VaultError.Invalid) }
+        assert vault.secrets.is_empty()
+        let _ = vault.seal_and_store(keys.public_key, SecretMeta { account_label: "a".repeat(254), ..good }, "hunter2")?
+    }
+}
+
+test "Just once: only the task that got it can read it, only for that site, and it's gone when the task ends" {
+    let once = EphemeralVault.new()
+    defer EphemeralVault.close(move once)
+    once.put_once("task-1", "github.com", COOKIE, 60_000, 1_000)?
+    once.put_once("task-1", "linear.app", "linear", 60_000, 1_000)?
+    once.put_once("task-2", "github.com", "someone else's", 60_000, 1_000)?
+    // As often as the task needs it.
+    for _ in 0..3 { assert once.get_once("task-1", "github.com", 2_000)? == COOKIE }
+    for (task, site) in [("task-3", "github.com"), ("task-2", "linear.app"), ("task-1", "evil.com"), ("task-1", "api.github.com"), ("task-1", ""), ("", "github.com")] {
+        assert (try once.get_once(task, site, 2_000)) == .Err(VaultError.NotFound)
+    }
+    // Signing in again replaces the first login.
+    once.put_once("task-1", "github.com", "newer", 60_000, 2_000)?
+    assert once.get_once("task-1", "github.com", 2_000)? == "newer" && once.logins.len() == 3
+
+    once.drop_task("task-1")
+    for site in ["github.com", "linear.app"] { assert (try once.get_once("task-1", site, 2_000)) == .Err(VaultError.NotFound) }
+    assert once.logins.len() == 1 && once.get_once("task-2", "github.com", 2_000)? == "someone else's"
+    once.drop_task("task-1")
+    once.drop_task("nobody")
+    assert once.logins.len() == 1
+}
+
+test "Just once: it's gone when its time is over, even if the task goes on" {
+    let once = EphemeralVault.new()
+    defer EphemeralVault.close(move once)
+    once.put_once("task-1", "github.com", COOKIE, 500, 1_000)?
+    once.put_once("task-1", "linear.app", "linear", 5_000, 1_000)?
+    assert once.get_once("task-1", "github.com", 1_499)? == COOKIE
+    assert (try once.get_once("task-1", "github.com", 1_500)) == .Err(VaultError.NotFound)
+    // It was wiped then, and not only hidden: turning the clock back doesn't bring it back.
+    assert once.logins.len() == 1 && (try once.get_once("task-1", "github.com", 1_000)) == .Err(VaultError.NotFound)
+    // Nobody has to ask for one for it to go.
+    once.drop_expired(5_999)
+    assert once.logins.len() == 1
+    once.drop_expired(6_000)
+    assert once.logins.is_empty()
+
+    for ttl in [0i64, -1i64] { assert (try once.put_once("task-1", "github.com", COOKIE, ttl, 1_000)) is .Err(VaultError.Invalid) }
+    for (task, site, payload) in [("", "github.com", COOKIE), ("task-1", "", COOKIE), ("task-1", "github.com", "")] { assert (try once.put_once(task, site, payload, 500, 1_000)) is .Err(VaultError.Invalid) }
+    assert once.logins.is_empty()
+    // A time that doesn't fit in the number is the longest one, and not one in the past.
+    once.put_once("task-1", "github.com", COOKIE, 9_223_372_036_854_775_807, 1_000)?
+    assert once.get_once("task-1", "github.com", 2_000)? == COOKIE
+}
+
+test "what is wiped is overwritten, and not only let go" {
+    let once = EphemeralVault.new()
+    defer EphemeralVault.close(move once)
+    once.put_once("task-1", "github.com", COOKIE, 500, 1_000)?
+    let seen: Vec<u8> = []
+    // Asked about once before a login is overwritten, and once after, when it's about to be taken out.
+    wipe(mut once.logins, { login => { seen = login.payload.clone(); true } })
+    assert seen == Vec.filled(COOKIE.len(), 0u8) && once.logins.is_empty()
+}
+
+test "Save login: a login for one task becomes a sealed secret that outlives it" {
+    provide { one.core.crypto.Sodium } {
+        let keys = one.core.crypto.box_keypair()
+        let once = EphemeralVault.new()
+        defer EphemeralVault.close(move once)
+        let vault = Vault {}
+        once.put_once("task-1", "github.com", COOKIE, 60_000, 1_000)?
+        let login = meta("github.com", SESSION, "github.com")
+
+        // What goes wrong saves nothing, and the task keeps its login.
+        assert (try once.promote_to_vault("task-2", "github.com", keys.public_key, login, mut vault, 2_000)) == .Err(VaultError.NotFound)
+        assert (try once.promote_to_vault("task-1", "evil.com", keys.public_key, login, mut vault, 2_000)) == .Err(VaultError.NotFound)
+        assert (try once.promote_to_vault("task-1", "github.com", [], login, mut vault, 2_000)) == .Err(VaultError.BadKey)
+        assert (try once.promote_to_vault("task-1", "github.com", keys.public_key, SecretMeta { account_label: COOKIE, ..login.clone() }, mut vault, 2_000)) == .Err(VaultError.Invalid)
+        assert vault.secrets.is_empty() && once.get_once("task-1", "github.com", 2_000)? == COOKIE
+
+        let sealed = once.promote_to_vault("task-1", "github.com", keys.public_key, login, mut vault, 2_000)?
+        assert vault.secrets == [sealed.clone()] && !leaks(std.json.encode(vault), COOKIE)
+        assert std.json.encode(safe_status(vault.secrets)) == "[{\"name\":\"github.com\",\"kind\":\"session\",\"configured\":true,\"account_label\":\"github.com\",\"updated_at\":1000}]"
+        // The task that asked for it can finish.
+        assert once.get_once("task-1", "github.com", 3_000)? == COOKIE
+        once.drop_task("task-1")
+        assert once.logins.is_empty() && open_secret(keys.secret_key, vault.secrets[0])? == COOKIE
+
+        // One whose time is over can't be saved any more.
+        once.put_once("task-3", "github.com", COOKIE, 500, 1_000)?
+        assert (try once.promote_to_vault("task-3", "github.com", keys.public_key, login, mut vault, 1_500)) == .Err(VaultError.NotFound)
+        assert vault.secrets.len() == 1
+    }
+}

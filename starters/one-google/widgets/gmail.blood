@@ -1,0 +1,7 @@
+Widget {
+    id: "gmail"
+    name: "Unread mail"
+    sizes: [.Small, .Medium]
+    refresh_seconds: 300
+    entry: "widgets/gmail/worker.blood"
+}

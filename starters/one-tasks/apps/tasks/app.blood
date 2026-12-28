@@ -1,0 +1,9 @@
+App {
+    id: "one/tasks"
+    name: "Tasks"
+    icon: "checklist"
+    kind: .Blood
+    entry: "apps/tasks/screen.blood"
+    worker: "apps/tasks/worker.blood"
+    access: .Group
+}

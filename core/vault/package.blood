@@ -1,0 +1,15 @@
+/// `one.core.vault`: secrets sealed to a person's or a Group's own key, and sign-ins that are kept for one task only.
+///
+/// It has no caps besides `.Random`, so nothing in here can write a file, open a connection or read a clock. Its caller keeps
+/// `SealedSecret`s in the database, and passes in the time.
+Package {
+    name: "one.core.vault"
+    src: "src"
+    // Tests provide `one.core.crypto.Sodium`.
+    ffi: Ffi {}
+    caps: [.Random]
+    test_caps: [.Random]
+    deps: [
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
+    ]
+}

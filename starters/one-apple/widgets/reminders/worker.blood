@@ -1,0 +1,38 @@
+// The widget with what's due in Apple Reminders. Agents call the helper itself, so this has no tools.
+
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "widget" => widget(text_in(json_at(input, "size")), text_in(json_at(input, "now")), mut ctx)?,
+        "press" => {
+            // A button of the widget, such as `complete:1f0c`.
+            let action = text_in(json_at(input, "action"))
+            if !action.starts_with("complete:") { fail ThingError { message: "This widget has no button '$action'." } }
+            ctx.call("one-apple-reminders", "complete", "{\"id\":${json_text(action["complete:".len()..action.len()])}}")?
+        },
+        _ => fail ThingError { message: "This widget has no tool '$method'." },
+    }
+}
+
+/// `due` is a day, or a time with its offset.
+@derive(std.Json)
+struct Reminder { id: str, title: str = "", due: Option<str> = .None }
+
+/// `now` is the person's own time, such as `2026-12-24T08:30:00+10:00`.
+fn widget(size: str, now: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    if (try std.time.parse_rfc3339(now)) is .Err(_) { fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
+    let today = now[0..10].clone()
+    let json = ctx.call("one-apple-reminders", "list", "{\"until\":${json_text(today)},\"limit\":100}")?
+    let found = std.json.decode<Vec<Reminder>>(json) catch { e => fail ThingError { message: "The reminders can't be read: $e" } }
+    let due = [r.clone() for r in found if !(r.due ?? "").is_empty()]
+    let rows: u64 = if size == "small" { 2 } else { 3 }
+    let out: Vec<str> = ["{\"type\":\"text\",\"text\":${json_text(if due.is_empty() { "Nothing due today" } else { "${due.len()} due" })},\"style\":\"title\"}"]
+    for r in due[0..std.num.min(due.len(), rows)] {
+        let day = r.due ?? ""
+        let is_late = day.len() >= 10 && day[0..10] < today
+        out.push("{\"type\":\"row\",\"gap\":8,\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":${json_text("complete:${r.id}")}},{\"type\":\"row_item\",\"title\":${json_text(if r.title.is_empty() { "New reminder" } else { r.title })},\"subtitle\":\"${if is_late { "Overdue" } else { "Today" }}\"}]}")
+    }
+    if due.len() > rows { out.push("{\"type\":\"text\",\"text\":\"${due.len() - rows} more\",\"style\":\"caption\"}") }
+    "{\"type\":\"column\",\"gap\":8,\"children\":[${std.text.join(out, ",")}]}"
+}

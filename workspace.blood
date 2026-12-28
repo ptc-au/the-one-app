@@ -35,6 +35,7 @@ Workspace {
         "vendor/psychoscript/blood/psychoscript"
         "core/crypto"
         "core/store"
+        "core/vault"
         "core/world"
         "core/repos"
         "core/federation"

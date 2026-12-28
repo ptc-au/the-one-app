@@ -1,0 +1,8 @@
+App {
+    id: "calendar"
+    name: "Google Calendar"
+    icon: "calendar"
+    kind: .Url
+    url: "https://calendar.google.com/"
+    access: .Group
+}

@@ -1,0 +1,142 @@
+/// Keeps secrets so that only the holder of a key can read them.
+///
+/// Every secret is sealed with X-Wing (ML-KEM-768 and X25519, then AES-256-GCM) by `one.core.crypto`. Sealing needs only a
+/// public key, so whoever keeps a `Vault` can add secrets but never read one. There's no other crypto in this package.
+///
+/// A `Vault` is for "Save login" and everything else that lasts. An `EphemeralVault` is for "Just once".
+namespace one.core.vault
+
+@derive(Copy, std.Eq, std.Show)
+pub enum VaultError {
+    /// It isn't an X-Wing key.
+    BadKey,
+    /// It's sealed to another key, or something in the record was changed.
+    OpenFailed,
+    /// A part of `SecretMeta` that the vault doesn't take, or an empty secret.
+    Invalid,
+    /// There's no such login, or its time is over.
+    NotFound,
+}
+
+/// The kinds of secret: a key or a password,
+pub const SECRET: str = "secret"
+/// the tokens of an OAuth account,
+pub const OAUTH: str = "oauth"
+/// and what a site gave a browser when a person signed in.
+pub const SESSION: str = "session"
+
+/// The longest `account_label`. An email address has at most 254 characters.
+pub const MAX_LABEL_LEN: u64 = 254
+
+/// Which secret it is, and how to show it. None of this is sealed, so nothing secret may be in it.
+@derive(std.Eq, std.Show)
+pub struct SecretMeta {
+    /// Whose key it's sealed to.
+    pub owner_key_id: str,
+    pub group_id: str,
+    /// The Plugin that uses it, as `<owner>/<repo>`.
+    pub plugin_key: str,
+    pub name: str,
+    /// `SECRET`, `OAUTH` or `SESSION`.
+    pub kind: str,
+    /// An email address or a host name, for people to tell accounts apart.
+    pub account_label: str,
+    /// Unix milliseconds.
+    pub updated_at: i64,
+}
+
+/// A secret as it's stored: the fields of its `SecretMeta`, and `sealed_hex`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SealedSecret {
+    pub owner_key_id: str,
+    pub group_id: str,
+    pub plugin_key: str,
+    pub name: str,
+    pub kind: str,
+    pub account_label: str,
+    pub updated_at: i64,
+    /// Empty while nobody has given the secret yet.
+    pub sealed_hex: str,
+}
+
+/// All that screens, snapshots and agents get to see of a secret.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SecretStatus {
+    pub name: str,
+    pub kind: str,
+    pub configured: bool,
+    pub account_label: str,
+    pub updated_at: i64,
+}
+
+/// Sealed secrets, one for each owner, Group, Plugin and name. As JSON it can go in a database or a file, because it has no
+/// plaintext.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Vault { pub secrets: Vec<SealedSecret> = [] }
+
+/// Seals `plaintext` to the X-Wing key `recipient_xwing_pk` and keeps it in place of the one before. Gives the record, for the
+/// caller to save.
+pub fn Vault.seal_and_store(mut v: Vault, recipient_xwing_pk: [u8], meta: SecretMeta, plaintext: str) -> SealedSecret needs { one.core.crypto.Sodium } fails { VaultError } {
+    v.keep(seal_secret(recipient_xwing_pk, meta, plaintext)?)
+}
+
+/// Puts a record in place of the one with the same owner, Group, Plugin and name.
+fn Vault.keep(mut v: Vault, sealed: SealedSecret) -> SealedSecret {
+    v.secrets.retain({ s => !(s.owner_key_id == sealed.owner_key_id && s.group_id == sealed.group_id && s.plugin_key == sealed.plugin_key && s.name == sealed.name) })
+    v.secrets.push(sealed.clone())
+    sealed.clone()
+}
+
+/// Reads a secret with the X-Wing secret key it was sealed to. Fails for any other key, and when anything in the record but
+/// `account_label` and `updated_at` was changed.
+pub fn open_secret(recipient_xwing_sk: [u8], sealed: SealedSecret) -> str needs { one.core.crypto.Sodium } fails { VaultError } {
+    if recipient_xwing_sk.len() != one.core.crypto.BOX_SK_LEN { fail .BadKey }
+    // `seal_open` only looks at how long the public key is.
+    let any_pk = Vec.filled(one.core.crypto.BOX_PK_LEN, 0u8)
+    let opened = try { one.core.crypto.seal_open(any_pk, recipient_xwing_sk, one.core.crypto.from_hex(sealed.sealed_hex)?)? } catch { _ => fail VaultError.OpenFailed }
+    defer std.mem.volatile_zero(mut opened)
+    let purpose = std.bytes.of_str(sealed.purpose())
+    if !opened.view_of().starts_with(purpose) { fail .OpenFailed }
+    try { std.text.from_utf8_slice(opened.view_of()[purpose.len()..opened.len()])? } catch { std.Malformed { .. } => fail VaultError.OpenFailed }
+}
+
+/// What may be shown of `secrets`. It's made from five fields that were never secret, and not from `sealed_hex`.
+pub fn safe_status(secrets: Vec<SealedSecret>) -> Vec<SecretStatus> {
+    [SecretStatus { name: s.name.clone(), kind: s.kind.clone(), configured: !s.sealed_hex.is_empty(), account_label: s.account_label.clone(), updated_at: s.updated_at } for s in secrets]
+}
+
+priv fn seal_secret(recipient_xwing_pk: [u8], meta: SecretMeta, plaintext: [u8]) -> SealedSecret needs { one.core.crypto.Sodium } fails { VaultError } {
+    if recipient_xwing_pk.len() != one.core.crypto.BOX_PK_LEN { fail .BadKey }
+    check(meta, plaintext)?
+    let record = SealedSecret {
+        owner_key_id: meta.owner_key_id.clone(), group_id: meta.group_id.clone(), plugin_key: meta.plugin_key.clone(), name: meta.name.clone(), kind: meta.kind.clone(),
+        account_label: meta.account_label.clone(), updated_at: meta.updated_at, sealed_hex: "",
+    }
+    let purpose = std.bytes.of_str(record.purpose())
+    // With room for all of it, so that growing leaves no copy behind.
+    let inside: Vec<u8> = Vec.with_capacity(purpose.len() + plaintext.len())
+    inside.push_bytes(purpose)
+    inside.push_bytes(plaintext)
+    defer std.mem.volatile_zero(mut inside)
+    record.sealed_hex = one.core.crypto.to_hex(try { one.core.crypto.seal(recipient_xwing_pk, inside)? } catch { _ => fail VaultError.BadKey })
+    record
+}
+
+/// Goes in front of the secret, inside the seal. Anyone can edit a record in the database, and an X-Wing box doesn't say what
+/// it's for, so without this a password could be moved to the record of another Plugin that may use it.
+///
+/// It's a JSON array in one line. No such text is the start of another, so what follows it is always the whole secret.
+priv fn SealedSecret.purpose(s: SealedSecret) -> str {
+    "one.core.vault.v1 ${std.json.encode<Vec<str>>([s.owner_key_id.clone(), s.group_id.clone(), s.plugin_key.clone(), s.name.clone(), s.kind.clone()])}\n"
+}
+
+priv fn check(meta: SecretMeta, plaintext: [u8]) fails { VaultError } {
+    if plaintext.is_empty() || meta.owner_key_id.is_empty() || meta.group_id.is_empty() || meta.plugin_key.is_empty() || meta.name.is_empty() { fail .Invalid }
+    if meta.kind != SECRET && meta.kind != OAUTH && meta.kind != SESSION { fail .Invalid }
+    if meta.account_label.len() > MAX_LABEL_LEN { fail .Invalid }
+    // Catches a caller that mixes up its arguments. These would be shown to everyone in the Group.
+    for shown in [meta.owner_key_id.clone(), meta.group_id.clone(), meta.plugin_key.clone(), meta.name.clone(), meta.account_label.clone()] {
+        let bytes: [u8] = shown
+        if bytes.any({ b => b < ' ' || b == 0x7f }) || std.bytes.find(bytes, 0, bytes.len(), plaintext) < bytes.len() { fail .Invalid }
+    }
+}

@@ -1,0 +1,5 @@
+Plugin {
+    id: "ptc/home"
+    name: "PTC Home"
+    icon: "house"
+}

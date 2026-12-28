@@ -1,0 +1,5 @@
+Plugin {
+    id: "one/tasks"
+    name: "Tasks"
+    icon: "checklist"
+}

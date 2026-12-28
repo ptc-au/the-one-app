@@ -1,0 +1,8 @@
+Widget {
+    id: "one/tasks:today"
+    name: "Due today"
+    sizes: [.Small]
+    // It also changes when the day does, not only when a task does.
+    refresh_seconds: 900
+    entry: "apps/tasks/worker.blood"
+}
