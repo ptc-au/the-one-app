@@ -291,7 +291,7 @@ priv fn PluginEngine.tools_of(e: PluginEngine, key: str, w: one.core.wasm_host.W
         let (name, schema) = (text_or(t, "name", ""), t.get_first_view("input_schema"))
         let wrong: Option<str> = if !one.core.plugin_host.is_tool_name(name) { .Some("isn't a name for a tool") } else if schema is .Some(x) { one.core.plugin_host.schema_problem(x) } else { .None }
         if wrong is .Some(why) { e.log(key, "${w.path}: Agents don't get the tool '${name}': ${why}"); continue }
-        out.push(WorkerTool { worker: w.path.clone(), name, description: text_or(t, "description", ""), input_schema_json: raw_at(t, "input_schema", "{\"type\":\"object\"}"), needs_approval: one.core.plugin_host.sends_out(name) || (bool_at(t, "needs_approval") ?? false), title: text_or(t, "title", "") })
+        out.push(WorkerTool { worker: w.path.clone(), name, description: text_or(t, "description", ""), input_schema_json: raw_at(t, "input_schema", "{\"type\":\"object\"}"), needs_approval: one.core.plugin_host.tool_sends_out(name, bool_at(t, "needs_approval")), title: text_or(t, "title", "") })
     }
     out
 }

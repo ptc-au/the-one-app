@@ -72,3 +72,34 @@ test "a ZIP that is damaged, lies about its size or is too large is refused" {
     let many = [ZipFile { name: "f${i}", data: [] } for i in 0..1001]
     assert (try zip_of(many)) is .Err(Fault { status, .. }) && status == 413
 }
+
+/// A ZIP whose only file has a name that `zip_of` itself would refuse. `name` is as long as `stand_in`, so nothing else changes.
+priv fn zip_named(stand_in: str, name: str) -> Vec<u8> fails { Fault } {
+    let zip = zip_of([ZipFile { name: stand_in.clone(), data: std.bytes.of_str("hello") }])?
+    let (from, to) = (std.bytes.of_str(stand_in), std.bytes.of_str(name))
+    // The name is in the header in front of the data, and in the directory.
+    for i in 0..zip.len() - from.len() { if zip[i..i + from.len()] == from { for j in 0..to.len() { zip[i + j] = to[j] } } }
+    zip
+}
+
+test "a ZIP from someone else can't have a name that leads out of its folder" {
+    for (stand_in, name) in [("aaaevil.txt", "../evil.txt"), ("aaaaaaaaevil", "a/../../evil"), ("aetc/passwd", "/etc/passwd"), ("aaa.txt", "a\\b.txt"), ("aaa.txt", "a\0b.txt")] {
+        assert stand_in.len() == name.len() && refused_zip(zip_named(stand_in, stand_in)?).is_empty()
+        assert refused_zip(zip_named(stand_in, name)?) == "400 '${name}' can't be the name of a file in a ZIP file"
+    }
+}
+
+test "the last record of a ZIP must end where the file ends" {
+    let good = zip_of([ZipFile { name: "a.txt", data: std.bytes.of_str("hello") }])?
+    // A comment counts, also when it has the signature of a last record in it.
+    let comment = std.bytes.of_str("PK\u{5}\u{6} made by someone, long enough for a record")
+    let with_comment = good.clone()
+    with_comment.put_u16_le(good.len() - 2, comment.len().to_u16())
+    for b in comment { with_comment.push(b) }
+    assert unzip(with_comment)?.len() == 1
+    // It says that a comment follows and there is none, it says that there's less than there is, and it's cut off.
+    let (longer, shorter) = (good.clone(), with_comment.clone())
+    longer.put_u16_le(good.len() - 2, 5)
+    shorter.put_u16_le(good.len() - 2, 3)
+    for bad in [longer, shorter, good[0..good.len() - 1].to_vec()] { assert refused_zip(bad) == "400 this isn't a ZIP file" }
+}

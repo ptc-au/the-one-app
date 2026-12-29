@@ -6,6 +6,8 @@ namespace one.core.server
 /// The most files in a ZIP, and the most bytes in all of them together. They keep a small ZIP from filling the memory.
 priv const MAX_ZIP_ENTRIES: u64 = 1000
 priv const MAX_ZIP_BYTES: u64 = 52_428_800
+/// The most deflate blocks in one file. A real one has a block for every few KB. Without a limit, empty blocks keep the server busy for nothing.
+priv const MAX_ZIP_BLOCKS: u64 = 1_000_000
 
 priv const ZIP_LOCAL: u32 = 0x04034b50
 priv const ZIP_CENTRAL: u32 = 0x02014b50
@@ -35,6 +37,7 @@ priv fn unzip(zip: [u8]) -> Vec<ZipFile> fails { Fault } {
         let (name_len, more) = (zip_u16(zip, at + 28)?.to_u64(), zip_u16(zip, at + 30)?.to_u64() + zip_u16(zip, at + 32)?.to_u64())
         let local = zip_u32(zip, at + 42)?.to_u64()
         let name = std.text.from_utf8_lossy(zip_part(zip, at + 46, name_len)?)
+        check_zip_name(name)?
         at += 46 + name_len + more
         if flags & 1 != 0 { fail bad_request("'${name}' in this ZIP file has a password") }
         total += size
@@ -46,7 +49,7 @@ priv fn unzip(zip: [u8]) -> Vec<ZipFile> fails { Fault } {
         let data: Vec<u8> = match method {
             ZIP_STORED => raw.to_vec(),
             // One byte more than it says would show that it's lying.
-            ZIP_DEFLATED => std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: size, max_blocks: MAX_ZIP_BYTES }) catch { _ => fail damaged },
+            ZIP_DEFLATED => std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: size, max_blocks: MAX_ZIP_BLOCKS }) catch { _ => fail damaged },
             _ => fail bad_request("'${name}' in this ZIP file is compressed in a way that isn't supported"),
         }
         if data.len() != size || std.hash.crc32(data) != crc { fail damaged }
@@ -116,13 +119,13 @@ priv fn check_zip_name(name: str) fails { Fault } {
     if !is_ok { fail bad_request("'${name}' can't be the name of a file in a ZIP file") }
 }
 
-/// Where the last record of a ZIP starts. Only a comment can come after it.
+/// Where the last record of a ZIP starts. Only its comment comes after it, and the record says how long that is, up to the end of the ZIP.
 priv fn zip_end(zip: [u8]) -> Option<u64> {
     if zip.len() < 22 { return .None }
     let at = zip.len() - 22
     let first = at.saturating_sub(0xffff)
     loop {
-        if std.bytes.load_u32_le(zip, at) == ZIP_END { return .Some(at) }
+        if std.bytes.load_u32_le(zip, at) == ZIP_END && at + 22 + std.bytes.load_u16_le(zip, at + 20).to_u64() == zip.len() { return .Some(at) }
         if at == first { return .None }
         at -= 1
     }

@@ -95,7 +95,7 @@ priv fn put_file(token: str, query: str, name: str, content_type: str, bytes: Ve
 
 priv fn as_person(token: str) -> str { "Authorization: Bearer ${token}\r\n" }
 
-test "a file that someone uploads is only for the people of that group" {
+test "a file that someone uploads is only for them, in the group where they put it" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -123,11 +123,11 @@ test "a file that someone uploads is only for the people of that group" {
                 let id = id_of(made.json)
                 assert made.text == "{\"id\":${quoted(id)},\"name\":\"receipt.jpg\",\"content_type\":\"image/jpeg\",\"size\":6,\"url\":\"${blobs}/${id}?group=PTC%20Staff\"}"
                 assert id.len() == 32 && std.sys.Fs.read("${root}/data/plugin-data/${team.0}/kim/forms/blobs/${id}")? == photo
-                for token in [sam.clone(), owner.clone()] {
-                    let got = http.call(.Get, text_or(made.json, "url", ""), as_person(token))
-                    assert got.status == 200 && got.body.as_bytes().to_vec() == photo && got.header("content-type") == .Some("image/jpeg")
-                    assert got.header("content-disposition") == .Some("inline; filename=\"receipt.jpg\"") && got.header("x-content-type-options") == .Some("nosniff")
-                }
+                let got = http.call(.Get, text_or(made.json, "url", ""), as_person(sam))
+                assert got.status == 200 && got.body.as_bytes().to_vec() == photo && got.header("content-type") == .Some("image/jpeg")
+                assert got.header("content-disposition") == .Some("inline; filename=\"receipt.jpg\"") && got.header("x-content-type-options") == .Some("nosniff")
+                // Also not for the owner of the network, who is in the same group.
+                assert get("${blobs}/${id}?group=PTC%20Staff", owner).status == 404
 
                 // Someone in both groups says which one, in the query or in the JSON.
                 assert put_file(owner, "", "a.jpg", "image/jpeg", photo).status == 400 && get("${blobs}/${id}", owner).status == 400
@@ -182,7 +182,9 @@ test "an upload can be the file itself, and only pictures and PDFs open in the b
                     let got = http.call(.Get, text_or(object_of(body_text(res)), "url", ""), as_person(owner))
                     assert got.status == 200 && body_text(got) == "some bytes" && got.header("set-cookie") is .None
                     assert got.header("content-type") == .Some(kept.clone())
-                    assert got.header("content-disposition") == .Some(shown.clone())
+                    assert got.header("content-disposition") == .Some(shown.clone()) && got.header("x-content-type-options") == .Some("nosniff")
+                    // A PDF opens without any part of this site.
+                    assert got.header("content-security-policy") == (if kept == "application/pdf" { .Some("sandbox") } else { .None })
                 }
                 // In JSON a type could have a line break in it.
                 assert text_or(post(blobs, owner, "{\"name\":\"a\",\"content_type\":\"text/html\\r\\nX-A: b\",\"data_b64\":\"AQI=\"}").json, "content_type", "") == "application/octet-stream"
@@ -244,6 +246,87 @@ test "the code of a Plugin fills in a spreadsheet from its repo, and gets only t
                 let (before, after) = (unzip(std.sys.Fs.read(BUDGET)?)?, unzip(form)?)
                 for i in 0..before.len() { if before[i].name == STRINGS { before[i].data = std.bytes.of_str(std.text.from_utf8_lossy(before[i].data).replace(">Camp<", ">Retreat<")) } }
                 assert same_files(before, after)
+            }
+        }
+    }
+}
+
+test "nobody else in a group can open, use or delete someone's file" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (ann, bob) = (join(owner, family, "viewer", "ann@example.com"), join(owner, family, "viewer", "bob@example.com"))
+                let ptc = group_with(owner, "PTC", [owner.clone(), ann.clone(), bob.clone()])
+                assert post("/api/groups/${ptc.0}/plugins", owner, signed_pin("PTC", push_forms(owner, root)?, mac)?).status == 200
+                assert home_faults(ann) == [] && home_faults(bob) == []
+                let folder = "${root}/data/plugin-data/${ptc.0}/kim/forms/blobs"
+
+                // One that she uploads, and one that the code keeps for her.
+                let uploaded = put_file(ann, "", "payslip.pdf", "application/pdf", std.bytes.of_str("%PDF-1.4 secret"))
+                let kept = object_of(raw_at(forms(ann, "PTC", "put", "{\"name\":\"claim.pdf\",\"type\":\"application/pdf\",\"data\":\"JVBERg==\"}").json, "result", ""))
+                for file in [uploaded.json, kept] {
+                    let (id, url) = (id_of(file), text_or(file, "url", ""))
+                    // Nothing that she gets says how Core keeps it.
+                    assert file.get_first_view("owner_user_id") is .None
+                    for other in [bob.clone(), owner.clone()] {
+                        assert get(url, other).status == 404 && send(.Delete, url, other, "").status != 200
+                        for method in ["get", "delete"] { assert text_or(forms(other, "PTC", method, "{\"id\":${quoted(id)}}").json, "error", "") == "there is no such file" }
+                    }
+                    let got = http.call(.Get, url, as_person(ann))
+                    assert got.status == 200 && got.header("content-security-policy") == .Some("sandbox") && got.header("x-content-type-options") == .Some("nosniff")
+                    assert forms(ann, "PTC", "get", "{\"id\":${quoted(id)}}").status == 200
+                    assert forms(ann, "PTC", "delete", "{\"id\":${quoted(id)}}").status == 200 && get(url, ann).status == 404
+                }
+
+                // One from before Core kept whose it is stays for the group.
+                let old = "0123456789abcdef".repeat(2)
+                std.sys.Fs.write("${folder}/${old}", [1, 2, 3])?
+                std.sys.Fs.write("${folder}/${old}.json", std.bytes.of_str("{\"id\":${quoted(old)},\"name\":\"old.jpg\",\"content_type\":\"image/jpeg\",\"size\":3}"))?
+                for token in [ann.clone(), bob.clone()] { assert get("/api/plugins/kim/forms/blobs/${old}", token).status == 200 }
+            }
+        }
+    }
+}
+
+test "the files of a group have a limit together, over all its Plugins" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let (ptc, you) = (group_with(owner, "PTC", [owner.clone()]), group_with(owner, "You", [owner.clone()]))
+                let pushed = push_forms(owner, root)?
+                for (id, name) in [ptc.clone(), you.clone()] { assert post("/api/groups/${id}/plugins", owner, signed_pin(name, pushed, mac)?).status == 200 }
+                // Another Plugin of the group has all but two blocks of the room. The file has a size and takes no space here.
+                let other = "${root}/data/plugin-data/${ptc.0}/kim/photos/blobs"
+                std.sys.Fs.make_dir_all(other)?
+                let _ = std.sys.Process.run(std.sys.Command { program: "truncate", args: ["-s", "${MAX_GROUP_BLOBS - 2 * DISK_BLOCK}", "${other}/big"], cwd: "", stdout: .Null, stderr: .Inherit, timeout_ns: 30_000_000_000 })?
+                let full = "the files of PTC would take more than 500 MB. Delete some first"
+                assert text_or(put_file(owner, "?group=PTC", "a.jpg", "image/jpeg", Vec<u8>.filled(2 * DISK_BLOCK + 1, 65)).json, "error", "") == full
+                // Tiny files take a block each.
+                let first = put_file(owner, "?group=PTC", "a.jpg", "image/jpeg", [1])
+                assert first.status == 200 && forms(owner, "PTC", "put", "{\"name\":\"b.jpg\",\"type\":\"image/jpeg\",\"data\":\"AQ==\"}").status == 200
+                let refused = put_file(owner, "?group=PTC", "c.jpg", "image/jpeg", [1])
+                assert refused.status == 413 && text_or(refused.json, "error", "") == full
+                assert text_or(forms(owner, "PTC", "put", "{\"name\":\"c.jpg\",\"type\":\"image/jpeg\",\"data\":\"AQ==\"}").json, "error", "") == full
+                // Another group has its own room, and a file that is deleted gives its room back.
+                assert put_file(owner, "?group=You", "a.jpg", "image/jpeg", [1]).status == 200
+                assert forms(owner, "PTC", "delete", "{\"id\":${quoted(id_of(first.json))}}").status == 200 && put_file(owner, "?group=PTC", "c.jpg", "image/jpeg", [1]).status == 200
             }
         }
     }

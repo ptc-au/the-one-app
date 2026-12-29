@@ -14,9 +14,21 @@ test "the names of tools that send something to other people" {
     for name in ["send", "gmail_send", "imessage_send", "send_email", "send_message", "gmail_send_message", "Send-Email", "sendEmail", "send_draft", "whatsapp_send_text", "send_slack_message", "gmailSend", "sendiMessage", "SEND_SMS", "mail.send", "reply", "reply_all", "gmail_reply", "replyToThread", "forward", "forward_email", "post_message", "chat.postMessage",
         "email", "email_team", "post", "post_to_slack", "slack_post", "create_post", "create_message", "create_comment", "comments_add", "messages_create", "conversations_add_message", "publish", "publish_draft", "share", "share_file", "invite", "invite_user", "notify", "notify_team", "sms", "broadcast", "tweet", "whatsapp", "deliver", "mailto",
         "send_to_channel", "send_notification", "send_invoice", "send_letter", "send_email_v2", "send_to_xero", "sendPayslip2", "search_and_share", "send_claim", "send_strategy_form", "send_fix",
-        "agent_board_send_email", "agent_board_email", "agent_board_post_to_slack", "agent_board_share", "agent_boards_post", "my_agent_board_post", "agent_board_reply_all"] { assert one.core.plugin_host.sends_out(name) }
+        "agent_board_send_email", "agent_board_email", "agent_board_post_to_slack", "agent_board_share", "agent_boards_post", "my_agent_board_post", "agent_board_reply_all",
+        "ptc_claims__send_claim", "ptc_claims__send_strategy_form", "ptc_claims__send_fix", "to_send_email", "auto_send", "reply_to_send", "edit_post", "my_agent_board_edit_post", "dismiss_and_reply", "ptc_claims__email"] { assert one.core.plugin_host.sends_out(name) }
     for name in ["send_back", "sender", "draft", "list", "resend_count", "unsend", "", "replies", "draft_reply", "list_posts", "forwarded_count", "read_messages",
-        "reply_count", "port_forward", "forward_port", "agent_board_reply", "agent_board_post", "agent-board_reply", "agent-board_post", "agent_board_react", "agent-board_read", "get_post", "read_email", "email_search", "draft_email", "email_draft", "sms_list", "whatsapp_read", "imessage_chats", "imessage_messages", "imessage_search", "contacts_create", "calendar_events", "create_event", "add_task", "update_receipt", "calendar_create", "shares", "postcode", "submit", "draft_in_gmail", "draft_strategy_form"] { assert !one.core.plugin_host.sends_out(name) }
+        "reply_count", "port_forward", "forward_port", "agent_board_reply", "agent_board_post", "agent-board_reply", "agent-board_post", "agent_board_react", "agent-board_read", "get_post", "read_email", "email_search", "draft_email", "email_draft", "sms_list", "whatsapp_read", "imessage_chats", "imessage_messages", "imessage_search", "contacts_create", "calendar_events", "create_event", "add_task", "update_receipt", "calendar_create", "shares", "postcode", "submit", "draft_in_gmail", "draft_strategy_form",
+        "to_send", "ptc_claims__to_send", "dismiss_reply", "ptc_claims__dismiss_reply", "agent_board_edit_post", "agent-board_edit_post"] { assert !one.core.plugin_host.sends_out(name) }
+}
+
+test "a Plugin can say that a tool only shows an email, and can't say it of one that sends something" {
+    for name in ["email", "strategy_email", "ptc_claims__email", "ptc_claims__strategy_email"] {
+        assert !one.core.plugin_host.tool_sends_out(name, .Some(false)) && one.core.plugin_host.tool_sends_out(name, .None) && one.core.plugin_host.tool_sends_out(name, .Some(true))
+    }
+    for name in ["send", "ptc_claims__send_claim", "ptc_claims__send_strategy_form", "ptc_claims__send_fix", "gmail_send", "imessage_send", "post_to_slack", "send_email", "resend_email", "reply_email", "share_email", "create_email", "email_team"] {
+        assert one.core.plugin_host.tool_sends_out(name, .Some(false))
+    }
+    assert !one.core.plugin_host.tool_sends_out("list", .None) && one.core.plugin_host.tool_sends_out("list", .Some(true))
 }
 
 test "what a person reads of a held call has all of it, and no text passes for a field" {
