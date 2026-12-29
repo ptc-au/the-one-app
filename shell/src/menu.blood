@@ -28,6 +28,8 @@ fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.c
 /// A row that takes something away, under a line.
 fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, cut: true, msg: .Some(move msg) } }
 
+/// How wide the list of a `Select` is: as wide as its button, where that leaves room for words and doesn't get too wide.
+pub fn select_w(button: f32) -> f32 { if button <= 0.0 { TREE_FIELD_W } else { std.num.clamp(button, 260.0, 520.0) } }
 /// Whether a menu starts with a field to find something in it.
 pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch || k == .Select }
 /// How tall the menu of branches gets before it scrolls.
@@ -266,11 +268,17 @@ fn App.allowed_folders(a: App, device: str) -> Vec<str> {
 /// The options of a `Select`, under the names of their groups, or those that fit what was typed.
 fn select_rows(f: std.json.Value, now: str, query: str, m: Menu, mut out: Vec<Choice>) {
     let hits: Vec<(u64, Choice)> = []
+    let found: Vec<str> = []
     let last = ""
     for o in each(f, "options", |x| (text_at(x, "value"), text_at(x, "label"), text_at(x, "group"))) {
         let (value, label, group) = o
         let row = Choice { label: if label.is_empty() { value.clone() } else { label.clone() }, on: value == now, msg: .Some(.TreePick { key: m.tab, id: m.about.clone(), value: value.clone() }) }
-        if !query.is_empty() { hits.push((fit_of(query, row.label, "$value $group"), move row)); continue }
+        if !query.is_empty() {
+            // One that is also suggested is there once, as the one that fits best.
+            let fit = fit_of(query, row.label, "$value $group")
+            if found.find_index({ x => x == value }) is .Some(i) { if fit > hits[i].0 { hits[i] = (fit, move row) } } else { found.push(value.clone()); hits.push((fit, move row)) }
+            continue
+        }
         // One without a group after one that has it isn't in that group.
         if group != last { if group.is_empty() { row.cut = true } else { out.push(Choice { label: group.clone(), head: true }) } }
         last = group.clone()
@@ -318,7 +326,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let r = a.rect_of(m.group)
     let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind.finds()
     let finds = m.kind.finds()
-    let w = std.num.min(if m.kind == .Model { MODELS_W } else if m.kind == .Select { TREE_FIELD_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
+    let w = std.num.min(if m.kind == .Model { MODELS_W } else if m.kind == .Select { select_w(m.w) } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra

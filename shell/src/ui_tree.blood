@@ -15,6 +15,9 @@ const TREE_MAX: f32 = 880.0
 const TICK: f32 = 20.0
 const TICK_W: f32 = 30.0
 
+/// What a node is in: `listed` for a row of a list, and `is_list` for the master of a `Split` that has its detail beside it.
+@derive(Copy) struct Within { listed: bool = false, is_list: bool = false }
+
 /// Whether a screen gives nodes and doesn't draw by itself.
 pub fn is_drawn_here(code: str) -> bool { code.contains("-> UiNode") }
 
@@ -39,7 +42,7 @@ fn node_of(node: std.json.Value) -> (str, std.json.Value) {
 /// All nodes in a node. A `Screen` and a `Split` have several lists of them.
 fn kids_of(fields: std.json.Value) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
-    for key in ["children", "header_actions", "body", "footer", "master", "detail"] { for x in each(fields, key, |x| x.clone()) { out.push(x.clone()) } }
+    for key in ["children", "header_actions", "body", "footer", "master", "master_footer", "detail", "detail_footer"] { for x in each(fields, key, |x| x.clone()) { out.push(x.clone()) } }
     out
 }
 fn points(fields: std.json.Value, key: str, usual: f32) -> f32 { match number_at(fields, key) { .Some(n) => std.num.clamp(n.to_f32(), 0.0, 80.0), .None => usual } }
@@ -84,7 +87,10 @@ fn toned_icons(node: std.json.Value, depth: u64, mut out: Vec<(str, u32)>) {
     if depth > TREE_DEPTH { return }
     let (name, f) = node_of(node)
     if name == "Icon" { out.push((tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone"), T2))) }
-    if name == "PressRow" && !text_at(f, "leading_icon").is_empty() { out.push(lead_of(f)) }
+    if name == "PressRow" {
+        if has_lead(f) { out.push(lead_of(f)) }
+        for (sign, its_tone) in [("type_icon", "type_tone"), ("badge_icon", "badge_tone")] { if !text_at(f, sign).is_empty() { out.push(icon_at(f, sign, its_tone)) } }
+    }
     for x in kids_of(f) { toned_icons(x, depth + 1, mut out) }
 }
 
@@ -116,28 +122,28 @@ fn tree_w(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, depth: u6
     }
 }
 
-/// Draws a node in `room`. With `fills` it takes all of that, and else what it needs. `listed` is that it is in a row of a list.
-fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: f32, fills: bool, depth: u64, mut left: u64, listed: bool = false) {
+/// Draws a node in `room`. With `fills` it takes all of that, and else what it needs.
+fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: f32, fills: bool, depth: u64, mut left: u64, at: Within = Within {}) {
     if depth > TREE_DEPTH || left == 0 { return }
     left -= 1
     let (name, f) = node_of(node)
     let id = text_at(f, "id")
     match name {
-        "Col" => tree_col(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, listed)
-        "Row" => tree_row(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, listed)
+        "Col" => tree_col(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, at)
+        "Row" => tree_row(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, at)
         "Card" => {
             let st = v.style(card_face())
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => tree_col(a, mut v, key, kids_of(f), 8.0, CARD_PAD, "Start", room, depth, mut left) }
+            v.col("card", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => tree_col(a, mut v, key, kids_of(f), 8.0, CARD_PAD, "Start", room, depth, mut left, Within { listed: false, ..at }) }
         }
         "List" => v.col("list", ui.Box { w: px(room), h: .Hug }) { mut v => {
             let all = kids_of(f)
             for i in 0..all.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 if i > 0 { hairline(mut v, "line") }
                 // A row to press has room of its own.
-                v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, if node_of(all[i]).0 == "PressRow" { 2.0 } else { 8.0 }) }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, true) }
+                v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, if node_of(all[i]).0 == "PressRow" { 2.0 } else { 8.0 }) }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, Within { listed: true, ..at }) }
             } }
         } }
-        "Text" => { let (size, face) = tree_font(text_at(f, "size")); prose(mut v, "t", text_at(f, "text"), room, size, face, tree_ink(text_at(f, "tone"))) }
+        "Text" => { let (size, face) = tree_font(text_at(f, "size")); tree_prose(mut v, "t", text_at(f, "text"), room, size, face, tree_ink(text_at(f, "tone"))) }
         "Badge" => tag(mut v, "b", text_at(f, "text"), tree_ink(text_at(f, "tone"), T2))
         "Icon" => {
             let (name, ink) = (tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone"), T2))
@@ -151,7 +157,7 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         }
         "Toggle" => {
             let (label, on) = (text_at(f, "label"), flag_at(f, "on"))
-            if listed { tick_row(a, mut v, label, on, room, fills, .TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on }); return }
+            if at.listed { tick_row(a, mut v, label, on, room, fills, .TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on }); return }
             // The switch stays beside its label. At the other end of a wide column nobody sees that they belong together.
             press(mut v, "t", "$label, ${if on { "on" } else { "off" }}", ui.Style { radius: 7.0 }, ui.Box { w: .Hug, h: px(32.0), gap: 10.0, align: .Center }, on, .Some(.TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on })) { mut v =>
                 line(mut v, "l", label, std.num.min(text_w(mut v, label), std.num.max(room - 44.0, 20.0)))
@@ -169,10 +175,10 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
             if a.downloading.contains(url) { dim_button(mut v, "b", label) } else { button(mut v, "b", label, weight_of(f, .Plain), .TreeLink { url: url.clone(), label: label.clone() }) }
         }
         "Tabs" => tree_tabs(mut v, key, tab_items(f), text_at(f, "selected"), room)
-        "Section" => tree_section(a, mut v, key, f, room, depth, mut left)
-        "PressRow" => press_row(a, mut v, key, f, room)
+        "Section" => tree_section(a, mut v, key, f, room, depth, mut left, Within { listed: false, ..at })
+        "PressRow" => press_row(a, mut v, key, f, room, at)
         "SplitBar" => split_bar(mut v, f, room)
-        "DropZone" => drop_zone(a, mut v, key, f, room, depth, mut left)
+        "DropZone" => drop_zone(a, mut v, key, f, room, depth, mut left, Within { listed: false, ..at })
         "Banner" => tree_banner(a, mut v, key, f, room)
         // Inside something that scrolls there is no height to divide, so all of it is under each other.
         "Screen" | "Split" => stacked(a, mut v, key, kids_of(f), room, depth, mut left)
@@ -191,6 +197,26 @@ fn App.shown_value(a: App, key: u64, f: std.json.Value) -> str {
 /// How many lines a field with several of them shows when it is empty, and at most.
 const LINES_LEAST: u64 = 4
 const LINES_MOST: u64 = 12
+/// The size of its text, which is that of a field of one line, and how high a line is.
+const LINES_TEXT: f32 = 13.0
+const LINES_LINE: f32 = 20.0
+/// How high a field of this many lines is.
+fn lines_h(rows: u64) -> f32 { std.num.clamp(rows, LINES_LEAST, LINES_MOST).to_f32() * LINES_LINE + DRAFT_PAD * 2.0 }
+fn App.lines_rows(a: App, e: Edit, wide: f32) -> Vec<(u64, u64)> { wrap(a.widths, e.text, wide - DRAFT_PAD * 2.0, LINES_TEXT, SANS) }
+/// The first line that shows: where the person scrolled to, or else such that the caret shows.
+fn App.first_line(a: App, e: Edit, wide: f32) -> u64 {
+    let rows = a.lines_rows(e, wide)
+    let most = std.u64.saturating_sub(rows.len(), LINES_MOST)
+    match e.top { .Some(x) => std.num.min(x.round().to_u64(), most), .None => std.u64.saturating_sub(row_of(rows, e.at) + 1, LINES_MOST) }
+}
+/// Scrolls a field with several lines by `by` points, and what a trackpad moves short of a line counts with its next move.
+fn App.roll_lines(mut a: App, key: u64, id: str, by: f32, wide: f32) {
+    let e = a.edit_of(key, id, Edit.of(input_value(a.blood_tree(key), id), true))
+    let most = std.u64.saturating_sub(a.lines_rows(e, wide).len(), LINES_MOST).to_f32()
+    let now = std.num.min(e.top ?? a.first_line(e, wide).to_f32(), most)
+    let _ = a.with_edit(.Lines { key, id: id.clone() }) { mut e => e.top = .Some(std.num.clamp(now + by / LINES_LINE, 0.0, most)); .Nothing }
+}
+fn App.blood_tree(a: App, key: u64) -> std.json.Value { if a.blood_ix(key) is .Some(i) { a.blood[i].tree.clone() ?? std.json.Value.Null } else { std.json.Value.Null } }
 
 /// A field to type in. Its `mode` says what goes there.
 fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f32) {
@@ -200,9 +226,7 @@ fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f3
     let hint = if !given.is_empty() { given } else { match mode { "Number" => "0", "Decimal" => "0.00", "Date" => "YYYY-MM-DD", "Email" => "name@example.com", _ => "" } }
     if mode == "Multiline" && !secret {
         let e = a.edit_of(key, id, Edit.of(shown, true))
-        let rows = wrap(a.widths, e.text, wide - DRAFT_PAD * 2.0, PROSE, SANS).len()
-        let tall = std.num.clamp(rows, LINES_LEAST, LINES_MOST).to_f32() * PROSE_LINE + DRAFT_PAD * 2.0
-        v.stack("f", ui.Box { w: px(wide), h: px(tall) }) { mut v => lines_box(a, mut v, key, id, hint, e, wide) }
+        v.stack("f", ui.Box { w: px(wide), h: px(lines_h(a.lines_rows(e, wide).len())) }) { mut v => lines_box(a, mut v, key, id, hint, e, wide) }
         return
     }
     v.stack("f", ui.Box { w: px(wide), h: px(32.0) }) { mut v =>
@@ -217,20 +241,25 @@ fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f3
 fn App.edit_of(a: App, key: u64, id: str, usual: Edit) -> Edit {
     if a.blood_ix(key) is .Some(i) && a.blood[i].edits.find({ x => x.0 == id }) is .Some(x) { x.1.clone() } else { usual }
 }
-/// A field whose lines wrap, and where Return starts a new one. It grows with its text, and then shows the part around the caret.
+/// A field whose lines wrap, and where Return starts a new one. It grows with its text up to a point, and then scrolls.
 fn lines_box(a: App, mut v: ui.View<Msg>, key: u64, id: str, hint: str, e: Edit, wide: f32) {
     let has_keys = a.keys == v.scope_id().child("field")
     let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)), clip_children: true })
     let inner = wide - DRAFT_PAD * 2.0
+    let (first, more) = (a.first_line(e, wide), std.u64.saturating_sub(a.lines_rows(e, wide).len(), LINES_MOST))
     v.stack("field", ui.Box { style: box, w: .Fill, h: .Fill }) { mut v =>
         v.describe(0u8, if hint.is_empty() { "Text" } else { hint })
         v.col("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(DRAFT_PAD) }) { mut v =>
-            if e.text.is_empty() { v.stack("hint", ui.Box { w: .Fill, h: px(PROSE_LINE) }) { mut v => {
-                v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "t", hint, inner - HINT_GAP, EDGE, PROSE) }
+            if e.text.is_empty() { v.stack("hint", ui.Box { w: .Fill, h: px(LINES_LINE) }) { mut v => {
+                v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "t", hint, inner - HINT_GAP, EDGE, LINES_TEXT) }
                 if has_keys { draw_caret(mut v, 0.0) }
-            } } } else { draw_wrapped(mut v, a, e, inner, first_row(e, a.widths, wide, LINES_MOST), LINES_MOST, has_keys) }
+            } } } else { draw_wrapped(mut v, a, e, inner, first, LINES_MOST, has_keys, T1, [], LINES_TEXT, LINES_LINE) }
         }
-        hear(mut v) { move ev => if a.covered() { ui.Reply.Pass } else { edit_reply(move ev, .Lines { key, id: id.clone() }) } }
+        if more > 0 { draw_scrollbar(mut v, Scrolled { id: ui.Id.none(), top: first.to_f32(), most: more.to_f32(), view: lines_h(LINES_MOST), at_end: false }, BAR_RIGHT, LINES_LINE) }
+        hear(mut v) { move ev => if a.covered() { ui.Reply.Pass } else if ev.kind is .Wheel { dy, .. } {
+            // At its end, the page goes on.
+            if (dy < 0.0 && first > 0) || (dy > 0.0 && first < more) { ui.Reply.Send(Msg.TreeType { key, id: id.clone(), ev: move ev, lines: true }) } else { ui.Reply.Pass }
+        } else { edit_reply(move ev, .Lines { key, id: id.clone() }) } }
     }
 }
 
@@ -285,55 +314,146 @@ fn tree_tabs(mut v: ui.View<Msg>, key: u64, items: Vec<(str, str)>, selected: st
     }
 }
 
+/// The circle of something to tick off: green with a check, or an empty ring.
+fn tick_mark(a: App, mut v: ui.View<Msg>, on: bool) {
+    let st = v.style(ui.Style { radius: TICK / 2.0, bg: if on { .Some(tone(GOOD)) } else { .None }, border_w: if on { 0.0 } else { 1.5 }, border: if on { .None } else { .Some(tone(EDGE)) } })
+    v.row("tick", ui.Box { style: st, w: px(TICK), h: px(TICK), align: .Center, justify: .Center }) { mut v => if on { icon(mut v, a, "i", "check", 12.0, BG) } }
+}
 /// A row of a list with a check circle at the left. The label looks the same either way, because a tick can also mean "included".
 fn tick_row(a: App, mut v: ui.View<Msg>, label: str, on: bool, room: f32, fills: bool, move msg: Msg) {
     press(mut v, "t", "$label, ${if on { "ticked" } else { "not ticked" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(28.0), gap: TICK_W - TICK, align: .Center }, on, .Some(move msg)) { mut v =>
-        let st = v.style(ui.Style { radius: TICK / 2.0, bg: if on { .Some(tone(GOOD)) } else { .None }, border_w: if on { 0.0 } else { 1.5 }, border: if on { .None } else { .Some(tone(EDGE)) } })
-        v.row("tick", ui.Box { style: st, w: px(TICK), h: px(TICK), align: .Center, justify: .Center }) { mut v => if on { icon(mut v, a, "i", "check", 12.0, BG) } }
+        tick_mark(a, mut v, on)
         line(mut v, "l", label, std.num.min(text_w(mut v, label), std.num.max(room - TICK_W, 20.0)), T1)
     }
 }
 
 fn across(name: str, usual: ui.Align) -> ui.Align { match name { "Start" | "Stretch" => .Start, "Center" => .Center, "End" => .End, _ => usual } }
 
-fn tree_col(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, listed: bool = false) {
+fn tree_col(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, at: Within = Within {}) {
     let inner = std.num.max(room - pad * 2.0, 20.0)
     // What is under the words of a row to tick off starts where they do.
-    let ticks = listed && !all.is_empty() && node_of(all[0]).0 == "Toggle"
+    let ticks = at.listed && !all.is_empty() && node_of(all[0]).0 == "Toggle"
     v.col("col", ui.Box { w: px(room), h: .Hug, gap, align: across(align, .Start), pad: ui.Insets.all(pad) }) { mut v =>
         for i in 0..all.len() {
             let from = if ticks && node_of(all[i]).0 != "Toggle" { TICK_W } else { 0.0 }
-            v.col_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: from, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(inner - from, 20.0), align == "Stretch", depth + 1, mut left, listed) }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: from, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(inner - from, 20.0), align == "Stretch", depth + 1, mut left, at) }
         }
     }
 }
 
-/// Parts beside each other. Buttons and such keep their width, and what is left goes to the others.
-fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, listed: bool = false) {
-    let free = room - pad * 2.0 - gap * std.u64.saturating_sub(all.len(), 1).to_f32()
-    let open: u64 = 0
+/// The least room for a node in a row. What is less than that goes on a line of its own.
+const ROW_LEAST: f32 = 120.0
+fn least_w(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, depth: u64) -> f32 {
+    if depth > TREE_DEPTH { return 0.0 }
+    let (name, f) = node_of(node)
+    match name {
+        "Spacer" => 0.0
+        "FilePicker" => files_button_w(a, mut v, key, f)
+        "Row" | "Col" => { let out: f32 = 0.0; for x in kids_of(f) { out = std.num.max(out, least_w(a, mut v, key, x, depth + 1)) }; out + points(f, "pad", 0.0) * 2.0 }
+        _ => { let own = tree_w(a, mut v, key, node, depth); if gives_way(name, own) { std.num.min(own ?? ROW_LEAST, ROW_LEAST) } else { own ?? ROW_LEAST } }
+    }
+}
+/// Whether a node can do with less than it wants.
+fn gives_way(name: str, own: Option<f32>) -> bool { own is .None || " Text Toggle Tabs Col Row FilePicker Image ".contains(" $name ") }
+
+/// How wide each part of a row gets. Buttons and such keep their width, and what is left goes to the others. A `Spacer` has none.
+fn row_widths(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, inner: f32, depth: u64) -> Vec<f32> {
+    let free = inner - gap * std.u64.saturating_sub(all.len(), 1).to_f32()
     let own = [tree_w(a, mut v, key, x, depth + 1) for x in all]
-    // Whether each can do with less than it wants.
-    let gives = [own[i] is .None || " Text Toggle Tabs Col Row FilePicker Image ".contains(" ${node_of(all[i]).0} ") for i in 0..all.len()]
-    for i in 0..all.len() { if node_of(all[i]).0 == "Spacer" { continue }; if gives[i] { open += 1 } else { free -= own[i] ?? 0.0 } }
-    v.row("row", ui.Box { w: px(room), h: .Hug, gap, align: across(align, .Center), pad: ui.Insets.all(pad) }) { mut v =>
-        // What is short takes what it needs first, so the others get more.
-        let order = [i for i in 0..all.len() if node_of(all[i]).0 != "Spacer" && gives[i]]
-        order.sort_by({ x, y => (own[x] ?? 1.0e6f32).to_i64().cmp((own[y] ?? 1.0e6f32).to_i64()) })
-        let widths = [own[i] ?? 0.0 for i in 0..all.len()]
-        free = std.num.max(free, 0.0)
-        for i in order {
-            let share = free / std.num.max(open, 1).to_f32()
-            widths[i] = std.num.min(own[i] ?? share, share)
-            free = std.num.max(free - widths[i], 0.0)
-            open -= 1
-        }
+    // What is short takes what it needs first, so the others get more.
+    let order: Vec<u64> = []
+    for i in 0..all.len() { let name = node_of(all[i]).0; if name == "Spacer" { continue }; if gives_way(name, own[i]) { order.push(i) } else { free -= own[i] ?? 0.0 } }
+    order.sort_by({ x, y => (own[x] ?? 1.0e6f32).to_i64().cmp((own[y] ?? 1.0e6f32).to_i64()) })
+    let widths = [if node_of(all[i]).0 == "Spacer" { 0.0 } else { own[i] ?? 0.0 } for i in 0..all.len()]
+    free = std.num.max(free, 0.0)
+    for n in 0..order.len() {
+        let share = free / (order.len() - n).to_f32()
+        widths[order[n]] = std.num.min(own[order[n]] ?? share, share)
+        free = std.num.max(free - widths[order[n]], 0.0)
+    }
+    widths
+}
+/// The lines of a row: one when its parts fit beside each other. A `Spacer` stays before the part that it moves to the right.
+fn row_lines(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, inner: f32, depth: u64) -> Vec<Vec<std.json.Value>> {
+    let parts = [i for i in 0..all.len() if node_of(all[i]).0 != "Spacer"]
+    let need = gap * std.u64.saturating_sub(all.len(), 1).to_f32()
+    for x in all { need += least_w(a, mut v, key, x, depth + 1) }
+    // The width of text is rounded up, so a little too much is still the same.
+    if parts.len() < 2 || need <= inner + 0.5 { return [all.clone()] }
+    let out: Vec<Vec<std.json.Value>> = []
+    for one in bar_lines([std.num.min(tree_w(a, mut v, key, all[i], depth + 1) ?? inner, inner) for i in parts], inner, gap) {
+        let row: Vec<std.json.Value> = []
+        for n in one { if parts[n] > 0 && node_of(all[parts[n] - 1]).0 == "Spacer" { row.push(all[parts[n] - 1].clone()) }; row.push(all[parts[n]].clone()) }
+        out.push(move row)
+    }
+    out
+}
+
+/// Parts beside each other, on more lines when they don't fit.
+fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, at: Within = Within {}) {
+    let lines = row_lines(a, mut v, key, all, gap, room - pad * 2.0, depth)
+    if lines.len() == 1 { row_line(a, mut v, "row", key, all, gap, pad, align, room, depth, mut left, at); return }
+    v.col("row", ui.Box { w: px(room), h: .Hug, gap: BAR_GAP, pad: ui.Insets.all(pad) }) { mut v => for n in 0..lines.len() { row_line(a, mut v, "line-$n", key, lines[n], gap, 0.0, align, room - pad * 2.0, depth, mut left, at) } }
+}
+fn row_line(a: App, mut v: ui.View<Msg>, name: str, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, at: Within) {
+    let widths = row_widths(a, mut v, key, all, gap, room - pad * 2.0, depth)
+    v.row(name, ui.Box { w: px(room), h: .Hug, gap, align: across(align, .Center), pad: ui.Insets.all(pad) }) { mut v =>
         for i in 0..all.len() {
             if node_of(all[i]).0 == "Spacer" { v.space(); continue }
-            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), node_of(all[i]).0 == "Input" || node_of(all[i]).0 == "Select", depth + 1, mut left, listed) }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), node_of(all[i]).0 == "Input" || node_of(all[i]).0 == "Select", depth + 1, mut left, at) }
         }
     }
 }
+
+/// How high `tree_node` draws a node, by the same steps. The receipt beside its form has to know before anything is drawn.
+fn tree_h(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: f32, fills: bool, depth: u64, listed: bool = false) -> f32 {
+    if depth > TREE_DEPTH { return 0.0 }
+    let (name, f) = node_of(node)
+    let all = kids_of(f)
+    let gaps = points(f, "gap", 8.0) * std.u64.saturating_sub(all.len(), 1).to_f32()
+    let pad = points(f, "pad", 0.0)
+    match name {
+        "Col" => { let out = pad * 2.0 + gaps; for x in all { out += tree_h(a, mut v, key, x, std.num.max(room - pad * 2.0, 20.0), text_at(f, "align") == "Stretch", depth + 1, listed) }; out }
+        "Row" => pad * 2.0 + row_h_of(a, mut v, key, all, points(f, "gap", 8.0), room - pad * 2.0, depth, listed)
+        "Card" => { let out = CARD_PAD * 2.0 + gaps; for x in all { out += tree_h(a, mut v, key, x, room - CARD_PAD * 2.0, false, depth + 1) }; out }
+        "List" => { let out = std.u64.saturating_sub(all.len(), 1).to_f32(); for x in all { out += (if node_of(x).0 == "PressRow" { 4.0 } else { 16.0 }) + tree_h(a, mut v, key, x, room, true, depth + 1, true) }; out }
+        "Text" => { let (size, face) = tree_font(text_at(f, "size")); prose_h(mut v, text_at(f, "text"), room, size, face) }
+        "Badge" => 18.0
+        "Icon" | "Spacer" => 16.0
+        "Button" | "Link" => 30.0
+        "Toggle" => if listed { 28.0 } else { 32.0 }
+        "Input" => if text_at(f, "mode") == "Multiline" && !flag_at(f, "secret") { let wide = if fills { room } else { std.num.min(room, TREE_FIELD_W) }; lines_h(a.lines_rows(a.edit_of(key, text_at(f, "id"), Edit.of(a.shown_value(key, f), true)), wide).len()) } else { 32.0 }
+        "Select" => if text_at(f, "label").is_empty() { 32.0 } else { 38.0 + line_h(12.0) }
+        "FilePicker" => { let x = a.uploads_of(key, text_at(f, "id")); 30.0 + (if x.problem.is_empty() { 0.0 } else { 6.0 + prose_h(mut v, x.problem, room, 12.0, SANS) }) }
+        "Image" => image_drawn_h(a, f, room)
+        "Tabs" => TABS_H
+        "Section" => (if text_at(f, "title").is_empty() { 0.0 } else { 26.0 }) + stacked_h(a, mut v, key, all, room, depth)
+        "PressRow" => press_h(f)
+        "SplitBar" => { let said = split_bar_said(f); if said.is_empty() { 0.0 } else { SPLIT_BAR_H + 8.0 + prose_h(mut v, said, room, 12.0, SANS) } }
+        "DropZone" => if !all.is_empty() { stacked_h(a, mut v, key, all, room, depth) } else { let why = a.uploads_of(key, text_at(f, "id")).problem; DROP_H + (if why.is_empty() { 0.0 } else { 6.0 + prose_h(mut v, why, room, 12.0, SANS) }) }
+        "Banner" => std.num.max(44.0, 14.0 + std.num.max(prose_h(mut v, text_at(f, "text"), banner_words_w(mut v, f, room), 13.0, SANS), if has_action(f) { 30.0 } else { 0.0 }))
+        "Screen" | "Split" => stacked_h(a, mut v, key, all, room, depth)
+        "Divider" => 1.0
+        _ => 0.0
+    }
+}
+/// How high `tree_row` is, in what is left of it inside.
+fn row_h_of(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, inner: f32, depth: u64, listed: bool = false) -> f32 {
+    let lines = row_lines(a, mut v, key, all, gap, inner, depth)
+    let out = BAR_GAP * (lines.len() - 1).to_f32()
+    for one in lines {
+        let (widths, high) = (row_widths(a, mut v, key, one, gap, inner, depth), 0.0f32)
+        for i in 0..one.len() { if node_of(one[i]).0 != "Spacer" { high = std.num.max(high, tree_h(a, mut v, key, one[i], std.num.max(widths[i], 8.0), false, depth + 1, listed)) } }
+        out += high
+    }
+    out
+}
+/// Text over several lines that is exactly `prose_h` high, whatever its font makes of a line.
+fn tree_prose(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32 = 13.0, face: u8 = SANS, rgb: u32 = T1) {
+    v.col(key, ui.Box { w: .Hug, h: px(prose_h(mut v, text, room, size, face)) }) { mut v => prose(mut v, "t", text, room, size, face, rgb) }
+}
+/// How high `tree_prose` is.
+fn prose_h(mut v: ui.View<Msg>, text: str, room: f32, size: f32, face: u8) -> f32 { broken(mut v, text, room, size, face).split("\n").len().to_f32() * line_h(size) }
 
 /// Apple's names for signs that no app has as its icon, and the Shell's glyphs for them.
 const SYMBOLS: [(str, str); 12] = [

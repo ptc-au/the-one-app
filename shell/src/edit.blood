@@ -12,6 +12,8 @@ pub struct Edit {
     flow: Option<Flowing> = .None
     /// How many letters at the start of the lines the person scrolled out of sight. Without it, the caret decides.
     aside: Option<u64> = .None
+    /// The first line that shows of a field on the screen of an app, once the person scrolled it. Without it, the caret decides.
+    top: Option<f32> = .None
     /// The mouse button is down since a press in it, so moving picks text.
     held: bool = false
 }

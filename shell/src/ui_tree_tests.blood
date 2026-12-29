@@ -495,7 +495,7 @@ test "picked files are uploaded one after the other, and the app hears of each a
     a.picked_uploads(key, "add_receipt", ["/tmp/taxi.jpg", "/tmp/hotel \"A\".pdf"])
     let .Some(first) = upload_in(mut a) else { assert false; return }
     assert first.1 == "/tmp/taxi.jpg" && first.2 == "/api/plugins/ptc/claims/blobs?group=PTC"
-    assert outline_of(a).contains("Uploading...") && !outline_of(a).contains("Add Receipts")
+    assert outline_of(a).contains(UPLOADING) && !outline_of(a).contains("Add Receipts")
     a.uploaded_blob(first.0, "", BLOB)
     let asks: Vec<Fetch> = []
     let next: Option<(u64, str)> = .None
@@ -510,7 +510,7 @@ test "picked files are uploaded one after the other, and the app hears of each a
     a.uploaded_blob(second.0, "", BLOB)
     assert a.blood[0].queue.len() == 1 && text_at(std.json.Value.parse(a.blood[0].queue[0])?, "text") == "hotel \"A\".pdf"
     // The app still has to read them.
-    assert outline_of(a).contains("Working…") && !outline_of(a).contains("Uploading...")
+    assert outline_of(a).contains("Working…") && !outline_of(a).contains(UPLOADING)
     // An answer that comes twice counts once.
     a.uploaded_blob(second.0, "", BLOB)
     assert a.blood[0].queue.len() == 1
@@ -773,7 +773,7 @@ fn about_h(a: App) -> f32 { match place_of(a, tree_id(a).child("col").index(0).c
 
 test "Return in a field with several lines starts a new one, and the app gets it all" {
     let (a, key) = showing(FORM_SCREEN)
-    assert about_h(a) >= 100.0 && about_h(a) <= 120.0 && outline_of(a).contains("What it was for")
+    assert about_h(a) == lines_h(LINES_LEAST) && outline_of(a).contains("What it was for")
     write_about(mut a, .Text { text: "Taxi" }, ui.Mods {})
     write_about(mut a, .Key { key: .Enter, repeat: false }, ui.Mods {})
     write_about(mut a, .Text { text: "Two of us" }, ui.Mods {})
@@ -830,7 +830,12 @@ test "the new parts stay inside a narrow pane, in a row too" {
         let room = a.stage()
         let cols = tree_id(a).child("col")
         let ids = [named(a, name) ?? ui.Id.none() for name in ["Add Receipts", "Category, Groceries and household", "What it was for"]]
-        for i in 0..5u64 { ids.push(cols.index(i)); ids.push(cols.index(5).child("row").index(i)) }
+        for i in 0..5u64 { ids.push(cols.index(i)) }
+        // A row that is too narrow for all of its parts has more lines, and every part is on one of them.
+        let row = cols.index(5).child("row")
+        let before = ids.len()
+        for line in 0..5u64 { for i in 0..5u64 { for id in [row.index(i), row.child("line-$line").index(i)] { if (line == 0 || id != row.index(i)) && is_shown(a, id) { ids.push(id) } } } }
+        assert ids.len() == before + 5
         for id in ids {
             let .Some(r) = place_of(a, id) else { assert false; return }
             assert r.x >= room.x && r.x + r.w <= room.x + room.w + 0.5
@@ -851,6 +856,8 @@ const SUBMIT: str = "{\"Text\":{\"text\":\"12 receipts\"}},{\"Button\":{\"id\":\
 const PAPER: str = "{\"Image\":{\"url\":\"$RECEIPT\",\"alt\":\"Receipt\",\"height\":220}}"
 const FORM: str = "{\"Input\":{\"id\":\"shop\",\"value\":\"The Grounds Cafe\"}},{\"Input\":{\"id\":\"mail\",\"mode\":\"Email\"}}"
 
+/// A row that can be taken away, as the only thing on a page.
+fn row_id(a: App) -> ui.Id { tree_id(a).child("can-go").child("row") }
 fn page_id(a: App) -> ui.Id { view_of(a).child("page") }
 /// Where the box with this name is.
 fn named_place(a: App, name: str) -> ui.Rect { match named(a, name) { .Some(id) => place_of(a, id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), .None => ui.Rect.new(0.0, 0.0, 0.0, 0.0) } }
@@ -875,8 +882,8 @@ test "a Screen has its actions at the top right, a body that scrolls, and a foot
     assert head.y + head.h <= body.y && body.y + body.h <= foot.y && a.other_scrolls() == [roll]
     let (fresh, send_it) = (named_place(a, "New claim"), named_place(a, "Submit claim"))
     assert fresh.y >= head.y && fresh.y + fresh.h <= head.y + head.h && fresh.x > a.w / 2.0
-    // The bar goes on to the end of the window, and what is in it stays clear of the Dock.
-    assert foot.y + foot.h == a.h && send_it.y >= foot.y && send_it.y + send_it.h <= a.h - DOCK_SPACE
+    // The bar ends over the Dock, and is only as high as what is in it needs.
+    assert foot.y + foot.h == a.h - DOCK_SPACE && foot.h == 30.0 + FOOT_PAD * 2.0 && send_it.y >= foot.y && send_it.y + send_it.h <= a.h - DOCK_SPACE
     // One column is as wide as that of any other screen, and the bars have its edges.
     let Some(col) = place_of(a, roll.child("col")) else { assert false; return }
     assert col.w == TREE_MAX && (fresh.x + fresh.w, send_it.x + send_it.w) == (col.x + TREE_MAX, col.x + TREE_MAX)
@@ -999,18 +1006,18 @@ test "a Section has its title in capitals with a line to the right side" {
 
 test "a click anywhere on a PressRow is a press with its id" {
     let (a, key) = showing(GROUNDS)
-    let row = tree_id(a).child("row")
+    let row = row_id(a)
     let Some(r) = place_of(a, row) else { assert false; return }
     assert r.h >= 52.0 && outline_of(a).contains("The Grounds Cafe, Wed, 18 Nov, $18.50, GST $1.68")
-    provide { ui.WindowHost } { host_click(mut a, r.x + r.w - 6.0, r.y + 6.0, 0) }
+    provide { ui.WindowHost } { host_click(mut a, r.x + 6.0, r.y + 6.0, 0) }
     let asks = screen_asks(mut a)
     assert asks.len() == 1 && asks[0].1.body.contains("\"id\":\"open_1\"") && a.menu is .None && a.is_waiting(key, "Press", "open_1")
     // The end of a row keeps its place, however long the title is.
     let (b, _) = showing(GROUNDS.replace("The Grounds Cafe", "The Grounds Cafe and everything that belongs to it in the whole of Alexandria"))
     b.w = 320.0
     b.tend()
-    let face = tree_id(b).child("row").child("face")
-    let (.Some(words), .Some(end), .Some(whole)) = (place_of(b, face.child("words")), place_of(b, face.child("end")), place_of(b, tree_id(b).child("row"))) else { assert false; return }
+    let face = row_id(b).child("face")
+    let (.Some(words), .Some(end), .Some(whole)) = (place_of(b, face.child("words")), place_of(b, face.child("end")), place_of(b, row_id(b))) else { assert false; return }
     assert words.x + words.w <= end.x && end.x + end.w <= whole.x + whole.w && end.w > 40.0
 }
 
@@ -1019,7 +1026,7 @@ test "a right click on a PressRow offers to open it and to take it away" {
     for (label, id) in [("Open", "open_1"), ("Take out", "rm_1")] {
         let (a, key) = showing(GROUNDS)
         provide { ui.WindowHost } {
-            host_press(mut a, tree_id(a).child("row"), right)
+            host_press(mut a, row_id(a), right)
             assert a.menu is .Some(m) && m.kind == .TreeRow && m.tab == key && labels_in(a) == ["Open", "Take out"]
             assert a.menu_choices()[1].bad && !a.menu_choices()[0].bad && screen_asks(mut a).is_empty()
             press_named(mut a, label)
@@ -1029,7 +1036,7 @@ test "a right click on a PressRow offers to open it and to take it away" {
     }
     // It goes when its row does, and a row that can't be taken away has none.
     let (a, _) = showing(GROUNDS)
-    provide { ui.WindowHost } { host_press(mut a, tree_id(a).child("row"), right) }
+    provide { ui.WindowHost } { host_press(mut a, row_id(a), right) }
     a.show_screen(0, std.json.Value.parse(TAXI)?)
     a.tend()
     assert a.menu is .None
@@ -1041,12 +1048,12 @@ test "a PressRow has a small picture, or an icon in the colour of its tone" {
     let (a, _) = showing(GROUNDS)
     a.scale = 2.0
     let small = "$RECEIPT$SMALL"
-    let thumb = tree_id(a).child("row").child("face").child("thumb")
+    let thumb = row_id(a).child("face").child("thumb")
     assert a.picture_due() == .Some((small.clone(), 160)) && place_of(a, thumb) is .Some(r) && (r.w, r.h) == (40.0, 40.0)
     a.picture_asked(small, 160)
     a.picture_said(small, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 80.0, 160.0, true)
     // It fills the square, and what is too much is cut off.
-    assert place_of(a, thumb.child("i")) is .Some(p) && (p.w, p.h) == (40.0, 80.0) && a.picture_due() is .None
+    assert place_of(a, thumb.child("in").child("i")) is .Some(p) && (p.w, p.h) == (40.0, 80.0) && a.picture_due() is .None
     let (b, _) = showing(TAXI)
     assert !is_shown(b, tree_id(b).child("row").child("face").child("thumb")) && b.toned.contains(("warning", 0xff9f0a))
     // A picture that isn't Core's is never asked for.
@@ -1071,7 +1078,7 @@ const DROP: str = "{\"DropZone\":{\"id\":\"add_receipt\",\"label\":\"Drop receip
 test "a click on an empty DropZone picks files, which go up like those of a FilePicker" {
     let (a, key) = showing(DROP)
     let card = tree_id(a).child("drop").child("card")
-    assert place_of(a, card) is .Some(r) && r.h >= 180.0 && outline_of(a).contains("Drop receipts here, or click to choose files")
+    assert place_of(a, card) is .Some(r) && r.h >= 180.0 && outline_of(a).contains("Drop receipts here, Click to choose files")
     provide { ui.WindowHost } { host_press(mut a, card) }
     assert a.todo.any({ job => job is .PickUploads { key: k, id, endings, many, .. } && k == key && id == "add_receipt" && many && endings.contains("pdf") && !endings.contains("zip") })
     a.todo = []
@@ -1083,7 +1090,7 @@ test "a click on an empty DropZone picks files, which go up like those of a File
     assert asks.len() == 1 && asks[0].1.body.contains("\"kind\":\"File\"") && asks[0].1.body.contains("\"id\":\"add_receipt\"") && outline_of(a).contains(WORKING)
     a.heard(asks[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$DROP}}")
     a.picked_uploads(key, "add_receipt", [], true)
-    assert words_of(a).contains("Could not open the file picker") && outline_of(a).contains("or click to choose files")
+    assert words_of(a).contains("Could not open the file picker") && outline_of(a).contains("Click to choose files")
 }
 
 test "a DropZone takes several files unless it says that it doesn't, and one with something in it is only that" {

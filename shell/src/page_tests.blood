@@ -1,0 +1,313 @@
+/// The parts of a page as a desktop app has them: bars in their own column, a receipt that fits, and rows with signs.
+namespace one.shell
+
+const PICKED_ROW: str = "{\"PressRow\":{\"id\":\"open_1\",\"title\":\"The Grounds Cafe\",\"subtitle\":\"Wed, 18 Nov\",\"trailing\":\"$18.50\",\"thumb_url\":\"$RECEIPT\",\"selected\":true}}"
+const SEND: str = "{\"Text\":{\"text\":\"12 receipts\"}},{\"Button\":{\"id\":\"send\",\"label\":\"Send claim\",\"kind\":\"Primary\"}}"
+const NEXT: str = "{\"Button\":{\"id\":\"next\",\"label\":\"Next receipt\",\"kind\":\"Primary\"}}"
+const GO_BACK: str = "{\"Button\":{\"id\":\"back\",\"label\":\"Back\"}}"
+/// A `Split` with a bar at the end of each side.
+fn barred(open: bool, more: str = "") -> str { split_of("$PICKED_ROW,$TAXI", FORM, open, ",\"master_footer\":[$SEND],\"detail_footer\":[$NEXT]$more") }
+/// A `Screen` with these actions.
+fn headed(title: str, actions: str, body: str) -> str { "{\"Screen\":{\"title\":\"$title\",\"header_actions\":[$actions],\"body\":[$body]}}" }
+fn sized(tree: str, w: f32) -> (App, u64) {
+    let (a, key) = showing(tree)
+    a.w = w
+    a.tend()
+    (move a, key)
+}
+/// How far what scrolls under the middle of `id` can go.
+fn range_in(a: App, id: ui.Id) -> f32 {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let .Some(r) = scene.rect_of(id) else { return -1.0 }
+    match scene.scroll_range(r.x + r.w / 2.0, r.y + r.h / 2.0) { .Some(x) => x.most, .None => 0.0 }
+}
+fn right_of(r: ui.Rect) -> f32 { r.x + r.w }
+fn foot_of(r: ui.Rect) -> f32 { r.y + r.h }
+
+test "each side of a wide Split has its own bar at its end, over the Dock" {
+    let (a, key) = showing(barred(true))
+    let split = page_id(a).child("split")
+    for (side, label, id) in [("master", "Send claim", "send"), ("detail-open_1", "Next receipt", "next")] {
+        let at = split.child(side)
+        let (.Some(all), .Some(roll), .Some(foot)) = (place_of(a, at), place_of(a, at.child("roll")), place_of(a, at.child("foot"))) else { assert false; return }
+        // It is as wide as its side, and only as high as its button needs.
+        assert (foot.x, foot.w, foot.h) == (all.x, all.w, 30.0 + FOOT_PAD * 2.0) && foot_of(foot) == a.h - DOCK_SPACE && foot_of(roll) <= foot.y
+        assert look_of(a, at.child("foot"), draw_main).bg is .None && look_of(a, at.child("over-dock"), draw_main).bg is .None
+        let b = named_place(a, label)
+        assert b.x >= all.x && right_of(b) == right_of(all) - SIDE_EDGE && foot_of(b) <= a.dock_rect().y
+        let (c, k) = showing(barred(true))
+        provide { ui.WindowHost } { host_click(mut c, b.x + 3.0, foot_of(b) - 2.0, 0) }
+        assert c.is_waiting(k, "Press", id)
+    }
+    assert key > 0
+}
+
+test "a narrow Split has the bar of the side that shows" {
+    for (open, label, other) in [(true, "Next receipt", "Send claim"), (false, "Send claim", "Next receipt")] {
+        let (a, _) = sized(barred(open), SPLIT_FROM - 1.0)
+        let b = named_place(a, label)
+        assert b.w > 0.0 && foot_of(b) <= a.h - DOCK_SPACE && foot_of(b) > a.h - DOCK_SPACE - 40.0 && !outline_of(a).contains(other)
+    }
+    // Without a bar of its own, a side has none.
+    let (b, _) = sized(split_of(PICKED_ROW, FORM, true, ",\"master_footer\":[$SEND]"), SPLIT_FROM - 1.0)
+    assert !outline_of(b).contains("Send claim")
+}
+
+test "the detail has its title over it, and only when there is one" {
+    let (a, _) = showing(barred(true, ",\"detail_title\":\"Edit receipt\""))
+    let side = page_id(a).child("split").child("detail-open_1")
+    let (.Some(all), .Some(title), .Some(roll)) = (place_of(a, side), place_of(a, side.child("pane-title")), place_of(a, side.child("roll"))) else { assert false; return }
+    assert title.y == all.y && roll.y == title.y + TITLE_H && named_place(a, "Edit receipt").x == all.x + SIDE_EDGE
+    let (b, _) = showing(barred(true))
+    assert !is_shown(b, page_id(b).child("split").child("detail-open_1").child("pane-title"))
+}
+
+/// What scrolls in a wide `Split` with this row and these fields.
+fn scrolls_with(more: str, row: str) -> Vec<ui.Id> { tree_scrolls(std.json.Value.parse(split_of(row, FORM, true, more)) ?? std.json.Value.Null, ui.key("p"), 1200.0) }
+
+test "the detail_key says when the detail starts at its top again" {
+    let (one, two) = (",\"detail_key\":\"r1\"", ",\"detail_key\":\"r2\"")
+    // The key counts more than the row that is selected, and without a key that row does.
+    assert scrolls_with(one, PICKED_ROW).len() == 2 && scrolls_with(one, PICKED_ROW) == scrolls_with(one, PICKED_ROW.replace("open_1", "open_9")) && scrolls_with(one, PICKED_ROW)[1] != scrolls_with(two, PICKED_ROW)[1] && scrolls_with(one, PICKED_ROW)[0] == scrolls_with(two, PICKED_ROW)[0]
+    assert scrolls_with("", PICKED_ROW)[1] != scrolls_with("", PICKED_ROW.replace("open_1", "open_9"))[1]
+    // What is drawn has the same key as what scrolls.
+    let (a, _) = showing(barred(true, one))
+    for id in a.other_scrolls() { assert is_shown(a, id) }
+    assert is_shown(a, page_id(a).child("split").child("detail-r1"))
+}
+
+test "the way back is at the left before the title, and the other actions are at the right" {
+    for (id, label) in [("back", "Back"), ("cancel", "Cancel")] {
+        let (a, key) = showing(headed("Edit receipt", "{\"Button\":{\"id\":\"save\",\"label\":\"Save\",\"kind\":\"Primary\"}},{\"Button\":{\"id\":\"$id\",\"label\":\"$label\"}}", TAXI))
+        let (back, title, save) = (named_place(a, label), named_place(a, "Edit receipt"), named_place(a, "Save"))
+        assert back.w > 0.0 && right_of(back) <= title.x && right_of(title) < save.x && save.x > a.w / 2.0
+        assert is_shown(a, page_id(a).child("screen").child("head").index(0).child("back").child("face").child("chevron"))
+        provide { ui.WindowHost } { press_named(mut a, label) }
+        assert a.is_waiting(key, "Press", id)
+    }
+}
+
+test "a wide list with its detail needs no way back, and a narrow one has it" {
+    let page = headed("Claims", "$GO_BACK,{\"Button\":{\"id\":\"new\",\"label\":\"New claim\"}}", barred(true))
+    let (a, _) = showing(page)
+    assert named(a, "Back") is .None && named(a, "New claim") is .Some(_)
+    let (b, _) = sized(page, SPLIT_FROM - 1.0)
+    assert named(b, "Back") is .Some(_)
+    // On any other page it stays, however wide that is.
+    for other in [headed("Claims", GO_BACK, TAXI), headed("Edit receipt", GO_BACK, barred(true))] { let (c, _) = showing(other); assert named(c, "Back") is .Some(_) }
+}
+
+test "a bar with only buttons is lower than one with a title, and a page knows how high each is" {
+    for (title, high) in [("Claims", COMPACT_H), ("Edit receipt", TITLE_H)] {
+        let (a, _) = showing(headed(title, "{\"Button\":{\"id\":\"new\",\"label\":\"New claim\"}}", barred(true)))
+        let screen = page_id(a).child("screen")
+        let (.Some(head), .Some(body)) = (place_of(a, screen.child("head")), place_of(a, screen.child("body"))) else { assert false; return }
+        assert body.y - head.y == high && head.h == high - 1.0
+    }
+}
+
+test "a Split in a side that is too narrow has the receipt over its form, and all of it scrolls together" {
+    let inner = split_of(PAPER, FORM, true).replace(":38", ":50")
+    for (w, beside) in [(1440.0f32, true), (1000.0, false)] {
+        let (a, _) = sized(split_of(PICKED_ROW, inner, true), w)
+        let side = page_id(a).child("split").child("detail-open_1")
+        let .Some(all) = place_of(a, side) else { assert false; return }
+        assert (all.w >= INNER_SPLIT_FROM) == beside
+        let within = side.index(0).child("split")
+        assert is_shown(a, within.child("line")) == beside && is_shown(a, within.child("master")) == beside
+        // What scrolls has the ids that it is drawn with, and nothing is wider than its side.
+        assert a.other_scrolls().len() == (if beside { 3u64 } else { 2 })
+        for id in a.other_scrolls() { let .Some(r) = place_of(a, id) else { assert false; return }; assert right_of(r) <= a.w && r.w >= 200.0 }
+        let shop = named_place(a, "The Grounds Cafe")
+        assert shop.w > 0.0
+        if !beside { assert a.pictures_shown().any({ x => x.0 == RECEIPT }) }
+    }
+}
+
+test "a receipt beside its form is as high as what is over and under it leaves, so nothing scrolls" {
+    let around = "{\"Banner\":{\"text\":\"The date can't be read.\",\"tone\":\"Warning\"}},$PAPER,{\"Row\":{\"children\":[{\"Button\":{\"id\":\"turn\",\"label\":\"Turn\"}},{\"Link\":{\"label\":\"Open\",\"url\":\"$RECEIPT\"}}]}}"
+    for left in [PAPER.clone(), around] { for (w, h) in [(1440.0f32, 900.0f32), (1700.0, 1100.0), (1440.0, 640.0)] {
+        let (a, _) = sized(screen_of("Claims", split_of(PICKED_ROW, split_of(left, FORM, true, ",\"detail_footer\":[$NEXT]").replace(":38", ":50"), true, ",\"master_footer\":[$SEND]")), w)
+        a.h = h
+        a.tend()
+        a.picture_asked(RECEIPT, 900)
+        a.picture_said(RECEIPT, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 300.0, 1800.0, true)
+        let roll = page_id(a).child("screen").child("body").index(0).child("split").child("detail-open_1").index(0).child("split").child("master").child("roll").child("part")
+        let col = roll.child("col")
+        let .Some(paper) = place_of(a, col.index(if left == PAPER { 0 } else { 1 }).child("big").child("picture")) else { assert false; return }
+        let .Some(all) = place_of(a, col) else { assert false; return }
+        assert range_in(a, roll) == 0.0 && paper.h >= PAPER_LEAST && foot_of(all) <= a.h - DOCK_SPACE && foot_of(all) > a.h - DOCK_SPACE - 40.0
+    } }
+}
+
+test "tree_h is how high a node is drawn" {
+    let long = "Lunch with the whole team after the conference in Suva, with the drivers and everyone who helped to carry the boxes"
+    let nodes: Vec<str> = [
+        PICKED_ROW.clone(), TAXI.clone(), DROP.clone(), "{\"Text\":{\"text\":\"$long\"}}", "{\"Text\":{\"text\":\"Total\",\"size\":\"Title\"}}", "{\"Badge\":{\"text\":\"New\"}}", "\"Divider\""
+        "{\"Banner\":{\"text\":\"$long\",\"action_id\":\"undo\",\"action_label\":\"Undo\"}}", "{\"Section\":{\"title\":\"Ready\",\"children\":[$PICKED_ROW,$TAXI]}}", "{\"List\":{\"children\":[$PICKED_ROW,{\"Toggle\":{\"id\":\"t\",\"label\":\"Van\"}}]}}"
+        "{\"Card\":{\"children\":[{\"Text\":{\"text\":\"$long\"}},$NEXT]}}", "{\"Toggle\":{\"id\":\"t\",\"label\":\"Van\"}}", "{\"SplitBar\":{\"parts\":[{\"label\":\"Strategy\",\"percent\":68},{\"label\":\"MFB\",\"percent\":32}]}}"
+        "{\"Row\":{\"children\":[$SEND,$NEXT,$GO_BACK]}}", SELECT_SCREEN.clone(), PICKER.clone(), FORM_SCREEN.clone(), LINK_SCREEN.clone(), TABS_SCREEN.clone(), IMAGE_SCREEN.clone()
+    ]
+    let (a, key) = showing(TAXI)
+    let wrong: Vec<str> = []
+    for text in nodes { for room in [700.0f32, 280.0] {
+        let node = std.json.Value.parse(text)?
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, 1440.0, 2400.0)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, { a, mut v => v.col("test", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let left = 1000u64
+            v.col("drawn", ui.Box { w: px(room), h: .Hug }) { mut v => tree_node(a, mut v, key, node, room, true, 1, mut left) }
+            v.spacer("said", px(1.0), px(tree_h(a, mut v, key, node, room, true, 1)))
+        } })
+        let (.Some(drawn), .Some(said)) = (scene.rect_of(ui.key("test").child("drawn")), scene.rect_of(ui.key("test").child("said"))) else { assert false; return }
+        if (drawn.h - said.h).abs() > 0.5 { wrong.push("in $room drawn ${drawn.h}, said ${said.h}: $text") }
+    } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "buttons that don't fit beside each other in a row go on more lines, and none is cut short" {
+    let all = std.text.join(["{\"Button\":{\"id\":\"b$i\",\"label\":\"Split this receipt $i\"}}" for i in 0..4u64], ",")
+    let (a, _) = showing("{\"Row\":{\"children\":[$all]}}")
+    let whole = [named_place(a, "Split this receipt $i").w for i in 0..4u64]
+    let first = named_place(a, "Split this receipt 0")
+    assert [named_place(a, "Split this receipt $i").y for i in 0..4u64].all({ y => y == first.y })
+    a.w = 360.0
+    a.tend()
+    let room = a.stage()
+    for i in 0..4u64 { let r = named_place(a, "Split this receipt $i"); assert r.w == whole[i] && r.x >= room.x && right_of(r) <= room.x + room.w }
+    assert named_place(a, "Split this receipt 3").y > named_place(a, "Split this receipt 0").y
+}
+
+test "a row to tick off has a circle at its start, and a click anywhere on it is its press" {
+    for (check, said) in [("on", "ticked"), ("off", "not ticked")] {
+        let (a, key) = showing(PICKED_ROW.replace("\"selected\":true", "\"check\":\"$check\""))
+        let row = tree_id(a).child("row")
+        let face = row.child("face")
+        let (.Some(all), .Some(tick), .Some(thumb), .Some(end)) = (place_of(a, row), place_of(a, face.child("tick")), place_of(a, face.child("thumb")), place_of(a, face.child("end"))) else { assert false; return }
+        assert tick.x > all.x && right_of(tick) < thumb.x && (thumb.w, thumb.h) == (THUMB, THUMB) && right_of(end) <= right_of(all) && right_of(thumb) < end.x
+        assert (look_of(a, face.child("tick"), draw_main).bg == .Some(tone(GOOD))) == (check == "on") && outline_of(a).contains("$18.50, $said")
+        // It goes nowhere, so nothing points to the right.
+        assert !is_shown(a, face.child("go"))
+        provide { ui.WindowHost } { host_click(mut a, right_of(all) - 5.0, all.y + 5.0, 0) }
+        assert a.is_waiting(key, "Press", "open_1")
+    }
+    let (b, _) = showing(PICKED_ROW)
+    assert !is_shown(b, tree_id(b).child("row").child("face").child("tick")) && is_shown(b, tree_id(b).child("row").child("face").child("go"))
+}
+
+test "a row has the sign of its kind beside the amount, and one on the corner of its picture" {
+    let signs = "\"type_icon\":\"car.fill\",\"type_tone\":\"Accent\",\"badge_icon\":\"exclamationmark.triangle.fill\",\"badge_tone\":\"Warning\""
+    let (a, _) = showing(PICKED_ROW.replace("\"selected\":true", signs))
+    let face = tree_id(a).child("row").child("face")
+    let (.Some(kind), .Some(amount)) = (place_of(a, face.child("end").child("sum").child("kind")), place_of(a, face.child("end").child("sum").child("end"))) else { assert false; return }
+    assert (kind.w, kind.h) == (SIGN, SIGN) && right_of(kind) < amount.x && (kind.y + kind.h / 2.0 - amount.y - amount.h / 2.0).abs() <= 1.0
+    let (.Some(thumb), .Some(sign)) = (place_of(a, face.child("thumb")), place_of(a, face.child("thumb").child("sign").child("at").child("in").child("i"))) else { assert false; return }
+    assert (sign.w, sign.h) == (SIGN, SIGN) && right_of(sign) >= right_of(thumb) - 1.0 && foot_of(sign) >= foot_of(thumb) - 1.0 && sign.x > thumb.x + THUMB / 2.0
+    // Each is asked for in the colour of its tone.
+    assert a.toned.contains((tree_icon("car.fill"), vivid("Accent", T2))) && a.toned.contains((tree_icon("exclamationmark.triangle.fill"), vivid("Warning", T2)))
+    // Without a picture the sign is where that would be.
+    let (b, _) = showing(TAXI.replace("\"leading_icon\":\"exclamationmark.circle.fill\",\"leading_tone\":\"Warning\"", "\"badge_icon\":\"checkmark.circle.fill\""))
+    assert is_shown(b, tree_id(b).child("row").child("face").child("lead"))
+}
+
+fn chevrons(a: App) -> Vec<bool> {
+    let col = page_id(a).child("split").child("master").child("roll").child("part").child("col")
+    [is_shown(a, id.child("row").child("face").child("go")) for id in [col.index(0), col.index(1).child("section").child("col").index(0)]]
+}
+
+test "a row of a list with its detail beside it has no chevron, and a narrow one does" {
+    let tree = split_of("$TAXI,{\"Section\":{\"title\":\"Ready\",\"children\":[$TAXI]}}", FORM, false)
+    let (wide, _) = showing(tree)
+    let (narrow, _) = sized(tree, SPLIT_FROM - 1.0)
+    assert chevrons(wide) == [false, false] && chevrons(narrow) == [true, true]
+}
+
+test "under the pointer a row that can be taken away has a button for that" {
+    let (a, key) = showing(GROUNDS)
+    let bin = tree_id(a).child("can-go").child("away").child("b")
+    assert !is_shown(a, bin)
+    provide { ui.WindowHost } { host_press(mut a, bin, 0, .Some(row_id(a))) }
+    let asks = screen_asks(mut a)
+    // Only the button is pressed, and not the row under it.
+    assert asks.len() == 1 && asks[0].1.body.contains("\"id\":\"rm_1\"") && a.is_waiting(key, "Press", "rm_1") && !a.is_waiting(key, "Press", "open_1")
+}
+
+test "an option that is also suggested is found once" {
+    let options = "{\"value\":\"Taxi\",\"label\":\"Taxi and bus\",\"group\":\"Suggested\"},{\"value\":\"Rent\",\"label\":\"Rent\",\"group\":\"Living\"},{\"value\":\"Taxi\",\"label\":\"Taxi and bus\",\"group\":\"Travel\"}"
+    let (a, key) = showing("{\"Select\":{\"id\":\"category\",\"label\":\"Category\",\"value\":\"Rent\",\"options\":[$options]}}")
+    provide { ui.WindowHost } { press_named(mut a, "Category, Rent") }
+    // The whole list has it in both groups.
+    assert labels_in(a) == ["# Suggested", "Taxi and bus", "# Living", "* Rent", "# Travel", "Taxi and bus"]
+    for typed in ["taxi", "bus", "travel"] { send(mut a, .MenuText { text: typed.clone() }); assert labels_in(a) == ["Taxi and bus"] }
+    send(mut a, .MenuText { text: "" })
+    assert labels_in(a).len() == 6 && key > 0
+}
+
+test "the list of a Select is right under its button and as wide, also when a key opens it" {
+    assert select_w(300.0) == 300.0 && select_w(90.0) == 260.0 && select_w(900.0) == 520.0
+    let card = ui.key("root").child("menu").child("at").child("card")
+    for by_key in [false, true] {
+        let (a, _) = showing("{\"Col\":{\"align\":\"Stretch\",\"children\":[{\"Card\":{\"children\":[$SELECT_SCREEN]}}]}}")
+        let .Some(button) = named(a, "Category, Groceries and household") else { assert false; return }
+        let .Some(b) = place_of(a, button) else { assert false; return }
+        if by_key { keys_on(mut a, button, .Enter) } else { provide { ui.WindowHost } { host_press(mut a, button) } }
+        assert a.menu is .Some(m) && m.kind == .Select && m.w == b.w
+        let .Some(at) = place_of(a, card) else { assert false; return }
+        assert at.x == b.x && at.w == select_w(b.w) && at.y >= foot_of(b) && at.y <= foot_of(b) + 8.0
+    }
+}
+
+const NOTES_PAGE: str = "{\"Col\":{\"children\":[{\"Input\":{\"id\":\"about\",\"mode\":\"Multiline\"}}]}}"
+fn lines_app(rows: u64) -> (App, u64, ui.Id) {
+    let (a, key) = showing(NOTES_PAGE)
+    a.insert(.Lines { key, id: "about" }, std.text.join(["line $i." for i in 0..rows], "\n"))
+    let box = tree_id(a).child("col").index(0).child("f")
+    (move a, key, box)
+}
+
+test "a field with several lines has the text of any other field, and grows up to a point" {
+    for (rows, high) in [(1u64, LINES_LEAST), (6, 6), (40, LINES_MOST)] {
+        let (a, _, at) = lines_app(rows)
+        assert place_of(a, at) is .Some(r) && r.h == high.to_f32() * LINES_LINE + DRAFT_PAD * 2.0
+    }
+    assert (LINES_TEXT, LINES_LINE) == (13.0, 20.0)
+}
+
+test "the wheel scrolls a field with many lines, and typing brings the caret back" {
+    let (a, key, _) = lines_app(40)
+    assert outline_of(a).contains("line 39.") && !outline_of(a).contains("line 5.")
+    for _ in 0..60u64 { send(mut a, .TreeType { key, id: "about", ev: on_page(.Wheel { dx: 0.0, dy: -40.0, precise: true }, 0.0), lines: true }) }
+    assert outline_of(a).contains("line 0.") && !outline_of(a).contains("line 39.")
+    // Half a line counts with the next half.
+    let half = a.edit_of(key, "about", Edit {}).top ?? 9.0
+    assert half == 0.0
+    a.roll_lines(key, "about", 10.0, 420.0)
+    a.roll_lines(key, "about", 10.0, 420.0)
+    assert a.edit_of(key, "about", Edit {}).top == .Some(1.0) && !outline_of(a).contains("line 0.")
+    send(mut a, .TreeType { key, id: "about", ev: on_page(.Text { text: "!" }, 0.0), lines: true })
+    assert outline_of(a).contains("line 39.!")
+    // Up goes line by line, and the page only moves when the caret would leave it.
+    for _ in 0..LINES_MOST - 1 { write_about(mut a, .Key { key: .Up, repeat: false }, ui.Mods {}) }
+    assert outline_of(a).contains("line 39.!")
+    write_about(mut a, .Key { key: .Up, repeat: false }, ui.Mods {})
+    assert !outline_of(a).contains("line 39.!")
+}
+
+test "four small pictures come at a time, and a receipt doesn't wait for them" {
+    let rows = std.text.join([PICKED_ROW.replace("b1?", "s$i?").replace(",\"selected\":true", "") for i in 0..9u64], ",")
+    let (a, _) = showing("{\"Col\":{\"children\":[$rows]}}")
+    let asked: Vec<str> = []
+    for _ in 0..20u64 { if a.picture_due() is .Some(x) { a.picture_asked(x.0, x.1); asked.push(x.0.clone()) } }
+    assert asked.len() == SMALL_AT_ONCE && asked.all({ x => is_small(x) })
+    // One that is here makes room for the next.
+    a.picture_said(asked[0], 200, "", ui.ImageId { raw: 5 }, 80.0, 80.0, false)
+    assert a.picture_due() is .Some(x) && is_small(x.0) && !asked.contains(x.0)
+    // The receipt that opens now is next, and a second one comes after it.
+    a.show_screen(0, std.json.Value.parse("{\"Col\":{\"children\":[$rows,$PAPER,${PAPER.replace("b1?", "b2?")}]}}")?)
+    let .Some(big) = a.picture_due() else { assert false; return }
+    assert big.0 == RECEIPT
+    a.picture_asked(big.0, big.1)
+    assert a.picture_due() is .None || (a.picture_due() is .Some(x) && is_small(x.0))
+}

@@ -186,6 +186,36 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
     }
 }
 
+/// The pictures that come at the same time: small ones and a big one.
+const PICTURE_TASKS: u64 = SMALL_AT_ONCE + 1
+/// Gets the pictures of screens, several at a time.
+pub fn picture_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc } {
+    let using = token.clone()
+    let server = first.clone()
+    let asks = std.sync.Channel.unbounded<PictureAsk>()
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..PICTURE_TASKS { all.push_linear(fork { fetch_pictures(asks, answers, bell) }) }
+        loop {
+            let job = try { jobs.recv()? } catch { _ => break }
+            if job is .Token { server: there, token: other } { using = other.clone(); server = there.clone(); continue }
+            match asks.try_send(PictureAsk { server: server.clone(), token: using.clone(), job: move job }) { _ => () }
+        }
+        asks.close()
+        Vec.drain_with(move all) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move asks)
+}
+struct PictureAsk { server: str, token: str, job: Job }
+fn fetch_pictures(asks: std.sync.Channel<PictureAsk>, answers: std.sync.Channel<Answer>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc } {
+    loop {
+        let x = try { asks.recv()? } catch { _ => return }
+        let .Some(answer) = ask_core(x.server, x.token, x.job.clone()) else { continue }
+        match answers.try_send(move answer) { _ => () }
+        bell.ring()
+    }
+}
+
 /// Asks what is new. Core can take 20 seconds to answer that, so a newer question ends the one before it.
 pub fn watch_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, bell: Bell) needs { http.Client, std.tasks.Tasks, std.os.Libc } {
     let using = token.clone()
