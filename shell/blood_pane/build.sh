@@ -14,6 +14,7 @@ if [ "$next" = ui ]; then
     cp "$from/ui/main.blood" "$build/src/"
     cp "$from/ui/screen.blood" "$build/screen/package.blood"
     cp "$root/core/blood_runtime/ui_host/protocol.blood" "$build/screen/src/"
+grep -q '\.File' "$home/app.blood" || grep -v '^    File,$' "$root/core/blood_runtime/ui_host/protocol.blood" > "$build/screen/src/protocol.blood"
 else
     build=$cache/build
     calls=$root/core/blood_runtime/screen
