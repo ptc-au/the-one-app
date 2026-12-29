@@ -40,7 +40,7 @@ pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
             let old = a.stale_word(t)
             let size = up_to(v, 11.0, BAR_MOST)
             let end = match old { .Some(word) => v.measure_text(word, font(v, size)) + top + 10.0, .None => 0.0 }
-            line(mut v, "n", head.word, room - top - 5.0 - end, ink, size, ui.FACE_BOLD)
+            line(mut v, "n", if t.available { head.word.clone() } else { "" }, room - top - 5.0 - end, ink, size, ui.FACE_BOLD)
             if old is .Some(word) { v.space(); if !word.is_empty() { say(mut v, "since", word, EDGE, size) }; icon(mut v, "old", "exclamationmark.arrow.circlepath", top * 0.75, EDGE) }
         }
         if !t.available { note(mut v, "Not available", room, high); return }
@@ -53,22 +53,50 @@ pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
 
 // --- When it couldn't be had ---
 
+/// What helps a widget that shows nothing: asking again, allowing something on a Mac, connecting Google, or the page with the accounts.
+/// `Admin` is for what this person can do nothing about.
+pub enum Help { Retry, Allow { what: str, mac: str }, Google, Accounts, Admin }
 /// Why a widget shows nothing, in a few words, and the button that helps. Nobody reads the text of a server or of macOS here.
-pub struct Trouble { says: str, word: str, to: Option<Place> = Option.None }
+pub struct Trouble { says: str, word: str = "", help: Help }
 
 /// What is wrong in `why`, when someone has to do something about it. `fix` is what the server says would help, and `head` what the
 /// widget is about, which says what the Mac should allow.
 pub fn setup_of(fix: str, why: str, head: Header) -> Option<Trouble> {
     let (fix, low) = (fix.lower(), why.lower())
+    if fix.contains("setup_google") || low.contains("google isn't set up") { return .Some(no_google()) }
     let asks = says_any(low, "connect settings sign")
-    if fix.contains("google") || (fix.is_empty() && low.contains("google") && asks) { return .Some(Trouble { says: if low.contains("again") { "Connect Google again" } else { "Connect Google" }, word: "Connect", to: .Some(.Secrets) }) }
+    if fix.contains("google") || (fix.is_empty() && low.contains("google") && asks) { return .Some(Trouble { says: if low.contains("again") { "Connect Google again" } else { "Connect Google" }, word: "Connect", help: .Google }) }
     let refused = low.contains("x-apple.systempreferences") || low.contains("system settings") || low.contains("macos")
-    if refused || says_any(fix, "calendar reminder mac privacy permission") || (says_any(low, "calendar reminder") && says_any(low, "allow permission access")) {
-        let what = if head.word == "Calendar" || head.word == "Reminders" { head.word.clone() } else if says_any("$fix $low", "reminder") { "Reminders" } else if says_any("$fix $low", "calendar") { "Calendar" } else { "access" }
-        return .Some(Trouble { says: "Allow $what on Mac", word: "Open Settings", to: .Some(.Devices) })
+    let named = low.starts_with("allow ") || says_any(low, "permission access")
+    let what = allowed_by(fix)
+    if what.is_empty() && (refused || named || says_any(fix, "mac privacy permission")) {
+        what = if head.word == "Calendar" || head.word == "Reminders" { head.word.clone() } else { allowed_by(low) }
+        if what.is_empty() && !named { what = "access" }
     }
-    if says_any(fix, "setting connect account secret sign") || low.contains("in settings") { return .Some(Trouble { says: "Finish setup in Settings", word: "Open Settings", to: .Some(.Secrets) }) }
+    if !what.is_empty() { return .Some(Trouble { says: "Allow $what", word: "Show how", help: .Allow { what, mac: mac_in(why) } }) }
+    if says_any(fix, "setting connect account secret sign") || low.contains("in settings") { return .Some(Trouble { says: "Finish setup in Settings", word: "Open Settings", help: .Accounts }) }
     .None
+}
+fn no_google() -> Trouble { Trouble { says: "Ask your admin to set up Google", help: .Admin } }
+
+/// What a Mac can allow, how `says` calls it, the page of Privacy & Security that has it, and what is turned on there.
+const ALLOWS: [(str, str, str); 6] = [("calendar", "Calendar", "Calendars"), ("reminder", "Reminders", "Reminders"), ("contact", "Contacts", "Contacts"), ("full_disk", "Full Disk Access", "Full Disk Access"), ("full disk", "Full Disk Access", "Full Disk Access"), ("message", "Messages", "Automation")]
+fn allowed_by(says: str) -> str { for i in 0..ALLOWS.len { if says.contains(ALLOWS[i].0) { return ALLOWS[i].1.clone() } }; "" }
+/// The Mac that the server names, as in "Allow Calendar on MacBook Air".
+fn mac_in(why: str) -> str { let parts = why.trim().split(" on "); if why.starts_with("Allow ") && parts.len() > 1 { std.text.join([parts[i].clone() for i in 1..parts.len()], " on ") } else { "" } }
+
+/// What to allow on which Mac, for the widget with this `face_key`.
+pub struct MacAsk { what: str, mac: str, key: str }
+fn MacAsk.title(m: MacAsk) -> str { "Allow ${m.what} on ${m.mac}" }
+fn MacAsk.steps(m: MacAsk) -> Vec<str> {
+    let page = ""
+    for i in 0..ALLOWS.len { if ALLOWS[i].1 == m.what { page = " → ${ALLOWS[i].2}" } }
+    ["On your Mac, open System Settings → Privacy & Security$page", "Turn on ${m.what} for the One App"]
+}
+/// The Mac to do it on when the server didn't name one: the one that is online, or else any.
+fn World.a_mac(w: World) -> str {
+    for on in [true, false] { for d in w.devices { if d.os == "macos" && d.online == on { return d.name.clone() } } }
+    "your Mac"
 }
 
 /// The first sentence of `why` when that is short and plain, and otherwise only that it didn't work.
@@ -86,14 +114,24 @@ fn App.face_trouble(a: App, t: Tile) -> Option<Trouble> {
     let f = a.faces.get_view(face_key(t))?
     let head = header_of(t)
     if !f.trouble.is_empty() {
-        if setup_of(f.fix, f.trouble, head) is .Some(x) { return .Some(x) }
-        // A tap already asked for it again.
-        return if f.tree is .Some(_) || f.asked == 0 { .None } else { .Some(Trouble { says: brief_trouble(f.trouble), word: "Retry" }) }
+        // It is asked for again right now.
+        if f.asked == 0 { return .None }
+        if a.setup_for(f.fix, f.trouble, head) is .Some(x) { return .Some(x) }
+        return if f.tree is .Some(_) { .None } else { .Some(Trouble { says: brief_trouble(f.trouble), word: "Retry", help: .Retry }) }
     }
     // Some widgets say it in place of what they show.
     let all: Vec<std.json.Value> = []
     if f.tree is .Some(tree) { flat(tree, 0, mut all) }
-    if all.len() == 1 && text_at(all[0], "type") == "text" { setup_of("", text_at(all[0], "text"), head) } else { .None }
+    if all.len() == 1 && text_at(all[0], "type") == "text" { a.setup_for("", text_at(all[0], "text"), head) } else { .None }
+}
+/// The same as `setup_of`, with what is known here: which Mac it is, and whether anyone can connect Google at all.
+fn App.setup_for(a: App, fix: str, why: str, head: Header) -> Option<Trouble> {
+    let x = setup_of(fix, why, head)?
+    match x.help {
+        .Allow { what, mac } => { let on = if mac.is_empty() { a.world.a_mac() } else { mac.clone() }; .Some(Trouble { says: "${x.says} on $on", word: x.word.clone(), help: .Allow { what: what.clone(), mac: on } }) }
+        .Google => .Some(if a.world.google_unset { no_google() } else { x })
+        _ => .Some(x)
+    }
 }
 
 /// How old what the widget shows is, when it couldn't be had since. Empty for less than a minute.
@@ -104,10 +142,12 @@ fn App.stale_word(a: App, t: Tile) -> Option<str> {
     .Some(if since.is_empty() || since == "now" { "" } else { "$since ago" })
 }
 
-fn App.fix_msg(_a: App, t: Tile, x: Trouble) -> Msg { match x.to { .Some(place) => .Go { place, id: "" }, .None => .RetryFace { key: face_key(t) } } }
+fn fix_msg(t: Tile, x: Trouble) -> Msg {
+    match x.help { .Allow { what, mac } => .AllowOnMac { ask: MacAsk { what: what.clone(), mac: mac.clone(), key: face_key(t) } }, .Google => .ConnectGoogle, .Accounts => .Go { place: .Secrets, id: "" }, .Retry | .Admin => .RetryFace { key: face_key(t) } }
+}
 /// What a tap on a widget does, and what VoiceOver adds to its name.
 fn App.widget_tap(a: App, t: Tile) -> (Msg, str) {
-    if a.face_trouble(t) is .Some(x) { return (a.fix_msg(t, x), x.says.clone()) }
+    if a.face_trouble(t) is .Some(x) { return (fix_msg(t, x), x.says.clone()) }
     (.OpenWidget { t: t.clone() }, if a.stale_word(t) is .Some(_) { "Couldn't refresh" } else { "" })
 }
 
@@ -116,9 +156,34 @@ fn trouble_note(mut v: ui.View<Msg>, a: App, t: Tile, x: Trouble, room: f32, hig
     let most = std.num.clamp(lines_in(v, high - TOUCH, 13.0), 1, 2)
     v.col("trouble", ui.Box { w: px(room), h: px(high), justify: .SpaceBetween }) { mut v =>
         words(mut v, "says", broken(mut v, x.says, room, 13.0, ui.FACE_MEDIUM, most), room, T1, 13.0, ui.FACE_MEDIUM)
-        small_button(mut v, "fix", x.word, a.fix_msg(t, x), true, BLUE)
+        let opens = x.help is .Google && a.doing(GOOGLE_KEY)
+        if !x.word.is_empty() { small_button(mut v, "fix", if opens { "Opening Safari…" } else { x.word.clone() }, fix_msg(t, x), !opens, BLUE) }
     }
 }
+
+/// How to allow on a Mac what a widget needs. Only that Mac can do it, and after that the widget is asked for again.
+fn allow_sheet(a: App, mut v: ui.View<Msg>) {
+    sheet_head(a, mut v, "", "", Act { word: "Done", msg: .Back })
+    let .Some(ask) = a.allowing else { return }
+    let w = a.w - SIDE * 2.0
+    v.scroll("allow", page(a)) { mut v =>
+        v.spacer("top", px(1.0), px(8.0))
+        prose(mut v, "title", ask.title(), w, T1, up_to(v, 24.0, BAR_MOST), ui.FACE_BOLD)
+        v.spacer("gap0", px(1.0), px(18.0))
+        let steps = ask.steps()
+        let size = STEP_DOT * std.num.clamp(zoom(v), 1.0, BAR_MOST)
+        for i in 0..steps.len() {
+            v.row_at("step", i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+                let st = v.style(ui.Style { radius: size / 2.0, bg: .Some(tone(FILL2)) })
+                v.row("dot", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => say(mut v, "n", "${i + 1}", T1, up_to(v, 14.0, BAR_MOST), ui.FACE_SEMIBOLD) }
+                v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => prose(mut v, "t", steps[i], w - size - 12.0, T1, BODY) }
+            }
+        }
+        v.spacer("gap1", px(1.0), px(22.0))
+        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Try again", .Accent, .Allowed) }
+    }
+}
+const STEP_DOT: f32 = 26.0
 
 /// Words that have the widget to themselves: that there is nothing, or why it couldn't be had. They break into as many lines as fit, and
 /// many words are a little smaller, so that they can be read to the end.
@@ -254,7 +319,7 @@ fn parts(mut v: ui.View<Msg>, a: App, t: Tile, tree: std.json.Value, head: Heade
         for i in 0..shown {
             let (gap, h) = places[i]
             if gap > 0.0 { v.spacer("gap-$i", px(1.0), px(gap)) }
-            v.col_ix(i, ui.Box { w: px(room), h: px(h) }) { mut v => part(mut v, a, t.id, head, all[i], room, h, all.len() == 1, 0) }
+            v.col_ix(i, ui.Box { w: px(room), h: px(h) }) { mut v => part(mut v, a, t, head, all[i], room, h, all.len() == 1, 0) }
         }
         let gap = if shown > 0 && !is_tap(all[shown - 1]) { PART_GAP } else { 0.0 }
         if left > 0 && used + gap + line_h(v, 11.0) <= high {
@@ -267,16 +332,16 @@ fn parts(mut v: ui.View<Msg>, a: App, t: Tile, tree: std.json.Value, head: Heade
 // --- Drawing ---
 
 /// One part, in a box of the height that `part_h` gave.
-fn part(mut v: ui.View<Msg>, a: App, widget: str, head: Header, node: std.json.Value, room: f32, h: f32, alone: bool, depth: u64) {
+fn part(mut v: ui.View<Msg>, a: App, of: Tile, head: Header, node: std.json.Value, room: f32, h: f32, alone: bool, depth: u64) {
     if depth > DEPTH_MAX { return }
-    if tick_of(node) is .Some((done, x)) { tick(mut v, a, widget, head, done, x, room, h); return }
+    if tick_of(node) is .Some((done, x)) { tick(mut v, a, of, head, done, x, room, h); return }
     match text_at(node, "type") {
         "text" | "badge" => {
             let (rgb, size, face) = words_of(node)
             words(mut v, "t", broken(mut v, text_at(node, "text"), room, size, face, std.num.max((h / line_h(v, size) + 0.1).to_u64(), 1)), room, rgb, size, face)
         }
-        "row_item" => item(mut v, a, widget, head, node, room, h, alone)
-        "button" => act_button(mut v, a, widget, node)
+        "row_item" => item(mut v, a, of, head, node, room, h, alone)
+        "button" => act_button(mut v, a, of, node)
         "divider" => rule(mut v, "l", FILL)
         "progress" => {
             let value = match node.get_first_view("value") { .Some(n) => std.num.clamp((n.as_f64() ?? 0.0).to_f32(), 0.0, 1.0), .None => 0.0 }
@@ -293,7 +358,7 @@ fn part(mut v: ui.View<Msg>, a: App, widget: str, head: Header, node: std.json.V
                     let .Some(child) = rows.at_view(i) else { continue }
                     if text_at(child, "type") == "spacer" { v.space(); continue }
                     let ch = part_h(mut v, head, child, rooms[i], false, depth + 1)
-                    v.col_ix(i, ui.Box { w: .Hug, h: px(ch) }) { mut v => part(mut v, a, widget, head, child, rooms[i], ch, false, depth + 1) }
+                    v.col_ix(i, ui.Box { w: .Hug, h: px(ch) }) { mut v => part(mut v, a, of, head, child, rooms[i], ch, false, depth + 1) }
                 }
             }
         }
@@ -304,7 +369,7 @@ fn part(mut v: ui.View<Msg>, a: App, widget: str, head: Header, node: std.json.V
                 for i in 0..inner.len() {
                     let ch = part_h(mut v, head, inner[i], room, false, depth + 1)
                     if i > 0 { v.spacer("gap-$i", px(1.0), px(gap_between(inner[i - 1], inner[i]))) }
-                    v.col_ix(i, ui.Box { w: px(room), h: px(ch) }) { mut v => part(mut v, a, widget, head, inner[i], room, ch, false, depth + 1) }
+                    v.col_ix(i, ui.Box { w: px(room), h: px(ch) }) { mut v => part(mut v, a, of, head, inner[i], room, ch, false, depth + 1) }
                 }
             }
         }
@@ -313,15 +378,15 @@ fn part(mut v: ui.View<Msg>, a: App, widget: str, head: Header, node: std.json.V
 }
 
 /// Whether what `action` asked for isn't on its way already.
-fn App.can_act(a: App, widget: str, action: str) -> bool { !a.doing("tap/$widget//$action") }
+fn App.can_act(a: App, of: Tile, action: str) -> bool { !a.doing(tap_key(of, action)) }
 
-fn item(mut v: ui.View<Msg>, a: App, widget: str, head: Header, x: std.json.Value, room: f32, h: f32, alone: bool) {
+fn item(mut v: ui.View<Msg>, a: App, of: Tile, head: Header, x: std.json.Value, room: f32, h: f32, alone: bool) {
     let (name, under, action) = (text_at(x, "title"), text_at(x, "subtitle"), text_at(x, "action"))
-    let on = a.can_act(widget, action)
+    let on = a.can_act(of, action)
     let wide = item_room(head, room)
     let (title, sub) = item_words(mut v, x, wide, alone)
     v.stack("i", ui.Box { w: px(room), h: px(h) }) { mut v =>
-        if !action.is_empty() { press(mut v, if under.is_empty() { name.clone() } else { "$name, $under" }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(FILL)) }, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() }) }
+        if !action.is_empty() { press(mut v, if under.is_empty() { name.clone() } else { "$name, $under" }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(FILL)) }, if on { 0u8 } else { ui.DISABLED }, .Act { t: of.clone(), action: action.clone() }) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             if !action.is_empty() { v.decorative() }
             if head.bars { let st = v.style(ui.Style { radius: 1.5, bg: .Some(tone(head.rgb)) }); v.rect("bar", ui.Box { style: st, w: px(3.0), h: px(item_h(v, title, sub) - 3.0) }) }
@@ -334,24 +399,24 @@ fn item(mut v: ui.View<Msg>, a: App, widget: str, head: Header, x: std.json.Valu
 }
 
 /// Something with a circle before it, which says that it is done. The circle takes a finger from the edge of the card to a little into the words.
-fn tick(mut v: ui.View<Msg>, a: App, widget: str, head: Header, done: std.json.Value, x: std.json.Value, room: f32, h: f32) {
+fn tick(mut v: ui.View<Msg>, a: App, of: Tile, head: Header, done: std.json.Value, x: std.json.Value, room: f32, h: f32) {
     let action = text_at(done, "action")
-    let on = a.can_act(widget, action)
+    let on = a.can_act(of, action)
     // Words that can be pressed too stay clear of it.
     let in_ = if text_at(x, "action").is_empty() { TICK } else { TOUCH }
     v.stack("tick", ui.Box { w: px(room), h: px(h) }) { mut v =>
-        v.row("x", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("in", px(in_), px(1.0)); item(mut v, a, widget, Header { bars: false, ..head.clone() }, x, room - in_, h, false) } }
+        v.row("x", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("in", px(in_), px(1.0)); item(mut v, a, of, Header { bars: false, ..head.clone() }, x, room - in_, h, false) } }
         v.stack("done", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-            press(mut v, "${title_of(done)}, ${text_at(x, "title")}", ui.Style {}, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() })
+            press(mut v, "${title_of(done)}, ${text_at(x, "title")}", ui.Style {}, if on { 0u8 } else { ui.DISABLED }, .Act { t: of.clone(), action: action.clone() })
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => { v.decorative(); if on { icon(mut v, "i", "circle", 20.0, EDGE) } else { icon(mut v, "i", "checkmark.circle.fill", 20.0, head.rgb) } } }
         }
     }
 }
 
-fn act_button(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value) {
+fn act_button(mut v: ui.View<Msg>, a: App, of: Tile, node: std.json.Value) {
     let action = text_at(node, "action")
-    let on = a.can_act(widget, action)
-    small_button(mut v, "b", title_of(node), .Act { widget: widget.clone(), action: action.clone() }, on)
+    let on = a.can_act(of, action)
+    small_button(mut v, "b", title_of(node), .Act { t: of.clone(), action: action.clone() }, on)
 }
 
 /// A pill in a widget. A finger can hit more of it than shows.

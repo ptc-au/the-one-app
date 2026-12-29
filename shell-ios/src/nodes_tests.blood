@@ -13,7 +13,7 @@ const AT_MAIL: str = r#"{"Col":{"gap":12,"children":[{"Text":{"text":"Inbox","si
 fn Host.called(t: Host) -> (str, str, str) {
     let v = t.asks()
     let body = match v.get_first_view("body") { .Some(b) => b.to_owned(), .None => std.json.Value.Null }
-    if !(v is .Null) { assert text_at(v, "path") == "/api/plugins/one/google/call" && text_at(v, "method") == "POST" && flag_at(v, "apart") && text_at(body, "app") == MAIL }
+    if !(v is .Null) { assert text_at(v, "path") == "/api/plugins/one/google/call" && text_at(v, "method") == "POST" && flag_at(v, "apart") && text_at(body, "app") == MAIL && text_at(body, "group") == "You" }
     (text_at(v, "key"), text_at(body, "method"), match body.get_first_view("input") { .Some(x) => x.encode(), .None => "" })
 }
 /// Mail with its screen drawn. What it calls by itself when it opens is `list`.
@@ -85,6 +85,109 @@ test "a switch says what it is now, and a field sends all of its text, the last 
         t.answers(t.called().0, "{\"result\":${AT_MAIL.replace("\"value\":\"\"", "\"value\":\"lunch\"")}}")
         assert t.is_quiet() && t.draft() == "lunch"
     }
+}
+
+test "Return in a field presses it, after what was typed there, and the keyboard stays for the next one" {
+    provide { ui.WindowHost } {
+        let t = Host.mail()
+        t.tap("Search mail")
+        t.write("lunch")
+        let (key, _, input) = t.called()
+        assert input.contains("\"kind\":\"Input\",\"id\":\"find\",\"text\":\"lunch\"")
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        // The app is still busy with the text, and hears of Return right after that.
+        assert t.is_quiet() && t.field().contains("\"label\":\"Search mail\"")
+        t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":$AT_MAIL}")
+        let (key, method, input) = t.called()
+        assert method == "ui_on" && input.contains("\"msg\":{\"kind\":\"Press\",\"id\":\"find\",\"text\":\"\",\"on\":false,\"result\":null}") && t.is_quiet()
+        t.answers(key, "{\"result\":{\"state\":{\"n\":3},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":$AT_MAIL}")
+        assert t.field().contains("\"label\":\"Search mail\"") && t.draft().is_empty()
+        // It goes once the field is gone.
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":4},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":{\"Text\":{\"text\":\"Saved\"}}}")
+        assert t.says("Saved") && t.field().is_empty()
+    }
+}
+
+/// The answer that the Plugin was updated while its screen was open.
+fn Host.is_stale(mut t: Host, key: str) needs { ui.WindowHost } { assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":\"This app was updated. Open it again.\",\"code\":\"stale_screen\"}}}") }
+
+test "a screen of an app that was updated opens again by itself, with what was typed" {
+    provide { ui.WindowHost } {
+        let t = Host.mail()
+        t.tap("Search mail")
+        t.write("lun")
+        let (key, _, _) = t.called()
+        t.write("lunch")
+        t.is_stale(key)
+        // The old one still shows, and the keyboard is still there.
+        assert t.says("Inbox") && t.draft() == "lunch" && t.field().contains("\"label\":\"Search mail\"") && !t.says("This app was updated")
+        let (key, method, input) = t.called()
+        assert method == "ui_open" && input == "{}" && t.is_quiet()
+        t.answers(key, "{\"result\":{\"v\":2}}")
+        let (key, method, input) = t.called()
+        assert method == "ui_draw" && input == "{\"v\":2}"
+        t.answers(key, "{\"result\":$AT_MAIL}")
+        assert t.draft() == "lunch"
+        let (key, _, input) = t.called()
+        assert input.contains("\"kind\":\"Open\"")
+        t.answers(key, "{\"result\":{\"state\":{\"v\":2,\"n\":1},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":$AT_MAIL}")
+        let (key, _, input) = t.called()
+        assert input.contains("\"state\":{\"v\":2,\"n\":1}") && input.contains("\"kind\":\"Input\",\"id\":\"find\",\"text\":\"lunch\"") && t.is_quiet()
+        t.answers(key, "{\"result\":{\"state\":{\"v\":2,\"n\":2},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":${AT_MAIL.replace("\"value\":\"\"", "\"value\":\"lunch\"")}}")
+        assert t.is_quiet() && t.draft() == "lunch"
+        // One that is out of date again and again says so, and doesn't go on forever.
+        t.tap("Reply")
+        t.is_stale(t.called().0)
+        let (key, method, _) = t.called()
+        assert method == "ui_open"
+        t.is_stale(key)
+        assert t.is_quiet() && t.says("This app was updated")
+    }
+}
+
+test "a switch in a list is a circle to tick off, and anywhere else a switch" {
+    let list = "{\"List\":{\"children\":[{\"Toggle\":{\"id\":\"t1\",\"label\":\"Pay rent\",\"on\":false}},{\"Row\":{\"children\":[{\"Toggle\":{\"id\":\"t2\",\"label\":\"Call Lee\",\"on\":true}},{\"Button\":{\"id\":\"b\",\"label\":\"Edit\"}}]}}]}}"
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] {
+            let t = Host.mail(list)
+            t.sized(w, 760)
+            // A ring for each, on the left, and a white check in the one that is done.
+            let rings = t.rounds(RING)
+            assert rings.len() == 2 && rings[0].0 == SIDE + CARD && rings[1].0 == SIDE + CARD && t.has_icon("checkmark", "16777215")
+            assert [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1
+            for x in t.texts() { if x.0 == "Pay rent" || x.0 == "Call Lee" { assert std.f32.abs(x.1 - SIDE - CARD - RING_LEAD) < 0.6 } }
+            assert t.place("Pay rent").3 >= TOUCH && !t.checked("Pay rent") && t.checked("Call Lee")
+            t.tap("Pay rent")
+            assert t.called().2.contains("\"kind\":\"Toggle\",\"id\":\"t1\",\"text\":\"\",\"on\":true")
+        }
+        let t = Host.mail("{\"Col\":{\"children\":[{\"Toggle\":{\"id\":\"t\",\"label\":\"Only unread\",\"on\":true}}]}}")
+        assert t.rounds(RING).is_empty() && !t.icons().any({ x => x.0 == "checkmark" })
+    }
+}
+/// Whether a screen reader says that what is called `label` is on.
+fn Host.checked(t: Host, label: str) -> bool {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let on = p.surface.shell.a11y_nodes.any({ n => std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]) == label && (n.flags & ui.CHECKED) != 0 })
+    std.hot.box_put<Phone>(t.h, move p)
+    on
+}
+/// Every circle that is `size` wide: where it is.
+fn Host.rounds(t: Host, size: f32) -> Vec<(f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let out: Vec<(f32, f32)> = []
+    for q in p.surface.shell.core.fb.quads {
+        let at = std.simd.f32x4.to_array(q.rect)
+        if std.f32.abs(at[2] - size) < 0.1 && std.f32.abs(at[3] - size) < 0.1 && std.simd.f16x4.to_array(q.radii)[0].to_f32() == size / 2.0 { out.push((at[0], at[1])) }
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    out
 }
 
 test "an app that doesn't answer says why, with a way to try again, and one that was left isn't drawn" {

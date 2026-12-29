@@ -213,6 +213,16 @@ test "one sheet has all five agents with their marks, and sets the model and the
     }
 }
 
+test "Back is blue, and the model says its effort only when someone picked one" {
+    provide { ui.WindowHost } {
+        let t = Host.agent()
+        assert t.has_icon("chevron.left", "$BLUE")
+        assert [x.0.clone() for x in t.texts()].any({ x => x == "Opus 5.6" }) && t.says("High")
+        assert t.reads(GENERAL, AT_GENERAL.replace("\"effort\":\"high\"", "\"effort\":\"\""))
+        assert [x.0.clone() for x in t.texts()].any({ x => x == "Opus 5.6" }) && !t.says("High") && ![x.0.clone() for x in t.texts()].any({ x => x.contains("Default") })
+    }
+}
+
 test "a favorite model goes first, and is there after a restart" {
     provide { ui.WindowHost } {
         let t = Host.agent()
@@ -320,7 +330,8 @@ test "a channel without messages has a few to start with, and a tap sends one" {
     provide { ui.WindowHost } {
         let t = Host.agent(channel(""))
         assert t.says("What can I help with?")
-        for s in STARTERS { assert t.shows(s) && t.place(s).3 >= TOUCH }
+        // All as wide, one under the other.
+        for s in STARTERS { assert t.shows(s) && t.place(s).3 >= TOUCH && t.place(s).2 == t.place(STARTERS[0]).2 && t.place(s).0 == t.place(STARTERS[0]).0 }
         t.tap(STARTERS[0])
         assert text_at(t.asks().get_first_view("body") ?? std.json.Value.Null, "text") == STARTERS[0] && !t.shows(STARTERS[1])
         let t = Host.agent()

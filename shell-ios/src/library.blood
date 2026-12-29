@@ -35,27 +35,10 @@ fn kind_of(t: Tile) -> u64 {
 /// Whether one of `words` is in `says`.
 fn says_any(says: str, words: str) -> bool { for word in words.split(" ") { if !word.is_empty() && says.contains(word) { return true } }; false }
 
-/// Each unique app once, keeping the first Group it appears in (in `groups` order, so `You` wins over shared Groups).
-fn World.unique_library(w: World) -> Vec<Tile> {
-    let names = [g.name.clone() for g in w.groups]
-    for t in w.library { if !names.contains(t.from) { names.push(t.from.clone()) } }
-    let seen: Vec<str> = []
-    let out: Vec<Tile> = []
-    for name in names {
-        for t in w.library {
-            if t.from != name || seen.contains(t.id) { continue }
-            seen.push(t.id.clone())
-            out.push(t.clone())
-        }
-    }
-    out
-}
-
-/// Every app once, in groups of what they are for. The name of a Group is never one: a Group can have apps of any kind.
+/// Every app in groups of what they are for. The name of a Group is never one: a Group can have apps of any kind.
 pub fn World.categories(w: World) -> Vec<Category> {
-    let all = w.unique_library()
     let out: Vec<Category> = []
-    for i in 0..KINDS.len { let apps = [t.clone() for t in all if kind_of(t) == i]; if !apps.is_empty() { out.push(Category { name: KINDS[i].0.clone(), apps }) } }
+    for i in 0..KINDS.len { let apps = [t.clone() for t in w.library if kind_of(t) == i]; if !apps.is_empty() { out.push(Category { name: KINDS[i].0.clone(), apps }) } }
     out
 }
 
@@ -83,30 +66,37 @@ fn pods(a: App, mut v: ui.View<Msg>) {
     v.spacer("top", px(1.0), px(8.0))
     for r in 0..(all.len() + 1) / 2 {
         v.row_at("pods", r, ui.Box { w: .Fill, h: .Hug, gap: POD_GAP, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
-            for k in r * 2..std.num.min(r * 2 + 2, all.len()) { v.col_ix(k, ui.Box { w: px(w), h: .Hug, align: .Center }) { mut v => pod(mut v, all[k], w) } }
+            for k in r * 2..std.num.min(r * 2 + 2, all.len()) { v.col_ix(k, ui.Box { w: px(w), h: .Hug, align: .Center }) { mut v => pod(mut v, a.world, all[k], w) } }
         }
     }
 }
 
-fn pod(mut v: ui.View<Msg>, c: Category, w: f32) {
-    let size = (w - POD_PAD * 2.0 - POD_IN) / 2.0
+fn pod(mut v: ui.View<Msg>, w: World, c: Category, wide: f32) {
+    let size = (wide - POD_PAD * 2.0 - POD_IN) / 2.0
     let box = v.style(ui.Style { radius: POD_ROUND, squircle: true, bg: .Some(tone(POD)), border_w: 1.0, border: .Some(rim(v, 0.08, POD)), pad: ui.Insets.all(POD_PAD) })
     let folds = c.apps.len() > POD_APPS
-    v.col("box", ui.Box { style: box, w: px(w), h: px(w), gap: POD_IN }) { mut v =>
+    v.col("box", ui.Box { style: box, w: px(wide), h: px(wide), gap: POD_IN }) { mut v =>
         for r in 0..2u64 {
             v.row_at("r", r, ui.Box { w: .Fill, h: px(size), gap: POD_IN }) { mut v =>
                 for i in r * 2..r * 2 + 2 {
                     if folds && i + 1 == POD_APPS { v.stack("rest", ui.Box { w: px(size), h: px(size) }) { mut v => rest(mut v, c, size) }; continue }
                     if i >= c.apps.len() { continue }
-                    v.stack(c.apps[i].id, ui.Box { w: px(size), h: px(size) }) { mut v =>
-                        press(mut v, tile_name(c.apps[i]), ui.Style { radius: size * ICON_ROUND }, if c.apps[i].available { 0u8 } else { ui.DISABLED }, .OpenApp { id: c.apps[i].id.clone() })
-                        v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.decorative(); app_icon(mut v, "i", c.apps[i], size) } }
+                    let t = c.apps[i]
+                    v.stack("${t.from}/${t.id}", ui.Box { w: px(size), h: px(size) }) { mut v =>
+                        press(mut v, w.labelled(t).name, ui.Style { radius: size * ICON_ROUND }, if t.available { 0u8 } else { ui.DISABLED }, .OpenApp { id: t.id.clone(), group: t.from.clone() })
+                        v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.decorative(); app_icon(mut v, "i", t, size) } }
+                        if w.is_copy(t) { whose_badge(mut v, t.from) }
                     }
                 }
             }
         }
     }
-    v.row("name", ui.Box { w: .Fill, h: px(38.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)), justify: .Center, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "n", c.name, w, T1, up_to(v, 12.0, BAR_MOST), ui.FACE_MEDIUM) }
+    v.row("name", ui.Box { w: .Fill, h: px(38.0 * std.num.clamp(zoom(v), 1.0, BAR_MOST)), justify: .Center, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "n", c.name, wide, T1, up_to(v, 12.0, BAR_MOST), ui.FACE_MEDIUM) }
+}
+/// The first letter of the Group on the corner of an app that another Group has too. The icons have no names here.
+fn whose_badge(mut v: ui.View<Msg>, group: str) {
+    let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(FILL3)), border_w: 2.0, border: .Some(tone(POD)) })
+    v.col("whose", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v => { v.decorative(); v.row("in", ui.Box { style: st, w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", first_letter(group), T1, 11.0 / zoom(v), ui.FACE_BOLD) } } }
 }
 
 /// The next four apps, small, which open the sheet with all of them.
@@ -119,7 +109,7 @@ fn rest(mut v: ui.View<Msg>, c: Category, size: f32) {
         v.decorative()
         for r in 0..2u64 {
             v.row_at("r", r, ui.Box { w: .Fill, h: px(small), gap }) { mut v =>
-                for i in r * 2..r * 2 + 2 { let at = POD_APPS - 1 + i; if at < c.apps.len() { app_icon(mut v, c.apps[at].id, c.apps[at], small) } }
+                for i in r * 2..r * 2 + 2 { let at = POD_APPS - 1 + i; if at < c.apps.len() { app_icon(mut v, "${c.apps[at].from}/${c.apps[at].id}", c.apps[at], small) } }
             }
         }
     }
@@ -136,7 +126,7 @@ fn category_sheet(a: App, mut v: ui.View<Msg>) {
         v.spacer("top", px(1.0), px(8.0))
         for r in 0..(apps.len() + FOLDER_COLUMNS - 1) / FOLDER_COLUMNS {
             v.row_at("r", r, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 5.0) }) { mut v =>
-                for i in r * FOLDER_COLUMNS..std.num.min((r + 1) * FOLDER_COLUMNS, apps.len()) { v.col_ix(i, ui.Box { w: px(w), h: .Hug }) { mut v => app_tile(a, mut v, i, apps[i], w, a.cell().1, false) } }
+                for i in r * FOLDER_COLUMNS..std.num.min((r + 1) * FOLDER_COLUMNS, apps.len()) { v.col_ix(i, ui.Box { w: px(w), h: .Hug }) { mut v => app_tile(a, mut v, i, a.world.labelled(apps[i]), w, a.cell().1, false) } }
             }
         }
     }
@@ -146,7 +136,7 @@ fn category_sheet(a: App, mut v: ui.View<Msg>) {
 
 /// The apps that match, under their first letter. What doesn't start with one is under "#", at the end.
 pub fn World.by_letter(w: World, want: str) -> Vec<(str, Vec<Tile>)> {
-    let found = [(t.name.trim().lower(), t.clone()) for t in w.unique_library() if match_of(want, t.name, t.from) is .Some(_)]
+    let found = [(t.name.trim().lower(), t.clone()) for t in w.library if match_of(want, t.name, t.from) is .Some(_)]
     found.sort_by(|x, y| x.0.cmp(y.0))
     let (out, others): (Vec<(str, Vec<Tile>)>, Vec<Tile>) = ([], [])
     for (low, t) in found {
@@ -167,7 +157,7 @@ fn library_list(a: App, mut v: ui.View<Msg>, w: f32) {
         for (letter, apps) in found {
             v.col("letter-$letter", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: SIDE, top: 14.0, right: SIDE, bottom: 5.0 } }) { mut v => { say(mut v, "t", letter, T1, BODY, ui.FACE_BOLD); rule(mut v, "l", FILL) } }
             for t in apps {
-                list_row(mut v, "app-${t.id}", tile_name(t), t.from, 56.0, .OpenApp { id: t.id.clone() }, if t.available { 0u8 } else { ui.DISABLED }) { mut v =>
+                list_row(mut v, "app-${t.from}-${t.id}", tile_name(t), t.from, 56.0, .OpenApp { id: t.id.clone(), group: t.from.clone() }, if t.available { 0u8 } else { ui.DISABLED }) { mut v =>
                     app_icon(mut v, "i", t, LIST_ICON)
                     v.spacer("gap", px(13.0), px(1.0))
                     named(mut v, tile_name(t), t.from, w - LIST_ICON - 13.0, T2)

@@ -5,7 +5,7 @@ namespace one.shell_ios
 /// Everything that can be opened, by a name for it.
 fn pages() -> Vec<str> {
     ["home", "home-2", "library", "library-many", "library-list", "category", "family", "locked", "edit", "edit-new", "add", "add-dock", "search", "found", "agent", "steps", "channels", "new-channel", "rename", "setup", "models", "approval", "question", "secret"
-     "settings", "plugins", "plugin", "preview", "devices", "device", "secrets", "secret-new", "secret-set", "defaults", "groups", "connect", "networks", "server", "app", "welcome", "connecting", "offline"]
+     "settings", "plugins", "plugin", "preview", "devices", "revoked", "device", "allow", "secrets", "secret-new", "secret-set", "defaults", "groups", "connect", "networks", "server", "app", "welcome", "connecting", "offline"]
 }
 /// The phone with `page` open, `w` wide and with text of this size.
 fn Host.at(page: str, w: i32, scale: str) -> Host needs { ui.WindowHost } {
@@ -26,11 +26,12 @@ fn Host.at(page: str, w: i32, scale: str) -> Host needs { ui.WindowHost } {
         "setup" => [.Open { sheet: .Setup }], "models" => [.Pick { slot: .Model }]
         "settings" | "networks" => [.Go { place: .Settings, id: "" }], "server" => [.Go { place: .Settings, id: "" }, .Open { sheet: .Server }], "plugins" => [.Go { place: .Plugins, id: "" }, .Fold { key: CORE_KEY }]
         "plugin" => [.Go { place: .Plugin, id: "PTC/ptc/claims" }], "preview" => [.Go { place: .Plugin, id: "You/sam/personal" }]
-        "devices" => [.Go { place: .Devices, id: "" }], "device" => [.Go { place: .Device, id: "mac" }], "secrets" => [.Go { place: .Secrets, id: "" }, .Fold { key: ADVANCED }]
+        "devices" | "revoked" => [.Go { place: .Devices, id: "" }], "allow" => [.AllowOnMac { ask: MacAsk { what: "Full Disk Access", mac: "Sam's MacBook Air in the studio", key: "You/one/tasks:today/medium" } }], "device" => [.Go { place: .Device, id: "mac" }], "secrets" => [.Go { place: .Secrets, id: "" }, .Fold { key: ADVANCED }]
         "secret-new" => [.Go { place: .Secrets, id: "" }, .OpenSecret { key: "PTC/ptc/claims/bank_key" }], "secret-set" => [.Go { place: .Secrets, id: "" }, .OpenSecret { key: "You/sam/personal/stripe_key" }], "defaults" => [.Go { place: .Defaults, id: "" }]
-        "groups" => [.Go { place: .Groups, id: "" }], "connect" => [.Go { place: .Connect, id: "" }], "app" => [.OpenApp { id: MAIL }], _ => []
+        "groups" => [.Go { place: .Groups, id: "" }], "connect" => [.Go { place: .Connect, id: "" }], "app" => [.OpenApp { id: MAIL, group: "You" }], _ => []
     }
     for m in steps { t.update(m.clone()); t.frame() }
+    if page == "revoked" { assert t.world("{\"host\":{\"device_id\":\"phone\",\"device_status\":\"revoked\"}}") && t.shows("Request access again") }
     if page == "found" { t.write("cl"); t.frame() }
     if page == "networks" { assert t.world("{\"host\":{\"networks\":[{\"server\":\"$SERVER\",\"name\":\"Home base\",\"active\":true},{\"server\":\"https://two.example.com\",\"name\":\"Work\",\"active\":false}]}}") }
     if page == "app" { t.answers(t.called().0, "{\"result\":{}}"); t.answers(t.called().0, "{\"result\":$AT_MAIL}") }

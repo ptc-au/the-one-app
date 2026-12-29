@@ -57,7 +57,7 @@ fn profile(a: App, mut v: ui.View<Msg>, w: f32) {
     let face = v.style(ui.Style { radius: 26.0, gradient: .Some(ui.Gradient { from: mix(0xffffff, 0.3, 0x6E6E78), to: tone(0x6E6E78), vertical: true }) })
     v.row("profile", ui.Box { w: .Fill, h: tall(v, 76.0), gap: 13.0, align: .Center }) { mut v =>
         v.row("face", ui.Box { style: face, w: px(52.0), h: px(52.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", first_letter(name), 0xffffff, 24.0 / zoom(v), ui.FACE_SEMIBOLD) }
-        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, w - 65.0, T1, 19.0, ui.FACE_SEMIBOLD); line(mut v, "u", plain_address(a.server), w - 65.0, T2, 14.0) } }
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, w - 65.0, T1, 19.0, ui.FACE_SEMIBOLD); line(mut v, "u", host_name(a.server), w - 65.0, T2, 14.0) } }
     }
 }
 
@@ -113,30 +113,56 @@ fn groups(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     v.scroll("groups", page(a)) { mut v =>
         if !a.has(GROUPS) { waiting(a, mut v, GROUPS); return }
-        if a.world.all_groups.is_empty() { none_yet(mut v, "No Groups yet") }
-        for g in a.world.all_groups {
-            v.spacer("gap-${g.id}", px(1.0), px(12.0))
-            let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 6.0) })
-            v.col("group-${g.id}", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-                let w = w - CARD * 2.0
-                v.row("n", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
-                    line(mut v, "n", g.name, w - (if g.read_only { v.measure_text("Read only", font(v, 14.0)) + 30.0 } else { 0.0 }), T1, BODY, ui.FACE_SEMIBOLD)
-                    v.space()
-                    if g.read_only { icon(mut v, "l", "lock.fill", 12.0, T2); say(mut v, "w", "Read only", T2, 14.0) }
-                }
-                for i in 0..g.members.len() {
-                    rule(mut v, "r$i", FILL)
-                    let m = g.members[i]
-                    v.row("person-$i", ui.Box { w: .Fill, h: tall(v, 44.0), gap: 8.0, align: .Center }) { mut v =>
-                        line(mut v, "n", m.name, w - 8.0 - v.measure_text(plain_words(m.role), font(v, 14.0)), T1, 15.0)
-                        v.space()
-                        if !m.role.is_empty() { say(mut v, "r", plain_words(m.role), T2, 14.0) }
-                    }
-                }
-            }
+        if a.world.all_groups.is_empty() { none_yet(mut v, "No Groups yet"); return }
+        v.spacer("top", px(1.0), px(12.0))
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 2.0) })
+        v.col("groups", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            let all = a.world.groups_in_order()
+            for i in 0..all.len() { if i > 0 { rule(mut v, "r$i", FILL) }; group_row(a, mut v, all[i], w - CARD * 2.0) }
         }
     }
 }
+/// In the order of the menu on Home, and the ones without a Home after those.
+fn World.groups_in_order(w: World) -> Vec<FullGroup> {
+    let out: Vec<FullGroup> = []
+    for g in w.groups { for x in w.all_groups { if x.name == g.name { out.push(x.clone()) } } }
+    for x in w.all_groups { if !out.any({ y => y.id == x.id }) { out.push(x.clone()) } }
+    out
+}
+/// A Group: how many are in it, what it has, and what this person is there. A tap shows who else is in it.
+fn group_row(a: App, mut v: ui.View<Msg>, g: FullGroup, w: f32) {
+    let role = match g.members.find_index({ m => m.id == a.world.user_id }) { .Some(i) => plain_words(g.members[i].role), .None => "" }
+    let under = std.text.join([counted(g.members.len(), "member"), counted(g.plugins, "Plugin"), if g.has_home { "Home Screen" } else { "No Home Screen" }], " · ")
+    let (key, more) = ("group-${g.id}", g.members.any({ m => m.id != a.world.user_id }))
+    let open = more && a.unfolded.contains(key)
+    let flags = if more { 0u8 } else { ui.DISABLED }
+    v.stack(key, ui.Box { w: .Fill, h: .Hug, min_h: 64.0 }) { mut v =>
+        if more { press(mut v, g.name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, flags, .Fold { key: key.clone() }); v.describe(flags, std.text.join([x.clone() for x in [role.clone(), if g.read_only { "Read only" } else { "" }, under.clone(), if open { "Expanded" } else { "Collapsed" }] if !x.is_empty()], ", ")) }
+        v.row("face", ui.Box { w: .Fill, h: .Hug, min_h: 64.0, align: .Center }) { mut v =>
+            if more { v.decorative() }
+            let end = v.measure_text(role, font(v, 14.0)) + 30.0
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v => { line(mut v, "n", g.name, w - end - 18.0, T1, BODY, ui.FACE_SEMIBOLD); if g.read_only { icon(mut v, "l", "lock.fill", 11.0, EDGE) } } }
+                prose(mut v, "u", under, w - end, T2, 14.0)
+            }
+            say(mut v, "r", role, T2, 14.0)
+            v.spacer("gap", px(8.0), px(1.0))
+            if more { icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 12.0, EDGE) } else { v.spacer("c", px(12.0), px(1.0)) }
+        }
+    }
+    if !open { return }
+    for i in 0..g.members.len() {
+        let m = g.members[i]
+        let word = plain_words(m.role)
+        v.row("person-${g.id}-$i", ui.Box { w: .Fill, h: tall(v, 40.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+            line(mut v, "n", if m.name.contains("@") { m.name.clone() } else { capital(m.name) }, w - 42.0 - v.measure_text(word, font(v, 14.0)), T1, 15.0)
+            v.space()
+            say(mut v, "r", word, T2, 14.0)
+        }
+    }
+    v.spacer("end-${g.id}", px(1.0), px(8.0))
+}
+fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
 // --- Accounts & Secrets ---
 
@@ -185,6 +211,15 @@ const ADVANCED: str = "advanced"
 fn App.plugin_name(a: App, path: str) -> str { for p in a.world.plugins { if "${p.owner}/${p.repo}" == path { return p.name.clone() } }; path.clone() }
 fn App.used_by(a: App, s: Saved) -> str { "${s.group} · ${a.plugin_name(s.plugin)}" }
 
+/// Where the row of the Google account is, whose menu hangs from it.
+const GOOGLE_SLOT: u32 = 5
+/// What can be done with the account that is connected.
+fn App.google_menu(mut a: App, from: ui.Rect) {
+    let own = a.world.secrets.find_index({ s => s.kind == "oauth" && s.there && is_google(s.name) })
+    let items: Vec<Item> = [Item { label: "Use another account", symbol: "arrow.triangle.2.circlepath", msg: .ConnectGoogle }]
+    if own is .Some(i) { items.push(Item { label: "Disconnect", symbol: "minus.circle", msg: .Forget { key: a.world.secrets[i].key() }, danger: true }) }
+    a.menu("Google", .None, items, .None, .Some(from))
+}
 /// This person's Google account, which signs in with Safari.
 fn google_row(a: App, mut v: ui.View<Msg>, w: f32) {
     let saved = a.world.secrets.find_index({ s => s.kind == "oauth" && s.there && is_google(s.name) })
@@ -192,11 +227,11 @@ fn google_row(a: App, mut v: ui.View<Msg>, w: f32) {
     let who = if !a.world.google_as.is_empty() { a.world.google_as.clone() } else { match saved { .Some(i) => a.world.secrets[i].account.clone(), .None => "" } }
     let opens = a.doing(GOOGLE_KEY)
     let word = if opens { "Opening Safari…" } else if on { "Connected" } else { "Connect" }
-    account_row(mut v, "google", "Google", if on { who } else { "Gmail and Calendar" }, word, if opens { T2 } else if on { GOOD } else { BLUE }, ("envelope.fill", 0x0A7AFF), !opens, w, if on { .GoogleMenu } else { .ConnectGoogle })
+    account_row(mut v, "google", "Google", if on { who } else { "Gmail and Calendar" }, word, if opens { T2 } else if on { GOOD } else { BLUE }, ("envelope.fill", 0x0A7AFF), !opens, w, if on { .GoogleMenu } else { .ConnectGoogle }, GOOGLE_SLOT)
 }
 
-/// A row that says how one stands and can be pressed. One with a `tile` has that at its start.
-fn account_row(mut v: ui.View<Msg>, key: str, name: str, under: str, word: str, rgb: u32, tile: (str, u32), on: bool, w: f32, move msg: Msg) {
+/// A row that says how one stands and can be pressed. One with a `tile` has that at its start, and one with a `slot` says where it is.
+fn account_row(mut v: ui.View<Msg>, key: str, name: str, under: str, word: str, rgb: u32, tile: (str, u32), on: bool, w: f32, move msg: Msg, slot: u32 = 0) {
     let lead = if tile.0.is_empty() { 0.0 } else { TILE_LEAD }
     let end = v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)) + 32.0
     // The largest text has the word on a line of its own.
@@ -205,6 +240,7 @@ fn account_row(mut v: ui.View<Msg>, key: str, name: str, under: str, word: str, 
     let room = if beside { w - lead - end } else { w - lead - 24.0 }
     v.stack(key, ui.Box { w: .Fill, h: tall(v, if below.is_empty() { 54.0 } else { 62.0 }) }) { mut v =>
         let flags = if on { 0u8 } else { ui.DISABLED }
+        if slot != 0 { v.surface("at", slot, .Fill, .Fill) }
         press(mut v, name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, flags, move msg)
         v.describe(flags, if under.is_empty() { word.clone() } else { "$word, $under" })
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
@@ -303,6 +339,8 @@ fn this_phone(a: App, mut v: ui.View<Msg>, w: f32) {
             if !a.own.fingerprint.is_empty() { rule(mut v, "r", FILL); fact(mut v, "Fingerprint", a.own.fingerprint, w - CARD * 2.0, ui.FACE_MONO) }
         }
     }
+    if status != "revoked" { return }
+    v.row("again", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: 4.0 } }) { mut v => v.row("in", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Request access again", .Accent, .RequestAccess, a.link == .Live) } }
 }
 
 /// The page of a device: how it does, what it is, and what its owner can do with it.

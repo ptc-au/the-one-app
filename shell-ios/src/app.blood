@@ -4,11 +4,11 @@ namespace one.shell_ios
 
 /// What can fill the screen. `Root` is Home, and everything else opens over it.
 @derive(Copy, Eq, Show) pub enum Place { Root, Agent, App, Settings, Plugins, Plugin, Devices, Device, Connect, Secrets, Defaults, Groups }
-/// `id` says which channel, app, Plugin or device.
-pub struct Spot { place: Place, id: str = "" }
+/// `id` says which channel, app, Plugin or device, and `group` whose data an app shows.
+pub struct Spot { place: Place, id: str = "", group: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Value, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret, Allow }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
 /// Something with a list of choices.
@@ -17,8 +17,8 @@ pub struct Spot { place: Place, id: str = "" }
 pub enum Msg {
     /// Opens a page over the one that is open.
     Go { place: Place, id: str }
-    /// Opens an app: its own screen, or its website when that is all it is.
-    OpenApp { id: str }
+    /// Opens an app as `group` has it: its own screen, or its website when that is all it is.
+    OpenApp { id: str, group: str }
     /// Opens a channel in Agent, or the last one with an empty id.
     OpenChannel { id: str }
     /// Opens the menu of the Groups that have a Home, or shows the one of `name`.
@@ -133,11 +133,16 @@ pub enum Msg {
     Approve { device: str }
     Revoke { device: str }
     RevokeNow { device: str }
+    /// Asks to be let in again with this phone, after it was revoked.
+    RequestAccess
     /// A button on a widget.
-    Act { widget: str, action: str }
+    Act { t: Tile, action: str }
     /// Opens the app that a widget is of, or asks for it again after it failed.
     OpenWidget { t: Tile }
     RetryFace { key: str }
+    /// Shows how to allow on a Mac what a widget needs, and asks for the widget again once someone did.
+    AllowOnMac { ask: MacAsk }
+    Allowed
     /// What someone did on the screen of an app.
     Press { id: str }
     Toggle { id: str, on: bool }
@@ -174,6 +179,8 @@ pub const NETWORK_URL: str = "one-ios:network:"
 /// Opens Google's page to sign in, in Safari, because Google refuses one inside an app. Once the page is open, or can't be,
 /// `{"host":{"google":true}}` comes back.
 pub const GOOGLE_URL: str = "one-ios:google"
+/// This phone was revoked, and the server never takes a revoked key again: it makes new ones and asks to be let in with those.
+pub const RENEW_URL: str = "one-ios:renew"
 pub const RECONNECT_URL: str = "one-ios:reconnect"
 pub const SIGN_OUT_URL: str = "one-ios:sign-out"
 /// Followed by `{"n":1,"title":"..","message":"..","button":"..","danger":true}`: a question before something that is
@@ -260,6 +267,8 @@ pub struct App {
     page: u64 = 0
     page_x: f32 = 0.0
     page_goes: bool = false
+    /// The menu of something on Home, or of the Google account, that opens then too.
+    hanging: Option<Hung> = Option.None
     /// The menu of the Groups opens once this event is done; see `Phone.event`.
     picking_group: bool = false
     /// The search over Home is open.
@@ -274,8 +283,12 @@ pub struct App {
     to_dock: bool = false
     /// What was asked to be saved as Home, until the server has it.
     saved_home: Option<Editing> = Option.None
-    /// What the widgets show, by "id/size".
+    /// What the widgets show, by `face_key`.
     faces: Map<str, Face> = Map.new<str, Face>()
+    /// What the open sheet says to allow on a Mac.
+    allowing: Option<MacAsk> = Option.None
+    /// Google's page is open in Safari, so the widgets that need the account are asked for again after that.
+    at_google: bool = false
     /// The screen of the app that is open.
     screen: Option<Screen> = Option.None
     /// Every network this phone is signed in to, or none when the host doesn't say.
@@ -424,7 +437,7 @@ pub fn App.restore(saved: str) -> App {
     let v = try { std.json.Value.parse(saved)? } catch { std.json.Bad { .. } => return App {} }
     let a = App {
         server: text_at(v, "server"), group: text_at(v, "group"), last: text_at(v, "channel"), driver: text_at(v, "driver"), mode: mode_of(text_at(v, "mode"))
-        trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id") })
+        trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id"), group: text_at(x, "group") })
         // The app closed before it heard whether these arrived.
         pending: each(v, "pending", |p| Pending {
             client: text_at(p, "client"), channel: text_at(p, "channel"), text: text_at(p, "text"), after: text_at(p, "after"), since: number_at(p, "since") ?? 0, unsure: true
@@ -435,7 +448,7 @@ pub fn App.restore(saved: str) -> App {
     }
     a.trail.retain(|s| s.place != .Root)
     if a.here() == .Agent { a.channel = a.here_id() }
-    if a.here() == .App { a.open_screen(a.here_id()) }
+    if a.here() == .App { a.open_screen(a.here_id(), a.here_group()) }
     for d in each(v, "drafts", |d| (text_at(d, "id"), text_at(d, "text"))) { a.drafts.insert(d.0.clone(), d.1.clone()) }
     a
 }
@@ -446,7 +459,7 @@ fn place_named(s: str) -> Place { for i in 0..PLACES.len { if PLACES[i].1 == s {
 
 /// What survives a restart: where the person was, what they typed and the models they like. Secrets and the token are never in here.
 pub fn App.saved(a: App) -> str {
-    let trail = ["{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)}}" for s in a.trail]
+    let trail = ["{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)},\"group\":${quoted(s.group)}}" for s in a.trail]
     let drafts: Vec<str> = []
     a.drafts.for_each(|id, text| { if !text.is_empty() { drafts.push("{\"id\":${quoted(id)},\"text\":${quoted(text)}}") } })
     let pending = ["{\"client\":${quoted(p.client)},\"channel\":${quoted(p.channel)},\"text\":${quoted(p.text)},\"after\":${quoted(p.after)},\"since\":${p.since}}" for p in a.pending]
@@ -498,7 +511,8 @@ fn App.why_not(a: App, path: str) -> str { a.failed.get_cloned(path) ?? "" }
 ///   read        what one of `App.reads` gave, as `{"path":"..","json":{..}}`, or with `error` when that failed
 ///   cached      the same from last time, to show until the server answers
 ///   answer      what came of a request in `App.actions`, as `{"key":"..","ok":true,"json":{..}}`. Without `ok` there is an `error`,
-///               and `unknown` when no answer came, so it may have arrived.
+///               and `unknown` when no answer came, so it may have arrived. With the error can come its `code`, a `fix`, and the `home`
+///               that is there now when an edit was of an older one.
 ///   server      the address in use
 ///   signed_in   whether there is a token for it
 ///   networks    every network this phone is signed in to, as `[{"server":"..","name":"..","active":true}]`
@@ -592,7 +606,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
         if at >= 0 && at.to_u64() < choices.len() { a.update(choices[at.to_u64()].clone()) }
     }
     if host.get_first_view("invite") is .Some(got) { a.saw_invite(got) }
-    if flag_at(host, "google") { let _ = a.acts.remove(GOOGLE_KEY) }
+    if flag_at(host, "google") { let _ = a.acts.remove(GOOGLE_KEY); a.at_google = notice.is_empty() }
     if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unpull() }
@@ -620,7 +634,10 @@ fn App.take_read(mut a: App, got: std.json.Value, live: bool) {
     } catch { Failure { message } => { a.failed.insert(base, message); return } }
     let _ = a.failed.remove(base)
     let _ = a.seen.insert(base.clone())
-    if live && base == SNAPSHOT { a.went_live() }
+    if live && base == SNAPSHOT {
+        a.went_live()
+        if a.at_google && a.world.google { a.at_google = false; a.retry_faces() }
+    }
     if live && base == CHANNELS { a.only_known() }
     if live && base != SNAPSHOT && base != HOME && base.starts_with("$CHANNELS/") { a.deliver(text_at(json, "id")) }
     a.settle()
@@ -654,6 +671,13 @@ fn App.not_in(mut a: App, why: str) {
 /// An address without what goes without saying.
 fn plain_address(server: str) -> str { if server.starts_with("https://") { server["https://".len()..server.len()].clone() } else { server.clone() } }
 
+/// Only the name of the server, without how to reach it there.
+fn host_name(server: str) -> str {
+    let there = server.split("://")
+    let name = there[there.len() - 1].split("/")[0].clone()
+    if name.starts_with("[") { name } else { name.split(":")[0].clone() }
+}
+
 /// Another server's things, or another person's, must not stay on screen.
 fn App.forget(mut a: App) {
     a.world = World {}
@@ -666,6 +690,8 @@ fn App.forget(mut a: App) {
     a.editing = .None
     a.saved_home = .None
     a.faces = Map.new<str, Face>()
+    a.allowing = .None
+    a.at_google = false
     a.screen = .None
     a.look = .None
     a.pull = ""
@@ -693,7 +719,7 @@ fn App.forget(mut a: App) {
     a.notice = ""
     a.value = ""
     a.value_for = ""
-    if a.sheet == .Secret { a.sheet = .Closed }
+    if a.sheet == .Secret || a.sheet == .Allow { a.sheet = .Closed }
 }
 
 /// What came of something the server was asked.
@@ -704,8 +730,10 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
     let at = key.find("/") ?? key.len()
     let (what, rest): (str, str) = (key[0..at].clone(), if at < key.len() { key[at + 1..key.len()].clone() } else { "" })
     if what == "face" { a.take_face(rest, ok, why, if ok { json } else { got.clone() }); return }
-    if what == "screen" { a.take_drawn(rest, ok, why, json); return }
+    if what == "screen" { a.take_drawn(rest, ok, why, text_at(got, "code"), json); return }
     if !ok {
+        let home = got.get_first_view("home")
+        if what == "home" && text_at(got, "code") == STALE_HOME && home is .Some(there) { a.tell(why, .App); a.take_newer_home(there); return }
         // Whether that message arrived is for the next read of the channel to say.
         if !(what == "send" && unknown) { a.tell(if why.is_empty() { "Couldn't reach the server" } else { why }, if ["send", "approve", "answer", "stop", "set", "name", "secret", "undo"].any({ x => x == what }) { .Channel } else { .App }) }
         a.take_back(what, rest, unknown)
@@ -731,7 +759,7 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
             if found { a.look = .Some(Look { plugin: rest.clone(), branch: text_at(json, "branch"), commit: text_at(json, "commit"), home }) } else { a.tell("Couldn't read the preview", .App) }
         }
         "merge" => { a.look = .None; a.pull = ""; a.urls.push(REREAD_URL.clone()) }
-        "tap" => a.stale_face(rest.split("//")[0])
+        "tap" => a.stale_faces(rest.split("//")[0])
         _ => ()
     }
 }
@@ -877,19 +905,20 @@ fn App.find_channel(mut a: App) {
 pub fn App.here(a: App) -> Place { if a.trail.is_empty() { .Root } else { a.trail[a.trail.len() - 1].place } }
 
 pub fn App.here_id(a: App) -> str { if a.trail.is_empty() { "" } else { a.trail[a.trail.len() - 1].id.clone() } }
+fn App.here_group(a: App) -> str { if a.trail.is_empty() { "" } else { a.trail[a.trail.len() - 1].group.clone() } }
 
 /// Whether there is anything to go back from: a sheet, a page over Home, or the search. The pages of Home itself, and the App Library,
 /// are turned with a finger instead; see `Phone.on_pages`.
 pub fn App.deep(a: App) -> bool { a.sheet != .Closed || !a.trail.is_empty() || a.searching }
 
-fn App.go(mut a: App, place: Place, id: str) {
+fn App.go(mut a: App, place: Place, id: str, group: str = "") {
     a.typing = .Nothing
     a.sheet = .Closed
     a.searching = false
     a.search = ""
     a.editing = .None
     if place == .Root { a.trail = [] }
-    else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
+    else if a.here() != place || a.here_id() != id || a.here_group() != group { a.trail.push(Spot { place, id: id.clone(), group: group.clone() }) }
     if place == .Plugin { a.look = .None; a.pull = "" }
     a.arrive()
 }
@@ -899,8 +928,8 @@ fn App.arrive(mut a: App) {
     if a.topic == .App { a.notice = "" }
     a.open_channel(if a.here() == .Agent { a.here_id() } else { "" })
     if a.here() == .Agent && a.channel.is_empty() { a.find_channel() }
-    let open = match a.screen { .Some(s) => s.id.clone(), .None => "" }
-    if a.here() != .App { a.screen = .None } else if open != a.here_id() { a.open_screen(a.here_id()) }
+    let open = match a.screen { .Some(s) => s.id == a.here_id() && s.group == a.here_group(), .None => false }
+    if a.here() != .App { a.screen = .None } else if !open { a.open_screen(a.here_id(), a.here_group()) }
 }
 
 fn App.back(mut a: App) {
@@ -1137,10 +1166,10 @@ pub fn App.update(mut a: App, move msg: Msg) {
     if !(msg is .Copy { .. }) { a.copied = "" }
     match move msg {
         .Go { place, id } => a.go(place, id)
-        .OpenApp { id } => {
+        .OpenApp { id, group } => {
             if a.sheet == .Category { a.sheet = .Closed }
-            let .Some(t) = a.world.app(id) else { a.tell("This app isn't here any more", .App); return }
-            if t.url.is_empty() { a.go(.App, id); return }
+            let .Some(t) = a.world.app(id, group) else { a.tell("This app isn't here any more", .App); return }
+            if t.url.is_empty() { a.go(.App, id, t.from); return }
             if a.reachable() { a.urls.push("$PAGE_URL{\"url\":${quoted(t.url)},\"name\":${quoted(t.name)},\"group\":${quoted(if t.from.is_empty() { a.group.clone() } else { t.from.clone() })}}") }
         }
         .OpenChannel { id } => if id.is_empty() { a.go(.Agent, "") } else { a.show_channel(id) }
@@ -1169,8 +1198,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .MoveTile { at, to } => a.move_tile(at, to)
         .MoveDock { at, to } => a.move_dock(at, to)
         .SizeTile { at, size } => a.size_tile(at, size)
-        .TileMenu { at } => a.tile_menu(at)
-        .DockMenu { at } => a.dock_menu(at)
+        .TileMenu { at } => a.hanging = .Some(.Tile { at })
+        .DockMenu { at } => a.hanging = .Some(.Dock { at })
         .SwitchNetwork { server } => {
             a.sheet = .Closed
             if server != a.server { a.urls.push("$NETWORK_URL{\"op\":\"switch\",\"server\":${quoted(server)}}") }
@@ -1271,12 +1300,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let _ = a.act("merge/${p.key()}", "POST", "$PLUGINS/merge", "{\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(k.branch)},\"commit\":${quoted(k.commit)},\"title\":${quoted(pull.title)},\"number\":${quoted(pull.number)}}")
         }
         .ConnectGoogle => if !a.doing(GOOGLE_KEY) && a.reachable() { let _ = a.acts.insert(GOOGLE_KEY.clone()); a.urls.push(GOOGLE_URL.clone()) }
-        .GoogleMenu => {
-            let own = a.world.secrets.find_index({ s => s.kind == "oauth" && s.there && is_google(s.name) })
-            let items: Vec<Item> = [Item { label: "Use another account", symbol: "arrow.triangle.2.circlepath", msg: .ConnectGoogle }]
-            if own is .Some(i) { items.push(Item { label: "Disconnect", symbol: "minus.circle", msg: .Forget { key: a.world.secrets[i].key() }, danger: true }) }
-            a.menu("Google", .None, items)
-        }
+        .GoogleMenu => a.hanging = .Some(.Google)
         .OpenSecret { key } => if a.world.secrets.any({ s => s.key() == key }) { a.open_sheet(.Secret); a.value_for = key; a.value = "" }
         .SaveValue => a.save_value()
         .Forget { key } => if a.world.secrets.find_index({ s => s.key() == key }) is .Some(i) { a.ask("Remove '${secret_name(a.world.secrets[i])}'?", "What uses it has to ask again.", "Remove", .ForgetNow { key }) }
@@ -1291,14 +1315,20 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.ask("Revoke '${a.world.device_name(device)}'?", "It will need to be set up again to connect.", "Revoke", .RevokeNow { device })
         }
         .RevokeNow { device } => { let _ = a.act_core("grant/$device", "grant.revoke", device, "") }
+        .RequestAccess => if a.reachable() { a.urls.push(RENEW_URL.clone()) }
         .OpenWidget { t } => a.open_widget(t)
         .RetryFace { key } => if a.reachable() { a.retry_face(key) }
+        .AllowOnMac { ask } => { a.open_sheet(.Allow); a.allowing = .Some(ask) }
+        .Allowed => {
+            a.sheet = .Closed
+            if std.mem.replace(mut a.allowing, Option<MacAsk>.None) is .Some(ask) { a.update(.RetryFace { key: ask.key.clone() }) }
+        }
         // A web address on a widget opens in Safari, and the Plugin does everything else.
-        .Act { widget, action } => if action.starts_with("open:https://") { a.urls.push(action["open:".len()..action.len()].clone()) } else { let _ = a.act("tap/$widget//$action", "POST", call_path(widget), "{\"widget\":${quoted(widget)},\"method\":\"press\",\"input\":{\"action\":${quoted(action)}}}") }
+        .Act { t, action } => if action.starts_with("open:https://") { a.urls.push(action["open:".len()..action.len()].clone()) } else { let _ = a.act(tap_key(t, action), "POST", call_path(t.id), call_body(t.from, "widget", t.id, "press", "{\"action\":${quoted(action)}}")) }
         .Press { id } => a.screen_event("Press", id, "", false)
         .Toggle { id, on } => a.screen_event("Toggle", id, "", on)
         .TypeIn { id } => { a.on_screen { mut s => s.field = id.clone() }; a.typing = .Input }
-        .Again => a.open_screen(a.here_id())
+        .Again => a.open_screen(a.here_id(), a.here_group())
         .Configure => { if a.outside() { a.typing = .Server } else { a.open_sheet(.Server) } }
         .SignIn => a.sign_in()
         .JoinOff => { a.joining = .None; a.trouble = ""; a.typing = .Token }
@@ -1312,6 +1342,8 @@ const GOOGLE_KEY: str = "google"
 
 /// Where the code of a Plugin is called, by the id of one of its apps or widgets, such as "ptc/claims:claims".
 fn call_path(id: str) -> str { "$PLUGINS/${id.split(":")[0]}/call" }
+/// What goes with every such call. `kind` is "app" or "widget", and `group` is the Group whose data it is about.
+fn call_body(group: str, kind: str, id: str, method: str, input: str) -> str { "{\"group\":${quoted(group)},\"$kind\":${quoted(id)},\"method\":${quoted(method)},\"input\":$input}" }
 
 fn App.act_core(mut a: App, key: str, action: str, id: str, rest: str) -> bool { a.act(key, "POST", ACTION, shell_body(action, id, rest)) }
 
