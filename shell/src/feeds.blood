@@ -25,6 +25,7 @@ const MERGE: str = "merge"
 const PIN: str = "pin:"
 const FORGET: str = "forget"
 const SET: str = "set-secret"
+const GOOGLE_STATE: str = "google"
 
 /// When something was last asked, and how that went. `news` is that it has to be asked again.
 pub struct Asked { key: str, at: u64 = 0, every: u64 = 0, out: bool = false, news: bool = true, had: bool = false, problem: str = "" }
@@ -53,6 +54,8 @@ pub struct Feeds {
     /// The open pull requests of that Plugin.
     pulls: Vec<Pull> = []
     secrets: Vec<Secret> = []
+    /// Whether this network has the OAuth client that Google needs before anyone can sign in. Nothing until Core said something about it.
+    google: Option<bool> = .None
 }
 
 /// An answer that never came is given up after this long.
@@ -120,7 +123,11 @@ pub fn App.feeds_due(mut a: App) {
                         if a.feeds.plug.look is .Some(x) { a.want_widgets([y.clone() for y in x.home.pages if y.group == p.group]) }
                     }
                 }
-                .Accounts => a.get_feed(VAULT, "/api/vault/status", 15_000)
+                .Accounts => {
+                    a.get_feed(VAULT, "/api/vault/status", 15_000)
+                    // Core has no other way to say whether Google is set up. The address to sign in at isn't used here.
+                    if a.feeds.google != .Some(true) && !a.world.things.any({ t => t.oauth is .Some(_) }) { a.get_feed(GOOGLE_STATE, "/api/oauth/google/start", 30_000) }
+                }
                 _ => ()
             }
             .BloodUi { key } => a.step_screen(key)
@@ -145,6 +152,11 @@ pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
         k if k == PREVIEW => a.previewed(ok, problem, v, text)
         k if k == MERGE => a.merged(ok, problem, v)
         k if k == SET => a.secret_set(problem)
+        k if k == GOOGLE_STATE => {
+            if ok { a.google_set_up() } else if fix_in(text) == "setup_google" { a.feeds.google = .Some(false) }
+            // Not being set up is an answer too, so there is no hurry to ask again.
+            if status != 0 && a.feeds.ix(key) is .Some(i) { a.feeds.asked[i].problem = "" }
+        }
         k if k == FORGET => { a.feeds.stale(VAULT); if ok { a.say_done("Revoked") } else { a.notice = problem } }
         _ => {
             if key.starts_with(CHANNEL_FEED) { if ok { a.took_channel(rest_of(key, CHANNEL_FEED), v) } }

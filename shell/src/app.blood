@@ -78,6 +78,8 @@ pub enum Msg {
     /// Signing a Google account in, and the OAuth client it needs for that.
     GoogleSignIn { thing: str }
     GoogleSave { thing: str }
+    /// Opens the form for that client in Settings.
+    GoogleSetup
     GoogleClient { thing: str, text: str }
     GoogleSecret { thing: str, ev: ui.InputEvent }
     /// Starts the shell of a terminal on another computer once more.
@@ -1050,7 +1052,7 @@ pub fn App.tend(mut a: App) {
     a.read_files()
     a.finished.retain({ id => !shown.contains(ViewRef.Chat { thread: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
-    if !a.google.secret.text.is_empty() && !shown.contains(ViewRef.Unit { thing: a.google.thing.clone() }) { a.google.secret = Edit {} }
+    if !a.google.secret.text.is_empty() && !shown.contains(ViewRef.Unit { thing: a.google.thing.clone() }) && !(a.part == .Accounts && shown.contains(ViewRef.Settings)) { a.google.secret = Edit {} }
     if a.google.waits && a.world.thing_ix(a.google.thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected && !a.google.again { a.google.waits = false }
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
     if a.menu is .Some(m) && a.areas[a.at].pane(m.group) is .None { a.menu = .None }
@@ -1401,6 +1403,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TermAgain { id } => a.reopen_far(id)
         .GoogleSignIn { thing } => a.google_start(thing)
         .GoogleSave { thing } => a.google_client(thing)
+        .GoogleSetup => { if !a.opened.contains(GOOGLE_CLIENT) { a.opened.push(GOOGLE_CLIENT.clone()) }; a.menu = .None; a.part = .Accounts; a.part_at = ""; a.go_way(.Settings) }
         .GoogleClient { thing, text } => { let form = a.google_form(thing); a.google = GoogleForm { client: text, problem: "", ..form } }
         .GoogleSecret { thing, ev } => a.edit(.GoogleSecret { thing }, move ev, mut cmds)
         .PickTab { group, tab } => { a.menu = .None; a.areas[a.at].activate(group, tab); a.focus_box(mut cmds) }

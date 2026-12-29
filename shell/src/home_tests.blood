@@ -311,12 +311,12 @@ test "a widget that can't show says why in a few words, by the codes that Core g
     with_mac(mut a)
     let ask = [
         ("Connect your Google account in Settings", "connect_google", "Google isn't connected", "Connect")
-        ("Google isn't set up on this server. Make an OAuth client.", "setup_google", "Ask your admin to set up Google", "")
+        ("Google isn't set up on this server. Make an OAuth client.", "setup_google", "Google isn't set up", "Set up")
         ("Allow Calendar on MacBook Air", "allow_calendar", "MacBook Air doesn't allow Calendar yet", "How to allow")
         ("Allow Reminders on MacBook Air", "allow_reminders", "MacBook Air doesn't allow Reminders yet", "How to allow")
         ("Allow Contacts on MacBook Air", "allow_contacts", "MacBook Air doesn't allow Contacts yet", "How to allow")
         ("Allow sending in Messages on MacBook Air", "allow_messages", "MacBook Air doesn't allow Messages yet", "How to allow")
-        ("Allow Full Disk Access for iMessage on MacBook Air", "allow_full_disk_access", "MacBook Air doesn't allow Messages yet", "How to allow")
+        ("Allow Full Disk Access for iMessage on MacBook Air", "allow_full_disk_access", "MacBook Air doesn't allow Full Disk Access yet", "How to allow")
         // Words alone say nothing about what to do.
         ("Connect your Google account in Settings to use Gmail.", "", "Connect your Google account in Settings to use Gmail", "Try again")
         ("MacBook Air is offline", "", "MacBook Air is offline", "Try again")
@@ -351,6 +351,7 @@ test "the button of a widget error goes where it is put right" {
     assert a.feeds.widgets[i].problem.is_empty() && a.feeds.widgets[i].fix.is_empty()
     // What only an admin can do has no button that can't help.
     let b = home_app()
+    b.world.is_owner = false
     let _ = broken_widget(mut b, "setup_google", "Google isn't set up on this server.")
     let said = outline_of(b)
     assert said.contains("Ask your admin to set up Google") && !said.contains("Try again")
@@ -545,4 +546,85 @@ test "the pages of every Group start at the same height" {
         tops.push(at.y)
     }
     assert tops.all({ y => y == tops[0] })
+}
+
+/// The card of a widget on the page that shows.
+fn card_id(a: App, group: str, id: str) -> ui.Id {
+    let items: Vec<one.core.plugins.HomeTile> = []
+    for p in a.home_pages(group) { for t in p.items { items.push(t.clone()) } }
+    let at = items.find_index({ t => t.kind == "widget" && t.id == id }) ?? 99
+    named(a, "Open ${match a.widget_app(id, "", items[at].from_group) { .Some(x) => tile_name(x), .None => "" }}") ?? ui.Id.none()
+}
+/// All the words in the window on one line, also those that wrap.
+fn words_of(a: App) -> str { outline_of(a).replace("\n", " ") }
+/// The first box that has this for its name.
+fn named(a: App, name: str) -> Option<ui.Id> {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let d = scene.slab.v.decl.clone()
+    for i in 0..d.id.len() {
+        let (from, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if n > 0 && from + n <= d.bytes.len() && std.text.from_utf8_lossy(d.bytes[from..from + n]) == name { return .Some(d.id[i]) }
+    }
+    .None
+}
+
+test "a click on a widget opens its app, and a click on a button in it does only what that button does" {
+    provide { ui.WindowHost } {
+        let a = shared_app()
+        a.demo_feed()
+        a.todo = []
+        host_press(mut a, card_id(a, YOU, "one/tasks:today"))
+        assert a.areas[a.at].current() is .Some(.BloodUi { key }) && a.blood_ix(key) is .Some(i) && app_of(a.blood[i].thing) == ("You", "one/tasks")
+        // On the Home of a Group it is the app of that Group.
+        let b = shared_app()
+        send(mut b, .PickGroup { name: "PTC" })
+        b.demo_feed()
+        host_press(mut b, card_id(b, "PTC", "one/tasks:today"))
+        assert b.areas[b.at].current() is .Some(.BloodUi { key }) && b.blood_ix(key) is .Some(i) && app_of(b.blood[i].thing) == ("PTC", "one/tasks")
+        // A button in the widget keeps its click.
+        let c = home_app()
+        c.world.is_owner = true
+        let _ = broken_widget(mut c, "connect_google", "Gmail said no")
+        c.feeds.widgets[c.card_ix(YOU, "one/google:inbox", "large") ?? 0].layout = std.json.Value.parse("{\"type\":\"button\",\"label\":\"Archive\",\"action\":\"archive\"}") ?? std.json.Value.Null
+        c.todo = []
+        let .Some(button) = named(c, "Archive") else { assert false; return }
+        host_press(mut c, button)
+        assert asked_core(c).any({ x => x.contains("\"action\":\"archive\"") }) && c.areas[c.at].current() == .Some(ViewRef.Home)
+    }
+}
+
+test "the menu of a widget opens its app, also where the page is only for reading" {
+    let a = shared_app()
+    let menu = Menu { kind: .Widget, group: 0, about: "one/tasks:today", workspace: "PTC", from: "PTC", tab: spot_number(0, 0) }
+    let rows: Vec<Choice> = []
+    home_rows(a, menu, mut rows)
+    assert rows[0].label == "Open" && rows[0].msg is .Some(.OpenTile { id, group, beside }) && id == "one/tasks" && group == "PTC" && !beside
+    // A widget of which there is no app opens nothing.
+    let none: Vec<Choice> = []
+    home_rows(a, Menu { about: "one/nothing:x", ..menu }, mut none)
+    assert !none.any({ x => x.label == "Open" }) && a.widget_app("one/nothing:x", "", "") is .None
+}
+
+test "a widget of a Plugin with more apps opens the one that is about the same" {
+    let a = home_app()
+    let .Some(h) = a.feeds.home.clone() else { assert false; return }
+    let .Some(t) = h.app_library.find({ x => x.id == "one/tasks" }).clone() else { assert false; return }
+    h.app_library = []
+    for (id, icon) in [("one/google:month", "calendar"), ("one/google:mail", "envelope")] { h.app_library.push(one.core.plugins.HomeTile { id: id.clone(), icon: icon.clone(), group: YOU, from_group: YOU, ..t.clone() }) }
+    a.feeds.home = .Some(h)
+    for (widget, app) in [("one/google:gmail", "one/google:mail"), ("one/google:calendar", "one/google:month")] { assert a.widget_app(widget, "", YOU) is .Some(x) && x.id == app }
+}
+
+test "the steps for Full Disk Access don't wait for a question that macOS never asks" {
+    for (fix, asks) in [("allow_full_disk_access", false), ("allow_messages", true)] {
+        let a = home_app()
+        with_mac(mut a)
+        let _ = broken_widget(mut a, fix, "Allow it on MacBook Air")
+        let .Some((_, msg)) = a.trouble(a.feeds.widgets[a.card_ix(YOU, "one/google:inbox", "large") ?? 0]).go else { assert false; return }
+        send(mut a, msg.clone())
+        let said = outline_of(a)
+        assert said.contains("is asking already") == asks && said.contains("Full Disk Access") == !asks && said.contains("then Automation.") == asks
+    }
 }

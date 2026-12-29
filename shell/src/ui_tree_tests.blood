@@ -287,3 +287,42 @@ test "an icon has the colour of its tone, and is loaded once" {
     // Each is one that the atlas has.
     for (name, _) in a.toned { assert ICON_NAMES.to_vec().contains(name) }
 }
+
+const BROKE: str = "{\"ok\":false,\"error\":\"The screen stopped: list index 3 is out of range.\",\"code\":\"screen_error\"}"
+test "a screen whose code broke says so, and nothing in it is done a second time" {
+    let (a, key) = drawn_app()
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    let first = screen_asks(mut a)
+    assert first.len() == 1
+    // More was pressed and typed while the first press was on its way.
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Taxi" })
+    a.heard(first[0].1.key, 500, BROKE)
+    assert a.notice.contains("out of range") && outline_of(a).contains("Draft claim") && a.blood[0].stage == .Running
+    let next = screen_asks(mut a)
+    assert next.len() == 1 && next[0].0 == "ui_on" && next[0].1.body.contains("Taxi") && !next[0].1.body.contains("Press")
+    a.heard(next[0].1.key, 500, BROKE)
+    for _ in 0..3u64 { a.now += 60_000; a.tend(); a.feeds_due(); assert screen_asks(mut a).is_empty() }
+}
+
+test "a screen that breaks as it opens stops, and only the person opens it again" {
+    let (a, key) = hosted_app()
+    a.heard(screen_asks(mut a)[0].1.key, 500, BROKE)
+    assert a.blood[0].stage == .Stopped && words_of(a).contains("out of range")
+    for _ in 0..3u64 { a.now += 60_000; a.tend(); a.feeds_due(); assert screen_asks(mut a).is_empty() }
+    a.blood_reload(key)
+    a.tend()
+    a.feeds_due()
+    assert screen_asks(mut a).len() == 1
+}
+
+test "a field in a row takes the width that is left, and a switch stays beside its label" {
+    let (a, _) = drawn_app()
+    let tree = std.json.Value.parse("{\"Col\":{\"align\":\"Stretch\",\"children\":[{\"Row\":{\"gap\":10,\"children\":[{\"Input\":{\"id\":\"draft\",\"placeholder\":\"New task\",\"value\":\"\"}},{\"Button\":{\"id\":\"add\",\"label\":\"Add\"}}]}},{\"Toggle\":{\"id\":\"done\",\"label\":\"Show done\",\"on\":true}}]}}")?
+    a.w = 1440.0
+    a.show_screen(0, tree)
+    a.tend()
+    let (.Some(field), .Some(add), .Some(done)) = (place_of(a, named(a, "New task") ?? ui.Id.none()), place_of(a, named(a, "Add") ?? ui.Id.none()), place_of(a, named(a, "Show done, on") ?? ui.Id.none())) else { assert false; return }
+    // The words of the field start near its left side, and the button is right after it.
+    assert add.x - field.x > TREE_FIELD_W * 1.5 && done.w < 200.0 && done.x < add.x
+}

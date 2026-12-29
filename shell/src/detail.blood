@@ -68,7 +68,7 @@ fn detail_page(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, room: f32) {
                     v.row("kind", ui.Box { style: st, w: px(kind_w), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", kind, T2, 11.5, SANS_MEDIUM) }
                 }
             }
-            if t.oauth is .Some(o) { google_card(a, mut v, t, o, group, w) }
+            if t.oauth is .Some(o) { google_card(a, mut v, t, o, w) }
             for i in 0..a.world.widgets.len() { if a.world.widgets[i].id == t.id && !a.world.needs_mac(i) { card(mut v, a, i, w); break } }
             let facts = facts_of(t.toml, t.is_encrypted())
             if t.is_encrypted() {

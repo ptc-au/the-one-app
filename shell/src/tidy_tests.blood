@@ -117,3 +117,44 @@ test "Escape closes Attach a file, with the keyboard in its field or nowhere" {
 test "a card doesn't say that it is a widget" {
     assert widget_title("Build status widget") == "Build status" && widget_title("Stay awake Widget ") == "Stay awake" && widget_title("Widgets sold") == "Widgets sold" && widget_title("Widget") == "Widget"
 }
+
+test "an iPhone has the icon of a phone and the name of its system as Apple writes it" {
+    assert device_icon("ios", "Andre's iPhone") == "device-mobile" && device_icon("ipados", "iPad") == "device-mobile"
+    assert system_name("ios") == "iOS" && system_name("ipados") == "iPadOS" && system_name("macos") == "macOS"
+    assert ICON_NAMES.to_vec().contains("device-mobile") && icon_pairs().contains(("device-mobile", T2))
+    for rgb in [GOOD, BLUE, EDGE] { assert mark_pairs().contains(("device-mobile", rgb)) }
+    let a = live_app()
+    a.world.things = [Thing { machine: .Some(Machine { os: "ios", ..machine() }), ..computer("phone", "My phone") }]
+    assert a.world.things[0].mark().name == "device-mobile"
+    send(mut a, .Section { part: .Devices })
+    assert outline_of(a).contains("iOS")
+}
+
+/// How light a colour is, and how much lighter one is than another, as WCAG counts both.
+fn part_light(rgb: u32, by: u32) -> f32 { let c = ((rgb >> by) & 255).to_f32() / 255.0; if c <= 0.03928 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+fn light(rgb: u32) -> f32 { 0.2126 * part_light(rgb, 16) + 0.7152 * part_light(rgb, 8) + 0.0722 * part_light(rgb, 0) + 0.05 }
+fn contrast(x: u32, y: u32) -> f32 { std.num.max(light(x), light(y)) / std.num.min(light(x), light(y)) }
+test "a button beside the main one stands out on a card, and its label can be read" {
+    for back in [CARD_BG, SHEET, BG] { assert contrast(SECOND, back) >= 1.4 && contrast(SECOND_RIM, back) >= 2.2 }
+    for back in [SECOND, SECOND_HOT] { assert contrast(T1, back) >= 7.0 && contrast(BAD, back) >= 3.0 }
+}
+
+/// Where the messages of a channel are while its agent works or doesn't, and where the strip is.
+fn channel_places(mut a: App, id: str, busy: bool) -> (Option<ui.Rect>, Option<ui.Rect>, Option<ui.Rect>) {
+    for t in mut a.world.threads { if t.id == id { t.status = if busy { "running" } else { "idle" } } }
+    a.tend()
+    let mid = view_of(a).child("chat").child("mid")
+    (place_of(a, mid.child("turns")), place_of(a, mid.child("turns").child("in")), place_of(a, mid.child("live")))
+}
+test "nothing in a channel moves when work starts, and its first message is under the strip" {
+    let a = live_app()
+    send(mut a, .GoAgent)
+    a.demo_feed()
+    let .Some(s) = a.world.threads.find({ t => a.is_channel(t.id) && !t.turns.is_empty() }).clone() else { assert false; return }
+    send(mut a, .PickThread { id: s.id.clone() })
+    let (quiet, first, _) = channel_places(mut a, s.id, false)
+    let (busy, then, strip) = channel_places(mut a, s.id, true)
+    assert quiet is .Some(_) && first is .Some(_) && quiet == busy && first == then
+    let (.Some(x), .Some(page)) = (strip, then) else { assert false; return }
+    assert x.h == LIVE_H && a.chat_pad(s.id) == CHAT_PAD + LIVE_H && a.chat_pad("s1") == CHAT_PAD
+}

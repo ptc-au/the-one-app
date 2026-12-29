@@ -203,8 +203,10 @@ pub fn App.sign_on(mut a: App, server: str, user: str) {
 /// Who a token belongs to, as `/api/auth/me` says it.
 pub fn person_in(text: str) -> str { try { text_at(std.json.Value.parse(text)?, "id") } catch { _ => "" } }
 
-/// Whether a server runs on this computer.
-fn is_local(server: str) -> bool { for host in ["localhost", "127.0.0.1", "[::1]"] { for at in ["http://$host", "https://$host"] { if server == at || server.starts_with("$at:") { return true } } }; false }
+/// What is said with a copied link that no other device can open.
+const LOCAL_LINK: str = "The link is copied, but it only works on the computer the server runs on. Other devices need the server's Tailscale or public address."
+/// Whether an address only works on the computer it was made on.
+fn is_local(server: str) -> bool { for host in ["localhost", "127.0.0.1", "[::1]"] { for at in ["http://$host", "https://$host"] { if server == at || server.starts_with("$at:") || server.starts_with("$at/") { return true } } }; false }
 /// The window while Core doesn't know who this is.
 fn sign_in(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - 40.0, 360.0)

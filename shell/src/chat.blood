@@ -990,6 +990,8 @@ pub fn App.scroll_at(a: App, id: ui.Id) -> Option<Scrolled> { for x in a.scrolls
 /// How much is drawn above and below what shows, so that a fast scroll never runs into nothing.
 const SPARE: f32 = 700.0
 const CHAT_PAD: f32 = 18.0
+/// What is over the first message of a chat. In a channel that has room for the strip with who works in it.
+fn App.chat_pad(a: App, thread: str) -> f32 { CHAT_PAD + (if a.is_channel(thread) { LIVE_H } else { 0.0 }) }
 
 pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) {
     let .Some(i) = a.world.thread_ix(thread) else { return }
@@ -1002,16 +1004,16 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
     let id = a.scroll_id(group) ?? ui.Id.none()
     let place = a.scroll_at(id)
     v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-        channel_strip(a, mut v, s, r.w)
         v.stack("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let .Some(n) = a.page(thread, w) else { return }
             let page = a.pages[n]
-            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, s, w); return }
+            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, s, w); channel_strip(a, mut v, s, r.w); return }
             // It opens at its end, before the window has said how far it is scrolled.
-            let top = (match place { .Some(x) => x.top, .None => std.num.max(page.h + CHAT_PAD * 2.0 - r.h, 0.0) }) - CHAT_PAD
+            let above = a.chat_pad(thread)
+            let top = (match place { .Some(x) => x.top, .None => std.num.max(page.h + above + CHAT_PAD - r.h, 0.0) }) - above
             let from = top - SPARE
             let to = top + r.h + SPARE
-            v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: middle(r.w, w, CHAT_PAD) }) { mut v => {
+            v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: above, ..middle(r.w, w, CHAT_PAD) } }) { mut v => {
                 draw_page(mut v, a, s, page, w, from, to, chat.pick, chat.spot, if chat.find is .Some(_) { a.found_in(s.id) } else { [] })
                 let picking = chat.pick is .Some(k) && k.live
                 hear(mut v) { move ev => match ev.kind {
@@ -1026,6 +1028,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
                     _ => ui.Reply.Pass
                 } }
             } }
+            channel_strip(a, mut v, s, r.w)
             if place is .Some(x) {
                 draw_scrollbar(mut v, x)
                 if x.most - x.top > 80.0 {

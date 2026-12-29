@@ -309,11 +309,16 @@ pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str,
 pub fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { text_w(mut v, label, 13.0, SANS_MEDIUM) + 24.0 }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
-    let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
-    let look = ui.Style { radius: 8.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)) }
+    let (bg, over, fg) = match weight { .Main => (T1, WHITE, BG), .Plain => (SECOND, SECOND_HOT, T1), .Danger => (SECOND, SECOND_HOT, BAD) }
+    let look = ui.Style { radius: 8.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)), border_w: if weight == .Main { 0.0 } else { 1.0 }, border: if weight == .Main { .None } else { .Some(tone(SECOND_RIM)) } }
     let w = button_w(mut v, label)
     press(mut v, key, label, look, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
 }
+
+/// A button beside the main one, and its edge. It has to stand out on a card as well as on the window.
+pub const SECOND: u32 = 0x34343b
+const SECOND_HOT: u32 = 0x404048
+const SECOND_RIM: u32 = 0x55555e
 
 /// A button that does nothing yet, because something is still missing.
 /// `why` says what, and whether that shows.
@@ -377,6 +382,7 @@ pub fn driver_mark(driver: str) -> Mark {
 pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os, t.name), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { GOOD } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
 /// The icon of a computer. Which kind of Mac it is only shows in its name, such as "Andre's Mac Studio" or "mac-mini.local".
 pub fn device_icon(os: str, name: str = "") -> str {
+    if os == "ios" || os == "ipados" { return "device-mobile" }
     let word = lower(name).replace(" ", "").replace("-", "").replace("_", "")
     let stands = !word.contains("macbook") && ["macstudio", "macmini", "imac", "macpro"].any({ x => word.contains(x) })
     if os == "macos" && !stands { "laptop" } else { "desktop-tower" }
@@ -434,7 +440,7 @@ pub fn mark_pairs() -> Vec<(str, u32)> {
     for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "other"] { all.push(thing_mark(kind, "")) }
     for name in ["GitHub", "Browser"] { all.push(thing_mark("server-service", name)) }
     for end in ["", ".md", ".ts", ".js", ".py", ".rs", ".json"] { all.push(thing_mark("file", "x$end")) }
-    for name in ["laptop", "desktop-tower"] { for rgb in [GOOD, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
+    for name in ["laptop", "desktop-tower", "device-mobile"] { for rgb in [GOOD, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
     let out: Vec<(str, u32)> = []
     for m in all { if !out.contains((m.name.clone(), m.rgb)) { out.push((m.name.clone(), m.rgb)) } }
     out
@@ -459,7 +465,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
-    for name in ["git-branch", "laptop", "desktop-tower", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
+    for name in ["git-branch", "laptop", "desktop-tower", "device-mobile", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
     // The dimmed ones are in the header of a pane that isn't used.
     for name in ["archive", "code", "dots-three", "terminal-window", "arrow-clockwise", "scroll", "plus"] { out.push((name.clone(), EDGE)) }
     out.push(("archive", T2))

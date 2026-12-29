@@ -121,9 +121,9 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         "Toggle" => {
             let (label, on) = (text_at(f, "label"), flag_at(f, "on"))
             if listed { tick_row(a, mut v, label, on, room, fills, .TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on }); return }
-            press(mut v, "t", "$label, ${if on { "on" } else { "off" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(32.0), gap: 10.0, align: .Center }, on, .Some(.TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on })) { mut v =>
+            // The switch stays beside its label. At the other end of a wide column nobody sees that they belong together.
+            press(mut v, "t", "$label, ${if on { "on" } else { "off" }}", ui.Style { radius: 7.0 }, ui.Box { w: .Hug, h: px(32.0), gap: 10.0, align: .Center }, on, .Some(.TreeEvent { key, kind: "Toggle", id: id.clone(), on: !on })) { mut v =>
                 line(mut v, "l", label, std.num.min(text_w(mut v, label), std.num.max(room - 44.0, 20.0)))
-                if fills { v.space() }
                 let track = v.style(ui.Style { radius: 10.0, bg: .Some(tone(if on { GOOD } else { FILL3 })), pad: ui.Insets.all(2.0) })
                 let knob = v.style(ui.Style { radius: 8.0, bg: .Some(tone(WHITE)) })
                 v.row("switch", ui.Box { style: track, w: px(34.0), h: px(20.0), justify: if on { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(16.0), h: px(16.0) }) }
@@ -131,7 +131,7 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         }
         "Input" => {
             let shown = match a.blood_ix(key) { .Some(i) => match a.blood[i].typed.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => text_at(f, "value") }, .None => "" }
-            let wide = if fills { std.num.min(room, TREE_FIELD_W * 1.5) } else { std.num.min(room, TREE_FIELD_W) }
+            let wide = if fills { room } else { std.num.min(room, TREE_FIELD_W) }
             v.stack("f", ui.Box { w: px(wide), h: px(32.0) }) { mut v =>
                 if flag_at(f, "secret") {
                     let hint = text_at(f, "placeholder")
@@ -194,7 +194,7 @@ fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap
         }
         for i in 0..all.len() {
             if node_of(all[i]).0 == "Spacer" { v.space(); continue }
-            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), false, depth + 1, mut left, listed) }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), node_of(all[i]).0 == "Input", depth + 1, mut left, listed) }
         }
     }
 }

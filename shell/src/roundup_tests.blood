@@ -247,3 +247,23 @@ test "a thread is in the search once" {
         }
     }
 }
+
+test "a server that only this computer reaches gives no command for another one, and says why" {
+    let a = live_app()
+    send(mut a, .Connect { on: true })
+    for at in ["http://127.0.0.1:8780", "http://localhost:8780"] {
+        a.answered("auth.connect-code", TO_CONNECT, "", "one device --server $at --code abc")
+        let said = words_of(a)
+        assert said.contains("Other computers can't reach this server yet") && said.contains("Tailscale") && !said.contains("--code") && said.contains("build-release.sh")
+    }
+    // The address in the command counts, not the one this window uses.
+    a.answered("auth.connect-code", TO_CONNECT, "", "one device --server https://one.example.ts.net --code abc")
+    let said = words_of(a)
+    assert a.server.contains("127.0.0.1") && !said.contains("can't reach this server") && said.contains("one-v2 device --server https://one.example.ts.net --code abc") && said.contains("The other computer needs one-v2")
+    // A link to sign in with has the same limit.
+    a.answered("auth.connect-code", "link", "", "http://127.0.0.1:8780/signin?code=1")
+    assert a.notice == LOCAL_LINK
+    a.notice = ""
+    a.answered("auth.connect-code", "link", "", "https://one.example.ts.net/signin?code=1")
+    assert a.notice.is_empty()
+}

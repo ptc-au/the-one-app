@@ -43,9 +43,11 @@ fn App.google_said(mut a: App, action: str, thing: str, problem: str, url: str) 
     if a.google.thing != thing { return }
     a.google.busy = false
     a.google.problem = problem.clone()
-    if !problem.is_empty() { return }
+    // It can be that the client went, so Core is asked whether there still is one.
+    if !problem.is_empty() { if action == "oauth.start" { a.feeds.google = .None; a.feeds.stale(GOOGLE_STATE) }; return }
     if action == "oauth.client" {
         if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { a.world.things[i].oauth = .Some(OAuth { configured: true, ..o.clone() }) }
+        a.google_set_up()
         a.google_start(thing)
         return
     }
@@ -57,7 +59,7 @@ fn App.google_said(mut a: App, action: str, thing: str, problem: str, url: str) 
 }
 
 /// Where the widgets of Google and what they need stand. Everything under the name of the page.
-fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, group: u64, w: f32) {
+fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, w: f32) {
     let form = a.google_form(t.id)
     let can = a.may_change(t.id)
     let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
@@ -76,36 +78,10 @@ fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, group: u64, w: f
             prose(mut v, "t", "Sign in once to power Gmail, Google Calendar, and Google Drive widgets.", room, 13.0)
             if can { v.row("do", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v => if form.busy { dim_button(mut v, "go", "Opening your browser") } else { button(mut v, "go", "Sign in with Google", .Main, sign_in) } } }
         } else if !a.world.is_owner {
-            prose(mut v, "t", "The owner of this network has to add a Google OAuth client before anyone can sign in.", room, 13.0)
+            prose(mut v, "t", ASK_ADMIN, room, 13.0)
         } else {
             prose(mut v, "t", "Add a Google OAuth client from Google Cloud Console to connect your account.", room, 13.0)
-            if !o.redirect_uri.is_empty() { v.col("uri", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                say(mut v, "cap", "Redirect URI", T2, 12.0)
-                let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), pad: ui.Insets { left: FIELD_PAD, top: 0.0, right: 1.0, bottom: 0.0 } })
-                let shown = a.copied == REDIRECT
-                let end = std.num.max(button_w(mut v, "Copy"), button_w(mut v, "Copied"))
-                v.row("row", ui.Box { style: back, w: .Fill, h: px(32.0), gap: 8.0, align: .Center }) { mut v =>
-                    line(mut v, "v", o.redirect_uri, room - FIELD_PAD - 9.0 - end, T1, 12.0, MONO)
-                    v.space()
-                    quiet(mut v, "copy", if shown { "Copied" } else { "Copy" }, .CopyText { key: REDIRECT, text: o.redirect_uri.clone() })
-                }
-            } }
-            v.col("client", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                say(mut v, "cap", "Client ID", T2, 12.0)
-                v.stack("id", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
-                    let id = t.id.clone()
-                    entry(mut v, "field", "Client ID", form.client, 32.0, 13.0, BG, 8.0) { move text => Msg.GoogleClient { thing: id.clone(), text } }
-                    v.on_key(.Enter, ui.Mods {}, .GoogleSave { thing: t.id.clone() })
-                }
-            }
-            v.col("secret", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                say(mut v, "cap", "Client Secret", T2, 12.0)
-                secret_box(mut v, "field", "Client Secret", "Client Secret", form.secret, room, a.google_secret_id(group) == .Some(a.keys), .GoogleSecret { thing: t.id.clone() })
-            }
-            v.row("do", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v =>
-                let ready = !form.busy && !form.client.trim().is_empty() && !form.secret.text.trim().is_empty()
-                if ready { button(mut v, "go", GOOGLE_SAVE, .Main, .GoogleSave { thing: t.id.clone() }) } else { dim_button(mut v, "go", if form.busy { "Saving" } else { GOOGLE_SAVE }) }
-            }
+            google_fields(a, mut v, t.id, o.redirect_uri, room)
         }
         if !form.problem.is_empty() { prose(mut v, "problem", form.problem, room, 12.5, SANS, BAD) } else if form.waits { prose(mut v, "waits", "Finish signing in in your browser. This page follows by itself.", room, 12.5, SANS, T2) }
     }
@@ -113,5 +89,54 @@ fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, group: u64, w: f
 const GOOGLE_SAVE: str = "Save & Sign in with Google"
 /// `App.copied` after the redirect address was copied.
 const REDIRECT: str = "google-redirect"
-/// The box of the client secret in a pane, which draws its own caret.
-fn App.google_secret_id(a: App, group: u64) -> Option<ui.Id> { .Some((a.areas[a.at].view_id(group)?).child("page").child("detail").child("in").child("google").child("secret").child("field")) }
+/// What Google gives an owner for their OAuth client, and what it has to be told, one under the other.
+fn google_fields(a: App, mut v: ui.View<Msg>, thing: str, back_to: str, room: f32) {
+    let form = a.google_form(thing)
+    if !back_to.is_empty() { v.col("uri", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        say(mut v, "cap", "Redirect URI", T2, 12.0)
+        let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), pad: ui.Insets { left: FIELD_PAD, top: 0.0, right: 1.0, bottom: 0.0 } })
+        let shown = a.copied == REDIRECT
+        let end = std.num.max(button_w(mut v, "Copy"), button_w(mut v, "Copied"))
+        v.row("row", ui.Box { style: back, w: .Fill, h: px(32.0), gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "v", back_to, room - FIELD_PAD - 9.0 - end, T1, 12.0, MONO)
+            v.space()
+            quiet(mut v, "copy", if shown { "Copied" } else { "Copy" }, .CopyText { key: REDIRECT, text: back_to.clone() })
+        }
+    } }
+    v.col("client", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        say(mut v, "cap", "Client ID", T2, 12.0)
+        v.stack("id", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+            let id = thing.clone()
+            entry(mut v, "field", "Client ID", form.client, 32.0, 13.0, BG, 8.0) { move text => Msg.GoogleClient { thing: id.clone(), text } }
+            v.on_key(.Enter, ui.Mods {}, .GoogleSave { thing: thing.clone() })
+        }
+    }
+    v.col("secret", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        say(mut v, "cap", "Client Secret", T2, 12.0)
+        secret_box(mut v, "field", "Client Secret", "Client Secret", form.secret, room, a.keys == v.scope_id().child("field"), .GoogleSecret { thing: thing.clone() })
+    }
+    v.row("do", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v =>
+        let ready = !form.busy && !form.client.trim().is_empty() && !form.secret.text.trim().is_empty()
+        if ready { button(mut v, "go", GOOGLE_SAVE, .Main, .GoogleSave { thing: thing.clone() }) } else { dim_button(mut v, "go", if form.busy { "Saving" } else { GOOGLE_SAVE }) }
+    }
+}
+
+const SET_UP: str = "Set up"
+const ASK_ADMIN: str = "Ask your admin to set up Google"
+/// What `App.opened` has while the form with the OAuth client shows in Settings.
+const GOOGLE_CLIENT: str = "google-client"
+/// Whether anyone can sign in to Google here. Until Core says that it isn't set up, it counts as set up.
+fn App.google_ready(a: App, thing: str) -> bool {
+    if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { return o.configured }
+    a.feeds.google != .Some(false)
+}
+/// Google can be used from now on, so the widgets that waited for that are asked for again.
+fn App.google_set_up(mut a: App) {
+    a.feeds.google = .Some(true)
+    for c in a.feeds.widgets.clone() { if c.fix == "setup_google" { a.ask_widget(c.group, c.id, c.size) } }
+}
+/// Where Google sends people back to. Without a Thing that says so, it is the address of this server.
+fn App.google_back(a: App, thing: str) -> str {
+    if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { return o.redirect_uri.clone() }
+    "${a.server.trim_matches("/")}/api/oauth/google/callback"
+}
