@@ -7,8 +7,8 @@ namespace one.shell_ios
 /// `id` says which channel, app, Plugin or device, and `group` whose data an app shows.
 pub struct Spot { place: Place, id: str = "", group: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Value, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret, Allow }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Value, ClientId, ClientSecret, Server, Token, JoinName, JoinEmail }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret, Allow, Google }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
 /// Something with a list of choices.
@@ -35,8 +35,8 @@ pub enum Msg {
     OpenCategory { name: str }
     /// Hands what was searched for to the agent.
     AskAgent { text: str }
-    /// Sends this in the open channel, whatever is typed there.
-    Say { text: str }
+    /// Puts this in the composer of the open channel, to be changed or sent.
+    Start { text: str }
     /// Starts arranging the open page and the Dock, takes what was arranged, or leaves it.
     EditHome
     EditDone
@@ -123,6 +123,8 @@ pub enum Msg {
     ConnectGoogle
     /// What can be done with the Google account that is connected.
     GoogleMenu
+    /// Saves the network's Google client that was typed.
+    SaveGoogle
     /// Opens a secret, to give it a value or take it away, and sends the value that was typed.
     OpenSecret { key: str }
     SaveValue
@@ -289,6 +291,11 @@ pub struct App {
     allowing: Option<MacAsk> = Option.None
     /// Google's page is open in Safari, so the widgets that need the account are asked for again after that.
     at_google: bool = false
+    /// The server said that nobody can connect Google yet, when someone tried.
+    google_refused: bool = false
+    /// The network's Google client, while an owner types it. It goes when its sheet does; see `App.tidy`.
+    client_id: str = ""
+    client_secret: str = ""
     /// The screen of the app that is open.
     screen: Option<Screen> = Option.None
     /// Every network this phone is signed in to, or none when the host doesn't say.
@@ -606,7 +613,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
         if at >= 0 && at.to_u64() < choices.len() { a.update(choices[at.to_u64()].clone()) }
     }
     if host.get_first_view("invite") is .Some(got) { a.saw_invite(got) }
-    if flag_at(host, "google") { let _ = a.acts.remove(GOOGLE_KEY); a.at_google = notice.is_empty() }
+    if flag_at(host, "google") { let _ = a.acts.remove(GOOGLE_KEY); a.at_google = notice.is_empty(); a.google_refused = lacks_google("", notice) }
     if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unpull() }
@@ -692,6 +699,9 @@ fn App.forget(mut a: App) {
     a.faces = Map.new<str, Face>()
     a.allowing = .None
     a.at_google = false
+    a.google_refused = false
+    a.client_id = ""
+    a.client_secret = ""
     a.screen = .None
     a.look = .None
     a.pull = ""
@@ -719,7 +729,7 @@ fn App.forget(mut a: App) {
     a.notice = ""
     a.value = ""
     a.value_for = ""
-    if a.sheet == .Secret || a.sheet == .Allow { a.sheet = .Closed }
+    if [Sheet.Secret, .Allow, .Google].any({ x => x == a.sheet }) { a.sheet = .Closed }
 }
 
 /// What came of something the server was asked.
@@ -752,6 +762,13 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
             for s in mut a.world.secrets { if s.key() == rest { s.there = there; s.updated_at = if there { a.now } else { 0 }; if !there { s.account = "" } } }
             if a.sheet == .Secret && a.value_for == rest { a.back() }
             a.flash(if there { "Saved" } else { "Removed" })
+        }
+        "google-client" => {
+            a.world.google_unset = false
+            a.google_refused = false
+            if a.sheet == .Google { a.back() }
+            a.retry_faces()
+            a.flash("Google is set up")
         }
         "preview" => {
             let home = World {}
@@ -920,6 +937,8 @@ fn App.go(mut a: App, place: Place, id: str, group: str = "") {
     if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id || a.here_group() != group { a.trail.push(Spot { place, id: id.clone(), group: group.clone() }) }
     if place == .Plugin { a.look = .None; a.pull = "" }
+    // An admin may have set it up since.
+    if place == .Secrets { a.google_refused = false }
     a.arrive()
 }
 
@@ -1186,7 +1205,13 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.go(.Agent, "")
             if a.current() is .Some(_) { a.update(.Send) } else if a.has(CHANNELS) { a.open_sheet(.NewChannel) }
         }
-        .Say { text } => { let _ = a.say(text) }
+        .Start { text } => {
+            let (id, now) = (a.channel.clone(), a.draft())
+            // Another one takes its place, and what someone typed stays.
+            if STARTERS.any({ s => s == now.trim() }) { let _ = a.drafts.remove(id) }
+            a.back_to_draft(id, text)
+            a.typing = .Draft
+        }
         .EditHome => a.begin_edit()
         .EditDone => a.end_edit()
         .EditOff => a.editing = .None
@@ -1301,6 +1326,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .ConnectGoogle => if !a.doing(GOOGLE_KEY) && a.reachable() { let _ = a.acts.insert(GOOGLE_KEY.clone()); a.urls.push(GOOGLE_URL.clone()) }
         .GoogleMenu => a.hanging = .Some(.Google)
+        .SaveGoogle => a.save_google()
         .OpenSecret { key } => if a.world.secrets.any({ s => s.key() == key }) { a.open_sheet(.Secret); a.value_for = key; a.value = "" }
         .SaveValue => a.save_value()
         .Forget { key } => if a.world.secrets.find_index({ s => s.key() == key }) is .Some(i) { a.ask("Remove '${secret_name(a.world.secrets[i])}'?", "What uses it has to ask again.", "Remove", .ForgetNow { key }) }
@@ -1339,6 +1365,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
     }
 }
 const GOOGLE_KEY: str = "google"
+const GOOGLE_CLIENT_KEY: str = "google-client"
 
 /// Where the code of a Plugin is called, by the id of one of its apps or widgets, such as "ptc/claims:claims".
 fn call_path(id: str) -> str { "$PLUGINS/${id.split(":")[0]}/call" }
@@ -1707,8 +1734,18 @@ fn App.save_value(mut a: App) {
     if a.value.trim().is_empty() { a.typing = .Value; return }
     if a.act("value/${s.key()}", "POST", "/api/vault/secret", "{\"group\":${quoted(s.group)},\"plugin\":${quoted(s.plugin)},\"name\":${quoted(s.name)},\"kind\":${quoted(s.kind)},\"account_label\":${quoted(s.account)},\"value\":${quoted(a.value.trim())}}") { a.typing = .Nothing }
 }
+/// The same for the network's Google client, which only an owner can set.
+fn App.save_google(mut a: App) {
+    let (id, secret) = (a.client_id.trim(), a.client_secret.trim())
+    if id.is_empty() { a.typing = .ClientId; return }
+    if secret.is_empty() { a.typing = .ClientSecret; return }
+    if a.act(GOOGLE_CLIENT_KEY, "POST", "/api/oauth/google/client", "{\"client_id\":${quoted(id)},\"client_secret\":${quoted(secret)}}") { a.typing = .Nothing }
+}
 /// A value that was typed and not sent goes as soon as its sheet does, whatever closed that.
-fn App.tidy(mut a: App) { if a.sheet != .Secret { a.value = ""; a.value_for = "" } }
+fn App.tidy(mut a: App) {
+    if a.sheet != .Secret { a.value = ""; a.value_for = "" }
+    if a.sheet != .Google { a.client_id = ""; a.client_secret = "" }
+}
 
 /// Whether the token and secrets may go to `server`: over https, or plain http that never leaves this phone.
 pub fn safe_for_secrets(server: str) -> bool {
@@ -1724,7 +1761,7 @@ pub fn safe_for_secrets(server: str) -> bool {
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
     match a.typing {
-        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Value => a.value.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Value => a.value.clone(), .ClientId => a.client_id.clone(), .ClientSecret => a.client_secret.clone(), .Server => a.address.clone(), .Token => a.key.clone()
         .Input => match a.screen { .Some(s) => s.typed_in(s.field), .None => "" }
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => ""
@@ -1740,6 +1777,8 @@ pub fn App.type_text(mut a: App, text: str) {
         .Search => a.search = text.clone()
         .Find => a.find = text.clone()
         .Value => a.value = text.clone()
+        .ClientId => a.client_id = text.clone()
+        .ClientSecret => a.client_secret = text.clone()
         .Input => a.type_in_screen(text)
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
         .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }

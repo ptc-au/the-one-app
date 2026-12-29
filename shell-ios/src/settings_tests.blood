@@ -127,9 +127,10 @@ test "Devices has this iPhone with its fingerprint, and one that waits is approv
         // This phone waits for someone else to approve it.
         t.tap("Back")
         assert t.world("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"AAAA\",\"device_status\":\"pending\"}}") && t.says("Waiting for approval")
-        assert !t.shows("Request access again")
+        assert !t.shows("Request access again") && !t.says(REVOKED_WHY)
         // Once it was revoked, it can ask again with new keys, which the host makes.
         assert t.world("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"AAAA\",\"device_status\":\"revoked\"}}") && t.says("Revoked") && t.place("Request access again").3 >= TOUCH
+        assert t.says(REVOKED_WHY) && t.first("Request access again").1 > t.down("Fingerprint")
         while !t.url().is_empty() {}
         t.tap("Request access again")
         assert t.url() == RENEW_URL && t.is_quiet()
@@ -137,6 +138,53 @@ test "Devices has this iPhone with its fingerprint, and one that waits is approv
         // Nothing can be asked of a server that is away.
         assert t.world("{\"host\":{\"device_id\":\"phone2\",\"device_status\":\"revoked\",\"link\":\"offline\"}}") && t.disabled("Request access again")
     }
+}
+
+test "Settings says in red that this iPhone was revoked, before anything else about the devices" {
+    provide { ui.WindowHost } {
+        let t = Host.settings()
+        assert t.value("Devices") == "Needs you" && !t.says("Revoked")
+        for (status, word) in [("revoked", "Revoked"), ("pending", "Needs you"), ("active", "Needs you")] {
+            assert t.world("{\"host\":{\"device_id\":\"phone\",\"device_status\":\"$status\"}}") && t.value("Devices") == word && t.says(word)
+        }
+        assert t.world("{\"host\":{\"device_id\":\"phone\",\"device_status\":\"revoked\"}}") && t.ink("Revoked") == BAD
+    }
+}
+/// The colour of the words `label`.
+fn Host.ink(t: Host, label: str) -> u32 {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let out = 0u32
+    for r in fb.runs { if std.text.from_utf8_lossy(text[r.byte_off.to_u64()..(r.byte_off + r.byte_len).to_u64()]) == label { out = r.rgba[0].to_u32() * 65536 + r.rgba[1].to_u32() * 256 + r.rgba[2].to_u32() } }
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+
+test "Plugins and Devices have their rows on cards, as the rest of Settings does" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] { for (part, names) in [("Plugins", ["Personal", "Claims"].to_vec()), ("Devices", ["MacBook Air", "Linux Box", "Connect a computer"].to_vec()), ("Accounts & Secrets", ["Google"].to_vec())] {
+            let t = Host.settings(part)
+            assert t.reads(SECRETS, AT_SECRETS)
+            t.sized(w, 760)
+            let cards = t.cards()
+            for name in names {
+                let (x, y, bw, bh) = t.place(name)
+                assert bh >= TOUCH && cards.any({ c => c.0 == SIDE && std.f32.abs(c.2 - (w.to_f32() - SIDE * 2.0)) < 0.6 && x >= c.0 + CARD - 0.6 && x + bw <= c.0 + c.2 - CARD + 0.6 && y >= c.1 - 0.6 && y + bh <= c.1 + c.3 + 0.6 })
+            }
+        } }
+    }
+}
+/// Where each card of the page is: what is round as one, and has its colour.
+fn Host.cards(t: Host) -> Vec<(f32, f32, f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let out: Vec<(f32, f32, f32, f32)> = []
+    for q in p.surface.shell.core.fb.quads {
+        let at = std.simd.f32x4.to_array(q.rect)
+        if std.simd.f16x4.to_array(q.radii)[0].to_f32() == CARD && at[3] >= TOUCH { out.push((at[0], at[1], at[2], at[3])) }
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    out
 }
 
 test "the server goes by its name, without how to reach it" {
@@ -255,6 +303,84 @@ test "Google signs in with Safari, once at a time, and says whether it is connec
     }
 }
 
+test "an owner sets up Google in Accounts & Secrets before anyone can connect" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Accounts & Secrets")
+        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.reads("$SNAPSHOT?active=", with_google(false, false))
+        assert t.value("Google") == "Set up Google, Gmail and Calendar" && !t.says("Connect")
+        t.tap("Google")
+        // It never goes to Google, which would only refuse.
+        assert t.url().is_empty() && t.disabled("Save") && t.drawn().replace("\n", "").contains("https://one.example.com/api/oauth/google/callback")
+        t.tap("Copy")
+        assert t.url() == "${COPY_URL}https://one.example.com/api/oauth/google/callback"
+        t.tap("Open Google Cloud in Safari")
+        assert t.url() == "https://console.cloud.google.com/apis/credentials"
+        t.tap("Client ID")
+        assert t.field().contains("\"label\":\"Client ID\"") && t.field().contains("\"kind\":\"url\"")
+        t.write(" id-1 ")
+        // Return goes on to the secret, which shows as dots.
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        t.frame()
+        assert t.field().contains("\"label\":\"Client secret\"") && t.field().contains("\"kind\":\"secret\"") && t.disabled("Save")
+        t.write("secret-1")
+        t.frame()
+        assert !t.disabled("Save") && !t.says("secret-1") && !t.saved().contains("secret-1") && !t.saved().contains("id-1")
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        let sent = "google-client POST /api/oauth/google/client {\"client_id\":\"id-1\",\"client_secret\":\"secret-1\"}"
+        assert t.asked() == sent
+        t.frame()
+        assert t.disabled("Saving…")
+        // What was typed is still there when that didn't work.
+        t.refuses("google-client", "The vault is locked")
+        assert t.says("The vault is locked") && !t.disabled("Save")
+        t.tap("Save")
+        assert t.asked() == sent
+        t.answers("google-client")
+        assert !t.shows("Save") && t.value("Google") == "Connect, Gmail and Calendar"
+        t.tap("Google")
+        assert t.url() == GOOGLE_URL
+        // Cancel forgets what was typed.
+        assert t.world("{\"host\":{\"google\":true}}") && t.reads("$SNAPSHOT?active=", with_google(false, false))
+        t.tap("Google")
+        t.tap("Client secret")
+        t.write("secret-2")
+        t.tap("Cancel")
+        t.tap("Google")
+        assert t.typed("Client secret").is_empty()
+    }
+}
+
+test "someone who can't set up Google reads who can, and has nothing to press" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390] {
+            let t = Host.settings("Accounts & Secrets")
+            t.sized(w, 760)
+            assert t.reads(SECRETS, "{\"secrets\":[]}") && t.reads("$SNAPSHOT?active=", not_owner(with_google(false, false)))
+            assert t.says(ASK_ADMIN) && t.says("Google") && !t.taps().any({ x => x.0 == "Google" }) && !t.says("Connect") && !t.says(SET_UP_GOOGLE)
+        }
+    }
+}
+
+test "Accounts & Secrets knows from a widget, or from a try to connect, that Google isn't set up" {
+    provide { ui.WindowHost } {
+        // The server lists no account at all here, and only the widget says so.
+        let t = Host.failed("one/google:unread", "Unread mail", "Google sign-in isn't set up on this server yet", "\"setup_google\"")
+        t.update(.Go { place: .Secrets, id: "" })
+        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with(SET_UP_GOOGLE)
+        // An account that is connected still says so.
+        assert t.reads("$SNAPSHOT?active=", with_google(true, true)) && t.value("Google").starts_with("Connected")
+        let t = Host.settings("Accounts & Secrets")
+        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with("Connect,")
+        t.tap("Google")
+        assert t.url() == GOOGLE_URL && t.world("{\"host\":{\"google\":true,\"notice\":\"Google sign-in isn't set up on this server yet\"}}")
+        assert t.value("Google").starts_with(SET_UP_GOOGLE)
+        // Someone else may have set it up by the time the page opens again.
+        t.tap("Back")
+        t.tap("Accounts & Secrets")
+        assert t.value("Google").starts_with("Connect,")
+    }
+}
+
 test "a stored name reads as people would write it" {
     for (name, title) in [("GOOGLE_CLIENT_ID", "Google client ID"), ("stripe_key", "Stripe key"), ("OPENAI_API_KEY", "OpenAI API key"), ("bank.example.com", "bank.example.com")] { assert secret_title(name) == title }
 }
@@ -289,9 +415,9 @@ test "Groups say who is in them and which can't be changed, also those without a
         assert t.wants().contains(GROUPS) && !t.wants().contains(PLUGINS) && t.says("Loading…")
         assert t.reads(GROUPS, AT_GROUPS)
         // How many are in it, what it has and what this person is there, and nobody by name.
-        for s in ["You", "PTC", "Staff", "1 member · 0 Plugins · Home Screen", "2 members · 2 Plugins · Home Screen", "1 member · 1 Plugin · No Home Screen"] { if !t.says(s) { dbg(s.clone()); assert false } }
+        for s in ["You", "PTC", "Staff", "1 member · 0 Plugins · Home", "2 members · 2 Plugins · Home", "1 member · 1 Plugin · No Home"] { if !t.says(s) { dbg(s.clone()); assert false } }
         assert !t.says("Sam") && !t.says("Priya") && !t.says("lee@example.com") && t.has_icon("lock.fill", "${EDGE}")
-        assert t.value("PTC") == "Admin, Read only, 2 members · 2 Plugins · Home Screen, Collapsed"
+        assert t.value("PTC") == "Admin, Read only, 2 members · 2 Plugins · Home, Collapsed"
         // A tap says who is in it, where that is anyone else.
         t.tap("You")
         assert !t.says("Sam")

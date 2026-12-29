@@ -15,7 +15,7 @@ fn App.draft_most(a: App) -> f32 { std.num.min(DRAFT_MAX_H, a.h - bar_h(a.text_s
 fn one_line_h(v: ui.View<Msg>) -> f32 { 24.0 + 20.0 * std.num.max(zoom(v), 1.0) }
 
 /// Whether what is typed only shows as dots.
-fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token || f == .Value }
+fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token || f == .Value || f == .ClientSecret }
 /// Whether it looks for something in a list, and stands still over it.
 fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
 

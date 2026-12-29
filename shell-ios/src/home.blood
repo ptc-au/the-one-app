@@ -512,12 +512,8 @@ fn widget_tile(a: App, mut v: ui.View<Msg>, k: u64, t: Tile, w: f32, h: f32, edi
     }
 }
 
-/// What goes under a widget: its name, without what the top of it says already, such as "To approve" for the Claims to approve.
-pub fn widget_caption(t: Tile) -> str {
-    let word = header_of(t).word.lower()
-    if !t.available || t.name.lower() == word { return "" }
-    capital(std.text.join([x.clone() for x in t.name.split(" ") if x.lower() != word], " "))
-}
+/// What goes under a widget: its whole name, as on the iPhone's own Home. One that isn't there says so itself.
+pub fn widget_caption(t: Tile) -> str { if t.available { t.name.clone() } else { "" } }
 
 /// An app's icon in the shape of the iPhone's own, with a colour that stays the same for the app.
 pub fn app_icon(mut v: ui.View<Msg>, key: str, t: Tile, size: f32) {

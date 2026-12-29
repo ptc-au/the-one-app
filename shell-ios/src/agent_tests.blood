@@ -326,14 +326,28 @@ test "news is told once, for what needs a person, what failed and what is done" 
     assert alerts(was, "<html>").is_empty()
 }
 
-test "a channel without messages has a few to start with, and a tap sends one" {
+test "a channel without messages has a few to start with, and a tap only puts one in the composer" {
     provide { ui.WindowHost } {
         let t = Host.agent(channel(""))
         assert t.says("What can I help with?")
         // All as wide, one under the other.
         for s in STARTERS { assert t.shows(s) && t.place(s).3 >= TOUCH && t.place(s).2 == t.place(STARTERS[0]).2 && t.place(s).0 == t.place(STARTERS[0]).0 }
         t.tap(STARTERS[0])
-        assert text_at(t.asks().get_first_view("body") ?? std.json.Value.Null, "text") == STARTERS[0] && !t.shows(STARTERS[1])
+        // An agent with full access acts at once, so nothing goes out before Send.
+        assert t.is_quiet() && t.draft() == STARTERS[0] && t.field().contains("\"kind\":\"text\"")
+        // Another one takes its place.
+        t.tap(STARTERS[2])
+        assert t.is_quiet() && t.draft() == STARTERS[2]
+        t.write("${STARTERS[2]} for work")
+        t.frame()
+        t.tap("Send")
+        assert text_at(t.asks().get_first_view("body") ?? std.json.Value.Null, "text") == "${STARTERS[2]} for work" && t.is_quiet()
+        // What someone typed themselves stays.
+        let t = Host.agent(channel(""))
+        t.tap("Message #general")
+        t.write("Hi there")
+        t.tap(STARTERS[1])
+        assert t.is_quiet() && t.draft() == "${STARTERS[1]}\n\nHi there"
         let t = Host.agent()
         assert !t.says("What can I help with?")
     }

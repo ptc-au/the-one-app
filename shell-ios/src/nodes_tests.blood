@@ -151,6 +151,26 @@ test "a screen of an app that was updated opens again by itself, with what was t
     }
 }
 
+test "a screen whose own code fails says so and waits for Retry" {
+    provide { ui.WindowHost } {
+        let t = Host.mail()
+        t.tap("Search mail")
+        t.write("lunch")
+        let (key, _, _) = t.called()
+        assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":\"index out of range\",\"code\":\"screen_error\"}}}")
+        // It would only fail again, so unlike one that was updated it doesn't open by itself. The keyboard goes with its field.
+        assert t.is_quiet() && t.says("Mail stopped working") && t.says("index out of range") && !t.says("Inbox") && t.field().is_empty() && t.place("Retry").3 >= TOUCH
+        t.wait(60_000)
+        assert t.is_quiet()
+        t.tap("Retry")
+        let (key, method, input) = t.called()
+        assert method == "ui_open" && input == "{}" && !t.shows("Retry") && t.says("Loading…")
+        // The same while it opens.
+        assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":\"index out of range\",\"code\":\"screen_error\"}}}")
+        assert t.is_quiet() && t.says("Couldn't open Mail") && t.shows("Retry")
+    }
+}
+
 test "a switch in a list is a circle to tick off, and anywhere else a switch" {
     let list = "{\"List\":{\"children\":[{\"Toggle\":{\"id\":\"t1\",\"label\":\"Pay rent\",\"on\":false}},{\"Row\":{\"children\":[{\"Toggle\":{\"id\":\"t2\",\"label\":\"Call Lee\",\"on\":true}},{\"Button\":{\"id\":\"b\",\"label\":\"Edit\"}}]}}]}}"
     provide { ui.WindowHost } {
@@ -197,7 +217,7 @@ test "an app that doesn't answer says why, with a way to try again, and one that
         let (key, _, _) = t.called()
         t.refuses(key, "This Plugin isn't running")
         assert t.says("Couldn't open Mail") && t.says("This Plugin isn't running") && t.is_quiet()
-        t.tap("Try again")
+        t.tap("Retry")
         let (key, method, _) = t.called()
         assert method == "ui_open" && t.says("Loading…")
         t.tap("Back")

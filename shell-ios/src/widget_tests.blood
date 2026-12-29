@@ -128,18 +128,20 @@ const NOT_ON_MAC: str = "Allow Calendar on Studio Mac"
 /// A tap on the button `word` of the only widget, or anywhere else on its card.
 fn Host.taps_card(mut t: Host, word: str, on_button: bool) needs { ui.WindowHost } { if on_button { t.tap(word) } else { let c = t.card_at(); t.press(c.0 + c.2 - 20.0, c.1 + 18.0) } }
 
-test "a widget that a Mac doesn't let in shows how to allow that, and Try again asks for it at once" {
+test "a widget that a Mac doesn't let in shows how to allow that, and Check again asks for it at once" {
     // What the server said, what it says would help, what the sheet has at its top, the page of System Settings and what is turned on there.
     let all = [
-        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"allow_calendar\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar")
-        ("one/reminders:today", "Today", "Allow Reminders on Studio Mac", "\"allow_reminders\"", "Allow Reminders on Studio Mac", " → Reminders", "Reminders")
-        ("one/people:recent", "People", "Allow Contacts on Mac on the desk", "\"allow_contacts\"", "Allow Contacts on Mac on the desk", " → Contacts", "Contacts")
-        ("one/imessage:recent", "Recent", "Allow Messages on Studio Mac", "\"allow_messages\"", "Allow Messages on Studio Mac", " → Automation", "Messages")
-        ("one/imessage:recent", "Recent", "Allow Full Disk Access on Studio Mac", "\"allow_full_disk_access\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "Full Disk Access")
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"allow_calendar\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar for the One App")
+        ("one/reminders:today", "Today", "Allow Reminders on Studio Mac", "\"allow_reminders\"", "Allow Reminders on Studio Mac", " → Reminders", "Reminders for the One App")
+        ("one/people:recent", "People", "Allow Contacts on Mac on the desk", "\"allow_contacts\"", "Allow Contacts on Mac on the desk", " → Contacts", "Contacts for the One App")
+        ("one/imessage:recent", "Recent", "Allow Messages on Studio Mac", "\"allow_messages\"", "Allow Messages on Studio Mac", " → Automation", "Messages under iMessage for the One App")
+        ("one/imessage:recent", "Recent", "Allow Full Disk Access on Studio Mac", "\"allow_full_disk_access\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "iMessage for the One App")
+        // An older helper has the same `fix` for both things that Messages needs.
+        ("one/imessage:recent", "Recent", "Allow Full Disk Access for iMessage on Studio Mac", "\"allow_messages\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "iMessage for the One App")
         // Without a `fix`, and one that doesn't say which Mac.
-        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar")
-        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on MacBook Air", " → Calendars", "Calendar")
-        ("one/reminders:today", "Today", "Not allowed", "\"allow_reminders\"", "Allow Reminders on MacBook Air", " → Reminders", "Reminders")
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar for the One App")
+        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on MacBook Air", " → Calendars", "Calendar for the One App")
+        ("one/reminders:today", "Today", "Not allowed", "\"allow_reminders\"", "Allow Reminders on MacBook Air", " → Reminders", "Reminders for the One App")
     ]
     provide { ui.WindowHost } {
         for (id, name, why, fix, title, page, what) in all {
@@ -149,10 +151,12 @@ test "a widget that a Mac doesn't let in shows how to allow that, and Try again 
                 assert t.place("Show how").3 >= TOUCH && t.in_card("setup").len() > 1
                 let _ = t.asked_faces()
                 t.taps_card("Show how", on_button)
-                assert t.says(title) && t.says("On your Mac, open System Settings → Privacy & Security$page") && t.says("Turn on $what for the One App") && !t.shows("Agent")
+                assert t.says(title) && t.says("On your Mac, open System Settings → Privacy & Security$page") && t.says("Turn on $what") && t.says("→ Automation") == (page == " → Automation") && !t.shows("Try again") && !t.shows("Agent")
                 assert t.asked_faces() == 0
-                t.tap("Try again")
-                assert !t.shows("Try again") && t.shows("Agent") && t.says("Loading…")
+                // All of it is in the upper half, with the button right under the steps.
+                assert t.place("Check again").1 + t.place("Check again").3 < 380.0
+                t.tap("Check again")
+                assert !t.shows("Check again") && t.shows("Agent") && t.says("Loading…")
                 let ask = t.action()
                 assert ask.contains("\"key\":\"face/You/$id/small\"") && t.action().is_empty()
                 t.answers("face/You/$id/small", "{\"result\":${a_text("All clear")}}")
@@ -188,11 +192,14 @@ test "Connect on a widget goes straight to Google, and the widgets come back onc
 /// The snapshot with Google in it.
 fn with_google(configured: bool, connected: bool) -> str { AT_SNAPSHOT.replace("\"things\":[", "\"things\":[{\"id\":\"g\",\"type\":\"plugin\",\"name\":\"Google\",\"oauth\":{\"subtype\":\"oauth2\",\"configured\":$configured,\"connected\":$connected,\"email\":\"\"}},") }
 
-test "where nobody set up Google yet, a widget says who can, and has no button" {
+/// The snapshot of someone who doesn't own the network.
+fn not_owner(snapshot: str) -> str { snapshot.replace("\"is_owner\":true", "\"is_owner\":false") }
+
+test "where nobody set up Google yet, a widget tells a member who can, and has no button" {
     provide { ui.WindowHost } {
         for (why, fix, configured) in [("Google isn't set up on this server. Ask its owner.", "\"\"", true), ("Not configured", "\"setup_google\"", true), ("Connect Google", "\"connect_google\"", false)] {
             let t = Host.failed("one/google:unread", "Unread mail", why, fix)
-            assert t.reads("$SNAPSHOT?active=", with_google(configured, false))
+            assert t.reads("$SNAPSHOT?active=", not_owner(with_google(configured, false)))
             assert std.text.join(t.in_card("setup"), " ") == "Mail Ask your admin to set up Google" && !t.shows("Connect") && !t.shows("Retry")
             let c = t.card_at()
             t.press(c.0 + c.2 - 20.0, c.1 + 18.0)
@@ -201,13 +208,39 @@ test "where nobody set up Google yet, a widget says who can, and has no button" 
     }
 }
 
-test "the words under a widget don't say again what is at its top" {
-    let says = [("Claims to approve", "ptc/claims:claims", "To approve"), ("Unread mail", "one/google:unread", "Unread"), ("Today", "one/tasks:today", "Today"), ("Tasks", "one/tasks:all", ""), ("Hall", "sam/x:y", "")]
-    for (name, id, want) in says { assert widget_caption(Tile { is_widget: true, id: id.clone(), name: name.clone(), available: true }) == want }
+test "an owner sets up Google from the widget, and then it offers to connect" {
     provide { ui.WindowHost } {
-        let t = Host.widget("sam/x:hall", "Hall", "small", a_text("Free"))
-        let words = [x.0.clone() for x in t.texts()]
-        assert [w.clone() for w in words if w == "Hall"].len() == 1
+        for on_button in [true, false] {
+            let t = Host.failed("one/google:unread", "Unread mail", "Google sign-in isn't set up on this server yet", "\"setup_google\"")
+            assert std.text.join(t.in_card("setup"), " ") == "Mail Set up Google Set up" && t.place("Set up").3 >= TOUCH
+            t.taps_card("Set up", on_button)
+            assert t.says("Set up Google") && t.shows("Client ID") && t.shows("Client secret") && t.url().is_empty()
+            t.tap("Client ID")
+            t.write("id-1")
+            t.tap("Client secret")
+            t.write("secret-1")
+            t.tap("Save")
+            assert t.asked().starts_with("google-client POST /api/oauth/google/client ")
+            let _ = t.asked_faces()
+            t.answers("google-client")
+            // The widget is asked for again at once.
+            assert !t.shows("Client ID") && t.asked_faces() == 1
+            assert t.fails("face/You/one/google:unread/small", "Connect Google", "\"connect_google\"") && t.shows("Connect")
+        }
+    }
+}
+
+test "a widget has its whole name under it" {
+    for name in ["Apple Calendar", "Apple Reminders", "My claims", "Unread mail", "Due today", "Claims to approve", "Tasks"] {
+        assert widget_caption(Tile { is_widget: true, id: "one/x:y", name: name.clone(), available: true }) == name && widget_caption(Tile { is_widget: true, id: "one/x:y", name: name.clone(), available: false }).is_empty()
+    }
+    provide { ui.WindowHost } {
+        for (id, name) in [("one/apple:calendar", "Apple Calendar"), ("one/apple:reminders", "Apple Reminders"), ("ptc/claims:mine", "My claims"), ("one/google:unread", "Unread mail"), ("one/tasks:today", "Due today")] { for w in [320i32, 390] {
+            let t = Host.widget(id, name, "small", a_text("Nothing"), w)
+            let c = t.card_at()
+            assert t.down(name) >= c.1 + c.3
+            for x in t.texts() { if x.0 == name { assert x.1 >= c.0 - 0.6 && x.1 + x.3 <= c.0 + c.2 + 0.6 } }
+        } }
     }
 }
 

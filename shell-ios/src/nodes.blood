@@ -81,11 +81,13 @@ fn App.take_drawn(mut a: App, rest: str, ok: bool, why: str, code: str, json: st
         gone = what == "draw" && ok && s.node is .Some(tree) && input_in(tree, s.field) is .None
     }
     // The field went, such as the one of a form that was saved, and the keyboard with it.
-    if gone && a.typing == .Input { a.typing = .Nothing }
+    let failed = match a.screen { .Some(s) => !s.trouble.is_empty(), .None => false }
+    if (gone || failed) && a.typing == .Input { a.typing = .Nothing }
     for (method, input) in calls { a.call_app("screen/$n/call/$method", method, input) }
     a.step_screen()
 }
-/// What the server says when an update of the Plugin can't read the state that the screen had.
+/// What the server says when an update of the Plugin can't read the state that the screen had. Only this opens the screen again by itself.
+/// Anything else, such as `screen_error` when the app's own code failed, would fail again, so that waits for a person.
 const STALE: str = "stale_screen"
 /// Starts the screen again while the old one still shows. What is in its fields goes to the new one, as if it was typed there.
 fn Screen.renew(mut s: Screen) {
@@ -196,9 +198,10 @@ fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
         v.spacer("top", px(1.0), px(10.0))
         if !s.trouble.is_empty() {
             v.col("trouble", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v =>
-                prose(mut v, "n", "Couldn't open ${if name.is_empty() { "this app" } else { name }}", w, T1, BODY, ui.FACE_SEMIBOLD)
+                let app = if name.is_empty() { "This app" } else { name.clone() }
+                prose(mut v, "n", if s.node is .Some(_) { "$app stopped working" } else if name.is_empty() { "Couldn't open this app" } else { "Couldn't open $name" }, w, T1, BODY, ui.FACE_SEMIBOLD)
                 prose(mut v, "t", s.trouble, w, T2, 15.0)
-                button(mut v, "again", "Try again", .Main, .Again)
+                button(mut v, "again", "Retry", .Main, .Again)
             }
             return
         }
