@@ -48,8 +48,12 @@ test "each group has its own data of the same Plugin, and an agent gets the tool
 
                 assert notes_in(owner, "PTC", "add", "{\"body\":\"budget\"}").status == 200 && notes_in(owner, "You", "add", "{\"body\":\"milk\"}").status == 200
                 assert notes_in(owner, "PTC", "list").text == "{\"result\":[{\"body\":\"budget\",\"by\":\"kim\"}]}" && notes_in(owner, "You", "list").text == "{\"result\":[{\"body\":\"milk\",\"by\":\"kim\"}]}"
-                // Without a group it's `You`, or the first group of the caller that has the Plugin.
-                assert notes(owner, "list").text == notes_in(owner, "You", "list").text && notes(sam, "list").text == notes_in(sam, "PTC", "list").text
+                // Someone in both has to say which group, and nothing runs without it. Someone in one of them doesn't.
+                for method in ["list", "add"] {
+                    let unclear = notes(owner, method, "{\"body\":\"lost\"}")
+                    assert unclear.status == 400 && text_or(unclear.json, "error", "") == "specify 'group' because this Plugin is in more than one Group"
+                }
+                assert !notes_in(owner, "You", "list").text.contains("lost") && notes(sam, "list").text == notes_in(sam, "PTC", "list").text
                 // Being in one group gives nothing of another.
                 assert notes_in(sam, "You", "list").status == 404 && notes_in(zoe, "PTC", "list").status == 404 && notes(zoe, "list").status == 404
                 for (id, _) in [team.clone(), you.clone()] { assert std.sys.Fs.exists("${root}/data/plugin-data/${id}/kim/notes/notes.sqlite")? }
@@ -63,14 +67,15 @@ test "each group has its own data of the same Plugin, and an agent gets the tool
                 assert notes_in(sam, "PTC", "ask", "{\"sql\":\"SELECT 'attach' AS word\"}").text == "{\"result\":[{\"word\":\"attach\"}]}"
                 assert notes_in(sam, "PTC", "list").text == "{\"result\":[{\"body\":\"budget\",\"by\":\"kim\"}]}"
 
-                // The agent of someone in both groups can say which one it means.
+                // The agent of someone in both groups has to say which one it means.
                 let private = id_of(act(owner, "thing.new", id_of(find(snap(owner), "workspaces", "name", "family")), "\"type\":\"chat\",\"name\":\"Chat\"").json)
                 let agent = agent_in(owner, private)
                 let tools = list_in(mcp_call(agent, "tools/list", "{}"), "tools")
                 let add = [t.encode() for t in tools if text_or(t, "name", "") == "kim_notes__add"]
                 assert add.len() == 1 && (add[0].contains("\"enum\":[\"You\",\"PTC\"]") || add[0].contains("\"enum\":[\"PTC\",\"You\"]"))
-                assert !add[0].contains("thing_id") && add[0].contains("Add a note.")
-                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"eggs\"}") == "true" && notes_in(owner, "You", "list").text.contains("eggs") && !notes_in(owner, "PTC", "list").text.contains("eggs")
+                assert !add[0].contains("thing_id") && add[0].contains("Add a note.") && add[0].contains("\"required\":[\"body\",\"group\"]")
+                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"eggs\"}").contains("specify 'group'") && !notes_in(owner, "You", "list").text.contains("eggs")
+                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"eggs\",\"group\":\"You\"}") == "true" && notes_in(owner, "You", "list").text.contains("eggs") && !notes_in(owner, "PTC", "list").text.contains("eggs")
                 assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"rent\",\"group\":\"PTC\"}") == "true" && notes_in(owner, "PTC", "list").text.contains("rent")
                 assert mcp_tool(agent, "kim_notes__list", "{\"group\":\"Nope\"}").contains("you have no group 'Nope'")
                 // What isn't in `tools()` isn't a tool.
@@ -167,9 +172,15 @@ test "each person's Google account is only theirs, from connecting it to the Gma
                 let team = group_with(owner, "PTC", [owner.clone(), sam.clone(), zoe.clone()])
                 add_starter(owner, team, "google", [], mac)?
                 assert home_faults(owner).is_empty()
+                // Without a client nobody can connect, so the widget doesn't ask them to.
+                let unset = gmail_widget(owner)
+                assert unset.status == 400 && text_or(unset.json, "fix", "") == "setup_google" && text_or(unset.json, "error", "") == "Google sign-in isn't set up on this server yet"
                 assert post("/api/oauth/google/client", owner, "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}").status == 200
 
                 // Before anyone connects, it says what to do.
+                // It asks for what the Plugin declares, and to know which account it is.
+                let asked = text_or(get("/api/oauth/google/start", owner).json, "url", "").split("&scope=")[1].split("&")[0].clone()
+                assert asked == "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events%20openid%20email"
                 let first = gmail_widget(owner)
                 assert first.status == 400 && text_or(first.json, "fix", "") == "connect_google" && text_or(first.json, "error", "") == "Connect your Google account in Settings"
                 assert google_status(owner).contains("one/google false ")
@@ -217,6 +228,12 @@ priv fn next_minute(app: AppServer) needs { std.sys.Fs, std.sys.Clock } {
     engine.with(|mut s: EngineState| { s.scheduled_at = 0 })
 }
 
+/// A tick, and then all the automations that it queued.
+priv fn tick_and_run(app: AppServer) needs { Hosted, std.sys.Stdio } {
+    tick(app)
+    while run_next_automation(app) {}
+}
+
 /// An automation as `one/automations` gives it.
 priv fn automation_named(token: str, id: str) -> std.json.Value needs { http.App } {
     for a in list_in(object_of(raw_at(automations(token, "list", "").json, "result", "{}")), "automations") { if text_or(a, "id", "") == id { return a.clone() } }
@@ -256,7 +273,7 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                 let pushed = push_files(owner, "notes", files)
                 assert post("/api/groups/${team.0}/plugins", owner, signed_pin("PTC", pushed.json, mac)?).status == 200
                 add_starter(owner, you, "automations", [], mac)?
-                tick(app)
+                tick_and_run(app)
                 assert home_faults(owner).is_empty()
 
                 let daily = "kim/notes:daily"
@@ -267,16 +284,16 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                 assert at > now_ms() / 1000 && at <= now_ms() / 1000 + 86_400
                 // Not yet.
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 assert notes_in(owner, "PTC", "list").text == "{\"result\":[]}"
 
                 // Three days went by with the server off. It runs once, and is planned again.
                 wait_since(app, "PTC ${daily}", 3)?
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 assert notes_in(owner, "PTC", "list").text == "{\"result\":[{\"body\":\"daily\",\"by\":\"kim\"}]}"
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 let ran = automation_named(owner, daily)
                 assert list_in(notes_in(owner, "PTC", "list").json, "result").len() == 1 && text_or(ran, "last_status", "") == "ok"
                 assert (int_at(ran, "last_at") ?? 0) > 0 && (int_at(ran, "next_at") ?? 0) > now_ms() / 1000
@@ -284,7 +301,7 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                 // One that doesn't work says so, and doesn't stop the others.
                 wait_since(app, "PTC kim/notes:broken", 3)?
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 let broken = automation_named(owner, "kim/notes:broken")
                 assert text_or(broken, "last_status", "") == "failed" && text_or(broken, "last_error", "").contains("no tool 'nope'")
 
@@ -292,8 +309,8 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                 assert automations(owner, "resume", "kim/notes:pushed").status == 200
                 assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"elsewhere\"}").status == 200 && push_files(owner, "elsewhere", [("a.txt", "1")]).status == 200
                 assert push_files(owner, "notes", [("a.txt", "1")]).status == 200
-                tick(app)
-                tick(app)
+                tick_and_run(app)
+                tick_and_run(app)
                 let after = notes_in(owner, "PTC", "list").text
                 assert after.contains("repo.pushed notes") && !after.contains("elsewhere")
 
@@ -301,7 +318,7 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                 assert automations(owner, "pause", daily).status == 200
                 wait_since(app, "PTC ${daily}", 3)?
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 assert notes_in(owner, "PTC", "list").text == after
 
                 // It never runs as someone who left.
@@ -314,8 +331,103 @@ test "a tick runs the automations that are due, as whoever turned them on" {
                     let _ = c.write("UPDATE plugin_kv SET value_json = ? WHERE owner = ? AND key = ?", [text(std.json.encode<AutomationState>(s)), text(AUTOMATIONS), text(key)])?
                 })?
                 next_minute(app)
-                tick(app)
+                tick_and_run(app)
                 assert notes_in(owner, "PTC", "list").text == after && text_or(automation_named(owner, daily), "last_error", "").contains("Turn it off and on again")
+            }
+        }
+    }
+}
+
+/// What `kim/slow` asked of a Mac, once it did. Nobody answered it yet.
+priv fn waiting_request(app: AppServer) -> str {
+    for _ in 0..500 {
+        let ids = std.sync.Shared.with_mutex<PendingReplies, Vec<str>>(app.replies, |mut p: PendingReplies| -> Vec<str> { [id.clone() for id in p.waits.keys()] })
+        if !ids.is_empty() { return ids[0].clone() }
+        test_sleep(10)
+    }
+    ""
+}
+
+test "an automation that waits for a Mac holds up neither the tick nor the others" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Laptop", "macos")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                let helper = "helpers: [Helper { name: \"slow-helper\", title: \"Slow\", bundle_id: \"com.example.slow\", platform: .MacOS, permissions: [], methods: [\"look\"] }]"
+                let files = [match f.0 {
+                    "plugin.blood" => (f.0.clone(), f.1.replace("hosts: [", "${helper}, hosts: [")),
+                    "apps/notes/worker.blood" => (f.0.clone(), f.1.replace("\"version\" =>", "\"wait\" => ctx.call(\"slow-helper\", \"look\", \"{}\")?,\n        \"quick\" => { let _ = ctx.db_exec(\"INSERT INTO notes(body, by) VALUES('quick', '')\")?; \"true\" },\n        \"version\" =>")),
+                    _ => f.clone(),
+                } for f in notes_files()]
+                for name in ["wait", "quick"] { files.push(("automations/${name}.blood", "Automation { id: \"${name}\", name: \"${name}\", schedule: \"0 8 * * *\", action: \"kim/notes:${name}\" }")) }
+                new_plugin(owner, team, "notes", files, mac)?
+                add_starter(owner, team, "automations", [], mac)?
+                tick_and_run(app)
+                assert home_faults(owner) == []
+
+                wait_since(app, "PTC kim/notes:wait", 3)?
+                next_minute(app)
+                // A worker of its own is stuck with this one.
+                tick(app)
+                let core = app.core
+                scope {
+                    let stuck = fork {
+                        let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
+                        defer AppServer.close(move own)
+                        run_next_automation(own)
+                    }
+                    let request = waiting_request(app)
+                    assert request != ""
+
+                    let from = now_ms()
+                    for name in ["wait", "quick"] { assert (try wait_since(app, "PTC kim/notes:${name}", 3)) is .Ok(_) }
+                    next_minute(app)
+                    tick_and_run(app)
+                    assert now_ms() - from < 10_000
+                    assert notes(owner, "list").text.contains("quick") && text_or(automation_named(owner, "kim/notes:quick"), "last_status", "") == "ok"
+                    // It didn't start a second time beside itself.
+                    assert text_or(automation_named(owner, "kim/notes:wait"), "last_status", "") == "" && waiting_request(app) == request
+
+                    let answered = post("/relay/reply", owner, "{\"device_id\":${quoted(mac.id)},\"request_id\":${quoted(request)},\"ok\":true,\"result\":1}")
+                    let did_run = std.tasks.Task.join_ok(move stuck)
+                    assert answered.status == 200 && did_run
+                }
+                assert text_or(automation_named(owner, "kim/notes:wait"), "last_status", "") == "ok"
+            }
+        }
+    }
+}
+
+test "an automation that took too long stops, and waits for a device no longer than it has left" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        assert CallTerms.wait_ms(CallTerms {}) == DEVICE_WAIT_MS && CallTerms.wait_ms(CallTerms { ends_at: now_ms() + 600_000, ..CallTerms {} }) == DEVICE_WAIT_MS
+        assert CallTerms.wait_ms(CallTerms { ends_at: now_ms() + 5_000, ..CallTerms {} }) <= 5_000 && CallTerms.wait_ms(CallTerms { ends_at: 1, ..CallTerms {} }) == 1_000
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "notes", notes_files(), mac)?
+                assert home_faults(owner) == []
+                let me = id_of(get("/api/auth/me", owner).json)
+                let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: me.clone(), caller: one.core.world.Caller.User { user_id: me.clone() }, device_id: .None, token: "" })? })?
+                let call = PluginCall { key: "kim/notes", app_id: "kim/notes", method: "add", input: object_of("{\"body\":\"late\"}"), terms: CallTerms { is_automation: true, ends_at: now_ms() - 1, ..CallTerms {} } }
+                let late = try call_running(app, v, call)
+                assert late is .Err(f) && f.message.contains(TOOK_TOO_LONG) && notes(owner, "list").text == "{\"result\":[]}"
             }
         }
     }

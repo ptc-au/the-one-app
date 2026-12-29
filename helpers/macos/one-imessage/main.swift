@@ -148,7 +148,7 @@ final class ChatDB {
               sqlite3_exec(db, "SELECT 1 FROM message LIMIT 1", nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(db)
             db = nil
-            throw Refusal("Allow Full Disk Access for iMessage", fix: "allow_full_disk_access")
+            throw Refusal("Allow Full Disk Access for iMessage", fix: "allow_messages")
         }
         // body(text, attributedBody): newer macOS versions leave `text` empty and keep it in `attributedBody`.
         sqlite3_create_function_v2(db, "body", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { ctx, _, args in

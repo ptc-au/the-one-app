@@ -1028,6 +1028,9 @@ test "a message waits for its device, goes there sealed, and gives way to the si
 
                 assert act(owner, "grant.revoke", device, "").status == 200
                 assert text_at(find(get("/api/devices", owner).json, "devices", "id", device), "status") == .Some("revoked")
+                // A revoked one comes after all others.
+                let _ = start_device(owner, "Spare")?
+                assert std.text.join([text_or(d, "status", "") for d in list_in(get("/api/devices", owner).json, "devices")], " ").ends_with("active revoked")
                 assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 403
                 assert act(owner, "grant.approve", device, "").status == 409
             }
@@ -1444,7 +1447,7 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
             provide { Routes(move app.core.share()) } {
                 assert get("/api/oauth/google/start", "").status == 401
                 let unset = get("/api/oauth/google/start", owner)
-                assert unset.status == 400 && unset.text.contains("one connect google") && unset.text.contains("GOOGLE_ACCOUNT_CLIENT_ID")
+                assert unset.status == 400 && text_or(unset.json, "error", "") == "Google sign-in isn't set up on this server yet" && text_or(unset.json, "fix", "") == "setup_google"
                 let family = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "family"))
                 let sam = join(owner, family, "admin", "sam@example.com")
                 let client = "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}"
@@ -1455,7 +1458,9 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
 
                 let url = text_or(get("/api/oauth/google/start", owner).json, "url", "")
                 assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=my-id&")
-                assert url.contains("code_challenge_method=S256") && url.contains("access_type=offline") && url.contains("gmail.modify")
+                assert url.contains("code_challenge_method=S256") && url.contains("access_type=offline")
+                // No Plugin here uses Google, so it only asks who they are.
+                assert url.contains("&scope=openid%20email&")
                 assert !url.contains("my-secret")
                 let other = text_or(get("/api/oauth/google/start", owner).json, "url", "")
                 for part in ["state=", "code_challenge="] {

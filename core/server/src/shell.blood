@@ -774,6 +774,7 @@ priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Respon
             let problem = match moved { .Ok(_) => "", .Err(f) => if f.status == 502 { f.message.clone() } else { fail f.clone() } }
             app.with_core(|mut c: Core| { c.after_handoff(who, id, device, problem)? })?
         },
+        "thread.approve" if is_held(text_or(body, "request", "")) => return answer_held(app, who, id, text_or(body, "request", ""), need_bool(body, "allow")?)?,
         "widget.action" => return tap_widget(app, who, after(id, HOME_ROW), need_text(body, "tap")?)?,
         _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
     }

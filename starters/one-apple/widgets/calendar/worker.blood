@@ -21,7 +21,7 @@ pub fn tools() -> str {
         {"name": "imessage_messages", "description": "The messages of one iMessage chat.", "input_schema": {"type": "object", "required": ["chat"], "properties": {
             "chat": {"type": "string"}, "since": {"type": "string"}, "limit": {"type": "integer"}, "skip": {"type": "integer"}}}},
         {"name": "imessage_search", "description": "Find text in the person's iMessages.", "input_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}}},
-        {"name": "imessage_send", "description": "Send a real iMessage from the person. Only after they saw the exact words and who gets it, and said yes.", "input_schema": {"type": "object", "required": ["to", "text"], "properties": {
+        {"name": "imessage_send", "title": "Send an iMessage", "needs_approval": true, "description": "Send a real iMessage from the person. They see the exact words and who gets it, and have to allow it before it goes out.", "input_schema": {"type": "object", "required": ["to", "text"], "properties": {
             "to": {"type": "string"}, "text": {"type": "string"}}}}
     ]"#
 }

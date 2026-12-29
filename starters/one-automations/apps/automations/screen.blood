@@ -1,7 +1,7 @@
 // The screen of Automations: a card for each one, with a switch to pause and resume it, and a button to run it.
 
 @derive(std.Json)
-struct Automation { id: str, group: str, name: str, when: str = "", enabled: bool = true, last_status: str = "", last_error: str = "" }
+struct Automation { id: str, group: str, name: str, when: str = "", next: str = "", last: str = "", enabled: bool = true, last_status: str = "", last_error: str = "" }
 
 @derive(std.Json)
 struct Automations { automations: Vec<Automation> }
@@ -12,7 +12,6 @@ pub struct State {
     is_loaded: bool = false,
     /// The one that was changed or run last, by its `key`.
     at: str = "",
-    was_run: bool = false,
     /// Why that didn't work, or why there is no list when `at` is empty.
     why: str = "",
 }
@@ -25,7 +24,6 @@ fn key(a: Automation) -> str { "${a.group} ${a.id}" }
 /// Calls a tool for one automation.
 fn send(mut s: State, method: str, at: str) -> Vec<UiCall> {
     s.at = at.clone()
-    s.was_run = false
     s.why = ""
     for a in s.all { if key(a) == at { return [UiCall { method: method.clone(), input: "{\"id\":${std.json.encode<str>(a.id)},\"group\":${std.json.encode<str>(a.group)}}" }] } }
     []
@@ -37,10 +35,7 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
         .Toggle => return send(mut s, if event.on { "resume" } else { "pause" }, event.id),
         .Press => return send(mut s, "run", event.id["run ".len()..event.id.len()].clone()),
         .Result => {
-            if event.id != "list" {
-                s.was_run = event.id == "run"
-                return [UiCall { method: "list" }]
-            }
+            if event.id != "list" { return [UiCall { method: "list" }] }
             s.all = (std.json.decode<Automations>(event.result) ?? Automations { automations: [] }).automations
             s.is_loaded = true
         },
@@ -51,14 +46,19 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
 }
 
 fn card(s: State, a: Automation) -> UiNode {
-    let is_last = s.at == key(a)
     let has_groups = s.all.any({ b => b.group != a.group })
     let line: Vec<UiNode> = [.Text { text: if has_groups { "${a.when}, ${a.group}" } else { a.when.clone() }, size: .Caption, tone: .Muted }, .Spacer]
-    if is_last && s.was_run && a.last_status == "ok" { line.push(.Badge { text: "Done", tone: .Good }) }
     line.push(.Button { id: "run ${key(a)}", label: "Run now" })
     let rows: Vec<UiNode> = [.Toggle { id: key(a), label: a.name.clone(), on: a.enabled }, .Row { children: line }]
-    if is_last && !s.why.is_empty() { rows.push(.Text { text: s.why.clone(), size: .Caption, tone: .Bad }) }
-    else if !a.last_error.is_empty() { rows.push(.Text { text: "Failed last time: ${a.last_error}", size: .Caption, tone: .Bad }) }
+    // One that waits for an event has no next time.
+    let next = if !a.enabled { "Paused" } else if a.next.is_empty() { "" } else { "Next run: ${a.next}" }
+    if !next.is_empty() { rows.push(.Text { text: next, size: .Caption, tone: .Muted }) }
+    let last: Vec<UiNode> = [.Text { text: if a.last.is_empty() { "Never ran" } else { "Last run: ${a.last}" }, size: .Caption, tone: .Muted }]
+    if a.last_status == "ok" { last.push(.Badge { text: "OK", tone: .Good }) }
+    else if !a.last_status.is_empty() { last.push(.Badge { text: "Failed", tone: .Bad }) }
+    rows.push(.Row { children: last })
+    if s.at == key(a) && !s.why.is_empty() { rows.push(.Text { text: s.why.clone(), size: .Caption, tone: .Bad }) }
+    else if !a.last_error.is_empty() { rows.push(.Text { text: a.last_error.clone(), size: .Caption, tone: .Bad }) }
     .Card { children: rows }
 }
 

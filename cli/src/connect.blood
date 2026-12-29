@@ -6,7 +6,12 @@ fn connect_google(a: Args) needs { Api, std.sys.Process, std.sys.Stdio } fails {
         let _ = post("/api/oauth/google/client", body)?
         say("Saved the Google client")
     }
-    let url = text_at(get("/api/oauth/google/start")?, "url")
+    let page = get("/api/oauth/google/start") catch {
+        // The apps can only say that an admin has to do this. Whoever runs this may be the one.
+        Failure { fix, message, .. } if fix == "setup_google" => fail Failure { message: "${message}. Make an OAuth client in the Google Cloud console, then run `one connect google --client-id ID --client-secret SECRET`", fix },
+        f => fail f,
+    }
+    let url = text_at(page, "url")
     // `--open` hands this to another program, so it must be a web page and nothing else.
     if !url.starts_with("https://") { fail Failure { message: "the server gave no Google sign-in link" } }
     say("Sign in to Google here:\n\n${url}\n")

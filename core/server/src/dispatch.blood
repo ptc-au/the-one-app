@@ -596,6 +596,7 @@ pub fn Core.send_text(mut c: Core, who: Who, n: Node, typed: str, is_for_channel
 pub fn Core.stop_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value) -> Vec<str> needs { Base } fails { Fault } {
     let _ = c.need(who.caller, n.id, .Editor)?
     let is_busy = c.has_open_turn(n.id)? || c.has_sent_message(n.id)?
+    c.drop_held_calls(n.id)?
     let dropped: Vec<str> = []
     if body.get_first_view("signed") is .Some(signed) {
         let CheckedCommand { command, device } = c.check_signed(who.user_id, signed.encode())?

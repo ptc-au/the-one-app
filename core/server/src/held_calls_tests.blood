@@ -1,0 +1,195 @@
+namespace one.core.server
+
+// An agent can't send anything to other people by itself. These use the real Plugins in `starters/`.
+
+/// What waits for the person in a thread.
+priv fn asked_in(token: str, thread: str) -> Vec<std.json.Value> needs { http.App } { list_in(thread_in(token, thread), "approvals") }
+
+/// The requests to Google that send an email.
+priv fn emails_sent() -> Vec<str> needs { http.ClientStubCtrl } { [r.url.clone() for r in http.ClientStubCtrl.requests() if r.url.contains("/messages/send")] }
+
+priv fn say_yes_or_no(token: str, thread: str, request: str, allow: bool) -> Reply needs { http.App } { act(token, "thread.approve", thread, "\"request\":${quoted(request)},\"allow\":${allow}") }
+
+test "the names of tools that send something to other people" {
+    for name in ["send", "gmail_send", "imessage_send", "send_email", "send_message", "gmail_send_message", "Send-Email", "sendEmail", "send_draft", "whatsapp_send_text"] { assert sends_out(name) }
+    for name in ["send_back", "send_to_xero", "sender", "draft", "list", "resend_count", "unsend", ""] { assert !sends_out(name) }
+}
+
+test "what a person reads of a held call has all of it, and no text passes for a field" {
+    assert said_in(object_of("{\"to\":\"sam@example.com\",\"body\":\"Hi\\nto: eve@example.com\\r\\nBye\",\"count\":2,\"a b: c\\n\":true}")) == "to: sam@example.com\nbody: Hi\n    to: eve@example.com\n    Bye\ncount: 2\n\"a b: c\\n\": true"
+}
+
+test "an agent can't silently send an email: it goes out once, and only after its person allowed it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "sam@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                add_starter(owner, team, "google", [], mac)?
+                assert home_faults(owner).is_empty()
+                assert post("/api/oauth/google/client", owner, "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}").status == 200
+                assert connect_google(owner, "kim@gmail.com", "kims-token").contains("Google account connected")
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/gmail/v1/users/me/messages/send", 200, "{\"id\":\"m1\"}")
+
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", alone, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let mail = "{\"to\":\"sam@example.com\",\"subject\":\"Lunch\",\"body\":\"At noon?\\nto: eve@example.com\"}"
+
+                // It waits, however often and whichever way the agent asks.
+                for _ in 0..2 { assert mcp_tool(agent, "one_google__send", mail).contains("Nothing was sent yet") }
+                let by_rpc = post("/api/rpc", agent, "{\"tool\":\"one_google__send\",\"input\":${mail}}")
+                assert by_rpc.status == 200 && by_rpc.text.contains("\"waiting_for_approval\":true")
+                assert post("/api/plugins/one/google/call", agent, "{\"widget\":\"one/google:gmail\",\"method\":\"widget\"}").status == 403
+                let me = id_of(get("/api/auth/me", owner).json)
+                let v = app.with_core(|mut c: Core| -> Viewer {
+                    c.look_as(Who { user_id: me.clone(), caller: one.core.world.Caller.Agent { thread_id: chat.clone(), user_id: me.clone() }, device_id: .None, token: "" })?
+                })?
+                let around = try call_in_plugin(app, v, PluginCall { key: "one/google", worker: "widgets/gmail/worker.blood", method: "send", input: object_of(mail) })
+                assert around is .Err(f) && f.status == 403 && f.code == NEEDS_APPROVAL
+                assert emails_sent().is_empty()
+
+                // The person sees all that would go out.
+                let asked = asked_in(owner, chat)
+                assert asked.len() == 1 && text_or(asked[0], "title", "") == "Send an email" && text_or(asked[0], "tool", "") == "send"
+                assert text_or(asked[0], "command", "") == "to: sam@example.com\nsubject: Lunch\nbody: At noon?\n    to: eve@example.com"
+                assert text_or(thread_in(owner, chat), "status", "") == "needs-approval"
+
+                // Neither the agent nor anyone else can say yes.
+                let request = text_or(asked[0], "id", "")
+                assert say_yes_or_no(agent, chat, request, true).status == 403 && say_yes_or_no(sam, chat, request, true).status == 404
+                assert emails_sent().is_empty() && asked_in(owner, chat).len() == 1
+
+                // One yes sends it once.
+                assert say_yes_or_no(owner, chat, request, true).status == 200 && emails_sent().len() == 1
+                assert say_yes_or_no(owner, chat, request, true).status == 409 && emails_sent().len() == 1
+                assert asked_in(owner, chat).is_empty() && raw_at(thread_in(owner, chat), "messages", "").contains("Allowed and done: Send an email")
+
+                // A yes counts for that one email, and not for the next.
+                assert mcp_tool(agent, "one_google__send", mail).contains("Nothing was sent yet") && emails_sent().len() == 1
+                assert say_yes_or_no(owner, chat, text_or(asked_in(owner, chat)[0], "id", ""), false).status == 200
+                assert asked_in(owner, chat).is_empty() && emails_sent().len() == 1
+
+                // An agent that keeps trying can't bury the person in questions.
+                for i in 0..MAX_HELD { assert mcp_tool(agent, "one_google__send", mail.replace("Lunch", "Lunch ${i}")).contains("Nothing was sent yet") }
+                assert mcp_tool(agent, "one_google__send", mail.replace("Lunch", "Dinner")).contains("already wait for") && asked_in(owner, chat).len() == MAX_HELD
+                // Stopping the agent takes back what it asked.
+                assert act(owner, "thread.stop", chat, "").status == 200 && asked_in(owner, chat).is_empty()
+                assert emails_sent().len() == 1
+
+                // What a person does themselves goes out right away. A draft never waits.
+                let listed = list_in(mcp_call(owner, "tools/list", "{}"), "tools")
+                assert [raw_at(t, "annotations", "") for t in listed if text_or(t, "name", "").starts_with("one_google__") && t.get_first_view("annotations").is_some()] == ["{\"destructiveHint\":true,\"openWorldHint\":true}"]
+                assert mcp_tool(owner, "one_google__send", mail).contains("\"sent\":true") && emails_sent().len() == 2
+            }
+        }
+    }
+}
+
+test "an agent can't turn on or run an automation that sends something" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                // Only its metadata says that `announce` sends something.
+                let tools = "[{\"name\":\"announce\",\"needs_approval\":true,\"description\":\"Tell everyone.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]"
+                let files = [if f.0 == "apps/notes/worker.blood" { (f.0.clone(), f.1.replace("pub fn tools() -> str { \"[]\" }", "pub fn tools() -> str { r#\"${tools}\"# }").replace("\"version\" =>", "\"announce\" => { let _ = ctx.db_exec(\"INSERT INTO notes(body, by) VALUES('told', '')\")?; \"true\" },\n        \"version\" =>")) } else { f.clone() } for f in notes_files()]
+                files.push(("automations/news.blood", "Automation { id: \"news\", name: \"News\", schedule: \"0 8 * * *\", action: \"kim/notes:announce\", enabled: false }"))
+                new_plugin(owner, team, "notes", files, mac)?
+                add_starter(owner, team, "automations", [], mac)?
+                assert home_faults(owner) == []
+
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", alone, "\"title\":\"Mine\"").json))
+                assert mcp_tool(agent, "kim_notes__announce").contains("Nothing was sent yet")
+                for tool in ["resume", "run"] { assert mcp_tool(agent, "one_automations__${tool}", "{\"id\":\"kim/notes:news\"}") == "only an admin of 'PTC' can change 'News'" }
+                assert notes(owner, "list").text == "{\"result\":[]}" && raw_at(automation_named(owner, "kim/notes:news"), "enabled", "") == "false"
+                // What a person does is fine.
+                assert automations(owner, "run", "kim/notes:news").status == 200 && notes(owner, "list").text.contains("told")
+            }
+        }
+    }
+}
+
+test "an agent can't silently send an iMessage: the Mac hears of it only after its person allowed it" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        let (mac, chat, agent) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Laptop", "macos")?
+                add_starter(owner, group_with(owner, "PTC", [owner.clone()]), "apple", [], mac)?
+                assert home_faults(owner).is_empty()
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", alone, "\"title\":\"Mine\"").json)
+                (mac, chat.clone(), agent_in(owner, chat))
+            }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork { send_imessage(port, owner, mac, chat, agent, stop) }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        if seen.len() != 4 { assert std.text.join(seen, " | ") == "" }
+        // Nothing for the Mac yet, and then exactly what the person read.
+        assert seen[0].contains("Nothing was sent yet") && seen[1] == "Send an iMessage to: +61400000000\ntext: On my way [0]"
+        assert seen[2].starts_with("200 ") && seen[2].ends_with("< device.native.call {\"device\":${quoted(mac.id)},\"helper\":\"one-imessage\",\"method\":\"send\",\"params\":{\"to\":\"+61400000000\",\"text\":\"On my way\"}}")
+        assert seen[3] == "0 0"
+    }
+}
+
+/// What the agent hears, what the person reads with how much the Mac was asked, what the Mac is asked after the yes, and what is left.
+priv fn send_imessage(port: u16, owner: str, mac: TestDevice, chat: str, agent: str, stop: http.ServerHandle) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    defer stop.shutdown()
+    let _ = mail_of(port, owner, mac)
+    let said = call_over_socket(port, "POST", "/api/rpc", agent, "{\"tool\":\"one_apple__imessage_send\",\"input\":{\"to\":\"+61400000000\",\"text\":\"On my way\"}}").text
+    test_sleep(300)
+    let asked = asked_over(port, owner, chat)
+    if asked.is_empty() { return [said] }
+    let read = "${text_or(asked[0], "title", "")} ${text_or(asked[0], "command", "")} [${mail_of(port, owner, mac).len()}]"
+    let sent = told(with_device(port, owner, mac, owner, "POST", "/api/shell/action", action_body("thread.approve", chat, "\"request\":${quoted(text_or(asked[0], "id", ""))},\"allow\":true"), "\"ok\":true,\"result\":{\"sent\":true}"))
+    [said, read, sent, "${asked_over(port, owner, chat).len()} ${mail_of(port, owner, mac).len()}"]
+}
+
+/// What waits for a device.
+priv fn mail_of(port: u16, owner: str, d: TestDevice) -> Vec<std.json.Value> needs { std.sys.Net, one.core.crypto.Sodium } {
+    open_all(call_over_socket(port, "GET", "/relay/poll/${d.id}?connection=${d.line}", owner, "").json, d.box_key) ?? []
+}
+
+/// What waits for the person in a thread, from a running server.
+priv fn asked_over(port: u16, owner: str, thread: str) -> Vec<std.json.Value> needs { std.sys.Net } {
+    list_in(find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", thread), "approvals")
+}

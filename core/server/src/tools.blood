@@ -19,6 +19,11 @@ priv struct CatalogTool {
     worker: str = ""
     /// Its name on that Thing or Plugin.
     own_name: str = ""
+    /// The input that says which Group's data a Plugin's tool is about, or `""` when only one of the person's Groups has it.
+    group_field: str = ""
+    /// Whether an agent's call waits for its person's yes, and what the question calls it.
+    needs_approval: bool = false
+    title: str = ""
     is_core: bool = false
 }
 
@@ -135,36 +140,45 @@ priv fn plugin_tools(app: AppServer, caller: one.core.world.Caller) -> Vec<Catal
         let key = plugin_key_of(found)
         if !found.signed || seen.contains(key) { continue }
         seen.push(key.clone())
-        // The tools are those of the copy that a call without a `group` goes to.
-        let .Some(now) = engine.revision(run_key_of(pin_in(v, key, "")?)) else { continue }
+        // The tools are those of the first Group. The call itself fails when the commit of another one doesn't have them.
+        let .Some(now) = engine.revision(run_key_of(found)) else { continue }
         let groups = [quoted(p.group) for (p, _) in v.found if p.signed && plugin_key_of(p) == key]
         let w = usable_by(v, now)
         for t in now.tools {
             if !has_worker(w, t.worker) { continue }
+            let group_field = if groups.len() > 1 { free_field(t.input_schema_json) } else { "" }
             out.push(CatalogTool {
                 name: tool_name("${slug(found.owner).replace("-", "_")}_${slug(found.repo).replace("-", "_")}_", t.name, ""), description: t.description.clone(),
-                input_schema_json: if groups.len() > 1 { with_group(t.input_schema_json, groups, now.pin.group) } else { t.input_schema_json.clone() },
-                plugin: key.clone(), worker: t.worker.clone(), own_name: t.name.clone(),
+                input_schema_json: if group_field.is_empty() { t.input_schema_json.clone() } else { with_group(t.input_schema_json, group_field, groups) },
+                plugin: key.clone(), worker: t.worker.clone(), own_name: t.name.clone(), group_field, needs_approval: t.needs_approval, title: t.title.clone(),
             })
         }
     }
     out
 }
 
-/// The schema of a tool with a `group` to say whose data it's about, unless the tool has one of its own. `groups` are names as JSON.
-priv fn with_group(schema_json: str, groups: Vec<str>, usual: str) -> str {
+/// What to call the input that says which Group: `group`, unless the tool already has one of that name.
+priv fn free_field(schema_json: str) -> str {
+    let given = object_of(raw_at(object_of(schema_json), "properties", "{}"))
+    if given.get_first_view("group").is_none() { "group" } else { "in_group" }
+}
+
+/// The schema of a tool with a `field` that has to say whose data it's about. `groups` are names as JSON.
+priv fn with_group(schema_json: str, field: str, groups: Vec<str>) -> str {
     let schema = object_of(schema_json)
-    let given = object_of(raw_at(schema, "properties", "{}"))
-    if given.get_first_view("group").is_some() { return schema_json.clone() }
-    let about = "Each of these Groups has its own data. Without this it's that of '${usual}'."
-    let properties = merge_objects(given, object_of("{\"group\":{\"type\":\"string\",\"enum\":${json_list(groups)},\"description\":${quoted(about)}}}"))
-    merge_objects(schema, object_of("{\"properties\":${properties.encode()}}")).encode()
+    let about = "Which Group to do this in. Each has its own data, so ask the person when it isn't clear."
+    let properties = merge_objects(object_of(raw_at(schema, "properties", "{}")), object_of("{${quoted(field)}:{\"type\":\"string\",\"enum\":${json_list(groups)},\"description\":${quoted(about)}}}"))
+    let needed = [r.encode() for r in (items(schema, "required") ?? [])]
+    needed.push(quoted(field))
+    merge_objects(schema, object_of("{\"properties\":${properties.encode()},\"required\":${json_list(needed)}}")).encode()
 }
 
 priv fn call_plugin_tool(app: AppServer, caller: one.core.world.Caller, t: CatalogTool, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: person_of(caller), caller: caller.clone(), device_id: .None, token: "" })? })?
-    let has_group = object_of(raw_at(object_of(t.input_schema_json), "properties", "{}")).get_first_view("group") is .Some(p) && p.get_first_view("enum").is_some()
-    let call = PluginCall { key: t.plugin.clone(), group: if has_group { maybe_text_at(input, "group")? ?? "" } else { "" }, worker: t.worker.clone(), method: t.own_name.clone(), input: if has_group { without(input, "group") } else { input.clone() } }
+    let has_groups = !t.group_field.is_empty()
+    let group = if has_groups { maybe_text_at(input, t.group_field)? ?? fail bad_request("specify '${t.group_field}' because this Plugin is in more than one Group") } else { "" }
+    let call = PluginCall { key: t.plugin.clone(), group, worker: t.worker.clone(), method: t.own_name.clone(), input: if has_groups { without(input, t.group_field) } else { input.clone() } }
+    if t.needs_approval && caller is .Agent { thread_id, .. } { return hold_call(app, v, thread_id, t.title, call)? }
     let json = call_in_plugin(app, v, call)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${t.own_name}", t.plugin)? })?
     json

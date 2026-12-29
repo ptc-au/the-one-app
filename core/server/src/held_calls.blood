@@ -1,0 +1,116 @@
+namespace one.core.server
+
+// What an agent may not do without its person: send an email or a message to other people.
+//
+// The call of an agent to such a tool doesn't run. Core keeps it as it was written, and the person gets it among the other questions of
+// that thread, with everything that it would send. Their yes runs exactly what they read, once. Nobody else can answer, and least of
+// all the agent. `call_running` refuses any other way for an agent to get to such a tool.
+
+/// The `code` when an agent calls something that needs a person's yes.
+priv const NEEDS_APPROVAL: str = "needs_approval"
+priv const HELD: str = "held_"
+/// The most that wait in one thread. An agent that keeps trying can't bury the person in questions.
+priv const MAX_HELD: u64 = 10
+priv const MAX_HELD_INPUT: u64 = 65_536
+/// What comes after `send` in the name of a tool that sends to other people. `send_back` is something else.
+priv const SENT_THINGS: [str; 14] = ["email", "emails", "mail", "message", "messages", "imessage", "sms", "text", "texts", "reply", "draft", "dm", "chat", "invite"]
+
+/// A call in `plugin_kv`, where its owner is `held_owner` of the thread and its key is `id`.
+@derive(std.Json)
+priv struct HeldCall { id: str, user_id: str, plugin: str, group: str, worker: str, tool: str, title: str, input_json: str, at: i64 }
+
+/// Whether a tool sends something to other people, going by its name: `send`, `imessage_send`, `send_email` or `gmail_send_draft`. A
+/// Plugin can say so of other tools with `"needs_approval": true`, and can't say that it isn't so of these.
+priv fn sends_out(tool: str) -> bool {
+    let parts = std.text.ascii_lower_str(tool).replace("-", "_").split("_")
+    for i in 0..parts.len() {
+        if !parts[i].starts_with("send") { continue }
+        let rest = after(parts[i], "send")
+        if rest.is_empty() && i + 1 == parts.len() { return true }
+        let what = if rest.is_empty() { parts[i + 1].clone() } else { rest }
+        if SENT_THINGS.any({ t => t == what }) { return true }
+    }
+    false
+}
+
+/// Whether an agent needs a person's yes for each call of a tool.
+pub fn Revision.needs_approval(r: Revision, tool: str) -> bool { sends_out(tool) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
+
+priv fn is_held(request: str) -> bool { request.starts_with(HELD) }
+priv fn held_owner(thread_id: str) -> str { "held:${thread_id}" }
+
+/// Keeps the call of an agent until its person answers, and gives what the agent reads.
+priv fn hold_call(app: AppServer, v: Viewer, thread_id: str, title: str, call: PluginCall) -> str needs { Hosted } fails { Fault } {
+    let group = pin_in(v, call.key, call.group)?.group.clone()
+    let input_json = call.input.encode()
+    if input_json.len() > MAX_HELD_INPUT { fail bad_request("this is too long for ${v.user.name} to check. It can have at most ${MAX_HELD_INPUT} bytes") }
+    let what = std.json.encode<Vec<str>>([thread_id.clone(), v.user.id.clone(), call.key.clone(), group.clone(), call.worker.clone(), call.method.clone(), input_json.clone()])
+    let held = HeldCall {
+        id: "${HELD}${one.core.crypto.sha256_hex(std.bytes.of_str(what))[0..24]}", user_id: v.user.id.clone(), plugin: call.key.clone(), group, worker: call.worker.clone(), tool: call.method.clone(),
+        title: if title.trim().is_empty() { "Use ${call.method} of ${call.key}" } else { title.trim() }, input_json, at: now_ms(),
+    }
+    app.with_core(|mut c: Core| {
+        let waiting = c.held_calls(thread_id)?
+        for h in waiting { if h.id == held.id { return } }
+        if waiting.len() >= MAX_HELD { fail conflict("${MAX_HELD} of your calls already wait for ${v.user.name}. Nothing was done. Wait until they answer those") }
+        let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?)", [text(held_owner(thread_id)), text(held.id), text(std.json.encode<HeldCall>(held))])?
+        c.audit(v.who.caller, "tool.${call.method}.asked", call.key)?
+        c.set_watched(thread_id, "question")?
+        c.changed()
+    })?
+    "{\"done\":false,\"waiting_for_approval\":true,\"message\":${quoted("Nothing was sent yet. ${v.user.name} now sees exactly this in the chat, and it goes out if they press Allow. Tell them it's waiting, and don't call this again for the same thing.")}}"
+}
+
+/// The calls of a thread's agent that wait for its person, oldest first.
+pub fn Core.held_calls(mut c: Core, thread_id: str) -> Vec<HeldCall> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<HeldCall> = []
+    for r in c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? ORDER BY rowid", [text(held_owner(thread_id))])? {
+        out.push(std.json.decode<HeldCall>(cell(r, 0)) catch { _ => fail Fault { status: 500, message: "a call that waits for approval can't be read" } })
+    }
+    out
+}
+
+pub fn Core.drop_held_calls(mut c: Core, thread_id: str) needs { std.sys.Fs } fails { Fault } { let _ = c.write("DELETE FROM plugin_kv WHERE owner = ?", [text(held_owner(thread_id))])? }
+
+/// The question as the apps show it, like `approval_json` of what an agent asks on a device.
+pub fn HeldCall.approval_json(h: HeldCall) -> str {
+    let shown = object_of("{\"id\":${quoted(h.id)},\"tool\":${quoted(h.tool)},\"title\":${quoted(h.title)},\"command\":${quoted(said_in(object_of(h.input_json)))},\"at\":${h.at}}")
+    approval_json(shown)
+}
+
+/// All of an input for a person to read, a line for each field. What goes on after a line break is moved to the right, so that no text
+/// can pass for a field of its own.
+priv fn said_in(input: std.json.Value) -> str {
+    let lines = ["${if one.core.plugin_host.is_tool_name(m.key) { m.key.clone() } else { quoted(m.key) }}: ${(m.value.as_str() ?? m.value.encode()).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n    ")}" for m in members(input)]
+    std.text.join(lines, "\n")
+}
+
+/// `thread.approve` for a held call. Only the person whose agent made it can answer.
+priv fn answer_held(app: AppServer, who: Who, thread_id: str, request: str, allow: bool) -> http.Response needs { Hosted } fails { Fault } {
+    let (held, v) = app.with_core(|mut c: Core| -> (HeldCall, Viewer) {
+        need_person(who)?
+        let _ = c.need(who.caller, thread_id, .Editor)?
+        let found = [h.clone() for h in c.held_calls(thread_id)? if h.id == request]
+        if found.is_empty() { fail conflict("the agent isn't waiting for this any more") }
+        if found[0].user_id != who.user_id { fail forbidden("only the person whose agent this is can answer it") }
+        // Before it runs, so that a second press can't send it twice.
+        let _ = c.write("DELETE FROM plugin_kv WHERE owner = ? AND key = ?", [text(held_owner(thread_id)), text(request)])?
+        c.audit(who.caller, if allow { "thread.allow" } else { "thread.deny" }, thread_id)?
+        c.changed()
+        if !allow { c.tell(thread_id, "Not allowed: ${found[0].title}")? }
+        // It runs as the agent, which can do less than its person, such as in a chat that others see too.
+        let caller: one.core.world.Caller = .Agent { thread_id: thread_id.clone(), user_id: who.user_id.clone() }
+        (found[0].clone(), c.look_as(Who { user_id: who.user_id.clone(), caller, device_id: .None, token: "" })?)
+    })?
+    if allow {
+        let ran = try call_in_plugin(app, v, PluginCall { key: held.plugin.clone(), group: held.group.clone(), worker: held.worker.clone(), method: held.tool.clone(), input: object_of(held.input_json), terms: CallTerms { is_approved: true, ..CallTerms {} } })
+        app.with_core(|mut c: Core| {
+            c.audit(v.who.caller, "tool.${held.tool}", held.plugin)?
+            c.tell(thread_id, match ran { .Ok(_) => "Allowed and done: ${held.title}", .Err(f) => "Allowed, but it didn't work: ${held.title}. ${f.message}" })?
+            c.changed()
+        })?
+        let _ = ran?
+    }
+    deliver_soon(app)
+    done()
+}

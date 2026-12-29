@@ -23,7 +23,7 @@ priv const CHANNEL_TOOLS: [CoreTool; 6] = [
     },
     CoreTool {
         name: "channel_action",
-        description: "Show something you have done, with a button that undoes it. `undo_kind` is `git_revert` with the payload `{ owner, repo, branch, commit }`, `plugin_tool` with `{ plugin, app, tool, input }`, where `plugin` is `<owner>/<repo>`, or `none` when it can't be undone.",
+        description: "Show something you have done, with a button that undoes it. `undo_kind` is `git_revert` with the payload `{ owner, repo, branch, commit }`, `plugin_tool` with `{ plugin, group, app, tool, input }`, where `plugin` is `<owner>/<repo>` and `group` the name of the Group you did it in, or `none` when it can't be undone.",
         properties: "\"channel_id\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"undo_kind\":{\"enum\":[\"git_revert\",\"plugin_tool\",\"none\"]},\"undo_payload\":{\"type\":\"object\"}", needed: "\"summary\",\"undo_kind\"",
     },
     CoreTool {
@@ -272,7 +272,10 @@ pub fn Core.answer_channel_tool(mut c: Core, who: Who, name: str, input: std.jso
             if summary.is_empty() { fail bad_request("'summary' must say what you did") }
             let kind = need_text(input, "undo_kind")?
             // Whoever's agent did it is who may undo it, whatever the agent says.
-            let payload = merge_objects(undo_payload(kind, object_of(raw_at(input, "undo_payload", "{}")))?, object_of("{\"by\":${quoted(who.user_id)}}"))
+            let given = undo_payload(kind, object_of(raw_at(input, "undo_payload", "{}")))?
+            // Which Group it was in is kept from the start, so that joining another one later can't make Undo change the wrong data.
+            if kind == "plugin_tool" { given = with_key(given, "group", quoted(pin_in(c.look_as(who)?, need_text(given, "plugin")?, maybe_text_at(given, "group")? ?? "")?.group)) }
+            let payload = merge_objects(given, object_of("{\"by\":${quoted(who.user_id)}}"))
             let id = try { c.store.add_channel_action(ch.id, summary, kind, payload.encode())?.id.clone() } catch { e => fail store_fault(e) }
             let _ = c.add_to_channel(ch.id, .Action, summary, object_of("{\"action_id\":${quoted(id)}}"))?
             "{\"action_id\":${quoted(id)}}"
@@ -642,6 +645,15 @@ priv fn undo_commit(app: AppServer, who: Who, payload: std.json.Value) -> str ne
 /// Runs the tool in `{ plugin, group, app, tool, input }`. Without an `app` it's the one that has the Plugin's own name.
 priv fn undo_with_plugin(app: AppServer, who: Who, payload: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let v = app.with_core(|mut c: Core| -> Viewer { c.viewer_of(who)? })?
-    let key = need_text(payload, "plugin")?
-    call_in_plugin(app, v, PluginCall { key, group: text_or(payload, "group", ""), app_id: text_or(payload, "app", key), method: need_text(payload, "tool")?, input: object_of(raw_at(payload, "input", "{}")) })?
+    let (key, group, tool) = (need_text(payload, "plugin")?, text_or(payload, "group", ""), need_text(payload, "tool")?)
+    if group.is_empty() { fail conflict("This can't be undone here, because it wasn't kept which Group it was in") }
+    let now = {
+        let engine = engine_of(app.core)
+        defer PluginEngine.release(move engine)
+        engine.revision(run_key_of(pin_in(v, key, group)?))
+    }
+    // An agent picks what Undo runs, and whoever presses it only reads the agent's summary.
+    if is_screen_event(tool) { fail forbidden("Undo can only run a tool, not press something on a screen") }
+    if sends_out(tool) || (now is .Some(r) && Revision.needs_approval(r, tool)) { fail forbidden("Undo can't send anything to other people") }
+    call_in_plugin(app, v, PluginCall { key, group, app_id: text_or(payload, "app", key), method: tool, input: object_of(raw_at(payload, "input", "{}")) })?
 }

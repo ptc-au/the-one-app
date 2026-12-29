@@ -168,11 +168,11 @@ pub fn Core.device_members(mut c: Core, who: Who, id: str) -> str needs { Base }
     ",\"device_id\":${quoted(id)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${d.status == "active" && c.is_online(id)},\"fingerprint\":${quoted(fingerprint(d))},\"drivers\":${json_list([quoted(name) for name in drivers])},\"folders\":${json_list([quoted(path) for path in folders])},\"is_owner\":${is_owner}"
 }
 
-/// `GET /api/devices`, with the ones that wait for approval and the revoked ones. With `?workspace=<id>` it's what
+/// `GET /api/devices`, with the ones that wait for approval, and after all others the revoked ones. With `?workspace=<id>` it's what
 /// `devices_for` has there.
 pub fn Core.list_devices(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
-    let out: Vec<str> = []
+    let (out, revoked): (Vec<str>, Vec<str>) = ([], [])
     let found: Vec<(one.core.store.Device, str)> = []
     if query_value(req, "workspace") is .Some(place) {
         let w = c.need(who.caller, place, .Viewer)?
@@ -182,8 +182,10 @@ pub fn Core.list_devices(mut c: Core, req: http.Request) -> http.Response needs 
     for (d, user) in found {
         // An agent hears of a device only where it sees the device's Thing.
         if who.caller is .Agent { .. } && c.role(who.caller, d.id)? == .None { continue }
-        out.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"user\":${quoted(user)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${c.is_online(d.id)},\"pub_sign_key\":${quoted(d.pub_sign_key)},\"pub_box_key\":${quoted(d.pub_box_key)},\"fingerprint\":${quoted(fingerprint(d))},\"last_seen\":${std.json.encode<Option<i64>>(d.last_seen)}}")
+        let json = "{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"user\":${quoted(user)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${c.is_online(d.id)},\"pub_sign_key\":${quoted(d.pub_sign_key)},\"pub_box_key\":${quoted(d.pub_box_key)},\"fingerprint\":${quoted(fingerprint(d))},\"last_seen\":${std.json.encode<Option<i64>>(d.last_seen)}}"
+        if d.status == "revoked" { revoked.push(json) } else { out.push(json) }
     }
+    out.append_move(revoked)
     json_ok("{\"devices\":${json_list(out)}}")
 }
 

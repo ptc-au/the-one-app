@@ -355,6 +355,25 @@ test "Undo takes a commit back in git, and what runs goes back with it" {
                 assert post("${channel_url(ch.id)}/actions/${by_tool}/undo", owner, "").status == 200 && notes(owner, "list").text.contains("back again")
                 let broken = text_or(mcp_result(ch.agent, "channel_action", "{\"summary\":\"Broke\",${add}:\"nope\"}}"), "action_id", "")
                 for _ in 0..2 { assert post("${channel_url(ch.id)}/actions/${broken}/undo", owner, "").text.contains("Notes has no tool 'nope'.") }
+
+                // Undo stays in the Group where it was done, also when the Plugin is in another one by the time someone presses it.
+                let before = text_or(mcp_result(ch.agent, "channel_action", "{\"summary\":\"Took one more away\",${add}:\"add\",\"input\":{\"body\":\"in PTC\"}}}"), "action_id", "")
+                let you = group_with(owner, "You", [owner.clone()])
+                assert post("/api/groups/${you.0}/plugins", owner, signed_pin("You", push_files(owner, "notes", [("a.txt", "1")]).json, mac)?).status == 200
+                assert post("${channel_url(ch.id)}/actions/${before}/undo", owner, "").status == 200
+                assert notes_in(owner, "PTC", "list").text.contains("in PTC") && notes_in(owner, "You", "list").text == "{\"result\":[]}"
+                // From here on the agent has to say which one it was.
+                let unclear = over_mcp(ch.agent, "channel_action", "{\"summary\":\"Which?\",${add}:\"add\",\"input\":{\"body\":\"x\"}}}")
+                assert unclear.contains("specify 'group' because this Plugin is in more than one Group")
+                assert over_mcp(ch.agent, "channel_action", "{\"summary\":\"Which?\",${add}:\"add\",\"group\":\"Nope\"}}").contains("you have no group 'Nope'")
+                let yours = text_or(mcp_result(ch.agent, "channel_action", "{\"summary\":\"In You\",${add}:\"add\",\"group\":\"You\",\"input\":{\"body\":\"in You\"}}}"), "action_id", "")
+                assert post("${channel_url(ch.id)}/actions/${yours}/undo", owner, "").status == 200
+                assert notes_in(owner, "You", "list").text.contains("in You") && !notes_in(owner, "PTC", "list").text.contains("in You")
+                // Undo doesn't send anything to anyone, also not through a button on a screen.
+                for tool in ["send_email", "ui_on"] {
+                    let sends = text_or(mcp_result(ch.agent, "channel_action", "{\"summary\":\"Sent\",${add}:${quoted(tool)},\"group\":\"You\"}}"), "action_id", "")
+                    assert post("${channel_url(ch.id)}/actions/${sends}/undo", owner, "").status == 403
+                }
             }
         }
     }

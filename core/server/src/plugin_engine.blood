@@ -26,8 +26,9 @@ priv struct Revision {
 /// A secret with `oauth("<provider>")` in `.env.schema`: the account that whoever calls has connected at that provider.
 priv struct AccountSecret { name: str, provider: str }
 
-/// A tool that the code at `worker` says it has.
-priv struct WorkerTool { worker: str, name: str, description: str, input_schema_json: str }
+/// A tool that the code at `worker` says it has. `needs_approval` is for one that sends something to other people, or does something
+/// else that a person has to see first. `title` says in a few words what it does, for the question that they get.
+priv struct WorkerTool { worker: str, name: str, description: str, input_schema_json: str, needs_approval: bool = false, title: str = "" }
 
 priv struct RunningPlugin {
     group_id: str,
@@ -51,10 +52,14 @@ priv struct EngineState {
     files: Map<str, Vec<one.core.federation.SourceFile>> = Map.new(),
     /// Whether the pins may have changed since `refresh_plugins` last looked.
     is_stale: bool = true,
-    /// What happened since `run_automations` last looked.
+    /// What happened since `queue_automations` last looked.
     events: Vec<one.core.plugin_host.Event> = [],
     /// The minute it last looked for due ones, counted from 1970.
     scheduled_at: i64 = 0,
+    /// The automations that wait for one of the workers to run them, oldest first.
+    queued: Vec<QueuedRun> = [],
+    /// The `state_key` of those that run now.
+    in_flight: Vec<str> = [],
 }
 
 /// Never take another lock while holding `state`, and never hold it while running code or git.
@@ -286,7 +291,7 @@ priv fn PluginEngine.tools_of(e: PluginEngine, key: str, w: one.core.wasm_host.W
         let (name, schema) = (text_or(t, "name", ""), t.get_first_view("input_schema"))
         let wrong: Option<str> = if !one.core.plugin_host.is_tool_name(name) { .Some("isn't a name for a tool") } else if schema is .Some(x) { one.core.plugin_host.schema_problem(x) } else { .None }
         if wrong is .Some(why) { e.log(key, "${w.path}: Agents don't get the tool '${name}': ${why}"); continue }
-        out.push(WorkerTool { worker: w.path.clone(), name, description: text_or(t, "description", ""), input_schema_json: raw_at(t, "input_schema", "{\"type\":\"object\"}") })
+        out.push(WorkerTool { worker: w.path.clone(), name, description: text_or(t, "description", ""), input_schema_json: raw_at(t, "input_schema", "{\"type\":\"object\"}"), needs_approval: sends_out(name) || (bool_at(t, "needs_approval") ?? false), title: text_or(t, "title", "") })
     }
     out
 }
@@ -448,8 +453,7 @@ priv struct WorkerCall {
     db: str,
     /// Who it's for. Nobody when a commit starts, and for a public page.
     viewer: Option<Viewer> = .None,
-    /// Whether an automation runs it. Such a call can't run another automation.
-    is_automation: bool = false,
+    terms: CallTerms = CallTerms {},
 }
 
 /// What the code of this revision may reach, for a call that nobody makes.
@@ -469,6 +473,7 @@ priv layer PluginHost(app: AppServer, call: WorkerCall): one.core.wasm_host.Wasm
 priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: str) -> str needs { Hosted } fails { one.core.plugin_host.HostError } {
     let core = app.core
     let input = object_of(input_json)
+    if call.terms.ends_at > 0 && now_ms() >= call.terms.ends_at { fail one.core.plugin_host.HostError.failed(TOOK_TOO_LONG) }
     match name {
         "db.query" => {
             let sql = text_or(input, "sql", "")
@@ -521,7 +526,7 @@ priv fn need_account(core: std.sync.Shared<std.sync.Mutex<Core>>, viewer: Option
     let shared = try with_lock(core, |mut c: Core| { c.need_own_chat(v.who.caller, "your ${capitalized(provider)} account")? })
     if shared is .Err(f) { fail host_error(f) }
     let own = with_lock(core, |mut c: Core| -> Option<one.core.store.VaultSecret> { try c.store.get_vault_secret(v.user.id, OAUTH_KEY, provider) })
-    own ?? fail host_error(connect_first(provider))
+    own ?? fail host_error(with_lock(core, |mut c: Core| -> Fault { c.not_connected(provider) }))
 }
 
 /// Fails for an agent whose chat others can see too. What it reads of its person's own accounts and Mac would end up in there.
