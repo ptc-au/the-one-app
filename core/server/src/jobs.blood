@@ -14,8 +14,8 @@ priv const MAX_JOBS_AT_ONCE: u64 = 4
 priv const MAX_JOBS: u64 = 32
 /// How many of those can be from one person and their agents, so that nobody takes all of them.
 priv const MAX_JOBS_OF_ONE: u64 = 16
-/// A person's call can start a job, and that job another, but not that one.
-priv const MAX_JOB_DEPTH: u32 = 2
+/// A person's call can start a job, and that job another, up to this many deep.
+priv const MAX_JOB_DEPTH: u32 = 16
 /// The longest input as JSON. Anything larger can be a blob.
 priv const MAX_JOB_INPUT: u64 = 1_048_576
 

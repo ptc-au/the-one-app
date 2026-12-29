@@ -351,12 +351,12 @@ priv fn run_sql(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plu
 }
 
 /// Runs one reading statement with the file opened read-only.
-priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+priv fn query_file(path: str, sql: str, params_json: str, retries: u64 = OPEN_RETRIES) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let params = sql_params(params_json)?
     try {
         // Nothing was ever written to it, and bsqlite can't read a file that isn't there or is empty.
         let is_new = !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len == 0
-        let db = if is_new { bsqlite.Database.open_memory_rw()? } else { bsqlite.Database.open(path)? }
+        let db = if is_new { bsqlite.Database.open_memory_rw()? } else { open_ro_when_free(path, retries)? }
         defer bsqlite.Database.close(move db)
         db.set_busy_timeout(std.time.seconds(5))
         db.set_clock_wall_ns(std.sys.Clock.wall().ns)

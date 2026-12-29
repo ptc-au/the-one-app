@@ -347,3 +347,64 @@ test "Ghostscript is stopped in time, and none of its files stay behind however 
         assert now_ms() - from < 5_000 && left_in(tmp.path()) == ["blobs"]
     }
 }
+
+/// A PDF whose page has an explicit `/UserUnit` (which may be negative in hostile input).
+priv fn user_unit_pdf(unit: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    push_pdf_object(mut out, mut starts, "<< /Type /Catalog /Pages 2 0 R >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Pages /Count 1 /Kids [4 0 R] >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /UserUnit ${unit} /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>")
+    let draws = "BT /F1 40 Tf 40 300 Td (UNIT) Tj ET"
+    push_pdf_object(mut out, mut starts, "<< /Length ${draws.len()} >>\nstream\n${draws}\nendstream")
+    let table = out.len()
+    out.push_str("xref\n0 ${starts.len() + 1}\n0000000000 65535 f \n")
+    for at in starts { let digits = "${at}"; out.push_str("${"0".repeat(10 - digits.len())}${digits} 00000 n \n") }
+    out.push_str("trailer\n<< /Size ${starts.len() + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "negative UserUnit and PDFs over 100 pages cannot bypass the media DPI cap" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = "${tmp.path()}/blobs"
+        std.sys.Fs.create_dir(folder)?
+        std.sys.Fs.write("${folder}/neg", user_unit_pdf("-100"))?
+        let neg = MediaFile { blob: Blob { id: "neg", name: "neg.pdf", content_type: "application/pdf", size: 1 }, bytes: [], folder: folder.clone(), sizes: [], pages: 1, is_pdf: true, ends_at: now_ms() + 20_000 }
+        MediaFile.read_pages(mut neg)?
+        assert neg.pages == 1 && neg.sizes == [(40000.0, 60000.0)]
+
+        std.sys.Fs.write("${folder}/big", user_unit_pdf("100"))?
+        let big = MediaFile { blob: Blob { id: "big", name: "big.pdf", content_type: "application/pdf", size: 1 }, bytes: [], folder: folder.clone(), sizes: [], pages: 1, is_pdf: true, ends_at: now_ms() + 20_000 }
+        MediaFile.read_pages(mut big)?
+        assert big.pages == 1 && big.sizes == [(40000.0, 60000.0)]
+        let drawn = MediaFile.draw(big, 1, CROP_DPI, MAX_DRAWN_SIDE.to_u32())?
+        assert drawn.w <= MAX_DRAWN_SIDE.to_u32() && drawn.h <= MAX_DRAWN_SIDE.to_u32()
+
+        // A PDF with more than MAX_MEDIA_PAGES pages is rejected by render_page and crop too.
+        let many_pages = text_pdf(["P${i}" for i in 1..102])
+        std.sys.Fs.write("${folder}/many", many_pages.clone())?
+        let many = MediaFile { blob: Blob { id: "many", name: "many.pdf", content_type: "application/pdf", size: 1 }, bytes: [], folder: folder.clone(), sizes: [], pages: 1, is_pdf: true, ends_at: now_ms() + 20_000 }
+        MediaFile.read_pages(mut many)?
+        assert many.pages == 101 && many.sizes.len() == MAX_MEDIA_PAGES
+        assert (try MediaFile.draw(many, 101, PAGE_DPI, 1600)) is .Err(f) && f.status == 413
+
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "scans", scans_files(), mac)?
+                let id = put_scan(owner, "big.pdf", "application/pdf", many_pages)
+                assert scans(owner, "info", "{\"id\":${quoted(id)}}").text == "{\"result\":{\"pages\":101,\"is_pdf\":true}}"
+                assert text_or(scans(owner, "render", "{\"id\":${quoted(id)},\"page\":101}").json, "error", "").contains("at most 100 pages")
+                assert text_or(scans(owner, "crop", "{\"id\":${quoted(id)},\"page\":101,\"left\":0,\"top\":0,\"right\":1,\"bottom\":1}").json, "error", "").contains("at most 100 pages")
+            }
+        }
+    }
+}

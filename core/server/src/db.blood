@@ -67,6 +67,18 @@ priv fn open_rw_when_free(path: str, retries: u64) -> bsqlite.Database needs { s
     bsqlite.Database.open_rw(path)?
 }
 
+/// The same for a read-only open, which also waits when a writer holds a lock.
+priv fn open_ro_when_free(path: str, retries: u64 = OPEN_RETRIES) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for _ in 0..retries {
+        match try bsqlite.Database.open(path) {
+            .Ok(db) => return db,
+            .Err(.Busy) => std.sys.Clock.sleep(std.time.millis(OPEN_RETRY_MS)),
+            .Err(e) => fail e,
+        }
+    }
+    bsqlite.Database.open(path)?
+}
+
 priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { bsqlite.Error, one.core.store.StoreError } {
     let db = open_db(std.path.join(data_dir, SERVER_DB_FILE))?
     errdefer bsqlite.Database.close(move db)

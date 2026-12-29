@@ -85,9 +85,25 @@ test "a database that someone else has locked for a moment still opens" {
             std.tasks.Task.join_ok(move opened)
         }
         assert seen == 2
+        // A read-only open also waits for a brief lock, and gives up when it stays held.
+        let _ = holder.exec("BEGIN EXCLUSIVE; UPDATE t SET v = 4")?
+        let seen_ro = scope {
+            let opened = fork {
+                try {
+                    let db = open_ro_when_free(path)?
+                    defer bsqlite.Database.close(move db)
+                    int_cell(db.query("SELECT v FROM t")?.rows[0], 0)
+                } catch { _ => -1 }
+            }
+            test_sleep(200)
+            let _ = try holder.exec("COMMIT")
+            std.tasks.Task.join_ok(move opened)
+        }
+        assert seen_ro == 4
         // It gives up on one that stays locked.
         let _ = holder.exec("BEGIN EXCLUSIVE; UPDATE t SET v = 3")?
         assert (try { bsqlite.Database.close(open_db(path)?); false } catch { e => e is .Busy })
+        assert (try { bsqlite.Database.close(open_ro_when_free(path, 2)?); false } catch { e => e is .Busy })
         let _ = holder.exec("ROLLBACK")?
     }
 }

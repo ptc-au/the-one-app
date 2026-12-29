@@ -172,10 +172,11 @@ test "a background job has the rights of whoever started it, and can't go on for
                 // What a call saved before it failed is there, and so is its job.
                 assert reader(sam, "breaks", "{\"id\":\"r2\"}").status == 400 && run_next_job(app) && text_or(row_of(owner, "r2"), "status", "") == "done"
 
-                // A job can start another, but that one can't.
+                // A job can start another up to MAX_JOB_DEPTH deep, and no further.
                 assert reader(sam, "again", "{\"id\":\"1\"}").status == 200
-                for _ in 0..2 { assert run_next_job(app) }
-                assert !run_next_job(app) && text_or(row_of(owner, "depth 1++"), "status", "") == "ran" && row_of(owner, "depth 1+++").encode() == "{}"
+                for _ in 0..MAX_JOB_DEPTH { assert run_next_job(app) }
+                let deep = "+".repeat(MAX_JOB_DEPTH.to_u64())
+                assert !run_next_job(app) && text_or(row_of(owner, "depth 1${deep}"), "status", "") == "ran" && row_of(owner, "depth 1${deep}+").encode() == "{}"
                 assert reader_logs(app).contains("background job 'again': this background job was started by another one, so it can't start more")
 
                 // There is only room for so many, and one person can't take all of it, also not with their agent.

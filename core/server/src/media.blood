@@ -64,6 +64,7 @@ priv fn answer_media(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCa
         },
         "media.render_page" => {
             let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            f.need_few_pages()?
             let page = page_at(input, f)?
             let max_px = std.num.clamp(maybe_int_at(input, "max_px")? ?? 1600, 16, 4000).to_u32()
             let drawn = f.draw(page, PAGE_DPI, max_px)?
@@ -73,6 +74,7 @@ priv fn answer_media(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCa
         },
         "media.crop" => {
             let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            f.need_few_pages()?
             let page = page_at(input, f)?
             let part = crop(f.draw(page, CROP_DPI, MAX_DRAWN_SIDE.to_u32())?, media_box(input)?)
             BlobStore.json(blobs, BlobStore.put(blobs, "${stem_of(f.blob.name)}-crop.jpg", "image/jpeg", jpeg_of(part)?)?)
@@ -224,7 +226,9 @@ pub fn MediaFile.read_pages(mut f: MediaFile) needs { Base, std.sys.Process } fa
         if words[0] == "pages" && words.len() == 2 { f.pages = std.text.parse_u64(words[1]) ?? 0 }
         if words[0] != "size" || words.len() != 6 { continue }
         let n = [std.num.parse_f64(w) ?? 0.0 for w in words[1..6]]
-        f.sizes.push((std.f64.abs(n[2] - n[0]) * n[4], std.f64.abs(n[3] - n[1]) * n[4]))
+        let unit = std.f64.abs(n[4])
+        if !std.f64.is_finite(unit) || unit <= 0.0 { unit = 1.0 }
+        f.sizes.push((std.f64.abs(n[2] - n[0]) * unit, std.f64.abs(n[3] - n[1]) * unit))
     }
     if f.pages == 0 { fail bad_request("'${f.blob.name}' can't be opened. It may be damaged or need a password") }
 }
@@ -247,6 +251,7 @@ pub fn MediaFile.draw(f: MediaFile, page: u64, dpi: f64, max_px: u32) -> image.I
 
 /// One page of a PDF as a PPM.
 pub fn MediaFile.draw_pdf(f: MediaFile, page: u64, dpi: f64) -> Vec<u8> needs { Base, std.sys.Process } fails { Fault } {
+    f.need_few_pages()?
     let (wide, high): (f64, f64) = if page <= f.sizes.len() { f.sizes[page - 1] } else { (0.0, 0.0) }
     let longest = std.f64.max(wide, high)
     let sharp = if longest > 0.0 { std.f64.min(dpi, MAX_DRAWN_SIDE * 72.0 / longest) } else { dpi }
