@@ -212,6 +212,7 @@ test "a switch in a list is a circle to tick off, and anywhere else a switch" {
             assert rings.len() == 2 && rings[0].0 == SIDE + CARD && rings[1].0 == SIDE + CARD && t.has_icon("checkmark", "16777215")
             assert [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1
             for x in t.texts() { if x.0 == "Pay rent" || x.0 == "Call Lee" { assert std.f32.abs(x.1 - SIDE - CARD - RING_LEAD) < 0.6 } }
+            assert t.ink("Pay rent") == T1 && t.ink("Call Lee") == T1 && t.filled(SWITCH, RING / 2.0).len() == 1
             assert t.place("Pay rent").3 >= TOUCH && !t.checked("Pay rent") && t.checked("Call Lee")
             t.tap("Pay rent")
             assert t.called().2.contains("\"kind\":\"Toggle\",\"id\":\"t1\",\"text\":\"\",\"on\":true")
@@ -610,6 +611,17 @@ test "a choice shows its label, opens a list to search, and the app hears what w
     }
 }
 
+fn often(t: Host, words: str) -> u64 { [x.0.clone() for x in t.texts() if x.0 == words].len() }
+test "a choice that is in the list twice has one check, and a search finds it once" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(r#"{"Select":{"id":"s","label":"Category","value":"rent","options":[{"value":"rent","label":"Rent","group":"Suggested"},{"value":"food","label":"Groceries","group":"Living"},{"value":"rent","label":"Rent","group":"Living"}]}}"#)
+        t.tap("Category")
+        assert often(t, "Rent") == 2 && [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1
+        t.tap("Search")
+        for find in ["rent", "living"] { t.write(find); assert often(t, "Rent") == 1 && [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1 }
+    }
+}
+
 test "a choice without a value says so, only the last pick goes to a busy app, and the list goes with its control" {
     provide { ui.WindowHost } {
         let of = r#"{"Select":{"id":"s","label":"Fund","value":"","options":[{"value":"a","label":"Alpha"},{"value":"b","label":"Beta"}]}}"#
@@ -973,25 +985,26 @@ test "a field in a footer is typed in where it stands" {
     }
 }
 
-test "upright a split shows its list or what is open, and side by side it shows both" {
+test "on a phone a split shows its list or what is open, and with more room it shows both" {
     provide { ui.WindowHost } {
         let (list, one) = (a_button("open", "Officeworks"), a_button("save", "Save receipt"))
         let t = Host.mail(a_split(false, list, one))
         assert t.shows("Officeworks") && !t.shows("Save receipt") && !t.says("Pick a receipt")
         t.tap("Officeworks")
         let _ = t.hears(a_split(true, list, one))
-        assert !t.shows("Officeworks") && t.shows("Save receipt")
-        t.sized(844, 390)
+        // Also on its side, where two panes would each be narrower than the phone.
+        for (w, h) in [(390i32, 760i32), (844, 390), (874, 402), (956, 440)] { t.sized(w, h); assert !t.shows("Officeworks") && t.shows("Save receipt") }
+        t.sized(1024, 760)
         let (a, b) = (t.place("Officeworks"), t.place("Save receipt"))
         // 38 of 100 for the list, and the gap after that.
-        let first = (844.0 - SIDE * 2.0 - PANE_GAP) * 0.38
+        let first = (1024.0 - SIDE * 2.0 - PANE_GAP) * 0.38
         assert std.f32.abs(a.1 - b.1) < 0.6 && std.f32.abs(b.0 - SIDE - first - PANE_GAP) < 0.6
         let t = Host.mail(a_split(false, list, ""))
-        t.sized(844, 390)
+        t.sized(1024, 760)
         assert t.shows("Officeworks") && t.says("Pick a receipt")
         // `open` only matters where one of them has room.
         let t = Host.mail(a_split(false, list, one))
-        t.sized(844, 390)
+        t.sized(1024, 760)
         assert t.shows("Officeworks") && t.shows("Save receipt") && !t.says("Pick a receipt")
     }
 }
@@ -1034,10 +1047,160 @@ test "only what a split shows can be typed in, or closed with Back" {
     provide { ui.WindowHost } {
         let t = Host.mail(a_split(true, a_form("", "close"), plain_text("Receipt 7")))
         t.tap("Back")
-        assert t.shows("Calendar") && t.is_quiet()
+        // The form is on the side that doesn't show, so this only closes the detail.
+        assert t.hears(a_split(false, plain_text("The list"), "")).contains("\"id\":\"back\"") && t.says("The list")
         let t = Host.mail(a_split(true, plain_text("The list"), a_form("", "close")))
         t.tap("Back")
         assert t.hears(a_split(false, plain_text("The list"), "")).contains("\"id\":\"close\"") && t.says("The list")
+    }
+}
+
+/// Claims with a receipt that can be open, where each side has its own footer.
+fn a_claim(open: bool, detail: str = "", more: str = "") -> str {
+    let split = "{\"Split\":{\"open\":$open,\"master\":[${a_button("open", "Officeworks")}],\"detail\":[${if detail.is_empty() { plain_text("GST") } else { detail }}],\"master_footer\":[${a_button("prepare", "Prepare")}],\"detail_title\":\"Receipt\",\"detail_footer\":[${a_button("remove", "Remove receipt")}]$more}}"
+    a_screen(split, a_button("all", "For the whole screen"), "${a_button("to_send", "To be sent (2)")},${a_button("history", "History")}")
+}
+
+test "an open detail has its own title and footer, and nothing of the screen it came from" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_claim(false))
+        assert t.says("Claims") && t.shows("History") && t.shows("Prepare") && !t.shows("Remove receipt") && !t.shows("For the whole screen")
+        let foot = t.place("Prepare")
+        assert foot.0 == SIDE && foot.2 == 358.0
+        t.tap("Officeworks")
+        let _ = t.hears(a_claim(true))
+        assert t.says("Receipt") && !t.says("Claims") && t.place("Remove receipt") == foot
+        for name in ["To be sent (2)", "History", "Prepare", "For the whole screen", "Officeworks"] { assert !t.shows(name) }
+        t.tap("Remove receipt")
+        assert t.called().2.contains("\"id\":\"remove\"")
+        // Without footers of its own, a split leaves the one of the screen.
+        for open in [false, true] { assert Host.mail(a_screen(a_split(open, plain_text("The list"), plain_text("GST")), a_button("all", "For the whole screen"))).shows("For the whole screen") }
+        // With room for both sides each footer is under its own side, and the top of the screen stays.
+        let t = Host.mail(a_claim(true))
+        t.sized(1024, 760)
+        for name in ["To be sent (2)", "History", "Prepare", "Remove receipt", "Officeworks", "For the whole screen"] { assert t.shows(name) }
+        assert t.says("Claims") && t.place("Prepare").0 < t.place("Remove receipt").0
+    }
+}
+
+test "Back closes an open detail that has no button for it" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_claim(true))
+        t.tap("Back")
+        assert t.hears(a_claim(false)).contains("\"kind\":\"Press\",\"id\":\"back\"") && t.says("Claims")
+        t.tap("Back")
+        assert t.shows("Calendar") && t.is_quiet()
+        // A Cancel in the detail comes first, and an app that does nothing with Back is left with the next one.
+        let t = Host.mail(a_claim(true, a_button("cancel", "Cancel")))
+        t.tap("Back")
+        assert t.hears(a_claim(true)).contains("\"id\":\"cancel\"")
+        t.tap("Back")
+        assert t.hears(a_claim(true)).contains("\"id\":\"back\"")
+        t.tap("Back")
+        assert t.shows("Calendar")
+        // One detail that opened from another closes too.
+        let t = Host.mail(a_claim(true, "", ",\"detail_key\":\"b\""))
+        t.tap("Back")
+        let _ = t.hears(a_claim(true, "", ",\"detail_key\":\"a\""))
+        t.tap("Back")
+        assert t.hears(a_claim(false)).contains("\"id\":\"back\"") && t.says("Claims")
+    }
+}
+
+test "each detail_key starts at its top" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_claim(true, long_page("a"), ",\"detail_key\":\"a\""))
+        t.rest()
+        let top = t.high("a 1")
+        t.drag(-300)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        let left = t.high("a 12")
+        t.turns("a 12", a_claim(true, long_page("a"), ",\"detail_key\":\"a\""))
+        assert near(t.high("a 12"), left)
+        t.turns("a 12", a_claim(true, long_page("b"), ",\"detail_key\":\"b\""))
+        assert near(t.high("b 1"), top)
+    }
+}
+
+test "the title of a screen stays clear of what is beside it" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 393, 402, 430, 440] { for scale in ["1.0", "1.3", "2.0"] { for title in ["Claims", "Everything that was claimed this year"] {
+            let t = Host.mail(a_claim(false).replace("\"title\":\"Claims\"", "\"title\":\"$title\""))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            let (back, chip) = (t.place("Back"), t.place("To be sent (2)"))
+            let shown = [x.clone() for x in t.texts() if x.2 < back.1 + back.3 && x.0.len() > 2 && title.starts_with(x.0[0..3])]
+            assert shown.len() == 1 && shown[0].1 >= back.0 + back.2 - 0.6
+            if title == "Claims" { assert shown[0].0 == "Claims" }
+            if chip.1 < back.1 + back.3 - 0.6 { assert shown[0].1 + shown[0].3 + 12.0 <= chip.0 + 0.6 } else { assert t.place("History").1 >= back.1 + back.3 - 0.6 }
+        } } }
+        // Where both fit they stand beside each other.
+        let t = Host.mail(a_claim(false))
+        t.sized(402, 760)
+        assert std.f32.abs(t.place("History").1 - t.place("Back").1) < 1.0
+    }
+}
+
+/// A field that the app saves as it is typed in: `call` is what that calls. Answers with the key of that call, once the app drew `text`.
+fn Host.saves(mut t: Host, text: str, call: str) -> str needs { ui.WindowHost } {
+    t.write(text)
+    let (key, _, input) = t.called()
+    assert input.contains("\"kind\":\"Input\"")
+    t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[$call]}}")
+    let (save, _, _) = t.called()
+    t.answers(t.called().0, "{\"result\":${a_form(text)}}")
+    save
+}
+const A_SAVE: str = "{\"method\":\"update\",\"input\":{\"merchant\":1}}"
+
+test "Back doesn't ask about what an app saved by itself, and does until then" {
+    provide { ui.WindowHost } {
+        for end in ["saved", "waits", "failed", "newer"] {
+            let t = Host.mail(a_form("Bunnings"))
+            t.tap("Merchant")
+            let save = t.saves("Officeworks", A_SAVE)
+            if end == "newer" { t.write("Officeworks Parramatta") }
+            if end == "failed" { t.refuses(save, "No network"); let _ = t.hears(a_form("Officeworks")) }
+            if end == "saved" { t.answers(save, "{\"result\":{}}"); let _ = t.hears(a_form("Officeworks")) }
+            if end == "newer" { t.answers(save, "{\"result\":{}}"); let _ = t.hears(a_form("Officeworks")); let _ = t.hears(a_form("Officeworks Parramatta")) }
+            while !t.url().is_empty() {}
+            t.tap("Back")
+            if end == "saved" { assert t.url().is_empty() && t.hears(AT_LIST).contains("\"id\":\"close\"") && t.says("Your claims") } else { t.yes("Discard what you typed?", "Discard") }
+        }
+    }
+}
+
+test "a call that has nothing to do with what was typed doesn't save it, and one with a Save button does" {
+    provide { ui.WindowHost } {
+        for (input, saved) in [("{}", false), ("{\"merchant\":\"Officeworks\"}", true)] {
+            let t = Host.mail(a_form())
+            t.tap("Merchant")
+            t.write("Officeworks")
+            let _ = t.hears(a_form("Officeworks"))
+            t.tap("Save")
+            t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":2},\"calls\":[{\"method\":\"update\",\"input\":$input}]}}")
+            let (save, _, _) = t.called()
+            t.answers(t.called().0, "{\"result\":${a_form("Officeworks")}}")
+            t.answers(save, "{\"result\":{}}")
+            let _ = t.hears(a_form("Officeworks"))
+            while !t.url().is_empty() {}
+            t.tap("Back")
+            if saved { assert t.url().is_empty() } else { t.yes("Discard what you typed?", "Discard") }
+            assert t.hears(AT_LIST).contains("\"id\":\"close\"")
+        }
+    }
+}
+
+test "a field and a choice are called by their label, their hint, or the words before them" {
+    provide { ui.WindowHost } {
+        let select = "{\"Select\":{\"id\":\"pay\",\"value\":\"a\",\"options\":[{\"value\":\"a\",\"label\":\"Alpha\"}]}}"
+        let t = Host.mail("{\"Col\":{\"children\":[${plain_text("Payment Destination")},$select,{\"Col\":{\"children\":[${plain_text("Total")},{\"Input\":{\"id\":\"total\",\"value\":\"42\"}}]}},{\"Input\":{\"id\":\"who\",\"label\":\"Payee\",\"placeholder\":\"Name\"}},{\"Input\":{\"id\":\"note\",\"placeholder\":\"Note\",\"mode\":\"Multiline\"}},{\"Input\":{\"id\":\"bare\"}}]}}")
+        assert t.value("Payment Destination") == "Alpha" && t.typed("Total") == "42" && t.shows("Payee") && t.says("Name") && t.shows("Note") && t.shows(TEXT_FIELD)
+        t.tap("Total")
+        assert t.field().contains("\"label\":\"Total\"")
+        t.tap("Payment Destination")
+        assert t.shows("Done") && t.says("Payment Destination")
     }
 }
 
@@ -1098,6 +1261,59 @@ test "long words in a row are cut before the amount, at any width and size of te
             assert shown.len() == 1 && shown[0].0.ends_with("…") && shown[0].1 + shown[0].3 <= sum.0 + 0.6 && sum.0 + sum.2 <= at.0 + at.2 - CARD + 0.6
             for x in t.texts() { if x.2 >= at.1 && x.2 < at.1 + at.3 { assert x.2 + x.4 <= at.1 + at.3 + 0.6 } }
         } }
+    }
+}
+
+test "a row with a check is ticked off as a whole, beside its picture and its amount" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390] {
+            let more = ",\"thumb_url\":\"$RECEIPT\""
+            let t = Host.mail(a_screen("${press_of("BP", "$more,\"check\":\"on\"")},${press_of("Qantas", "$more,\"check\":\"off\"")},${press_of("Shell", more)}"))
+            t.sized(w, 760)
+            let (rings, thumbs) = (t.rounds(RING), t.filled(FILL, 6.0))
+            assert rings.len() == 2 && t.filled(SWITCH, RING / 2.0).len() == 1 && thumbs.len() == 3 && [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1
+            assert rings[0].0 == SIDE + CARD && thumbs[0].0 == SIDE + CARD + RING_LEAD && thumbs[2].0 == SIDE + CARD
+            assert t.checked("BP") && !t.checked("Qantas") && t.value("BP").contains("$$64.90")
+            assert t.ink("BP") == T1 && t.ink("Qantas") == T1
+            let sums = [x.clone() for x in t.texts() if x.0 == "$$64.90"]
+            assert sums.len() == 3 && std.f32.abs(sums[0].1 - sums[2].1) < 0.6 && t.text_box("BP").0 >= thumbs[0].0 + 40.0
+            t.tap("Qantas")
+            assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"open:Qantas\"")
+        }
+    }
+}
+
+test "a row has an icon beside its amount and one on the corner of its picture" {
+    provide { ui.WindowHost } {
+        let more = ",\"type_icon\":\"person.fill\",\"type_tone\":\"Accent\",\"badge_icon\":\"exclamationmark.triangle.fill\",\"badge_tone\":\"Warning\",\"thumb_url\":\"$RECEIPT\""
+        for w in [320i32, 390] { for scale in ["1.0", "2.0"] {
+            let t = Host.mail(a_screen(press_of("BP", more)))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            assert t.has_icon("person.fill", "${0x0A84FFu32}") && t.has_icon("exclamationmark.triangle.fill", "${0xFF9F0Au32}")
+            let (row, thumb, sum) = (t.place("BP"), t.filled(FILL, 6.0)[0], t.text_box("$$64.90"))
+            let badges = [q for q in t.filled(BAND, BADGE / 2.0) if q.2 == BADGE]
+            // On the corner of the picture, which stays where it is, and clear of the words.
+            assert badges.len() == 1 && thumb.0 == SIDE + CARD && thumb.2 == 40.0 && badges[0].0 < thumb.0 + 40.0 && badges[0].0 + BADGE > thumb.0 + 40.0 && badges[0].1 + BADGE > thumb.1 + 40.0
+            assert badges[0].0 + BADGE <= t.text_box("BP").0 && std.f32.abs(thumb.1 + 20.0 - row.1 - row.3 / 2.0) < 1.0
+            assert sum.0 + sum.2 <= row.0 + row.2 - CARD + 0.6 && t.text_box("BP").0 + t.text_box("BP").2 <= sum.0 - TYPE_LEAD + 0.6
+        } }
+    }
+}
+
+test "a label with its amount goes to the next line as a whole" {
+    provide { ui.WindowHost } {
+        let names = ["MFB $$1,234.00", "MMR $$456.00", "Strategy $$990.00", "GST $$243.64"]
+        let parts = std.text.join(["{\"Text\":{\"text\":\"$name\",\"size\":\"Caption\"}}" for name in names], ",")
+        for w in [320i32, 375, 390, 402, 430] { for scale in ["1.0", "1.45"] {
+            let t = Host.mail(a_screen(plain_text("Hi"), "{\"Row\":{\"gap\":10,\"children\":[$parts]}}"))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            for name in names { let at = t.text_box(name); assert at.0 >= SIDE - 0.6 && at.0 + at.2 <= w.to_f32() - SIDE + 0.6 && at.3 < 32.0 }
+        } }
+        // Long words still wrap beside what is short.
+        let t = Host.mail(a_line([plain_text("word ".repeat(30)), "\"Spacer\"", plain_text("$$64.90")]))
+        assert t.text_box("$$64.90").0 > 300.0
     }
 }
 
