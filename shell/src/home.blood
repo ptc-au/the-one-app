@@ -419,10 +419,10 @@ fn home_view(a: App, mut v: ui.View<Msg>, pane: u64, r: Rect) {
             }
             return
         }
-        rolls(mut v, a, "pages", ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 }, 0.0) { mut v =>
+        rolls(mut v, a, "pages", ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 24.0 }, 0.0, { mut v =>
             hear(mut v) { move _ => ui.Reply.Pass }
             if a.library { library(a, mut v, pane, r.w) } else { draw_pages(a, mut v, pane, r.w) }
-        }
+        }, BG, a.behind_dock(pane))
     }
 }
 

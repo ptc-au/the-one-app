@@ -8,7 +8,7 @@ pub const DOCK_RIM: u32 = 0x313136
 const DOCK_OVER_BLUR: f32 = 0.6
 /// And where nothing can blur that, so that no sharp line shows between the icons.
 const DOCK_OVER_SHARP: f32 = 0.9
-/// The room that the Dock takes at the foot of the window. Nothing else is drawn there.
+/// The room that the Dock takes at the foot of the window. Only what scrolls goes on behind it.
 pub const DOCK_SPACE: f32 = 80.0
 const TRAY_H: f32 = 64.0
 const DOCK_SIDE: f32 = 44.0
@@ -75,6 +75,9 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
     let here = a.areas[a.at].owner.clone()
     put(mut v, "dock", r, st) { mut v =>
         v.stack("slots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Pages go on behind the Dock, and a click between two icons isn't for them.
+            v.rect("gaps", ui.Box { w: .Fill, h: .Fill })
+            hear(mut v) { move ev => match ev.kind { .Down { .. } | .Up { .. } => ui.Reply.Take, _ => ui.Reply.Pass } }
             let agent = a.shows_channels()
             dock_slot(a, mut v, "agent", 0.0, "Agent", agent, .GoAgent, .None) { mut v => own_icon(a, mut v, "agent") }
             if a.agents_work() {

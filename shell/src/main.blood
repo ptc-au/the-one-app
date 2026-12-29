@@ -720,6 +720,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             if due { nap = std.num.min(nap, 16) } else if app.has_term() { nap = std.num.min(nap, 500) }
             if !app.repos.is_empty() { nap = std.num.min(nap, 500) }
             nap = std.num.min(nap, app.feeds.next_ms(app.now))
+            if app.next_poll_ms() is .Some(ms) { nap = std.num.min(nap, ms + 1) }
             if win == .Widgets && app.refused { nap = std.num.min(nap, 1000) }
             if !args.demo && !app.signed_out && !watch.is_out && posts == 0 { nap = std.num.min(nap, std.u64.saturating_sub(watch.next, now) / 1_000_000 + 1) }
         }

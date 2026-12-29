@@ -56,15 +56,18 @@ fn App.keep_uploads(mut a: App, i: u64, move x: Uploads) {
     a.blood[i].uploads.push(move x)
 }
 
-/// Asks the person for the files of a `FilePicker`.
+/// Asks the person for the files of a `FilePicker` or a `DropZone`.
 fn App.pick_uploads(mut a: App, key: u64, id: str) {
     let .Some(i) = a.blood_ix(key) else { return }
-    let .Some(f) = node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "FilePicker", id) else { return }
+    let tree = a.blood[i].shown_tree() ?? std.json.Value.Null
+    let picker = node_with(tree, "FilePicker", id)
+    let many = if picker is .Some(f) { flag_at(f, "multiple") } else { true }
+    let .Some(f) = (if picker is .Some(_) { picker } else { node_with(tree, "DropZone", id) }) else { return }
     let was = a.uploads_of(key, id)
     if was.picking || !was.paths.is_empty() { return }
     let why = if a.link == .Demo { "The demo doesn't upload files." } else if !a.blood[i].thing.starts_with(APP) { "Only the app of a Plugin can take files." } else { "" }
     a.keep_uploads(i, Uploads { id: id.clone(), picking: why.is_empty(), problem: why.clone() })
-    if why.is_empty() { a.todo.push(.PickUploads { key, id: id.clone(), title: text_at(f, "label"), endings: endings_in(text_at(f, "accept")), many: flag_at(f, "multiple") }) }
+    if why.is_empty() { a.todo.push(.PickUploads { key, id: id.clone(), title: text_at(f, "label"), endings: endings_in(text_at(f, "accept")), many: many && is_not_off(f, "multiple") }) }
 }
 
 /// The person picked these files, or none. `none` is when this computer has no window to pick a file in.
@@ -126,7 +129,7 @@ fn weight_of(f: std.json.Value, usual: Weight) -> Weight { match text_at(f, "kin
 // --- Image ---
 
 /// How many pictures of screens the window holds at a time. It has 256 slots, which the Shell's own icons share.
-const PICTURES: u64 = 32
+const PICTURES: u64 = 48
 const PICTURE_H: f32 = 220.0
 const PICTURE_MOST: f32 = 1000.0
 const PICTURE_RETRY_MS: u64 = 60_000
@@ -144,17 +147,21 @@ fn image_h(f: std.json.Value) -> f32 { match number_at(f, "height") { .Some(n) =
 /// The pictures on the screens that show, each with the most points it is high.
 fn App.pictures_shown(a: App) -> Vec<(str, f32)> {
     let out: Vec<(str, f32)> = []
-    for page in a.blood_pages() { if a.blood_ix(page.0) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) { tree_pictures(tree, 0, mut out) } }
+    for page in a.blood_pages() { if a.blood_ix(page.0) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) { tree_pictures(tree, page.2, true, 0, mut out); tree_pictures(tree, page.2, false, 0, mut out) } }
     out
 }
-fn tree_pictures(node: std.json.Value, depth: u64, mut out: Vec<(str, f32)>) {
+/// The pictures of each `Image`, or else of each `PressRow`: those come last, so that a long list doesn't keep a receipt from showing. One that
+/// is in a side of a `Split` fills its height, which is at most `page`.
+fn tree_pictures(node: std.json.Value, page: f32, big: bool, depth: u64, mut out: Vec<(str, f32)>, in_side: bool = false) {
     if depth > TREE_DEPTH { return }
     let (name, f) = node_of(node)
-    if name == "Image" && is_cores(text_at(f, "url")) {
-        let (url, h) = (text_at(f, "url"), image_h(f))
+    let url = text_at(f, if big { "url" } else { "thumb_url" })
+    if name == (if big { "Image" } else { "PressRow" }) && is_cores(url) {
+        let h = if !big { THUMB_ASKED } else if in_side { std.num.max(image_h(f), page) } else { image_h(f) }
+        if !big { url = "$url$SMALL" }
         if out.find_index({ x => x.0 == url }) is .Some(i) { out[i].1 = std.num.max(out[i].1, h) } else if out.len() < PICTURES { out.push((url, h)) }
     }
-    for x in kids_of(f) { tree_pictures(x, depth + 1, mut out) }
+    for x in kids_of(f) { tree_pictures(x, page, big, depth + 1, mut out, name == "Split") }
 }
 
 /// The next picture to ask Core for, and how many dots high. One at a time, so that what the person presses gets its turn in between.
@@ -201,8 +208,8 @@ pub fn fit_picture(w: f32, h: f32, tall: f32, room: f32) -> (f32, f32) {
 }
 
 const DOC_H: f32 = 48.0
-fn image_w(a: App, mut v: ui.View<Msg>, f: std.json.Value) -> f32 {
-    let tall = image_h(f)
+fn image_w(a: App, mut v: ui.View<Msg>, f: std.json.Value, least: f32 = 0.0) -> f32 {
+    let tall = std.num.max(image_h(f), least)
     let url = text_at(f, "url")
     match a.pictures.find({ x => x.url == url }) { .Some(x) if !x.image.is_none() => fit_picture(x.w, x.h, tall, TREE_MAX).0, _ => if a.is_loading(url) { (tall * 0.75).round() } else { std.num.min(text_w(mut v, a.file_label(f)) + 50.0, TREE_FIELD_W) } }
 }
@@ -216,11 +223,12 @@ fn App.file_label(a: App, f: std.json.Value) -> str {
     match a.pictures.find({ x => x.url == url }) { .Some(x) if !x.name.is_empty() => x.name.clone(), _ => "File" }
 }
 
-/// A picture, an empty box in its place while it loads, or a card with its name for a file that is no picture.
-fn tree_image(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
+/// A picture at least `least` high, an empty box in its place while it loads, or a card with its name for a file that is no picture.
+fn tree_image(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32, least: f32 = 0.0) {
     let url = text_at(f, "url")
+    let tall = std.num.max(image_h(f), least)
     if a.pictures.find({ x => x.url == url }) is .Some(x) && !x.image.is_none() {
-        let (w, h) = fit_picture(x.w, x.h, image_h(f), room)
+        let (w, h) = fit_picture(x.w, x.h, tall, room)
         let round = v.style(ui.Style { radius: 8.0, clip_children: true })
         v.stack("picture", ui.Box { style: round, w: px(w), h: px(h) }) { mut v =>
             v.describe(0u8, a.file_label(f))
@@ -230,7 +238,7 @@ fn tree_image(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
     }
     let edge = ui.Style { radius: 8.0, bg: .Some(tone(FILL)), border_w: 1.0, border: .Some(tone(RIM)) }
     if a.is_loading(url) {
-        v.rect("loading", ui.Box { style: v.style(edge), w: px(std.num.min(image_w(a, mut v, f), room)), h: px(image_h(f)) })
+        v.rect("loading", ui.Box { style: v.style(edge), w: px(std.num.min(image_w(a, mut v, f, least), room)), h: px(tall) })
         v.describe(0u8, "Loading ${a.file_label(f)}")
         return
     }

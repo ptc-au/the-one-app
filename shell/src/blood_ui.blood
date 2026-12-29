@@ -48,6 +48,8 @@ pub struct BloodTab {
     state: str = ""
     /// What happened in it and its code hasn't heard of yet, as JSON.
     queue: Vec<str> = []
+    /// How long after an answer its code wants to be asked again, or 0 for never, when that is, and how often in a row it didn't work.
+    poll_ms: u64 = 0, poll_at: u64 = 0, poll_fails: u64 = 0
 }
 
 /// What is on screen of it.
@@ -149,6 +151,28 @@ fn App.step_screen(mut a: App, key: u64) {
     a.send_feed(ask, plugin_path(id), "{\"group\":${quoted(group)},\"app\":${quoted(id)},\"method\":${quoted(method)},\"input\":$input}", .Post, true)
 }
 
+/// The event that asks a screen for news, while something that it waits for runs on the server.
+const POLL: str = "__poll"
+/// After a poll that didn't work, the next one waits at least this long.
+const POLL_RETRY_MS: u64 = 5_000
+fn is_poll(event: str) -> bool { event.starts_with(event_lead("Press", POLL)) }
+
+/// Asks the screen for news when it is time for that and nothing else is on its way to it.
+fn App.poll_screen(mut a: App, key: u64) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    if a.blood[i].poll_at == 0 || a.now < a.blood[i].poll_at || a.blood[i].asked || !a.blood[i].queue.is_empty() { return }
+    a.blood[i].poll_at = 0
+    a.blood[i].queue.push(event_json("Press", POLL))
+}
+/// How long until a screen that shows has to be asked for news.
+pub fn App.next_poll_ms(a: App) -> Option<u64> {
+    let out: Option<u64> = .None
+    for page in a.blood_pages() {
+        if a.blood_ix(page.0) is .Some(i) && a.blood[i].poll_at > 0 && !a.blood[i].asked { out = .Some(std.num.min(out ?? std.u64.MAX, std.u64.saturating_sub(a.blood[i].poll_at, a.now))) }
+    }
+    out
+}
+
 /// Whether this is an app whose Plugin the person hasn't any more.
 fn App.lost_app(a: App, thing: str) -> bool { let (group, id) = app_of(thing); thing.starts_with(APP) && a.feeds.home is .Some(_) && a.app_tile(id, group) is .None }
 
@@ -165,6 +189,14 @@ fn App.screen_said(mut a: App, about: str, problem: str, code: str, v: std.json.
         let why = if problem.is_empty() { "The server sent a screen that can't be read." } else { problem.clone() }
         // One that shows already stays as its code last left it.
         if a.blood[i].tree is .Some(_) {
+            if is_poll(a.blood[i].doing) && code != "screen_error" {
+                // The server may be back soon. The person hears of it once, when a second try didn't work either.
+                a.blood[i].poll_fails += 1
+                a.blood[i].poll_at = a.now + std.num.max(a.blood[i].poll_ms, POLL_RETRY_MS)
+                if a.blood[i].poll_fails == 2 { a.notice = why }
+                a.step_screen(key)
+                return
+            }
             // Its code broke, maybe after it did something. The presses that waited were meant for what it would have shown, so they go, and
             // only the person does any of it again.
             if code == "screen_error" { a.blood[i].queue.retain({ q => q.starts_with("{\"kind\":\"Input\"") || is_file_event(q) }) }
@@ -172,6 +204,14 @@ fn App.screen_said(mut a: App, about: str, problem: str, code: str, v: std.json.
             a.taken_in(i)
         } else { a.blood[i].problem = why; a.blood[i].stage = .Stopped }
     } else {
+        if parts[2] != "ui_open" {
+            let ms = std.num.max(number_at(result, "poll_ms") ?? 0, 0).to_u64()
+            a.blood[i].poll_ms = ms
+            a.blood[i].poll_at = if ms > 0 { a.now + ms } else { 0 }
+            a.blood[i].poll_fails = 0
+            // It works again, so the next update of the app may open it again.
+            if is_poll(a.blood[i].doing) { a.blood[i].is_retry = false }
+        }
         match parts[2] {
             "ui_open" => { let files = [q.clone() for q in a.blood[i].queue if is_file_event(q)]; a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")]; for x in a.blood[i].typed { a.blood[i].queue.push(event_json("Input", x.0, x.1)) }; for x in files { a.blood[i].queue.push(x.clone()) } }
             "ui_draw" => a.show_screen(i, result)
@@ -220,7 +260,7 @@ fn App.reopen_screen(mut a: App, i: u64) {
         if !text.is_empty() { typed.push((id.clone(), text)) }
     }
     // A press isn't done again by itself, because the new screen can mean something else by it.
-    if ["Press", "Toggle"].any({ x => was.doing.starts_with("{\"kind\":\"$x\"") }) { a.say_done("${a.app_name(was.thing)} was just updated. Try that again.") }
+    if !is_poll(was.doing) && ["Press", "Toggle"].any({ x => was.doing.starts_with("{\"kind\":\"$x\"") }) { a.say_done("${a.app_name(was.thing)} was just updated. Try that again.") }
     // What was uploaded is still there, so the new screen hears of that.
     let queue: Vec<str> = if is_file_event(was.doing) { [was.doing.clone()] } else { [] }
     for q in was.queue { if is_file_event(q) { queue.push(q.clone()) } }

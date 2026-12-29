@@ -837,3 +837,404 @@ test "the new parts stay inside a narrow pane, in a row too" {
         }
     }
 }
+
+// --- Pages: Screen, Split and what goes in them ---
+
+const GROUNDS: str = "{\"PressRow\":{\"id\":\"open_1\",\"title\":\"The Grounds Cafe\",\"subtitle\":\"Wed, 18 Nov\",\"trailing\":\"$18.50\",\"trailing_sub\":\"GST $1.68\",\"thumb_url\":\"$RECEIPT\",\"destructive_id\":\"rm_1\",\"destructive_label\":\"Take out\"}}"
+const TAXI: str = "{\"PressRow\":{\"id\":\"open_2\",\"title\":\"Suva Taxi Co\",\"leading_icon\":\"exclamationmark.circle.fill\",\"leading_tone\":\"Warning\",\"selected\":false}}"
+/// More rows than any window shows.
+fn many_rows() -> str { std.text.join(["{\"PressRow\":{\"id\":\"n$i\",\"title\":\"Receipt $i\"}}" for i in 1..60], ",") }
+/// A `Split` with these nodes at each side.
+fn split_of(master: str, detail: str, open: bool, more: str = "") -> str { "{\"Split\":{\"master\":[$master],\"detail\":[$detail],\"empty_text\":\"Pick a receipt to see it.\",\"open\":$open,\"ratio\":38$more}}" }
+fn screen_of(title: str, body: str, footer: str = "") -> str { "{\"Screen\":{\"title\":\"$title\",\"header_actions\":[{\"Badge\":{\"text\":\"1 to fix\"}},{\"Button\":{\"id\":\"new\",\"label\":\"New claim\"}}],\"body\":[$body],\"footer\":[$footer]}}" }
+const SUBMIT: str = "{\"Text\":{\"text\":\"12 receipts\"}},{\"Button\":{\"id\":\"submit\",\"label\":\"Submit claim\",\"kind\":\"Primary\"}}"
+const PAPER: str = "{\"Image\":{\"url\":\"$RECEIPT\",\"alt\":\"Receipt\",\"height\":220}}"
+const FORM: str = "{\"Input\":{\"id\":\"shop\",\"value\":\"The Grounds Cafe\"}},{\"Input\":{\"id\":\"mail\",\"mode\":\"Email\"}}"
+
+fn page_id(a: App) -> ui.Id { view_of(a).child("page") }
+/// Where the box with this name is.
+fn named_place(a: App, name: str) -> ui.Rect { match named(a, name) { .Some(id) => place_of(a, id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0), .None => ui.Rect.new(0.0, 0.0, 0.0, 0.0) } }
+/// Where a node is after `scrolls` was scrolled to its end.
+fn at_the_end(a: App, scrolls: ui.Id, id: ui.Id) -> Option<ui.Rect> {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let r = scene.rect_of(scrolls)?
+    let range = scene.scroll_range(r.x + r.w / 2.0, r.y + r.h / 2.0)?
+    let _ = scene.eph.scroll_by(scrolls, range.most, range.most, 0)
+    scene.invalidate()
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.rect_of(id)
+}
+
+test "a Screen has its actions at the top right, a body that scrolls, and a footer that stays over the Dock" {
+    let (a, _) = showing(screen_of("History", many_rows(), SUBMIT))
+    let screen = page_id(a).child("screen")
+    let roll = screen.child("body").child("roll").child("treeHistory")
+    let (.Some(head), .Some(body), .Some(foot)) = (place_of(a, screen.child("head")), place_of(a, roll), place_of(a, screen.child("foot"))) else { assert false; return }
+    assert head.y + head.h <= body.y && body.y + body.h <= foot.y && a.other_scrolls() == [roll]
+    let (fresh, send_it) = (named_place(a, "New claim"), named_place(a, "Submit claim"))
+    assert fresh.y >= head.y && fresh.y + fresh.h <= head.y + head.h && fresh.x > a.w / 2.0
+    // The bar goes on to the end of the window, and what is in it stays clear of the Dock.
+    assert foot.y + foot.h == a.h && send_it.y >= foot.y && send_it.y + send_it.h <= a.h - DOCK_SPACE
+    // One column is as wide as that of any other screen, and the bars have its edges.
+    let Some(col) = place_of(a, roll.child("col")) else { assert false; return }
+    assert col.w == TREE_MAX && (fresh.x + fresh.w, send_it.x + send_it.w) == (col.x + TREE_MAX, col.x + TREE_MAX)
+    // After the end of the list the footer is still there, and the last row is over it.
+    let Some(last) = at_the_end(a, roll, roll.child("col").index(58)) else { assert false; return }
+    assert last.y + last.h <= foot.y && last.y > body.y
+}
+
+test "the title of a Screen is there once, and a press on one of its actions goes to the app" {
+    let (a, key) = showing(screen_of("Claims", TAXI))
+    // The bar over the pane has the name of the app.
+    assert !is_shown(a, page_id(a).child("screen").child("head").index(0).child("title"))
+    let (b, _) = showing(screen_of("History", TAXI))
+    assert is_shown(b, page_id(b).child("screen").child("head").index(0).child("title"))
+    provide { ui.WindowHost } { press_named(mut a, "New claim") }
+    assert a.is_waiting(key, "Press", "new")
+}
+
+test "actions that don't fit beside each other go on more lines" {
+    assert bar_lines([100.0, 100.0, 100.0], 400.0) == [[0, 1, 2]] && bar_lines([100.0, 100.0, 100.0], 210.0) == [[0, 1], [2]]
+    assert bar_lines([500.0, 100.0], 210.0) == [[0], [1]] && bar_lines([], 210.0).is_empty()
+}
+
+test "a wide Split shows both sides in the whole pane, and each scrolls by itself" {
+    let (a, _) = showing(screen_of("Claims", split_of(many_rows(), "", false)))
+    let split = page_id(a).child("screen").child("body").index(0).child("split")
+    let (.Some(master), .Some(line), .Some(detail)) = (place_of(a, split.child("master")), place_of(a, split.child("line")), place_of(a, split.child("detail-"))) else { assert false; return }
+    let pane = a.rect_of(a.areas[a.at].focused)
+    // 38% of the pane, but at most 520.
+    assert master.x == pane.x && master.w == std.num.min((pane.w * 0.38).floor(), 520.0) && line.w == 1.0 && line.x == master.x + master.w
+    assert detail.x == line.x + 1.0 && detail.x + detail.w == pane.x + pane.w && detail.h == master.h
+    // Nothing is picked yet, and that is said over the Dock.
+    let why = named_place(a, "Pick a receipt to see it.")
+    assert (why.x + why.w / 2.0 - detail.x - detail.w / 2.0).abs() <= 1.0 && why.y > detail.y && why.y + why.h < a.h - DOCK_SPACE
+    a.w = 880.0
+    a.tend()
+    assert place_of(a, split.child("master")) is .Some(small) && small.w == 334.0
+}
+
+test "a Split in a Split has the receipt as high as the pane beside its form" {
+    let picked = GROUNDS.replace("\"thumb_url\"", "\"selected\":true,\"thumb_url\"")
+    let (a, _) = showing(screen_of("Claims", split_of(picked, split_of(PAPER, FORM, true).replace(":38", ":50"), true), SUBMIT))
+    let outer = page_id(a).child("screen").child("body").index(0).child("split")
+    let inner = outer.child("detail-open_1").index(0).child("split")
+    let (.Some(side), .Some(left), .Some(right)) = (place_of(a, outer.child("detail-open_1")), place_of(a, inner.child("master")), place_of(a, inner.child("detail-"))) else { assert false; return }
+    assert (left.w - right.w).abs() <= 2.0 && left.w + right.w + 1.0 == side.w && left.h == right.h
+    // Every side is in what scrolls, by the id that it is drawn with.
+    let scrolls = a.other_scrolls()
+    assert scrolls == [outer.child("master").child("roll").child("part"), inner.child("master").child("roll").child("part"), inner.child("detail-").child("roll").child("part")]
+    for id in scrolls { assert is_shown(a, id) }
+    // The big picture is asked for before the one in the list, and high enough for the pane.
+    let due = a.pictures_shown()
+    assert due.len() == 2 && due[0].0 == RECEIPT && due[0].1 > 220.0 && due[1] == ("$RECEIPT$SMALL", THUMB_ASKED)
+    a.picture_asked(RECEIPT, 900)
+    a.picture_said(RECEIPT, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 300.0, 900.0, true)
+    a.scrolls.push(Scrolled { id: scrolls[1], top: 0.0, most: 0.0, view: left.h, at_end: true })
+    let paper = scrolls[1].child("col").index(0).child("big").child("picture")
+    assert place_of(a, paper) is .Some(r) && r.h > 400.0 && r.h <= left.h && r.w <= left.w && (r.x + r.w / 2.0 - left.x - left.w / 2.0).abs() <= 1.0
+}
+
+test "a narrow Split shows the detail when it is open, and else the master" {
+    for (open, detail, shown) in [(true, FORM.clone(), "detail-"), (false, FORM.clone(), "master"), (true, "", "master")] {
+        let (a, _) = showing(split_of(TAXI, detail, open))
+        a.w = SPLIT_FROM - 1.0
+        a.tend()
+        let split = page_id(a).child("split")
+        for side in ["master", "detail-"] { assert is_shown(a, split.child(side)) == (side == shown) }
+        assert place_of(a, split.child(shown)) is .Some(r) && r.w == a.w && a.other_scrolls() == [split.child(shown).child("roll").child("part")]
+        a.w = SPLIT_FROM
+        a.tend()
+        assert is_shown(a, split.child("master")) && is_shown(a, split.child("detail-"))
+    }
+}
+
+test "another picked receipt starts at its top, and typing in one leaves it where it is" {
+    let one = std.json.Value.parse(split_of("${GROUNDS.replace("\"thumb_url\"", "\"selected\":true,\"thumb_url\"")},$TAXI", FORM, true))?
+    let same = std.json.Value.parse(split_of("${GROUNDS.replace("\"thumb_url\"", "\"selected\":true,\"thumb_url\"")},$TAXI", FORM.replace("Grounds", "Ground"), true))?
+    let other = std.json.Value.parse(split_of("$GROUNDS,${TAXI.replace("false", "true")}", FORM, true))?
+    let (first, typed, next) = (tree_scrolls(one, ui.key("p"), 1200.0), tree_scrolls(same, ui.key("p"), 1200.0), tree_scrolls(other, ui.key("p"), 1200.0))
+    assert first.len() == 2 && first == typed && first[0] == next[0] && first[1] != next[1]
+}
+
+test "a page goes on behind the Dock, and its last row scrolls clear of that" {
+    let (a, _) = showing(screen_of("History", many_rows()))
+    let roll = page_id(a).child("screen").child("body").child("roll").child("treeHistory")
+    assert place_of(a, roll) is .Some(r) && r.y + r.h == a.h
+    let Some(last) = at_the_end(a, roll, roll.child("col").index(58)) else { assert false; return }
+    assert last.y + last.h <= a.h - DOCK_SPACE && last.y + last.h > a.h - DOCK_SPACE - 40.0
+    // So do a plain screen and Home, and a pane that isn't at the foot of the window ends where it did.
+    let (b, _) = showing("{\"Col\":{\"children\":[${many_rows()}]}}")
+    let plain = page_id(b).child("roll").child("tree")
+    assert place_of(b, plain) is .Some(p) && p.y + p.h == b.h
+    let home = home_app()
+    home.demo_feed()
+    assert place_of(home, home_view_id(home).child("roll").child("pages")) is .Some(h) && h.y + h.h == home.h
+    assert a.stage().h == a.h - DOCK_SPACE
+}
+
+test "a click between two icons of the Dock isn't for the row behind it" {
+    let (a, _) = showing(screen_of("History", many_rows()))
+    let tray = a.dock_rect()
+    let gap = tray.x + 10.0 + 44.0 + 5.0
+    provide { ui.WindowHost } {
+        host_click(mut a, gap, tray.y + tray.h / 2.0, 0)
+        assert screen_asks(mut a).is_empty()
+        // Beside the Dock there is nothing over the page.
+        host_click(mut a, tray.x - 40.0, tray.y + tray.h / 2.0, 0)
+    }
+    assert screen_asks(mut a).len() == 1
+}
+
+test "a Section has its title in capitals with a line to the right side" {
+    let (a, _) = showing("{\"Section\":{\"title\":\"Ready\",\"children\":[$GROUNDS,$TAXI]}}")
+    let at = tree_id(a).child("section")
+    let (.Some(all), .Some(word), .Some(line)) = (place_of(a, at), place_of(a, at.child("head").child("t")), place_of(a, at.child("head").child("line"))) else { assert false; return }
+    assert outline_of(a).contains("READY") && !outline_of(a).contains("Ready")
+    assert line.h == 1.0 && line.x > word.x + word.w && line.x + line.w == all.x + all.w && word.h < 18.0
+    assert named_place(a, "Suva Taxi Co").y > line.y
+}
+
+test "a click anywhere on a PressRow is a press with its id" {
+    let (a, key) = showing(GROUNDS)
+    let row = tree_id(a).child("row")
+    let Some(r) = place_of(a, row) else { assert false; return }
+    assert r.h >= 52.0 && outline_of(a).contains("The Grounds Cafe, Wed, 18 Nov, $18.50, GST $1.68")
+    provide { ui.WindowHost } { host_click(mut a, r.x + r.w - 6.0, r.y + 6.0, 0) }
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && asks[0].1.body.contains("\"id\":\"open_1\"") && a.menu is .None && a.is_waiting(key, "Press", "open_1")
+    // The end of a row keeps its place, however long the title is.
+    let (b, _) = showing(GROUNDS.replace("The Grounds Cafe", "The Grounds Cafe and everything that belongs to it in the whole of Alexandria"))
+    b.w = 320.0
+    b.tend()
+    let face = tree_id(b).child("row").child("face")
+    let (.Some(words), .Some(end), .Some(whole)) = (place_of(b, face.child("words")), place_of(b, face.child("end")), place_of(b, tree_id(b).child("row"))) else { assert false; return }
+    assert words.x + words.w <= end.x && end.x + end.w <= whole.x + whole.w && end.w > 40.0
+}
+
+test "a right click on a PressRow offers to open it and to take it away" {
+    let right = 1u32 << ui.engine.BUTTON_SHIFT
+    for (label, id) in [("Open", "open_1"), ("Take out", "rm_1")] {
+        let (a, key) = showing(GROUNDS)
+        provide { ui.WindowHost } {
+            host_press(mut a, tree_id(a).child("row"), right)
+            assert a.menu is .Some(m) && m.kind == .TreeRow && m.tab == key && labels_in(a) == ["Open", "Take out"]
+            assert a.menu_choices()[1].bad && !a.menu_choices()[0].bad && screen_asks(mut a).is_empty()
+            press_named(mut a, label)
+        }
+        let asks = screen_asks(mut a)
+        assert a.menu is .None && asks.len() == 1 && asks[0].1.body.contains("\"kind\":\"Press\",\"id\":\"$id\"")
+    }
+    // It goes when its row does, and a row that can't be taken away has none.
+    let (a, _) = showing(GROUNDS)
+    provide { ui.WindowHost } { host_press(mut a, tree_id(a).child("row"), right) }
+    a.show_screen(0, std.json.Value.parse(TAXI)?)
+    a.tend()
+    assert a.menu is .None
+    provide { ui.WindowHost } { host_press(mut a, tree_id(a).child("row"), right) }
+    assert a.menu is .None && screen_asks(mut a).is_empty()
+}
+
+test "a PressRow has a small picture, or an icon in the colour of its tone" {
+    let (a, _) = showing(GROUNDS)
+    a.scale = 2.0
+    let small = "$RECEIPT$SMALL"
+    let thumb = tree_id(a).child("row").child("face").child("thumb")
+    assert a.picture_due() == .Some((small.clone(), 160)) && place_of(a, thumb) is .Some(r) && (r.w, r.h) == (40.0, 40.0)
+    a.picture_asked(small, 160)
+    a.picture_said(small, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 80.0, 160.0, true)
+    // It fills the square, and what is too much is cut off.
+    assert place_of(a, thumb.child("i")) is .Some(p) && (p.w, p.h) == (40.0, 80.0) && a.picture_due() is .None
+    let (b, _) = showing(TAXI)
+    assert !is_shown(b, tree_id(b).child("row").child("face").child("thumb")) && b.toned.contains(("warning", 0xff9f0a))
+    // A picture that isn't Core's is never asked for.
+    let (c, _) = showing(GROUNDS.replace(RECEIPT, "https://example.com/a.png"))
+    assert c.picture_due() is .None
+}
+
+test "the parts of a SplitBar fill it by their share, with what they are under it" {
+    assert bar_widths([40, 30, 30], 500.0) == [200.0, 150.0, 150.0] && bar_widths([1, 1, 1], 100.0) == [33.0, 34.0, 33.0]
+    // Also when they add up to something else, and nothing can be less than nothing.
+    assert bar_widths([50, 100], 300.0) == [100.0, 200.0] && bar_widths([-5, 10], 300.0) == [0.0, 300.0] && bar_widths([0, 0], 300.0) == [0.0, 0.0] && bar_widths([], 300.0).is_empty()
+    let (a, _) = showing("{\"SplitBar\":{\"parts\":[{\"label\":\"Strategy\",\"percent\":68,\"tone\":\"Warning\"},{\"label\":\"MFB\",\"percent\":30,\"tone\":\"Accent\"},{\"label\":\"MMR\",\"percent\":2,\"tone\":\"Good\"},{\"label\":\"None\",\"percent\":0}]}}")
+    let parts = tree_id(a).child("bar").child("parts")
+    assert outline_of(a).contains("Strategy 68% · MFB 30% · MMR 2%") && place_of(a, parts) is .Some(r) && r.h == 28.0
+    // A part that is too narrow for its number has none.
+    assert is_shown(a, parts.index(0).child("t")) && is_shown(a, parts.index(2)) && !is_shown(a, parts.index(2).child("t")) && !is_shown(a, parts.index(3))
+    for text in ["{\"SplitBar\":{}}", "{\"SplitBar\":{\"parts\":[{\"label\":\"x\"}]}}"] { let (b, _) = showing(text); assert !outline_of(b).is_empty() }
+}
+
+const DROP: str = "{\"DropZone\":{\"id\":\"add_receipt\",\"label\":\"Drop receipts here\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"children\":[]}}"
+
+test "a click on an empty DropZone picks files, which go up like those of a FilePicker" {
+    let (a, key) = showing(DROP)
+    let card = tree_id(a).child("drop").child("card")
+    assert place_of(a, card) is .Some(r) && r.h >= 180.0 && outline_of(a).contains("Drop receipts here, or click to choose files")
+    provide { ui.WindowHost } { host_press(mut a, card) }
+    assert a.todo.any({ job => job is .PickUploads { key: k, id, endings, many, .. } && k == key && id == "add_receipt" && many && endings.contains("pdf") && !endings.contains("zip") })
+    a.todo = []
+    a.picked_uploads(key, "add_receipt", ["/tmp/taxi.jpg"])
+    let Some((run, path, _)) = upload_in(mut a) else { assert false; return }
+    assert path == "/tmp/taxi.jpg" && outline_of(a).contains(UPLOADING)
+    a.uploaded_blob(run, "", BLOB)
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && asks[0].1.body.contains("\"kind\":\"File\"") && asks[0].1.body.contains("\"id\":\"add_receipt\"") && outline_of(a).contains(WORKING)
+    a.heard(asks[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$DROP}}")
+    a.picked_uploads(key, "add_receipt", [], true)
+    assert words_of(a).contains("Could not open the file picker") && outline_of(a).contains("or click to choose files")
+}
+
+test "a DropZone takes several files unless it says that it doesn't, and one with something in it is only that" {
+    for (text, many) in [(DROP.replace("\"multiple\":true,", ""), true), (DROP.replace("true", "false"), false)] {
+        let (a, key) = showing(text)
+        send(mut a, .TreeFiles { key, id: "add_receipt" })
+        assert a.todo.any({ job => job is .PickUploads { many: m, .. } && m == many }) && outline_of(a).contains(if many { "choose files" } else { "choose a file" })
+    }
+    let (a, _) = showing(DROP.replace("[]", "[$GROUNDS,$TAXI]"))
+    assert outline_of(a).contains("The Grounds Cafe") && !outline_of(a).contains("Drop receipts here")
+    // Around panes it leaves them the whole height.
+    let (b, _) = showing(DROP.replace("[]", "[${split_of(TAXI, FORM, true)}]"))
+    assert is_shown(b, page_id(b).child("all").index(0).child("split").child("master"))
+}
+
+test "a Banner says something in all its lines and has one thing to do about it" {
+    let banner = "{\"Banner\":{\"text\":\"Removed Woolworths Metro Town Hall Station from the claim of November\",\"action_id\":\"undo\",\"action_label\":\"Undo\",\"tone\":\"Bad\"}}"
+    for w in [1200.0f32, 320.0] {
+        let (a, key) = showing(banner)
+        a.w = w
+        a.tend()
+        let (.Some(all), .Some(words)) = (place_of(a, tree_id(a).child("banner")), place_of(a, tree_id(a).child("banner").child("words"))) else { assert false; return }
+        let undo = named_place(a, "Undo")
+        assert words_of(a).contains("claim of November") && words.x + words.w <= undo.x && undo.x + undo.w <= all.x + all.w && words.h <= all.h
+        provide { ui.WindowHost } { press_named(mut a, "Undo") }
+        let asks = screen_asks(mut a)
+        assert asks.len() == 1 && asks[0].1.body.contains("\"id\":\"undo\"") && a.is_waiting(key, "Press", "undo")
+    }
+    let (b, _) = showing("{\"Banner\":{\"text\":\"Reading 2 receipts\",\"tone\":\"Accent\"}}")
+    assert outline_of(b).contains("Reading 2 receipts") && !is_shown(b, tree_id(b).child("banner").child("b"))
+}
+
+test "an email field says how an address is written, and sends what is typed" {
+    let (a, key) = showing("{\"Input\":{\"id\":\"mail\",\"mode\":\"Email\"}}")
+    assert outline_of(a).contains("name@example.com")
+    send(mut a, .TreeEvent { key, kind: "Input", id: "mail", text: "sam@example.com" })
+    assert screen_asks(mut a)[0].1.body.contains("\"text\":\"sam@example.com\"") && outline_of(a).contains("sam@example.com")
+}
+
+test "the parts of a page stay inside any pane, also where there is no height to divide" {
+    let all = "$GROUNDS,$DROP,{\"Section\":{\"title\":\"Ready\",\"children\":[$TAXI]}},{\"Banner\":{\"text\":\"Reading\",\"action_id\":\"x\",\"action_label\":\"Stop\"}},{\"SplitBar\":{\"parts\":[{\"label\":\"MFB\",\"percent\":100}]}}"
+    let trees = [screen_of("A claim with a rather long title", split_of(all, split_of(PAPER, all, true), true), SUBMIT), screen_of("Claims", all, "{\"Banner\":{\"text\":\"One is missing\"}},$SUBMIT"), split_of(all, all, true), "{\"Card\":{\"children\":[${screen_of("In a card", split_of(all, all, true), SUBMIT)}]}}", "{\"Col\":{\"children\":[$GROUNDS,${split_of(all, "", false)}]}}"]
+    for tree in trees { for w in [1440.0f32, 860.0, 620.0, 300.0] {
+        let (a, _) = showing(tree)
+        a.w = w
+        a.tend()
+        let page = place_of(a, page_id(a)) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert page.w == a.stage().w && outline_of(a).contains("The Grounds Cafe")
+        for id in a.other_scrolls() { assert place_of(a, id) is .Some(r) && r.x >= page.x && r.x + r.w <= page.x + page.w + 0.5 }
+        for name in ["Stop", "New claim", "Submit claim"] { if named(a, name) is .Some(id) && place_of(a, id) is .Some(r) { assert r.x >= page.x && r.x + r.w <= page.x + page.w + 0.5 } }
+    } }
+    // Panes in panes without end, and lists that aren't lists.
+    let deep = TAXI.clone()
+    for _ in 0..40u64 { deep = split_of(TAXI, deep, true) }
+    for text in [deep, "{\"Screen\":{}}", "{\"Split\":{}}", "{\"Screen\":{\"body\":7}}", "{\"PressRow\":{}}", "{\"Section\":{}}", "{\"Banner\":{}}", "{\"DropZone\":{}}"] { let (a, _) = showing(text); assert !outline_of(a).is_empty() }
+}
+
+// --- Asking a screen for news ---
+
+/// Claims after an answer that asks for a poll after `ms`.
+fn polling(ms: u64) -> (App, u64) {
+    let (a, key) = drawn_app()
+    send(mut a, .TreeEvent { key, kind: "Press", id: "add" })
+    answer_all(mut a, "{\"result\":${polled(ms)}}")
+    (move a, key)
+}
+fn polled(ms: u64) -> str { "{\"state\":{\"n\":2},\"calls\":[],\"node\":$NOTE_SCREEN,\"poll_ms\":$ms}" }
+/// Answers all that the screen asks now, and gives how much that was.
+fn answer_all(mut a: App, text: str, status: u64 = 200) -> u64 {
+    let asks = screen_asks(mut a)
+    for x in asks { a.heard(x.1.key, status, text) }
+    asks.len()
+}
+
+test "a screen with a poll_ms is asked for news that long after each answer, until it says 0" {
+    let (a, key) = polling(1500)
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty() && a.next_poll_ms() == .Some(1500)
+    a.now += 1499
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty() && a.next_poll_ms() == .Some(1)
+    a.now += 1
+    a.feeds_due()
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && asks[0].0 == "ui_on" && asks[0].1.body.contains("\"kind\":\"Press\",\"id\":\"__poll\"")
+    // The next one waits for the answer, however long that takes.
+    a.now += 60_000
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty() && a.next_poll_ms() is .None
+    a.heard(asks[0].1.key, 200, "{\"result\":${polled(1500)}}")
+    assert a.next_poll_ms() == .Some(1500)
+    // Something the person does has an answer too, and the time starts from that.
+    a.now += 1000
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    assert answer_all(mut a, "{\"result\":${polled(1500)}}") == 1 && a.next_poll_ms() == .Some(1500)
+    a.now += 1500
+    a.feeds_due()
+    assert answer_all(mut a, "{\"result\":${polled(0)}}") == 1 && a.next_poll_ms() is .None
+    a.now += 60_000
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty()
+}
+
+test "a screen that isn't open or doesn't show isn't asked for news" {
+    let (a, _) = polling(1500)
+    send(mut a, .GoHome)
+    a.now += 5000
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty() && a.next_poll_ms() is .None
+    send(mut a, .OpenTile { id: "ptc/claims" })
+    a.feeds_due()
+    assert screen_asks(mut a).len() == 1
+    let (b, key) = polling(1500)
+    b.blood_reload(key)
+    assert b.blood[0].poll_at == 0
+    let (c, _) = drawn_app()
+    assert c.next_poll_ms() is .None
+}
+
+test "typing while a poll is on its way isn't lost" {
+    let (a, key) = polling(1500)
+    a.now += 1500
+    a.feeds_due()
+    let asks = screen_asks(mut a)
+    send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Taxi" })
+    a.heard(asks[0].1.key, 200, "{\"result\":${polled(1500)}}")
+    assert outline_of(a).contains("Taxi")
+    let next = screen_asks(mut a)
+    assert next.len() == 1 && next[0].1.body.contains("\"text\":\"Taxi\"")
+}
+
+test "a poll that doesn't work is tried again later and says so once, and a screen that broke isn't asked again" {
+    let (a, _) = polling(1500)
+    for (n, said) in [(1u64, false), (2, true), (3, false)] {
+        a.now += POLL_RETRY_MS
+        a.feeds_due()
+        assert answer_all(mut a, "{\"error\":\"The server is busy.\"}", 503) == 1
+        assert !a.notice.is_empty() == said && a.next_poll_ms() == .Some(POLL_RETRY_MS) && a.blood[0].poll_fails == n && outline_of(a).contains("Draft claim")
+        a.notice = ""
+    }
+    a.now += POLL_RETRY_MS
+    a.feeds_due()
+    assert answer_all(mut a, "{\"error\":\"The app stopped.\",\"code\":\"screen_error\"}", 500) == 1
+    assert !a.notice.is_empty() && a.next_poll_ms() is .None
+}
+
+test "an app that was updated between two polls opens again without asking the person to press anything" {
+    let (a, _) = polling(1500)
+    a.now += 1500
+    a.feeds_due()
+    assert answer_all(mut a, "{\"ok\":false,\"error\":\"This app was updated. Open it again.\",\"code\":\"stale_screen\"}", 409) == 1
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && asks[0].0 == "ui_open" && a.toast.is_empty() && a.notice.is_empty()
+}

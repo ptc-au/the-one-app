@@ -36,26 +36,39 @@ fn node_of(node: std.json.Value) -> (str, std.json.Value) {
         _ => ("", std.json.Value.Null)
     }
 }
-fn kids_of(fields: std.json.Value) -> Vec<std.json.Value> { each(fields, "children", |x| x.clone()) }
+/// All nodes in a node. A `Screen` and a `Split` have several lists of them.
+fn kids_of(fields: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for key in ["children", "header_actions", "body", "footer", "master", "detail"] { for x in each(fields, key, |x| x.clone()) { out.push(x.clone()) } }
+    out
+}
 fn points(fields: std.json.Value, key: str, usual: f32) -> f32 { match number_at(fields, key) { .Some(n) => std.num.clamp(n.to_f32(), 0.0, 80.0), .None => usual } }
 const WARNING: u32 = 0xe5b567
 fn tree_ink(name: str, usual: u32 = T1) -> u32 { match name { "Muted" => T2, "Accent" => BLUE, "Good" => GOOD, "Warning" => WARNING, "Bad" => BAD, _ => usual } }
 fn tree_font(size: str) -> (f32, u8) { match size { "Caption" => (12.0, SANS), "Heading" => (15.0, SANS_SEMIBOLD), "Title" => (20.0, SANS_SEMIBOLD), "Display" => (32.0, SANS_BOLD), _ => (14.0, SANS) } }
 
-/// The name of what scrolls a screen. Each page of it has its own, so that a page which opens starts at its top.
-pub fn page_key(tree: std.json.Value) -> str { "tree${text_at(node_of(tree).1, "page")}" }
+/// The name of what scrolls a screen. Each page of it has its own, so that a page which opens starts at its top. A `Screen` is known by its title.
+pub fn page_key(tree: std.json.Value) -> str { let (name, f) = node_of(tree); "tree${text_at(f, "page")}${if name == "Screen" { text_at(f, "title") } else { "" }}" }
 
 /// The whole screen.
 fn screen_tree(a: App, mut v: ui.View<Msg>, key: u64, tree: std.json.Value) {
-    let room = 0.0f32
-    for (k, w, _) in a.blood_pages() { if k == key { room = w } }
+    let (room, high) = (0.0f32, 0.0f32)
+    for (k, w, h) in a.blood_pages() { if k == key { room = w; high = h } }
+    let foot = a.behind_dock(a.group_of(key))
+    if is_frame(tree) {
+        let left = TREE_MOST
+        draw_frame(a, mut v, key, tree, Space { w: room, h: high + foot, foot, wide: room >= SPLIT_FROM }, 0, mut left)
+        return
+    }
     let side = std.num.max(TREE_EDGE, ((room - TREE_MAX) / 2.0).floor())
-    rolls(mut v, a, page_key(tree), ui.Insets { left: side, top: TREE_EDGE, right: side, bottom: TREE_EDGE }, 0.0) { mut v =>
+    rolls(mut v, a, page_key(tree), ui.Insets { left: side, top: TREE_EDGE, right: side, bottom: TREE_EDGE }, 0.0, { mut v =>
         let left = TREE_MOST
         tree_node(a, mut v, key, tree, std.num.max(room - side * 2.0, 80.0), true, 0, mut left)
-    }
+    }, BG, foot)
 }
 
+/// The colour of an icon with a tone, or grey until it is loaded in that.
+fn App.loaded_ink(a: App, name: str, rgb: u32) -> u32 { if a.toned.contains((name.clone(), rgb)) || icon_pairs().contains((name.clone(), rgb)) { rgb } else { T2 } }
 /// The most icons in the colour of a tone that are kept. The window holds 256 pictures.
 const TONED_MOST: u64 = 32
 /// Loads the icons of a screen that have a tone. The Shell only has them in grey until then.
@@ -71,6 +84,7 @@ fn toned_icons(node: std.json.Value, depth: u64, mut out: Vec<(str, u32)>) {
     if depth > TREE_DEPTH { return }
     let (name, f) = node_of(node)
     if name == "Icon" { out.push((tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone"), T2))) }
+    if name == "PressRow" && !text_at(f, "leading_icon").is_empty() { out.push(lead_of(f)) }
     for x in kids_of(f) { toned_icons(x, depth + 1, mut out) }
 }
 
@@ -119,14 +133,15 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
             let all = kids_of(f)
             for i in 0..all.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 if i > 0 { hairline(mut v, "line") }
-                v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, true) }
+                // A row to press has room of its own.
+                v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, if node_of(all[i]).0 == "PressRow" { 2.0 } else { 8.0 }) }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, true) }
             } }
         } }
         "Text" => { let (size, face) = tree_font(text_at(f, "size")); prose(mut v, "t", text_at(f, "text"), room, size, face, tree_ink(text_at(f, "tone"))) }
         "Badge" => tag(mut v, "b", text_at(f, "text"), tree_ink(text_at(f, "tone"), T2))
         "Icon" => {
             let (name, ink) = (tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone"), T2))
-            icon(mut v, a, "i", name, 16.0, if a.toned.contains((name.clone(), ink)) || icon_pairs().contains((name.clone(), ink)) { ink } else { T2 })
+            icon(mut v, a, "i", name, 16.0, a.loaded_ink(name, ink))
         }
         "Button" => {
             let label = text_at(f, "label")
@@ -154,6 +169,13 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
             if a.downloading.contains(url) { dim_button(mut v, "b", label) } else { button(mut v, "b", label, weight_of(f, .Plain), .TreeLink { url: url.clone(), label: label.clone() }) }
         }
         "Tabs" => tree_tabs(mut v, key, tab_items(f), text_at(f, "selected"), room)
+        "Section" => tree_section(a, mut v, key, f, room, depth, mut left)
+        "PressRow" => press_row(a, mut v, key, f, room)
+        "SplitBar" => split_bar(mut v, f, room)
+        "DropZone" => drop_zone(a, mut v, key, f, room, depth, mut left)
+        "Banner" => tree_banner(a, mut v, key, f, room)
+        // Inside something that scrolls there is no height to divide, so all of it is under each other.
+        "Screen" | "Split" => stacked(a, mut v, key, kids_of(f), room, depth, mut left)
         "Divider" => rule(mut v, "d")
         "Spacer" => v.spacer("s", px(1.0), px(16.0))
         _ => ()
@@ -175,7 +197,7 @@ fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f3
     let (id, mode, secret) = (text_at(f, "id"), text_at(f, "mode"), flag_at(f, "secret"))
     let shown = a.shown_value(key, f)
     let given = text_at(f, "placeholder")
-    let hint = if !given.is_empty() { given } else { match mode { "Number" => "0", "Decimal" => "0.00", "Date" => "YYYY-MM-DD", _ => "" } }
+    let hint = if !given.is_empty() { given } else { match mode { "Number" => "0", "Decimal" => "0.00", "Date" => "YYYY-MM-DD", "Email" => "name@example.com", _ => "" } }
     if mode == "Multiline" && !secret {
         let e = a.edit_of(key, id, Edit.of(shown, true))
         let rows = wrap(a.widths, e.text, wide - DRAFT_PAD * 2.0, PROSE, SANS).len()
@@ -313,9 +335,15 @@ fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap
     }
 }
 
+/// Apple's names for signs that no app has as its icon, and the Shell's glyphs for them.
+const SYMBOLS: [(str, str); 12] = [
+    ("checkmark", "check"), ("exclamationmark", "warning"), ("questionmark", "warning"), ("xmark", "x"), ("doc", "file-text"), ("photo", "file"), ("camera", "file")
+    ("briefcase", "briefcase-fill"), ("paperplane", "share"), ("clock", "circle-notch"), ("magnifyingglass", "magnifying-glass"), ("pencil", "pencil-simple")
+]
 /// The glyph for a name that an app gave, which may be one of Apple's.
 fn tree_icon(name: str) -> str {
     if app_look(name) is .Some(x) { return x.line.clone() }
+    for (start, glyph) in SYMBOLS { if name == start || name.starts_with("$start.") { return glyph.clone() } }
     if icon_pairs().contains((name.clone(), T2)) { name.clone() } else { "squares-four" }
 }
 
