@@ -99,6 +99,9 @@ pub struct World {
     pulls: Map<str, Vec<Pull>> = Map.new<str, Vec<Pull>>()
     core: Vec<CorePlugin> = []
     secrets: Vec<Saved> = []
+    /// Whether this person's Google account is connected, and its address. The list of secrets doesn't say so.
+    google: bool = false
+    google_as: str = ""
 }
 /// The Group that is only this person. The Dock is on its Home.
 pub const YOU: str = "You"
@@ -165,6 +168,9 @@ pub fn World.take_snapshot(mut w: World, v: std.json.Value) fails { Failure } {
     w.is_owner = flag_or(user, "is_owner", true)
     w.connect_hint = text_at(v, "connect_hint")
     w.devices = read_devices(v, w.user)
+    let google = [x.1.clone() for x in each(v, "things", |r| match r.get_first_view("oauth") { .Some(o) => (flag_at(o, "connected"), text_at(o, "email")), .None => (false, "") }) if x.0]
+    w.google = !google.is_empty()
+    w.google_as = if google.is_empty() { "" } else { google[0].clone() }
     w.catalog = each(v, "catalog", |r| Agent {
         device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
         // One that says nothing about it can be tried.

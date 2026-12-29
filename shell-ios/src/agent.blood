@@ -205,7 +205,7 @@ fn transcript(a: App, mut v: ui.View<Msg>, s: Channel, w: f32) {
         }
     }
     let way = a.on_way(s.id)
-    if s.whole && rows.is_empty() && way.is_empty() { v.row("first", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 40.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2, 15.0) } }
+    if s.whole && rows.is_empty() && way.is_empty() { first_words(mut v, w) }
     for i in 0..rows.len() {
         let m = rows[i]
         match m.kind {
@@ -229,6 +229,18 @@ fn transcript(a: App, mut v: ui.View<Msg>, s: Channel, w: f32) {
     }
     if s.whole && !rows.is_empty() { activity(a, mut v, s, w) }
 }
+
+/// A channel without messages has a few to start with.
+fn first_words(mut v: ui.View<Msg>, w: f32) {
+    v.col("first", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+        pinned_icon(mut v, AGENT_ICON, 0x5555E8, 56.0, 0)
+        v.spacer("gap", px(1.0), px(8.0))
+        line(mut v, "t", "What can I help with?", w, T1, 20.0, ui.FACE_SEMIBOLD)
+        v.spacer("gap1", px(1.0), px(12.0))
+        for i in 0..STARTERS.len() { v.row_at("start", i, ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => button(mut v, "b", STARTERS[i], .Plain, .Say { text: STARTERS[i].clone() }) } }
+    }
+}
+const STARTERS: [str; 3] = ["What needs me today?", "What can you do here?", "Help me arrange my Home"]
 
 /// Something the agent did, and the way to take it back.
 fn action(a: App, mut v: ui.View<Msg>, s: Channel, m: Message, w: f32) {

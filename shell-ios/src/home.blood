@@ -13,9 +13,8 @@ const HOME_PAD: f32 = 13.0
 const HOME_ROUND: f32 = 22.0
 /// From this text size on every widget is as wide as the page.
 const WIDE_TEXT: f32 = 1.4
-/// Where the Group's name is, and the dots of the pages.
+/// Where the Group's name is.
 const GROUP_SLOT: u32 = 4
-const PAGER_SLOT: u32 = 5
 const PILL: f32 = 44.0
 /// How high the name of the Group is.
 fn App.pill_h(a: App) -> f32 { PILL * std.num.clamp(a.text_scale, 1.0, BAR_MOST) }
@@ -26,8 +25,12 @@ fn App.pill_h(a: App) -> f32 { PILL * std.num.clamp(a.text_scale, 1.0, BAR_MOST)
 fn Editing.moved_page(e: Editing) -> bool { e.pages != e.pages_were }
 fn Editing.moved_dock(e: Editing) -> bool { e.dock != e.dock_was }
 
-/// What a widget showed last, when it was asked for that, and why it couldn't be had.
-pub struct Face { tree: Option<std.json.Value> = Option.None, asked: i64 = 0, trouble: str = "" }
+/// What a widget showed last, when it was asked for that, and why it couldn't be had. `fix` is what the server says would help, and
+/// `tries` how many times in a row it failed. `fresh` is when `tree` came.
+pub struct Face { tree: Option<std.json.Value> = Option.None, asked: i64 = 0, trouble: str = "", fix: str = "", tries: u64 = 0, fresh: i64 = 0 }
+/// How long a widget that failed waits before it is asked again: soon at first, and then less often.
+const RETRY_MS: [i64; 3] = [5_000, 15_000, 60_000]
+fn Face.retry_ms(f: Face) -> i64 { RETRY_MS[std.num.min(std.num.max(f.tries, 1), RETRY_MS.len) - 1] }
 
 // --- What is on it ---
 
@@ -72,8 +75,10 @@ fn App.to_group(mut a: App, name: str) {
     a.page = 0
 }
 
-/// The menu that hangs from the Group's name, with every Group that has a Home.
+/// The menu with every Group that has a Home. `at` is where the Group's name is, and the menu opens a little under the capsule around
+/// that, which stays in sight.
 fn App.group_menu(mut a: App, at: ui.Rect) {
+    let at = ui.Rect.new(at.x, at.y + at.h * (1.0 + PILL_SEEN) / 2.0 + MENU_GAP, at.w, 1.0)
     a.menu("", .None, [Item { label: g.name.clone(), symbol: if g.read_only { "lock.fill" } else { "" }, msg: .ToGroup { name: g.name.clone() }, on: g.name == a.group } for g in a.world.groups], .None, .Some(at))
 }
 
@@ -236,7 +241,7 @@ fn App.ask_faces(mut a: App) {
         let (key, at) = (face_key(t), a.world.widgets.find_index({ k => k.id == t.id }))
         let holds = std.num.max(match at { .Some(i) => a.world.widgets[i].every, .None => 300 }, 30) * 1000
         if a.doing("face/$key") { continue }
-        if a.faces.get_view(key) is .Some(f) { if f.asked > 0 && a.now - f.asked < holds { continue } }
+        if a.faces.get_view(key) is .Some(f) { if f.asked > 0 && a.now - f.asked < (if f.trouble.is_empty() { holds } else { f.retry_ms() }) { continue } }
         let _ = a.acts.insert("face/$key")
         a.request("face/$key", "POST", call_path(t.id), "{\"widget\":${quoted(t.id)},\"method\":\"widget\",\"input\":{\"size\":${quoted(t.size)},\"now\":\"${local_time(a.now, a.zone)}\"}}", true)
     }
@@ -251,16 +256,48 @@ fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 fn face_key(t: Tile) -> str { "${t.id}/${t.size}" }
 
 fn App.take_face(mut a: App, key: str, ok: bool, why: str, json: std.json.Value) {
-    let old: Option<std.json.Value> = match a.faces.get_view(key) { .Some(f) => f.tree.clone(), .None => .None }
-    let tree = old
+    let (tree, tries, fresh): (Option<std.json.Value>, u64, i64) = match a.faces.get_view(key) { .Some(f) => (f.tree.clone(), f.tries, f.fresh), .None => (.None, 0, 0) }
     if ok && json.get_first_view("result") is .Some(x) { tree = .Some(x.to_owned()) }
-    a.faces.insert(key.clone(), Face { tree, asked: std.num.max(a.now, 1), trouble: if ok { "" } else if why.is_empty() { "Couldn't load this" } else { why.clone() } })
+    a.faces.insert(key.clone(), Face { tree, asked: std.num.max(a.now, 1), trouble: if ok { "" } else if why.is_empty() { NO_FACE.clone() } else { why.clone() }, fix: if ok { "" } else { fix_in(json) }, tries: if ok { 0 } else { tries + 1 }, fresh: if ok { a.now } else { fresh } })
+}
+const NO_FACE: str = "Couldn't load this"
+/// What the server says would help, as a word or as an object that has one.
+fn fix_in(json: std.json.Value) -> str {
+    let .Some(x) = json.get_first_view("fix") else { return "" }
+    if x.as_str() is .Some(word) { return word }
+    std.text.join([text_at(x, k) for k in ["kind", "action", "url"] if !text_at(x, k).is_empty()], " ")
+}
+/// Asks again for a widget that failed, right away.
+fn App.retry_face(mut a: App, key: str) {
+    if a.faces.remove(key) is .Some(f) { a.faces.insert(key.clone(), Face { tree: f.tree.clone(), asked: 0, trouble: f.trouble.clone(), fix: f.fix.clone(), fresh: f.fresh }) }
+    a.ask_faces()
+}
+/// The server is there again, so what failed without it is asked for at once.
+fn App.retry_faces(mut a: App) {
+    let keys: Vec<str> = []
+    a.faces.for_each(|k, f| { if !f.trouble.is_empty() { keys.push(k.clone()) } })
+    for k in keys { a.retry_face(k) }
+}
+/// Whether a widget on the open page is about to be asked for again, so the clock has to go on for it.
+fn App.face_waits(a: App) -> bool {
+    if a.link != .Live || !a.at_home() { return false }
+    (a.page_items(a.page_of(a.home_pages())) ?? []).any({ t => t.is_widget && t.available && match a.faces.get_view(face_key(t)) { .Some(f) => !f.trouble.is_empty() && f.tries < RETRY_MS.len, .None => false } })
+}
+
+/// Opens what a widget is of: the app with its name, or else one of the same Plugin that is about the same thing, or else that Plugin.
+fn App.open_widget(mut a: App, t: Tile) {
+    let (base, word) = (t.id.split(":")[0].clone(), header_of(t).word)
+    let near = [t.clone() for t in a.world.unique_library() if t.available && t.id.split(":")[0] == base]
+    let best = near.find_index({ t => t.id == base })
+    if best is .None { best = near.find_index({ t => header_of(t).word == word }) }
+    if best is .Some(i) { a.update(.OpenApp { id: near[i].id.clone() }); return }
+    a.go(.Plugin, "${if t.from.is_empty() { a.group.clone() } else { t.from.clone() }}/$base")
 }
 /// Something was done on a widget, so what it shows is old.
 fn App.stale_face(mut a: App, id: str) {
     let keys: Vec<str> = []
     a.faces.for_each(|k, _| { if k.starts_with("$id/") { keys.push(k.clone()) } })
-    for k in keys { if a.faces.remove(k) is .Some(f) { a.faces.insert(k.clone(), Face { tree: f.tree.clone(), asked: 0, trouble: "" }) } }
+    for k in keys { if a.faces.remove(k) is .Some(f) { a.faces.insert(k.clone(), Face { tree: f.tree.clone(), asked: 0, fresh: f.fresh }) } }
     a.ask_faces()
 }
 
@@ -285,6 +322,8 @@ fn group_pill(a: App, mut v: ui.View<Msg>) {
         }
     }
 }
+/// How far under the capsule its menu is.
+const MENU_GAP: f32 = 8.0
 /// How much of the height that a finger can hit shows as the capsule.
 const PILL_SEEN: f32 = 0.77
 fn group_name(a: App, mut v: ui.View<Msg>, g: Group, more: bool) {
@@ -298,7 +337,7 @@ fn group_name(a: App, mut v: ui.View<Msg>, g: Group, more: bool) {
 /// What is at the top while someone arranges a page.
 fn edit_bar(a: App, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { w: .Fill, h: px(a.pill_h()), align: .Center, pad: ui.Insets.xy(SIDE - 8.0, 0.0) }) { mut v =>
-        text_button(mut v, "off", "Cancel", .EditOff, T2)
+        text_button(mut v, "off", "Cancel", .EditOff, BLUE)
         v.space()
         icon_button(mut v, "add", "plus", "Add to this page", .AddTo { dock: false })
         text_button(mut v, "done", "Done", .EditDone, T1)
@@ -315,11 +354,13 @@ fn home(a: App, mut v: ui.View<Msg>) {
         if back { beside(a, mut v, if n > 0 { .Some(n - 1) } else { .None }) }
         v.col("now", ui.Box { w: px(a.w), h: .Fill }) { mut v => {
             if a.is_library(n) { library_bar(a, mut v) }
-            v.scroll("home-${a.group}-$n", list_box(a)) { mut v => home_page(a, mut v, n) }
+            v.scroll("home-${a.group}-$n", home_box(a)) { mut v => home_page(a, mut v, n) }
         } }
         if a.page_x < 0.0 { beside(a, mut v, if n + 1 < count { .Some(n + 1) } else { .None }) }
     }
 }
+/// The Dock lies over the end of a page, so the last row has to go up far enough to be clear of it.
+fn home_box(a: App) -> ui.Box { let box = list_box(a); box.pad.bottom += a.dock_room(); box }
 /// The edge of the page that comes in, or nothing after the last one.
 fn beside(a: App, mut v: ui.View<Msg>, n: Option<u64>) {
     let clip = v.style(ui.Style { clip_children: true })
@@ -340,18 +381,19 @@ fn home_page(a: App, mut v: ui.View<Msg>, n: u64) {
         return
     }
     grid(a, mut v, items, edits)
-    // A plugin whose Home can't be read says so here, and the rest of the page is still there.
-    if a.world.faults.is_empty() { return }
-    v.col("faults", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(SIDE, 16.0) }) { mut v =>
-        for i in 0..a.world.faults.len() { if a.world.faults[i].0 == a.group { v.col_at("fault", i, ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", a.world.faults[i].1, a.w - SIDE * 2.0, BAD, 14.0) } } }
-    }
+    // A Plugin whose Home can't be read doesn't take the rest of the page along. What is wrong with it is on its own page.
+    if !a.world.faults.any({ f => f.0 == a.group }) { return }
+    v.row("faults", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(SIDE, 12.0) }) { mut v => text_button(mut v, "why", "Some of this page couldn't load", .Go { place: .Plugins, id: "" }, T2) }
 }
 
-/// How wide a column of the grid is, and how high a row of it, which has an icon with its name.
+/// From the left edge of one column of the grid to the next, and how high a row is. The first icon starts at `SIDE` and the last one ends
+/// there, as widgets and the Dock do, and a row is at least so high that a small widget over two of them is a square.
 fn App.cell(a: App) -> (f32, f32) {
-    let w = (a.w - SIDE * 2.0) / COLUMNS.to_f32()
-    (w, std.num.min(APP_ICON, w - 12.0) + TILE_NAME * std.num.clamp(a.text_scale, 1.0, BAR_MOST) + 14.0)
+    let step = (a.w - SIDE * 2.0 - APP_ICON) / (COLUMNS - 1).to_f32()
+    (step, std.num.max(APP_ICON + a.name_h(), (step + APP_ICON + a.name_h()) / 2.0))
 }
+/// What the name of something takes under it, with the air around that.
+fn App.name_h(a: App) -> f32 { TILE_NAME * std.num.clamp(a.text_scale, 1.0, BAR_MOST) + 14.0 }
 const TILE_NAME: f32 = 20.0
 
 /// How many columns and rows something takes: a small widget 2 by 2, a medium one 4 by 2 and a large one 4 by 4.
@@ -387,13 +429,16 @@ fn App.places(a: App, items: Vec<Tile>) -> (Vec<(u64, u64)>, u64) {
 }
 
 fn grid(a: App, mut v: ui.View<Msg>, items: Vec<Tile>, edits: bool) {
-    let (cw, ch) = a.cell()
+    let (step, ch) = a.cell()
+    // A name may be wider than its icon, up to the edge of the screen.
+    let cw = std.num.min(step, APP_ICON + SIDE * 2.0)
     let (places, rows) = a.places(items)
     v.stack("grid", ui.Box { w: .Fill, h: px(ch * rows.to_f32()) }) { mut v =>
         for k in 0..items.len() {
             let ((x, y), (w, h)) = (places[k], a.span(items[k]))
-            v.col_at("tile", k, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: SIDE + cw * x.to_f32(), top: ch * y.to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
-                if items[k].is_widget { widget_tile(a, mut v, k, items[k], cw * w.to_f32(), ch * h.to_f32(), edits) } else { app_tile(a, mut v, k, items[k], cw, ch, edits) }
+            let left = SIDE + step * x.to_f32() - (if items[k].is_widget { 0.0 } else { (cw - APP_ICON) / 2.0 })
+            v.col_at("tile", k, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: ch * y.to_f32(), right: 0.0, bottom: 0.0 } }) { mut v =>
+                if items[k].is_widget { widget_tile(a, mut v, k, items[k], step * (w - 1).to_f32() + APP_ICON, ch * h.to_f32(), edits) } else { app_tile(a, mut v, k, items[k], cw, ch, edits) }
             }
         }
     }
@@ -424,12 +469,15 @@ fn minus(mut v: ui.View<Msg>) {
 }
 
 fn widget_tile(a: App, mut v: ui.View<Msg>, k: u64, t: Tile, w: f32, h: f32, edits: bool) {
-    let (inner, high) = (w - 12.0, h - TILE_NAME * std.num.clamp(a.text_scale, 1.0, BAR_MOST) - 14.0)
+    let high = h - a.name_h()
     v.stack("widget", ui.Box { w: px(w), h: px(h) }) { mut v =>
         v.surface("at", tile_slot(k), .Fill, .Fill)
+        // All of it can be pressed. What is in it that does something of its own lies over this.
+        if !edits && t.available { let (msg, says) = a.widget_tap(t); press(mut v, tile_name(t), ui.Style { radius: HOME_ROUND }, 0, move msg); if !says.is_empty() { v.describe(0, says) } }
         v.col("all", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            card(mut v, a, t, inner, high)
-            line(mut v, "n", tile_name(t), inner, if t.available { T1 } else { EDGE }, up_to(v, 12.0, BAR_MOST))
+            card(mut v, a, t, w, high)
+            // The widget itself already says its name to a screen reader.
+            v.row("name", ui.Box { w: .Hug, h: .Hug }) { mut v => { if t.available { v.decorative() }; line(mut v, "n", tile_name(t), w, if t.available { T1 } else { EDGE }, up_to(v, 12.0, BAR_MOST)) } }
         }
         // While it is arranged, nothing in it takes a tap.
         if edits { press(mut v, tile_name(t), ui.Style { radius: HOME_ROUND }, 0, .TileMenu { at: k }); minus(mut v) }
@@ -439,7 +487,7 @@ fn widget_tile(a: App, mut v: ui.View<Msg>, k: u64, t: Tile, w: f32, h: f32, edi
 /// An app's icon in the shape of the iPhone's own, with a colour that stays the same for the app.
 pub fn app_icon(mut v: ui.View<Msg>, key: str, t: Tile, size: f32) {
     let symbol = app_symbol(t.icon)
-    v.row(key, ui.Box { style: v.style(if t.available { squircle(app_colour(t.id, t.icon), size) } else { ui.Style { radius: size * ICON_ROUND, squircle: true, bg: .Some(tone(FILL2)) } }), w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v =>
+    v.row(key, ui.Box { style: v.style(if t.available { let (from, to) = app_tones(t.id, t.icon); squircle(from, to, size) } else { ui.Style { radius: size * ICON_ROUND, squircle: true, bg: .Some(tone(FILL2)) } }), w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v =>
         if !t.available { glyph(mut v, "questionmark", size, EDGE) }
         else if symbol.is_empty() { let word = t.name.trim(); say(mut v, "l", if word.is_empty() { "?" } else { first_letter(word) }, 0xffffff, size * 0.5 / zoom(v), ui.FACE_SEMIBOLD) }
         else { glyph(mut v, symbol, size, 0xffffff) }
@@ -447,16 +495,22 @@ pub fn app_icon(mut v: ui.View<Msg>, key: str, t: Tile, size: f32) {
 }
 const ICON_ROUND: f32 = 0.225
 /// The face of an icon: lit from the top, with a thin bright edge.
-fn squircle(rgb: u32, size: f32) -> ui.Style {
-    ui.Style { radius: size * ICON_ROUND, squircle: true, border_w: if size < 30.0 { 0.0 } else { 0.5 }, gradient: .Some(ui.Gradient { from: mix(0xffffff, 0.3, rgb), to: tone(rgb), vertical: true, rim_alpha: 0.22 }) }
+fn squircle(from: ui.Color, to: u32, size: f32) -> ui.Style {
+    ui.Style { radius: size * ICON_ROUND, squircle: true, border_w: if size < 30.0 { 0.0 } else { 0.5 }, gradient: .Some(ui.Gradient { from, to: tone(to), vertical: true, rim_alpha: 0.22 }) }
 }
 /// The white symbol in the middle of one.
 fn glyph(mut v: ui.View<Msg>, symbol: str, size: f32, rgb: u32) { v.system_symbol("s", symbol, size * 0.72, size * 0.46, ui.FACE_SEMIBOLD, .Color { color: tone(rgb) }) }
 fn first_letter(s: str) -> str { let n: u64 = 1; while n < s.len() && s.floor_char_boundary(n) != n { n += 1 }; s[0..n].upper() }
-/// The names of icons that the iPhone calls something else.
-fn app_symbol(name: str) -> str { match name { "receipt" => "doc.plaintext", "apple.logo" => "apple.logo", _ => name.clone() } }
+/// The symbol on an icon. Some names say it better with another one, or a filled one.
+fn app_symbol(name: str) -> str { match name { "receipt" => "doc.text.fill", "clock.arrow.circlepath" => "bolt.fill", "envelope" => "envelope.fill", "house" => "house.fill", "cloud" => "cloud.fill", _ => name.clone() } }
+/// The colour at the top of an icon and the one at its bottom.
+fn app_tones(id: str, symbol: str) -> (ui.Color, u32) {
+    match symbol { "checklist" => return (tone(0x5CC3FF), 0x0A56D6), "receipt" => return (tone(0x5ED0A1), 0x1C8A63), "clock.arrow.circlepath" => return (tone(0x32D6FF), 0x5E3CF0), _ => () }
+    let rgb = app_colour(id, symbol)
+    (mix(0xffffff, 0.3, rgb), rgb)
+}
 fn app_colour(id: str, symbol: str) -> u32 {
-    let named: u32 = match symbol { "calendar" => 0xF0372E, "envelope" => 0x0A7AFF, "house" => 0xFF8A00, "cloud" => 0x1C9CF0, "checklist" => 0x24B648, "receipt" => 0x7A4DF0, "clock.arrow.circlepath" => 0x0FA3B8, _ => 0 }
+    let named: u32 = match symbol { "calendar" => 0xF0372E, "envelope" => 0x0A7AFF, "house" => 0xFF8A00, "cloud" => 0x1C9CF0, _ => 0 }
     if named != 0 { return named }
     let sum: u64 = 7
     for i in 0..id.len() { sum = (sum * 31 + id.byte(i).to_u64()) % 65_521 }

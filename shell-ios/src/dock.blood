@@ -2,24 +2,27 @@
 /// person's own and the same for every Group.
 namespace one.shell_ios
 
-/// Left and right of the Dock, inside of it, and how high it is.
-const DOCK_SIDE: f32 = 12.0
+/// Left and right inside of the Dock, and how high it is. It is as wide as the page, from `SIDE` to `SIDE`.
 const DOCK_PAD: f32 = 8.0
-const DOCK_H: f32 = 74.0
+const DOCK_H: f32 = 82.0
 const DOCK_ROUND: f32 = 28.0
 /// The least room under it, on a phone without a home indicator.
 const DOCK_UP: f32 = 8.0
-/// How far over it a page starts to run out.
-const DOCK_FADE: f32 = 24.0
+/// How far over it a page starts to run out, and how dark it is where the dots are and at the end of the screen. The page still shows
+/// through there, and blurred through the Dock.
+const DOCK_FADE: f32 = 32.0
+const DOCK_SHADE: f32 = 0.74
+const DOCK_DARK: f32 = 0.9
+const DOCK_CLEAR: f32 = 0.86
 /// How many apps fit next to Agent and Settings on the narrowest iPhone.
 const DOCK_APPS: u64 = 4
 /// Where all of this is, so that a finger on it is not one on the page.
 const DOCK_SLOT: u32 = 3
 fn dock_slot(k: u64) -> u32 { slide_slot("dock/$k", 0) }
 
-/// Whether it is there: only on Home pages (not App Library), also when a finger slides away what lies over that. A search has the page to itself.
+/// Whether it is there: only on Home pages, and not on the App Library once that has its place, also when a finger slides away what lies over that. A search has the page to itself.
 fn App.footed(a: App) -> bool {
-    if a.group_ix() is .None || a.searching || a.in_library() { return false }
+    if a.group_ix() is .None || (a.searching && !a.peek) || (a.in_library() && a.page_x <= 0.0) { return false }
     if a.sheet != .Closed { return a.peek && a.below() == .Closed && a.trail.is_empty() }
     a.trail.len() <= (if a.peek { 1u64 } else { 0u64 })
 }
@@ -27,6 +30,14 @@ fn App.footed(a: App) -> bool {
 fn App.dock_room(a: App) -> f32 { if a.footed() { TOUCH + DOCK_H + std.num.max(DOCK_UP - a.home_room(), 0.0) } else { 0.0 } }
 
 fn App.dock_apps(a: App) -> Vec<Tile> { match a.editing { .Some(e) => e.dock.clone(), .None => a.world.dock.clone() } }
+
+/// The Dock belongs to the pages before the App Library, and leaves with the last of them.
+fn moving_dock(a: App, mut v: ui.View<Msg>) {
+    let off = if a.in_library() { a.w - a.page_x } else if a.page_x < 0.0 && a.is_library(a.page_of(a.home_pages()) + 1) { -a.page_x } else { 0.0 }
+    if off <= 0.0 { dock(a, mut v); return }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("moves", ui.Box { style: clip, w: px(std.num.max(a.w - off, 0.0)), h: .Fill, justify: .End }) { mut v => v.col("in", ui.Box { w: px(a.w), h: .Fill }) { mut v => dock(a, mut v) } }
+}
 
 fn dock(a: App, mut v: ui.View<Msg>) {
     let under = std.num.max(a.home_room(), DOCK_UP)
@@ -36,18 +47,19 @@ fn dock(a: App, mut v: ui.View<Msg>) {
     let adds = edits && apps.len() < DOCK_APPS
     v.col("dock", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         // The page runs out over it, and can't be touched from there down.
-        v.stack("fade", ui.Box { w: .Fill, h: px(DOCK_FADE) }) { mut v => { v.decorative(); run_out(mut v, ui.Rect.new(0.0, 0.0, a.w, DOCK_FADE), BG, .Down) } }
-        let floor = v.style(ui.Style { bg: .Some(tone(BG)), overlay: true })
+        let fade = v.style(ui.Style { overlay: true, blocks_input: false, gradient: .Some(ui.Gradient { from: tone(BG, 0.0), to: tone(BG, DOCK_SHADE), vertical: true }) })
+        v.stack("fade", ui.Box { style: fade, w: .Fill, h: px(DOCK_FADE) }) { mut v => v.decorative() }
+        let floor = v.style(ui.Style { overlay: true, gradient: .Some(ui.Gradient { from: tone(BG, DOCK_SHADE), to: tone(BG, DOCK_DARK), vertical: true }) })
         v.stack("floor", ui.Box { style: floor, w: .Fill, h: px(TOUCH + DOCK_H + under) }) { mut v =>
             v.surface("at", DOCK_SLOT, .Fill, .Fill)
             v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 pager(a, mut v)
-                v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
-                    let tray = v.style(ui.Style { radius: DOCK_ROUND, squircle: true, bg: .Some(tone(TRAY)), border_w: 1.0, border: .Some(rim(v, 0.10, TRAY)), pad: ui.Insets.xy(DOCK_PAD, 0.0) })
+                v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+                    let tray = v.style(ui.Style { overlay: true, radius: DOCK_ROUND, squircle: true, bg: .Some(tone(TRAY, if is_sharp(v) { 1.0 } else { DOCK_CLEAR })), frost: 1.0, border_w: 1.0, border: .Some(rim(v, 0.10, TRAY)), pad: ui.Insets.xy(DOCK_PAD, 0.0) })
                     v.row("tray", ui.Box { style: tray, w: .Fill, h: .Fill, align: .Center }) { mut v =>
                         let slots = shown + (if adds { 3 } else { 2 })
-                        let w = (a.w - DOCK_SIDE * 2.0 - DOCK_PAD * 2.0) / slots.to_f32()
-                        let size = std.num.min(54.0, w - 8.0)
+                        let w = (a.w - SIDE * 2.0 - DOCK_PAD * 2.0) / slots.to_f32()
+                        let size = std.num.min(APP_ICON, w - 8.0)
                         dock_item(mut v, "agent", "Agent", w, .OpenChannel { id: "" }, edits, a.agent_word()) { mut v =>
                             pinned_icon(mut v, AGENT_ICON, 0x5555E8, size, a.agent_dot())
                         }
@@ -59,7 +71,7 @@ fn dock(a: App, mut v: ui.View<Msg>) {
                             }
                         }
                         if adds { dock_item(mut v, "add", "Add to Dock", w, .AddTo { dock: true }, false, "") { mut v => empty_place(mut v, size) } }
-                        dock_item(mut v, "settings", "Settings", w, .Go { place: .Settings, id: "" }, edits, "") { mut v => pinned_icon(mut v, "gearshape.fill", 0x5C6169, size, 0) }
+                        dock_item(mut v, "settings", "Settings", w, .Go { place: .Settings, id: "" }, edits, "") { mut v => pinned_icon(mut v, "gearshape.fill", 0x4A4A51, size, 0) }
                     }
                 }
             }
@@ -87,7 +99,7 @@ const AGENT_ICON: str = "one-agent"
 
 /// The icon of Agent or Settings, which are always in the Dock, with a dot of a colour on its corner, or 0 for none.
 fn pinned_icon(mut v: ui.View<Msg>, symbol: str, rgb: u32, size: f32, dot: u32) {
-    let st = v.style(squircle(rgb, size))
+    let st = v.style(squircle(mix(0xffffff, 0.3, rgb), rgb, size))
     v.stack("i", ui.Box { w: px(size), h: px(size) }) { mut v =>
         v.row("box", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if symbol == AGENT_ICON { v.system_symbol("s", symbol, size * 0.58, size * 0.58, ui.FACE_REGULAR, .Native {}) } else { glyph(mut v, symbol, size, 0xffffff) } }
         if dot != 0 {
@@ -103,24 +115,29 @@ pub fn World.works(w: World) -> bool { w.channels.any({ s => s.works() }) }
 fn App.agent_dot(a: App) -> u32 { if a.world.channels.any({ s => s.waiting() > 0 }) { BLUE } else if a.world.works() { GOOD } else { 0 } }
 fn App.agent_word(a: App) -> str { match a.agent_dot() { BLUE => "Needs you", GOOD => "Working", _ => "" } }
 
-/// A dot for each page of Home, and the search next to them. The left half goes back, the right half on.
+/// The search, and right after it a dot for each page of Home, as one group in the middle. Left of the middle dot goes back, and right of it on.
 fn pager(a: App, mut v: ui.View<Msg>) {
     let count = a.home_pages()
     let now = a.page_of(count)
-    v.row("pager", ui.Box { w: .Fill, h: px(TOUCH), justify: .Center }) { mut v =>
-        v.spacer("even", px(TOUCH), px(1.0))
-        v.stack("pages", ui.Box { w: px(PAGER_HALF * 2.0), h: .Fill }) { mut v =>
-            v.surface("at", PAGER_SLOT, .Fill, .Fill)
+    let dots = PAGER_DOT * count.to_f32() + PAGER_GAP * (count - std.num.min(count, 1)).to_f32()
+    let half = std.num.max(dots / 2.0, TOUCH)
+    let air = (TOUCH - PAGER_GLASS) / 2.0
+    // While Home is arranged there is no search, and the dots have the middle for themselves.
+    let seeks = a.editing is .None
+    v.row("pager", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+        v.spacer("start", px(if seeks { (a.w - PAGER_GLASS - air - dots) / 2.0 - air } else { a.w / 2.0 - half }), px(1.0))
+        if seeks { icon_button(mut v, "search", "magnifyingglass", "Search", .Search, T2, PAGER_GLASS) }
+        v.stack("pages", ui.Box { w: px(half * 2.0), h: .Fill }) { mut v =>
             v.row("halves", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 for on in [false, true] {
                     let flags = if if on { now + 1 < count } else { now > 0 } { 0u8 } else { ui.DISABLED }
-                    v.stack(if on { "on" } else { "back" }, ui.Box { w: px(PAGER_HALF), h: .Fill }) { mut v =>
+                    v.stack(if on { "on" } else { "back" }, ui.Box { w: px(half), h: .Fill }) { mut v =>
                         press(mut v, if on { "Next page" } else { "Previous page" }, ui.Style {}, flags, .TurnPage { on })
                         v.describe(flags, "Page ${now + 1} of $count")
                     }
                 }
             }
-            v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: PAGER_GAP, align: .Center, justify: .Center }) { mut v =>
+            v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: PAGER_GAP, align: .Center, justify: if seeks { .Start } else { .Center } }) { mut v =>
                 v.decorative()
                 for i in 0..count {
                     let st = v.style(ui.Style { radius: PAGER_DOT / 2.0, bg: .Some(shade(v, if i == now { T1 } else { FILL3 })) })
@@ -128,10 +145,9 @@ fn pager(a: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if a.editing is .None { icon_button(mut v, "search", "magnifyingglass", "Search", .Search, T2, 16.0) } else { v.spacer("search", px(TOUCH), px(1.0)) }
     }
 }
-const PAGER_HALF: f32 = 60.0
+const PAGER_GLASS: f32 = 16.0
 const PAGER_DOT: f32 = 6.0
 const PAGER_GAP: f32 = 7.0
 
@@ -168,7 +184,7 @@ fn networks_sheet(a: App, mut v: ui.View<Msg>) {
             }
         }
         v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
-        list_row(mut v, "server", "Add server", "", 52.0, .AddServer) { mut v => { lead_icon(mut v, "plus", T2); say(mut v, "n", "Add server", T1, BODY, ui.FACE_MEDIUM) } }
+        list_row(mut v, "server", ADD_NETWORK, "", 52.0, .AddServer) { mut v => { lead_icon(mut v, "plus", T2); say(mut v, "n", ADD_NETWORK, T1, BODY, ui.FACE_MEDIUM) } }
     }
 }
 

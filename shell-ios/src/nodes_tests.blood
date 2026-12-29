@@ -124,3 +124,18 @@ test "a screen is as wide as the phone, whatever is in it, and one without an en
         assert many.says("Row 0") && !many.says("Row 2999")
     }
 }
+
+test "a switch goes from edge to edge, and so does a button in a column that stretches" {
+    provide { ui.WindowHost } {
+        let of = "{\"Col\":{\"align\":\"Start\",\"children\":[{\"Toggle\":{\"id\":\"t\",\"label\":\"Only unread\",\"on\":true}},{\"Button\":{\"id\":\"b\",\"label\":\"Go\"}}]}}"
+        for w in [320i32, 390, 430] {
+            let t = Host.mail(of)
+            t.sized(w, 760)
+            let wide = w.to_f32() - SIDE * 2.0
+            assert std.f32.abs(t.place("Only unread").2 - wide) < 1.0 && t.place("Go").2 < 120.0
+            let t = Host.mail(of.replace("Start", "Stretch"))
+            t.sized(w, 760)
+            assert std.f32.abs(t.place("Only unread").2 - wide) < 1.0 && std.f32.abs(t.place("Go").2 - wide) < 1.0
+        }
+    }
+}

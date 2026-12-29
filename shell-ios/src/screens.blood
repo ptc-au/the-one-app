@@ -21,6 +21,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Category => { category_sheet(a, mut v); return }
                     .Networks => { networks_sheet(a, mut v); return }
                     .Server => { server_sheet(a, mut v); return }
+                    .Secret => { secret_sheet(a, mut v); return }
                     .Closed => ()
                 }
                 match on.place {
@@ -30,7 +31,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if a.footed() { dock(a, mut v) }
+        if a.footed() { moving_dock(a, mut v) }
         // A conversation has it over its composer.
         if !over && on.place != .Agent { floats(a, mut v, a.home_room() + a.dock_room()) }
     }
@@ -38,10 +39,13 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
 
 /// Home, or what there is before it: the page to sign in, or how the connection does.
 fn root(a: App, mut v: ui.View<Msg>) {
-    if a.searching { spotlight(a, mut v); return }
+    if a.searching && !a.peek { spotlight(a, mut v); return }
     if a.outside() { welcome(a, mut v); return }
     if a.group_ix() is .None { banners(a, mut v, true); waiting(a, mut v, HOME); return }
-    if a.editing is .Some(_) { edit_bar(a, mut v) } else { group_pill(a, mut v) }
+    if a.editing is .Some(_) { edit_bar(a, mut v) } else if a.in_library() {
+        // It has the apps of every Group, so it is not under the name of one. The room stays, so nothing jumps when the page turns.
+        v.spacer("top", px(1.0), px(a.pill_h()))
+    } else { group_pill(a, mut v) }
     banners(a, mut v, false)
     // Without the network Home still opens, from what it showed last.
     if a.link == .Offline { v.row("away", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }) { mut v => { say(mut v, "t", link_name(.Offline), BAD, 14.0); text_button(mut v, "again", "Try again", .Reconnect, T2) } } }
@@ -70,7 +74,7 @@ fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends:
     v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         let wide = std.num.max(v.measure_text(name, font(v, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)), v.measure_text(under, font(v, up_to(v, 12.0, BAR_MOST)))) + 1.0
         let start = std.num.clamp(a.w - 8.0 - ends - wide, TOUCH, ends)
-        v.row("start", ui.Box { w: px(start), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back) }
+        v.row("start", ui.Box { w: px(start), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back, BLUE) }
         let room = a.w - 8.0 - start - ends
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0, align: .Center }) { mut v =>
             line(mut v, "n", name, room, T1, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)
@@ -167,13 +171,13 @@ fn welcome(a: App, mut v: ui.View<Msg>) {
 fn waiting(a: App, mut v: ui.View<Msg>, path: str) {
     let why = a.why_not(path)
     v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(SIDE, 60.0) }) { mut v =>
-        if a.is_unsafe() { prose(mut v, "t", UNSAFE, a.w - SIDE * 2.0, T2); button(mut v, "set", "Change server", .Main, .Configure); return }
+        if a.is_unsafe() { prose(mut v, "t", UNSAFE, a.w - SIDE * 2.0, T2); button(mut v, "set", "Change address", .Main, .Configure); return }
         if a.server.is_empty() || a.link == .SignIn { button(mut v, "in", "Sign in", .Main, .Configure); return }
         if a.link == .Live && why.is_empty() { say(mut v, "t", if a.has(path) { "Nothing here yet" } else { "Loading…" }, T2); return }
         if a.link == .Connecting { say(mut v, "t", link_name(a.link), T2); return }
         v.col("why", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => prose(mut v, "t", if a.link == .Offline { "Couldn't reach the server" } else { why }, a.w - SIDE * 2.0, T2) }
         button(mut v, "again", "Try again", .Main, .Reconnect)
-        if a.link == .Offline && a.here() == .Root { button(mut v, "set", "Change server", .Plain, .Configure) }
+        if a.link == .Offline && a.here() == .Root { button(mut v, "set", "Change address", .Plain, .Configure) }
     }
 }
 

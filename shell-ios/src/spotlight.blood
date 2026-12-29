@@ -1,4 +1,4 @@
-/// The search over Home, for apps, channels, Plugins and Groups. The last row asks the agent.
+/// The search over Home, for apps, the pages of the One App itself, channels, Plugins and Groups. The last row asks the agent.
 namespace one.shell_ios
 
 /// How many of each kind show.
@@ -12,7 +12,7 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
         field(a, mut v, "search", if a.listing { LIBRARY.clone() } else { "Search" }, a.search, w - out + 10.0, .Search)
         v.stack("leave", ui.Box { w: px(out), h: px(TOUCH) }) { mut v =>
             press(mut v, "Cancel", ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .LeaveSearch)
-            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Cancel", T1, word) } }
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Cancel", BLUE, word) } }
         }
     }
     banners(a, mut v, false)
@@ -21,22 +21,16 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
         let want = a.search.trim()
         if want.is_empty() {
             let some = [a.world.library[i].clone() for i in 0..std.num.min(a.world.library.len(), COLUMNS * 2)]
-            v.spacer("up", px(1.0), px(8.0))
-            grid(a, mut v, some, false)
+            if !some.is_empty() { caption(mut v, "some", "Apps"); v.spacer("up", px(1.0), px(4.0)); grid(a, mut v, some, false) }
+            caption(mut v, "own", "Settings")
+            for x in own_pages() { mark_row(mut v, x, w) }
             return
         }
-        let apps = best([((match_of(want, t.name, t.from)), t.clone()) for t in a.world.library])
-        if !apps.is_empty() { caption(mut v, "apps", "Apps") }
-        for t in apps { found_row(mut v, "app-${t.id}", t.name, t.from, w, .OpenApp { id: t.id.clone() }) { mut v => app_icon(mut v, "i", t, 24.0) } }
-        let channels = best([(match_of(want, s.name, ""), s.clone()) for s in a.world.channels])
-        if !channels.is_empty() { caption(mut v, "channels", "Channels") }
-        for s in channels { found_row(mut v, "channel-${s.id}", shown_name(s.name), channel_word(s).0, w, .OpenChannel { id: s.id.clone() }) { mut v => provider_icon(mut v, "i", s.driver) } }
-        let plugins = best([(match_of(want, p.name, "${p.owner}/${p.repo}"), p.clone()) for p in a.world.plugins])
-        if !plugins.is_empty() { caption(mut v, "plugins", "Plugins") }
-        for p in plugins { found_row(mut v, "plugin-${p.key()}", p.name, p.group, w, .Go { place: .Plugin, id: p.key() }) { mut v => icon(mut v, "i", "puzzlepiece.extension", ROW_ICON, T2) } }
-        let groups = best([(match_of(want, g.name, ""), g.clone()) for g in a.world.groups])
-        if !groups.is_empty() { caption(mut v, "groups", "Groups") }
-        for g in groups { found_row(mut v, "group-${g.name}", g.name, "", w, .ToGroup { name: g.name.clone() }) { mut v => icon(mut v, "i", if g.read_only { "lock" } else { "square.grid.2x2" }, ROW_ICON, T2) } }
+        let head = ""
+        for x in a.found() {
+            if x.head != head { head = x.head.clone(); caption(mut v, "head-$head", head) }
+            mark_row(mut v, x, w)
+        }
         v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
         let ask = "Ask Agent \"$want\""
         list_row(mut v, "ask", ask, "", 52.0, .AskAgent { text: want.clone() }) { mut v =>
@@ -44,6 +38,48 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
             line(mut v, "n", ask, w - ROW_LEAD, T1, BODY, ui.FACE_MEDIUM)
         }
     }
+}
+
+/// What stands before something that was found.
+enum Mark { App { t: Tile }, Driver { id: str }, Symbol { name: str }, Page { place: Place } }
+/// Something that a search found, under the heading `head`.
+struct Found { head: str, key: str, name: str, kind: str = "", mark: Mark, msg: Msg }
+
+fn mark_row(mut v: ui.View<Msg>, x: Found, w: f32) {
+    found_row(mut v, x.key, x.name, x.kind, w, x.msg.clone()) { mut v =>
+        match x.mark {
+            .App { t } => app_icon(mut v, "i", t, 24.0)
+            .Driver { id } => provider_icon(mut v, "i", id)
+            .Symbol { name } => icon(mut v, "i", name, ROW_ICON, T2)
+            .Page { place } => { let (symbol, rgb) = part_look(place); tile_icon(mut v, "i", symbol, rgb, 24.0, 24.0) }
+        }
+    }
+}
+
+/// The pages of the One App itself.
+fn own_pages() -> Vec<Found> {
+    [Found { head: "Settings", key: "own-$name", name: name.clone(), kind: if place == .Agent || place == .Settings { "" } else { "Settings" }, mark: .Page { place }, msg: if place == .Agent { .OpenChannel { id: "" } } else { .Go { place, id: "" } } } for (name, place) in [("Agent", Place.Agent), ("Settings", Place.Settings), ("Plugins", Place.Plugins), ("Devices", Place.Devices), ("Accounts & Secrets", Place.Secrets), ("Groups", Place.Groups)]]
+}
+/// What else someone may call one of those pages.
+fn also(name: str) -> str { match name { "Agent" => "chat ask channels ai", "Settings" => "sign out notifications network preferences", "Plugins" => "updates pull requests", "Devices" => "iphone computer mac approve", "Accounts & Secrets" => "google login password key token connect", _ => "people members admin" } }
+
+/// All that the search finds, in the order it shows.
+fn App.found(a: App) -> Vec<Found> {
+    let want = a.search.trim()
+    if want.is_empty() { return [] }
+    let out: Vec<Found> = []
+    for t in best([(match_of(want, t.name, t.from), t.clone()) for t in a.world.library]) { out.push(Found { head: "Apps", key: "app-${t.id}", name: t.name.clone(), kind: t.from.clone(), msg: .OpenApp { id: t.id.clone() }, mark: .App { t: t.clone() } }) }
+    for x in best([(match_of(want, x.name, also(x.name)), x.clone()) for x in own_pages()]) { out.push(x.clone()) }
+    for s in best([(match_of(want, s.name, ""), s.clone()) for s in a.world.channels]) { out.push(Found { head: "Channels", key: "channel-${s.id}", name: shown_name(s.name), kind: channel_word(s).0, mark: .Driver { id: s.driver.clone() }, msg: .OpenChannel { id: s.id.clone() } }) }
+    for p in best([(match_of(want, p.name, "${p.owner}/${p.repo}"), p.clone()) for p in a.world.plugins]) { out.push(Found { head: "Plugins", key: "plugin-${p.key()}", name: p.name.clone(), kind: p.group.clone(), mark: .App { t: a.plugin_face(p) }, msg: .Go { place: .Plugin, id: p.key() } }) }
+    for g in best([(match_of(want, g.name, ""), g.clone()) for g in a.world.groups]) { out.push(Found { head: "Groups", key: "group-${g.name}", name: g.name.clone(), mark: .Symbol { name: if g.read_only { "lock" } else { "square.grid.2x2" } }, msg: .ToGroup { name: g.name.clone() } }) }
+    out
+}
+/// What Return does: it opens the first thing that was found, or asks the agent when there is nothing.
+fn App.top_found(a: App) -> Msg {
+    if a.search.trim().is_empty() || a.listing { return .Type { field: .Nothing } }
+    let all = a.found()
+    if all.is_empty() { .AskAgent { text: a.search.trim() } } else { all[0].msg.clone() }
 }
 
 /// The ones that match, the best first.

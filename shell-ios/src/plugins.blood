@@ -1,18 +1,25 @@
 /// Settings, Plugins: the ones that are git repos, with what a branch of one would change, and the parts of the core under them.
 namespace one.shell_ios
 
-/// What to say about how a Plugin stands, and its colour. One that runs as it was signed goes without saying.
+/// What to say about how a Plugin stands, and its colour.
 fn pin_word(p: Plugin) -> (str, u32) {
     if !p.faults.is_empty() { return (if p.faults.len() == 1 { "1 problem" } else { "${p.faults.len()} problems" }, BAD) }
-    match p.pin { "signed" => ("Signed", GOOD), "update_ready" => ("Update ready", BLUE), "unsigned" => ("Not signed", STAR), _ => (plain_words(p.pin), T2) }
+    match p.pin { "signed" => ("Up to date", GOOD), "update_ready" => ("Update available", BLUE), "unsigned" => ("Not signed", STAR), _ => (plain_words(p.pin), T2) }
+}
+/// The same for a list, where one that runs as it should goes without saying.
+fn App.plugin_news(a: App, p: Plugin) -> (str, u32) {
+    if !p.faults.is_empty() || p.pin != "signed" { return pin_word(p) }
+    let open = (a.world.pulls.get_cloned(p.pulls_path()) ?? []).len()
+    if open == 0 { ("", T2) } else { (if open == 1 { "1 open PR" } else { "$open open PRs" }, BLUE) }
+}
+/// The icon of a Plugin, which is the one that its app has on Home.
+fn App.plugin_face(a: App, p: Plugin) -> Tile {
+    let id = "${p.owner}/${p.repo}"
+    for t in a.world.library { if t.id == id { return t.clone() } }
+    Tile { id, name: p.name.clone(), icon: p.icon.clone() }
 }
 fn host_word(host: str) -> str { match host { "github" => "GitHub", "artifacts" => "Artifacts", "local" => "Local", _ => plain_words(host) } }
 fn short(commit: str) -> str { commit[0..commit.floor_char_boundary(std.num.min(commit.len(), 7))].clone() }
-
-fn badge(mut v: ui.View<Msg>, key: str, word: str, rgb: u32 = T2) {
-    let st = v.style(ui.Style { radius: 7.0, bg: .Some(tone(FILL)) })
-    v.row(key, ui.Box { style: st, w: .Hug, h: tall(v, 22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v => say(mut v, "t", word, rgb, 12.0, ui.FACE_MEDIUM) }
-}
 
 fn plugins(a: App, mut v: ui.View<Msg>) {
     nav_bar(a, mut v, "Plugins", "", !a.has(PLUGINS), TOUCH) { mut _v => () }
@@ -24,13 +31,16 @@ fn plugins(a: App, mut v: ui.View<Msg>) {
             if own.is_empty() { continue }
             caption(mut v, "group-$g", g)
             for p in own {
-                let (word, rgb) = pin_word(p)
-                let under = "${host_word(p.host)} · ${p.branch}"
-                list_row(mut v, "plugin-${p.key()}", p.name, "$under, $word${if p.read_only { ", Read only" } else { "" }}", 62.0, .Go { place: .Plugin, id: p.key() }) { mut v =>
-                    lead_icon(mut v, "puzzlepiece.extension", T2)
-                    let end = v.measure_text(word, font(v, 13.0, ui.FACE_MEDIUM)) + 24.0
-                    named(mut v, p.name, under, w - ROW_LEAD - end, T2, p.read_only)
-                    say(mut v, "s", word, rgb, 13.0, ui.FACE_MEDIUM)
+                let (word, rgb) = a.plugin_news(p)
+                let face = a.plugin_face(p)
+                let says = std.text.join([x.clone() for x in [word.clone(), if p.read_only { "Read only" } else { "" }] if !x.is_empty()], ", ")
+                list_row(mut v, "plugin-${p.key()}", p.name, says, 56.0, .Go { place: .Plugin, id: p.key() }) { mut v =>
+                    plugin_lead(mut v, face)
+                    let end = 18.0 + v.measure_text(word, font(v, 13.0, ui.FACE_MEDIUM)) + (if word.is_empty() { 0.0 } else { 8.0 }) + (if p.read_only { 18.0 } else { 0.0 })
+                    line(mut v, "n", p.name, w - PLUGIN_LEAD - end, T1, BODY, ui.FACE_MEDIUM)
+                    if p.read_only { v.spacer("gap-l", px(6.0), px(1.0)); icon(mut v, "l", "lock.fill", 11.0, EDGE) }
+                    v.space()
+                    if !word.is_empty() { say(mut v, "s", word, rgb, 13.0, ui.FACE_MEDIUM) }
                     v.spacer("gap", px(6.0), px(1.0))
                     icon(mut v, "c", "chevron.right", 11.0, EDGE)
                 }
@@ -47,6 +57,8 @@ fn plugins(a: App, mut v: ui.View<Msg>) {
     }
 }
 const CORE_KEY: str = "core"
+const PLUGIN_LEAD: f32 = 46.0
+fn plugin_lead(mut v: ui.View<Msg>, t: Tile) { v.row("lead", ui.Box { w: px(PLUGIN_LEAD), h: .Hug }) { mut v => app_icon(mut v, "i", t, 34.0) } }
 
 /// The Groups that have Plugins or a Home. The ones with a Home go first.
 fn App.group_names(a: App) -> Vec<str> {
@@ -64,20 +76,30 @@ fn plugin(a: App, mut v: ui.View<Msg>) {
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
         let (word, rgb) = pin_word(p)
         v.spacer("top", px(1.0), px(12.0))
-        v.row("badges", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => { badge(mut v, "host", host_word(p.host)); badge(mut v, "pin", word, rgb); if p.read_only { badge(mut v, "lock", "Read only") } } }
-        v.spacer("gap0", px(1.0), px(12.0))
-        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            let w = w - CARD * 2.0
-            detail(mut v, "Repo", "${p.owner}/${p.repo}", w)
-            for (name, value) in [("Branch", p.branch.clone()), ("Newest", short(p.commit)), ("Running", if p.running.is_empty() { "Nothing yet" } else { short(p.running) }), ("Signed by", p.signed_by.clone())] { if !value.is_empty() { rule(mut v, "r-$name", FILL); detail(mut v, name, value, w) } }
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            app_icon(mut v, "i", a.plugin_face(p), 60.0)
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                line(mut v, "n", p.name, w - 74.0, T1, 20.0, ui.FACE_SEMIBOLD)
+                line(mut v, "s", word, w - 74.0, rgb, 15.0)
+                if p.read_only { line(mut v, "l", "Read only", w - 74.0, T2, 14.0) }
+            }
         }
         if !p.faults.is_empty() {
             section(mut v, "faults", "Problems", w)
             v.col("wrong", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for k in 0..p.faults.len() { if k > 0 { rule(mut v, "r$k", FILL) }; v.col("fault-$k", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => prose(mut v, "t", p.faults[k], w - CARD * 2.0, BAD, 14.0) } } }
         }
         if a.can_merge(p) { pull_request(a, mut v, p, w) }
+        v.spacer("gap1", px(1.0), px(12.0))
+        // Where it comes from is for whoever works on it.
+        if folder(a, mut v, "about-${p.key()}", "Details") {
+            v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                let w = w - CARD * 2.0
+                detail(mut v, "Repo", "${p.owner}/${p.repo}", w)
+                for (name, value) in [("Kept in", host_word(p.host)), ("Branch", p.branch.clone()), ("Newest", short(p.commit)), ("Running", if p.running.is_empty() { "Nothing yet" } else { short(p.running) }), ("Signed by", p.signed_by.clone())] { if !value.is_empty() { rule(mut v, "r-$name", FILL); detail(mut v, name, value, w) } }
+            }
+        }
         if p.logs.is_empty() { return }
-        v.spacer("gap2", px(1.0), px(12.0))
+        v.spacer("gap2", px(1.0), px(4.0))
         if folder(a, mut v, "logs-${p.key()}", "Log") {
             let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
             v.col("log", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", std.text.join(p.logs, "\n"), w - CARD * 2.0, T2, 12.0, ui.FACE_MONO) }

@@ -15,11 +15,15 @@ const FOLDER_COLUMNS: u64 = 3
 /// Apps that belong together.
 pub struct Category { name: str, apps: Vec<Tile> }
 
-/// The kinds of apps, and what in a name or symbol says so. The last one is for every other app.
-const KINDS: [(str, str); 4] = [
+/// The kinds of apps, as the App Store has them, and what in a name or symbol says so. The last one is for every other app.
+const KINDS: [(str, str); 8] = [
     ("Productivity", "task checklist todo calendar clock automation note reminder document pencil schedule project board")
-    ("Communication", "mail envelope message chat bubble phone contact channel video directory")
     ("Finance", "receipt claim expense finance budget dollar creditcard invoice")
+    ("Communication", "mail envelope message chat bubble phone contact channel video")
+    ("Food & Drink", "meal recipe food kitchen fork")
+    ("Photos & Video", "photo camera film")
+    ("Health & Fitness", "health heart fitness workout")
+    ("Business", "staff office team directory people")
     ("Utilities", "")
 ]
 fn kind_of(t: Tile) -> u64 {
@@ -47,23 +51,11 @@ fn World.unique_library(w: World) -> Vec<Tile> {
     out
 }
 
-/// The apps by the Group they are from. A Group with more of them than a box holds is split by kind, and a kind with one app
-/// joins the others, so no box is empty or nearly so.
+/// Every app once, in groups of what they are for. The name of a Group is never one: a Group can have apps of any kind.
 pub fn World.categories(w: World) -> Vec<Category> {
-    let unique = w.unique_library()
-    let names = [g.name.clone() for g in w.groups]
-    for t in unique { if !names.contains(t.from) { names.push(t.from.clone()) } }
+    let all = w.unique_library()
     let out: Vec<Category> = []
-    for name in names {
-        let apps = [t.clone() for t in unique if t.from == name]
-        if apps.is_empty() { continue }
-        let kinds: Vec<Vec<Tile>> = [[] for _ in 0..KINDS.len]
-        for t in apps { kinds[kind_of(t)].push(t.clone()) }
-        for i in 0..KINDS.len - 1 { if kinds[i].len() == 1 { let one = kinds[i][0].clone(); kinds[i] = []; kinds[KINDS.len - 1].push(one) } }
-        let whole = if name.is_empty() { "Other" } else { name.clone() }
-        if apps.len() <= POD_APPS || [k.len() for k in kinds if !k.is_empty()].len() == 1 { out.push(Category { name: whole, apps }); continue }
-        for i in 0..KINDS.len { if !kinds[i].is_empty() { out.push(Category { name: if name == YOU { KINDS[i].0.clone() } else { "${KINDS[i].0} · $whole" }, apps: kinds[i].clone() }) } }
-    }
+    for i in 0..KINDS.len { let apps = [t.clone() for t in all if kind_of(t) == i]; if !apps.is_empty() { out.push(Category { name: KINDS[i].0.clone(), apps }) } }
     out
 }
 

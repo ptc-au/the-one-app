@@ -187,15 +187,15 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
     match kind {
         "Col" => {
             let pad = points(x, "pad", 0.0)
-            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, false) }
+            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, false, text_at(x, "align") == "Stretch") }
         }
         "Card" => {
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, false) }
+            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, false, false) }
         }
         "List" => {
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 4.0) })
-            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true) }
+            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true, false) }
         }
         "Row" => {
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
@@ -216,10 +216,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let st = v.style(ui.Style { radius: 12.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(FILL2)) })
             v.row("badge", ui.Box { style: st, w: .Hug, h: tall(v, 24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => line(mut v, "t", text_at(x, "text"), room - 18.0, if rgb == T1 { T2 } else { rgb }, 13.0, ui.FACE_MEDIUM) }
         }
-        "Button" => {
-            let weight: Weight = match text_at(x, "kind") { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain }
-            v.row("button", ui.Box { w: px(std.num.max(node_w(mut v, node, room), TOUCH)), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight, .Press { id: text_at(x, "id") }, !flag_at(x, "disabled")) }
-        }
+        "Button" => button_node(mut v, x, std.num.max(node_w(mut v, node, room), TOUCH))
         "Input" => input_node(a, mut v, s, x, room)
         "Toggle" => { let on = flag_at(x, "on"); switch_row(mut v, text_at(x, "label"), text_at(x, "label"), "", on, true, room, 0.0, .Toggle { id: text_at(x, "id"), on: !on }) }
         "Icon" => icon(mut v, "icon", app_symbol(text_at(x, "name")), 20.0, tone_of(text_at(x, "tone")))
@@ -229,12 +226,22 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
     }
 }
 
-fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, lines: bool) {
+fn button_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let weight: Weight = match text_at(x, "kind") { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain }
+    v.row("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight, .Press { id: text_at(x, "id") }, !flag_at(x, "disabled")) }
+}
+
+/// Whether a node takes all the width there is, whatever is in it. A switch has its name at the start and the switch itself at the end.
+fn is_wide(kind: str) -> bool { ["Toggle", "Input", "List", "Card", "Row", "Col", "Divider"].any({ k => k == kind }) }
+
+/// The nodes under each other. `wide` stretches also the ones that aren't as wide as what they are in by themselves, such as a button.
+fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, lines: bool, wide: bool) {
     let .Some(rows) = x.get_first_view("children") else { return }
     for i in 0..rows.len() {
         let .Some(child) = rows.at_view(i) else { continue }
         if lines && i > 0 { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
-        v.col_ix(i, ui.Box { w: .Hug, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center }) { mut v => ui_node(a, mut v, s, child, room, depth + 1, mut left) }
+        let (kind, inner) = opened(child)
+        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center }) { mut v => if wide && kind == "Button" { button_node(mut v, inner, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left) } }
     }
 }
 
