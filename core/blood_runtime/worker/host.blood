@@ -10,7 +10,12 @@ namespace one.thing
 
 /// Why a call didn't work. The caller sees `message`.
 @derive(std.Show)
-pub struct ThingError { pub message: str }
+pub struct ThingError {
+    pub message: str
+    /// What the caller can do about it, so that the app has a button for it: `connect_` and a provider, such as `connect_google`, or
+    /// `allow_` and what to allow on their Mac, such as `allow_calendar`. An error of `ctx` has it already.
+    pub fix: str = ""
+}
 
 /// The way to Core. `ThingCtx` uses it, so a function that calls `ctx` has `needs { One }`.
 pub service One {
@@ -19,7 +24,8 @@ pub service One {
 
 /// What a Thing's code can do besides computing.
 pub struct ThingCtx {
-    /// Who is calling, as JSON: `{ "id", "kind", "user", "name", "role", "thread_id" }`.
+    /// Who is calling, as JSON: `{ "id", "kind", "user", "name", "role", "thread_id" }`. For the code of a Plugin it also has
+    /// `now`, the time where they are, such as `2026-12-24T08:30:00+10:00`.
     pub actor: str
 }
 
@@ -126,7 +132,7 @@ pub fn main() needs { std.sys.Stdio } {
         while next_message() is .Some(request) {
             let id = json_at(request, "id")
             say(try { "{\"id\":$id,\"result\":${run(text_in(json_at(request, "method")), json_at(request, "params"))?}}" } catch {
-                ThingError { message } => "{\"id\":$id,\"error\":${json_text(message)}}",
+                ThingError { message, .. } => "{\"id\":$id,\"error\":${json_text(message)}}",
             })
         }
     }

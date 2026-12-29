@@ -1,7 +1,8 @@
 namespace one.core.server
 
-// Connecting a Google account: OAuth's code flow with PKCE, in the person's own browser. The tokens are sealed in the vault for
-// a `server-encrypted` Thing, and Things' code only ever gets the access token, through its connection.
+// Connecting a Google account: OAuth's code flow with PKCE, in the person's own browser. The tokens are sealed in the vault for that
+// person, never for a group or a Thing, so nobody else's call can use them. Code only ever gets the access token, in a request to a
+// host that it may reach.
 //
 // The OAuth client comes from GOOGLE_ACCOUNT_CLIENT_ID and GOOGLE_ACCOUNT_CLIENT_SECRET, or else from the vault. Each variable
 // is the value itself, as `varlock run` and `op run` set it, or a 1Password reference such as `op://one/google/client-id`.
@@ -15,18 +16,22 @@ priv const GOOGLE_USER_URL: str = "https://www.googleapis.com/oauth2/v3/userinfo
 priv const GOOGLE_SCOPES: str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.readonly openid email"
 priv const GOOGLE_HOSTS: [str; 3] = ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
 priv const GOOGLE_THING: str = "Google account"
+/// The name of a person's Google account in the vault, and the provider in `oauth("google")`.
+priv const GOOGLE: str = "google"
+/// The subtype of a Thing that stands for the Google account of whoever uses it. One that somebody typed a token into has a secret of
+/// its own under this name.
 priv const OAUTH_SECRET: str = "oauth2"
 
 @derive(std.Json)
 priv struct GoogleClient { client_id: str, client_secret: str }
 
-/// What the vault holds for the Thing.
+/// What the vault holds of an account.
 @derive(std.Json)
 priv struct GoogleTokens { client_id: str, client_secret: str, refresh_token: str, access_token: str, expires_at: i64, email: str }
 
 /// `GET /api/oauth/google/start`: answers with the `url` to open, or goes there when `redirect=1`.
 ///
-/// `thing_id` picks the Thing to keep the account in. Any other `redirect` is an address on this computer that the
+/// `thing_id` is a Thing that uses the account from then on. Any other `redirect` is an address on this computer that the
 /// browser goes to at the end.
 priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let redirect = query_value(req, "redirect") ?? ""
@@ -43,7 +48,7 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
         let client = c.google_client()?
         let thing_id = query_value(req, "thing_id") ?? ""
         // Better to find out now than after signing in at Google.
-        let _ = c.google_place(who.caller, thing_id)?
+        let _ = c.google_thing(who.caller, thing_id)?
         let kind: ChallengeKind = .Google { user_id: who.user_id.clone(), client: client.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), thing_id, return_to: return_to.clone() }
         (client, c.new_challenge(kind)?)
     })?
@@ -78,11 +83,11 @@ priv fn google_redirect_uri(address: str, public_url: str) -> Option<str> {
     .Some("${origin}/api/oauth/google/callback")
 }
 
-/// How far connecting the account in `n` is, for the Shell. This goes to everyone who can see the Thing, so nothing of the
-/// client or the tokens may be in it.
-pub fn Core.oauth_json(mut c: Core, n: Node, asked_at: str) -> str needs { Base } fails { Fault } {
+/// How far `who` is with connecting the account that `n` stands for, for the Shell. Nothing of the client or the tokens may be in it.
+pub fn Core.oauth_json(mut c: Core, who: Who, n: Node, asked_at: str) -> str needs { Base } fails { Fault } {
     let is_configured = (try c.google_client()) is .Ok(_)
-    let account = try { Option.Some(c.store.get_vault_secret(n.id, OAUTH_KEY, OAUTH_SECRET)?) } catch { one.core.store.StoreError.NotFound => .None, e => fail store_fault(e) }
+    let own = c.typed_token(n.id)?
+    let account = if own is .None { c.vault_row(who.user_id, OAUTH_KEY, GOOGLE)? } else { own }
     let email = match account { .Some(a) => a.account_label.clone(), .None => "" }
     let public_url = c.memory.public_url.clone()
     let redirect_uri = google_redirect_uri(asked_at, public_url) ?? google_redirect_uri(public_url, public_url) ?? ""
@@ -110,17 +115,15 @@ priv fn google_callback(app: AppServer, req: http.Request) -> http.Response need
     }
     app.with_core(|mut c: Core| {
         let caller: one.core.world.Caller = .User { user_id: user_id.clone() }
-        let place = c.google_place(caller, thing_id)?
-        let id = if !place.is_workspace { place.id.clone() } else {
-            c.create(caller, NewNode {
-                type_id: one.core.store.SERVER_ENCRYPTED, parent_id: .Some(place.id.clone()), title: GOOGLE_THING,
-                config: new_config(object_of("{\"subtype\":${quoted(OAUTH_SECRET)}}"))?,
-            })?.id.clone()
+        let _ = c.seal_secret(user_id, OAUTH_KEY, GOOGLE, one.core.vault.OAUTH, email, std.json.encode<GoogleTokens>(tokens))?
+        c.audit(caller, "google.connect", user_id)?
+        if c.google_thing(caller, thing_id)? is .Some(n) {
+            // From here on it's the account of whoever uses it, and not one that is kept in the Thing.
+            try { c.store.delete_vault_secret(n.id, OAUTH_KEY, OAUTH_SECRET)? } catch { one.core.store.StoreError.NotFound => (), e => fail store_fault(e) }
+            try { c.store.put_server_secret(c.key, n.id, OAUTH_SECRET, [], [one.core.crypto.AllowRule { host: h.clone(), path_prefix: "/" } for h in GOOGLE_HOSTS])? } catch { e => fail store_fault(e) }
+            c.announce_secret(caller, n.id)?
         }
-        let allow = [one.core.crypto.AllowRule { host: h.clone(), path_prefix: "/" } for h in GOOGLE_HOSTS]
-        c.put_oauth(id, std.json.encode<GoogleTokens>(tokens), email, allow)?
-        c.audit(caller, "google.connect", id)?
-        c.announce_secret(caller, id)?
+        c.changed()
     })?
     if !return_to.is_empty() { return http.Response.empty(302).with_header("Location", return_to).with_header("Cache-Control", "no-store") }
     let shown = std.text.from_utf8_lossy(std.bytes.of_str(email)).replace("&", "&amp;").replace("<", "&lt;")
@@ -167,47 +170,83 @@ pub fn Core.google_client(mut c: Core) -> GoogleClient needs { Base } fails { Fa
     std.json.decode<GoogleClient>(kept) ?? fail Fault { status: 500, message: "the Google client in the vault is damaged: give it again" }
 }
 
-/// The Thing to keep the account in, or the private workspace to make one in.
-pub fn Core.google_place(mut c: Core, caller: one.core.world.Caller, thing_id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+/// The Thing that uses the account: the one that was asked for, or else the `Google account` in a private workspace of the caller,
+/// if there is one.
+pub fn Core.google_thing(mut c: Core, caller: one.core.world.Caller, thing_id: str) -> Option<Node> needs { std.sys.Fs } fails { Fault } {
     if !thing_id.is_empty() {
         let n = c.need(caller, thing_id, .Editor)?
         if n.type_id != one.core.store.SERVER_ENCRYPTED { fail bad_request("'${n.title}' doesn't hold a secret") }
-        return n
+        return .Some(n)
     }
-    let home: Option<Node> = .None
     for w in c.list(caller, .None, .Some(PLAIN_WORKSPACE.clone()))? {
         let is_private = try { c.store.get_workspace(w.id)?.is_private } catch { e => fail store_fault(e) }
         if !is_private || c.role(caller, w.id)? < .Admin { continue }
-        for n in c.list(caller, .Some(w.id.clone()), .Some(one.core.store.SERVER_ENCRYPTED.clone()))? { if n.title == GOOGLE_THING { return n.clone() } }
-        if home is .None { home = .Some(w.clone()) }
+        for n in c.list(caller, .Some(w.id.clone()), .Some(one.core.store.SERVER_ENCRYPTED.clone()))? { if n.title == GOOGLE_THING { return .Some(n.clone()) } }
     }
-    home ?? fail bad_request("make a private workspace first, or pass the thing_id of a secret to keep the account in")
+    .None
 }
 
-/// Seals what an `oauth2` Thing holds, for `email`. The Thing's own row only says where it may go.
+/// Seals a token that belongs to an `oauth2` Thing itself, for `email`. The Thing's own row only says where it may go.
 pub fn Core.put_oauth(mut c: Core, id: str, value: str, email: str, allow: Vec<one.core.crypto.AllowRule>) needs { Base } fails { Fault } {
     let _ = c.seal_secret(id, OAUTH_KEY, OAUTH_SECRET, one.core.vault.OAUTH, email, value)?
     try { c.store.put_server_secret(c.key, id, OAUTH_SECRET, [], allow)? } catch { e => fail store_fault(e) }
     c.changed()
 }
 
-/// The access token of an `oauth2` Thing, asking Google for a new one when it's about to end. Text that isn't a set of tokens
-/// is passed on as it is. Never call this with Core's lock held.
-priv fn access_token_of(core: std.sync.Shared<std.sync.Mutex<Core>>, thing_id: str) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
-    let value = with_lock(core, |mut c: Core| -> Option<str> { c.own_secret(thing_id, OAUTH_KEY, OAUTH_SECRET)? })? ?? fail bad_request("connect the Google account again")
-    let old = std.json.decode<GoogleTokens>(value) ?? return [b for b in std.bytes.of_str(value)]
+/// What someone reads who has to connect an account before something works.
+priv fn connect_first(provider: str, again: bool = false) -> Fault {
+    Fault { status: 400, message: "Connect your ${capitalized(provider)} account${if again { " again" } else { "" }} in Settings", fix: "connect_${provider}" }
+}
+
+/// The access token of the account that a person connected at a provider.
+priv fn account_token(core: std.sync.Shared<std.sync.Mutex<Core>>, user_id: str, provider: str) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
+    if provider != GOOGLE { fail bad_request("the One App can't connect accounts of ${provider} yet") }
+    fresh_token(core, user_id)?
+}
+
+/// The access token for an `oauth2` Thing that the code in `scope` uses: the one that somebody typed into it, or else that of the
+/// account of whoever the code runs for.
+///
+/// Anyone who can edit a Thing writes its code, which could keep what it reads for others to see. So it only gets the account of
+/// someone who has that Thing to themselves. A Plugin can use the account of each person in a group, since an admin signs its code.
+priv fn access_token_of(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, thing_id: str) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
+    let typed = with_lock(core, |mut c: Core| -> Option<str> {
+        if c.typed_token(thing_id)? is .Some(_) { return c.own_secret(thing_id, OAUTH_KEY, OAUTH_SECRET)? }
+        c.need_own_chat(caller_in(scope), "your ${capitalized(GOOGLE)} account")?
+        if c.others_can_see(scope.thing_id, scope.actor)? { fail forbidden("Others can see this, so it can't use your ${capitalized(GOOGLE)} account") }
+        .None
+    })?
+    if typed is .Some(token) { return [b for b in std.bytes.of_str(token)] }
+    account_token(core, scope.actor, GOOGLE)?
+}
+
+/// The token that somebody typed into an `oauth2` Thing. One with an email is an account that was connected when Things still kept
+/// those, and that isn't for everyone who can use the Thing.
+pub fn Core.typed_token(mut c: Core, thing_id: str) -> Option<one.core.store.VaultSecret> needs { std.sys.Fs } fails { Fault } {
+    let .Some(s) = c.vault_row(thing_id, OAUTH_KEY, OAUTH_SECRET)? else { return .None }
+    if s.account_label.is_empty() { .Some(s) } else { .None }
+}
+
+/// The access token of a person's Google account, asking Google for a new one when it's about to end. Never call this with Core's lock
+/// held.
+priv fn fresh_token(core: std.sync.Shared<std.sync.Mutex<Core>>, user_id: str) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
+    let value = with_lock(core, |mut c: Core| -> Option<str> { c.own_secret(user_id, OAUTH_KEY, GOOGLE)? })? ?? fail connect_first(GOOGLE)
+    let old = std.json.decode<GoogleTokens>(value) ?? fail connect_first(GOOGLE, true)
     if old.expires_at > now_ms() + 60_000 { return [b for b in std.bytes.of_str(old.access_token)] }
     let client = GoogleClient { client_id: old.client_id.clone(), client_secret: old.client_secret.clone() }
-    let answer = ask_google_token(client, "refresh_token", [("refresh_token", old.refresh_token.clone())])?
+    let answer = ask_google_token(client, "refresh_token", [("refresh_token", old.refresh_token.clone())]) catch {
+        // The person took the One App out of their account, or Google ended it.
+        Fault { code, .. } if code == "invalid_grant" => fail connect_first(GOOGLE, true),
+        f => fail f,
+    }
     let new = old.clone()
     new.access_token = need_text(answer, "access_token")?
     new.expires_at = google_expiry(answer)
     if text_at(answer, "refresh_token") is .Some(next) { new.refresh_token = next }
     with_lock(core, |mut c: Core| {
-        // Someone may have connected another account in the meantime.
-        if c.own_secret(thing_id, OAUTH_KEY, OAUTH_SECRET)? != .Some(value.clone()) { return }
-        let allow = try { c.store.get_server_encrypted(thing_id)?.allow_rules() } catch { e => fail store_fault(e) }
-        c.put_oauth(thing_id, std.json.encode<GoogleTokens>(new), new.email, allow)?
+        // They may have connected another account in the meantime.
+        if c.own_secret(user_id, OAUTH_KEY, GOOGLE)? != .Some(value.clone()) { return }
+        let _ = c.seal_secret(user_id, OAUTH_KEY, GOOGLE, one.core.vault.OAUTH, new.email, std.json.encode<GoogleTokens>(new))?
     })?
     [b for b in std.bytes.of_str(new.access_token)]
 }
@@ -228,6 +267,6 @@ priv fn ask_google_token(client: GoogleClient, grant_type: str, fields: [(str, s
 priv fn google_object(ask: http.ClientRequest) -> std.json.Value needs { http.Client } fails { Fault } {
     let res = try { http.Client.execute(ask)? } catch { _ => fail Fault { status: 502, message: "can't reach Google" } }
     let answer = object_of(std.text.from_utf8_lossy(res.body))
-    if res.status != 200 { fail Fault { status: 502, message: "Google refused: ${text_or(answer, "error_description", text_or(answer, "error", "status ${res.status}"))}" } }
+    if res.status != 200 { fail Fault { status: 502, code: text_or(answer, "error", ""), message: "Google refused: ${text_or(answer, "error_description", text_or(answer, "error", "status ${res.status}"))}" } }
     answer
 }

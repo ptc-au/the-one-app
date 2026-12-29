@@ -50,7 +50,7 @@ pub fn Core.make_group(mut c: Core, req: http.Request) -> http.Response needs { 
         if c.store.list_groups()?.any({ g => g.name == name }) { fail conflict("there already is a group called '${name}'") }
         c.store.create_group(name, .None)?
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
     c.audit(who.caller, "group.create", made.id)?

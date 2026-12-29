@@ -25,9 +25,9 @@ priv fn files_with(dir: str, secret: str) -> Vec<str> needs { std.sys.Fs } fails
     found
 }
 
-/// What the vault holds for an `oauth2` Thing.
-priv fn oauth_kept(app: AppServer, id: str) -> str needs { Base } fails { Fault } {
-    app.with_core(|mut c: Core| -> str { c.own_secret(id, OAUTH_KEY, OAUTH_SECRET)? ?? "" })?
+/// What the vault holds of someone's Google account.
+priv fn oauth_kept(app: AppServer, user_id: str) -> str needs { Base } fails { Fault } {
+    app.with_core(|mut c: Core| -> str { c.own_secret(user_id, OAUTH_KEY, GOOGLE)? ?? "" })?
 }
 
 /// Someone's computer: its id on the server and its key.
@@ -269,11 +269,10 @@ test "OAuth's tokens and client are only in the vault, sealed, and Safari and Ch
                     let done = http.call(.Get, "/api/oauth/google/callback?code=x&state=${url.split("&state=")[1].split("&")[0]}", "Host: ${host}\r\n")
                     assert done.status == 200 && body_text(done).contains("Google account connected")
                 }
-                let id = id_of(find(snap(owner), "things", "name", "Google account"))
-                assert access_token_of(app.core, id)? == std.bytes.of_str("access-token-1")
-                let row = app.with_core(|mut c: Core| -> one.core.store.VaultSecret { c.store.get_vault_secret(id, OAUTH_KEY, OAUTH_SECRET)? })?
+                let me = id_of(get("/api/auth/me", owner).json)
+                assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("access-token-1")
+                let row = app.with_core(|mut c: Core| -> one.core.store.VaultSecret { c.store.get_vault_secret(me, OAUTH_KEY, GOOGLE)? })?
                 assert row.kind == "oauth" && row.account_label == "kim@gmail.com"
-                assert app.with_core(|mut c: Core| -> Vec<u8> { c.store.open_server_secret(c.key, id)? })?.is_empty()
                 for secret in ["client-secret-1", "access-token-1", "refresh-token-1"] {
                     assert files_with(data, secret)?.is_empty() && !get("/api/vault/status", owner).text.contains(secret) && !get("/api/shell/snapshot", owner).text.contains(secret)
                 }

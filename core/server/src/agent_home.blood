@@ -85,7 +85,7 @@ priv fn write_agent_home(folder: str, files: Vec<HomeFile>) needs { std.sys.Fs }
             std.sys.Fs.write_atomic(path, std.bytes.of_str(f.text))?
         }
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         std.sys.IoError { .. } => fail Fault { status: 500, message: "the server can't write to ${folder}" },
     }
 }

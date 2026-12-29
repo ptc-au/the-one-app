@@ -19,9 +19,9 @@ pub service WasmHost {
     fn ask(name: str, input_json: str) -> str fails { Refused }
 }
 
-/// Why `WasmHost` didn't do what the code asked for. The code gets `message`.
+/// Why `WasmHost` didn't do what the code asked for. The code gets `message`, and what the person can do about it in `fix`.
 @derive(std.Eq, std.Show)
-pub struct Refused { pub message: str }
+pub struct Refused { pub message: str, pub fix: str = "" }
 
 /// For code that may ask for nothing, such as a screen.
 pub layer NoHost: WasmHost {
@@ -41,8 +41,8 @@ pub struct Limits {
 pub enum WasmError {
     /// It isn't WebAssembly that runs here.
     Invalid { message: str },
-    /// The function ended with an error message of its own.
-    Failed { message: str },
+    /// The function ended with an error of its own. `fix` is what the person can do about it, or `""`.
+    Failed { message: str, fix: str = "" },
     /// The code did something it can't, such as reading past the end of a list.
     Crashed { message: str },
     OutOfFuel,
@@ -55,7 +55,7 @@ pub enum WasmError {
 pub fn WasmError.message(e: WasmError) -> str {
     match e {
         .Invalid { message } => "this WebAssembly can't be used: $message",
-        .Failed { message } => message.clone(),
+        .Failed { message, .. } => message.clone(),
         .Crashed { message } => "the code crashed: $message",
         .OutOfFuel => "the code ran for too long",
         .OutOfMemory => "the code needs too much memory",
@@ -91,7 +91,7 @@ pub fn Module.call(m: Module, function: str, input: str, limits: Limits = Limits
         let answer = try WasmHost.ask(text(call, 1), text(call, 0))
         status = match answer {
             .Ok(said) => Wasm.resume(call, std.bytes.of_str(said), 1),
-            .Err(Refused { message }) => Wasm.resume(call, std.bytes.of_str(message), 0),
+            .Err(Refused { message, fix }) => Wasm.resume(call, std.bytes.of_str(if fix.is_empty() { message } else { "${message}${FIX_MARK}${fix}" }), 0),
         }
     }
     let said = text(call, 0)
@@ -99,12 +99,15 @@ pub fn Module.call(m: Module, function: str, input: str, limits: Limits = Limits
         0 => said,
         -2 => fail .OutOfFuel,
         -3 => fail .OutOfMemory,
-        -4 => fail .Failed { message: said },
+        -4 => match try std.text.split_once(said, FIX_MARK) { .Ok(at) => fail .Failed { message: at.before.clone(), fix: at.after.clone() }, .Err(_) => fail .Failed { message: said } },
         -5 => fail .Closed,
         -6 => fail .NoFunction { name: function.clone() },
         _ => fail .Crashed { message: said },
     }
 }
+
+/// What's between the message of an error and its `fix`, as in `core/blood_runtime/wasm/server.blood`.
+priv const FIX_MARK: str = "\u{1f}"
 
 /// A call's text, or with `name` 1 the name of what it asks for.
 priv fn text(call: u64, name: i32) -> str needs { Wasm } {

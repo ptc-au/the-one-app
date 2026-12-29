@@ -30,7 +30,7 @@ priv fn signature_in(req: http.Request) -> Option<RequestSignature> needs { one.
     let signed_at_ms = std.text.parse_i64(at_text) ?? fail incomplete
     let signature = try { std.enc.base64_decode_vec(std.bytes.of_str(sig ?? fail incomplete), .Standard)? } catch {
         std.Malformed { .. } => fail unauthorized("X-One-Signature is not base64"),
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
     }
     let target = req.head().target
     let start = target.off.to_u64()

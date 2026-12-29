@@ -70,7 +70,7 @@ pub fn Core.signin_page(mut c: Core, req: http.Request) -> http.Response needs {
         let link = signin_link(c.address(origin_of(req)?.text), code)
         let (script, csp) = copy_script()
         invite_html(200, "Sign in to the One App", "<p>Open the One App on this device, choose to sign in, and paste this link there.</p>${copy_box("link", link, "Copy link", "")}<p class=\"warning\">The link works once. Keep it to yourself: whoever uses it is signed in as you.</p>${script}", csp)
-    } catch { Fault { status, message } => {
+    } catch { Fault { status, message, .. } => {
         let more: str = if status == 401 { " Ask for a new link." } else { "" }
         invite_html(if status == 401 { 404 } else { status }, "This link doesn't work", "<p>${html_text(sentence(message))}${more}</p>")
     } }

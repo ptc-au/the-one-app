@@ -61,7 +61,7 @@ pub fn Core.need_free_name(mut c: Core, name: str, id: str) needs { std.sys.Fs }
             }
         }
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
 }
@@ -412,7 +412,7 @@ pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response ne
     need_person(who)?
     let frames = try { std.json.decode<Vec<one.core.device_link.SignedTranscriptFrame>>(raw_at(body_object(req)?, "frames", "null"))? } catch {
         std.json.Bad { .. } => fail bad_request("'frames' must be a list of signed frames"),
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
     }
     let problem: Option<Fault> = .None
     let threads: Vec<str> = []

@@ -33,7 +33,8 @@ pub enum HostError {
     InvalidArgument { reason: str },
     TooLarge { path: str },
     UntrustedHelper { name: str },
-    HelperFailed { code: i32, message: str },
+    /// `data` is what else the helper said, as JSON, or `""`.
+    HelperFailed { code: i32, message: str, data: str },
     ProcessClosed,
     CommandFailed { program: str, message: str },
     UnknownPty { pty_id: str },
@@ -447,7 +448,7 @@ pub fn NativeHelper.answer_within(mut h: NativeHelper, timeout_ms: u64) -> Optio
         if response.id != id { continue }
         match response.outcome {
             .Result { raw } => return .Some(raw.clone()),
-            .Error { error } => fail HostError.HelperFailed { code: error.code, message: error.message.clone() },
+            .Error { error } => fail HostError.HelperFailed { code: error.code, message: error.message.clone(), data: error.data ?? "" },
         }
     }
 }

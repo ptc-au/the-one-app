@@ -98,7 +98,7 @@ while read -r line; do
     *'"method":"lists"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[\"Groceries\"]}" ;;
     *'"method":"hang"'*) ;;
     *'"method":"quit"'*) exit 0 ;;
-    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\"}}" ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\",\"data\":{\"fix\":\"ask\"}}}" ;;
   esac
 done
 "##
@@ -123,7 +123,7 @@ test "a signed helper answers calls, and an unsigned or changed one never starts
         let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
         defer NativeHelper.stop(move h)
         assert call(mut h, "lists", "{}", 5_000)? == "[\"Groceries\"]"
-        assert try { let _ = call(mut h, "nope", "{}", 5_000)?; false } catch { HostError.HelperFailed { code: -32601, .. } => true, _ => false }
+        assert try { let _ = call(mut h, "nope", "{}", 5_000)?; false } catch { HostError.HelperFailed { code: -32601, data, .. } => data == "{\"fix\":\"ask\"}", _ => false }
         assert try { let _ = call(mut h, "lists", "3", 5_000)?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
         assert try { let _ = call(mut h, "hang", "{}", 200)?; false } catch { _ => true }
         assert call(mut h, "lists", "{}", 5_000)? == "[\"Groceries\"]"

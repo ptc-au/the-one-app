@@ -75,7 +75,7 @@ priv fn blood_ui(app: AppServer, req: http.Request) -> http.Response needs { Hos
     // `host.js` calls it `surface.wasm`.
     let bytes = try { std.sys.Fs.read(built?)? } catch {
         std.sys.IoError { .. } => fail Fault { status: 500, message: "can't read this screen" },
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
     }
     screen_file(bytes, "application/wasm")
 }

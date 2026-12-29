@@ -289,7 +289,7 @@ priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, m
             let cap = need_cap(grant, "blobs")?
             let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(decode_args<PutArgs>(call)?.base64), .Standard)? } catch {
                 std.Malformed { .. } => fail HostError.invalid("blobs.put needs base64 text"),
-                HostError { kind, message } => fail HostError { kind, message },
+                HostError { kind, message, fix } => fail HostError { kind, message, fix },
             }
             if cap.max_bytes is .Some(max) && bytes.len() > max {
                 fail HostError.denied("the blob is ${bytes.len()} bytes, over the limit of ${max}")

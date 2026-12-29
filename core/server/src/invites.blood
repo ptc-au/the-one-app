@@ -79,7 +79,7 @@ pub fn Core.invited_to(mut c: Core, invite: one.core.store.Invite) -> str needs 
 
 /// `GET /invite?code=`: what the invite is for, and a way to accept it.
 pub fn Core.invite_page(mut c: Core, req: http.Request) -> http.Response needs { Base } {
-    try { c.offer_invite(c.address(origin_of(req)?.text), query_value(req, "code") ?? "", empty_object(), .None)? } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
+    try { c.offer_invite(c.address(origin_of(req)?.text), query_value(req, "code") ?? "", empty_object(), .None)? } catch { Fault { status, message, code, fix } => invite_problem(Fault { status, message, code, fix }) }
 }
 
 /// The page for an invite that still works, which people reach at `address`. `filled` is what someone typed in already, and `problem` why that didn't do.
@@ -141,7 +141,7 @@ pub fn Core.accept_on_page(mut c: Core, req: http.Request) -> http.Response need
             .Ok(user_id) => joined_with_token_page(workspace, signin_link(address, c.new_code(user_id, CONNECT_CODE_MS)?), c.begin_session(user_id, "invite", .None)?),
             .Err(f) => c.offer_invite(address, code, filled, .Some(f.clone()))?,
         }
-    } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
+    } catch { Fault { status, message, code, fix } => invite_problem(Fault { status, message, code, fix }) }
 }
 
 /// What someone sees who joined where no provider signs people in. The invite is used up now, so a sign-in link brings

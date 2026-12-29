@@ -28,7 +28,7 @@ priv const CORE_SENDER: str = "core"
 priv const CORE_CONNECTION: u64 = 0
 
 priv fn offline(name: str) -> Fault {
-    Fault { status: 503, message: "${name} isn't connected. Run `one device` on it, then try again." }
+    Fault { status: 503, message: "${name} is offline" }
 }
 
 /// What people see while a device of theirs waits for the network's owner to let it in.
@@ -452,7 +452,7 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
     }
 }
 
-priv fn queued(name: str) -> str { "Queued: waiting for ${name} to connect via `one device`" }
+priv fn queued(name: str) -> str { "${name} is offline. Your message goes out when it's back." }
 
 pub fn Core.mark_message(mut c: Core, id: i64, state: i64) needs { std.sys.Fs } fails { Fault } {
     let _ = c.write("UPDATE thread_messages SET waiting = ? WHERE id = ?", [bsqlite.OwnedVal.Int(state), bsqlite.OwnedVal.Int(id)])?
@@ -493,13 +493,13 @@ priv fn Core.take_back_unsigned(mut c: Core) needs { Base } fails { Fault } {
         let name = c.device_name(device)?
         let is_listening = c.hub.status(device) is .Some(s) && s.online && s.queued == 0 && now - s.last_seen_ms < LISTENING_MS
         if !is_listening || c.has_open_turn(thread_id)? {
-            if !c.is_online(device) { c.tell_about(thread_id, id, "Waiting for ${name} to connect again via `one device`")? }
+            if !c.is_online(device) { c.tell_about(thread_id, id, queued(name))? }
             c.heard_from(thread_id)?
             continue
         }
         if int_cell(r, 2) >= MAX_TRIES {
             c.mark_message(id, SHOWN)?
-            c.tell_about(thread_id, id, "${name} never started this. Check that `one device` runs there, then send it again.")?
+            c.tell_about(thread_id, id, "${name} never started this. Send it again.")?
             let _ = c.memory.handed.remove(thread_id)
             c.send_next(thread_id)?
             continue
@@ -617,7 +617,7 @@ pub fn Core.stop_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value
             return dropped
         }
         if !c.is_online(d.id) {
-            if is_busy { c.tell_stop(n.id, "Couldn't stop: ${d.name} isn't connected")? }
+            if is_busy { c.tell_stop(n.id, "Couldn't stop: ${d.name} is offline")? }
             return dropped
         }
         let command = std.json.encode(one.core.device_link.DeviceCommand.ThreadInterrupt { thread_id: n.id.clone() })
@@ -727,7 +727,7 @@ pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: 
     let _ = c.memory.handed.remove(id)
     if c.memory.live.remove(id).is_some() { c.changed() }
     let is_there = found is .Some(d) && c.is_online(d.id)
-    c.tell(id, if is_there { "Moved to ${name}" } else if found is .None && c.is_pending(who.user_id, wanted)? { "Moved to ${name}. ${WAITS_FOR_APPROVAL}." } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
+    c.tell(id, if is_there { "Moved to ${name}" } else if found is .None && c.is_pending(who.user_id, wanted)? { "Moved to ${name}. ${WAITS_FOR_APPROVAL}." } else { "Moved to ${name}, which is offline." })?
     c.send_waiting()?
 }
 

@@ -50,7 +50,7 @@ fn serve_request(d: Device, mut w: Work, connection: i64, r: Request) needs { Ap
 fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> str {
     let part = match result {
         .Ok(json) => "\"ok\":true,\"result\":${json},\"error\":\"\"",
-        .Err(f) => "\"ok\":false,\"result\":null,\"error\":${quoted(f.message)}",
+        .Err(f) => "\"ok\":false,\"result\":null,\"error\":${quoted(f.message)}${if f.fix.is_empty() { "" } else { ",\"fix\":${quoted(f.fix)}" }}",
     }
     "{\"device_id\":${quoted(device_id)},\"request_id\":${quoted(request_id)},${part}}"
 }

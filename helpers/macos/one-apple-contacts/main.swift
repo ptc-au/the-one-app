@@ -3,7 +3,7 @@ import Contacts
 import Foundation
 
 let access = Permission(
-    "use your contacts", pane: "Contacts", anchor: "Privacy_Contacts", allow: "turn on \(thisApp)",
+    "Contacts", fix: "allow_contacts",
     access: {
         switch CNContactStore.authorizationStatus(for: .contacts) {
         case .authorized, .limited: .allowed
@@ -11,9 +11,9 @@ let access = Permission(
         default: .denied
         }
     },
-    request: { answered in
+    request: {
         let store = CNContactStore()
-        store.requestAccess(for: .contacts) { _, _ in withExtendedLifetime(store) { answered() } }
+        store.requestAccess(for: .contacts) { _, _ in withExtendedLifetime(store) {} }
     })
 
 serve([

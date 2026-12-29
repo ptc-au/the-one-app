@@ -8,6 +8,52 @@ pub fn need_read_only(sql: str) fails { HostError } {
     if why != "" { fail HostError.denied("db.query ${why}. Use db.exec to change data") }
 }
 
+/// Fails when `sql` would open or write a database file other than its own: with ATTACH, DETACH or VACUUM INTO. Text and names in
+/// quotes don't count, so a column that's called `attach` has to be in quotes.
+pub fn need_own_file(sql: str) fails { HostError } {
+    let bs: [u8] = sql
+    let at: u64 = 0
+    let is_vacuum = false
+    while at < bs.len() {
+        let next = after_quiet(bs, at)
+        if next > at { at = next; continue }
+        if !is_word_byte(bs[at]) {
+            if bs[at] == ';' { is_vacuum = false }
+            at += 1
+            continue
+        }
+        let start = at
+        while at < bs.len() && is_word_byte(bs[at]) { at += 1 }
+        // SQLite takes a byte order mark for a space.
+        let word = std.text.ascii_lower_str(std.text.from_utf8_lossy(bs[start..at])).replace("\u{feff}", "")
+        if word == "attach" || word == "detach" || (word == "into" && is_vacuum) { fail HostError.denied("a database can't open or write another file, so ATTACH, DETACH and VACUUM INTO don't work here") }
+        if word == "vacuum" { is_vacuum = true }
+    }
+}
+
+/// Where a space, a comment, or something in quotes that starts at `at` ends. It's `at` when there is none.
+priv fn after_quiet(bs: [u8], at: u64) -> u64 {
+    let (n, b, end) = (bs.len(), bs[at], at)
+    if b == ' ' || (b >= 9 && b <= 13) { return at + 1 }
+    if b == '-' && at + 1 < n && bs[at + 1] == '-' {
+        while end < n && bs[end] != 10 { end += 1 }
+        return end
+    }
+    if b == '/' && at + 1 < n && bs[at + 1] == '*' {
+        end += 2
+        while end < n && !(bs[end] == '*' && end + 1 < n && bs[end + 1] == '/') { end += 1 }
+        return std.num.min(end + 2, n)
+    }
+    if b == 39 || b == '"' || b == '`' || b == '[' {
+        let close: u8 = if b == '[' { ']' } else { b }
+        end += 1
+        // A doubled quote closes and opens again, which ends up in the same place.
+        while end < n && bs[end] != close { end += 1 }
+        return std.num.min(end + 1, n)
+    }
+    at
+}
+
 priv fn why_not_read_only(sql: str) -> str {
     let bs: [u8] = sql
     let n = bs.len()
@@ -18,29 +64,12 @@ priv fn why_not_read_only(sql: str) -> str {
     let in_with = false
     while at < n {
         let b = bs[at]
-        if b == ' ' || (b >= 9 && b <= 13) { at += 1; continue }
-        if b == '-' && at + 1 < n && bs[at + 1] == '-' {
-            while at < n && bs[at] != 10 { at += 1 }
-            continue
-        }
-        if b == '/' && at + 1 < n && bs[at + 1] == '*' {
-            at += 2
-            while at < n && !(bs[at] == '*' && at + 1 < n && bs[at + 1] == '/') { at += 1 }
-            at += 2
-            continue
-        }
+        if first && (b == 39 || b == '"' || b == '`' || b == '[') { return "only runs SELECT, VALUES, WITH and EXPLAIN" }
+        let next = after_quiet(bs, at)
+        if next > at { at = next; continue }
         if b == ';' {
             if only_space_after(bs, at + 1) { break }
             return "takes one statement"
-        }
-        if b == 39 || b == '"' || b == '`' || b == '[' {
-            if first { return "only runs SELECT, VALUES, WITH and EXPLAIN" }
-            let close: u8 = if b == '[' { ']' } else { b }
-            at += 1
-            // A doubled quote closes and opens again, which ends up in the same place.
-            while at < n && bs[at] != close { at += 1 }
-            at += 1
-            continue
         }
         if is_word_byte(b) {
             let start = at

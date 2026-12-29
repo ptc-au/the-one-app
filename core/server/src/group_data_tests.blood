@@ -1,0 +1,346 @@
+namespace one.core.server
+
+// Whose data and whose accounts a Plugin works with, and what runs without anyone asking.
+
+/// The Notes app, with tools that agents get and one that runs any SQL.
+priv fn open_notes() -> Vec<(str, str)> {
+    let tools = "[{\"name\":\"add\",\"description\":\"Add a note.\",\"input_schema\":{\"type\":\"object\",\"required\":[\"body\"],\"properties\":{\"body\":{\"type\":\"string\"}}}},{\"name\":\"list\",\"description\":\"All notes.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]"
+    let worker = NOTES_WORKER.replace("VERSION", "one").replace("pub fn tools() -> str { \"[]\" }", "pub fn tools() -> str { r#\"${tools}\"# }")
+        .replace("        \"log\" =>", "        \"who\" => ctx.actor.clone(),\n        \"ask\" => ctx.db_query(text_in(json_at(input, \"sql\")))?,\n        \"do\" => { let _ = ctx.db_exec(text_in(json_at(input, \"sql\")))?; \"true\" },\n        \"log\" =>")
+    [if f.0 == "apps/notes/worker.blood" { (f.0.clone(), worker.clone()) } else { f.clone() } for f in notes_files()]
+}
+
+/// Calls the copy of the Notes app of one group.
+priv fn notes_in(token: str, group: str, method: str, input: str = "{}") -> Reply needs { http.App } {
+    post("/api/plugins/kim/notes/call", token, "{\"group\":${quoted(group)},\"app\":\"kim/notes\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+priv fn mcp_call(token: str, method: str, params: str) -> std.json.Value needs { http.App } {
+    object_of(raw_at(post("/mcp", token, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${quoted(method)},\"params\":${params}}").json, "result", "{}"))
+}
+
+/// What a tool answers to an agent, as JSON or as the text of why it didn't work.
+priv fn mcp_tool(token: str, name: str, input: str = "{}") -> str needs { http.App } {
+    text_or(list_in(mcp_call(token, "tools/call", "{\"name\":${quoted(name)},\"arguments\":${input}}"), "content")[0], "text", "")
+}
+
+test "each group has its own data of the same Plugin, and an agent gets the tools of its person's groups" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let sam = join(owner, family, "viewer", "sam@example.com")
+                let zoe = join(owner, family, "viewer", "zoe@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                let you = group_with(owner, "You", [owner.clone()])
+                assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"notes\"}").status == 200
+                let pushed = push_files(owner, "notes", open_notes())
+                for (id, name) in [team.clone(), you.clone()] { assert post("/api/groups/${id}/plugins", owner, signed_pin(name, pushed.json, mac)?).status == 200 }
+                assert home_faults(owner).is_empty()
+
+                assert notes_in(owner, "PTC", "add", "{\"body\":\"budget\"}").status == 200 && notes_in(owner, "You", "add", "{\"body\":\"milk\"}").status == 200
+                assert notes_in(owner, "PTC", "list").text == "{\"result\":[{\"body\":\"budget\",\"by\":\"kim\"}]}" && notes_in(owner, "You", "list").text == "{\"result\":[{\"body\":\"milk\",\"by\":\"kim\"}]}"
+                // Without a group it's `You`, or the first group of the caller that has the Plugin.
+                assert notes(owner, "list").text == notes_in(owner, "You", "list").text && notes(sam, "list").text == notes_in(sam, "PTC", "list").text
+                // Being in one group gives nothing of another.
+                assert notes_in(sam, "You", "list").status == 404 && notes_in(zoe, "PTC", "list").status == 404 && notes(zoe, "list").status == 404
+                for (id, _) in [team.clone(), you.clone()] { assert std.sys.Fs.exists("${root}/data/plugin-data/${id}/kim/notes/notes.sqlite")? }
+
+                // The code of a Plugin can't open the file of another group's, or make a file.
+                let theirs = "${root}/data/plugin-data/${you.0}/kim/notes/notes.sqlite"
+                for sql in ["ATTACH '${theirs}' AS other", "aTtAcH DATABASE '${theirs}' AS other", "/* a */ attach '${theirs}' as other", "SELECT 1; ATTACH '${theirs}' AS other", "DETACH main", "VACUUM INTO '${root}/copy.sqlite'"] {
+                    for method in ["ask", "do"] { assert notes_in(sam, "PTC", method, "{\"sql\":${quoted(sql)}}").status == 400 }
+                }
+                assert notes_in(sam, "PTC", "ask", "{\"sql\":\"SELECT * FROM other.notes\"}").status == 400 && !std.sys.Fs.exists("${root}/copy.sqlite")?
+                assert notes_in(sam, "PTC", "ask", "{\"sql\":\"SELECT 'attach' AS word\"}").text == "{\"result\":[{\"word\":\"attach\"}]}"
+                assert notes_in(sam, "PTC", "list").text == "{\"result\":[{\"body\":\"budget\",\"by\":\"kim\"}]}"
+
+                // The agent of someone in both groups can say which one it means.
+                let private = id_of(act(owner, "thing.new", id_of(find(snap(owner), "workspaces", "name", "family")), "\"type\":\"chat\",\"name\":\"Chat\"").json)
+                let agent = agent_in(owner, private)
+                let tools = list_in(mcp_call(agent, "tools/list", "{}"), "tools")
+                let add = [t.encode() for t in tools if text_or(t, "name", "") == "kim_notes__add"]
+                assert add.len() == 1 && (add[0].contains("\"enum\":[\"You\",\"PTC\"]") || add[0].contains("\"enum\":[\"PTC\",\"You\"]"))
+                assert !add[0].contains("thing_id") && add[0].contains("Add a note.")
+                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"eggs\"}") == "true" && notes_in(owner, "You", "list").text.contains("eggs") && !notes_in(owner, "PTC", "list").text.contains("eggs")
+                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"rent\",\"group\":\"PTC\"}") == "true" && notes_in(owner, "PTC", "list").text.contains("rent")
+                assert mcp_tool(agent, "kim_notes__list", "{\"group\":\"Nope\"}").contains("you have no group 'Nope'")
+                // What isn't in `tools()` isn't a tool.
+                assert mcp_tool(agent, "kim_notes__do", "{\"sql\":\"DELETE FROM notes\"}").contains("there is no tool")
+                // Someone outside the groups gets none of it, also when they know the name.
+                assert !post("/mcp", zoe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").text.contains("kim_notes__") && mcp_tool(zoe, "kim_notes__list").contains("there is no tool")
+                assert !mcp_call(sam, "tools/list", "{}").encode().contains("\"enum\":[\"PTC\"") && mcp_tool(sam, "kim_notes__list").contains("budget") && !mcp_tool(sam, "kim_notes__list").contains("eggs")
+            }
+        }
+    }
+}
+
+test "data from before each group had its own goes to the group whose it was" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let at = "${root}/data/plugin-data"
+        let team = {
+            let app = start_test_server(root)?
+            defer AppServer.close(move app)
+            can_compile(app)
+            let owner = owner_token(root)?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    let mac = start_device(owner, "Mac")?
+                    let you = group_with(owner, "You", [owner.clone()])
+                    let team = group_with(owner, "PTC", [owner.clone()])
+                    new_plugin(owner, team, "notes", notes_files(), mac)?
+                    assert notes(owner, "add", "{\"body\":\"budget\"}").status == 200
+                    let pin = find(get("/api/plugins", owner).json, "git", "repo", "notes")
+                    assert text_or(pin, "group", "") == "PTC" && !you.0.is_empty()
+                    team
+                }
+            }
+        }
+        // As it was before.
+        std.sys.Fs.make_dir_all("${at}/kim")?
+        std.sys.Fs.rename("${at}/${team.0}/kim/notes", "${at}/kim/notes")?
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                tick(app)
+                assert home_faults(owner).is_empty() && notes_in(owner, "PTC", "list").text.contains("budget") && !std.sys.Fs.exists("${at}/kim/notes")?
+            }
+        }
+    }
+}
+
+/// Connects a Google account the way a browser does, and gives the page that it ends on.
+priv fn connect_google(token: str, email: str, access_token: str) -> str needs { http.App, http.ClientStubCtrl } {
+    let state = text_or(get("/api/oauth/google/start", token).json, "url", "").split("&state=")[1].split("&")[0].clone()
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":${quoted(access_token)},\"refresh_token\":\"again-${access_token}\",\"expires_in\":3600}")
+    http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":${quoted(email)}}")
+    get("/api/oauth/google/callback?code=x&state=${state}", "").text
+}
+
+priv fn gmail_widget(token: str) -> Reply needs { http.App, http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get("/gmail/v1/users/me/labels/INBOX", 200, "{\"messagesUnread\":0}")
+    post("/api/plugins/one/google/call", token, "{\"widget\":\"one/google:gmail\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}")
+}
+
+/// The `Authorization` of the last request to Google.
+priv fn last_bearer() -> str needs { http.ClientStubCtrl } {
+    let asked = http.ClientStubCtrl.requests()
+    asked[asked.len() - 1].headers.get("authorization") ?? ""
+}
+
+/// What the vault says about a person's Google account: whether it's connected, and which one it is.
+priv fn google_status(token: str) -> Vec<str> needs { http.App } {
+    ["${text_or(s, "plugin", "")} ${raw_at(s, "configured", "")} ${text_or(s, "account_label", "")}" for s in list_in(get("/api/vault/status", token).json, "secrets") if text_or(s, "kind", "") == "oauth"]
+}
+
+test "each person's Google account is only theirs, from connecting it to the Gmail widget" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let sam = join(owner, family, "admin", "sam@example.com")
+                let zoe = join(owner, family, "viewer", "zoe@example.com")
+                let team = group_with(owner, "PTC", [owner.clone(), sam.clone(), zoe.clone()])
+                add_starter(owner, team, "google", [], mac)?
+                assert home_faults(owner).is_empty()
+                assert post("/api/oauth/google/client", owner, "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}").status == 200
+
+                // Before anyone connects, it says what to do.
+                let first = gmail_widget(owner)
+                assert first.status == 400 && text_or(first.json, "fix", "") == "connect_google" && text_or(first.json, "error", "") == "Connect your Google account in Settings"
+                assert google_status(owner).contains("one/google false ")
+
+                assert connect_google(owner, "kim@gmail.com", "kims-token").contains("Google account connected")
+                assert gmail_widget(owner).text.contains("All read") && last_bearer() == "Bearer kims-token"
+                assert google_status(owner).contains("one/google true kim@gmail.com")
+
+                // The others are in the same group, and get nothing of it.
+                for other in [sam.clone(), zoe.clone()] {
+                    let asked = http.ClientStubCtrl.requests().len()
+                    let refused = gmail_widget(other)
+                    assert refused.status == 400 && text_or(refused.json, "fix", "") == "connect_google" && http.ClientStubCtrl.requests().len() == asked
+                    assert google_status(other).contains("one/google false ") && !get("/api/vault/status", other).text.contains("kim@gmail.com")
+                }
+
+                // Connecting their own changes nothing for the first.
+                let _ = connect_google(sam, "sam@gmail.com", "sams-token")
+                assert gmail_widget(sam).status == 200 && last_bearer() == "Bearer sams-token"
+                assert gmail_widget(owner).status == 200 && last_bearer() == "Bearer kims-token"
+                assert google_status(sam).contains("one/google true sam@gmail.com") && google_status(owner).contains("one/google true kim@gmail.com")
+
+                // An agent can use its person's account only where nobody else reads along.
+                let shared = agent_in(owner, id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Shared\"").json))
+                assert mcp_tool(shared, "one_google__search", "{\"query\":\"hi\"}").contains("Others can see this chat")
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let own = agent_in(owner, id_of(act(owner, "thing.new", alone, "\"type\":\"chat\",\"name\":\"Mine\"").json))
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_get("/gmail/v1/users/me/messages", 200, "{\"messages\":[]}")
+                assert mcp_tool(own, "one_google__search", "{\"query\":\"hi\"}") == "{\"messages\":[]}" && last_bearer() == "Bearer kims-token"
+
+                // Forgetting it is for the caller's own too.
+                assert send(.Delete, "/api/vault/secret", zoe, "{\"group\":\"PTC\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_OAUTH\"}").status == 404
+                assert send(.Delete, "/api/vault/secret", sam, "{\"group\":\"PTC\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_OAUTH\"}").status == 200
+                assert gmail_widget(sam).status == 400 && gmail_widget(owner).status == 200
+            }
+        }
+    }
+}
+
+/// Lets `tick` look for due automations again, as if a minute went by.
+priv fn next_minute(app: AppServer) needs { std.sys.Fs, std.sys.Clock } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    engine.with(|mut s: EngineState| { s.scheduled_at = 0 })
+}
+
+/// An automation as `one/automations` gives it.
+priv fn automation_named(token: str, id: str) -> std.json.Value needs { http.App } {
+    for a in list_in(object_of(raw_at(automations(token, "list", "").json, "result", "{}")), "automations") { if text_or(a, "id", "") == id { return a.clone() } }
+    object_of("{}")
+}
+
+/// Has an automation wait since `days` ago.
+priv fn wait_since(app: AppServer, key: str, days: i64) needs { Base } fails { Fault } {
+    app.with_core(|mut c: Core| {
+        let s = std.json.decode<AutomationState>(cell(c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(AUTOMATIONS), text(key)])?[0], 0)) ?? AutomationState {}
+        s.since = now_ms() / 1000 - days * 86_400
+        let _ = c.write("UPDATE plugin_kv SET value_json = ? WHERE owner = ? AND key = ?", [text(std.json.encode<AutomationState>(s)), text(AUTOMATIONS), text(key)])?
+    })?
+}
+
+test "a tick runs the automations that are due, as whoever turned them on" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                let you = group_with(owner, "You", [owner.clone()])
+                assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"notes\"}").status == 200
+                let files = open_notes()
+                files.push(("automations/daily.blood", "Automation { id: \"daily\", name: \"Daily\", schedule: \"0 8 * * *\", action: \"kim/notes:who\", enabled: false }"))
+                files.push(("automations/pushed.blood", "Automation { id: \"pushed\", name: \"Pushed\", event: \"repo.pushed\", action: \"kim/notes:heard\", enabled: false }"))
+                files.push(("automations/broken.blood", "Automation { id: \"broken\", name: \"Broken\", schedule: \"0 8 * * *\", action: \"kim/notes:nope\" }"))
+                let heard = "\"heard\" => { let _ = ctx.db_exec(\"INSERT INTO notes(body, by) VALUES(?, ?)\", \"[$${json_text(\"$${text_in(json_at(input, \"event\"))} $${text_in(json_at(json_at(input, \"payload\"), \"name\"))}\")},$${json_at(ctx.actor, \"name\")}]\")?; \"true\" },\n        \"log\" =>"
+                for f in mut files { if f.0 == "apps/notes/worker.blood" { f.1 = f.1.replace("\"who\" => ctx.actor.clone(),", "\"who\" => { let _ = ctx.db_exec(\"INSERT INTO notes(body, by) VALUES('daily', ?)\", \"[$${json_at(ctx.actor, \"name\")}]\")?; \"true\" },").replace("\"log\" =>", heard) } }
+                let pushed = push_files(owner, "notes", files)
+                assert post("/api/groups/${team.0}/plugins", owner, signed_pin("PTC", pushed.json, mac)?).status == 200
+                add_starter(owner, you, "automations", [], mac)?
+                tick(app)
+                assert home_faults(owner).is_empty()
+
+                let daily = "kim/notes:daily"
+                // It's off, so its time coming round does nothing.
+                assert int_at(automation_named(owner, daily), "next_at") == .Some(0)
+                assert automations(owner, "resume", daily).status == 200
+                let at = int_at(automation_named(owner, daily), "next_at") ?? 0
+                assert at > now_ms() / 1000 && at <= now_ms() / 1000 + 86_400
+                // Not yet.
+                next_minute(app)
+                tick(app)
+                assert notes_in(owner, "PTC", "list").text == "{\"result\":[]}"
+
+                // Three days went by with the server off. It runs once, and is planned again.
+                wait_since(app, "PTC ${daily}", 3)?
+                next_minute(app)
+                tick(app)
+                assert notes_in(owner, "PTC", "list").text == "{\"result\":[{\"body\":\"daily\",\"by\":\"kim\"}]}"
+                next_minute(app)
+                tick(app)
+                let ran = automation_named(owner, daily)
+                assert list_in(notes_in(owner, "PTC", "list").json, "result").len() == 1 && text_or(ran, "last_status", "") == "ok"
+                assert (int_at(ran, "last_at") ?? 0) > 0 && (int_at(ran, "next_at") ?? 0) > now_ms() / 1000
+
+                // One that doesn't work says so, and doesn't stop the others.
+                wait_since(app, "PTC kim/notes:broken", 3)?
+                next_minute(app)
+                tick(app)
+                let broken = automation_named(owner, "kim/notes:broken")
+                assert text_or(broken, "last_status", "") == "failed" && text_or(broken, "last_error", "").contains("no tool 'nope'")
+
+                // An event runs what waits for it, when it's about a Plugin of the group.
+                assert automations(owner, "resume", "kim/notes:pushed").status == 200
+                assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"elsewhere\"}").status == 200 && push_files(owner, "elsewhere", [("a.txt", "1")]).status == 200
+                assert push_files(owner, "notes", [("a.txt", "1")]).status == 200
+                tick(app)
+                tick(app)
+                let after = notes_in(owner, "PTC", "list").text
+                assert after.contains("repo.pushed notes") && !after.contains("elsewhere")
+
+                // Paused, it's quiet.
+                assert automations(owner, "pause", daily).status == 200
+                wait_since(app, "PTC ${daily}", 3)?
+                next_minute(app)
+                tick(app)
+                assert notes_in(owner, "PTC", "list").text == after
+
+                // It never runs as someone who left.
+                assert automations(owner, "resume", daily).status == 200
+                wait_since(app, "PTC ${daily}", 3)?
+                app.with_core(|mut c: Core| {
+                    let key = "PTC ${daily}"
+                    let s = std.json.decode<AutomationState>(cell(c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(AUTOMATIONS), text(key)])?[0], 0)) ?? AutomationState {}
+                    s.by = "gone"
+                    let _ = c.write("UPDATE plugin_kv SET value_json = ? WHERE owner = ? AND key = ?", [text(std.json.encode<AutomationState>(s)), text(AUTOMATIONS), text(key)])?
+                })?
+                next_minute(app)
+                tick(app)
+                assert notes_in(owner, "PTC", "list").text == after && text_or(automation_named(owner, daily), "last_error", "").contains("Turn it off and on again")
+            }
+        }
+    }
+}
+
+test "a schedule goes by the clocks of whoever turned it on" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let me = id_of(get("/api/auth/me", owner).json)
+                assert http.call(.Get, "/api/home", "X-UTC-Offset-Minutes: 600\r\nAuthorization: Bearer ${owner}\r\n").status == 200
+                let a = one.core.plugins.Owned {
+                    id: "one/x:daily", source: one.core.plugins.Source { group: "You", owner: "one", repo: "x", path: "automations/daily.blood", read_only: false },
+                    item: one.core.plugins.Automation { id: "daily", name: "Daily", schedule: "0 8 * * *", event: "", action: "one/x:go", enabled: true },
+                }
+                // 2026-12-25 at 00:00 UTC is 10:00 in Brisbane.
+                let since: i64 = 1_798_156_800
+                let (theirs, others) = app.with_core(|mut c: Core| -> (i64, i64) { (c.next_run(a, AutomationState { by: me.clone(), since }, 0)?, c.next_run(a, AutomationState { by: "someone", since }, 0)?) })?
+                assert theirs == since + 22 * 3600 && others == since + 8 * 3600
+            }
+        }
+    }
+}

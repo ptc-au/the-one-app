@@ -225,6 +225,8 @@ test "a request is told apart, and only the server can send one" {
 test "a reply has the server's form" {
     assert reply_body("d1", "ab", .Ok("[1]")) == "{\"device_id\":\"d1\",\"request_id\":\"ab\",\"ok\":true,\"result\":[1],\"error\":\"\"}"
     assert reply_body("d1", "ab", .Err(Failure { message: "say \"no\"" })) == "{\"device_id\":\"d1\",\"request_id\":\"ab\",\"ok\":false,\"result\":null,\"error\":\"say \\\"no\\\"\"}"
+    // What a helper says to do about it goes along.
+    assert reply_body("d1", "ab", .Err(Failure { message: "Allow Calendar", fix: "allow_calendar" })).ends_with("\"error\":\"Allow Calendar\",\"fix\":\"allow_calendar\"}")
 }
 
 /// A helper that answers every call with the line it got.

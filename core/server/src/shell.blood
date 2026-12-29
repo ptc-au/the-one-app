@@ -417,7 +417,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         } else { "" }
         // Only for what tells agents what to do, since that counts only while its signature does.
         let signature = if shape.is_signed { ",\"signature_note\":${quoted(c.signature_note(who, n)?)}" } else { "" }
-        let oauth = if n.type_id == one.core.store.SERVER_ENCRYPTED && text_or(config, "subtype", "") == OAUTH_SECRET { ",\"oauth\":${c.oauth_json(n, asked_at)?}" } else { "" }
+        let oauth = if n.type_id == one.core.store.SERVER_ENCRYPTED && text_or(config, "subtype", "") == OAUTH_SECRET { ",\"oauth\":${c.oauth_json(who, n, asked_at)?}" } else { "" }
         let shown_toml = shell_toml(n, config, is_secret)
         things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(shown_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"favorite\":${n.favorite}${place_attr}${kind}${content}${runtime}${screen}${device}${signature}${oauth}}")
         if shape.calls.contains("render") {

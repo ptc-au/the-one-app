@@ -90,18 +90,16 @@ func tell(_ kind: String, _ target: String, _ text: String) throws {
     while p.isRunning, Date.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
     if p.isRunning {
         p.terminate()
-        throw Refusal(automation() == OSStatus(errAEEventWouldRequireUserConsent)
-            ? "macOS is asking on the Mac's screen whether \(thisApp) may control Messages, to send. Click Allow there, then ask again."
-            : "Messages didn't answer within 30 seconds.")
+        throw automation() == OSStatus(errAEEventWouldRequireUserConsent) ? notAllowed : Refusal("Messages didn't answer within 30 seconds.")
     }
     guard p.terminationStatus != 0 else { return }
     let error = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    if error.contains("-1743") {
-        throw Refusal("macOS doesn't let \(thisApp) control Messages, to send: it's turned off on the Mac. To allow it, open System Settings → " +
-                      "Privacy & Security → Automation on the Mac (\(settings("Privacy_Automation"))) and, under \(thisApp), turn on Messages.")
-    }
+    if error.contains("-1743") { throw notAllowed }
     throw Refusal("Messages couldn't send it: \(error)")
 }
+
+/// macOS keeps this helper from sending with Messages.
+var notAllowed: Refusal { Refusal("Allow sending in Messages", fix: "allow_messages") }
 
 /// Checks whether this helper may control Messages, without showing a prompt.
 func automation() -> OSStatus {
@@ -150,10 +148,7 @@ final class ChatDB {
               sqlite3_exec(db, "SELECT 1 FROM message LIMIT 1", nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(db)
             db = nil
-            let app = Bundle.main.bundlePath
-            throw Refusal("Reading iMessages needs Full Disk Access for \(thisApp), which macOS never asks for, so it has to be turned on by hand. " +
-                          "On the Mac, open System Settings → Privacy & Security → Full Disk Access (\(settings("Privacy_AllFiles"))) and turn on \(thisApp); " +
-                          "if it isn't listed, click +, press Command-Shift-G, go to \(app) and click Open.")
+            throw Refusal("Allow Full Disk Access for iMessage", fix: "allow_full_disk_access")
         }
         // body(text, attributedBody): newer macOS versions leave `text` empty and keep it in `attributedBody`.
         sqlite3_create_function_v2(db, "body", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { ctx, _, args in

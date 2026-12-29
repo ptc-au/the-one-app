@@ -625,7 +625,7 @@ test "a message that got lost on its way goes again, and after three times the t
                 }
                 assert act(owner, "thread.send", chat, "\"text\":\"Next\"").status == 200
                 much_later(app)
-                assert shown_messages(owner, chat).contains("user: Go|system: Mac never started this. Check that `one device` runs there, then send it again.")
+                assert shown_messages(owner, chat).contains("user: Go|system: Mac never started this. Send it again.")
                 // The one after it isn't held up.
                 let next = commands_to(owner, mac)
                 assert next.len() == 1 && next[0].contains("\"Next\"")
@@ -656,7 +656,7 @@ test "a message that got lost on its way goes again, and after three times the t
                 assert act(owner, "thread.send", chat, "\"text\":\"Last\"").status == 200 && commands_to(owner, mac).len() == 1
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id); c.hub.enroll(mac.id); let _ = c.memory.connections.remove(mac.id); c.memory.handed.clear() })
                 much_later(app)
-                assert shown_messages(owner, chat).contains("Waiting for Mac to connect again")
+                assert shown_messages(owner, chat).contains("Mac is offline")
                 let line = connect_test_device(owner, mac.id, mac.key)?
                 assert opened_envelopes(owner, mac.id, line, mac.box_key)?.is_empty()
                 much_later(app)

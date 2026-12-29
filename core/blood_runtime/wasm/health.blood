@@ -5,6 +5,6 @@ namespace one.thing
 pub fn export_health(_n: u32) -> u32 {
     provide { Host, Imports } {
         let ctx = ThingCtx { actor: "null" }
-        try { health(mut ctx)?; 0 } catch { ThingError { message } => { give(message); 1 } }
+        try { health(mut ctx)?; 0 } catch { e => { give_error(e); 1 } }
     }
 }

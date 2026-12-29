@@ -10,6 +10,7 @@ priv layer FakeCore: WasmHost {
             "db.query" => "[{\"n\":41,\"asked\":$input_json}]",
             "db.exec" => "3",
             "log" => "null",
+            "call" => fail Refused { message: "$name isn't allowed", fix: "allow_calendar" },
             _ => fail Refused { message: "$name isn't allowed" },
         }
     }
@@ -43,6 +44,9 @@ test "Blood code runs and asks the host" {
         // The host's "no" reaches the code as an error, and the code passes it on.
         assert (try tool(m, "secret")) == .Err(.Failed { message: "secret.get isn't allowed" })
         assert (try tool(m, "nope")) == .Err(.Failed { message: "there is no tool 'nope'" })
+        // What the person can do about it goes along, from the host and from the code itself.
+        assert (try tool(m, "calendar")) == .Err(.Failed { message: "call isn't allowed", fix: "allow_calendar" })
+        assert (try tool(m, "sign_in")) == .Err(.Failed { message: "connect it first", fix: "connect_example" })
         assert (try m.call("nope", "")) == .Err(.NoFunction { name: "nope" })
     }
 }

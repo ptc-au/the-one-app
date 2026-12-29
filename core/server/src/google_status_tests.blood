@@ -45,7 +45,8 @@ test "the Shell sees how far connecting a Google account is, and none of its sec
                 http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
                 assert get("/api/oauth/google/callback?code=x&state=${url.split("&state=")[1].split("&")[0]}", "").status == 200
                 let connected = "{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":true,\"email\":\"kim@gmail.com\",\"redirect_uri\":${quoted(here)}}"
-                assert oauth_of(owner, id) == connected && oauth_of(sam, id) == connected
+                // Each person has their own account.
+                assert oauth_of(owner, id) == connected && oauth_of(sam, id) == "{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":false,\"email\":\"\",\"redirect_uri\":${quoted(here)}}"
                 assert keeps_secrets(owner) && keeps_secrets(sam)
 
                 // A made-up Host isn't offered as an address for Google. The server's own is.

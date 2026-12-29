@@ -7,7 +7,9 @@ priv fn json_ok(text: str) -> http.Response { http.Response.text(200, text.clone
 priv fn done() -> http.Response { json_ok("{\"ok\":true}") }
 
 priv fn fault_response(f: Fault) -> http.Response {
-    http.Response.text(f.status, "{\"ok\":false,\"error\":${quoted(f.message)}}").with_content_type("application/json")
+    let code = if f.code.is_empty() { "" } else { ",\"code\":${quoted(f.code)}" }
+    let fix = if f.fix.is_empty() { "" } else { ",\"fix\":${quoted(f.fix)}" }
+    http.Response.text(f.status, "{\"ok\":false,\"error\":${quoted(f.message)}${code}${fix}}").with_content_type("application/json")
 }
 
 /// The body as a JSON object. An empty body is an empty object.

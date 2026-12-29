@@ -164,7 +164,7 @@ priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.co
 priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base, http.Client } fails { one.core.plugin_host.HostError } {
     try {
         let .Some(o) = with_lock(core, |mut c: Core| -> Option<OpenedSecret> { c.open_handle(scope, handle)? })? else { return .None }
-        let value = if o.schema == OAUTH_SECRET { access_token_of(core, o.thing_id)? } else { o.value.clone() }
+        let value = if o.schema == OAUTH_SECRET { access_token_of(core, scope, o.thing_id)? } else { o.value.clone() }
         .Some(one.core.plugin_host.SecretGrant { value, allow: o.allow.clone() })
     } catch { f => fail host_error(f) }
 }
@@ -360,6 +360,7 @@ priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys
 }
 
 priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    one.core.plugin_host.need_own_file(sql) catch { e => fail plugin_fault(e) }
     let params = sql_params(params_json)?
     try {
         let db = open_db(path)?

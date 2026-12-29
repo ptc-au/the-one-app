@@ -17,6 +17,11 @@ pub fn Core.viewer(mut c: Core, req: http.Request) -> Viewer needs { Base } fail
 
 pub fn Core.viewer_of(mut c: Core, who: Who) -> Viewer needs { Base } fails { Fault } {
     need_person(who)?
+    c.look_as(who)?
+}
+
+/// The same for a person or an agent. An agent has the groups of its person, and is never an admin.
+pub fn Core.look_as(mut c: Core, who: Who) -> Viewer needs { Base } fails { Fault } {
     let is_owner = c.is_network_owner(who.caller)?
     Viewer { user: try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }, found: c.pins_of(who.user_id, !is_owner)?, is_owner, data_dir: c.cfg.data_dir.clone(), who: who.clone() }
 }
@@ -51,7 +56,7 @@ pub fn PluginEngine.evaluate(e: PluginEngine, v: Viewer, preview: Option<one.cor
 pub fn PluginEngine.faults_in(e: PluginEngine, found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)>) -> Vec<one.core.plugins.WorkspaceFault> {
     let wrong = e.with(|mut s: EngineState| -> Vec<one.core.plugins.WorkspaceFault> {
         let out: Vec<one.core.plugins.WorkspaceFault> = []
-        for (pin, _) in found { if s.running.get_view(plugin_key_of(pin)) is .Some(p) && p.fault is .Some(f) && f.group == pin.group { out.push(f.clone()) } }
+        for (pin, _) in found { if s.running.get_view(run_key_of(pin)) is .Some(p) && p.fault is .Some(f) { out.push(f.clone()) } }
         out
     })
     wrong.clone()
@@ -59,7 +64,11 @@ pub fn PluginEngine.faults_in(e: PluginEngine, found: Vec<(one.core.federation.P
 
 /// `GET /api/home`: the caller's `HomePayload`.
 priv fn home(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
-    let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
+    let v = app.with_core(|mut c: Core| -> Viewer {
+        let v = c.viewer(req)?
+        if app.asked_offset is .Some(minutes) { c.keep_offset(v.user.id, minutes)? }
+        v
+    })?
     json_ok(payload_of(app, v)?)
 }
 
@@ -69,10 +78,13 @@ priv fn payload_of(app: AppServer, v: Viewer) -> str needs { Hosted } fails { Fa
     engine.evaluate(v, .None)?.home_json()
 }
 
-/// `POST /api/home/edit` with `{ group, edit }` or `{ group, edits }`: changes the Home Screen of a group, or the caller's own
+/// `POST /api/home/edit` with `{ group, edit, revision }` or `{ group, edits, revision }`: changes the Home Screen of a group, or the caller's own
 /// without a `group`, and gives the new `HomePayload`. `edit` is a `HomeEdit`, such as `{"SetDock":{"ids":["<owner>/<repo>"]}}`, and
 /// `edits` a list of them, done in order: all of them or none. It's one commit in the repo that has the `home.blood`, signed by
 /// this server for the owner who asked.
+///
+/// `revision` is that of the `HomePayload` that the caller changed. When there is a newer one, an edit could hit another page than the
+/// one they saw, so nothing changes, and the answer is a 409 with the `code` `stale_home` and the new payload in `home`.
 priv fn change_home(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
     let body = body_object(req)?
     let group = text_or(body, "group", one.core.federation.YOU)
@@ -83,7 +95,11 @@ priv fn change_home(app: AppServer, req: http.Request) -> http.Response needs { 
         let turn = take_repo_turn(app)
         defer end_repo_turn(move turn)
         let (v, keys) = app.with_core(|mut c: Core| -> (Viewer, RepoKeys) { (c.viewer(req)?, c.memory.repo_keys.clone()) })?
-        let homes = [h.source.clone() for h in engine.evaluate(v, .None)?.homes if h.source.group == group]
+        let seen = engine.evaluate(v, .None)?
+        if maybe_text_at(body, "revision")? is .Some(was) && was != seen.revision {
+            return http.Response.text(409, "{\"ok\":false,\"error\":\"Your Home changed since you opened it. Try again.\",\"code\":\"stale_home\",\"home\":${seen.home_json()}}").with_content_type("application/json")
+        }
+        let homes = [h.source.clone() for h in seen.homes if h.source.group == group]
         if homes.is_empty() { fail not_found("'${group}' has no Home Screen to change") }
         let at = homes[0].clone()
         if at.read_only { fail forbidden("only an admin of '${group}' can change its Home Screen") }
@@ -168,8 +184,10 @@ priv fn signed_in_group(found: Vec<(one.core.federation.PluginPin, one.core.stor
 pub fn Core.pushed(mut c: Core, who: Who, repo: one.core.store.Repo, event: one.core.repos.RepoEvent, action: str) needs { Base } fails { Fault } {
     if event.branch == repo.default_branch { c.keep_head(repo, event.commit_sha)? }
     c.audit(who.caller, action, repo.id)?
-    c.memory.events.push(one.core.plugin_host.Event { name: "repo.pushed", payload_json: pushed_json(event), scope: scope_of(who.caller, "", "") })
+    c.memory.events.push(one.core.plugin_host.Event { name: PUSHED.clone(), payload_json: pushed_json(event), scope: scope_of(who.caller, "", "") })
 }
+
+priv const PUSHED: str = "repo.pushed"
 
 /// Has a group use the commit of `event`, signed by this server.
 pub fn Core.move_pin(mut c: Core, group: str, repo: one.core.store.Repo, event: one.core.repos.RepoEvent) needs { Base } fails { Fault } {
@@ -202,9 +220,9 @@ pub fn PluginEngine.plugin_row(
 ) -> str needs { one.core.repos.Git } {
     let info = e.info(v.found, v.data_dir, pin) catch { _ => one.core.plugins.PluginInfo { id: plugin_key_of(pin), name: pin.repo.clone(), icon: "", hosts: [] } }
     let mine = [f.clone() for f in w.faults if f.group == pin.group && f.owner == pin.owner && f.repo == pin.repo]
-    let now = e.revision(plugin_key_of(pin))
+    let now = e.revision(run_key_of(pin))
     // What a Plugin logs can be about anyone who used it.
-    let logs = e.with(|mut s: EngineState| -> Vec<str> { if v.is_owner && s.running.get_view(plugin_key_of(pin)) is .Some(p) { p.logs.clone() } else { [] } })
+    let logs = e.with(|mut s: EngineState| -> Vec<str> { if v.is_owner && s.running.get_view(run_key_of(pin)) is .Some(p) { p.logs.clone() } else { [] } })
     let state = if !pin.signed { "unsigned" } else if mine.any({ f => f.error == one.core.federation.UPDATE_READY }) { "update_ready" } else { "signed" }
     let has_home = w.homes.any({ h => h.source.group == pin.group && h.source.owner == pin.owner && h.source.repo == pin.repo })
     std.json.encode<PluginRow>(PluginRow {
@@ -260,7 +278,7 @@ priv fn preview_plugin(app: AppServer, req: http.Request) -> http.Response needs
                 let cache = repo_cache(v.data_dir, repo.owner, repo.name)
                 let _ = one.core.repos.fetch(spec_of(repo)?, cache)?
                 one.core.repos.head_of(cache, branch)?
-            } catch { Fault { status, message } => fail Fault { status, message }, e => fail repo_fault(e) }
+            } catch { Fault { status, message, code, fix } => fail Fault { status, message, code, fix }, e => fail repo_fault(e) }
         }
     }
     let look = one.core.federation.Preview { group: group.clone(), owner: pin.owner.clone(), repo: pin.repo.clone(), branch: branch.clone(), commit_sha: head.sha.clone(), tree_sha: head.tree_sha.clone() }
@@ -268,7 +286,7 @@ priv fn preview_plugin(app: AppServer, req: http.Request) -> http.Response needs
     // Those of the commit that is pinned now say nothing about this one.
     w.faults.retain({ f => !(f.group == group && f.owner == pin.owner && f.repo == pin.repo && engine.faults_in(v.found).contains(f)) })
     let as_pin = one.core.federation.PluginPin { branch, commit_sha: head.sha.clone(), tree_sha: head.tree_sha.clone(), signer: "", signature: "", signed: false, ..pin.clone() }
-    if (try prepare(engine, things, tools, v.data_dir, as_pin, repo)) is .Err(f) && !w.faults.any({ o => o.path == f.path && o.repo == f.repo && o.owner == f.owner }) { w.faults.push(f.clone()) }
+    if (try prepare(engine, things, tools, v.data_dir, "", as_pin, repo)) is .Err(f) && !w.faults.any({ o => o.path == f.path && o.repo == f.repo && o.owner == f.owner }) { w.faults.push(f.clone()) }
     json_ok("{\"preview\":true,\"group\":${quoted(group)},\"owner\":${quoted(pin.owner)},\"repo\":${quoted(pin.repo)},\"branch\":${quoted(as_pin.branch)},\"commit\":${quoted(head.sha)},\"base\":${quoted(pin.commit_sha)},\"home\":${w.home_json()}}")
 }
 
@@ -355,7 +373,7 @@ priv fn merge_plugin(app: AppServer, req: http.Request) -> http.Response needs {
                 let pr = one.core.repos.PullRequest { number: text_or(body, "number", branch), branch: branch.clone(), base: repo.default_branch.clone(), title: text_or(body, "title", branch), head_sha: reviewed.clone(), status: "open" }
                 let event = one.core.repos.merge_pr(spec, cache, pr, user.name, user.email)?.1
                 (event, before, one.core.repos.is_merge_of(cache, event.commit_sha, before, reviewed)?)
-            } catch { Fault { status, message } => fail Fault { status, message }, e => fail repo_fault(e) }
+            } catch { Fault { status, message, code, fix } => fail Fault { status, message, code, fix }, e => fail repo_fault(e) }
         }
         app.with_core(|mut c: Core| -> str {
             c.pushed(who, repo, event, "plugin.merge")?
@@ -374,48 +392,85 @@ priv fn merge_plugin(app: AppServer, req: http.Request) -> http.Response needs {
 
 // --- Calls ---
 
-/// `POST /api/plugins/<owner>/<repo>/call` with `{ app, method, input }` or `{ widget, method, input }`: runs a tool of an app, or
-/// `widget` or `press` of a widget. `app` and `widget` are ids. A widget gets the time from here. `ui_open`, `ui_draw` and `ui_on`
-/// are for the screen of an app; see `AppServer.run_screen`.
+/// `POST /api/plugins/<owner>/<repo>/call` with `{ group, app, method, input }` or `{ group, widget, method, input }`: runs a tool of an
+/// app, or `widget` or `press` of a widget. `app` and `widget` are ids. `group` is the name of the group whose data it's about, as in the
+/// `from_group` of a tile. Without one it's `You`, or else the caller's first group that has the Plugin. A widget gets the time from
+/// here. `ui_open`, `ui_draw` and `ui_on` are for the screen of an app; see `run_screen`.
 priv fn call_plugin(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     let body = body_object(req)?
     let key = "${req.param(0) ?? ""}/${req.param(1) ?? ""}"
-    let (app_id, widget_id, method) = (text_or(body, "app", ""), text_or(body, "widget", ""), need_text(body, "method")?)
+    let (app_id, widget_id) = (text_or(body, "app", ""), text_or(body, "widget", ""))
     if app_id.is_empty() == widget_id.is_empty() { fail bad_request("give the id of an 'app' or of a 'widget'") }
+    if !raw_at(body, "input", "{}").starts_with("{") { fail bad_request("'input' must be an object") }
     let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
-    json_ok("{\"result\":${call_in_plugin(app, v, key, app_id, widget_id, method, object_of(raw_at(body, "input", "{}")))?}}")
+    let call = PluginCall { key, group: maybe_text_at(body, "group")? ?? "", app_id, widget_id, method: need_text(body, "method")?, input: object_of(raw_at(body, "input", "{}")) }
+    json_ok("{\"result\":${call_in_plugin(app, v, call)?}}")
 }
 
-/// Runs a tool of the app `app_id` of a Plugin, or `widget` or `press` of the widget `widget_id`, and gives what it says as JSON.
-priv fn call_in_plugin(app: AppServer, v: Viewer, key: str, app_id: str, widget_id: str, method: str, given: std.json.Value) -> str needs { Hosted } fails { Fault } {
-    let mine = [p.group.clone() for (p, _) in v.found if p.signed && plugin_key_of(p) == key]
-    if mine.is_empty() { fail not_found("none of your groups has the Plugin ${key}") }
+/// A call to the code of a Plugin: a tool of the app `app_id`, `widget` or `press` of the widget `widget_id`, or a tool of `worker`,
+/// which is the path of any of its workers.
+priv struct PluginCall {
+    /// `<owner>/<repo>`.
+    key: str,
+    /// The name of the group whose copy of the Plugin it's for, or `""` for `You` or else the first that has it.
+    group: str = "",
+    app_id: str = "",
+    widget_id: str = "",
+    worker: str = "",
+    method: str,
+    input: std.json.Value,
+    /// Whether an automation makes it.
+    is_automation: bool = false,
+}
+
+/// The signed pin of a Plugin in one of the groups of `v`.
+priv fn pin_in(v: Viewer, key: str, group: str) -> one.core.federation.PluginPin fails { Fault } {
+    let mine = [p.clone() for (p, _) in v.found if p.signed && plugin_key_of(p) == key && (group.is_empty() || p.group == group)]
+    if mine.is_empty() { fail not_found(if group.is_empty() { "none of your groups has the Plugin ${key}" } else { "you have no group '${group}' with the Plugin ${key}" }) }
+    for p in mine { if p.group == one.core.federation.YOU { return p.clone() } }
+    mine[0].clone()
+}
+
+/// Makes a call, and gives what the code says as JSON.
+priv fn call_in_plugin(app: AppServer, v: Viewer, call: PluginCall) -> str needs { Hosted } fails { Fault } {
+    let run_key = run_key_of(pin_in(v, call.key, call.group)?)
     {
         let engine = engine_of(app.core)
         defer PluginEngine.release(move engine)
-        if engine.with(|mut s: EngineState| -> bool { s.is_stale || s.running.get_view(key) is .None }) { refresh_plugins(app) }
+        if engine.with(|mut s: EngineState| -> bool { s.is_stale || s.running.get_view(run_key) is .None }) { refresh_plugins(app) }
     }
-    call_running(app, v, key, app_id, widget_id, method, given, false)?
+    call_running(app, v, call)?
 }
 
-/// The same, with the commit that runs now. An automation is run from inside another Plugin's call, where waiting for a new
-/// commit of that Plugin would never end.
-priv fn call_running(app: AppServer, v: Viewer, key: str, app_id: str, widget_id: str, method: str, given: std.json.Value, is_automation: bool) -> str needs { Hosted } fails { Fault } {
-    let mine = [p.group.clone() for (p, _) in v.found if p.signed && plugin_key_of(p) == key]
+/// What `v` can use of the commit that runs, which can be older than the newest one when that doesn't work.
+priv fn usable_by(v: Viewer, now: Revision) -> one.core.plugins.EvaluatedWorkspace {
+    one.core.plugins.evaluate_as(view_of(v, now), v.authority([now.pin.clone()], .None))
+}
+
+priv fn view_of(v: Viewer, now: Revision) -> one.core.federation.FederatedView {
+    one.core.federation.FederatedView { user_id: v.who.user_id.clone(), groups: [p.group.clone() for (p, _) in v.found], files: now.files.clone(), faults: [], revision: "" }
+}
+
+/// The same as `call_in_plugin`, with the commit that runs now. An automation can be run from inside another Plugin's call, where
+/// waiting for a new commit of that Plugin would never end.
+priv fn call_running(app: AppServer, v: Viewer, call: PluginCall) -> str needs { Hosted } fails { Fault } {
+    let PluginCall { key, app_id, widget_id, method, is_automation, .. } = call.clone()
+    let pin = pin_in(v, key, call.group)?
+    let run_key = run_key_of(pin)
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
-    let .Some((group_id, now, scope)) = engine.enter(key) else {
-        let why = engine.faults_in(v.found)
-        fail Fault { status: 503, message: if why.is_empty() { "${key} has the data of another group, so it doesn't run for yours" } else { "${key} doesn't run: ${why[0].error}" } }
+    let .Some((group_id, now, scope)) = engine.enter(run_key) else {
+        let why = [f.error.clone() for f in engine.faults_in(v.found) if f.group == pin.group && f.owner == pin.owner && f.repo == pin.repo]
+        fail Fault { status: 503, message: if why.is_empty() { "${key} isn't running yet. Try again in a moment" } else { "${key} doesn't run: ${why[0]}" } }
     }
-    defer engine.leave(key)
-    if !mine.contains(now.pin.group) { fail conflict("${key} has the data of another group, so it doesn't run for yours") }
-    // By what runs, which can be older than the newest commit when that one doesn't work.
-    let view = one.core.federation.FederatedView { user_id: v.who.user_id.clone(), groups: [p.group.clone() for (p, _) in v.found], files: now.files.clone(), faults: [], revision: "" }
-    let w = one.core.plugins.evaluate_as(view, v.authority([now.pin.clone()], .None))
-    let input = given.clone()
+    defer engine.leave(run_key)
+    let w = usable_by(v, now)
+    let input = call.input.clone()
     let (path, screen) = ("", "")
-    if !widget_id.is_empty() {
+    if !call.worker.is_empty() {
+        path = call.worker.clone()
+        if !has_worker(w, path) { fail forbidden("you can't use '${method}' of ${key}") }
+    } else if !widget_id.is_empty() {
         for x in w.widgets { if x.id == widget_id { path = x.item.entry.clone() } }
         if path.is_empty() { fail not_found("${key} has no widget '${widget_id}'") }
         if method != "widget" && method != "press" { fail bad_request("a widget only has 'widget' and 'press'") }
@@ -423,17 +478,20 @@ priv fn call_running(app: AppServer, v: Viewer, key: str, app_id: str, widget_id
     } else {
         for a in w.apps { if a.id == app_id { path = a.item.app.worker.clone(); screen = a.item.app.entry.clone() } }
         if path.is_empty() && screen.is_empty() {
-            for a in one.core.plugins.evaluate_as(view, one.core.plugins.Authority.of_compiler()).apps { if a.id == app_id { fail forbidden(who_may_use(a.item.app, now.pin.group)) } }
+            for a in one.core.plugins.evaluate_as(view_of(v, now), one.core.plugins.Authority.of_compiler()).apps { if a.id == app_id { fail forbidden(who_may_use(a.item.app, now.pin.group)) } }
             fail not_found("${key} has no app '${app_id}' with tools")
         }
     }
     let tools = module_in(scope, path)
     if !app_id.is_empty() && (method == "ui_open" || method == "ui_draw" || method == "ui_on") {
         let .Some(drawn) = screen_in(scope, screen) else { fail not_found("the app '${app_id}' has no screen that can be shown here") }
-        return run_screen(drawn, method, input, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, is_automation) })?
+        return run_screen(drawn, method, input, { why => engine.log(run_key, "${screen}: ${why}") }, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, is_automation) })?
     }
     app.run_tool(tools, v, group_id, now, method, input.encode(), is_automation)?
 }
+
+/// Whether the code at `path` belongs to an app or a widget that this person can use.
+priv fn has_worker(w: one.core.plugins.EvaluatedWorkspace, path: str) -> bool { w.apps.any({ a => a.item.app.worker == path }) || w.widgets.any({ x => x.item.entry == path }) }
 
 /// What someone reads who can't use this app.
 priv fn who_may_use(app: one.core.plugins.App, group: str) -> str {
@@ -447,7 +505,9 @@ priv fn who_may_use(app: one.core.plugins.App, group: str) -> str {
 priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, is_automation: bool) -> str needs { Hosted } fails { Fault } {
     let .Some(module) = tools else { fail not_found("nothing runs for '${method}' in ${plugin_key_of(now.pin)}") }
     // Members can change what's in a Plugin, and what only admins may do is up to its code.
-    let actor = "{\"id\":${quoted(v.user.id)},\"kind\":\"user\",\"user\":${quoted(v.user.id)},\"name\":${quoted(v.user.name)},\"role\":${quoted(if v.is_owner { "admin" } else { "editor" })},\"thread_id\":\"\"}"
+    // An agent has the id of its thread, so that what it does isn't taken for what its person did.
+    let (id, kind, thread_id) = match v.who.caller { .Agent { thread_id, .. } => (thread_id.clone(), "agent", thread_id.clone()), _ => (v.user.id.clone(), "user", "") }
+    let actor = "{\"id\":${quoted(id)},\"kind\":${quoted(kind)},\"user\":${quoted(v.user.id)},\"name\":${quoted(v.user.name)},\"role\":${quoted(if v.is_owner { "admin" } else { "editor" })},\"thread_id\":${quoted(thread_id)},\"now\":${quoted(local_time(app.utc_offset_minutes()))}}"
     app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), is_automation)?
 }
 
@@ -458,7 +518,10 @@ priv const MAX_SCREEN_CALLS: u64 = 20
 ///
 /// `ui_on` also runs the tools that the screen asks for, with `ask`, and gives it what they said. Its answer is
 /// `{ state, calls, node }`, where `node` is the new tree. `calls` has only what is left after `MAX_SCREEN_CALLS`, for the client to run.
-priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.json.Value, ask: |str, str| -> Result<str, Fault>) -> str needs { one.core.wasm_host.Wasm } fails { Fault } {
+///
+/// The client keeps the state, so after an update of the Plugin it can have one that the new screen can't read. Then the `code` is
+/// `stale_screen`, and the client opens the screen again. `note` gets the reason, which is only for whoever wrote the screen.
+priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.json.Value, note: |str|, ask: |str, str| -> Result<str, Fault>) -> str needs { one.core.wasm_host.Wasm } fails { Fault } {
     try {
         if method == "ui_open" { return screen.ui_open(input.encode())? }
         if method == "ui_draw" { return screen.ui_draw(input.encode())? }
@@ -480,12 +543,18 @@ priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.js
             }
         }
         "{\"state\":${state},\"calls\":${std.json.encode<Vec<one.core.wasm_host.UiCall>>(left)},\"node\":${screen.ui_draw(state)?}}"
-    } catch { e => fail wasm_fault(e) }
+    } catch {
+        one.core.wasm_host.WasmError.Failed { message, .. } => {
+            note(message)
+            fail Fault { status: 409, message: "This app was updated. Open it again.", code: "stale_screen" }
+        },
+        e => fail wasm_fault(e),
+    }
 }
 
 /// What the code itself says is for whoever called it.
 priv fn wasm_fault(e: one.core.wasm_host.WasmError) -> Fault {
-    match e { .Failed { message } => bad_request(message), _ => Fault { status: 502, message: e.message() } }
+    match e { .Failed { message, fix } => Fault { status: 400, message: message.clone(), fix: fix.clone() }, _ => Fault { status: 502, message: e.message() } }
 }
 
 priv fn screen_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> Option<one.core.wasm_host.Module> {
@@ -497,7 +566,7 @@ priv fn module_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> O
 
 /// Runs one function of a Plugin's code, which can reach what `now` lets it.
 priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, is_automation: bool) -> str needs { Hosted } fails { Fault } {
-    let call = WorkerCall { key: plugin_key_of(now.pin), group_id: group_id.clone(), hosts: now.hosts.clone(), helpers: now.helpers.clone(), db: now.db.clone(), viewer: viewer.clone(), is_automation }
+    let call = WorkerCall { viewer: viewer.clone(), is_automation, ..Revision.worker_call(now, group_id) }
     provide { PluginHost(app, call) } {
         try { module.call(function, input)? } catch { e => fail wasm_fault(e) }
     }
@@ -514,6 +583,12 @@ priv fn two_digits(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
 // --- For anyone ---
 
+/// What someone who isn't signed in could use of a commit that runs, by who signed it for its group now.
+priv fn open_to_all(now: Revision, pins: Vec<one.core.federation.PluginPin>) -> one.core.plugins.EvaluatedWorkspace {
+    let view = one.core.federation.FederatedView { user_id: "", groups: [], files: now.files.clone(), faults: [], revision: "" }
+    one.core.plugins.evaluate_as(view, one.core.plugins.Authority.of([p.clone() for p in pins if run_key_of(p) == run_key_of(now.pin) && p.commit_sha == now.pin.commit_sha], .None, [], is_admins))
+}
+
 /// `GET /p/<owner>/<repo>/<app>`: a `.Public` app, without signing in. It takes a server that was started with `--allow-public`,
 /// and a commit that the device of a network owner signed.
 priv fn public_app(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
@@ -524,17 +599,24 @@ priv fn public_app(app: AppServer, req: http.Request) -> http.Response needs { H
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
-    let .Some((group_id, now, scope)) = engine.enter(key) else { fail nothing }
-    defer engine.leave(key)
-    // Asks again who signed, as their device may be gone since it started to run.
-    let pins = app.with_core(|mut c: Core| -> Vec<one.core.federation.PluginPin> { [a.pin.clone() for a in c.attached_plugins()? if a.group_id == group_id && plugin_key_of(a.pin) == key] })?
-    let view = one.core.federation.FederatedView { user_id: "", groups: [], files: now.files.clone(), faults: [], revision: "" }
-    let w = one.core.plugins.evaluate_as(view, one.core.plugins.Authority.of([p.clone() for p in pins if p.commit_sha == now.pin.commit_sha], .None, [], is_admins))
     let full = if id == name { key.clone() } else { "${key}:${id}" }
-    let asked = [a.item.clone() for a in w.apps if a.id == full && a.item.app.access == one.core.plugins.Access.Public]
+    // Asks again who signed, as their device may be gone since it started to run.
+    let pins = app.with_core(|mut c: Core| -> Vec<one.core.federation.PluginPin> { [a.pin.clone() for a in c.attached_plugins()? if plugin_key_of(a.pin) == key] })?
+    // The address has no group in it, so it's that of the first group by name where the app is public.
+    let running = engine.with(|mut s: EngineState| -> Vec<Revision> { [r.clone() for p in s.running.values_view() if p.now is .Some(r) && plugin_key_of(r.pin) == key] })
+    running.sort_by({ (a: Revision, b: Revision) -> std.Ordering => a.pin.group.cmp(b.pin.group) })
+    let (run_key, is_there) = ("", false)
+    for now in running {
+        let w = open_to_all(now, pins)
+        if w.public_apps().any({ a => a.id == full }) { run_key = run_key_of(now.pin); break }
+        if w.apps.any({ a => a.id == full && a.item.app.access == one.core.plugins.Access.Public }) { is_there = true }
+    }
+    if run_key.is_empty() { fail if is_there { forbidden("an admin has to sign this version first") } else { nothing } }
+    let .Some((group_id, now, scope)) = engine.enter(run_key) else { fail nothing }
+    defer engine.leave(run_key)
+    let asked = [a.item.app.clone() for a in open_to_all(now, pins).public_apps() if a.id == full]
     if asked.is_empty() { fail nothing }
-    if !w.public_apps().any({ a => a.id == full }) { fail forbidden("an admin has to sign this version first") }
-    let found = asked[0].app.clone()
+    let found = asked[0].clone()
     if found.kind == .Url { return http.Response.empty(302).with_header("Location", found.url) }
 
     let base = "/p/${key}/${id}"

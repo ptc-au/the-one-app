@@ -138,7 +138,7 @@ pub fn Core.seed_set(
         if type_id == one.core.store.SERVER_ENCRYPTED && (bool_at(config, "generate") ?? false) {
             let secret = one.core.crypto.random_hex(32)
             try { c.store.put_server_secret(c.key, n.id, text_or(config, "subtype", "api-key"), std.bytes.of_str(secret), allow_rules_in(config, "allow")?)? } catch {
-                Fault { status, message } => fail Fault { status, message },
+                Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
                 e => fail store_fault(e),
             }
         }

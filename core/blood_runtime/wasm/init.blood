@@ -5,6 +5,6 @@ namespace one.thing
 pub fn export_init(_n: u32) -> u32 {
     provide { Host, Imports } {
         let ctx = ThingCtx { actor: "null" }
-        try { init(mut ctx)?; 0 } catch { ThingError { message } => { give(message); 1 } }
+        try { init(mut ctx)?; 0 } catch { e => { give_error(e); 1 } }
     }
 }

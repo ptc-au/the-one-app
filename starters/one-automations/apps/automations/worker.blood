@@ -4,9 +4,9 @@
 pub fn tools() -> str {
     r#"[
         {"name": "list", "description": "The automations of the Group: when each one runs, what it does, whether it's on, and how it went last time.", "input_schema": {"type": "object", "properties": {}}},
-        {"name": "pause", "description": "Stop an automation from running until someone resumes it.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
-        {"name": "resume", "description": "Let a paused automation run again. It doesn't make up for the times it missed.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
-        {"name": "run", "description": "Run an automation now, once. This does what it does for real, even when it's paused.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+        {"name": "pause", "description": "Stop an automation from running until someone resumes it.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "group": {"type": "string", "description": "The Group it's in, when two have one with the same id."}}}},
+        {"name": "resume", "description": "Let a paused automation run again, as the person who asks. It doesn't make up for the times it missed.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "group": {"type": "string"}}}},
+        {"name": "run", "description": "Run an automation now, once. This does what it does for real, even when it's paused.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "group": {"type": "string"}}}}
     ]"#
 }
 
@@ -16,9 +16,11 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
         "pause" | "resume" | "run" => {
             let id = text_in(json_at(input, "id"))
             if id.is_empty() { fail ThingError { message: "Say which automation, by its `id`." } }
-            if !automations(mut ctx)?.any({ a => a.id == id }) { fail ThingError { message: "There is no automation '$id'." } }
-            let _ = ctx.call("automations", method, "{\"id\":${json_text(id)}}")?
-            for a in automations(mut ctx)? { if a.id == id { return "{\"automation\":${std.json.encode<Automation>(a)}}" } }
+            let group = text_in(json_at(input, "group"))
+            let found = [a.clone() for a in automations(mut ctx)? if a.id == id && (group.is_empty() || a.group == group)]
+            if found.is_empty() { fail ThingError { message: "There is no automation '$id'." } }
+            let _ = ctx.call("automations", method, "{\"id\":${json_text(id)},\"group\":${json_text(found[0].group)}}")?
+            for a in automations(mut ctx)? { if a.id == id && a.group == found[0].group { return "{\"automation\":${std.json.encode<Automation>(a)}}" } }
             "{\"automation\":null}"
         },
         _ => fail ThingError { message: "Automations has no tool '$method'." },
@@ -29,6 +31,7 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
 @derive(std.Json)
 struct Automation {
     id: str,
+    group: str,
     name: str,
     schedule: str = "",
     event: str = "",
@@ -36,6 +39,8 @@ struct Automation {
     enabled: bool = true,
     next_at: i64 = 0,
     last_at: i64 = 0,
+    /// `ok` or `failed`, or `""` when it never ran.
+    last_status: str = "",
     /// Why it didn't work last time.
     last_error: str = "",
     /// When it runs, in words. This one is from here.

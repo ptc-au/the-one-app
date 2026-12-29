@@ -57,7 +57,7 @@ pub fn discover_manifest(root: str) -> Discovery needs { std.sys.Fs } fails { Ho
     } catch {
         std.sys.IoError { .. } => fail HostError.failed("can't read ${file}"),
         std.Malformed { .. } => fail HostError.invalid("manifest.toml is not UTF-8 text"),
-        HostError { kind, message } => fail HostError { kind, message },
+        HostError { kind, message, fix } => fail HostError { kind, message, fix },
     }
     let doc = try { toml.parse(text)? } catch {
         toml.Error { line, col, msg, .. } => fail HostError.invalid("manifest.toml line ${line}, column ${col}: ${msg}"),

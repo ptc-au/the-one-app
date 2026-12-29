@@ -3,8 +3,7 @@ import EventKit
 import Foundation
 
 let access = Permission(
-    "have full access to your calendars", pane: "Calendars", anchor: "Privacy_Calendars",
-    allow: "set \(thisApp) to Full Access",
+    "Calendar", fix: "allow_calendar",
     access: {
         switch EKEventStore.authorizationStatus(for: .event) {
         case .fullAccess: .allowed
@@ -12,9 +11,9 @@ let access = Permission(
         default: .denied
         }
     },
-    request: { answered in
+    request: {
         let store = EKEventStore()
-        store.requestFullAccessToEvents { _, _ in withExtendedLifetime(store) { answered() } }
+        store.requestFullAccessToEvents { _, _ in withExtendedLifetime(store) {} }
     })
 
 serve([

@@ -72,10 +72,10 @@ priv fn call_mcp_tool(app: AppServer, who: Who, params: std.json.Value) -> str n
 /// tool's schema can come from anywhere. Whoever runs the tool still checks its input.
 priv fn plain_schema(json: str) -> std.json.Value { merge_objects(object_of(json), object_of("{\"type\":\"object\",\"oneOf\":null,\"anyOf\":null,\"allOf\":null}")) }
 
-/// The tool's schema with the `thing_id` it's called on added, unless it's Core's or belongs to one Thing.
+/// The tool's schema with the `thing_id` it's called on added, unless it's Core's or belongs to one Thing or Plugin.
 priv fn schema_with_thing(t: CatalogTool) -> str {
     let schema = plain_schema(t.input_schema_json)
-    if t.is_core || t.thing_id != "" { return schema.encode() }
+    if t.is_core || t.thing_id != "" || !t.plugin.is_empty() { return schema.encode() }
     let about = if t.thing_type == "" { "The workspace to work in." } else { "The '${t.thing_type}' Thing to use." }
     let given = object_of(raw_at(schema, "properties", "{}"))
     let properties = merge_objects(given, object_of("{\"thing_id\":{\"type\":\"string\",\"description\":${quoted(about)}}}"))

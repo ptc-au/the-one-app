@@ -142,7 +142,7 @@ priv fn push_to_repo(app: AppServer, req: http.Request) -> http.Response needs {
     let base = maybe_text_at(body, "base")?
     let event = provide { HostKeysOf(keys) } {
         try { one.core.repos.commit_and_push(spec, repo_cache(data_dir, repo.owner, repo.name), branch, user.name, user.email, need_text(body, "message")?, changes, base)?.1 } catch {
-            Fault { status, message } => fail Fault { status, message },
+            Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
             e => fail repo_fault(e),
         }
     }
@@ -299,7 +299,7 @@ priv fn pin_plugin(app: AppServer, req: http.Request) -> http.Response needs { H
             if one.core.repos.commit_at(cache, pin.commit, pin.branch)?.tree_sha != pin.tree { fail bad_request("'tree' isn't the tree of this commit") }
             newest
         } catch {
-            Fault { status, message } => fail Fault { status, message },
+            Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
             one.core.repos.RepoError.Git { .. } => fail not_found("there is no commit '${pin.commit}' in ${repo.owner}/${repo.name}, or it can't be fetched"),
             e => fail repo_fault(e),
         }

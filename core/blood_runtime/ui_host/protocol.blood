@@ -20,6 +20,7 @@ pub enum UiNode {
     Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },
     Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false },
     Input { id: str, value: str = "", placeholder: str = "", secret: bool = false },
+    /// Something that's on or off. In a `List` it's a row to tick off.
     Toggle { id: str, label: str, on: bool = false },
     /// A box around things that belong together.
     Card { children: Vec<UiNode> = [] },
@@ -64,6 +65,7 @@ pub struct UiEvent {
 pub enum UiEventKind {
     /// The screen just opened. It's when to ask for what it shows.
     Open,
+    /// Someone pressed a `Button`, or Return in an `Input`. Then `id` is that of the `Input`.
     Press,
     Input,
     Toggle,

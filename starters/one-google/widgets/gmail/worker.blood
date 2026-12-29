@@ -40,7 +40,7 @@ struct Mail { id: str, from: str, subject: str, date: str, snippet: str }
 
 /// Asks Gmail, and posts `body` if there is one.
 fn google(mut ctx: ThingCtx, path: str, body: str = "") -> str needs { One } fails { ThingError } {
-    let token = ctx.secret("GOOGLE_OAUTH") catch { _ => fail ThingError { message: "Connect your Google account in Settings to use Gmail." } }
+    let token = ctx.secret("GOOGLE_OAUTH")?
     let auth = "\"Authorization\":${json_text("Bearer $token")}"
     let options = if body.is_empty() { "{\"headers\":{$auth}}" } else { "{\"method\":\"POST\",\"headers\":{$auth,\"Content-Type\":\"application/json\"},\"body\":${json_text(body)}}" }
     let answer = ctx.http_fetch("$API$path", options)?
@@ -48,8 +48,15 @@ fn google(mut ctx: ThingCtx, path: str, body: str = "") -> str needs { One } fai
     let got = text_in(json_at(answer, "body"))
     if status >= 200 && status < 300 { return got }
     let why = text_in(json_at(json_at(got, "error"), "message"))
-    if status == 401 || (status == 403 && std.text.ascii_lower_str(why).contains("scope")) { fail ThingError { message: "Connect your Google account again in Settings to use Gmail." } }
-    fail ThingError { message: "Google said $status: ${if why.is_empty() { "it couldn't answer, try again soon" } else { why }}" }
+    if status == 401 || (status == 403 && std.text.ascii_lower_str(why).contains("scope")) { fail ThingError { message: "Connect your Google account again in Settings", fix: "connect_google" } }
+    // What Google says is for whoever looks after this Plugin.
+    ctx.log("Google answered $status: $why")
+    fail ThingError { message: match status {
+        403 => "Your Google account doesn't allow this",
+        404 | 410 => "This isn't in Gmail any more",
+        429 => "Gmail is busy. Try again soon",
+        _ => if status >= 500 { "Gmail isn't answering. Try again soon" } else { "Gmail couldn't do that" },
+    } }
 }
 
 /// `text` for in a web address.

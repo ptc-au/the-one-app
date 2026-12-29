@@ -812,7 +812,7 @@ test "a first message sent before there is any device goes to the first one that
                 assert act(sam, "thread.set", changed, "\"cwd\":\"/tmp/sams\"").status == 200
                 let picked = id_of(act(owner, "thread.new", ptc, "\"device\":\"Studio\"").json)
                 assert post("/api/shell/action", owner, send_action(chat, "hello")).status == 200
-                assert shown_queue(owner, chat) == "hello (Queued: waiting for ${STARTER_DEVICE} to connect via `one device`)"
+                assert shown_queue(owner, chat) == "hello (${STARTER_DEVICE} is offline. Your message goes out when it's back.)"
 
                 let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
                 let laptop = id_of(post("/api/devices/enroll", owner, "{\"name\":\"My Laptop\",\"os\":\"macos\",\"arch\":\"arm64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
@@ -822,7 +822,7 @@ test "a first message sent before there is any device goes to the first one that
                 assert act(owner, "repo.push", chat, "").text.contains("Waiting for approval in Devices")
                 assert act(owner, "grant.approve", laptop, "").status == 200
                 assert text_at(thread_in(owner, chat), "device") == .Some(laptop.clone())
-                assert shown_queue(owner, chat) == "hello (Queued: waiting for My Laptop to connect via `one device`)"
+                assert shown_queue(owner, chat) == "hello (My Laptop is offline. Your message goes out when it's back.)"
                 for id in [sams, changed] { assert text_at(thread_in(owner, id), "device") == .Some(STARTER_DEVICE.clone()) }
                 assert text_at(thread_in(owner, picked), "device") == .Some("Studio")
 
@@ -924,7 +924,7 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 assert post("/api/shell/action", owner, send_action(chat, "first")).status == 200
                 assert post("/api/shell/action", owner, send_action(chat, "second")).status == 200
                 assert shown_messages(owner, chat) == ""
-                assert shown_queue(owner, chat) == "first (Queued: waiting for ${STARTER_DEVICE} to connect via `one device`)|second (Queued: waiting for ${STARTER_DEVICE} to connect via `one device`)"
+                assert shown_queue(owner, chat) == "first (${STARTER_DEVICE} is offline. Your message goes out when it's back.)|second (${STARTER_DEVICE} is offline. Your message goes out when it's back.)"
                 let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
                 assert post("/api/shell/action", agent, send_action(chat, "as you")).status == 403
 
@@ -945,7 +945,7 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 let signed = signed_prompt(key, device, chat, "third")?
                 let offline = post("/api/devices/dispatch", owner, "{\"signed\":${signed}}")
                 assert offline.status == 503
-                assert offline.text.contains("${STARTER_DEVICE} isn't connected")
+                assert offline.text.contains("${STARTER_DEVICE} is offline")
 
                 // Coming online sends what waited, one turn at a time.
                 let line = connect_test_device(owner, device, key)?
@@ -1015,14 +1015,14 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 let late = try wait_for_device(table, AskedDevice { request_id: "r3", name: "Mac", wait_ms: 60 })
                 assert late is .Err(f) && f.status == 504 && f.message.contains("Mac didn't answer")
                 let nowhere = try app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.files.list", object_of("{\"device\":\"Mac\",\"path\":\"/\"}"))? })
-                assert nowhere is .Err(f) && f.message.contains("Mac isn't connected")
+                assert nowhere is .Err(f) && f.message.contains("Mac is offline")
                 let _ = app.with_core(|mut c: Core| -> str { c.answer(scope, "device.transcript.append", unsigned_frame(device, chat, "system"))? })?
                 assert shown_messages(owner, chat).ends_with("system: It stopped")
                 assert (try app.with_core(|mut c: Core| -> str { c.answer(scope, "device.transcript.append", unsigned_frame(device, chat, "assistant"))? })) is .Err(_)
 
                 add_frames(owner, key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\"}")])
                 assert post("/api/shell/action", owner, "{\"action\":\"thread.handoff\",\"id\":${quoted(chat)},\"device\":\"Mac\"}").status == 200
-                assert shown_messages(owner, chat).ends_with("system: Moved to Mac, which isn't connected yet. Run `one device` on it.")
+                assert shown_messages(owner, chat).ends_with("system: Moved to Mac, which is offline.")
                 // It was signed for a device the thread left.
                 assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 409
 
@@ -1093,7 +1093,7 @@ test "a stop goes to the device at work, only for who may send, and never waits 
                 add_frames(owner, key, mut chain, [(.User, "{\"text\":\"More\"}")])
                 app.with_core(|mut c: Core| { c.hub.remove(device) })
                 assert post("/api/shell/action", owner, stop).status == 200
-                assert shown_messages(owner, chat).ends_with("user: More|system: Couldn't stop: Mac isn't connected")
+                assert shown_messages(owner, chat).ends_with("user: More|system: Couldn't stop: Mac is offline")
                 assert text_at(find(get("/api/shell/snapshot", owner).json, "threads", "id", chat), "status") == .Some("idle")
             }
         }
@@ -1483,36 +1483,56 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 let form = match asked[0].body { .Text { data } => data.clone(), _ => "" }
                 assert form.contains("grant_type=authorization_code") && form.contains("code_verifier=") && form.contains("client_secret=my-secret")
 
-                let saved = find(get("/api/shell/snapshot", owner).json, "things", "name", "Google account")
-                let id = id_of(saved)
-                assert bool_at(saved, "private") == .Some(true)
-                assert !get("/api/things/${id}", owner).text.contains("first")
-                assert get("/api/things/${id}", sam).status == 404
-                let kept = oauth_kept(app, id)?
+                // It's the account of whoever started this, and in no Thing that others could get to.
+                assert !get("/api/shell/snapshot", owner).text.contains("Google account")
+                let (me, them) = (id_of(get("/api/auth/me", owner).json), id_of(get("/api/auth/me", sam).json))
+                let kept = oauth_kept(app, me)?
+                assert oauth_kept(app, them)?.is_empty()
                 assert text_at(object_of(kept), "refresh_token") == .Some("again")
                 assert text_at(object_of(kept), "email") == .Some("kim<b>@gmail.com")
-                let hosts = app.with_core(|mut c: Core| -> Vec<str> { [r.host.clone() for r in c.store.get_server_encrypted(id)?.allow_rules()] })?
-                assert hosts == ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
 
                 // Code gets the access token and nothing else.
-                assert access_token_of(app.core, id)? == std.bytes.of_str("first")
+                assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("first")
+                assert (try account_token(app.core, them, GOOGLE)) is .Err(Fault { fix, .. }) && fix == "connect_google"
                 let old = std.json.decode<GoogleTokens>(kept)?
                 old.expires_at = 0
-                app.with_core(|mut c: Core| { c.put_oauth(id, std.json.encode<GoogleTokens>(old), old.email, [])? })?
+                app.with_core(|mut c: Core| { let _ = c.seal_secret(me, OAUTH_KEY, GOOGLE, one.core.vault.OAUTH, old.email, std.json.encode<GoogleTokens>(old))? })?
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"second\",\"expires_in\":3600}")
-                assert access_token_of(app.core, id)? == std.bytes.of_str("second")
-                let now = oauth_kept(app, id)?
+                assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("second")
+                let now = oauth_kept(app, me)?
                 assert text_at(object_of(now), "access_token") == .Some("second") && text_at(object_of(now), "refresh_token") == .Some("again")
 
-                // Connecting again uses the same Thing.
+                // Connecting again replaces the account.
                 let again = text_or(get("/api/oauth/google/start", owner).json, "url", "").split("&state=")[1].split("&")[0].clone()
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"third\",\"refresh_token\":\"more\",\"expires_in\":3600}")
                 http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
                 assert get("/api/oauth/google/callback?code=x&state=${again}", "").status == 200
-                let all = [t.clone() for t in list_in(get("/api/shell/snapshot", owner).json, "things") if text_at(t, "name") == .Some("Google account")]
-                assert all.len() == 1
+                assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("third")
+
+                // Whoever can edit a Thing writes its code, so in one that others can see too it gets nobody's account.
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let (shared, mine) = (id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Notes\"").json), id_of(act(owner, "thing.new", alone, "\"type\":\"chat\",\"name\":\"Notes\"").json))
+                let account = id_of(post("/api/things", owner, "{\"workspace\":${quoted(family)},\"type\":\"server-encrypted\",\"name\":\"Google account\",\"toml\":\"subtype = \\\"oauth2\\\"\"}").json)
+                let (kim_is, sam_is): (one.core.world.Caller, one.core.world.Caller) = (.User { user_id: me.clone() }, .User { user_id: them.clone() })
+                assert access_token_of(app.core, scope_of(kim_is, "", mine), account)? == std.bytes.of_str("third")
+                assert (try access_token_of(app.core, scope_of(kim_is, "", shared), account)) is .Err(Fault { message, .. }) && message.contains("Others can see this")
+                let kims_agent: one.core.world.Caller = .Agent { thread_id: shared.clone(), user_id: me.clone() }
+                assert (try access_token_of(app.core, scope_of(kims_agent, "", mine), account)) is .Err(Fault { message, .. }) && message.contains("Others can see this chat")
+                // An account that a Thing kept before is nobody's. A token that somebody typed into it is for all who can use it.
+                app.with_core(|mut c: Core| { let _ = c.seal_secret(account, OAUTH_KEY, OAUTH_SECRET, one.core.vault.OAUTH, "kim@gmail.com", c.own_secret(me, OAUTH_KEY, GOOGLE)? ?? "")? })?
+                assert (try access_token_of(app.core, scope_of(sam_is, "", shared), account)) is .Err(_)
+                app.with_core(|mut c: Core| { let _ = c.seal_secret(account, OAUTH_KEY, OAUTH_SECRET, one.core.vault.OAUTH, "", "typed")? })?
+                assert access_token_of(app.core, scope_of(sam_is, "", shared), account)? == std.bytes.of_str("typed")
+
+                // When Google ended the access, the person has to connect again.
+                let ended = std.json.decode<GoogleTokens>(oauth_kept(app, me)?)?
+                ended.expires_at = 0
+                app.with_core(|mut c: Core| { let _ = c.seal_secret(me, OAUTH_KEY, GOOGLE, one.core.vault.OAUTH, ended.email, std.json.encode<GoogleTokens>(ended))? })?
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/token", 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}")
+                assert (try account_token(app.core, me, GOOGLE)) is .Err(Fault { message, fix, .. }) && message == "Connect your Google account again in Settings" && fix == "connect_google"
             }
         }
     }
@@ -2065,7 +2085,7 @@ test "messages wait in line while the agent works, can be taken back, and go whe
                 assert [text_at(e, "type") for e in opened_envelopes(owner, mac.id, mac.line, mac.box_key)?].len() == 1
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
                 assert post("/api/shell/action", owner, send_action(chat, "five")).status == 200
-                assert text_at(thread_in(owner, chat), "status") == .Some("queued") && shown_queue(owner, chat).starts_with("five (Queued: waiting for Mac")
+                assert text_at(thread_in(owner, chat), "status") == .Some("queued") && shown_queue(owner, chat).starts_with("five (Mac is offline")
                 assert text_list(act(owner, "thread.stop", chat, "").json, "returned_queue") == ["five"]
                 assert act(owner, "thread.stop", chat, "").text == "{\"ok\":true,\"returned_queue\":[]}"
                 assert shown_queue(owner, chat) == "" && text_at(thread_in(owner, chat), "status") == .Some("idle")

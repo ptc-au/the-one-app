@@ -114,7 +114,7 @@ priv fn ask_repo(app: AppServer, who: Who, id: str, needed: one.core.world.Role,
 /// Waits for what a device says. What it refuses is a 400 with its reason, because the person can do something about it.
 priv fn said_by_device(app: AppServer, asked: AskedDevice) -> str needs { Base } fails { Fault } {
     wait_for_device(app.replies, asked) catch {
-        Fault { status, message } if status == 502 => fail bad_request(after(message, "${asked.name}: ")),
+        Fault { status, message, .. } if status == 502 => fail bad_request(after(message, "${asked.name}: ")),
         f => fail f,
     }
 }

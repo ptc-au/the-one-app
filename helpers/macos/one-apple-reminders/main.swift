@@ -6,7 +6,7 @@ import EventKit
 import Foundation
 
 let access = Permission(
-    "use your reminders", pane: "Reminders", anchor: "Privacy_Reminders", allow: "turn on \(thisApp)",
+    "Reminders", fix: "allow_reminders",
     access: {
         switch EKEventStore.authorizationStatus(for: .reminder) {
         case .fullAccess: .allowed
@@ -14,9 +14,9 @@ let access = Permission(
         default: .denied
         }
     },
-    request: { answered in
+    request: {
         let store = EKEventStore()
-        store.requestFullAccessToReminders { _, _ in withExtendedLifetime(store) { answered() } }
+        store.requestFullAccessToReminders { _, _ in withExtendedLifetime(store) {} }
     })
 
 serve([

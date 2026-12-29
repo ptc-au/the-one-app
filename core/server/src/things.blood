@@ -338,7 +338,7 @@ pub fn Core.role_to_add(mut c: Core, type_id: str, into: str) -> one.core.world.
 /// the role that they have around it, so they lose that together with the rest.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
     let title = clean_name(new.title)?
-    if new.type_id == one.core.store.DEVICE { fail bad_request("run `one device` on a computer to add it") }
+    if new.type_id == one.core.store.DEVICE { fail bad_request("Connect your computer in Settings") }
     let settings = c.with_device_id(caller, new.type_id, empty_object(), c.settings_for_new(caller, new.type_id, new.config)?)?
     let config = config_of(settings.config_toml, settings.data_json)
     check_url(config)?
@@ -387,7 +387,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         c.announce(caller, "thing.created", made, new.type_id, [])
         c.node(made)? ?? fail not_found("it's gone")
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
 }
@@ -458,7 +458,7 @@ pub fn Core.store_config(
             if past.len() == 2 && past[0].changed_by == past[1].changed_by { c.store.forget_revision(n.config_thing, past[1].revision)? }
         }
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
     if c.runs_agents(n.type_id) { c.sync_channel(c.thread_of(n)?)? }
@@ -549,7 +549,7 @@ pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: 
             fail bad_request("this holds the settings of the workspace it's in, so move that instead")
         }
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
 }
@@ -629,7 +629,7 @@ pub fn Core.put_away(mut c: Core, caller: one.core.world.Caller, n: Node) needs 
         }
         if n.is_workspace { c.store.archive_workspace(id)? } else { c.store.archive_thing(id)? }
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
     c.forget_logins(id)
@@ -664,12 +664,12 @@ pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs {
         if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id, p)? { fail forbidden("you can't add things any more to the workspace it was in") }
         if parent is .Some(p) && c.store.is_archived(p)? { fail conflict("the workspace it was in is in the archive too: restore that first") }
         if archived_at is .None { return }
-        if type_id == one.core.store.DEVICE { fail conflict("this device was revoked: run `one device` on it to add it again") }
+        if type_id == one.core.store.DEVICE { fail conflict("This device was removed. Connect it again in Settings") }
         if is_workspace { c.store.restore_workspace(id)? } else { c.store.restore_thing(id)? }
         c.audit(caller, "thing.restore", id)?
         c.announce(caller, "thing.updated", id, type_id, ["archived"])
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         one.core.store.StoreError.NotFound => fail gone,
         e => fail store_fault(e),
     }

@@ -30,10 +30,12 @@ func startedAsItself() -> Int32 {
     return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 1
 }
 
-/// An error the caller can read and act on.
+/// An error the caller can read and act on. With a `fix`, a person has to allow something: the server puts the name of the Mac
+/// after the text, as in "Allow Calendar on MacBook Air", and the app shows a button for it.
 struct Refusal: Error, CustomStringConvertible {
     var description: String
-    init(_ description: String) { self.description = description }
+    var fix: String?
+    init(_ description: String, fix: String? = nil) { (self.description, self.fix) = (description, fix) }
 }
 
 /// The name macOS shows in its prompts and in Privacy & Security.
@@ -130,58 +132,31 @@ enum Access { case allowed, denied, unknown }
 
 /// A macOS permission that is requested the first time a call needs it.
 ///
-/// The call waits up to `patience` for an answer, so clicking Allow lets it finish. If nobody answers in time, the
-/// error says macOS is still asking. If it was denied, the error says how to turn it on and links to the right
-/// System Settings pane. `what` completes "may ...", and `allow` says what to do in that pane.
+/// No call waits for the answer: macOS can leave its question on the Mac's screen for hours, and calls to one helper wait for each
+/// other. `name` is what a person allows, such as "Calendar", and `fix` tells the app which pane of System Settings to open.
 final class Permission: @unchecked Sendable {
-    let what: String, pane: String, anchor: String, allow: String
+    let name: String, fix: String
     let access: () -> Access
-    let request: (@escaping @Sendable () -> Void) -> Void
-    /// Signalled when macOS answers. Set only while a request is open.
-    private var answer: DispatchSemaphore?
+    let request: () -> Void
+    private var hasAsked = false
 
-    init(_ what: String, pane: String, anchor: String, allow: String, access: @escaping () -> Access,
-         request: @escaping (@escaping @Sendable () -> Void) -> Void) {
-        (self.what, self.pane, self.anchor, self.allow, self.access, self.request) = (what, pane, anchor, allow, access, request)
+    init(_ name: String, fix: String, access: @escaping () -> Access, request: @escaping () -> Void) {
+        (self.name, self.fix, self.access, self.request) = (name, fix, access, request)
     }
 
     func need() throws {
         switch access() {
-        case .allowed: answer = nil; return
-        case .denied: answer = nil; throw denied
-        case .unknown: break
-        }
-        if answer == nil {
-            let answered = DispatchSemaphore(value: 0)
-            answer = answered
-            request { answered.signal() }
-        }
-        guard answer!.wait(timeout: .now() + patience) == .success else {
-            throw Refusal("macOS is asking on the Mac's screen whether \(thisApp) may \(what). Click Allow there, then ask again.")
-        }
-        answer = nil
-        switch access() {
         case .allowed: return
-        case .denied: throw denied
+        case .denied: break
         case .unknown:
-            throw Refusal("macOS said no without asking whether \(thisApp) may \(what), so there's nothing to allow on the Mac: " +
-                          "this build of \(thisApp) can't be given it. The Mac's log says why: " +
-                          "log show --last 5m --predicate 'subsystem == \"com.apple.TCC\"'")
+            if !hasAsked {
+                hasAsked = true
+                request()
+            }
         }
-    }
-
-    var denied: Refusal {
-        Refusal("macOS doesn't let \(thisApp) \(what): it's turned off on the Mac. To allow it, open System Settings → " +
-                "Privacy & Security → \(pane) on the Mac (\(settings(anchor))) and \(allow).")
+        throw Refusal("Allow \(name)", fix: fix)
     }
 }
-
-/// Seconds a call waits for someone to answer the macOS prompt. Core gives up on a device after 30, and calls to one
-/// helper wait for each other, so this is short enough that the caller hears about the prompt and not of a silent Mac.
-let patience: TimeInterval = 4
-
-/// A link to one pane of Privacy & Security in System Settings.
-func settings(_ anchor: String) -> String { "x-apple.systempreferences:com.apple.preference.security?\(anchor)" }
 
 typealias Method = (Input) throws -> Any
 
@@ -194,7 +169,9 @@ func serve(_ methods: [String: Method]) {
         guard let data = try? JSONSerialization.data(withJSONObject: message) else { return }
         FileHandle.standardOutput.write(data + Data("\n".utf8))
     }
-    func fail(_ id: Any, _ code: Int, _ message: String) { send(id, ["error": ["code": code, "message": message]]) }
+    func fail(_ id: Any, _ code: Int, _ message: String, fix: String? = nil) {
+        send(id, ["error": object(["code": code, "message": message, "data": fix.map { ["fix": $0] }])])
+    }
 
     Thread.detachNewThread {
         while let line = readLine() {
@@ -213,7 +190,8 @@ func serve(_ methods: [String: Method]) {
                 do {
                     send(id, ["result": try method(Input(message["params"] as? [String: Any] ?? [:]))])
                 } catch {
-                    fail(id, -32000, error is Refusal ? "\(error)" : error.localizedDescription)
+                    let refusal = error as? Refusal
+                    fail(id, -32000, refusal?.description ?? error.localizedDescription, fix: refusal?.fix)
                 }
             }
         }

@@ -179,7 +179,7 @@ pub fn Core.oidc_first_time(mut c: Core, email: str, name: str, sub: str, invite
         c.make_home(id)?
         id
     } catch {
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         e => fail store_fault(e),
     }
 }

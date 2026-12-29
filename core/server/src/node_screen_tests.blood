@@ -45,6 +45,14 @@ priv fn screen_button(screen: std.json.Value, what: str) -> str {
     "${what}${parts[1].split("\"")[0]}"
 }
 
+/// What the screen shows after a `Toggle` was turned on or off.
+priv fn ticked(token: str, app: str, was: std.json.Value, id: str, on: bool) -> std.json.Value needs { http.App } {
+    screen_event(token, app, raw_at(was, "state", "null"), "{\"kind\":\"Toggle\",\"id\":${quoted(id)},\"on\":${on}}")
+}
+
+/// The widget of `one/tasks` with what's due.
+priv fn due_today(token: str) -> str needs { http.App } { post("/api/plugins/one/tasks/call", token, "{\"widget\":\"one/tasks:today\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}").text }
+
 test "the counter opens, draws, and a press goes through its worker and back into the tree" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
@@ -91,7 +99,10 @@ test "the counter opens, draws, and a press goes through its worker and back int
                 let bare = screen_event(owner, "kim/counter:bare", "{\"count\":null}", phone_event("Open", ""))
                 assert raw_at(bare, "node", "").contains("nothing runs for 'count'")
 
-                assert screen_call(owner, id, "ui_draw", "{\"count\":\"x\"}").status == 400 && screen_call(owner, id, "ui_on", "{}").status == 400
+                // A state from before an update is for the client to throw away, and why isn't for people.
+                for stale in [screen_call(owner, id, "ui_draw", "{\"count\":\"x\"}"), screen_call(owner, id, "ui_on", "{\"state\":{\"count\":\"x\"},\"msg\":${phone_event("Open", "")}}")] {
+                    assert stale.status == 409 && stale.text == "{\"ok\":false,\"error\":\"This app was updated. Open it again.\",\"code\":\"stale_screen\"}"
+                }
                 assert screen_call(zoe, id, "ui_open", "{}").status == 404 && screen_call("", id, "ui_open", "{}").status == 401 && screen_call(owner, "kim/counter:nope", "ui_open", "{}").status == 404
 
                 // A screen that doesn't compile keeps the commit out.
@@ -131,23 +142,52 @@ test "the screens of the three starters open, draw and work through their tools"
                 let bad = screen_event(owner, tasks, raw_at(t, "state", ""), "{\"kind\":\"Failed\",\"id\":\"add\",\"text\":\"The disk is full.\"}")
                 assert screen_shows(bad, "The disk is full.")
                 t = screen_after(owner, tasks, t, "Input", "draft", "Buy \"milk\"")
-                t = screen_after(owner, tasks, t, "Press", "add")
+                // Return in the field is a press with its id.
+                t = screen_after(owner, tasks, t, "Press", "draft")
                 assert screen_shows(t, "Buy \"milk\"") && raw_at(t, "state", "").contains("\"draft\":\"\"") && !screen_shows(t, "Nothing to do")
-                t = screen_after(owner, tasks, t, "Press", screen_button(t, "complete:"))
+                let milk = screen_button(t, "edit:").replace("edit:", "")
+                t = ticked(owner, tasks, t, milk, true)
                 assert screen_shows(t, "Nothing to do")
                 t = screen_after(owner, tasks, t, "Press", "undo")
                 assert screen_shows(t, "Buy \"milk\"")
-                t = screen_after(owner, tasks, t, "Press", screen_button(t, "complete:"))
-                t = screen_event(owner, tasks, raw_at(t, "state", ""), "{\"kind\":\"Toggle\",\"id\":\"done\",\"on\":true}")
-                assert screen_shows(t, "Buy \"milk\"") && screen_button(t, "reopen:").len() > 7
+                t = ticked(owner, tasks, ticked(owner, tasks, t, milk, true), "done", true)
+                assert screen_shows(t, "Buy \"milk\"") && raw_at(t, "node", "").contains("\"on\":true")
+                t = ticked(owner, tasks, ticked(owner, tasks, t, milk, false), "done", false)
+                assert screen_shows(t, "Buy \"milk\"")
+
+                // A task that's due today is in the widget at once, and one for tomorrow isn't.
+                assert due_today(owner).contains("Nothing due today")
+                for (title, when) in [("Call Sam", "today"), ("Pay rent", "tomorrow")] {
+                    t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Input", "draft", title), "Press", when)
+                    t = screen_after(owner, tasks, t, "Press", "add")
+                    assert screen_shows(t, title) && !screen_shows(t, "Tomorrow")
+                }
+                assert screen_shows(t, "Today") && due_today(owner).contains("1 due today") && due_today(owner).contains("Call Sam") && !due_today(owner).contains("Pay rent")
+                // A day can be typed too. One that isn't a day keeps what was typed.
+                t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Input", "draft", "Renew"), "Press", "on_day")
+                t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Input", "day", "Friday"), "Press", "add")
+                assert screen_shows(t, "Enter a date such as 2026-12-24") && screen_shows(t, "Friday")
+                t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Input", "day", "2099-12-24"), "Press", "day")
+                assert screen_shows(t, "Renew") && screen_shows(t, "24 Dec")
+
+                // The form changes a task or deletes it.
+                t = screen_after(owner, tasks, t, "Press", "edit:${milk}")
+                t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Input", "title", "Buy oat milk"), "Input", "due", "today")
+                t = screen_after(owner, tasks, t, "Press", "save")
+                assert screen_shows(t, "Buy oat milk") && !screen_shows(t, "Buy \"milk\"") && due_today(owner).contains("2 due today")
+                t = screen_after(owner, tasks, screen_after(owner, tasks, t, "Press", "edit:${milk}"), "Press", "remove")
+                assert !screen_shows(t, "Buy oat milk") && due_today(owner).contains("1 due today")
+                assert screen_shows(screen_after(owner, tasks, t, "Press", "undo"), "Buy oat milk")
 
                 let automations = "one/automations"
                 let a = open_screen(owner, automations)
-                assert screen_shows(a, "Every weekday at 8:00") && raw_at(a, "node", "").contains("\"id\":\"one/automations:example\"") && raw_at(a, "node", "").contains("\"on\":false")
-                a = screen_event(owner, automations, raw_at(a, "state", ""), "{\"kind\":\"Toggle\",\"id\":\"one/automations:example\",\"on\":true}")
+                assert screen_shows(a, "Every weekday at 8:00") && raw_at(a, "node", "").contains("\"id\":\"PTC one/automations:example\"") && raw_at(a, "node", "").contains("\"on\":false")
+                a = screen_event(owner, automations, raw_at(a, "state", ""), "{\"kind\":\"Toggle\",\"id\":\"PTC one/automations:example\",\"on\":true}")
                 assert raw_at(a, "node", "").contains("\"on\":true")
+                // The button only comes back once it ran, so this says how it went.
+                assert screen_shows(screen_after(owner, automations, a, "Press", "run PTC one/automations:example"), "Done")
                 // Someone who isn't an admin reads why nothing changed.
-                let refused = screen_event(zoe, automations, raw_at(open_screen(zoe, automations), "state", ""), "{\"kind\":\"Toggle\",\"id\":\"one/automations:example\",\"on\":false}")
+                let refused = screen_event(zoe, automations, raw_at(open_screen(zoe, automations), "state", ""), "{\"kind\":\"Toggle\",\"id\":\"PTC one/automations:example\",\"on\":false}")
                 assert raw_at(refused, "node", "").contains("\"on\":true") && raw_at(refused, "node", "").contains("\"tone\":\"Bad\"")
 
                 let claims = "ptc/claims"
@@ -158,10 +198,16 @@ test "the screens of the three starters open, draw and work through their tools"
                 c = screen_after(zoe, claims, c, "Press", screen_button(c, "edit:"))
                 c = screen_after(zoe, claims, c, "Input", "amount", "12.5x")
                 c = screen_after(zoe, claims, c, "Press", "save")
-                assert screen_shows(c, "The amount must be dollars and cents, such as 12.50.")
+                assert screen_shows(c, "Enter a valid amount")
                 for (field, text) in [("amount", "12.50"), ("gst", "1.14"), ("category", "Office"), ("mfb", "0")] { c = screen_after(zoe, claims, c, "Input", field, text) }
                 c = screen_after(zoe, claims, c, "Press", "save")
                 assert screen_shows(c, "$$12.50") && screen_shows(c, "24 Dec, Office") && !raw_at(c, "node", "").contains("Needs ")
+                // An amount that's emptied is unknown again.
+                c = screen_after(zoe, claims, screen_after(zoe, claims, c, "Press", screen_button(c, "edit:")), "Input", "amount", "")
+                c = screen_after(zoe, claims, c, "Press", "save")
+                assert !screen_shows(c, "$$12.50") && screen_shows(c, "Needs the amount")
+                c = screen_after(zoe, claims, screen_after(zoe, claims, c, "Press", screen_button(c, "edit:")), "Input", "amount", "12.50")
+                c = screen_after(zoe, claims, c, "Press", "amount")
                 c = screen_after(zoe, claims, c, "Press", screen_button(c, "submit:"))
                 assert screen_shows(screen_after(zoe, claims, c, "Press", "sent"), "Waits to be approved")
                 let boss = screen_after(owner, claims, open_screen(owner, claims), "Press", "to_approve")
