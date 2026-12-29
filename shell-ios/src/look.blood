@@ -33,6 +33,10 @@ pub const EDGE: u32 = 0x858585
 pub const BAD: u32 = 0xf2857b
 /// Something that is at work, that is saved or that is let in.
 pub const GOOD: u32 = 0x7cc596
+/// The button that a page or a sheet is for, and its fill under a finger.
+pub const PRIMARY: u32 = 0x0A84FF
+const PRIMARY_DOWN: u32 = 0x0969CC
+const ON_PRIMARY: u32 = 0xffffff
 /// Links, Back and Cancel, and the status words that say something waits for a person.
 pub const BLUE: u32 = 0x60a5fa
 /// A switch that is on.
@@ -88,7 +92,7 @@ pub fn heavier(face: u8) -> u8 {
 
 /// The same colour with more contrast against the page.
 pub fn sharper(rgb: u32) -> u32 {
-    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM | DOCK_RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, _ => rgb }
+    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM | DOCK_RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, TAB_OFF => 0xc7c7cc, _ => rgb }
 }
 /// `rgb` as this person needs to see it.
 pub fn shade(v: ui.View<Msg>, rgb: u32) -> ui.Color { tone(if is_sharp(v) { sharper(rgb) } else { rgb }) }
@@ -234,17 +238,17 @@ pub fn switch_row(mut v: ui.View<Msg>, name: str, spoken: str, under: str, lit: 
     }
 }
 
-@derive(Copy, Eq) pub enum Weight { Main, Accent, Plain, Danger }
+@derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
-/// A button's fill, its fill under a finger, and its words. `Accent` is a main one that goes to another service. A main one that can't be pressed is darker than a plain one
+/// A button's fill, its fill under a finger, and its words. A main one that can't be pressed is darker than a plain one
 /// that can, with an edge around it, so it is still a button on a card.
 fn colours(weight: Weight, on: bool = true) -> (u32, u32, u32) {
-    if !on { return if weight == .Main || weight == .Accent { (BUBBLE, BUBBLE, EDGE) } else { (FILL, FILL, T2) } }
-    match weight { .Main => (T1, 0xc8c8c8, BG), .Accent => (BLUE, 0x4a8be0, BG), .Plain => (FILL, FILL3, T1), .Danger => (FILL, FILL3, BAD) }
+    if !on { return if weight == .Main { (BUBBLE, BUBBLE, EDGE) } else { (FILL, FILL, T2) } }
+    match weight { .Main => (PRIMARY, PRIMARY_DOWN, ON_PRIMARY), .Plain => (FILL, FILL3, T1), .Danger => (FILL, FILL3, BAD) }
 }
 
 /// The edge around a button, which only a main one that can't be pressed has.
-fn edge_of(weight: Weight, on: bool) -> f32 { if (weight == .Main || weight == .Accent) && !on { 1.0 } else { 0.0 } }
+fn edge_of(weight: Weight, on: bool) -> f32 { if weight == .Main && !on { 1.0 } else { 0.0 } }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg, on: bool = true) {
     let (bg, over, fg) = colours(weight, on)
@@ -257,7 +261,7 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move ms
 /// The button that a sheet is for: its fill, the edge around it, and its word. With more contrast, one that can't be pressed
 /// must not get brighter: then it is only an outline with a dim word in it.
 pub fn act_look(on: bool, sharp: bool) -> (Option<u32>, Option<u32>, u32) {
-    if on { return (.Some(T1), .None, BG) }
+    if on { return (.Some(PRIMARY), .None, ON_PRIMARY) }
     if sharp { (.None, .Some(sharper(RIM)), EDGE) } else { (.Some(FILL), .None, T2) }
 }
 
@@ -388,11 +392,13 @@ fn match_of(search: str, name: str, rest: str) -> Option<u64> {
     if words.any({ x => !all.contains(x) }) { .None } else { .Some(4) }
 }
 
+/// How far the words of what a search found stand in, after an icon that is larger than in other rows.
+const FOUND_LEAD: f32 = 34.0
 /// Something that a search found, and what it is.
 fn found_row(mut v: ui.View<Msg>, key: str, name: str, kind: str, w: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
     list_row(mut v, key, name, kind, 52.0, move msg) { mut v =>
-        lead(mut v, mark)
-        line(mut v, "n", name, w - ROW_LEAD - 14.0 - v.measure_text(kind, font(v, 13.0)), T1, BODY, ui.FACE_MEDIUM)
+        v.row("lead", ui.Box { w: px(FOUND_LEAD), h: .Hug }) { mut v => mark(mut v) }
+        line(mut v, "n", name, w - FOUND_LEAD - 14.0 - v.measure_text(kind, font(v, 13.0)), T1, BODY, ui.FACE_MEDIUM)
         v.space()
         say(mut v, "k", kind, EDGE, 13.0)
     }
@@ -408,10 +414,15 @@ const DOT: f32 = 7.0
 /// A quiet row that shows what is under it after a tap. Answers whether it does now.
 fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str) -> bool {
     let open = a.unfolded.contains(key)
-    list_row(mut v, key, name, if open { "Expanded" } else { "Collapsed" }, TOUCH, .Fold { key: key.clone() }) { mut v =>
-        say(mut v, "n", name, T2, 13.0, ui.FACE_MEDIUM)
-        v.space()
-        icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 11.0, EDGE)
-    }
+    // As far in as the rows of the cards around it.
+    v.col("fold-$key", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(CARD, 0.0) }) { mut v => fold_row(mut v, key, name, open, TOUCH) { mut v => say(mut v, "n", name, T2, 13.0, ui.FACE_MEDIUM) } }
     open
+}
+/// What is pressed for that, with what is `inside` it before the arrow.
+fn fold_row(mut v: ui.View<Msg>, key: str, name: str, open: bool, h: f32, inside: |mut ui.View<Msg>| -> ()) {
+    card_item(mut v, key, name, if open { "Expanded" } else { "Collapsed" }, h, .Fold { key: key.clone() }) { mut v =>
+        inside(mut v)
+        v.space()
+        icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 12.0, EDGE)
+    }
 }

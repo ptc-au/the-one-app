@@ -29,7 +29,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 match on.place {
                     .Root => root(a, mut v), .Agent => agent(a, mut v, on.id), .App => app_page(a, mut v, on.id), .Settings => settings(a, mut v)
                     .Plugins => plugins(a, mut v), .Plugin => plugin(a, mut v), .Devices => devices(a, mut v), .Device => device(a, mut v, on.id), .Connect => connect(a, mut v)
-                    .Secrets => secrets(a, mut v), .Defaults => defaults(a, mut v), .Groups => groups(a, mut v)
+                    .Secrets => secrets(a, mut v), .Defaults => defaults(a, mut v), .Groups => groups(a, mut v), .Group => group(a, mut v, on.id)
                 }
             }
         }

@@ -94,8 +94,8 @@ fn App.google_unset(a: App) -> bool {
 /// What a Mac can allow, how `says` calls it, the page of Privacy & Security that has it, and what is turned on there. Reading messages
 /// takes Full Disk Access for the helper, and sending them takes Automation of the Messages app.
 const ALLOWS: [(str, str, str, str); 6] = [
-    ("calendar", "Calendar", "Calendars", "Calendar for the One App"), ("reminder", "Reminders", "Reminders", "Reminders for the One App"), ("contact", "Contacts", "Contacts", "Contacts for the One App")
-    ("full_disk", FULL_DISK, FULL_DISK, "iMessage for the One App"), ("full disk", FULL_DISK, FULL_DISK, "iMessage for the One App"), ("message", "Messages", "Automation", "Messages under iMessage for the One App")
+    ("calendar", "Calendar", "Calendars", "\"Calendar for the One App\""), ("reminder", "Reminders", "Reminders", "\"Reminders for the One App\""), ("contact", "Contacts", "Contacts", "\"Contacts for the One App\"")
+    ("full_disk", FULL_DISK, FULL_DISK, "\"iMessage for the One App\""), ("full disk", FULL_DISK, FULL_DISK, "\"iMessage for the One App\""), ("message", "Messages", "Automation", "\"Messages\" under \"iMessage for the One App\"")
 ]
 const FULL_DISK: str = "Full Disk Access"
 fn allowed_by(says: str) -> str { for i in 0..ALLOWS.len { if says.contains(ALLOWS[i].0) { return ALLOWS[i].1.clone() } }; "" }
@@ -206,7 +206,7 @@ fn allow_sheet(a: App, mut v: ui.View<Msg>) {
             }
         }
         v.spacer("gap1", px(1.0), px(16.0))
-        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Check again", .Accent, .Allowed) }
+        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Check again", .Main, .Allowed) }
     }
 }
 const STEP_DOT: f32 = 24.0

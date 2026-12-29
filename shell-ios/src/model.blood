@@ -68,8 +68,8 @@ pub struct Saved { group: str, plugin: str, name: str, kind: str, there: bool, a
 pub fn Saved.key(s: Saved) -> str { "${s.group}/${s.plugin}/${s.name}" }
 /// Someone in a Group. `role` is "admin" or "member".
 pub struct Member { id: str, name: str, role: str }
-/// Any Group this person can see, with or without a Home, who is in it and how many Plugins it has.
-pub struct FullGroup { id: str, name: str, read_only: bool, has_home: bool, plugins: u64, members: Vec<Member> }
+/// Any Group this person can see, with or without a Home, who is in it and its Plugins.
+pub struct FullGroup { id: str, name: str, read_only: bool, has_home: bool, plugins: Vec<Plugin>, members: Vec<Member> }
 /// An open pull request of a Plugin. `number` is the one of its Git host, or the name of the branch where there are no numbers.
 pub struct Pull { number: str, branch: str, title: str }
 pub fn Pull.label(p: Pull) -> str { if p.number == p.branch { p.branch.clone() } else { "#${p.number} ${p.title}" } }
@@ -266,19 +266,22 @@ pub fn World.take_channel(mut w: World, v: std.json.Value) fails { Failure } {
 }
 
 pub fn World.take_plugins(mut w: World, v: std.json.Value) {
-    w.plugins = each(v, "git", |p| Plugin {
+    w.plugins = each(v, "git", |p| read_plugin(p))
+    w.core = each(v, "core", |p| CorePlugin { id: text_at(p, "id"), name: text_at(p, "name"), about: text_at(p, "description"), paths: texts_at(p, "paths") })
+}
+fn read_plugin(p: std.json.Value) -> Plugin {
+    Plugin {
         group: text_at(p, "group"), owner: text_at(p, "owner"), repo: text_at(p, "repo"), name: text_at(p, "name"), icon: text_at(p, "icon"), host: text_at(p, "host"), branch: text_at(p, "branch")
         commit: text_at(p, "commit"), running: text_at(p, "running_commit"), pin: text_at(p, "pin"), signed_by: text_at(p, "signed_by"), read_only: flag_at(p, "read_only"), has_home: flag_at(p, "has_home")
         faults: read_faults(p), logs: texts_at(p, "logs")
-    })
-    w.core = each(v, "core", |p| CorePlugin { id: text_at(p, "id"), name: text_at(p, "name"), about: text_at(p, "description"), paths: texts_at(p, "paths") })
+    }
 }
 /// What is wrong with a Plugin's files, each with the file it is in.
 fn read_faults(v: std.json.Value) -> Vec<str> { each(v, "faults", |f| { let path = text_at(f, "path"); if path.is_empty() { text_at(f, "error") } else { "$path: ${text_at(f, "error")}" } }) }
 
 pub fn World.take_groups(mut w: World, v: std.json.Value) {
     w.all_groups = each(v, "groups", |g| FullGroup {
-        id: text_at(g, "id"), name: text_at(g, "name"), read_only: flag_at(g, "read_only"), has_home: flag_at(g, "has_home"), plugins: each(g, "plugins", |_| 0u8).len()
+        id: text_at(g, "id"), name: text_at(g, "name"), read_only: flag_at(g, "read_only"), has_home: flag_at(g, "has_home"), plugins: each(g, "plugins", |p| read_plugin(p))
         members: each(g, "members", |m| Member { id: text_at(m, "user_id"), name: first_text(m, ["name", "email"]), role: text_at(m, "role") })
     })
 }

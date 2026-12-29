@@ -3,7 +3,7 @@
 namespace one.shell_ios
 
 /// What can fill the screen. `Root` is Home, and everything else opens over it.
-@derive(Copy, Eq, Show) pub enum Place { Root, Agent, App, Settings, Plugins, Plugin, Devices, Device, Connect, Secrets, Defaults, Groups }
+@derive(Copy, Eq, Show) pub enum Place { Root, Agent, App, Settings, Plugins, Plugin, Devices, Device, Connect, Secrets, Defaults, Groups, Group }
 /// `id` says which channel, app, Plugin or device, and `group` whose data an app shows.
 pub struct Spot { place: Place, id: str = "", group: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
@@ -61,6 +61,8 @@ pub enum Msg {
     AddServer
     /// One step back: out of a sheet, or to what the open page was opened from.
     Back
+    /// Back out of an app after a yes: closes its form, or the app itself.
+    LeaveForm
     Latest
     /// Shows all of something, or folds it again.
     Fold { key: str }
@@ -460,7 +462,7 @@ pub fn App.restore(saved: str) -> App {
     a
 }
 
-const PLACES: [(Place, str); 11] = [(.Agent, "agent"), (.App, "app"), (.Settings, "settings"), (.Plugins, "plugins"), (.Plugin, "plugin"), (.Devices, "devices"), (.Device, "device"), (.Connect, "connect"), (.Secrets, "secrets"), (.Defaults, "defaults"), (.Groups, "groups")]
+const PLACES: [(Place, str); 12] = [(.Agent, "agent"), (.App, "app"), (.Settings, "settings"), (.Plugins, "plugins"), (.Plugin, "plugin"), (.Devices, "devices"), (.Device, "device"), (.Connect, "connect"), (.Secrets, "secrets"), (.Defaults, "defaults"), (.Groups, "groups"), (.Group, "group")]
 fn place_name(p: Place) -> str { for i in 0..PLACES.len { if PLACES[i].0 == p { return PLACES[i].1.clone() } }; "root" }
 fn place_named(s: str) -> Place { for i in 0..PLACES.len { if PLACES[i].1 == s { return PLACES[i].0 } }; .Root }
 
@@ -496,7 +498,7 @@ pub fn App.reads(a: App) -> Vec<str> {
     }
     if !on.is_empty() && a.tracing { out.push("$CHANNELS/$on?limit=${2 * SOME_MESSAGES}&$WITH_ACTIVITY") }
     if a.searching || [Place.Settings, .Plugins, .Plugin, .Secrets].any({ x => x == a.here() }) { out.push(PLUGINS.clone()) }
-    if a.here() == .Groups { out.push(GROUPS.clone()) }
+    if a.here() == .Groups || a.here() == .Group { out.push(GROUPS.clone()) }
     if a.here() == .Plugin && a.plugin_ix() is .Some(i) && a.can_merge(a.world.plugins[i]) { out.push(a.world.plugins[i].pulls_path()) }
     if a.here() == .Secrets { out.push(SECRETS.clone()) }
     out
@@ -614,7 +616,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
     }
     if host.get_first_view("invite") is .Some(got) { a.saw_invite(got) }
     if flag_at(host, "google") { let _ = a.acts.remove(GOOGLE_KEY); a.at_google = notice.is_empty(); a.google_refused = lacks_google("", notice) }
-    if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
+    if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep() && !a.stays(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unpull() }
     let wanted = text_at(host, "open")
@@ -963,6 +965,11 @@ fn App.back(mut a: App) {
         return
     }
     if a.searching { a.update(.LeaveSearch); return }
+    if !a.stays() { a.leave(); return }
+    if a.screen is .Some(s) && s.is_unsaved() { a.ask("Discard what you typed?", "It isn't saved.", "Discard", .LeaveForm) } else { a.leave_form() }
+}
+/// Closes the page on top.
+fn App.leave(mut a: App) {
     a.trail.truncate(a.trail.len() - std.num.min(a.trail.len(), 1))
     a.arrive()
 }
@@ -1233,6 +1240,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .RemoveNetworkNow { server } => { let _ = a.parted.remove(server); a.urls.push("$NETWORK_URL{\"op\":\"remove\",\"server\":${quoted(server)}}") }
         .AddServer => { a.open_sheet(.Server); a.adding = true; a.address = ""; a.typing = .Server }
         .Back => a.back()
+        .LeaveForm => if a.here() == .App { a.leave_form() }
         .Latest => a.follow = true
         // What was tapped stays where it is.
         .Fold { key } => {

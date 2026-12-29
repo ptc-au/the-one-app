@@ -107,7 +107,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Channel) {
 /// Send, and the one that stops the turn. While there is something to send there are both, because a message can wait for its turn.
 fn composer_buttons(a: App, mut v: ui.View<Msg>, s: Channel, go: bool) {
     if s.busy() { let on = !a.stops(s.id); round_button(mut v, "stop", "stop.fill", if on { "Stop" } else { "Stopping…" }, if !go && on { .Some(T1) } else { .None }, on, .Stop) }
-    if go || !s.busy() { round_button(mut v, "up", "arrow.up", "Send", if go { .Some(BLUE) } else { .None }, go, .Send) }
+    if go || !s.busy() { round_button(mut v, "up", "arrow.up", "Send", if go { .Some(PRIMARY) } else { .None }, go, .Send) }
 }
 
 /// A circle in the middle of what a finger needs. `lit` is the colour of the one to press now.
@@ -117,7 +117,7 @@ fn round_button(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: Optio
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let st = v.style(ui.Style { radius: 16.0, bg: .Some(tone(lit ?? FILL)) })
-            v.row("c", ui.Box { style: st, w: px(32.0), h: px(32.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", name, if name == "stop.fill" { 12.0 } else { 16.0 }, if lit is .Some(_) { BG } else if on { T2 } else { EDGE }) }
+            v.row("c", ui.Box { style: st, w: px(32.0), h: px(32.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", name, if name == "stop.fill" { 12.0 } else { 16.0 }, if lit == .Some(PRIMARY) { ON_PRIMARY } else if lit is .Some(_) { BG } else if on { T2 } else { EDGE }) }
         }
     }
 }

@@ -563,6 +563,13 @@ test "a search finds the pages of the One App itself, and Return opens the first
                 if !t.shows(there) || t.shows("Cancel") { dbg("$want $enter"); assert false }
             }
         }
+        // "Settings" is only the name of the page.
+        let t = Host.ready()
+        t.tap("Search")
+        for want in ["", "sett", "settings"] {
+            if !want.is_empty() { t.write(want); t.frame() }
+            assert [x.0.clone() for x in t.texts() if x.0 == "Settings"].len() == 1
+        }
         // With nothing found, Return asks the agent.
         let t = Host.ready()
         t.tap("Search")

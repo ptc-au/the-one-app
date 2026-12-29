@@ -129,17 +129,18 @@ fn World.groups_in_order(w: World) -> Vec<FullGroup> {
     for x in w.all_groups { if !out.any({ y => y.id == x.id }) { out.push(x.clone()) } }
     out
 }
-/// A Group: how many are in it, what it has, and what this person is there. A tap shows who else is in it.
+/// What this person is in a Group, or empty.
+fn App.role_in(a: App, g: FullGroup) -> str { match g.members.find_index({ m => m.id == a.world.user_id }) { .Some(i) => plain_words(g.members[i].role), .None => "" } }
+
+/// A Group: how many are in it, what it has, and what this person is there.
 fn group_row(a: App, mut v: ui.View<Msg>, g: FullGroup, w: f32) {
-    let role = match g.members.find_index({ m => m.id == a.world.user_id }) { .Some(i) => plain_words(g.members[i].role), .None => "" }
-    let under = std.text.join([counted(g.members.len(), "member"), counted(g.plugins, "Plugin"), if g.has_home { "Home" } else { "No Home" }], " · ")
-    let (key, more) = ("group-${g.id}", g.members.any({ m => m.id != a.world.user_id }))
-    let open = more && a.unfolded.contains(key)
-    let flags = if more { 0u8 } else { ui.DISABLED }
-    v.stack(key, ui.Box { w: .Fill, h: .Hug, min_h: 64.0 }) { mut v =>
-        if more { press(mut v, g.name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, flags, .Fold { key: key.clone() }); v.describe(flags, std.text.join([x.clone() for x in [role.clone(), if g.read_only { "Read only" } else { "" }, under.clone(), if open { "Expanded" } else { "Collapsed" }] if !x.is_empty()], ", ")) }
+    let role = a.role_in(g)
+    let under = std.text.join([counted(g.members.len(), "member"), counted(g.plugins.len(), "Plugin"), if g.has_home { "Home" } else { "No Home" }], " · ")
+    v.stack("group-${g.id}", ui.Box { w: .Fill, h: .Hug, min_h: 64.0 }) { mut v =>
+        press(mut v, g.name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, 0, .Go { place: .Group, id: g.id.clone() })
+        v.describe(0, std.text.join([x.clone() for x in [role.clone(), if g.read_only { "Read only" } else { "" }, under.clone()] if !x.is_empty()], ", "))
         v.row("face", ui.Box { w: .Fill, h: .Hug, min_h: 64.0, align: .Center }) { mut v =>
-            if more { v.decorative() }
+            v.decorative()
             let end = v.measure_text(role, font(v, 14.0)) + 30.0
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
                 v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v => { line(mut v, "n", g.name, w - end - 18.0, T1, BODY, ui.FACE_SEMIBOLD); if g.read_only { icon(mut v, "l", "lock.fill", 11.0, EDGE) } } }
@@ -147,20 +148,43 @@ fn group_row(a: App, mut v: ui.View<Msg>, g: FullGroup, w: f32) {
             }
             say(mut v, "r", role, T2, 14.0)
             v.spacer("gap", px(8.0), px(1.0))
-            if more { icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 12.0, EDGE) } else { v.spacer("c", px(12.0), px(1.0)) }
+            icon(mut v, "c", "chevron.right", 12.0, EDGE)
         }
     }
-    if !open { return }
-    for i in 0..g.members.len() {
-        let m = g.members[i]
-        let word = plain_words(m.role)
-        v.row("person-${g.id}-$i", ui.Box { w: .Fill, h: tall(v, 40.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
-            line(mut v, "n", if m.name.contains("@") { m.name.clone() } else { capital(m.name) }, w - 42.0 - v.measure_text(word, font(v, 14.0)), T1, 15.0)
-            v.space()
-            say(mut v, "r", word, T2, 14.0)
+}
+
+/// The page of a Group: what this person is there, who else is in it, and its Plugins.
+fn group(a: App, mut v: ui.View<Msg>, id: str) {
+    let .Some(i) = a.world.all_groups.find_index({ g => g.id == id }) else { nav_bar(a, mut v, "Group", "", true, TOUCH) { mut _v => () }; waiting(a, mut v, GROUPS); return }
+    let g = a.world.all_groups[i]
+    nav_bar(a, mut v, g.name, "", false, TOUCH) { mut _v => () }
+    v.scroll("group-${g.id}", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let (w, role) = (a.w - (SIDE + CARD) * 2.0, a.role_in(g))
+        v.spacer("top", px(1.0), px(12.0))
+        if !role.is_empty() || g.read_only {
+            v.col("you", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                if !role.is_empty() { detail(mut v, "Your role", role, w) }
+                if g.read_only { if !role.is_empty() { rule(mut v, "r", FILL) }; detail(mut v, "Changes", "Read only", w) }
+            }
+        }
+        section(mut v, "members", counted(g.members.len(), "member"), w)
+        if !g.members.is_empty() {
+            v.col("of-members", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..g.members.len() {
+                    let m = g.members[i]
+                    let name = if m.name.contains("@") { m.name.clone() } else { capital(m.name) }
+                    if i > 0 { rule(mut v, "r$i", FILL) }
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => detail(mut v, name, plain_words(m.role), w) }
+                }
+            }
+        }
+        section(mut v, "plugins", "Plugins", w)
+        v.col("of-plugins", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            if g.plugins.is_empty() { detail(mut v, "No Plugins yet", "", w) }
+            for i in 0..g.plugins.len() { if i > 0 { rule_in(mut v, "r$i", PLUGIN_LEAD) }; plugin_row(a, mut v, g.plugins[i], w) }
         }
     }
-    v.spacer("end-${g.id}", px(1.0), px(8.0))
 }
 fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
@@ -226,7 +250,7 @@ fn google_row(a: App, mut v: ui.View<Msg>, w: f32) {
     let on = a.world.google || saved is .Some(_)
     let who = if !a.world.google_as.is_empty() { a.world.google_as.clone() } else { match saved { .Some(i) => a.world.secrets[i].account.clone(), .None => "" } }
     if !on && a.google_unset() {
-        if a.world.is_owner { account_row(mut v, "google", "Google", "Gmail and Calendar", SET_UP_GOOGLE, BLUE, GOOGLE_TILE, true, w, .Open { sheet: .Google }); return }
+        if a.world.is_owner { account_row(mut v, "google", "Google", "Not set up", "Set up", BLUE, GOOGLE_TILE, true, w, .Open { sheet: .Google }); return }
         // Nothing to press: only an owner can do this.
         v.row("google", ui.Box { w: .Fill, h: .Hug, min_h: 62.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
             tile_icon(mut v, "lead", GOOGLE_TILE.0, GOOGLE_TILE.1)
@@ -246,6 +270,15 @@ const CLIENT_SECRET: str = "Client secret"
 /// Where Google sends someone back to after they signed in, which has to be in its client.
 fn App.google_back(a: App) -> str { if a.world.google_redirect.is_empty() { "${a.server.trim_matches("/")}/api/oauth/google/callback" } else { a.world.google_redirect.clone() } }
 
+/// A web address with its path on a line of its own, small enough that neither breaks inside a word.
+fn address(mut v: ui.View<Msg>, url: str, room: f32) {
+    let parts = url.split("/")
+    let host = std.text.join([parts[i].clone() for i in 0..std.num.min(parts.len(), 3)], "/")
+    let path = url[host.len()..url.len()].clone()
+    let widest = std.num.max(v.measure_text(host, font(v, 13.0, ui.FACE_MONO)), v.measure_text(path, font(v, 13.0, ui.FACE_MONO))) + 1.0
+    prose(mut v, "address", if path.is_empty() { host } else { "$host\n$path" }, room, T1, 13.0 * std.num.clamp(room / widest, 0.77, 1.0), ui.FACE_MONO)
+}
+
 /// Sets up Google for the network: the client that an owner makes at Google, by its ID and secret.
 fn google_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
@@ -253,14 +286,14 @@ fn google_sheet(a: App, mut v: ui.View<Msg>) {
     sheet_head(a, mut v, SET_UP_GOOGLE, "Cancel", Act { word: if saves { "Saving…" } else { "Save" }, msg: .SaveGoogle, on: !saves && !a.client_id.trim().is_empty() && !a.client_secret.trim().is_empty() })
     v.scroll("google", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(8.0))
-        prose(mut v, "how", "Make a web OAuth client in Google Cloud with this redirect address:", w, T2, 14.0)
+        prose(mut v, "how", "Create a web OAuth client in Google Cloud with this redirect address:", w, T2, 14.0)
         v.spacer("gap0", px(1.0), px(8.0))
         let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(FILL)), pad: ui.Insets.xy(CARD, 12.0) })
-        v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "address", a.google_back(), w - CARD * 2.0, T1, 14.0, ui.FACE_MONO) }
+        v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => address(mut v, a.google_back(), w - CARD * 2.0) }
         v.spacer("gap1", px(1.0), px(10.0))
         v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
             wide_button(mut v, "Copy", .Plain, .CopyText { text: a.google_back() })
-            wide_button(mut v, "Google Cloud", .Accent, .Link { url: "https://console.cloud.google.com/apis/credentials" }, true, "Open Google Cloud in Safari")
+            wide_button(mut v, "Google Cloud", .Main, .Link { url: "https://console.cloud.google.com/apis/credentials" }, true, "Open Google Cloud in Safari")
         }
         v.spacer("gap2", px(1.0), px(20.0))
         say(mut v, "c1", CLIENT_ID, T2, 13.0, ui.FACE_MEDIUM)
@@ -359,7 +392,12 @@ fn devices(a: App, mut v: ui.View<Msg>) {
         if rows.is_empty() { v.spacer("gap", px(1.0), px(24.0)) } else { section(mut v, "others", "Other devices", w) }
         v.col("devices", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             for d in rows { device_row(mut v, d, w - CARD * 2.0); rule_in(mut v, "under-${d.id}", ROW_LEAD) }
-            card_row(mut v, "connect", "Connect a computer", .Go { place: .Connect, id: "" }, T1, true)
+            card_item(mut v, "connect", "Connect a computer", "", 54.0, .Go { place: .Connect, id: "" }) { mut v =>
+                lead_icon(mut v, "plus", T2)
+                line(mut v, "n", "Connect a computer", w - CARD * 2.0 - ROW_LEAD - 20.0, T1, BODY, ui.FACE_MEDIUM)
+                v.space()
+                icon(mut v, "c", "chevron.right", 12.0, EDGE)
+            }
         }
     }
 }
@@ -388,9 +426,9 @@ fn this_phone(a: App, mut v: ui.View<Msg>, w: f32) {
     v.spacer("gap-why", px(1.0), px(8.0))
     prose(mut v, "why", REVOKED_WHY, w, T2, 14.0)
     v.spacer("gap-again", px(1.0), px(12.0))
-    v.row("again", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Request access again", .Accent, .RequestAccess, a.link == .Live) }
+    v.row("again", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Request access again", .Main, .RequestAccess, a.link == .Live) }
 }
-const REVOKED_WHY: str = "This iPhone can't sign requests until it's approved again."
+const REVOKED_WHY: str = "This iPhone was removed. Ask for access again to reconnect."
 
 /// The page of a device: how it does, what it is, and what its owner can do with it.
 fn device(a: App, mut v: ui.View<Msg>, id: str) {

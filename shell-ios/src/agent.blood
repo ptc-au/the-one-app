@@ -394,7 +394,7 @@ fn channel_picks(a: App, mut v: ui.View<Msg>, w: f32, rgb: u32 = FILL) {
     let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(rgb)), pad: ui.Insets.xy(CARD, 0.0) })
     v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
         runs_row(a, mut v, a.set_to(), w - CARD * 2.0)
-        rule(mut v, "r1", FILL3)
+        rule(mut v, "r1", if rgb == FILL { FILL3 } else { FILL })
         choice(a, mut v, .Mode, "Access", w - CARD * 2.0)
     }
 }
