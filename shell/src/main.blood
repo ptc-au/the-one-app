@@ -369,6 +369,19 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         app.uploaded(key, if ok { "" } else { refusal(ans.status, ans.text) }, match got.get_first_view("result") { .Some(x) => text_at(x, "id"), .None => "" })
                         continue
                     }
+                    if ans.job is .UploadBlob { run, .. } { app.uploaded_blob(run, if ans.status >= 200 && ans.status < 300 { "" } else { refusal(ans.status, ans.text) }, ans.text); continue }
+                    if ans.job is .Picture { url, .. } {
+                        let image = ui.ImageId.none()
+                        let pic = ans.picture
+                        if !pic.pixels.is_empty() { let _ = r.with_window(win) { mut w => image = w.upload_image(pic.pixels.view_of(), pic.w, pic.h) } }
+                        app.picture_said(url, ans.status, ans.name, image, pic.w.to_f32(), pic.h.to_f32(), pic.cut)
+                        continue
+                    }
+                    if ans.job is .Download { url, label } {
+                        let path = if ans.status == 200 { save_download(app.home_dir, ans.name, ans.bytes.view_of()) ?? "" } else { "" }
+                        app.downloaded(url, label, path, if ans.status == 200 { "It could not be saved on this computer." } else { refusal(ans.status, ans.text) })
+                        continue
+                    }
                     if ans.job is .BloodUi { key, .. } { if app.blood_said(key, ans.status, ans.text, blood.can_build()) { blood.open(mut app, key, now) }; continue }
                     if ans.job is .BloodCall { run, id, .. } { blood.answer(run, id, ans.status, ans.text); continue }
                     if ans.job is .Repo { ask } { app.repo_said(read_said(ask, ans.status, ans.text)); continue }
@@ -415,6 +428,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         }
 
         if win == .Main && !app.signed_out { app.feeds_due() }
+        if win == .Main && app.link == .Live && app.picture_due() is .Some((url, tall)) {
+            match icon_jobs.try_send(.Picture { url: url.clone(), wide: (TREE_MAX * app.scale).round().to_u64(), tall }) { .Ok(_) => app.picture_asked(url, tall), .Err(_) => () }
+        }
 
         let hops: Vec<Hop> = []
         let row: Option<(f32, f32)> = .None
@@ -500,6 +516,22 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach a file"), prompt: .Some("Attach"), allows_multiple: true })? } catch { _ => .None }
                     if got is .Some(paths) { app.attach(thread, paths) }
                 } else { match picks.try_send(.File { thread }) { _ => () } }
+                .PickUploads { key, id, title, endings, many } => if picked_ahead() is .Some(paths) { app.picked_uploads(key, id, paths) } else if app.is_mac {
+                    let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title), allows_multiple: many, allowed_extensions: endings })? } catch { _ => .None }
+                    app.picked_uploads(key, id, got ?? [])
+                } else { match picks.try_send(.Uploads { key, id: id.clone(), title, endings, many }) { .Ok(_) => (), .Err(_) => app.picked_uploads(key, id, []) } }
+                .UploadBlob { run, path, to } => {
+                    if app.link != .Live { app.uploaded_blob(run, NO_SERVER, ""); continue }
+                    let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0u64 }
+                    if size > BLOB_MAX { app.uploaded_blob(run, TOO_BIG, ""); continue }
+                    let bytes = try { Option<std.bytes.Bytes>.Some(std.sys.Fs.read_regular_bounded(path, BLOB_MAX)?) } catch { std.sys.IoError { .. } => Option<std.bytes.Bytes>.None }
+                    let .Some(b) = bytes else { app.uploaded_blob(run, "it can't be read", ""); continue }
+                    let name = file_name(path)
+                    let body = "{\"name\":${quoted(name)},\"content_type\":${quoted(content_type_of(name))},\"data_b64\":\"${std.enc.base64_str(b.view_of(), .Standard)}\"}"
+                    match far_jobs.try_send(.UploadBlob { run, to, body }) { .Ok(_) => (), .Err(_) => app.uploaded_blob(run, "the server is busy", "") }
+                }
+                .Download { url, label } => match (if app.link == .Live { far_jobs.try_send(.Download { url: url.clone(), label: label.clone() }) is .Ok(_) } else { false }) { true => (), false => app.downloaded(url, label, "", NO_SERVER) }
+                .OpenFile { path } => if !(if app.is_mac { start_away("/usr/bin/open", [path]) } else { start_away("/usr/bin/env", ["xdg-open", path]) }) { app.notice = "The file is in Downloads, but it could not be opened" }
                 .OpenOutside { url } => if !(if app.is_mac { try { ui.desktop.open_url(url)?; true } catch { _ => false } } else { start_away("/usr/bin/env", ["xdg-open", url]) }) { app.notice = "Your browser could not be opened" }
                 .Notify { title, body } => { let _ = if app.is_mac {
                     // The words go in beside the script, so nothing in them is ever run.
@@ -603,7 +635,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         loop {
             match picked.try_recv() {
                 .Ok(got) => {
-                    if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
+                    if !got.picker.is_empty() { app.picked_uploads(got.screen, got.picker, got.paths, got.none) } else if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
                     changed = true
                 }
                 .Err(_) => break

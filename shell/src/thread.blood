@@ -17,11 +17,11 @@ pub fn Thread.is_running(s: Thread) -> bool { s.is_working() || s.status == "nee
 /// Whether the agent itself is busy right now.
 pub fn Thread.is_working(s: Thread) -> bool { s.status == "running" || s.status == "queued" }
 
-/// The first line of the message box that shows, so that the caret always does.
-pub fn first_row(e: Edit, widths: Widths, w: f32) -> u64 {
+/// The first line of the message box that shows, so that the caret always does. `most` is how many it shows.
+pub fn first_row(e: Edit, widths: Widths, w: f32, most: u64 = DRAFT_ROWS) -> u64 {
     let rows = wrap(widths, e.text, w - DRAFT_PAD * 2.0, PROSE, SANS)
     let row = row_of(rows, e.at)
-    if row < DRAFT_ROWS { 0 } else { row + 1 - DRAFT_ROWS }
+    if row < most { 0 } else { row + 1 - most }
 }
 
 /// How wide a chat's text is in a pane.

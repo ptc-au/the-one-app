@@ -664,6 +664,7 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         .Token => .Send(.Token { ev: move ev })
         .Vault => .Send(.Vault { ev: move ev })
         .Hidden { key, id } => .Send(.TreeType { key, id: id.clone(), ev: move ev })
+        .Lines { key, id } => .Send(.TreeType { key, id: id.clone(), ev: move ev, lines: true })
         .GoogleSecret { thing } => .Send(.GoogleSecret { thing: thing.clone(), ev: move ev })
         .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })

@@ -332,14 +332,16 @@ const DIM: u32 = 0x1c1c1f
 /// The field's own text starts this far in, and an empty one says what goes there a little after its caret.
 const FIELD_PAD: f32 = 8.0
 
-/// A field of one line. The field itself is the last thing in the box around it, so keys can be added to it.
-pub fn entry(mut v: ui.View<Msg>, key: str, hint: str, text: str, h: f32, size: f32, back: u32, radius: f32, send: |move str| -> Msg) {
+/// A field of one line. The field itself is the last thing in the box around it, so keys can be added to it. With `right`, its text ends at
+/// the right side, as numbers do.
+pub fn entry(mut v: ui.View<Msg>, key: str, hint: str, text: str, h: f32, size: f32, back: u32, radius: f32, send: |move str| -> Msg, right: bool = false) {
     let st = v.style(ui.Style { radius, bg: .Some(tone(back)) })
     v.rect("$key-back", ui.Box { style: st, w: .Fill, h: px(h) })
-    if text.is_empty() { v.row("$key-hint", ui.Box { w: .Fill, h: px(h), align: .Center, pad: ui.Insets { left: FIELD_PAD + HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => { say(mut v, "t", hint, EDGE, size); v.decorative() } } }
+    if text.is_empty() { v.row("$key-hint", ui.Box { w: .Fill, h: px(h), align: .Center, justify: if right { .End } else { .Start }, pad: ui.Insets { left: FIELD_PAD + HINT_GAP, top: 0.0, right: if right { FIELD_PAD + HINT_GAP } else { 0.0 }, bottom: 0.0 } }) { mut v => { say(mut v, "t", hint, EDGE, size); v.decorative() } } }
     // It would draw the hint right under its caret, so its own copy of that can't be seen.
-    let ink = v.style(ui.Style { radius, bg: .Some(tone(back, 0.0)), color: .Some(tone(T1, if text.is_empty() { 0.0 } else { 1.0 })), caret_ink: .Some(tone(T1)), font: ui.Font.sized(size, SANS) })
-    v.field(key, hint, text, ui.FieldSpec { h: px(h), font: .Some(ui.Font.sized(size, SANS)), style: ink }, send)
+    let font = if right { ui.Font.aligned(size, SANS, .Right) } else { ui.Font.sized(size, SANS) }
+    let ink = v.style(ui.Style { radius, bg: .Some(tone(back, 0.0)), color: .Some(tone(T1, if text.is_empty() { 0.0 } else { 1.0 })), caret_ink: .Some(tone(T1)), font })
+    v.field(key, hint, text, ui.FieldSpec { h: px(h), font: .Some(font), style: ink }, send)
 }
 
 /// A button with no fill, for the way out.

@@ -125,8 +125,12 @@ pub enum Msg {
     BloodIn { key: u64, ev: ui.InputEvent }
     /// Something done in a screen that the Shell draws: `kind` is the name of a `UiEventKind`.
     TreeEvent { key: u64, kind: str, id: str, text: str = "", on: bool = false }
-    /// Typing in a field of it that only shows dots.
-    TreeType { key: u64, id: str, ev: ui.InputEvent }
+    /// Typing in a field of it that only shows dots, or that has `lines`.
+    TreeType { key: u64, id: str, ev: ui.InputEvent, lines: bool = false }
+    /// One of the options of a `Select`, the button of a `FilePicker`, and a `Link`.
+    TreePick { key: u64, id: str, value: str }
+    TreeFiles { key: u64, id: str }
+    TreeLink { url: str, label: str }
     BloodReload { key: u64 }
     /// Picks a file to go with the next message, takes one away again, and puts one in that an @ names.
     Attach { thread: str }
@@ -361,8 +365,9 @@ pub enum Msg {
 
 /// Which text a paste or an edit is for.
 @derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str }, GoogleSecret { thing: str }, Vault
-    /// One that only shows dots, in the screen of an app.
+    /// One that only shows dots, in the screen of an app, and one there with several lines.
     Hidden { key: u64, id: str }
+    Lines { key: u64, id: str }
 }
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
@@ -428,6 +433,13 @@ pub enum Do {
     /// Opens a page in the person's own browser.
     OpenOutside { url: str }
     Upload { key: str, path: str, name: str, folder: str }
+    /// Asks the person for the files of a `FilePicker`, with one of these `endings` when there are any.
+    PickUploads { key: u64, id: str, title: str, endings: Vec<str>, many: bool }
+    /// Sends the file at `path` to the address `to` of Core. `App.uploaded_blob` gets the answer.
+    UploadBlob { run: u64, path: str, to: str }
+    /// Gets a file from Core, and opens one in the person's own program for it.
+    Download { url: str, label: str }
+    OpenFile { path: str }
     /// Something about a checkout, here or on another computer.
     Repo { ask: RepoAsk }
     /// One whole message, for output that was cut short.
@@ -613,7 +625,8 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// that it is from in `from`.
 /// `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget }
+/// `Select` has the options of the `Select` called `about`, in the screen with the key `tab`.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = "" }
 
@@ -850,6 +863,10 @@ pub struct App {
     /// The icons of websites, and a count that says which was used last.
     favicons: Vec<Favicon> = []
     favicon_turn: u64 = 0
+    /// The pictures of apps, and the addresses of the files that are on their way to Downloads.
+    pictures: Vec<TreePicture> = []
+    picture_turn: u64 = 0
+    downloading: Vec<str> = []
     cell_w: f32 = 7.0
     cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
     todo: Vec<Do> = []
@@ -1057,7 +1074,7 @@ pub fn App.tend(mut a: App) {
     if !a.google.secret.text.is_empty() && !shown.contains(ViewRef.Unit { thing: a.google.thing.clone() }) && !(a.part == .Accounts && shown.contains(ViewRef.Settings)) { a.google.secret = Edit {} }
     if a.google.waits && a.world.thing_ix(a.google.thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected && !a.google.again { a.google.waits = false }
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
-    if a.menu is .Some(m) && a.areas[a.at].pane(m.group) is .None { a.menu = .None }
+    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || (m.kind == .Select && a.menu_choices().is_empty())) { a.menu = .None }
     // Since when each card is there to be read. One that comes up under a click that was meant for another is not pressed.
     for c in mut a.chats {
         let card = if shown.contains(ViewRef.Chat { thread: c.thread.clone() }) && a.world.thread_ix(c.thread) is .Some(i) { card_of(a.world.threads[i], c) } else { "" }
@@ -1441,6 +1458,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(menu_field()) }
             if menu.kind.finds() { a.menu_query = ""; cmds.focus(menu_field()) }
             a.menu = .Some(move menu)
+            // A list of options starts at the one that is picked.
+            if a.menu is .Some(m) && m.kind == .Select { a.menu_at = a.menu_choices().find_index({ x => x.on }); a.show_choice() }
         }
         // Enter picks the first one that is left.
         .MenuText { text } => { a.menu_query = move text; a.menu_at = .None; if !a.menu_query.trim().is_empty() { a.menu_at = a.menu_next(1) } }
@@ -1465,7 +1484,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseMenu => { a.menu = .None; a.focus_box(mut cmds) }
         .MenuStep { step } => {
             a.menu_at = a.menu_next(step)
-            if a.menu_at is .Some(at) { let rows = a.menu_choices(); let y: f32 = 0.0; for i in 0..at { y += choice_h(rows[i]) }; a.todo.push(.ShowRow { y, h: choice_h(rows[at]) }) }
+            a.show_choice()
         }
         .MenuRun => if a.menu_at is .Some(i) {
             let rows = a.menu_choices()
@@ -1517,7 +1536,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ChatFindOff { thread } => if a.chat_ix(thread) is .Some(c) { a.chats[c].find = .None; a.chats[c].pick = .None; a.chats[c].spot = ""; a.focus_box(mut cmds) }
         .BloodIn { key, ev } => a.blood_input(key, move ev)
-        .TreeType { key, id, ev } => a.edit(.Hidden { key, id }, move ev, mut cmds)
+        .TreeType { key, id, ev, lines } => a.edit(if lines { .Lines { key, id } } else { .Hidden { key, id } }, move ev, mut cmds)
+        .TreePick { key, id, value } => { a.menu = .None; a.tree_event(key, "Input", id, value, false); a.focus_box(mut cmds) }
+        .TreeFiles { key, id } => a.pick_uploads(key, id)
+        .TreeLink { url, label } => a.tree_link(url, label)
         .TreeEvent { key, kind, id, text, on } => a.tree_event(key, kind, id, text, on)
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
         .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0; a.repos[n].lines = .None } }
@@ -2248,12 +2270,13 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
         .Code { repo } => if a.repo_ix(repo) is .Some(n) { a.repos[n].file_problem = ""; f(mut a.repos[n].code) } else { .Nothing }
         .Token => { a.token_problem = ""; f(mut a.token) }
         .GoogleSecret { thing } => { let form = a.google_form(thing); a.google = GoogleForm { problem: "", ..form }; f(mut a.google.secret) }
-        .Hidden { key, id } => {
+        .Hidden { key, id } | .Lines { key, id } => {
             let .Some(i) = a.blood_ix(key) else { return .Nothing }
-            let n = match a.blood[i].hidden.find_index({ x => x.0 == id }) { .Some(n) => n, .None => { a.blood[i].hidden.push((id.clone(), Edit.of(input_value(a.blood[i].tree.clone() ?? std.json.Value.Null, id), false))); a.blood[i].hidden.len() - 1 } }
-            let was = a.blood[i].hidden[n].1.text.clone()
-            let ask = f(mut a.blood[i].hidden[n].1)
-            let text = a.blood[i].hidden[n].1.text.clone()
+            let many = into is .Lines { .. }
+            let n = match a.blood[i].edits.find_index({ x => x.0 == id }) { .Some(n) => n, .None => { a.blood[i].edits.push((id.clone(), Edit.of(input_value(a.blood[i].tree.clone() ?? std.json.Value.Null, id), many))); a.blood[i].edits.len() - 1 } }
+            let was = a.blood[i].edits[n].1.text.clone()
+            let ask = f(mut a.blood[i].edits[n].1)
+            let text = a.blood[i].edits[n].1.text.clone()
             if text != was { a.tree_event(key, "Input", id, text, false) }
             ask
         }
@@ -2297,11 +2320,12 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
         .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
+        .Lines { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w, LINES_MOST); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
     }
     if typed { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { key, id } => a.tree_event(key, "Press", id, "", false) }
+        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { key, id } | .Lines { key, id } => a.tree_event(key, "Press", id, "", false) }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {

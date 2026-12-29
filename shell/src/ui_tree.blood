@@ -72,12 +72,14 @@ fn toned_icons(node: std.json.Value, depth: u64, mut out: Vec<(str, u32)>) {
 }
 
 /// How wide a node is by itself. Nothing for one that takes all the room it gets.
-fn tree_w(mut v: ui.View<Msg>, node: std.json.Value, depth: u64) -> Option<f32> {
+fn tree_w(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, depth: u64) -> Option<f32> {
     if depth > TREE_DEPTH { return .Some(0.0) }
     let (name, f) = node_of(node)
     match name {
         "Text" => { let (size, face) = tree_font(text_at(f, "size")); .Some(text_w(mut v, text_at(f, "text"), size, face)) }
-        "Button" => .Some(button_w(mut v, text_at(f, "label")))
+        "Button" | "Link" => .Some(button_w(mut v, text_at(f, "label")))
+        "FilePicker" => .Some(files_w(a, mut v, key, f))
+        "Image" => .Some(image_w(a, mut v, f))
         "Badge" => .Some(tag_w(mut v, text_at(f, "text")))
         "Icon" => .Some(16.0)
         "Tabs" => .Some(tabs_w(tab_widths(mut v, tab_items(f))))
@@ -85,12 +87,12 @@ fn tree_w(mut v: ui.View<Msg>, node: std.json.Value, depth: u64) -> Option<f32> 
         "Row" => {
             let all = kids_of(f)
             let out = points(f, "pad", 0.0) * 2.0 + points(f, "gap", 8.0) * std.u64.saturating_sub(all.len(), 1).to_f32()
-            for x in all { out += tree_w(mut v, x, depth + 1)? }
+            for x in all { out += tree_w(a, mut v, key, x, depth + 1)? }
             .Some(out)
         }
         "Col" => {
             let out: f32 = 0.0
-            for x in kids_of(f) { out = std.num.max(out, tree_w(mut v, x, depth + 1)?) }
+            for x in kids_of(f) { out = std.num.max(out, tree_w(a, mut v, key, x, depth + 1)?) }
             .Some(out + points(f, "pad", 0.0) * 2.0)
         }
         _ => .None
@@ -126,7 +128,7 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         "Button" => {
             let label = text_at(f, "label")
             if flag_at(f, "disabled") { dim_button(mut v, "b", label) } else {
-                button(mut v, "b", label, match text_at(f, "kind") { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain }, .TreeEvent { key, kind: "Press", id: id.clone() })
+                button(mut v, "b", label, weight_of(f, .Plain), .TreeEvent { key, kind: "Press", id: id.clone() })
             }
         }
         "Toggle" => {
@@ -140,25 +142,92 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
                 v.row("switch", ui.Box { style: track, w: px(34.0), h: px(20.0), justify: if on { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(16.0), h: px(16.0) }) }
             }
         }
-        "Input" => {
-            let shown = match a.blood_ix(key) { .Some(i) => match a.blood[i].typed.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => text_at(f, "value") }, .None => "" }
-            let wide = if fills { room } else { std.num.min(room, TREE_FIELD_W) }
-            v.stack("f", ui.Box { w: px(wide), h: px(32.0) }) { mut v =>
-                if flag_at(f, "secret") {
-                    let hint = text_at(f, "placeholder")
-                    let text = match a.blood_ix(key) { .Some(i) => match a.blood[i].hidden.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => Edit.of(shown, false) }, .None => Edit.of("", false) }
-                    secret_box(mut v, "field", if hint.is_empty() { "Secret" } else { hint.clone() }, hint, text, wide, a.keys == v.scope_id().child("field"), .Hidden { key, id: id.clone() }, FILL)
-                    return
-                }
-                entry(mut v, "field", text_at(f, "placeholder"), shown, 32.0, 13.0, FILL, 8.0) { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }
-                v.on_key(.Enter, ui.Mods {}, .TreeEvent { key, kind: "Press", id: id.clone() })
-            }
+        "Input" => tree_input(a, mut v, key, f, if fills { room } else { std.num.min(room, TREE_FIELD_W) })
+        "Select" => tree_select(a, mut v, key, f, if fills { room } else { std.num.min(room, TREE_FIELD_W) })
+        "FilePicker" => tree_files(a, mut v, key, f, room)
+        "Image" => tree_image(a, mut v, f, room)
+        "Link" => {
+            let (label, url) = (text_at(f, "label"), text_at(f, "url"))
+            if a.downloading.contains(url) { dim_button(mut v, "b", label) } else { button(mut v, "b", label, weight_of(f, .Plain), .TreeLink { url: url.clone(), label: label.clone() }) }
         }
         "Tabs" => tree_tabs(mut v, key, tab_items(f), text_at(f, "selected"), room)
         "Divider" => rule(mut v, "d")
         "Spacer" => v.spacer("s", px(1.0), px(16.0))
         _ => ()
     }
+}
+
+/// What a field shows: what the person put there, until its code has heard of that.
+fn App.shown_value(a: App, key: u64, f: std.json.Value) -> str {
+    let id = text_at(f, "id")
+    if a.blood_ix(key) is .Some(i) && a.blood[i].typed.find({ x => x.0 == id }) is .Some(x) { x.1.clone() } else { text_at(f, "value") }
+}
+
+/// How many lines a field with several of them shows when it is empty, and at most.
+const LINES_LEAST: u64 = 4
+const LINES_MOST: u64 = 12
+
+/// A field to type in. Its `mode` says what goes there.
+fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f32) {
+    let (id, mode, secret) = (text_at(f, "id"), text_at(f, "mode"), flag_at(f, "secret"))
+    let shown = a.shown_value(key, f)
+    let given = text_at(f, "placeholder")
+    let hint = if !given.is_empty() { given } else { match mode { "Number" => "0", "Decimal" => "0.00", "Date" => "YYYY-MM-DD", _ => "" } }
+    if mode == "Multiline" && !secret {
+        let e = a.edit_of(key, id, Edit.of(shown, true))
+        let rows = wrap(a.widths, e.text, wide - DRAFT_PAD * 2.0, PROSE, SANS).len()
+        let tall = std.num.clamp(rows, LINES_LEAST, LINES_MOST).to_f32() * PROSE_LINE + DRAFT_PAD * 2.0
+        v.stack("f", ui.Box { w: px(wide), h: px(tall) }) { mut v => lines_box(a, mut v, key, id, hint, e, wide) }
+        return
+    }
+    v.stack("f", ui.Box { w: px(wide), h: px(32.0) }) { mut v =>
+        if secret {
+            secret_box(mut v, "field", if hint.is_empty() { "Secret" } else { hint.clone() }, hint, a.edit_of(key, id, Edit.of(shown, false)), wide, a.keys == v.scope_id().child("field"), .Hidden { key, id: id.clone() }, FILL)
+            return
+        }
+        entry(mut v, "field", hint, shown, 32.0, 13.0, FILL, 8.0, { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }, mode == "Number" || mode == "Decimal")
+        v.on_key(.Enter, ui.Mods {}, .TreeEvent { key, kind: "Press", id: id.clone() })
+    }
+}
+fn App.edit_of(a: App, key: u64, id: str, usual: Edit) -> Edit {
+    if a.blood_ix(key) is .Some(i) && a.blood[i].edits.find({ x => x.0 == id }) is .Some(x) { x.1.clone() } else { usual }
+}
+/// A field whose lines wrap, and where Return starts a new one. It grows with its text, and then shows the part around the caret.
+fn lines_box(a: App, mut v: ui.View<Msg>, key: u64, id: str, hint: str, e: Edit, wide: f32) {
+    let has_keys = a.keys == v.scope_id().child("field")
+    let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)), clip_children: true })
+    let inner = wide - DRAFT_PAD * 2.0
+    v.stack("field", ui.Box { style: box, w: .Fill, h: .Fill }) { mut v =>
+        v.describe(0u8, if hint.is_empty() { "Text" } else { hint })
+        v.col("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(DRAFT_PAD) }) { mut v =>
+            if e.text.is_empty() { v.stack("hint", ui.Box { w: .Fill, h: px(PROSE_LINE) }) { mut v => {
+                v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => line(mut v, "t", hint, inner - HINT_GAP, EDGE, PROSE) }
+                if has_keys { draw_caret(mut v, 0.0) }
+            } } } else { draw_wrapped(mut v, a, e, inner, first_row(e, a.widths, wide, LINES_MOST), LINES_MOST, has_keys) }
+        }
+        hear(mut v) { move ev => if a.covered() { ui.Reply.Pass } else { edit_reply(move ev, .Lines { key, id: id.clone() }) } }
+    }
+}
+
+/// A `Select`: a button with the picked option on it, which opens the list of them all.
+fn tree_select(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f32) {
+    let (id, label, value) = (text_at(f, "id"), text_at(f, "label"), a.shown_value(key, f))
+    let picked = match each(f, "options", |o| (text_at(o, "value"), text_at(o, "label"))).find({ o => o.0 == value && !o.1.is_empty() }) { .Some(o) => o.1.clone(), .None => value.clone() }
+    let menu = Menu { kind: .Select, group: a.group_of(key), tab: key, about: id.clone() }
+    let open = a.menu is .Some(m) && m.kind == .Select && m.tab == key && m.about == id
+    v.col("select", ui.Box { w: px(wide), h: .Hug, gap: 6.0 }) { mut v =>
+        if !label.is_empty() { caption(mut v, "label", label) }
+        let look = ui.Style { radius: 8.0, bg: .Some(tone(if open { SEL } else { FILL })), hover_bg: .Some(tone(SEL)) }
+        press(mut v, "b", "$label, ${if picked.is_empty() { "nothing picked" } else { picked.clone() }}", look, ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, open, .Some(.OpenHere { menu })) { mut v =>
+            line(mut v, "t", if picked.is_empty() { "Choose" } else { picked.clone() }, wide - 40.0, if picked.is_empty() { EDGE } else { T1 })
+            icon(mut v, a, "i", "caret-down", 12.0)
+        }
+    }
+}
+/// The pane that shows a screen.
+fn App.group_of(a: App, key: u64) -> u64 {
+    for (g, view) in a.areas[a.at].visible() { if view is .BloodUi { key: k } && k == key { return g } }
+    a.areas[a.at].focused
 }
 
 /// The id and the label of each segment.
@@ -218,9 +287,9 @@ fn tree_col(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap
 fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap: f32, pad: f32, align: str, room: f32, depth: u64, mut left: u64, listed: bool = false) {
     let free = room - pad * 2.0 - gap * std.u64.saturating_sub(all.len(), 1).to_f32()
     let open: u64 = 0
-    let own = [tree_w(mut v, x, depth + 1) for x in all]
+    let own = [tree_w(a, mut v, key, x, depth + 1) for x in all]
     // Whether each can do with less than it wants.
-    let gives = [own[i] is .None || " Text Toggle Tabs Col Row ".contains(" ${node_of(all[i]).0} ") for i in 0..all.len()]
+    let gives = [own[i] is .None || " Text Toggle Tabs Col Row FilePicker Image ".contains(" ${node_of(all[i]).0} ") for i in 0..all.len()]
     for i in 0..all.len() { if node_of(all[i]).0 == "Spacer" { continue }; if gives[i] { open += 1 } else { free -= own[i] ?? 0.0 } }
     v.row("row", ui.Box { w: px(room), h: .Hug, gap, align: across(align, .Center), pad: ui.Insets.all(pad) }) { mut v =>
         // What is short takes what it needs first, so the others get more.
@@ -236,7 +305,7 @@ fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap
         }
         for i in 0..all.len() {
             if node_of(all[i]).0 == "Spacer" { v.space(); continue }
-            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), node_of(all[i]).0 == "Input", depth + 1, mut left, listed) }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(widths[i], 8.0), node_of(all[i]).0 == "Input" || node_of(all[i]).0 == "Select", depth + 1, mut left, listed) }
         }
     }
 }
@@ -250,7 +319,7 @@ fn tree_icon(name: str) -> str {
 /// What the tree has in the field `id`.
 fn input_value(tree: std.json.Value, id: str) -> str {
     let (name, f) = node_of(tree)
-    if name == "Input" && text_at(f, "id") == id { return text_at(f, "value") }
+    if (name == "Input" || name == "Select") && text_at(f, "id") == id { return text_at(f, "value") }
     for x in kids_of(f) { let found = input_value(x, id); if !found.is_empty() { return found } }
     ""
 }

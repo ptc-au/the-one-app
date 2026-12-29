@@ -29,7 +29,7 @@ fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.c
 fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, cut: true, msg: .Some(move msg) } }
 
 /// Whether a menu starts with a field to find something in it.
-pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch }
+pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch || k == .Select }
 /// How tall the menu of branches gets before it scrolls.
 const BRANCHES_H: f32 = 420.0
 
@@ -113,6 +113,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
             if d.can_pick() { out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true })) }
         }
+        .Select => if a.blood_ix(m.tab) is .Some(i) && node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "Select", m.about) is .Some(f) { select_rows(f, a.shown_value(m.tab, f), a.menu_query.trim(), m, mut out) }
         .GroupPeople => {
             let all = a.outside_group(m.about)
             if all.is_empty() { out.push(Choice { label: "Everyone is in it" }) }
@@ -261,6 +262,30 @@ fn App.allowed_folders(a: App, device: str) -> Vec<str> {
     for t in a.world.things { if t.id == device && t.machine is .Some(m) { return m.folders.clone() } }
     []
 }
+/// The options of a `Select`, under the names of their groups, or those that fit what was typed.
+fn select_rows(f: std.json.Value, now: str, query: str, m: Menu, mut out: Vec<Choice>) {
+    let hits: Vec<(u64, Choice)> = []
+    let last = ""
+    for o in each(f, "options", |x| (text_at(x, "value"), text_at(x, "label"), text_at(x, "group"))) {
+        let (value, label, group) = o
+        let row = Choice { label: if label.is_empty() { value.clone() } else { label.clone() }, on: value == now, msg: .Some(.TreePick { key: m.tab, id: m.about.clone(), value: value.clone() }) }
+        if !query.is_empty() { hits.push((fit_of(query, row.label, "$value $group"), move row)); continue }
+        // One without a group after one that has it isn't in that group.
+        if group != last { if group.is_empty() { row.cut = true } else { out.push(Choice { label: group.clone(), head: true }) } }
+        last = group.clone()
+        out.push(move row)
+    }
+    best_first(hits, mut out)
+    if out.is_empty() { out.push(Choice { label: if query.is_empty() { "Nothing to pick" } else { "Nothing found" } }) }
+}
+/// Brings the row that the arrow keys are on into view.
+fn App.show_choice(mut a: App) {
+    let .Some(at) = a.menu_at else { return }
+    let rows = a.menu_choices()
+    let y: f32 = 0.0
+    for i in 0..at { y += choice_h(rows[i]) }
+    a.todo.push(.ShowRow { y, h: choice_h(rows[at]) })
+}
 /// The rows that fit what was typed, the best match first.
 fn best_first(hits: Vec<(u64, Choice)>, mut out: Vec<Choice>) {
     let best: u64 = 0
@@ -292,7 +317,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let r = a.rect_of(m.group)
     let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind.finds()
     let finds = m.kind.finds()
-    let w = std.num.min(if m.kind == .Model { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
+    let w = std.num.min(if m.kind == .Model { MODELS_W } else if m.kind == .Select { TREE_FIELD_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
@@ -334,7 +359,7 @@ fn menu_typed(a: App, mut v: ui.View<Msg>, m: Menu, h: f32) {
         v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
             if m.kind.finds() {
                 v.stack("text", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-                    entry(mut v, "field", if m.kind == .Branch { "Search branches…" } else { "Search models…" }, a.menu_query, 34.0, 13.0, BG, 8.0) { move text => Msg.MenuText { text } }
+                    entry(mut v, "field", match m.kind { .Branch => "Search branches…", .Select => "Search…", _ => "Search models…" }, a.menu_query, 34.0, 13.0, BG, 8.0) { move text => Msg.MenuText { text } }
                     v.on_key(.Enter, ui.Mods {}, .MenuRun)
                     v.on_key(.Escape, ui.Mods {}, .CloseMenu)
                     // With something typed, the arrow moves the caret.
