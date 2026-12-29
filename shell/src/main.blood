@@ -102,6 +102,7 @@ fn run(args: Args) -> u8
     app.w = args.w
     app.h = args.h
     app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
+    app.can_frost = ui.host_capabilities().has_cap(.QuadFrost)
     app.now = wall_ms()
     app.host = std.sys.Env.hostname() ?? ""
     app.here = if args.demo { "linux-box" } else { enrolled_id(device_dir()) }

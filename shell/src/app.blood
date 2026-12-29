@@ -754,6 +754,8 @@ pub struct App {
     /// The time as milliseconds since 1970.
     now: u64 = 0
     is_mac: bool = false
+    /// Whether the window can blur what is behind something.
+    can_frost: bool = false
     widths: Widths = Widths.guess()
     /// Goes up whenever a chat would look different.
     rev: u64 = 0

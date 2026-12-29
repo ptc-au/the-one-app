@@ -4,6 +4,10 @@ namespace one.shell
 pub const DOCK: u32 = 0x18181d
 /// White over that, at 11%.
 pub const DOCK_RIM: u32 = 0x313136
+/// How solid the glass of the Dock is over a blur of what is behind it.
+const DOCK_OVER_BLUR: f32 = 0.6
+/// And where nothing can blur that, so that no sharp line shows between the icons.
+const DOCK_OVER_SHARP: f32 = 0.9
 /// The room that the Dock takes at the foot of the window. Nothing else is drawn there.
 pub const DOCK_SPACE: f32 = 80.0
 const TRAY_H: f32 = 64.0
@@ -57,10 +61,17 @@ pub fn App.dock_rect(a: App) -> Rect {
     Rect { x: ((a.w - w) / 2.0).floor(), y: a.h - TRAY_H - 10.0, w, h: TRAY_H }
 }
 
+/// `rgb` as glass. Over the black of the window it looks like `rgb` itself, however solid it is.
+fn glass(rgb: u32, solid: f32) -> ui.Color {
+    let c = tone(rgb)
+    ui.Color { r: c.r / solid, g: c.g / solid, b: c.b / solid, a: solid }
+}
+
 fn draw_dock(a: App, mut v: ui.View<Msg>) {
     let r = a.dock_rect()
     let apps = a.dock_shown()
-    let st = v.style(ui.Style { radius: 21.0, squircle: true, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(tone(DOCK)) })
+    let (solid, frost): (f32, f32) = if a.can_frost { (DOCK_OVER_BLUR, 1.0) } else { (DOCK_OVER_SHARP, 0.0) }
+    let st = v.style(ui.Style { radius: 21.0, squircle: true, border_w: 1.0, border: .Some(tone(DOCK_RIM)), bg: .Some(glass(DOCK, solid)), frost, overlay: true, blocks_input: false })
     let here = a.areas[a.at].owner.clone()
     put(mut v, "dock", r, st) { mut v =>
         v.stack("slots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
