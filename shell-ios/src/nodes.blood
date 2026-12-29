@@ -400,7 +400,8 @@ fn opened(node: std.json.Value) -> (str, std.json.Value) {
 }
 
 /// How wide a node is by itself, or `room` for what takes all it can get.
-fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
+fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32, in_row: bool = false, depth: u64 = 0) -> f32 {
+    if depth > NODES_DEEP { return room }
     let (kind, x) = opened(node)
     std.num.min(match kind {
         "Text" => { let (size, face) = size_of(text_at(x, "size")); v.measure_text(text_at(x, "text"), font(v, size, face)) + 1.0 }
@@ -408,14 +409,24 @@ fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
         "Button" => std.num.max(button_w(mut v, text_at(x, "label")), TOUCH)
         "FilePicker" => icon_button_w(mut v, text_at(x, "label"), UPLOADING)
         "Link" => icon_button_w(mut v, text_at(x, "label"), OPENING)
+        "Toggle" if in_row => toggle_chip_w(mut v, text_at(x, "label"))
+        "Col" => {
+            let pad = points(x, "pad", 0.0)
+            let inner = std.num.max(room - pad * 2.0, 0.0)
+            let wide: f32 = 0.0
+            if x.get_first_view("children") is .Some(rows) {
+                for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { wide = std.num.max(wide, node_w(mut v, child, inner, false, depth + 1)) } }
+            }
+            wide + pad * 2.0
+        }
         "Icon" => 22.0, "Spacer" => 0.0, "Divider" => 1.0
         _ => room
     }, room)
 }
 
-/// `listed` is for what is in a list, where a `Toggle` is a circle to tick off and not a switch. With `one` a `Split` has room for one of its
-/// sides only; see `children_in`.
-fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, one: bool) {
+/// `listed` is for what is in a list, where a `Toggle` is a circle to tick off and not a switch. `in_row` is for a direct child of a horizontal
+/// `Row`, where a `Toggle` is a compact check-ring pill. With `one` a `Split` has room for one of its sides only; see `children_in`.
+fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, one: bool, in_row: bool = false) {
     if depth > NODES_DEEP || left == 0 || room < 1.0 { return }
     left -= 1
     let (kind, x) = opened(node)
@@ -437,9 +448,10 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
             let .Some(rows) = x.get_first_view("children") else { return }
             let inner = room - pad * 2.0
+            let chip_toggle = !listed
             let wants: Vec<(f32, bool)> = []
-            for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { wants.push((node_w(mut v, child, inner), is_button(opened(child).0))) } else { wants.push((0.0, false)) } }
-            let solid = [rows.at_view(i) is .Some(child) && is_short(opened(child).0) && wants[i].0 <= inner * 0.5 for i in 0..rows.len()]
+            for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { wants.push((node_w(mut v, child, inner, chip_toggle), is_button(opened(child).0))) } else { wants.push((0.0, false)) } }
+            let solid = [rows.at_view(i) is .Some(child) && ((is_short(opened(child).0) && wants[i].0 <= inner * 0.5) || (chip_toggle && opened(child).0 == "Toggle")) for i in 0..rows.len()]
             let lines = row_lines(wants, inner, gap, solid)
             v.col("row", ui.Box { w: px(room), h: .Hug, gap, pad: ui.Insets.all(pad) }) { mut v =>
                 let spaced = false
@@ -452,7 +464,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
                         for k in 0..line.len() {
                             let .Some(child) = rows.at_view(line[k]) else { continue }
                             if opened(child).0 == "Spacer" { v.space(); spaced = true; continue }
-                            v.col_ix(line[k], ui.Box { w: px(widths[k]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[k], depth + 1, mut left, listed, one) }
+                            v.col_ix(line[k], ui.Box { w: px(widths[k]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[k], depth + 1, mut left, listed, one, chip_toggle) }
                         }
                     }
                 }
@@ -469,7 +481,12 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
         "Image" => image_node(a, mut v, x, room)
         "Input" => input_node(a, mut v, s, x, room)
         "Tabs" => tabs_node(mut v, x, room)
-        "Toggle" => { let on = flag_at(x, "on"); if listed { tick_row(mut v, text_at(x, "label"), on, room, .Toggle { id: text_at(x, "id"), on: !on }) } else { switch_row(mut v, text_at(x, "label"), text_at(x, "label"), "", on, true, room, 0.0, .Toggle { id: text_at(x, "id"), on: !on }) } }
+        "Toggle" => {
+            let (id, label, on) = (text_at(x, "id"), text_at(x, "label"), flag_at(x, "on"))
+            if listed { tick_row(mut v, label, on, room, .Toggle { id, on: !on }) }
+            else if in_row { toggle_chip(mut v, label, on, room, .Toggle { id, on: !on }) }
+            else { switch_row(mut v, label.clone(), label, "", on, true, room, 0.0, .Toggle { id, on: !on }) }
+        }
         "Icon" => icon(mut v, "icon", app_symbol(text_at(x, "name")), 20.0, tone_of(text_at(x, "tone")))
         "Divider" => rule(mut v, "rule", FILL)
         "Spacer" => v.spacer("space", px(1.0), px(8.0))
@@ -497,13 +514,48 @@ fn tick_row(mut v: ui.View<Msg>, name: str, on: bool, w: f32, move msg: Msg) {
         }
     }
 }
-fn tick_ring(mut v: ui.View<Msg>, on: bool) {
-    let ring = v.style(if on { ui.Style { radius: RING / 2.0, bg: .Some(tone(SWITCH)) } } else { ui.Style { radius: RING / 2.0, border_w: 1.5, border: .Some(shade(v, EDGE)) } })
-    v.row("ring", ui.Box { style: ring, w: px(RING), h: px(RING), align: .Center, justify: .Center }) { mut v => if on { v.system_symbol("check", "checkmark", RING * 0.6, RING * 0.5, ui.FACE_BOLD, .Color { color: tone(0xffffff) }) } }
+fn tick_ring(mut v: ui.View<Msg>, on: bool, size: f32 = RING) {
+    let ring = v.style(if on { ui.Style { radius: size / 2.0, bg: .Some(tone(SWITCH)) } } else { ui.Style { radius: size / 2.0, border_w: 1.5, border: .Some(shade(v, EDGE)) } })
+    v.row("ring", ui.Box { style: ring, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => if on { v.system_symbol("check", "checkmark", size * 0.6, size * 0.5, ui.FACE_BOLD, .Color { color: tone(0xffffff) }) } }
 }
 const RING: f32 = 24.0
 /// How far the words after the ring stand in, and what is under them.
 const RING_LEAD: f32 = 36.0
+const TOGGLE_RING: f32 = 20.0
+const TOGGLE_GAP: f32 = 6.0
+const TOGGLE_PAD_L: f32 = 8.0
+const TOGGLE_PAD_R: f32 = 12.0
+const TOGGLE_TEXT: f32 = 15.0
+const TOGGLE_H: f32 = 34.0
+
+/// How wide a compact toggle pill in a horizontal `Row` is by itself.
+fn toggle_chip_w(mut v: ui.View<Msg>, label: str) -> f32 {
+    let words = if label.is_empty() { 0.0 } else { TOGGLE_GAP + v.measure_text(label, font(v, TOGGLE_TEXT, ui.FACE_MEDIUM)) + 1.0 }
+    std.num.max(TOGGLE_PAD_L + TOGGLE_RING + words + (if label.is_empty() { TOGGLE_PAD_L } else { TOGGLE_PAD_R }), TOUCH)
+}
+
+/// A toggle inside a horizontal `Row`: a compact check-ring pill that keeps its full label and a 44pt touch height.
+fn toggle_chip(mut v: ui.View<Msg>, name: str, on: bool, w: f32, move msg: Msg) {
+    let pill_h = TOGGLE_H * std.num.max(zoom(v), 1.0)
+    v.stack("toggle-chip", ui.Box { w: px(w), h: px(std.num.max(pill_h, TOUCH)) }) { mut v =>
+        press(mut v, name, ui.Style {}, 0, move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style {
+                radius: pill_h / 2.0
+                bg: .Some(if on { mix(SWITCH, 0.16, FILL) } else { tone(FILL) })
+                border_w: 1.0
+                border: .Some(if on { if is_sharp(v) { tone(SWITCH) } else { mix(SWITCH, 0.45, FILL) } } else { shade(v, RIM) })
+            })
+            let pad = ui.Insets { left: TOGGLE_PAD_L, top: 0.0, right: if name.is_empty() { TOGGLE_PAD_L } else { TOGGLE_PAD_R }, bottom: 0.0 }
+            v.row("shape", ui.Box { style: st, w: .Fill, h: px(pill_h), gap: TOGGLE_GAP, align: .Center, justify: if name.is_empty() { .Center } else { .Start }, pad }) { mut v =>
+                tick_ring(mut v, on, TOGGLE_RING)
+                if !name.is_empty() { line(mut v, "n", name, std.num.max(w - TOGGLE_PAD_L - TOGGLE_PAD_R - TOGGLE_RING - TOGGLE_GAP, 1.0), T1, TOGGLE_TEXT, ui.FACE_MEDIUM) }
+            }
+        }
+    }
+}
 
 /// How wide each tab is, and how much smaller its label gets, for labels this wide in `room`. They are all the same width while every label
 /// fits that. Otherwise each is as wide as its label needs, and only when that is too much do the labels shrink.

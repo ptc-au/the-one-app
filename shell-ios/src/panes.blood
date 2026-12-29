@@ -84,11 +84,15 @@ fn top_bar(a: App, mut v: ui.View<Msg>, frame: Option<std.json.Value>, open: Opt
 const ACT_GAP: f32 = 6.0
 /// The least room between the title and what is beside it.
 const TITLE_GAP: f32 = 12.0
-fn is_back(n: std.json.Value) -> bool { n.get_first_view("Button") is .Some(x) && text_at(x, "id") == "back" && !flag_at(x, "disabled") }
+fn is_back(n: std.json.Value) -> bool {
+    let .Some(x) = n.get_first_view("Button") else { return false }
+    let id = text_at(x, "id")
+    (id == "back" || id == "cancel") && !flag_at(x, "disabled")
+}
 
 fn head_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
     let (kind, x) = opened(node)
-    match kind { "Button" => chip_w(mut v, text_at(x, "label"), ""), "FilePicker" | "Link" => chip_w(mut v, text_at(x, "label"), kind), _ => node_w(mut v, node, room) }
+    match kind { "Button" => chip_w(mut v, text_at(x, "label"), ""), "FilePicker" | "Link" => chip_w(mut v, text_at(x, "label"), kind), _ => node_w(mut v, node, room, true) }
 }
 
 /// Something at the end of the bar. Buttons are smaller there, but take taps over the whole height of the bar.
@@ -101,7 +105,7 @@ fn head_node(a: App, mut v: ui.View<Msg>, node: std.json.Value, at: u64, w: f32)
             "Button" => chip(mut v, label, "", weight, w, !flag_at(x, "disabled"), .Press { id: id.clone() })
             "FilePicker" => { let busy = s.uploads.get_cloned(id) is .Some(now) && now.left > 0; chip(mut v, if busy { UPLOADING.clone() } else { label }, if takes_photos(x) { "camera" } else { "paperclip" }, weight, w, !busy, .PickFiles { id: id.clone() }) }
             "Link" => { let url = text_at(x, "url"); let busy = !url.is_empty() && a.fetching == url; chip(mut v, if busy { OPENING.clone() } else { label.clone() }, if url.starts_with(SERVER_PATH) { "doc" } else { "arrow.up.right" }, weight, w, opens(url) && !busy, .OpenLink { url: url.clone(), name: label }) }
-            _ => { let left: u64 = 40; ui_node(a, mut v, s, node, w, 1, mut left, false, true) }
+            _ => { let left: u64 = 40; ui_node(a, mut v, s, node, w, 1, mut left, false, true, true) }
         }
     }
 }
@@ -310,10 +314,17 @@ fn badged_thumb(a: App, mut v: ui.View<Msg>, url: str, badge: str, tone_name: st
         }
     }
 }
-/// The small picture at the start of a row, cut to a square.
+/// The small picture at the start of a row, cut to a square. Portrait ones start at the top so a receipt's heading shows.
 fn thumb(a: App, mut v: ui.View<Msg>, url: str) {
     let p = a.pictures.get_cloned(thumb_key(url)) ?? Picture { n: 0, step: .Document }
-    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(FILL)), clip_children: true })
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(FILL)), border_w: 0.5, border: .Some(shade(v, RIM)), clip_children: true })
+    if p.step == .Shown && p.h > p.w {
+        v.col("thumb", ui.Box { style: st, w: px(THUMB_SIDE), h: px(THUMB_SIDE), align: .Center, justify: .Start }) { mut v =>
+            let fit = std.num.max(THUMB_SIDE / p.w, THUMB_SIDE / p.h)
+            v.image("picture", ui.Size { w: p.w * fit, h: p.h * fit }, ui.ImageId { raw: p.image })
+        }
+        return
+    }
     v.row("thumb", ui.Box { style: st, w: px(THUMB_SIDE), h: px(THUMB_SIDE), align: .Center, justify: .Center }) { mut v =>
         if p.step == .Shown { let fit = std.num.max(THUMB_SIDE / p.w, THUMB_SIDE / p.h); v.image("picture", ui.Size { w: p.w * fit, h: p.h * fit }, ui.ImageId { raw: p.image }); return }
         if p.step != .Loading { icon(mut v, "i", if p.step == .Failed { "photo" } else { "doc.text" }, 18.0, T2) }
