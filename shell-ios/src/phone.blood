@@ -709,15 +709,15 @@ pub fn phone_take_url(handle: u64, mut out: [u8]) -> u64 {
 }
 
 /// Where the host's text view goes while something is typed: `{"id":1,"kind":"text","label":"..","x":..,"y":..,"w":..,"h":..}`
-/// in points, or 0. `kind` is "text" for many lines, "line", "person" and "email" for your own, "url", "search" or "secret". With a new `id` it takes its text
+/// in points, or 0. `kind` is "text" for many lines, "line", "person" and "email" for your own, "url", "search", "secret", "number", "decimal" or "date", which is typed as 2026-12-24. With a new `id` it takes its text
 /// from `phone_draft`. It sends all of its text back in EV_COMMIT, with the `id` in `a` and the height it wants, in
 /// sixteenths of a point, in `b`.
 pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (hint, dots) = p.app.input_now()
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Value => ("secret", VALUE.clone()), .ClientId => ("url", CLIENT_ID.clone()), .ClientSecret => ("secret", CLIENT_SECRET.clone()), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", ADDRESS.clone()), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
+        let (input, hint) = p.app.input_now()
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Value => ("secret", VALUE.clone()), .ClientId => ("url", CLIENT_ID.clone()), .ClientSecret => ("secret", CLIENT_SECRET.clone()), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.sheet == .Select { "Search" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (input, hint), .Server => ("url", ADDRESS.clone()), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

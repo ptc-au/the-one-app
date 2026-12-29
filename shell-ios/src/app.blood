@@ -8,7 +8,7 @@ namespace one.shell_ios
 pub struct Spot { place: Place, id: str = "", group: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Value, ClientId, ClientSecret, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret, Allow, Google }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret, Allow, Google, Select }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
 /// Something with a list of choices.
@@ -152,6 +152,15 @@ pub enum Msg {
     Toggle { id: str, on: bool }
     /// Types in a field of it.
     TypeIn { id: str }
+    /// Opens the choices of a `Select` on it, or takes one of them.
+    OpenSelect { id: str }
+    TakeOption { value: str }
+    /// Picks files for a `FilePicker` on it.
+    PickFiles { id: str }
+    /// Opens a web page or a file that it links to. `name` is what the file is called when the server doesn't say.
+    OpenLink { url: str, name: str }
+    /// Loads a picture on it again that didn't load.
+    RetryPicture { url: str }
     /// Starts the open app again after it failed.
     Again
     /// Asks for the server and the token, or takes what was typed for them.
@@ -208,6 +217,19 @@ pub const SELECT_URL: str = "one-ios:select:"
 /// Followed by `{"url":"..","name":"..","group":".."}`: opens the website of an app inside this one. `group` is the Group it is from, which
 /// has sign-ins of its own. A web address without any of these prefixes opens in Safari.
 pub const PAGE_URL: str = "one-ios:page:"
+/// Followed by `{"screen":1,"id":"..","path":"..","accept":"image/*,.xlsx","multiple":false}`: has someone pick files, and uploads each to `path`.
+/// `accept` is a list of types as in HTML. News of that comes back as `{"host":{"upload":{"screen":1,"id":".."}}}`, first with a `count` of
+/// how many files there are, and then for each of them its `name` with the `blob` that the server made, or with an `error`.
+pub const PICK_URL: str = "one-ios:pick:"
+/// Followed by `{"n":1,"url":"/api/..","w":..,"h":..}`: loads a picture to show in that many points. It comes back as
+/// `{"host":{"picture":{"n":1,"image":2,"w":..,"h":..,"name":".."}}}` with its texture and size, with `"document":true` when it isn't a
+/// picture, or with neither when it didn't load.
+pub const PICTURE_URL: str = "one-ios:picture:"
+/// Followed by the texture of a picture that isn't needed any more.
+pub const UNLOAD_URL: str = "one-ios:unload:"
+/// Followed by `{"url":"/api/..","name":".."}`: gets a file from the server and shows it. `{"host":{"opened":".."}}` comes back with the
+/// address once it shows or failed.
+pub const FILE_URL: str = "one-ios:file:"
 /// A light tap under the finger.
 pub const BUMP_URL: str = "one-ios:bump"
 pub const DEFAULT_MODE: str = "full-access"
@@ -300,6 +322,12 @@ pub struct App {
     client_secret: str = ""
     /// The screen of the app that is open.
     screen: Option<Screen> = Option.None
+    /// The pictures on it, by their address.
+    pictures: Map<str, Picture> = Map.new<str, Picture>()
+    /// The `Select` on it whose choices are open.
+    selecting: str = ""
+    /// The address of the file that is on its way to be opened, or empty.
+    fetching: str = ""
     /// Every network this phone is signed in to, or none when the host doesn't say.
     networks: Vec<Network> = []
     /// Which device this phone is on the open one.
@@ -543,6 +571,9 @@ fn App.why_not(a: App, path: str) -> str { a.failed.get_cloned(path) ?? "" }
 ///   back        that swipe went all the way
 ///   google      Google's page is open now, or couldn't be opened; see `GOOGLE_URL`
 ///   invite      what an invite is for; see `INVITE_URL`
+///   upload      how a picked file is doing; see `PICK_URL`
+///   picture     a picture that was loaded, or wasn't; see `PICTURE_URL`
+///   opened      the address of a file that isn't on its way any more; see `FILE_URL`
 ///   interrupted the system took the finger off the screen
 ///   signed_out  the token is gone, and what it could see goes too
 pub fn App.receive(mut a: App, text: str) -> bool {
@@ -619,6 +650,9 @@ fn App.hear(mut a: App, host: std.json.Value) {
     if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep() && !a.stays(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unpull() }
+    if host.get_first_view("upload") is .Some(got) { a.take_upload(got) }
+    if host.get_first_view("picture") is .Some(got) { a.take_picture(got) }
+    if host.get_first_view("opened") is .Some(url) && url.as_str() == .Some(a.fetching.clone()) { a.fetching = "" }
     let wanted = text_at(host, "open")
     // One that isn't here yet opens as soon as the list has it.
     if !wanted.is_empty() { a.sheet = .Closed; a.typing = .Nothing; a.opening = wanted; a.enter() }
@@ -705,6 +739,7 @@ fn App.forget(mut a: App) {
     a.client_id = ""
     a.client_secret = ""
     a.screen = .None
+    a.fetching = ""
     a.look = .None
     a.pull = ""
     a.seen = Set.new<str>()
@@ -731,7 +766,7 @@ fn App.forget(mut a: App) {
     a.notice = ""
     a.value = ""
     a.value_for = ""
-    if [Sheet.Secret, .Allow, .Google].any({ x => x == a.sheet }) { a.sheet = .Closed }
+    if [Sheet.Secret, .Allow, .Google, .Select].any({ x => x == a.sheet }) { a.sheet = .Closed }
 }
 
 /// What came of something the server was asked.
@@ -1362,6 +1397,11 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Press { id } => a.screen_event("Press", id, "", false)
         .Toggle { id, on } => a.screen_event("Toggle", id, "", on)
         .TypeIn { id } => { a.on_screen { mut s => s.field = id.clone() }; a.typing = .Input }
+        .OpenSelect { id } => { a.selecting = id.clone(); a.open_sheet(.Select) }
+        .TakeOption { value } => a.take_option(value)
+        .PickFiles { id } => a.pick_files(id)
+        .OpenLink { url, name } => a.open_link(url, name)
+        .RetryPicture { url } => a.retry_picture(url)
         .Again => a.open_screen(a.here_id(), a.here_group())
         .Configure => { if a.outside() { a.typing = .Server } else { a.open_sheet(.Server) } }
         .SignIn => a.sign_in()
@@ -1749,10 +1789,11 @@ fn App.save_google(mut a: App) {
     if secret.is_empty() { a.typing = .ClientSecret; return }
     if a.act(GOOGLE_CLIENT_KEY, "POST", "/api/oauth/google/client", "{\"client_id\":${quoted(id)},\"client_secret\":${quoted(secret)}}") { a.typing = .Nothing }
 }
-/// A value that was typed and not sent goes as soon as its sheet does, whatever closed that.
+/// A value that was typed and not sent goes as soon as its sheet does, whatever closed that. So do the pictures of an app's screen.
 fn App.tidy(mut a: App) {
     if a.sheet != .Secret { a.value = ""; a.value_for = "" }
     if a.sheet != .Google { a.client_id = ""; a.client_secret = "" }
+    if a.screen is .None && a.pictures.len() > 0 { a.sync_pictures() }
 }
 
 /// Whether the token and secrets may go to `server`: over https, or plain http that never leaves this phone.

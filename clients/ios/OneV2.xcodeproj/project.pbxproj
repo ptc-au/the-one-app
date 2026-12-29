@@ -29,6 +29,7 @@
 		397AACF96B541EE370B9158F /* Alerts.m in Sources */ = {isa = PBXBuildFile; fileRef = 496AD3F94030E9373E8718BD /* Alerts.m */; };
 		0C73DEC13F6A0BC22BDE747E /* Server.m in Sources */ = {isa = PBXBuildFile; fileRef = A492069E074C4B5F9FF04FE6 /* Server.m */; };
 		5D1E0A7C93B24F6E8A10C701 /* Words.m in Sources */ = {isa = PBXBuildFile; fileRef = 5D1E0A7C93B24F6E8A10C702 /* Words.m */; };
+		6E2F1B8DA4C35A7F9B21D801 /* Files.m in Sources */ = {isa = PBXBuildFile; fileRef = 6E2F1B8DA4C35A7F9B21D802 /* Files.m */; };
 		4CE14CC2903F6C2A5097CB18 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 30609B38DF61EC562729EFE4 /* UserNotifications.framework */; };
 		EACDCEFE0D5E720BE4B7A9CF /* BackgroundTasks.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6F6BC60AA8A7B61BAE6640EA /* BackgroundTasks.framework */; };
 		7C0DE5A1D3F24B8E9A61C301 /* DeviceKeys.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C0DE5A1D3F24B8E9A61C302 /* DeviceKeys.m */; };
@@ -63,9 +64,11 @@
 		496AD3F94030E9373E8718BD /* Alerts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Alerts.m; path = Sources/Alerts.m; sourceTree = SOURCE_ROOT; };
 		A492069E074C4B5F9FF04FE6 /* Server.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Server.m; path = Sources/Server.m; sourceTree = SOURCE_ROOT; };
 		5D1E0A7C93B24F6E8A10C702 /* Words.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Words.m; path = Sources/Words.m; sourceTree = SOURCE_ROOT; };
+		6E2F1B8DA4C35A7F9B21D802 /* Files.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = Files.m; path = Sources/Files.m; sourceTree = SOURCE_ROOT; };
 		EADB3421CF9FD3D68D3D32C3 /* Alerts.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Alerts.h; path = Sources/Alerts.h; sourceTree = SOURCE_ROOT; };
 		1CBC48D780D6CDC4FFA11953 /* Server.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Server.h; path = Sources/Server.h; sourceTree = SOURCE_ROOT; };
 		5D1E0A7C93B24F6E8A10C703 /* Words.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Words.h; path = Sources/Words.h; sourceTree = SOURCE_ROOT; };
+		6E2F1B8DA4C35A7F9B21D803 /* Files.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Files.h; path = Sources/Files.h; sourceTree = SOURCE_ROOT; };
 		AA55CB6C273DEBE6E370C1E6 /* Look.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Look.h; path = Sources/Look.h; sourceTree = SOURCE_ROOT; };
 		30609B38DF61EC562729EFE4 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		6F6BC60AA8A7B61BAE6640EA /* BackgroundTasks.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = BackgroundTasks.framework; path = System/Library/Frameworks/BackgroundTasks.framework; sourceTree = SDKROOT; };
@@ -127,8 +130,10 @@
 				7C0DE5A1D3F24B8E9A61C304 /* OnePQ.h */,
 				1CBC48D780D6CDC4FFA11953 /* Server.h */,
 				5D1E0A7C93B24F6E8A10C703 /* Words.h */,
+				6E2F1B8DA4C35A7F9B21D803 /* Files.h */,
 				A492069E074C4B5F9FF04FE6 /* Server.m */,
 				5D1E0A7C93B24F6E8A10C702 /* Words.m */,
+				6E2F1B8DA4C35A7F9B21D802 /* Files.m */,
 				161BA7DA258B770C3B6A0635 /* WebAppHost.h */,
 				DF9931ECCDD3E8EDC5A807BE /* WebAppHost.m */,
 				3C1DB154484930CFF77485D1 /* main.m */,
@@ -245,6 +250,7 @@
 				397AACF96B541EE370B9158F /* Alerts.m in Sources */,
 				0C73DEC13F6A0BC22BDE747E /* Server.m in Sources */,
 				5D1E0A7C93B24F6E8A10C701 /* Words.m in Sources */,
+				6E2F1B8DA4C35A7F9B21D801 /* Files.m in Sources */,
 				D2D0F2E43CD6819F0FF5B3C8 /* BloodViewController.m in Sources */,
 				9002EC0D83EFD6F7B618A72E /* metal_mac.m in Sources */,
 			);
