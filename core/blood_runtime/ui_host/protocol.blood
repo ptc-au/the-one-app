@@ -46,7 +46,42 @@ pub enum UiNode {
     /// Takes the room that's left, so that what comes after it is at the end.
     Spacer,
     Divider,
+    /// A whole page. The title, `header_actions` and `footer` stay in place while `body` scrolls.
+    Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [] },
+    /// Two panes beside each other. `ratio` is how much of the width `master` gets, in percent. Without a `detail` that pane shows
+    /// `empty_text`. A narrow screen shows one pane at a time: `detail` when `open` is true, and `master` otherwise.
+    Split { master: Vec<UiNode> = [], detail: Vec<UiNode> = [], empty_text: str = "", open: bool = false, ratio: u32 = 38 },
+    /// Children under a heading.
+    Section { title: str, children: Vec<UiNode> = [] },
+    /// A row to press, which is a `Press` with its `id`. `thumb_url` is a picture like the `url` of an `Image`, and is shown instead of
+    /// `leading_icon`. `trailing` and `trailing_sub` are at the end of the row, such as an amount and its status. With a `destructive_id`
+    /// the row also has an action called `destructive_label`, such as a swipe, which is a `Press` with that id.
+    PressRow {
+        id: str,
+        title: str,
+        subtitle: str = "",
+        trailing: str = "",
+        trailing_sub: str = "",
+        leading_icon: str = "",
+        leading_tone: UiTone = .Normal,
+        thumb_url: str = "",
+        selected: bool = false,
+        chevron: bool = true,
+        tone: UiTone = .Normal,
+        destructive_id: str = "",
+        destructive_label: str = "Remove",
+    },
+    /// One bar that is divided into parts, such as how a total is split.
+    SplitBar { parts: Vec<UiBarPart> = [] },
+    /// Takes files that are dropped on it, or on its `children`. It uploads them and sends `File` events in the same way as a `FilePicker`.
+    DropZone { id: str, label: str = "Drop files here", accept: str = "*/*", multiple: bool = true, children: Vec<UiNode> = [] },
+    /// A message across the page. With an `action_id` it has a button called `action_label`, which is a `Press` with that id.
+    Banner { text: str, action_id: str = "", action_label: str = "", tone: UiTone = .Normal },
 }
+
+/// A part of a `SplitBar`.
+@derive(std.Eq, std.Json)
+pub struct UiBarPart { pub label: str, pub percent: u32, pub tone: UiTone = .Accent }
 
 @derive(std.Eq, std.Json)
 pub struct UiTab { pub id: str, pub label: str }
@@ -56,7 +91,7 @@ pub struct UiTab { pub id: str, pub label: str }
 pub struct UiOption { pub value: str, pub label: str, pub group: str = "" }
 
 @derive(std.Eq, Copy, std.Json)
-pub enum UiInputMode { Text, Number, Decimal, Date, Multiline }
+pub enum UiInputMode { Text, Number, Decimal, Date, Multiline, Email }
 
 /// Where children are across the direction of a `Col` or `Row`.
 @derive(std.Eq, Copy, std.Json)
@@ -89,7 +124,8 @@ pub struct UiEvent {
 pub enum UiEventKind {
     /// The screen just opened. It's when to ask for what it shows.
     Open,
-    /// Someone pressed a `Button` or an item of `Tabs`, or Return in an `Input`. Then `id` is that of the `Input`.
+    /// Someone pressed a `Button` or an item of `Tabs`, or Return in an `Input`. Then `id` is that of the `Input`. The app also sends
+    /// this with the id `__poll` when a screen has a `poll_ms`; see `host.blood`.
     Press,
     Input,
     Toggle,

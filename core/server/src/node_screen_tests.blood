@@ -53,6 +53,74 @@ priv fn ticked(token: str, app: str, was: std.json.Value, id: str, on: bool) -> 
 /// The widget of `one/tasks` with what's due.
 priv fn due_today(token: str) -> str needs { http.App } { post("/api/plugins/one/tasks/call", token, "{\"widget\":\"one/tasks:today\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}").text }
 
+/// Every part of a screen that has other parts or rows in it, with what each leaves out.
+priv const PANES_SCREEN: str = r#"
+@derive(std.Json)
+pub struct State { picked: str = "", busy: bool = false, polls: u32 = 0 }
+
+pub fn open(_init: str) -> State { State {} }
+
+pub fn poll_ms(s: State) -> u32 { if s.busy { 1500 } else { 0 } }
+
+pub fn draw(s: State) -> UiNode {
+    .Screen {
+        title: "Claims", header_actions: [.Button { id: "add", label: "Add" }], footer: [.SplitBar { parts: [UiBarPart { label: "Food", percent: 60 }, UiBarPart { label: "Fuel", percent: 40, tone: .Warning }] }],
+        body: [
+            .Banner { text: "Polled ${s.polls}", action_id: "stop", action_label: "Stop" },
+            .Split {
+                master: [.Section { title: "Drafts", children: [.PressRow { id: "r1", title: "Cafe", trailing: "$16.90", thumb_url: "/x", selected: s.picked == "r1", destructive_id: "drop:r1" }] }],
+                detail: [.DropZone { id: "files", children: [.Input { id: "mail", mode: .Email }] }], open: !s.picked.is_empty(),
+            },
+        ],
+    }
+}
+
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.id {
+        "r1" => s.picked = "r1",
+        "add" => s.busy = true,
+        "__poll" => { s.polls += 1; if s.polls == 2 { s.busy = false } },
+        _ => (),
+    }
+    []
+}
+"#
+
+test "a screen can have panes and rows, and is asked again while it waits for something" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "You", [owner.clone()]), "panes", [("apps/panes/app.blood", "App { id: \"kim/panes\", name: \"Panes\", entry: \"apps/panes/screen.blood\" }"), ("apps/panes/screen.blood", PANES_SCREEN)], mac)?
+                assert home_faults(owner).is_empty()
+                let id = "kim/panes"
+                let opened = screen_event(owner, id, result_of(screen_call(owner, id, "ui_open", "{}")), phone_event("Open", ""))
+                let node = raw_at(opened, "node", "")
+                assert node.starts_with("{\"Screen\":{\"title\":\"Claims\",\"header_actions\":[{\"Button\":") && int_at(opened, "poll_ms") == .Some(0)
+                assert node.contains("{\"Banner\":{\"text\":\"Polled 0\",\"action_id\":\"stop\",\"action_label\":\"Stop\",\"tone\":\"Normal\"}}")
+                assert node.contains("{\"Section\":{\"title\":\"Drafts\",\"children\":[{\"PressRow\":{\"id\":\"r1\",\"title\":\"Cafe\",\"subtitle\":\"\",\"trailing\":\"$16.90\",\"trailing_sub\":\"\",\"leading_icon\":\"\",\"leading_tone\":\"Normal\",\"thumb_url\":\"/x\",\"selected\":false,\"chevron\":true,\"tone\":\"Normal\",\"destructive_id\":\"drop:r1\",\"destructive_label\":\"Remove\"}}]}}")
+                assert node.contains("\"empty_text\":\"\",\"open\":false,\"ratio\":38}") && node.contains("{\"DropZone\":{\"id\":\"files\",\"label\":\"Drop files here\",\"accept\":\"*/*\",\"multiple\":true,\"children\":[{\"Input\":") && node.contains("\"mode\":\"Email\"")
+                assert node.contains("{\"SplitBar\":{\"parts\":[{\"label\":\"Food\",\"percent\":60,\"tone\":\"Accent\"},{\"label\":\"Fuel\",\"percent\":40,\"tone\":\"Warning\"}]}}")
+                let picked = screen_after(owner, id, opened, "Press", "r1")
+                assert raw_at(picked, "node", "").contains("\"selected\":true") && raw_at(picked, "node", "").contains("\"open\":true,\"ratio\":38}")
+
+                // It asks to be polled until it has what it waits for.
+                let added = screen_after(owner, id, picked, "Press", "add")
+                let once = screen_after(owner, id, added, "Press", "__poll")
+                let twice = screen_after(owner, id, once, "Press", "__poll")
+                assert [int_at(x, "poll_ms") for x in [added.clone(), once.clone(), twice.clone()]] == [Option<i64>.Some(1500), .Some(1500), .Some(0)] && screen_shows(twice, "Polled 2")
+            }
+        }
+    }
+}
+
 test "the counter opens, draws, and a press goes through its worker and back into the tree" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
@@ -90,7 +158,7 @@ test "the counter opens, draws, and a press goes through its worker and back int
 
                 // The tools ran here already, so the client gets none to run.
                 let ready = screen_event(owner, id, result_of(opened), phone_event("Open", ""))
-                assert raw_at(ready, "state", "") == "{\"count\":0,\"error\":\"\"}" && raw_at(ready, "calls", "") == "[]"
+                assert raw_at(ready, "state", "") == "{\"count\":0,\"error\":\"\"}" && raw_at(ready, "calls", "") == "[]" && int_at(ready, "poll_ms") == .Some(0)
                 let pressed = screen_event(owner, id, raw_at(ready, "state", ""), phone_event("Press", "add"))
                 assert raw_at(pressed, "state", "") == "{\"count\":1,\"error\":\"\"}" && raw_at(pressed, "node", "").contains("{\"Text\":{\"text\":\"1\",\"size\":\"Display\"")
                 assert result_of(screen_call(owner, id, "ui_draw", raw_at(pressed, "state", ""))) == raw_at(pressed, "node", "")

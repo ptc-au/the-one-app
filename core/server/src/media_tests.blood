@@ -1,0 +1,283 @@
+namespace one.core.server
+
+// Pictures and PDFs for the code of a Plugin.
+
+priv const SCANS_WORKER: str = r#"
+@derive(std.Json)
+pub struct Ask {
+    id: str = "", ids: Vec<str> = [], page: u32 = 1, max_px: u32 = 1600,
+    left: f64 = 0.0, top: f64 = 0.0, right: f64 = 1.0, bottom: f64 = 1.0, boxes: Vec<ThingBox> = [],
+}
+
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    // What the helpers of `ctx` can't get wrong.
+    if method.starts_with("media.") { return One.ask(method, input)? }
+    let a = std.json.decode<Ask>(input) ?? fail ThingError { message: "wrong input" }
+    match method {
+        "info" => std.json.encode<ThingPdfInfo>(ctx.media_pdf_info(a.id)?),
+        "render" => std.json.encode<ThingPage>(ctx.media_render_page(a.id, a.page, a.max_px)?),
+        "crop" => std.json.encode<ThingBlob>(ctx.media_crop(a.id, a.page, a.left, a.top, a.right, a.bottom)?),
+        "redact" => std.json.encode<ThingBlob>(ctx.media_redact(a.id, a.boxes)?),
+        "join" => std.json.encode<ThingBlob>(ctx.media_join_pdf(a.ids, "All: receipts.pdf")?),
+        _ => fail ThingError { message: "no '$method'" },
+    }
+}
+"#
+
+priv fn scans_files() -> Vec<(str, str)> {
+    [
+        ("plugin.blood", "Plugin { id: \"kim/scans\", name: \"Scans\", icon: \"note\" }"),
+        ("apps/scans/app.blood", "App { id: \"kim/scans\", name: \"Scans\", entry: \"apps/scans/screen.blood\", worker: \"apps/scans/worker.blood\" }"),
+        ("apps/scans/worker.blood", SCANS_WORKER),
+    ]
+}
+
+priv fn scans(token: str, method: str, input: str) -> Reply needs { http.App } {
+    post("/api/plugins/kim/scans/call", token, "{\"app\":\"kim/scans\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+/// The file that a call made.
+priv fn made_by(reply: Reply) -> std.json.Value {
+    assert reply.status == 200
+    object_of(raw_at(reply.json, "result", ""))
+}
+
+priv fn put_scan(token: str, name: str, content_type: str, bytes: Vec<u8>) -> str needs { http.App } {
+    let made = post("/api/plugins/kim/scans/blobs", token, "{\"name\":${quoted(name)},\"content_type\":${quoted(content_type)},\"data_b64\":\"${to_base64(bytes)}\"}")
+    assert made.status == 200
+    id_of(made.json)
+}
+
+priv fn bytes_at(token: str, file: std.json.Value) -> Vec<u8> needs { http.App } {
+    let got = http.call(.Get, text_or(file, "url", ""), as_person(token))
+    assert got.status == 200 && got.header("content-type") == .Some(text_or(file, "content_type", ""))
+    got.body.as_bytes().to_vec()
+}
+
+priv fn plain_picture(w: u32, h: u32, rgb: [u8; 3]) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..w.to_u64() * h.to_u64() { pixels.push_bytes(rgb); pixels.push(255) }
+    image.Image { w, h, pixels: move pixels }
+}
+
+/// The color at a place from 0 to 1 in a picture.
+priv fn color_at(img: image.Image, x: f64, y: f64) -> (i64, i64, i64) {
+    let at = (std.f64.to_u64(y * (img.h - 1).to_f64()) * img.w.to_u64() + std.f64.to_u64(x * (img.w - 1).to_f64())) * 4
+    (img.pixels[at].to_i64(), img.pixels[at + 1].to_i64(), img.pixels[at + 2].to_i64())
+}
+
+/// A JPEG changes colors a little.
+priv fn is_about(got: (i64, i64, i64), want: (i64, i64, i64)) -> bool {
+    [got.0 - want.0, got.1 - want.1, got.2 - want.2].all({ d => d >= -3 && d <= 3 })
+}
+
+priv const DARK: (i64, i64, i64) = (0x18, 0x18, 0x1b)
+priv const BRIGHT: (i64, i64, i64) = (255, 255, 255)
+
+/// A real PDF with a line of text on each of its pages.
+priv fn text_pdf(lines: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    push_pdf_object(mut out, mut starts, "<< /Type /Catalog /Pages 2 0 R >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Pages /Count ${lines.len()} /Kids [${std.text.join(["${4 + i * 2} 0 R" for i in 0..lines.len()], " ")}] >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>")
+    for i in 0..lines.len() {
+        push_pdf_object(mut out, mut starts, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>")
+        let draws = "BT /F1 40 Tf 40 300 Td (${lines[i]}) Tj ET"
+        push_pdf_object(mut out, mut starts, "<< /Length ${draws.len()} >>\nstream\n${draws}\nendstream")
+    }
+    let table = out.len()
+    out.push_str("xref\n0 ${starts.len() + 1}\n0000000000 65535 f \n")
+    for at in starts { let digits = "${at}"; out.push_str("${"0".repeat(10 - digits.len())}${digits} 00000 n \n") }
+    out.push_str("trailer\n<< /Size ${starts.len() + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The text that Ghostscript finds in a PDF. It fails when the PDF has any error in it.
+priv fn text_in_pdf(folder: str, bytes: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.write("${folder}/check.pdf", bytes)?
+    let said = std.sys.Process.run(std.sys.Command { program: "gs", args: ["-dSAFER", "-q", "-dBATCH", "-dNOPAUSE", "-dPDFSTOPONERROR", "-dPDFSTOPONWARNING", "-sDEVICE=txtwrite", "-sOutputFile=-", "check.pdf"], cwd: folder.clone(), stdout: .Capture, stderr: .Inherit, timeout_ns: 30_000_000_000 })?
+    said.stdout.trim()
+}
+
+/// `jpeg` as a phone writes it that was held in another way.
+priv fn with_orientation(jpeg: Vec<u8>, orientation: u8, is_big: bool) -> Vec<u8> {
+    let exif: Vec<u8> = if is_big {
+        [0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]
+    } else {
+        [0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0]
+    }
+    let out = jpeg[0..2].to_vec()
+    out.push_bytes(exif)
+    out.push_bytes(jpeg[2..jpeg.len()])
+    out
+}
+
+/// What becomes of a picture of two columns and three rows, with the numbers 1 to 6 as its pixels.
+priv fn turned(orientation: u32) -> (u32, u32, Vec<u8>) {
+    let pixels: Vec<u8> = []
+    for n in 1..7u8 { pixels.push_bytes([n, 0, 0, 255]) }
+    let out = upright(image.Image { w: 2, h: 3, pixels: move pixels }, orientation)
+    (out.w, out.h, [out.pixels[i * 4] for i in 0..6u64])
+}
+
+priv fn band_between(left: f64, right: f64) -> MediaBox { MediaBox { left, top: 0.0, right, bottom: 1.0 } }
+
+test "a photo is turned the way its Exif says" {
+    assert turned(1) == (2, 3, [1, 2, 3, 4, 5, 6]) && turned(2) == (2, 3, [2, 1, 4, 3, 6, 5])
+    assert turned(3) == (2, 3, [6, 5, 4, 3, 2, 1]) && turned(4) == (2, 3, [5, 6, 3, 4, 1, 2])
+    assert turned(5) == (3, 2, [1, 3, 5, 2, 4, 6]) && turned(6) == (3, 2, [5, 3, 1, 6, 4, 2])
+    assert turned(7) == (3, 2, [6, 4, 2, 5, 3, 1]) && turned(8) == (3, 2, [2, 4, 6, 1, 3, 5])
+
+    let jpeg = jpeg_of(plain_picture(8, 8, [255, 0, 0])) ?? []
+    assert orientation_of(jpeg) == 1
+    for n in 1..9u8 { for is_big in [true, false] { assert orientation_of(with_orientation(jpeg, n, is_big)) == n.to_u32() } }
+    // Nonsense and files that end too early are as they are.
+    assert orientation_of(with_orientation(jpeg, 9, true)) == 1 && orientation_of(with_orientation(jpeg, 0, false)) == 1
+    let whole = with_orientation(jpeg, 6, true)
+    for end in 0..36u64 { assert orientation_of(whole[0..end]) == 1 }
+}
+
+test "a box covers every pixel that it touches" {
+    assert pixels_of(band_between(0.25, 0.75), 100, 10) == (25, 0, 75, 10) && pixels_of(band_between(0.0, 1.0), 3, 7) == (0, 0, 3, 7)
+    assert pixels_of(band_between(0.251, 0.749), 100, 1) == (25, 0, 75, 1)
+    // It's never empty, and never outside the picture.
+    assert pixels_of(band_between(0.5, 0.5001), 10, 1) == (5, 0, 6, 1) && pixels_of(band_between(0.9999, 1.0), 10, 1) == (9, 0, 10, 1) && pixels_of(band_between(1.0, 1.0), 10, 1) == (9, 0, 10, 1)
+    for bad in ["{\"left\":0.5,\"top\":0,\"right\":0.5,\"bottom\":1}", "{\"left\":0.6,\"top\":0,\"right\":0.5,\"bottom\":1}", "{\"left\":200,\"top\":100,\"right\":900,\"bottom\":300}", "{\"left\":0,\"top\":0,\"right\":1}", "{\"left\":\"0\",\"top\":0,\"right\":1,\"bottom\":1}"] {
+        assert (try media_box(object_of(bad))) is .Err(_)
+    }
+    assert (try media_box(object_of("{\"left\":-1,\"top\":-0.5,\"right\":7,\"bottom\":1.5}"))) is .Ok(all) && pixels_of(all, 4, 4) == (0, 0, 4, 4)
+}
+
+test "the code of a Plugin draws, crops, covers and joins the files of whoever calls, and nobody else's" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (ann, bob) = (join(owner, family, "viewer", "ann@example.com"), join(owner, family, "viewer", "bob@example.com"))
+                let ptc = group_with(owner, "PTC", [owner.clone(), ann.clone(), bob.clone()])
+                new_plugin(owner, ptc, "scans", scans_files(), mac)?
+                assert home_faults(owner) == []
+                let folder = "${root}/data/plugin-data/${ptc.0}/kim/scans/blobs"
+
+                let bill = put_scan(ann, "Bank bill.pdf", "application/pdf", text_pdf(["SECRET ONE", "PUBLIC TWO", "PUBLIC III"]))
+                let white = put_scan(ann, "white.png", "image/png", image.png_encode(plain_picture(400, 200, [255, 255, 255]))?)
+
+                // --- Pages
+                assert scans(ann, "info", "{\"id\":${quoted(bill)}}").text == "{\"result\":{\"pages\":3,\"is_pdf\":true}}"
+                assert scans(ann, "info", "{\"id\":${quoted(white)}}").text == "{\"result\":{\"pages\":1,\"is_pdf\":false}}"
+                let page = made_by(scans(ann, "render", "{\"id\":${quoted(bill)},\"page\":2}"))
+                assert text_or(page, "name", "") == "Bank bill-page-2.jpg" && text_or(page, "content_type", "") == "image/jpeg"
+                // 400 by 600 points at 150 dots in an inch.
+                let drawn = image.decode(bytes_at(ann, page), image.Caps.default())?
+                assert (drawn.w, drawn.h) == (833, 1250) && int_at(page, "width") == .Some(833) && int_at(page, "height") == .Some(1250)
+                assert is_about(color_at(drawn, 0.02, 0.02), BRIGHT) && drawn.pixels.any({ b => b < 40 })
+                let small = made_by(scans(ann, "render", "{\"id\":${quoted(bill)},\"page\":2,\"max_px\":300}"))
+                assert int_at(small, "width") == .Some(200) && int_at(small, "height") == .Some(300)
+                // A picture isn't made larger.
+                assert int_at(made_by(scans(ann, "render", "{\"id\":${quoted(white)}}")), "width") == .Some(400)
+                assert int_at(made_by(scans(ann, "render", "{\"id\":${quoted(white)},\"max_px\":100}")), "height") == .Some(50)
+
+                // --- Crops. The left half is red, and this phone was held on its side.
+                let sides = plain_picture(80, 40, [0, 0, 255])
+                for y in 0..40u64 { for x in 0..40u64 { let at = (y * 80 + x) * 4; sides.pixels[at] = 255; sides.pixels[at + 2] = 0 } }
+                let photo = put_scan(ann, "photo.jpg", "image/jpeg", with_orientation(image.jpeg_encode(sides, 95)?, 6, true))
+                let whole = made_by(scans(ann, "render", "{\"id\":${quoted(photo)}}"))
+                assert int_at(whole, "width") == .Some(40) && int_at(whole, "height") == .Some(80)
+                for (top, bottom, color) in [(0.0f64, 0.4f64, (254i64, 0i64, 0i64)), (0.6, 1.0, (0, 0, 254))] {
+                    let part = made_by(scans(ann, "crop", "{\"id\":${quoted(photo)},\"left\":0.25,\"right\":0.75,\"top\":${top},\"bottom\":${bottom}}"))
+                    assert text_or(part, "name", "") == "photo-crop.jpg" && text_or(part, "content_type", "") == "image/jpeg" && part.get_first_view("width") is .None
+                    let img = image.decode(bytes_at(ann, part), image.Caps.default())?
+                    assert (img.w, img.h) == (20, 32) && is_about(color_at(img, 0.5, 0.5), color)
+                }
+                let line = image.decode(bytes_at(ann, made_by(scans(ann, "crop", "{\"id\":${quoted(bill)},\"page\":3,\"top\":0.4,\"bottom\":0.6}"))), image.Caps.default())?
+                assert line.w == 1667 && line.h == 500 && line.pixels.any({ b => b < 40 })
+
+                // --- Covering a picture
+                let middle = "\"left\":0.25,\"top\":0.25,\"right\":0.75,\"bottom\":0.75"
+                let covered = made_by(scans(ann, "redact", "{\"id\":${quoted(white)},\"boxes\":[{\"page\":1,${middle}}]}"))
+                assert text_or(covered, "content_type", "") == "image/jpeg" && text_or(covered, "name", "") == "white-redacted.jpg"
+                let shown = image.decode(bytes_at(ann, covered), image.Caps.default())?
+                assert (shown.w, shown.h) == (400, 200)
+                for (x, y) in [(0.5f64, 0.5f64), (0.27, 0.27), (0.73, 0.73), (0.27, 0.73)] { assert is_about(color_at(shown, x, y), DARK) }
+                for (x, y) in [(0.0f64, 0.0f64), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.1), (0.1, 0.5)] { assert is_about(color_at(shown, x, y), BRIGHT) }
+
+                // --- Covering a PDF. The text of the first page is in the box, and that of the others isn't.
+                let original = text_in_pdf(root, bytes_at(ann, object_of("{\"url\":\"/api/plugins/kim/scans/blobs/${bill}\",\"content_type\":\"application/pdf\"}")))?
+                assert original.contains("SECRET ONE") && original.contains("PUBLIC TWO")
+                let safe = made_by(scans(ann, "redact", "{\"id\":${quoted(bill)},\"boxes\":[{\"page\":1,\"left\":0,\"top\":0.4,\"right\":1,\"bottom\":0.6},{\"page\":3,${middle}}]}"))
+                assert text_or(safe, "content_type", "") == "application/pdf" && text_or(safe, "name", "") == "Bank bill-redacted.pdf"
+                let safe_bytes = bytes_at(ann, safe)
+                // Nothing of the text is left, also not on the pages without a box.
+                assert text_in_pdf(root, safe_bytes)? == "" && !std.text.from_utf8_lossy(safe_bytes).contains("SECRET")
+                assert std.text.from_utf8_lossy(safe_bytes).split("/MediaBox [0 0 399.84 600.00]").len() == 4
+                let safe_id = id_of(safe)
+                assert scans(ann, "info", "{\"id\":${quoted(safe_id)}}").text == "{\"result\":{\"pages\":3,\"is_pdf\":true}}"
+                let pages: Vec<image.Image> = []
+                for n in 1..4 { pages.push(image.decode(bytes_at(ann, made_by(scans(ann, "render", "{\"id\":${quoted(safe_id)},\"page\":${n}}"))), image.Caps.default())?) }
+                assert is_about(color_at(pages[0], 0.5, 0.5), DARK) && is_about(color_at(pages[0], 0.05, 0.45), DARK) && is_about(color_at(pages[0], 0.5, 0.1), BRIGHT)
+                // Nothing but the cover is in there, so no trace of a letter.
+                let band = crop(pages[0], MediaBox { left: 0.0, top: 0.42, right: 1.0, bottom: 0.58 })
+                for i in 0..band.w.to_u64() * band.h.to_u64() { if !is_about((band.pixels[i * 4].to_i64(), band.pixels[i * 4 + 1].to_i64(), band.pixels[i * 4 + 2].to_i64()), DARK) { assert false } }
+                assert is_about(color_at(pages[1], 0.02, 0.5), BRIGHT) && pages[1].pixels.any({ b => b < 40 })
+                assert is_about(color_at(pages[2], 0.5, 0.3), DARK) && is_about(color_at(pages[2], 0.1, 0.1), BRIGHT)
+
+                // A box that can't be used never gives a file with what it had to cover.
+                let before = std.sys.Fs.list(folder)?.len()
+                for boxes in ["[{\"page\":4,${middle}}]", "[{\"page\":0,${middle}}]", "[{\"page\":1.5,${middle}}]", "[{${middle}},{\"left\":0.5,\"top\":0,\"right\":0.4,\"bottom\":1}]", "[{\"page\":1}]", "{}", "null"] {
+                    assert scans(ann, "media.redact", "{\"blob_id\":${quoted(bill)},\"boxes\":${boxes}}").status == 400
+                }
+                assert scans(ann, "media.redact", "{\"blob_id\":${quoted(bill)}}").status == 400
+
+                // --- Joining
+                let all = made_by(scans(ann, "join", "{\"ids\":[${quoted(photo)},${quoted(bill)},${quoted(white)}]}"))
+                assert text_or(all, "name", "") == "All: receipts.pdf" && text_or(all, "content_type", "") == "application/pdf"
+                assert text_in_pdf(root, bytes_at(ann, all))? == "" && scans(ann, "info", "{\"id\":${quoted(id_of(all))}}").text.contains("\"pages\":5,")
+                let first = image.decode(bytes_at(ann, made_by(scans(ann, "render", "{\"id\":${quoted(id_of(all))},\"page\":1}"))), image.Caps.default())?
+                assert first.h == 1600 && first.w == 800 && is_about(color_at(first, 0.5, 0.2), (254, 0, 0)) && is_about(color_at(first, 0.5, 0.8), (0, 0, 254))
+                assert std.sys.Fs.list(folder)?.len() == before + 4
+
+                // --- Files that aren't what they say
+                for (name, bytes, why) in [
+                    ("a.pdf", std.bytes.of_str("%PDF-1.4\nnothing"), "can't be opened"), ("b.pdf", std.bytes.of_str("%!PS\n(x) = quit"), "isn't a PDF"),
+                    ("c.jpg", [0xffu8, 0xd8, 0, 0xff], "is damaged"), ("d.txt", std.bytes.of_str("hello"), "isn't a PDF"),
+                ] {
+                    let id = put_scan(ann, name, "application/pdf", bytes)
+                    for method in ["info", "render", "crop", "redact"] { let said = scans(ann, method, "{\"id\":${quoted(id)}}"); assert said.status == 400 && text_or(said.json, "error", "").contains(why) }
+                    assert scans(ann, "join", "{\"ids\":[${quoted(white)},${quoted(id)}]}").status == 400
+                }
+                assert text_or(scans(ann, "render", "{\"id\":${quoted(bill)},\"page\":4}").json, "error", "") == "'Bank bill.pdf' has no page 4. It has 3"
+                assert scans(ann, "render", "{\"id\":${quoted(white)},\"page\":2}").status == 400 && scans(ann, "join", "{\"ids\":[]}").status == 400
+
+                // --- Someone else's files, also for the owner of the network, who is in the same group
+                let kept = std.sys.Fs.list(folder)?.len()
+                for other in [bob.clone(), owner.clone()] {
+                    let own = put_scan(other, "own.png", "image/png", image.png_encode(plain_picture(4, 4, [0, 0, 0]))?)
+                    for id in [bill.clone(), white.clone(), safe_id.clone()] {
+                        for (method, input) in [("info", "{\"id\":${quoted(id)}}"), ("render", "{\"id\":${quoted(id)}}"), ("crop", "{\"id\":${quoted(id)}}"), ("redact", "{\"id\":${quoted(id)}}"), ("join", "{\"ids\":[${quoted(own)},${quoted(id)}]}")] {
+                            let said = scans(other, method, input)
+                            assert said.status == 400 && text_or(said.json, "error", "") == "there is no such file"
+                        }
+                    }
+                    // Nobody gets a page that someone else had drawn either.
+                    assert get(text_or(page, "url", ""), other).status == 404 && get(text_or(safe, "url", ""), other).status == 404
+                    let theirs = made_by(scans(other, "render", "{\"id\":${quoted(own)}}"))
+                    assert get(text_or(theirs, "url", ""), ann).status == 404
+                }
+                assert std.sys.Fs.list(folder)?.len() == kept + 8
+                assert text_or(scans(ann, "info", "{\"id\":\"../scope\"}").json, "error", "") == "there is no such file"
+            }
+        }
+    }
+}

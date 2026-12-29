@@ -32,8 +32,8 @@ priv struct BloodTools {
 priv const SCREEN_PACKAGES: [str; 12] = ["abi", "color", "gpu", "motion", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
 
 /// What goes around the code and the screens of a Plugin.
-priv const PLUGIN_FILES: [str; 8] = [
-    "wasm/package.blood", "wasm/guest.blood", "wasm/server.blood", "wasm/init.blood", "wasm/health.blood", "ui_host/package.blood", "ui_host/protocol.blood", "ui_host/host.blood",
+priv const PLUGIN_FILES: [str; 9] = [
+    "wasm/package.blood", "wasm/guest.blood", "wasm/server.blood", "wasm/init.blood", "wasm/health.blood", "ui_host/package.blood", "ui_host/protocol.blood", "ui_host/host.blood", "ui_host/no_poll.blood",
 ]
 
 priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } {
@@ -166,7 +166,9 @@ priv fn build_plugin_worker(things: BloodThings, tools: BloodTools, data_dir: st
 
 /// The same for a screen that `ui_host` can draw. The module has no layout or fonts in it, as whoever shows the screen draws it.
 priv fn build_plugin_screen(things: BloodThings, tools: BloodTools, data_dir: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
-    build(things, tools, data_dir, "plugin-screen", "screen.wasm", source, [("../wasm/guest.blood", "guest.blood"), ("protocol.blood", "protocol.blood"), ("host.blood", "host.blood")])?
+    let files: Vec<(str, str)> = [("../wasm/guest.blood", "guest.blood"), ("protocol.blood", "protocol.blood"), ("host.blood", "host.blood")]
+    if !has_fn(source, "poll_ms") { files.push(("no_poll.blood", "no_poll.blood")) }
+    build(things, tools, data_dir, "plugin-screen", "screen.wasm", source, files)?
 }
 
 /// Whether a screen is one for `ui_host`, which has a `draw` that gives `UiNode`s. The others are a `ui.App`, which draws itself.

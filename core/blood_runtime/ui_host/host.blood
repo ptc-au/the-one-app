@@ -4,13 +4,17 @@
 ///     pub fn open(init: str) -> State                          // `init` is JSON
 ///     pub fn draw(s: State) -> UiNode
 ///     pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall>
+///     pub fn poll_ms(s: State) -> u32                          // optional
+///
+/// A screen that waits for a background job can have `poll_ms`. While it gives more than 0, the app sends a `Press` with the id
+/// `__poll` that many milliseconds after each answer, so that `on` can ask for the latest data.
 namespace one.thing
 
 @derive(std.Json)
 priv struct UiTurn { state: State, msg: UiEvent }
 
 @derive(std.Json)
-priv struct UiReply { state: State, calls: Vec<UiCall> }
+priv struct UiReply { state: State, calls: Vec<UiCall>, pub poll_ms: u32 = 0 }
 
 @export("ui_open")
 pub fn ui_open(n: u32) -> u32 {
@@ -30,7 +34,8 @@ pub fn ui_on(n: u32) -> u32 {
         try {
             let UiTurn { state, msg } = std.json.decode<UiTurn>(take(n))?
             let calls = on(mut state, msg)
-            give(std.json.encode<UiReply>(UiReply { state, calls }))
+            let poll_ms = poll_ms(state)
+            give(std.json.encode<UiReply>(UiReply { state, calls, poll_ms }))
             0
         } catch { e => { give("$e"); 1 } }
     }

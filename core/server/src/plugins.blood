@@ -88,7 +88,7 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     // A new commit waits until nobody is in the old one's code, which can be as long as an automation runs.
-    if engine.with(|mut s: EngineState| -> bool { s.is_stale && s.in_flight.is_empty() }) { refresh_plugins(app) }
+    if engine.with(|mut s: EngineState| -> bool { s.is_stale && s.in_flight.is_empty() && !s.jobs.any({ j => j.state == .Running }) }) { refresh_plugins(app) }
     queue_automations(app)
     // Drawing a widget or running a plugin leaves megabytes of free memory in the allocator. This takes about 0.1 ms.
     let _ = std.mem.trim_heap()

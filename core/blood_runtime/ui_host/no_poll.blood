@@ -1,0 +1,4 @@
+/// For a screen without a `pub fn poll_ms`.
+namespace one.thing
+
+priv fn poll_ms(_s: State) -> u32 { 0 }

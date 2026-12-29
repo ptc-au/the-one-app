@@ -14,7 +14,8 @@ pub shareable extern service Wasm {
 /// Thing and person the call is for, and says no to what they may not do.
 ///
 /// `name` and `input_json` are those of `core/blood_runtime/worker/host.blood`: `db.query`, `db.exec`, `http.fetch`,
-/// `secret.get`, `connected.list`, `call`, `blob.put`, `blob.get`, `blob.delete`, `asset.get`, `zip.unzip`, `zip.zip` and `log`.
+/// `secret.get`, `connected.list`, `call`, `blob.put`, `blob.get`, `blob.delete`, `asset.get`, `zip.unzip`, `zip.zip`,
+/// `media.pdf_info`, `media.render_page`, `media.crop`, `media.redact`, `media.join_pdf`, `job.enqueue` and `log`.
 pub service WasmHost {
     fn ask(name: str, input_json: str) -> str fails { Refused }
 }
@@ -124,6 +125,8 @@ priv fn text(call: u64, name: i32) -> str needs { Wasm } {
 pub struct UiReply {
     @std.Json(raw) pub state: str
     pub calls: Vec<UiCall>
+    /// After how many milliseconds the app sends the event `__poll`, or 0 for never.
+    pub poll_ms: u32 = 0
 }
 
 /// A call to the Plugin's own code. Its answer goes back to the screen as another event.

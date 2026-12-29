@@ -99,6 +99,56 @@ pub fn ThingCtx.zip_zip(mut c: ThingCtx, entries: Vec<ThingZipEntry>) -> str nee
     text_in(json_at(One.ask("zip.zip", "{\"entries\":${std.json.encode<Vec<ThingZipEntry>>(entries)}}")?, "data_b64"))
 }
 
+// Pictures and PDFs. These read the caller's own files and keep the result as a new file of theirs, for a Plugin only. A picture can be a
+// JPEG, PNG, WebP, GIF, BMP or TIFF, and counts as one page. Pages start at 1, and sides are fractions of the page from its top left corner,
+// where 1.0 is the whole width or height.
+
+@derive(std.Json)
+pub struct ThingPdfInfo { pub pages: u32, pub is_pdf: bool }
+
+/// A page as a JPEG. `width` and `height` are in pixels.
+@derive(std.Json)
+pub struct ThingPage { pub id: str, pub name: str, pub content_type: str, pub size: u64, pub url: str, pub width: u32, pub height: u32 }
+
+/// A part of a page to cover.
+@derive(std.Json)
+pub struct ThingBox { pub page: u32 = 1, pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
+
+pub fn ThingCtx.media_pdf_info(mut c: ThingCtx, blob_id: str) -> ThingPdfInfo needs { One } fails { ThingError } {
+    std.json.decode<ThingPdfInfo>(One.ask("media.pdf_info", "{\"blob_id\":${json_text(blob_id)}}")?) ?? fail ThingError { message: "Core gave a malformed answer to media.pdf_info" }
+}
+
+/// Makes a JPEG of a page, with at most `max_px` pixels on its longest side.
+pub fn ThingCtx.media_render_page(mut c: ThingCtx, blob_id: str, page: u32 = 1, max_px: u32 = 1600) -> ThingPage needs { One } fails { ThingError } {
+    std.json.decode<ThingPage>(One.ask("media.render_page", "{\"blob_id\":${json_text(blob_id)},\"page\":$page,\"max_px\":$max_px}")?)
+        ?? fail ThingError { message: "Core gave a malformed answer to media.render_page" }
+}
+
+/// Makes a JPEG of one part of a page.
+pub fn ThingCtx.media_crop(mut c: ThingCtx, blob_id: str, page: u32, left: f64, top: f64, right: f64, bottom: f64) -> ThingBlob needs { One } fails { ThingError } {
+    std.json.decode<ThingBlob>(One.ask("media.crop", "{\"blob_id\":${json_text(blob_id)},\"page\":$page,\"left\":$left,\"top\":$top,\"right\":$right,\"bottom\":$bottom}")?)
+        ?? fail ThingError { message: "Core gave a malformed answer to media.crop" }
+}
+
+/// Covers parts of a file. Every page is redrawn as a picture, so nothing that was under a box is left in it. A PDF stays a PDF, and a
+/// picture becomes a JPEG.
+pub fn ThingCtx.media_redact(mut c: ThingCtx, blob_id: str, boxes: Vec<ThingBox>) -> ThingBlob needs { One } fails { ThingError } {
+    std.json.decode<ThingBlob>(One.ask("media.redact", "{\"blob_id\":${json_text(blob_id)},\"boxes\":${std.json.encode<Vec<ThingBox>>(boxes)}}")?)
+        ?? fail ThingError { message: "Core gave a malformed answer to media.redact" }
+}
+
+/// Puts all pages of these pictures and PDFs in one PDF, in this order.
+pub fn ThingCtx.media_join_pdf(mut c: ThingCtx, blob_ids: Vec<str>, name: str = "joined.pdf") -> ThingBlob needs { One } fails { ThingError } {
+    std.json.decode<ThingBlob>(One.ask("media.join_pdf", "{\"blob_ids\":${std.json.encode<Vec<str>>(blob_ids)},\"name\":${json_text(name)}}")?)
+        ?? fail ThingError { message: "Core gave a malformed answer to media.join_pdf" }
+}
+
+/// Has Core call `method` of this same code in the background once this call is over, for the same person. `input` is a JSON object. Nobody
+/// gets its answer, so it has to save what it finds. It gets 60 seconds, and is lost when the server restarts. Only for a Plugin.
+pub fn ThingCtx.job_enqueue(mut c: ThingCtx, method: str, input: str = "{}") needs { One } fails { ThingError } {
+    let _ = One.ask("job.enqueue", "{\"method\":${json_text(method)},\"input\":$input}")?
+}
+
 /// Adds a line to the Thing's logs.
 pub fn ThingCtx.log(mut c: ThingCtx, line: str) needs { One } {
     let _ = try One.ask("log", "{\"line\":${json_text(line)}}")

@@ -184,7 +184,7 @@ test "the counter's screen and its server work together" {
         let state = screen.ui_open("{}")?
         assert screen.ui_draw(state)?.contains("\"label\":\"+1\",\"kind\":\"Primary\",\"disabled\":true")
         let opened = screen.ui_on(state, "{\"kind\":\"Open\"}")?
-        assert opened.calls == [UiCall { method: "count", input: "{}" }]
+        assert opened.calls == [UiCall { method: "count", input: "{}" }] && opened.poll_ms == 0
 
         let result = tool(server, opened.calls[0].method, opened.calls[0].input)?
         let answered = screen.ui_on(opened.state, "{\"kind\":\"Result\",\"id\":\"count\",\"result\":$result}")?
@@ -197,6 +197,15 @@ test "the counter's screen and its server work together" {
         assert screen.ui_draw(failed.state)?.contains("{\"Text\":{\"text\":\"no \\\"db\\\"\",\"size\":\"Body\",\"tone\":\"Bad\"}}")
         assert (try screen.ui_draw("[]")) is .Err(.Failed { .. })
         assert (try screen.ui_on(state, "nonsense")) is .Err(.Failed { .. })
+    }
+}
+
+test "a screen says when it wants to be asked again" {
+    provide { std.sys.Host, Wasm, NoHost } {
+        let polling = "${std.sys.Fs.read_text("$RUNTIME/example/counter.blood")?}\npub fn poll_ms(s: State) -> u32 { if s.count == .Some(1) { 2000 } else { 0 } }\n"
+        let screen = Module.compile(built("ui", polling)?)?
+        defer screen.close()
+        for (count, wanted) in [(1i64, 2000u32), (2, 0)] { assert screen.ui_on("{\"count\":$count}", "{\"kind\":\"Press\",\"id\":\"__poll\"}")?.poll_ms == wanted }
     }
 }
 

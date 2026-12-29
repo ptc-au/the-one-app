@@ -1,0 +1,404 @@
+namespace one.core.server
+
+// Pictures and PDFs for the code of a Plugin: `media.*`. Each of these reads blobs of whoever calls, and keeps its result as a new blob of
+// theirs. Ghostscript draws the pages of PDFs, straight from the file of the blob. Everything else happens in this process.
+
+/// How many of these run at once on the whole server.
+priv const MAX_MEDIA_AT_ONCE: u64 = 4
+/// A photo of 48 megapixels fits.
+priv const MAX_PIXELS: u64 = 50_000_000
+/// The most pages that `media.redact` and `media.join_pdf` take.
+priv const MAX_MEDIA_PAGES: u64 = 100
+priv const JPEG_QUALITY: u32 = 88
+
+/// How sharp the pages of a PDF are drawn. A crop has less of the page in it, so it needs more.
+priv const PAGE_DPI: f64 = 150.0
+priv const CROP_DPI: f64 = 300.0
+/// The longest side in pixels that Ghostscript may draw, so that a PDF with a huge page doesn't take all memory.
+priv const MAX_DRAWN_SIDE: f64 = 5000.0
+/// The longest side of a page in a PDF made here.
+priv const PDF_PAGE_PX: u32 = 2000
+/// The longest side in points that a photo gets in a PDF, which is that of A4.
+priv const PHOTO_POINTS: f64 = 842.0
+
+/// `#18181B` without transparency, as the four bytes R, G, B and A.
+priv const COVER_COLOR: u32 = 0xff1b_1818
+priv const WHITE: u32 = 0x00ff_ffff
+
+/// A blob to work on.
+priv struct MediaFile {
+    blob: Blob,
+    bytes: Vec<u8>,
+    /// Where the bytes are, for Ghostscript.
+    folder: str,
+    /// The width and height in points of each page of a PDF, up to `MAX_MEDIA_PAGES`. Empty for a picture.
+    sizes: Vec<(f64, f64)>,
+    pages: u64,
+    is_pdf: bool,
+    /// When the call has to be done; see `CallTerms`.
+    ends_at: i64,
+}
+
+/// A side of a page is between 0 and 1.
+@derive(Copy)
+priv struct MediaBox { left: f64, top: f64, right: f64, bottom: f64 }
+
+/// A page for `pdf_of`: a JPEG with its size in pixels and in points.
+priv struct PdfPage { jpeg: Vec<u8>, width: u32, height: u32, wide: f64, high: f64 }
+
+priv fn answer_media(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, name: str, input: std.json.Value) -> str needs { Base, std.sys.Process } fails { Fault } {
+    let data_dir = with_lock(core, |mut c: Core| -> str { c.cfg.data_dir.clone() })
+    let blobs = blob_store(data_dir, call.group_id, call.pin, match call.viewer { .Some(v) => v.user.id.clone(), .None => "" })
+    let engine = engine_of(core)
+    defer PluginEngine.release(move engine)
+    let left = std.time.millis(time_left(call.terms.ends_at)?)
+    if !std.sync.Shared.with<std.sync.Semaphore, bool>(engine.media_slots, |s: std.sync.Semaphore| -> bool { s.acquire_timeout(1, left) }) {
+        fail Fault { status: 503, message: "too many pictures and PDFs are being worked on. Try again in a moment" }
+    }
+    defer std.sync.Shared.with<std.sync.Semaphore, ()>(engine.media_slots, |s: std.sync.Semaphore| { s.release(1) })
+    let ends_at = call.terms.ends_at
+    match name {
+        "media.pdf_info" => {
+            let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            "{\"pages\":${f.pages},\"is_pdf\":${f.is_pdf}}"
+        },
+        "media.render_page" => {
+            let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            let page = page_at(input, f)?
+            let max_px = std.num.clamp(maybe_int_at(input, "max_px")? ?? 1600, 16, 4000).to_u32()
+            let drawn = f.draw(page, PAGE_DPI, max_px)?
+            let (w, h) = (drawn.w, drawn.h)
+            let b = BlobStore.put(blobs, "${stem_of(f.blob.name)}-page-${page}.jpg", "image/jpeg", jpeg_of(drawn)?)?
+            merge_objects(object_of(BlobStore.json(blobs, b)), object_of("{\"width\":${w},\"height\":${h}}")).encode()
+        },
+        "media.crop" => {
+            let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            let page = page_at(input, f)?
+            let part = crop(f.draw(page, CROP_DPI, MAX_DRAWN_SIDE.to_u32())?, media_box(input)?)
+            BlobStore.json(blobs, BlobStore.put(blobs, "${stem_of(f.blob.name)}-crop.jpg", "image/jpeg", jpeg_of(part)?)?)
+        },
+        "media.redact" => {
+            let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
+            if input.get_first_view("boxes") is .None { fail bad_request("'boxes' must be a list") }
+            f.need_few_pages()?
+            // A box that can't be used fails the whole call, because leaving it out would show what it had to cover.
+            let boxes: Vec<(u64, MediaBox)> = []
+            for b in items(input, "boxes")? { boxes.push((page_at(b, f)?, media_box(b)?)) }
+            let done: Vec<PdfPage> = []
+            for page in 1..f.pages + 1 {
+                let drawn = f.draw(page, PAGE_DPI, PDF_PAGE_PX)?
+                for (at, b) in boxes { if at == page { cover(mut drawn, b) } }
+                done.push(f.pdf_page(page, move drawn)?)
+            }
+            let stem = "${stem_of(f.blob.name)}-redacted"
+            BlobStore.json(blobs, if f.is_pdf { BlobStore.put(blobs, "${stem}.pdf", "application/pdf", pdf_of(done)?)? } else { BlobStore.put(blobs, "${stem}.jpg", "image/jpeg", done[0].jpeg)? })
+        },
+        "media.join_pdf" => {
+            let ids = texts_at(input, "blob_ids")?
+            if ids.is_empty() { fail bad_request("'blob_ids' must have at least one file") }
+            let done: Vec<PdfPage> = []
+            for id in ids {
+                let f = open_media(blobs, id, ends_at)?
+                f.need_few_pages()?
+                if done.len() + f.pages > MAX_MEDIA_PAGES { fail too_many_pages() }
+                for page in 1..f.pages + 1 { done.push(f.pdf_page(page, f.draw(page, PAGE_DPI, PDF_PAGE_PX)?)?) }
+            }
+            BlobStore.json(blobs, BlobStore.put(blobs, maybe_text_at(input, "name")? ?? "joined.pdf", "application/pdf", pdf_of(done)?)?)
+        },
+        _ => fail not_found("Core has no '${name}'"),
+    }
+}
+
+// --- What a call gives ---
+
+priv fn maybe_int_at(v: std.json.Value, key: str) -> Option<i64> fails { Fault } {
+    if raw_at(v, key, "null") == "null" { return .None }
+    .Some(int_at(v, key) ?? fail bad_request("'${key}' must be a whole number"))
+}
+
+priv fn page_at(v: std.json.Value, f: MediaFile) -> u64 fails { Fault } {
+    let page = maybe_int_at(v, "page")? ?? 1
+    if page < 1 || page > f.pages.to_i64() { fail bad_request("'${f.blob.name}' has no page ${page}. It has ${f.pages}") }
+    page.to_u64()
+}
+
+/// The sides of a box, cut off at the edges of the page.
+priv fn media_box(v: std.json.Value) -> MediaBox fails { Fault } {
+    let b = MediaBox { left: side_at(v, "left")?, top: side_at(v, "top")?, right: side_at(v, "right")?, bottom: side_at(v, "bottom")? }
+    if !(b.left < b.right && b.top < b.bottom) { fail bad_request("a box must have its 'left' before its 'right' and its 'top' above its 'bottom', from 0 to 1") }
+    b
+}
+
+priv fn side_at(v: std.json.Value, key: str) -> f64 fails { Fault } {
+    let found = match v.get_first_view(key) { .Some(x) => x.as_f64(), .None => Option<f64>.None }
+    let .Some(side) = found else { fail bad_request("'${key}' must be a number from 0 to 1") }
+    if std.f64.is_nan(side) { fail bad_request("'${key}' must be a number from 0 to 1") }
+    std.f64.min(std.f64.max(side, 0.0), 1.0)
+}
+
+priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> fails { Fault } {
+    let wrong = bad_request("'${key}' must be a list of texts")
+    let .Some(list) = v.get_first_view(key) else { fail wrong }
+    if !list.is_array() { fail wrong }
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(match list.at_view(i) { .Some(x) => x.as_str() ?? fail wrong, .None => fail wrong }) }
+    out
+}
+
+/// A file's name without its extension.
+priv fn stem_of(name: str) -> str { match try std.text.rsplit_once(name, ".") { .Ok(at) if !at.before.is_empty() => at.before.clone(), _ => name.clone() } }
+
+/// How many milliseconds are left until `ends_at`, or a minute when nothing says.
+priv fn time_left(ends_at: i64) -> i64 needs { std.sys.Clock } fails { Fault } {
+    if ends_at == 0 { return 60_000 }
+    let left = ends_at - now_ms()
+    if left <= 0 { fail Fault { status: 504, message: TOOK_TOO_LONG.clone() } }
+    left
+}
+
+priv fn too_many_pages() -> Fault { Fault { status: 413, message: "this can take at most ${MAX_MEDIA_PAGES} pages" } }
+
+// --- Reading files ---
+
+priv fn open_media(blobs: BlobStore, id: str, ends_at: i64) -> MediaFile needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let (blob, bytes) = BlobStore.get(blobs, id)?
+    // Ghostscript also runs PostScript. Only a file that starts like this is certainly not that.
+    let is_pdf = std.bytes.starts_with(bytes, std.bytes.of_str("%PDF-"))
+    let f = MediaFile { blob, bytes, folder: blobs.folder.clone(), sizes: [], pages: 1, is_pdf, ends_at }
+    if is_pdf { f.read_pages()? } else { let _ = image.inspect(f.bytes, media_caps()) catch { e => fail picture_fault(e, f.blob.name) } }
+    f
+}
+
+priv fn media_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
+
+priv fn picture_fault(e: image.Error, name: str) -> Fault {
+    match e {
+        .PixelLimit { w, h } => Fault { status: 413, message: "'${name}' is too large to open: it is ${w} by ${h} pixels" },
+        .Unsupported => bad_request("'${name}' isn't a PDF, JPEG, PNG, WebP, GIF, BMP or TIFF that can be opened here"),
+        .Malformed => bad_request("'${name}' is damaged"),
+    }
+}
+
+pub fn MediaFile.need_few_pages(f: MediaFile) fails { Fault } { if f.pages > MAX_MEDIA_PAGES { fail too_many_pages() } }
+
+/// Prints `pages <n>`, and `size <box> <unit>` for each of the first pages. `FILE` is the id of a blob, so nothing in it needs escaping.
+priv const PAGES_SCRIPT: str = "(FILE) (r) file runpdfbegin pdfpagecount dup (pages ) print = dup MOST gt { pop MOST } if 1 1 3 -1 roll { pdfgetpage dup /CropBox pget not { dup /MediaBox pget not { [0 0 612 792] } if } if (size ) print { =only ( ) print } forall /UserUnit pget not { 1 } if = } for quit"
+
+pub fn MediaFile.read_pages(mut f: MediaFile) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let script = PAGES_SCRIPT.replace("FILE", f.blob.id).replace("MOST", "${MAX_MEDIA_PAGES}")
+    let said = std.text.from_utf8_lossy(f.run_ghostscript(["-dNODISPLAY", "--permit-file-read=${f.blob.id}", "-c", script], 1_048_576)?)
+    f.pages = 0
+    for line in said.split("\n") {
+        let words = line.trim().split(" ")
+        if words[0] == "pages" && words.len() == 2 { f.pages = std.text.parse_u64(words[1]) ?? 0 }
+        if words[0] != "size" || words.len() != 6 { continue }
+        let n = [std.num.parse_f64(w) ?? 0.0 for w in words[1..6]]
+        f.sizes.push((std.f64.abs(n[2] - n[0]) * n[4], std.f64.abs(n[3] - n[1]) * n[4]))
+    }
+    if f.pages == 0 { fail bad_request("'${f.blob.name}' can't be opened. It may be damaged or need a password") }
+}
+
+/// The page as it looks on a screen, without transparency. The longest side has at most `max_px` pixels.
+pub fn MediaFile.draw(f: MediaFile, page: u64, dpi: f64, max_px: u32) -> image.Image needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let _ = time_left(f.ends_at)?
+    try {
+        if f.is_pdf { return fit(image.decode(f.draw_pdf(page, dpi)?, media_caps())?, max_px)? }
+        let has_alpha = image.inspect(f.bytes, media_caps())?.has_alpha
+        let drawn = image.decode(f.bytes, media_caps())?
+        if has_alpha { drawn = image.flatten_rgba(drawn, WHITE)? }
+        // A phone keeps a photo as its sensor saw it, and says in the file which way is up.
+        upright(fit(move drawn, max_px)?, orientation_of(f.bytes))
+    } catch {
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
+        e => fail picture_fault(e, f.blob.name),
+    }
+}
+
+/// One page of a PDF as a PPM.
+pub fn MediaFile.draw_pdf(f: MediaFile, page: u64, dpi: f64) -> Vec<u8> needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let (wide, high): (f64, f64) = if page <= f.sizes.len() { f.sizes[page - 1] } else { (0.0, 0.0) }
+    let longest = std.f64.max(wide, high)
+    let sharp = if longest > 0.0 { std.f64.min(dpi, MAX_DRAWN_SIDE * 72.0 / longest) } else { dpi }
+    let drawn = f.run_ghostscript([
+        "-dBATCH", "-dNOPAUSE", "-sstdout=%stderr", "-sDEVICE=ppmraw", "-r${sharp}", "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4", "-dUseCropBox",
+        "-dFirstPage=${page}", "-dLastPage=${page}", "-sOutputFile=-", f.blob.id.clone(),
+    ], MAX_PIXELS * 3 + 1000)?
+    if drawn.is_empty() { fail bad_request("page ${page} of '${f.blob.name}' can't be drawn") }
+    drawn
+}
+
+/// Runs Ghostscript in the folder of the blobs and gives what it prints. `-dSAFER` keeps the PDF from
+/// running programs and from reading or writing other files.
+pub fn MediaFile.run_ghostscript(f: MediaFile, args: Vec<str>, most: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let all: Vec<str> = ["-dSAFER", "-q"]
+    for a in args { all.push(a.clone()) }
+    let env: Vec<str> = ["PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "LC_ALL=C"]
+    let cmd = std.sys.Command { program: "gs", args: all, cwd: f.folder.clone(), env: .Some(env), stdout: .Capture, stderr: .Null, timeout_ns: time_left(f.ends_at)?.to_u64() * 1_000_000 }
+    let missing = Fault { status: 500, message: "this server can't open PDFs: install Ghostscript" }
+    let out = std.sys.run_bytes(cmd, most) catch { std.sys.IoError { .. } => fail missing }
+    if out.spawn is .Some(_) { fail missing }
+    if out.timed_out { fail Fault { status: 504, message: TOOK_TOO_LONG.clone() } }
+    if out.truncated { fail Fault { status: 413, message: "'${f.blob.name}' has a page that is too large to draw" } }
+    if !(out.status is .Code { code: 0 }) { fail bad_request("'${f.blob.name}' can't be opened. It may be damaged or need a password") }
+    out.stdout.clone()
+}
+
+// --- Pictures ---
+
+/// Makes a picture smaller if a side has more than `max_px` pixels.
+priv fn fit(move img: image.Image, max_px: u32) -> image.Image fails { image.Error } {
+    let longest = std.num.max(img.w, img.h)
+    if longest <= max_px { return img }
+    image.resize_with_cap(img, scaled(img.w, max_px, longest), scaled(img.h, max_px, longest), MAX_PIXELS)?
+}
+
+/// `side` times `to / from`, rounded, and at least 1.
+priv fn scaled(side: u32, to: u32, from: u32) -> u32 { std.num.max((side.to_u64() * to.to_u64() + from.to_u64() / 2) / from.to_u64(), 1).to_u32() }
+
+/// Which way is up in a JPEG, from 1 to 8 as in Exif. 1 is as it is, also for a file that doesn't say.
+priv fn orientation_of(jpeg: [u8]) -> u32 {
+    if jpeg.len() < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= jpeg.len() && jpeg[at] == 0xff && jpeg[at + 1] != 0xda {
+        let end = at + 2 + std.bytes.load_u16_be(jpeg, at + 2).to_u64()
+        if end > jpeg.len() || end < at + 4 { return 1 }
+        if jpeg[at + 1] == 0xe1 && std.bytes.starts_with(jpeg[at + 4..end], std.bytes.of_str("Exif\0\0")) { return exif_orientation(jpeg[at + 10..end]) }
+        at = end
+    }
+    1
+}
+
+/// Finds the tag 0x0112 in the first directory of a TIFF header.
+priv fn exif_orientation(tiff: [u8]) -> u32 {
+    if tiff.len() < 8 { return 1 }
+    let is_big = tiff[0] == 'M'
+    let directory = if is_big { (exif_u16(tiff, 4, is_big) << 16) | exif_u16(tiff, 6, is_big) } else { (exif_u16(tiff, 6, is_big) << 16) | exif_u16(tiff, 4, is_big) }.to_u64()
+    for i in 0..exif_u16(tiff, directory, is_big).to_u64() {
+        let entry = directory + 2 + i * 12
+        if exif_u16(tiff, entry, is_big) == 0x0112 { let found = exif_u16(tiff, entry + 8, is_big); return if found >= 1 && found <= 8 { found } else { 1 } }
+    }
+    1
+}
+
+/// A number in a TIFF header, or 0 past its end.
+priv fn exif_u16(tiff: [u8], at: u64, is_big: bool) -> u32 {
+    if at + 2 > tiff.len() { 0 } else if is_big { std.bytes.load_u16_be(tiff, at).to_u32() } else { std.bytes.load_u16_le(tiff, at).to_u32() }
+}
+
+/// Turns and mirrors a picture so that it no longer needs `orientation`.
+priv fn upright(move img: image.Image, orientation: u32) -> image.Image {
+    if orientation == 1 { return img }
+    let (w, h) = (img.w.to_i64(), img.h.to_i64())
+    // The pixel that ends up in the top left corner, and how far apart the next ones to the right and below are.
+    let (first, right, down): (i64, i64, i64) = match orientation {
+        2 => (w - 1, -1, w),
+        3 => (w * h - 1, -1, -w),
+        4 => (w * (h - 1), 1, -w),
+        5 => (0, w, 1),
+        6 => (w * (h - 1), -w, 1),
+        7 => (w * h - 1, -w, -1),
+        _ => (w - 1, w, -1),
+    }
+    let (wide, high) = if orientation >= 5 { (img.h, img.w) } else { (img.w, img.h) }
+    let pixels: Vec<u8> = Vec.filled(img.pixels.len(), 0)
+    let (from, to) = (img.pixels.view_of(), pixels.view_of_mut())
+    let at: u64 = 0
+    for y in 0..high.to_i64() {
+        let source = first + y * down
+        for _ in 0..wide {
+            std.bytes.store_u32_le_slice(mut to, at, std.bytes.load_u32_le(from, source.to_u64() * 4))
+            source += right
+            at += 4
+        }
+    }
+    image.Image { w: wide, h: high, pixels: move pixels }
+}
+
+/// The pixels that a box touches: from the first column and row up to the last ones, which aren't in it.
+priv fn pixels_of(b: MediaBox, w: u32, h: u32) -> (u64, u64, u64, u64) {
+    let ((x0, x1), (y0, y1)) = (pixels_between(b.left, b.right, w), pixels_between(b.top, b.bottom, h))
+    (x0, y0, x1, y1)
+}
+
+/// Rounds outwards, to at least one pixel.
+priv fn pixels_between(from: f64, to: f64, all: u32) -> (u64, u64) {
+    let first = std.num.min(std.f64.to_u64(std.f64.floor(from * all.to_f64())), all.to_u64() - 1)
+    (first, std.num.clamp(std.f64.to_u64(std.f64.ceil(to * all.to_f64())), first + 1, all.to_u64()))
+}
+
+priv fn crop(img: image.Image, b: MediaBox) -> image.Image {
+    let (x0, y0, x1, y1) = pixels_of(b, img.w, img.h)
+    let pixels: Vec<u8> = Vec.with_capacity((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 {
+        let row = y * img.w.to_u64()
+        pixels.push_bytes(img.pixels[(row + x0) * 4..(row + x1) * 4])
+    }
+    image.Image { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), pixels: move pixels }
+}
+
+/// Replaces the pixels in a box with one color, so nothing of them is left.
+priv fn cover(mut img: image.Image, b: MediaBox) {
+    let (x0, y0, x1, y1) = pixels_of(b, img.w, img.h)
+    let wide = img.w.to_u64()
+    let pixels = img.pixels.view_of_mut()
+    for y in y0..y1 { for x in x0..x1 { std.bytes.store_u32_le_slice(mut pixels, (y * wide + x) * 4, COVER_COLOR) } }
+}
+
+priv fn jpeg_of(move img: image.Image) -> Vec<u8> fails { Fault } {
+    image.jpeg_encode_420(img, JPEG_QUALITY) catch { _ => fail Fault { status: 500, message: "this picture can't be saved as a JPEG" } }
+}
+
+// --- Writing PDFs ---
+
+/// A drawn page for a PDF. That of a PDF keeps its size on paper, and a photo gets the length of A4.
+pub fn MediaFile.pdf_page(f: MediaFile, page: u64, move drawn: image.Image) -> PdfPage fails { Fault } {
+    let (width, height) = (drawn.w, drawn.h)
+    let longest = std.num.max(width, height).to_f64()
+    let points = if f.is_pdf && page <= f.sizes.len() { std.f64.max(f.sizes[page - 1].0, f.sizes[page - 1].1) } else { 0.0 }
+    // PDF readers take pages of 3 to 14,400 points.
+    let scale = (if points > 0.0 { std.f64.min(std.f64.max(points, 3.0), 14_400.0) } else { PHOTO_POINTS }) / longest
+    PdfPage { jpeg: jpeg_of(move drawn)?, width, height, wide: width.to_f64() * scale, high: height.to_f64() * scale }
+}
+
+/// A PDF with one JPEG on each page and nothing else in it.
+priv fn pdf_of(pages: Vec<PdfPage>) -> Vec<u8> fails { Fault } {
+    let size: u64 = 0
+    for p in pages { size += p.jpeg.len() }
+    if size > MAX_BLOB { fail too_large_blob() }
+    let out = std.bytes.Bytes.new()
+    let starts: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    // Bytes above 127 tell programs that this isn't text.
+    out.push_bytes([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])
+    // Objects 1 and 2 are the catalog and the list of pages. Each page has three: itself, what draws it, and its picture.
+    push_pdf_object(mut out, mut starts, "<< /Type /Catalog /Pages 2 0 R >>")
+    push_pdf_object(mut out, mut starts, "<< /Type /Pages /Count ${pages.len()} /Kids [${std.text.join(["${3 + i * 3} 0 R" for i in 0..pages.len()], " ")}] >>")
+    for i in 0..pages.len() {
+        let p = pages[i]
+        let (first, wide, high) = (3 + i * 3, pdf_number(p.wide), pdf_number(p.high))
+        push_pdf_object(mut out, mut starts, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wide} ${high}] /Resources << /XObject << /P ${first + 2} 0 R >> >> /Contents ${first + 1} 0 R >>")
+        let draws = "q ${wide} 0 0 ${high} 0 0 cm /P Do Q"
+        push_pdf_object(mut out, mut starts, "<< /Length ${draws.len()} >>\nstream\n${draws}\nendstream")
+        starts.push(out.len())
+        out.push_str("${first + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.width} /Height ${p.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.len()} >>\nstream\n")
+        out.push_bytes(p.jpeg)
+        out.push_str("\nendstream\nendobj\n")
+    }
+    let table = out.len()
+    // Each line has to be 20 bytes long.
+    out.push_str("xref\n0 ${starts.len() + 1}\n0000000000 65535 f \n")
+    for at in starts { let digits = "${at}"; out.push_str("${"0".repeat(10 - digits.len())}${digits} 00000 n \n") }
+    out.push_str("trailer\n<< /Size ${starts.len() + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_pdf_object(mut out: std.bytes.Bytes, mut starts: Vec<u64>, content: str) {
+    starts.push(out.len())
+    out.push_str("${starts.len()} 0 obj\n${content}\nendobj\n")
+}
+
+/// `n` with two decimals. A PDF can't have numbers like `1e3`.
+priv fn pdf_number(n: f64) -> str {
+    let hundredths = std.f64.to_u64(n * 100.0 + 0.5)
+    "${hundredths / 100}.${two_digits((hundredths % 100).to_i64())}"
+}

@@ -1,0 +1,200 @@
+namespace one.core.server
+
+// Background jobs of Plugins.
+
+priv const READER_WORKER: str = r#"
+pub fn tools() -> str {
+    "[{\"name\":\"add\",\"description\":\"Add a receipt.\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"mail\",\"description\":\"Mail it.\",\"needs_approval\":true,\"input_schema\":{\"type\":\"object\"}},{\"name\":\"stage\",\"description\":\"Add it.\",\"input_schema\":{\"type\":\"object\"}}]"
+}
+
+fn note(mut ctx: ThingCtx, id: str, status: str) needs { One } fails { ThingError } {
+    let who = "${text_in(json_at(ctx.actor, "kind"))} ${text_in(json_at(ctx.actor, "user"))}"
+    let _ = ctx.db_exec("INSERT INTO receipts(id, status, by) VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, by = excluded.by", "[${json_text(id)},${json_text(status)},${json_text(who)}]")?
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let id = text_in(json_at(input, "id"))
+    match method {
+        "list" => return ctx.db_query("SELECT id, status, by FROM receipts ORDER BY id")?,
+        "add" => { note(mut ctx, id, "reading")?; ctx.job_enqueue("read", input)? },
+        "read" => {
+            if json_at(input, "slow") == "true" { let _ = ctx.call("slow-helper", "look", "{}")? }
+            note(mut ctx, id, "done")?
+        },
+        // Asks for the job before it saves what that needs.
+        "early" => { ctx.job_enqueue("count", "{}")?; let _ = ctx.call("slow-helper", "look", "{}")?; note(mut ctx, "saved", "yes")? },
+        "count" => { let rows = ctx.db_query("SELECT status FROM receipts WHERE id = 'saved'")?; note(mut ctx, "seen", rows)? },
+        "breaks" => { note(mut ctx, id, "reading")?; ctx.job_enqueue("read", input)?; fail ThingError { message: "broke later" } },
+        "again" => { note(mut ctx, "depth $id", "ran")?; ctx.job_enqueue("again", "{\"id\":${json_text("${id}+")}}")? },
+        "flood" => { for _ in 0..40 { ctx.job_enqueue("read", "{\"id\":\"flood\"}")? } },
+        "mail" => note(mut ctx, "mail", "sent")?,
+        "stage" => ctx.job_enqueue("mail")?,
+        "wrong" => { let _ = One.ask("job.enqueue", input)? },
+        _ => fail ThingError { message: "no '$method'" },
+    }
+    "true"
+}
+"#
+
+priv fn reader_files() -> Vec<(str, str)> {
+    let helper = "helpers: [Helper { name: \"slow-helper\", title: \"Slow\", bundle_id: \"com.example.slow\", platform: .MacOS, permissions: [], methods: [\"look\"] }]"
+    [
+        ("plugin.blood", "Plugin { id: \"kim/reader\", name: \"Reader\", icon: \"note\", ${helper} }"),
+        ("apps/reader/app.blood", "App { id: \"kim/reader\", name: \"Reader\", entry: \"apps/reader/screen.blood\", worker: \"apps/reader/worker.blood\" }"),
+        ("apps/reader/worker.blood", READER_WORKER),
+        ("data/reader.blood", "Database { id: \"reader\", name: \"Reader\", migrations: [\"data/reader/1.sql\"] }"),
+        ("data/reader/1.sql", "CREATE TABLE receipts (id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL, by TEXT NOT NULL);"),
+    ]
+}
+
+priv fn reader(token: str, method: str, input: str = "{}") -> Reply needs { http.App } {
+    post("/api/plugins/kim/reader/call", token, "{\"app\":\"kim/reader\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+/// What `kim/reader` says of a receipt, or `""`.
+priv fn row_of(token: str, id: str) -> std.json.Value needs { http.App } {
+    for r in list_in(reader(token, "list").json, "result") { if text_or(r, "id", "") == id { return r.clone() } }
+    object_of("{}")
+}
+
+priv fn jobs_left(app: AppServer) -> Vec<JobState> {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let all = engine.with(|mut s: EngineState| -> Vec<JobState> { [j.state for j in s.jobs] })
+    all.clone()
+}
+
+priv fn reader_logs(app: AppServer) -> str {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let all = engine.with(|mut s: EngineState| -> Vec<str> { let out: Vec<str> = []; for p in s.running.values_view() { for l in p.logs { out.push(l.clone()) } }; out })
+    std.text.join(all, "\n")
+}
+
+/// Answers what a helper on a Mac was asked.
+priv fn answer_helper(token: str, mac: str, request: str) -> bool needs { http.App } {
+    post("/relay/reply", token, "{\"device_id\":${quoted(mac)},\"request_id\":${quoted(request)},\"ok\":true,\"result\":1}").status == 200
+}
+
+test "a call is over at once while its background job still runs, and the job saves what it found" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Laptop", "macos")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "reader", reader_files(), mac)?
+                assert home_faults(owner) == []
+                let core = app.core
+                let stop = std.sync.WaitFlag.new()
+                defer stop.close()
+                scope {
+                    // The workers of a real server.
+                    let workers = [fork {
+                        let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
+                        defer AppServer.close(move own)
+                        run_jobs(own, stop)
+                    } for _ in 0..2]
+                    // The job waits for a Mac, and the call that started it doesn't.
+                    let added = reader(owner, "add", "{\"id\":\"r1\",\"slow\":true}")
+                    let request = waiting_request(app)
+                    let meanwhile = text_or(row_of(owner, "r1"), "status", "")
+                    let running = jobs_left(app)
+                    // One that is quick is done before it.
+                    let quick = reader(owner, "add", "{\"id\":\"r2\"}")
+                    let quick_done = false
+                    for _ in 0..500 { if text_or(row_of(owner, "r2"), "status", "") == "done" { quick_done = true; break }; test_sleep(10) }
+                    let still = text_or(row_of(owner, "r1"), "status", "")
+                    let answered = answer_helper(owner, mac.id, request)
+                    for _ in 0..500 { if jobs_left(app).is_empty() { break }; test_sleep(10) }
+                    let after = text_or(row_of(owner, "r1"), "status", "")
+
+                    // A job doesn't start before the call that asked for it is over.
+                    let early = fork {
+                        let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
+                        defer AppServer.close(move own)
+                        provide { Services(move own.core.share()) } { provide { Routes(move own.core.share()) } { reader(owner, "early").status } }
+                    }
+                    let second = waiting_request(app)
+                    test_sleep(100)
+                    let held = jobs_left(app)
+                    let second_answered = answer_helper(owner, mac.id, second)
+                    let early_status = std.tasks.Task.join_ok(move early)
+                    for _ in 0..500 { if jobs_left(app).is_empty() { break }; test_sleep(10) }
+                    stop.notify_all()
+                    wake_job_workers(core)
+                    for t in move workers { std.tasks.Task.join_ok(move t) }
+
+                    assert added.status == 200 && added.text == "{\"result\":true}" && request != ""
+                    assert meanwhile == "reading" && running == [JobState.Running]
+                    assert quick.status == 200 && quick_done && still == "reading"
+                    assert answered && after == "done"
+                    assert second != "" && held == [JobState.Held] && second_answered && early_status == 200
+                    assert text_or(row_of(owner, "seen"), "status", "") == "[{\"status\":\"yes\"}]"
+                }
+            }
+        }
+    }
+}
+
+test "a background job has the rights of whoever started it, and can't go on for ever" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let sam = join(owner, family, "viewer", "sam@example.com")
+                let sam_id = id_of(get("/api/auth/me", sam).json)
+                let ptc = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                new_plugin(owner, ptc, "reader", reader_files(), mac)?
+                assert home_faults(owner) == []
+
+                assert reader(sam, "add", "{\"id\":\"r1\"}").text == "{\"result\":true}" && text_or(row_of(owner, "r1"), "status", "") == "reading"
+                assert run_next_job(app) && !run_next_job(app) && jobs_left(app).is_empty()
+                assert text_or(row_of(owner, "r1"), "status", "") == "done" && text_or(row_of(owner, "r1"), "by", "") == "user ${sam_id}"
+
+                // What a call saved before it failed is there, and so is its job.
+                assert reader(sam, "breaks", "{\"id\":\"r2\"}").status == 400 && run_next_job(app) && text_or(row_of(owner, "r2"), "status", "") == "done"
+
+                // A job can start another, but that one can't.
+                assert reader(sam, "again", "{\"id\":\"1\"}").status == 200
+                for _ in 0..2 { assert run_next_job(app) }
+                assert !run_next_job(app) && text_or(row_of(owner, "depth 1++"), "status", "") == "ran" && row_of(owner, "depth 1+++").encode() == "{}"
+                assert reader_logs(app).contains("background job 'again': this background job was started by another one, so it can't start more")
+
+                // There is only room for so many.
+                let flood = reader(sam, "flood")
+                assert flood.status == 400 && text_or(flood.json, "error", "").contains("already has 32 background jobs") && jobs_left(app).len() == MAX_JOBS
+                for _ in 0..MAX_JOBS { assert run_next_job(app) }
+                assert !run_next_job(app)
+                for wrong in ["{}", "{\"method\":\"\"}", "{\"method\":\"read\",\"input\":[1]}", "{\"method\":\"read\",\"input\":\"x\"}"] { assert reader(sam, "wrong", wrong).status == 400 }
+
+                // An agent's job is still the agent's, and doesn't get around what needs a person's yes.
+                let agent = agent_in(owner, id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Mine\"").json))
+                assert mcp_tool(agent, "kim_reader__add", "{\"id\":\"r3\"}") == "true" && run_next_job(app)
+                assert text_or(row_of(owner, "r3"), "by", "") == "agent ${id_of(get("/api/auth/me", owner).json)}"
+                assert mcp_tool(agent, "kim_reader__stage") == "true" && run_next_job(app)
+                assert row_of(owner, "mail").encode() == "{}" && reader_logs(app).contains("background job 'mail'")
+                assert reader(owner, "stage").status == 200 && run_next_job(app) && text_or(row_of(owner, "mail"), "status", "") == "sent"
+
+                // Whoever left the group in the meantime gets nothing done there.
+                assert reader(sam, "add", "{\"id\":\"r4\"}").status == 200
+                assert send(.Delete, "/api/groups/${ptc.0}/members/${sam_id}", owner, "").status == 200
+                assert run_next_job(app) && text_or(row_of(owner, "r4"), "status", "") == "reading"
+            }
+        }
+    }
+}

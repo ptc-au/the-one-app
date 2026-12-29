@@ -32,6 +32,7 @@ case "$kind" in
     ui)
         cp "$here/../ui_host/package.blood" "$dir/"
         cp "$here/../ui_host/protocol.blood" "$here/../ui_host/host.blood" "$dir/src/"
+        if ! grep -q '^pub fn poll_ms(' "$in"; then cp "$here/../ui_host/no_poll.blood" "$dir/src/"; fi
         # A `match` needs an arm for every kind of event, and a screen without files has none for this one.
         grep -q '\.File' "$in" || grep -v '^    File,$' "$here/../ui_host/protocol.blood" > "$dir/src/protocol.blood"
         ;;

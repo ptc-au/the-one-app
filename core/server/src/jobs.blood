@@ -1,0 +1,121 @@
+namespace one.core.server
+
+// Background jobs of Plugins. The code of a Plugin calls `ctx.job_enqueue(method, input)`, and once that call is over a worker of the
+// server calls `method` of the same code for the same person.
+//
+// The queue is only in memory, so a restart loses the jobs in it.
+
+/// How long a job may take.
+priv const JOB_MS: i64 = 60_000
+/// How many jobs run at once, and how many of those can be from one Plugin of one group.
+priv const JOB_WORKERS: u64 = 8
+priv const MAX_JOBS_AT_ONCE: u64 = 4
+/// The most jobs that one Plugin of one group can have, both waiting and running.
+priv const MAX_JOBS: u64 = 32
+/// A person's call can start a job, and that job another, but not that one.
+priv const MAX_JOB_DEPTH: u32 = 2
+/// The longest input as JSON. Anything larger can be a blob.
+priv const MAX_JOB_INPUT: u64 = 1_048_576
+
+/// `Held` is until the call that asked for it is over.
+@derive(std.Eq, Copy)
+priv enum JobState { Held, Ready, Running }
+
+priv struct Job {
+    id: u64,
+    /// The call that asked for it, a `WorkerCall.id`.
+    from: u64,
+    /// See `run_key_of`.
+    run_key: str,
+    key: str,
+    group: str,
+    worker: str,
+    method: str,
+    input: std.json.Value,
+    who: Who,
+    terms: CallTerms,
+    state: JobState = .Held,
+}
+
+/// A number that no other call or job of this server has.
+pub fn PluginEngine.new_call_id(e: PluginEngine) -> u64 { e.with(|mut s: EngineState| -> u64 { s.last_id += 1; s.last_id }) }
+
+/// Answers `job.enqueue` with `{ method, input }`.
+priv fn enqueue_job(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, input: std.json.Value) fails { Fault } {
+    let method = need_text(input, "method")?
+    let given = raw_at(input, "input", "{}")
+    if method.is_empty() { fail bad_request("'method' must be the name of a tool") }
+    if !given.starts_with("{") { fail bad_request("'input' must be an object") }
+    if given.len() > MAX_JOB_INPUT { fail Fault { status: 413, message: "the input of a background job can be at most ${MAX_JOB_INPUT / 1024} KB" } }
+    let .Some(v) = call.viewer else { fail forbidden("only a call by someone who is signed in can start a background job") }
+    if call.terms.job_depth >= MAX_JOB_DEPTH { fail conflict("this background job was started by another one, so it can't start more") }
+    let engine = engine_of(core)
+    defer PluginEngine.release(move engine)
+    let id = engine.new_call_id()
+    let job = Job {
+        id, from: call.id, run_key: call.run_key.clone(), key: call.key.clone(), group: call.group.clone(), worker: call.worker.clone(), method, input: object_of(given),
+        who: v.who.clone(), terms: CallTerms { job_depth: call.terms.job_depth + 1, ends_at: 0, ..call.terms },
+    }
+    let has_room = engine.with(|mut s: EngineState| -> bool {
+        if [j.id for j in s.jobs if j.run_key == call.run_key].len() >= MAX_JOBS { return false }
+        s.jobs.push(job.clone())
+        true
+    })
+    if !has_room { fail Fault { status: 429, message: "${call.key} already has ${MAX_JOBS} background jobs. Try again in a moment" } }
+}
+
+/// Lets the jobs start that the call `id` asked for. It's also for a call that failed, as what it saved before that stays saved.
+pub fn PluginEngine.start_jobs_of(e: PluginEngine, id: u64) {
+    let ready = e.with(|mut s: EngineState| -> u64 {
+        let ready: u64 = 0
+        for j in mut s.jobs { if j.from == id && j.state == .Held { j.state = .Ready; ready += 1 } }
+        ready
+    })
+    if ready > 0 { std.sync.Shared.with<std.sync.Semaphore, ()>(e.jobs_ready, |s: std.sync.Semaphore| { s.release(ready) }) }
+}
+
+/// Runs the job that has waited longest, and says whether there was one.
+priv fn run_next_job(app: AppServer) -> bool needs { Hosted, std.sys.Stdio } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let next = engine.with(|mut s: EngineState| -> Option<Job> {
+        for i in 0..s.jobs.len() {
+            let run_key = s.jobs[i].run_key.clone()
+            if s.jobs[i].state != .Ready || [j.id for j in s.jobs if j.run_key == run_key && j.state == .Running].len() >= MAX_JOBS_AT_ONCE { continue }
+            s.jobs[i].state = .Running
+            return .Some(s.jobs[i].clone())
+        }
+        .None
+    })
+    let .Some(job) = next else { return false }
+    defer engine.with(|mut s: EngineState| { s.jobs = [j.clone() for j in s.jobs if j.id != job.id] })
+    if (try run_job(app, job)) is .Err(f) {
+        engine.log(job.run_key, "background job '${job.method}': ${f.message}")
+        std.sys.Stdio.eprintln("background job '${job.method}' of ${job.run_key}: ${f.message}")
+    }
+    true
+}
+
+priv fn run_job(app: AppServer, job: Job) needs { Hosted } fails { Fault } {
+    // Looks the person up again, as they may have left the group in the meantime.
+    let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(job.who)? })?
+    let terms = CallTerms { ends_at: now_ms() + JOB_MS, ..job.terms }
+    let _ = call_running(app, v, PluginCall { key: job.key.clone(), group: job.group.clone(), worker: job.worker.clone(), method: job.method.clone(), input: job.input.clone(), terms })?
+}
+
+/// Runs jobs until `stop`. Each worker of the server does this.
+priv fn run_jobs(app: AppServer, stop: std.sync.WaitFlag) needs { Hosted, std.sys.Stdio } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    while !stop.is_set() {
+        if run_next_job(app) { continue }
+        let _ = std.sync.Shared.with<std.sync.Semaphore, bool>(engine.jobs_ready, |s: std.sync.Semaphore| -> bool { s.acquire_timeout(1, std.time.millis(TICK_MS.to_i64())) })
+    }
+}
+
+/// Has the workers look at their `stop` right away.
+priv fn wake_job_workers(core: std.sync.Shared<std.sync.Mutex<Core>>) {
+    let engine = engine_of(core)
+    defer PluginEngine.release(move engine)
+    std.sync.Shared.with<std.sync.Semaphore, ()>(engine.jobs_ready, |s: std.sync.Semaphore| { s.release(JOB_WORKERS) })
+}

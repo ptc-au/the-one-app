@@ -23,6 +23,8 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
 - `pub fn http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError }` is optional and answers the Thing's pages.
 - `ctx` has `db_query`, `db_exec`, `http_fetch`, `secret`, `connected`, `call` and `log`. Core answers these with the same checks that PsychoScript code gets.
 - The code of a Plugin also has `blob_put`, `blob_get` and `blob_delete` for files that it keeps for whoever calls it, which nobody else in the group gets, `asset_get` for a file in its own repo, and `zip_unzip` and `zip_zip`, which also work for `.xlsx`. Files are base64.
+- For pictures and PDFs a Plugin has `media_pdf_info`, `media_render_page`, `media_crop`, `media_redact` and `media_join_pdf`. They take the ids of blobs and keep the result as a new blob. The server needs Ghostscript (`gs`) for PDFs.
+- `job_enqueue(method, input)` of a Plugin has Core call `method` of the same code in the background, for the same person, once the current call is over. It gets 60 seconds. A job can start one more job, and jobs that wait are lost when the server restarts.
 - It runs as a program on the server, so only code that an owner of the network wrote is compiled. Anyone else gets a 403.
 - The program stays running for the next call, and stops after 5 minutes without one or when its code changes. It can serve many calls in a row, so keep nothing in it that has to last.
 
@@ -52,5 +54,6 @@ wasm/build.sh ui example/counter.blood screen.wasm
 - A `server.wasm` has the same code as `worker/`, unchanged: `tools`, `handle` and `http`. Two more are optional. `pub fn init(mut ctx: ThingCtx) needs { One } fails { ThingError }` runs once for each new revision, and `health`, which looks the same, runs after it. When either fails, the old revision stays.
 - A `ui_host` screen has no layout, fonts or canvas in it. It returns a tree of `UiNode`s, and the app draws them. `ui_host/protocol.blood` has the nodes and events, and `ui_host/host.blood` says which functions a screen has.
 - The host keeps a screen's state between events, so keep nothing in globals.
+- While a background job runs, a screen can have the optional `pub fn poll_ms(s: State) -> u32` give more than 0. The app then sends a `Press` with the id `__poll` after that many milliseconds, and `on` can ask for the latest data.
 
 Core looks for the compiler in `ONE_BLOOD_BIN`, for this folder in `ONE_BLOOD_RUNTIME`, and for the UI packages in `ONE_PKG`. Without those it uses `~/.blood/bin/blood` and the folders beside `one-v2` or in this repo.

@@ -429,6 +429,8 @@ priv struct CallTerms {
     is_automation: bool = false,
     /// Whether a person said yes to exactly this call of their agent.
     is_approved: bool = false,
+    /// 0 for a call that someone makes, 1 for a background job that it started, and so on.
+    job_depth: u32 = 0,
     /// When it has to be done, in milliseconds since 1970, or 0 for `CALL_MS` from now. The code gets nothing more from Core after that.
     ends_at: i64 = 0,
 }
@@ -505,9 +507,9 @@ priv fn call_running(app: AppServer, v: Viewer, call: PluginCall) -> str needs {
     let tools = module_in(scope, path)
     if !app_id.is_empty() && is_screen_event(method) {
         let .Some(drawn) = screen_in(scope, screen) else { fail not_found("the app '${app_id}' has no screen that can be shown here") }
-        return run_screen(drawn, method, input, { why => engine.log(run_key, "${screen}: ${why}") }, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, terms) })?
+        return run_screen(drawn, method, input, { why => engine.log(run_key, "${screen}: ${why}") }, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, path, v, group_id, now, tool, given_json, terms) })?
     }
-    app.run_tool(tools, v, group_id, now, method, input.encode(), terms)?
+    app.run_tool(tools, path, v, group_id, now, method, input.encode(), terms)?
 }
 
 /// Whether the code at `path` belongs to an app or a widget that this person can use.
@@ -524,15 +526,15 @@ priv fn who_may_use(app: one.core.plugins.App, group: str) -> str {
 /// Whether a call goes to the screen of an app, which can call any tool of it.
 priv fn is_screen_event(method: str) -> bool { method == "ui_open" || method == "ui_draw" || method == "ui_on" }
 
-/// Runs `method` of the code of an app or a widget, for `v`.
-priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
+/// Runs `method` of the code of an app or a widget, for `v`. `worker` is the path of that code.
+priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, worker: str, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
     if v.who.caller is .Agent && !terms.is_approved && Revision.needs_approval(now, method, object_of(input_json)) { fail Fault { status: 403, message: "'${method}' of ${plugin_key_of(now.pin)} needs a person's yes for each call, and this one has none", code: NEEDS_APPROVAL } }
     let .Some(module) = tools else { fail not_found("nothing runs for '${method}' in ${plugin_key_of(now.pin)}") }
     // Members can change what's in a Plugin, and what only admins may do is up to its code.
     // An agent has the id of its thread, so that what it does isn't taken for what its person did.
     let (id, kind, thread_id) = match v.who.caller { .Agent { thread_id, .. } => (thread_id.clone(), "agent", thread_id.clone()), _ => (v.user.id.clone(), "user", "") }
     let actor = "{\"id\":${quoted(id)},\"kind\":${quoted(kind)},\"user\":${quoted(v.user.id)},\"name\":${quoted(v.user.name)},\"role\":${quoted(if v.is_owner { "admin" } else { "editor" })},\"thread_id\":${quoted(thread_id)},\"now\":${quoted(local_time(app.utc_offset_minutes()))}}"
-    app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), terms)?
+    app.run_worker(module, worker, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), terms)?
 }
 
 /// The most tools that a screen gets for one event before its client hears of it.
@@ -541,7 +543,8 @@ priv const MAX_SCREEN_CALLS: u64 = 20
 /// Runs `ui_open`, `ui_draw` or `ui_on` of a screen, whose JSON is in `core/blood_runtime/ui_host/protocol.blood`.
 ///
 /// `ui_on` also runs the tools that the screen asks for, with `ask`, and gives it what they said. Its answer is
-/// `{ state, calls, node }`, where `node` is the new tree. `calls` has only what is left after `MAX_SCREEN_CALLS`, for the client to run.
+/// `{ state, calls, node, poll_ms }`, where `node` is the new tree. `calls` has only what is left after `MAX_SCREEN_CALLS`, for the client
+/// to run. When `poll_ms` isn't 0, the client sends a `Press` with the id `__poll` after that many milliseconds.
 ///
 /// The client keeps the state, so after an update of the Plugin it can have one that the new screen can't read. Then the `code` is
 /// `stale_screen`, and the client opens the screen again and may repeat the event, as no tool ran yet. Any other failure of the screen is
@@ -554,11 +557,12 @@ priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.js
         let state = raw_at(input, "state", "null")
         let events: Vec<str> = [raw_at(input, "msg", "null")]
         let left: Vec<one.core.wasm_host.UiCall> = []
-        let at: u64 = 0
+        let (at, poll_ms): (u64, u32) = (0, 0)
         while at < events.len() {
             let reply = screen.ui_on(state, events[at])?
             at += 1
             state = reply.state.clone()
+            poll_ms = reply.poll_ms
             for c in reply.calls {
                 if ran == MAX_SCREEN_CALLS { left.push(c.clone()); continue }
                 ran += 1
@@ -568,7 +572,7 @@ priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.js
                 })
             }
         }
-        "{\"state\":${state},\"calls\":${std.json.encode<Vec<one.core.wasm_host.UiCall>>(left)},\"node\":${screen.ui_draw(state)?}}"
+        "{\"state\":${state},\"calls\":${std.json.encode<Vec<one.core.wasm_host.UiCall>>(left)},\"node\":${screen.ui_draw(state)?},\"poll_ms\":${poll_ms}}"
     } catch { e => {
         note(e.message())
         // `ui_draw` and `ui_on` only fail this way when they can't read what they got.
@@ -590,8 +594,12 @@ priv fn screen_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> O
 priv fn module_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> Option<one.core.wasm_host.Module> { match scope { .Some(s) => s.worker(path), .None => .None } }
 
 /// Runs one function of a Plugin's code, which can reach what `now` lets it.
-priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
-    let call = WorkerCall { viewer: viewer.clone(), terms, ..Revision.worker_call(now, group_id) }
+priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, worker: str, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let call = WorkerCall { id: engine.new_call_id(), worker: worker.clone(), viewer: viewer.clone(), terms, ..Revision.worker_call(now, group_id) }
+    // Its background jobs wait until here, so they find everything that it saved.
+    defer engine.start_jobs_of(call.id)
     provide { PluginHost(app, call) } {
         try { module.call(function, input)? } catch { e => fail wasm_fault(e) }
     }
@@ -652,7 +660,7 @@ priv fn public_app(app: AppServer, req: http.Request) -> http.Response needs { H
     let query = [("${quoted(p.0)}:${quoted(p.1)}") for p in query_pairs(req)]
     let headers = ["${quoted(h.0)}:${quoted(h.1)}" for h in page_request_headers(req)]
     let ask = "{\"method\":\"GET\",\"path\":${quoted(path)},\"query\":{${std.text.join(query, ",")}},\"headers\":{${std.text.join(headers, ",")}},\"body\":\"\",\"actor\":{\"id\":\"\",\"kind\":\"public\",\"user\":\"\",\"name\":\"\",\"role\":\"viewer\",\"thread_id\":\"\"}}"
-    let answer = object_of(app.run_worker(module, group_id, now, "http", ask, .None, with_end(CallTerms {}))?)
+    let answer = object_of(app.run_worker(module, found.worker, group_id, now, "http", ask, .None, with_end(CallTerms {}))?)
     let status = int_at(answer, "status") ?? 200
     if status < 200 || status > 599 { fail Fault { status: 502, message: "the page answered with a status that doesn't exist" } }
     // Sandboxed like a Thing's page, so it can't act as this site.

@@ -10,6 +10,7 @@ Package {
         Dep { name: "toml", caps: [] }
         Dep { name: "schedule", caps: [.Clock] }
         Dep { name: "time", caps: [.Fs] }
+        Dep { name: "image", caps: [] }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
         Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }

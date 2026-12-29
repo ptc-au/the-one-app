@@ -60,6 +60,10 @@ priv struct EngineState {
     queued: Vec<QueuedRun> = [],
     /// The `state_key` of those that run now.
     in_flight: Vec<str> = [],
+    /// Background jobs of Plugins, oldest first; see `jobs.blood`.
+    jobs: Vec<Job> = [],
+    /// The last id that `new_call_id` gave.
+    last_id: u64 = 0,
 }
 
 /// Never take another lock while holding `state`, and never hold it while running code or git.
@@ -67,21 +71,32 @@ pub linear struct PluginEngine {
     priv state: std.sync.Shared<std.sync.Mutex<EngineState>>,
     /// Whoever puts in new commits has this. Take it before `Core.repo_turn` or after it's given back, never inside.
     priv refreshing: std.sync.Shared<std.sync.Semaphore>,
+    /// Gets a permit for each background job that can start, so the workers don't have to poll.
+    priv jobs_ready: std.sync.Shared<std.sync.Semaphore>,
+    /// Limits how many pictures and PDFs are worked on at once, because each can take hundreds of megabytes.
+    priv media_slots: std.sync.Shared<std.sync.Semaphore>,
 }
 
 priv const MAX_CACHED_TREES: u64 = 200
 priv const MAX_LOG_LINES: u64 = 100
 priv const MAX_LOG_LINE: u64 = 2000
 
-pub fn PluginEngine.new() -> PluginEngine { PluginEngine { state: std.sync.Shared.new_mutex(EngineState {}), refreshing: std.sync.Shared.new(std.sync.Semaphore.new(1)) } }
+pub fn PluginEngine.new() -> PluginEngine {
+    PluginEngine {
+        state: std.sync.Shared.new_mutex(EngineState {}), refreshing: std.sync.Shared.new(std.sync.Semaphore.new(1)),
+        jobs_ready: std.sync.Shared.new(std.sync.Semaphore.new(0)), media_slots: std.sync.Shared.new(std.sync.Semaphore.new(MAX_MEDIA_AT_ONCE)),
+    }
+}
 
-pub fn PluginEngine.share(e: PluginEngine) -> PluginEngine { PluginEngine { state: e.state.share(), refreshing: e.refreshing.share() } }
+pub fn PluginEngine.share(e: PluginEngine) -> PluginEngine { PluginEngine { state: e.state.share(), refreshing: e.refreshing.share(), jobs_ready: e.jobs_ready.share(), media_slots: e.media_slots.share() } }
 
 /// Gives up one handle. The modules stay in memory until the server's process ends, which is right after the last one.
 pub fn PluginEngine.release(move e: PluginEngine) {
-    let PluginEngine { state, refreshing } = move e
+    let PluginEngine { state, refreshing, jobs_ready, media_slots } = move e
     std.sync.Shared.release_mutex(move state)
     std.sync.Shared.release(move refreshing)
+    std.sync.Shared.release(move jobs_ready)
+    std.sync.Shared.release(move media_slots)
 }
 
 priv fn engine_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> PluginEngine {
@@ -441,6 +456,10 @@ priv fn migrate_plugin_db(path: str, files: Vec<(str, str)>, mut at: str) needs 
 
 /// What a call is for, and what its code may reach.
 priv struct WorkerCall {
+    /// Tells this call from all others, or 0 when a commit starts.
+    id: u64 = 0,
+    /// The path of the code that runs.
+    worker: str = "",
     /// `<owner>/<repo>`.
     key: str,
     /// Which running Plugin it is; see `run_key_of`.
@@ -525,6 +544,12 @@ priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: s
             need_time(call.terms)?
             done
         },
+        "media.pdf_info" | "media.render_page" | "media.crop" | "media.redact" | "media.join_pdf" => {
+            let done = try { answer_media(core, call, name, input)? } catch { f => fail host_error(f) }
+            need_time(call.terms)?
+            done
+        },
+        "job.enqueue" => { try { enqueue_job(core, call, input)? } catch { f => fail host_error(f) }; "{\"ok\":true}" },
         "log" => {
             let engine = engine_of(core)
             defer PluginEngine.release(move engine)
