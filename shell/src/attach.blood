@@ -219,15 +219,17 @@ fn hex_of(c: u8) -> Option<u8> { if c >= '0' && c <= '9' { .Some(c - '0') } else
 
 /// Asks for a file, or for the picture that was copied. A window to pick one in can stay open for long, so this has a task
 /// of its own.
-pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str } }
-/// `none` is when this computer has no window to pick a file in.
-pub struct Picked { thread: str, paths: Vec<str> = [], none: bool = false }
+pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str }, Uploads { key: u64, id: str, title: str, endings: Vec<str>, many: bool } }
+/// `none` is when this computer has no window to pick a file in. With a `picker`, the files are for that `FilePicker` in the screen with the
+/// key `screen`, and not for a thread.
+pub struct Picked { thread: str, paths: Vec<str> = [], none: bool = false, screen: u64 = 0, picker: str = "" }
 
 pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>, bell: Bell) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     loop {
         let ask = try { asks.recv()? } catch { _ => return }
         let got = match move ask {
-            .File { thread } => { let got = pick_files("Attach a file"); Picked { thread, ..got } }
+            .File { thread } => { let got = pick_files("Attach a file", [], true); Picked { thread, ..got } }
+            .Uploads { key, id, title, endings, many } => { let got = pick_files(title, endings, many); Picked { screen: key, picker: id, ..got } }
             .Picture { thread, to } => {
                 let out = Picked { thread: thread.clone() }
                 let ways: Vec<Vec<str>> = [["wl-paste", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]]
@@ -242,15 +244,31 @@ pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Pick
         bell.ring()
     }
 }
+/// The files that a `FilePicker` gets without asking anyone, one on each line of `ONE_PICK_FILES`. It is for tests, which have no window to
+/// pick them in.
+pub fn picked_ahead() -> Option<Vec<str>> needs { std.sys.Env } {
+    let given = std.sys.Env.var("ONE_PICK_FILES") ?? ""
+    if given.is_empty() { .None } else { .Some(given.split("\n")) }
+}
 /// Opens the window of this desktop to pick files in.
-fn pick_files(title: str) -> Picked needs { std.sys.Process } {
-    let ways: Vec<Vec<str>> = [["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=$title"], ["kdialog", "--title", title.clone(), "--getopenfilename", "--multiple", "--separate-output"]]
+fn pick_files(title: str, endings: Vec<str>, many: bool) -> Picked needs { std.sys.Process } {
+    let ways = pick_commands(title, endings, many)
     for args in ways {
         let (code, bytes) = said_by(args, 600_000_000_000)
         // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
         if code != 127 { return Picked { thread: "", paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } } }
     }
     Picked { thread: "", none: true }
+}
+/// The programs that can ask, the best one first. `endings` are those that a file may have.
+pub fn pick_commands(title: str, endings: Vec<str>, many: bool) -> Vec<Vec<str>> {
+    // These programs tell big letters from small ones, and cameras write .JPG.
+    let globs = std.text.join(["*.$x *.${std.text.ascii_upper_str(x)}" for x in endings], " ")
+    let zenity: Vec<str> = ["zenity", "--file-selection", "--title=$title"]
+    let kdialog: Vec<str> = ["kdialog", "--title", title.clone(), "--getopenfilename"]
+    if many { zenity.push("--multiple"); zenity.push("--separator=\n"); kdialog.push("--multiple"); kdialog.push("--separate-output") }
+    if !globs.is_empty() { zenity.push("--file-filter=$globs"); kdialog.push("."); kdialog.push(globs) }
+    [zenity, kdialog]
 }
 /// What a program ended with, and what it said.
 fn said_by(args: Vec<str>, ns: u64) -> (u8, Vec<u8>) needs { std.sys.Process } {

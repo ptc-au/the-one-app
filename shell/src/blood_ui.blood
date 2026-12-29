@@ -31,8 +31,10 @@ pub struct BloodTab {
     tree: Option<std.json.Value> = .None
     /// What was typed in it that its code hasn't taken yet, and how many events went to its program.
     typed: Vec<(str, str)> = [], sent: u64 = 0
-    /// What is in its fields that only show dots.
-    hidden: Vec<(str, Edit)> = []
+    /// What is in its fields that only show dots or have several lines, which the Shell edits itself.
+    edits: Vec<(str, Edit)> = []
+    /// What its file pickers are doing.
+    uploads: Vec<Uploads> = []
     /// The fields that the person typed in.
     touched: Vec<str> = []
     /// What it showed before its app was updated, until the new screen is there. Nothing was done in it since when it `is_retry`, so
@@ -165,13 +167,13 @@ fn App.screen_said(mut a: App, about: str, problem: str, code: str, v: std.json.
         if a.blood[i].tree is .Some(_) {
             // Its code broke, maybe after it did something. The presses that waited were meant for what it would have shown, so they go, and
             // only the person does any of it again.
-            if code == "screen_error" { a.blood[i].queue.retain({ q => q.starts_with("{\"kind\":\"Input\"") }) }
+            if code == "screen_error" { a.blood[i].queue.retain({ q => q.starts_with("{\"kind\":\"Input\"") || is_file_event(q) }) }
             a.notice = why
             a.taken_in(i)
         } else { a.blood[i].problem = why; a.blood[i].stage = .Stopped }
     } else {
         match parts[2] {
-            "ui_open" => { a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")]; for x in a.blood[i].typed { a.blood[i].queue.push(event_json("Input", x.0, x.1)) } }
+            "ui_open" => { let files = [q.clone() for q in a.blood[i].queue if is_file_event(q)]; a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")]; for x in a.blood[i].typed { a.blood[i].queue.push(event_json("Input", x.0, x.1)) }; for x in files { a.blood[i].queue.push(x.clone()) } }
             "ui_draw" => a.show_screen(i, result)
             _ => { a.blood[i].state = node_at(result, "state").encode(); a.show_screen(i, node_at(result, "node")) }
         }
@@ -192,11 +194,11 @@ fn App.taken_in(mut a: App, i: u64) {
     for x in a.blood[i].typed { let lead = input_lead(x.0); if a.blood[i].queue.any({ q => q.starts_with(lead) }) { left.push(x.clone()) } }
     a.blood[i].typed = move left
     let tree = a.blood[i].tree.clone() ?? std.json.Value.Null
-    for n in 0..a.blood[i].hidden.len() {
-        let id = a.blood[i].hidden[n].0.clone()
+    for n in 0..a.blood[i].edits.len() {
+        let id = a.blood[i].edits[n].0.clone()
         if a.blood[i].typed.any({ x => x.0 == id }) { continue }
         let value = input_value(tree, id)
-        if value != a.blood[i].hidden[n].1.text { a.blood[i].hidden[n].1 = Edit.of(value, false) }
+        if value != a.blood[i].edits[n].1.text { a.blood[i].edits[n].1 = Edit.of(value, a.blood[i].edits[n].1.many) }
     }
 }
 
@@ -219,9 +221,12 @@ fn App.reopen_screen(mut a: App, i: u64) {
     }
     // A press isn't done again by itself, because the new screen can mean something else by it.
     if ["Press", "Toggle"].any({ x => was.doing.starts_with("{\"kind\":\"$x\"") }) { a.say_done("${a.app_name(was.thing)} was just updated. Try that again.") }
-    let (touched, hidden) = (was.touched.clone(), was.hidden.clone())
+    // What was uploaded is still there, so the new screen hears of that.
+    let queue: Vec<str> = if is_file_event(was.doing) { [was.doing.clone()] } else { [] }
+    for q in was.queue { if is_file_event(q) { queue.push(q.clone()) } }
+    let (touched, edits, uploads) = (was.touched.clone(), was.edits.clone(), was.uploads.clone())
     a.blood_reload(was.key)
-    a.blood[i] = BloodTab { typed, touched, hidden, old: .Some(tree), is_retry: true, ..a.blood[i] }
+    a.blood[i] = BloodTab { typed, touched, edits, uploads, queue, old: .Some(tree), is_retry: true, ..a.blood[i] }
 }
 
 fn App.blood_send(mut a: App, key: u64, method: str, params: str) { a.todo.push(.BloodSend { key, method: method.clone(), params: params.clone() }) }

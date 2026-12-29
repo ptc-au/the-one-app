@@ -161,7 +161,7 @@ test "a secret of an app shows as dots, goes to its code, and can't be copied" {
     // Once its code took it and emptied the field, the dots go.
     let next = asks[0].1.key.clone()
     for _ in 0..2 { a.heard(next, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$NOTE_SCREEN}}") }
-    assert a.blood[0].hidden[0].1.text.is_empty() && !outline_of(a).contains("••••")
+    assert a.blood[0].edits[0].1.text.is_empty() && !outline_of(a).contains("••••")
 }
 
 test "an app whose Plugin went can leave the Dock right there" {
@@ -365,5 +365,382 @@ test "tabs without items draw nothing and don't take the Shell down" {
     for text in ["{\"type\":\"tabs\"}", "{\"type\":\"tabs\",\"id\":\"x\",\"selected\":\"\",\"items\":[]}", "{\"Tabs\":{\"items\":7}}"] {
         a.blood[0].tree = .Some(std.json.Value.parse(text)?)
         assert !outline_of(a).is_empty()
+    }
+}
+
+/// The Claims app showing this tree, with nothing left to ask.
+fn showing(tree: str) -> (App, u64) {
+    let (a, key) = drawn_app()
+    try { a.show_screen(0, std.json.Value.parse(tree)?) } catch { _ => { assert false } }
+    a.tend()
+    a.todo = []
+    (move a, key)
+}
+const PICKER: str = "{\"Col\":{\"children\":[{\"FilePicker\":{\"id\":\"add_receipt\",\"label\":\"Add Receipts\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\"}}]}}"
+const BLOB: str = "{\"id\":\"b1\",\"name\":\"taxi.jpg\",\"content_type\":\"image/jpeg\",\"size\":3,\"url\":\"/api/plugins/ptc/claims/blobs/b1?group=PTC\"}"
+/// The upload that goes out now: its number, the file and the address.
+fn upload_in(mut a: App) -> Option<(u64, str, str)> {
+    for job in std.mem.take(mut a.todo) { if job is .UploadBlob { run, path, to } { return .Some((run, path.clone(), to.clone())) } }
+    .None
+}
+fn press_named(mut a: App, name: str) needs { ui.WindowHost } {
+    let .Some(id) = named(a, name) else { assert false; return }
+    host_press(mut a, id)
+}
+
+test "a file picker asks for the kinds of files that it takes" {
+    let (a, key) = showing(PICKER)
+    provide { ui.WindowHost } { press_named(mut a, "Add Receipts") }
+    let asks: Vec<(u64, str, Vec<str>, bool)> = []
+    for job in a.todo { if job is .PickUploads { key: k, id, endings, many, .. } { asks.push((k, id.clone(), endings.clone(), many)) } }
+    assert asks.len() == 1 && asks[0].0 == key && asks[0].1 == "add_receipt" && asks[0].3
+    for end in ["jpg", "png", "webp", "heic", "pdf"] { assert asks[0].2.contains(end) }
+    assert !asks[0].2.contains("zip")
+    // A second press doesn't open a second window, and closing the first one brings the button back.
+    a.todo = []
+    send(mut a, .TreeFiles { key, id: "add_receipt" })
+    assert a.todo.is_empty()
+    a.picked_uploads(key, "add_receipt", [])
+    send(mut a, .TreeFiles { key, id: "add_receipt" })
+    assert a.todo.any({ job => job is .PickUploads { .. } })
+}
+
+test "what a file picker accepts becomes endings, and any file when it can't tell" {
+    assert endings_in(".PDF, .png") == ["pdf", "png"] && endings_in("application/pdf") == ["pdf"]
+    for accept in ["", "*/*", "image/*,application/x-other", ".tar.gz"] { assert endings_in(accept).is_empty() }
+    let one = pick_commands("Add", ["pdf"], false)
+    assert one[0] == ["zenity", "--file-selection", "--title=Add", "--file-filter=*.pdf *.PDF"] && one[1] == ["kdialog", "--title", "Add", "--getopenfilename", ".", "*.pdf *.PDF"]
+    let many = pick_commands("Add", [], true)
+    assert many[0].contains("--multiple") && many[1].contains("--separate-output") && !many[0].any({ x => x.starts_with("--file-filter") })
+    assert content_type_of("a/Taxi.JPG") == "image/jpeg" && content_type_of("claim.pdf") == "application/pdf" && content_type_of("README") == "application/octet-stream"
+}
+
+test "picked files are uploaded one after the other, and the app hears of each as a File" {
+    let (a, key) = showing(PICKER)
+    send(mut a, .TreeFiles { key, id: "add_receipt" })
+    a.todo = []
+    a.picked_uploads(key, "add_receipt", ["/tmp/taxi.jpg", "/tmp/hotel \"A\".pdf"])
+    let .Some(first) = upload_in(mut a) else { assert false; return }
+    assert first.1 == "/tmp/taxi.jpg" && first.2 == "/api/plugins/ptc/claims/blobs?group=PTC"
+    assert outline_of(a).contains("Uploading...") && !outline_of(a).contains("Add Receipts")
+    a.uploaded_blob(first.0, "", BLOB)
+    let asks: Vec<Fetch> = []
+    let next: Option<(u64, str)> = .None
+    for job in std.mem.take(mut a.todo) { if job is .Fetch { ask } { asks.push(ask.clone()) }; if job is .UploadBlob { run, path, .. } { next = .Some((run, path.clone())) } }
+    // The event is what the contract with Core says, with the blob as JSON and not as text.
+    let sent = std.json.Value.parse(asks[0].body)?
+    let msg = node_at(node_at(sent, "input"), "msg")
+    assert asks.len() == 1 && text_at(sent, "method") == "ui_on" && text_at(msg, "kind") == "File" && text_at(msg, "id") == "add_receipt" && text_at(msg, "text") == "taxi.jpg"
+    assert text_at(node_at(msg, "result"), "id") == "b1" && number_at(node_at(msg, "result"), "size") == .Some(3)
+    let .Some(second) = next else { assert false; return }
+    assert second.1 == "/tmp/hotel \"A\".pdf"
+    a.uploaded_blob(second.0, "", BLOB)
+    assert a.blood[0].queue.len() == 1 && text_at(std.json.Value.parse(a.blood[0].queue[0])?, "text") == "hotel \"A\".pdf"
+    assert outline_of(a).contains("Add Receipts") && !outline_of(a).contains("Uploading...")
+    // An answer that comes twice counts once.
+    a.uploaded_blob(second.0, "", BLOB)
+    assert a.blood[0].queue.len() == 1
+}
+
+test "a file that can't be uploaded says why under the button, and the others still go" {
+    let (a, key) = showing(PICKER)
+    a.picked_uploads(key, "add_receipt", ["/tmp/film.mov", "/tmp/taxi.jpg"])
+    a.uploaded_blob((upload_in(mut a) ?? (0, "", "")).0, TOO_BIG, "")
+    let .Some(next) = upload_in(mut a) else { assert false; return }
+    assert next.1 == "/tmp/taxi.jpg"
+    a.uploaded_blob(next.0, "", "<html>")
+    let said = words_of(a)
+    assert said.contains("film.mov: a file can be at most 15 MB") && said.contains("taxi.jpg: the server's answer can't be read") && said.contains("Add Receipts")
+    assert a.blood[0].queue.is_empty() && screen_asks(mut a).is_empty()
+    // Trying again takes the old words away.
+    send(mut a, .TreeFiles { key, id: "add_receipt" })
+    assert !words_of(a).contains("film.mov")
+    a.picked_uploads(key, "add_receipt", [], true)
+    assert words_of(a).contains("Install zenity or kdialog")
+}
+
+test "a file that is uploaded already isn't lost when the app is updated or its screen breaks" {
+    for (status, answer) in [(409u64, UPDATED.clone()), (500, BROKE.clone())] {
+        let (a, key) = showing(PICKER)
+        send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+        let press = screen_asks(mut a)
+        a.picked_uploads(key, "add_receipt", ["/tmp/taxi.jpg"])
+        a.uploaded_blob((upload_in(mut a) ?? (0, "", "")).0, "", BLOB)
+        a.heard(press[0].1.key, status, answer)
+        let heard = ""
+        for _ in 0..4u64 { for x in screen_asks(mut a) { heard.push(x.1.body); a.heard(x.1.key, 200, if x.0 == "ui_open" { "{\"result\":{\"v\":2}}" } else if x.0 == "ui_draw" { "{\"result\":$PICKER}" } else { "{\"result\":{\"state\":{\"v\":2},\"calls\":[],\"node\":$PICKER}}" }) } }
+        assert heard.split("\"kind\":\"File\"").len() == 2
+    }
+}
+
+test "the demo and a screen without a Plugin say why they take no files" {
+    let (a, key) = showing(PICKER)
+    a.link = .Demo
+    send(mut a, .TreeFiles { key, id: "add_receipt" })
+    assert words_of(a).contains("The demo doesn't upload files.") && a.todo.is_empty()
+    let (b, k) = blood_app()
+    b.blood[0].stage = .Running
+    b.blood[0].tree = .Some(std.json.Value.parse(PICKER)?)
+    send(mut b, .TreeFiles { key: k, id: "add_receipt" })
+    assert words_of(b).contains("Only the app of a Plugin can take files.")
+}
+
+const SELECT_SCREEN: str = "{\"Col\":{\"children\":[{\"Select\":{\"id\":\"category\",\"label\":\"Category\",\"value\":\"Groceries/Household\",\"options\":[{\"value\":\"Groceries/Household\",\"label\":\"Groceries and household\",\"group\":\"Living expenses\"},{\"value\":\"Rent\",\"label\":\"Rent\",\"group\":\"Living expenses\"},{\"value\":\"Flights\",\"label\":\"Air fares\",\"group\":\"Travel\"},{\"value\":\"Taxi\",\"label\":\"Taxi and bus\",\"group\":\"Travel\"},{\"value\":\"Other\",\"label\":\"Something else\"}]}}]}}"
+fn open_select() -> (App, u64) needs { ui.WindowHost } {
+    let (a, key) = showing(SELECT_SCREEN)
+    press_named(mut a, "Category, Groceries and household")
+    (move a, key)
+}
+fn labels_in(a: App) -> Vec<str> { ["${if x.head { "# " } else if x.on { "* " } else { "" }}${x.label}" for x in a.menu_choices()] }
+
+test "a Select shows its option by name, and opens a list with groups and the picked one marked" {
+    let (a, key) = provide { ui.WindowHost } { open_select() }
+    assert a.menu is .Some(m) && m.kind == .Select && m.about == "category" && m.tab == key
+    assert labels_in(a) == ["# Living expenses", "* Groceries and household", "Rent", "# Travel", "Air fares", "Taxi and bus", "Something else"]
+    // The arrow keys start at the picked one, and what follows a group without being in it has a line above it.
+    assert a.menu_at == .Some(1) && a.menu_choices()[6].cut
+    assert outline_of(a).contains("Search…")
+    keys_on(mut a, menu_field(), .Escape)
+    assert a.menu is .None && screen_asks(mut a).is_empty()
+}
+
+test "typing in a Select finds options by name, value and group, and Return picks one" {
+    for (typed, found) in [("air", "Air fares"), ("flights", "Air fares"), ("travel", "Air fares|Taxi and bus"), ("zzzz", "Nothing found")] {
+        let (a, _) = provide { ui.WindowHost } { open_select() }
+        send(mut a, .MenuText { text: typed.clone() })
+        assert std.text.join(labels_in(a), "|") == found
+    }
+    let (a, _) = provide { ui.WindowHost } { open_select() }
+    send(mut a, .MenuText { text: "taxi" })
+    a.todo = []
+    keys_on(mut a, menu_field(), .Enter)
+    let asks = screen_asks(mut a)
+    assert a.menu is .None && asks.len() == 1 && asks[0].0 == "ui_on"
+    let msg = node_at(node_at(std.json.Value.parse(asks[0].1.body)?, "input"), "msg")
+    assert text_at(msg, "kind") == "Input" && text_at(msg, "id") == "category" && text_at(msg, "text") == "Taxi"
+    // It shows at once, before the app answers, and the app has the last word.
+    assert outline_of(a).contains("Category, Taxi and bus")
+    a.heard(asks[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$SELECT_SCREEN}}")
+    assert outline_of(a).contains("Category, Groceries and household")
+}
+
+test "a click on an option picks it, and a list whose Select went closes" {
+    let (a, _) = provide { ui.WindowHost } { open_select() }
+    a.todo = []
+    provide { ui.WindowHost } { press_named(mut a, "Rent") }
+    let asks = screen_asks(mut a)
+    assert a.menu is .None && asks.len() == 1 && asks[0].1.body.contains("\"text\":\"Rent\"")
+    let (b, _) = provide { ui.WindowHost } { open_select() }
+    b.show_screen(0, std.json.Value.parse(NOTE_SCREEN)?)
+    b.tend()
+    assert b.menu is .None
+    // One with nothing in it, or a value that isn't an option, still draws.
+    for text in ["{\"Select\":{\"id\":\"x\"}}", "{\"Select\":{\"id\":\"x\",\"value\":\"Old\",\"options\":[]}}", "{\"Select\":{\"options\":7}}"] {
+        let (c, k) = showing(text)
+        assert outline_of(c).contains("nothing picked") || outline_of(c).contains("Old")
+        send(mut c, .OpenHere { menu: Menu { kind: .Select, group: c.group_of(k), tab: k, about: "x" } })
+        assert !outline_of(c).is_empty()
+    }
+}
+
+/// A picture of `w` by `h` dots that is red at the top left and blue everywhere else.
+fn test_picture(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { pixels.push_bytes(if x * 2 < w && y * 2 < h { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] }) } }
+    image.Image { w, h, pixels: move pixels }
+}
+/// The same JPEG, as from a camera that was held in that `way`.
+fn held(jpeg: Vec<u8>, way: u8) -> Vec<u8> {
+    let out: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, way, 0, 0, 0, 0, 0, 0]
+    out.push_bytes(jpeg.view_of()[2..jpeg.len()])
+    out
+}
+fn is_red(p: ReadyPicture, x: u64, y: u64) -> bool { let at = (y * p.w + x) * 4; p.pixels[at] > 180 && p.pixels[at + 2] < 90 }
+
+test "a picture is made to fit, never bigger, and a photo is turned the right way up" {
+    let png = image.png_encode(test_picture(400, 200))?
+    let small = picture_of(png.view_of(), 1000, 100)
+    assert (small.w, small.h, small.cut) == (200, 100, true) && small.pixels.len() == 200 * 100 * 4 && is_red(small, 10, 10)
+    let whole = picture_of(png.view_of(), 1000, 1000)
+    assert (whole.w, whole.h, whole.cut) == (400, 200, false)
+    assert picture_of(b"%PDF-1.7", 100, 100).pixels.is_empty()
+    let jpeg = image.jpeg_encode(test_picture(64, 32), 90)?
+    // Where the red corner goes, for each way to hold a camera.
+    for (way, left, top) in [(1u8, true, true), (2, false, true), (3, false, false), (4, true, false), (5, true, true), (6, false, true), (7, false, false), (8, true, false)] {
+        let p = picture_of(held(jpeg, way).view_of(), 1000, 1000)
+        assert (p.w, p.h) == (if way > 4 { (32u64, 64u64) } else { (64u64, 32u64) })
+        for x in [true, false] { for y in [true, false] { assert is_red(p, if x { 4 } else { p.w - 5 }, if y { 4 } else { p.h - 5 }) == (x == left && y == top) } }
+    }
+}
+
+const RECEIPT: str = "/api/plugins/ptc/claims/blobs/b1?group=PTC"
+const IMAGE_SCREEN: str = "{\"Col\":{\"children\":[{\"Image\":{\"url\":\"$RECEIPT\",\"alt\":\"Receipt\",\"height\":220}}]}}"
+
+fn image_at(a: App, part: str) -> ui.Id { tree_id(a).child("col").index(0).child(part) }
+
+test "a picture is asked for once, kept by its address, and let go of when its app closes for someone else" {
+    let (a, _) = showing(IMAGE_SCREEN)
+    a.scale = 2.0
+    assert a.picture_due() == .Some((RECEIPT.clone(), 440)) && is_shown(a, image_at(a, "loading"))
+    a.picture_asked(RECEIPT, 440)
+    for _ in 0..3u64 { assert a.picture_due() is .None }
+    a.picture_said(RECEIPT, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 300.0, 440.0, true)
+    for _ in 0..3u64 { assert a.picture_due() is .None }
+    let .Some(r) = place_of(a, image_at(a, "picture")) else { assert false; return }
+    assert (r.w, r.h) == (150.0, 220.0)
+    // The same picture bigger is asked for again, and the old one shows until then.
+    a.show_screen(0, std.json.Value.parse(IMAGE_SCREEN.replace("220", "400"))?)
+    assert a.picture_due() == .Some((RECEIPT.clone(), 800)) && is_shown(a, image_at(a, "picture"))
+    a.todo = []
+    a.sign_off()
+    assert a.pictures.is_empty() && a.todo.any({ job => job is .DropImage { .. } })
+}
+
+test "a file that is no picture is a card with its name, and a server that is away is asked again" {
+    let (a, _) = showing(IMAGE_SCREEN.replace("\"alt\":\"Receipt\",", ""))
+    let _ = a.picture_due()
+    a.picture_asked(RECEIPT, 220)
+    a.picture_said(RECEIPT, 503, "", ui.ImageId.none(), 0.0, 0.0, false)
+    assert a.picture_due() is .None
+    a.now += PICTURE_RETRY_MS
+    assert a.picture_due() is .Some(_)
+    a.picture_asked(RECEIPT, 220)
+    a.picture_said(RECEIPT, 200, "hotel.pdf", ui.ImageId.none(), 0.0, 0.0, false)
+    a.now += PICTURE_RETRY_MS * 10
+    assert a.picture_due() is .None && outline_of(a).contains("hotel.pdf") && !is_shown(a, image_at(a, "loading"))
+}
+
+test "the token only goes to Core, and only so many pictures are kept" {
+    for url in ["https://example.com/a.png", "//example.com/a.png", "file:///etc/passwd", ""] {
+        let (a, _) = showing(IMAGE_SCREEN.replace(RECEIPT, url))
+        assert a.picture_due() is .None && outline_of(a).contains("Receipt")
+    }
+    let (a, _) = showing(IMAGE_SCREEN)
+    for i in 0..PICTURES + 5 {
+        a.show_screen(0, std.json.Value.parse(IMAGE_SCREEN.replace("b1", "n$i"))?)
+        let .Some((url, tall)) = a.picture_due() else { assert false; return }
+        a.picture_asked(url, tall)
+        a.picture_said(url, 200, "", ui.ImageId { raw: i.to_u32() + 1 }, 10.0, 10.0, false)
+    }
+    assert a.pictures.len() == PICTURES && a.todo.count({ job => job is .DropImage { .. } }) == 5 && a.pictures.any({ x => x.url.contains("n${PICTURES + 4}?") })
+}
+
+test "a picture keeps its shape in any room" {
+    assert fit_picture(300.0, 600.0, 220.0, 700.0) == (110.0, 220.0) && fit_picture(2000.0, 500.0, 220.0, 400.0) == (400.0, 100.0) && fit_picture(0.0, 5.0, 220.0, 400.0) == (0.0, 0.0)
+}
+
+const LINK_SCREEN: str = "{\"Row\":{\"children\":[{\"Link\":{\"label\":\"See the form\",\"url\":\"$RECEIPT\",\"kind\":\"Secondary\"}},{\"Link\":{\"label\":\"Policy\",\"url\":\"https://example.com/policy\",\"kind\":\"Primary\"}},{\"Link\":{\"label\":\"Odd\",\"url\":\"javascript:alert(1)\"}}]}}"
+
+test "a Link to a web page opens the browser, and one to Core downloads the file" {
+    let (a, _) = showing(LINK_SCREEN)
+    provide { ui.WindowHost } { press_named(mut a, "Policy") }
+    assert [match job { .OpenOutside { url } => url.clone(), _ => "" } for job in std.mem.take(mut a.todo)].contains("https://example.com/policy")
+    provide { ui.WindowHost } { press_named(mut a, "See the form") }
+    send(mut a, .TreeLink { url: RECEIPT, label: "See the form" })
+    assert [job is .Download { .. } for job in std.mem.take(mut a.todo)].count({ x => x }) == 1
+    a.downloaded(RECEIPT, "See the form", "/home/someone/Downloads/claim.pdf", "")
+    assert a.toast == "Saved to Downloads" && a.todo.any({ job => job is .OpenFile { path } && path.ends_with("claim.pdf") })
+    provide { ui.WindowHost } { press_named(mut a, "Odd") }
+    assert a.notice.contains("can't be opened") && !a.todo.any({ job => job is .OpenOutside { .. } })
+    // One that didn't work can be pressed again.
+    send(mut a, .TreeLink { url: RECEIPT, label: "See the form" })
+    a.downloaded(RECEIPT, "See the form", "", "there is no such file")
+    assert a.notice.contains("there is no such file") && a.downloading.is_empty()
+}
+
+test "a download that could run as a program is saved, and not opened" {
+    for name in ["setup.command", "app.desktop", "page.html", "run.sh", "form.pdf.exe", "plain"] {
+        let (a, _) = showing(LINK_SCREEN)
+        a.downloaded(RECEIPT, "See the form", "/home/someone/Downloads/$name", "")
+        assert a.toast == "Saved to Downloads" && !a.todo.any({ job => job is .OpenFile { .. } })
+    }
+}
+
+test "a download gets a safe name with an ending" {
+    let url = "/api/plugins/ptc/claims/blobs/123?group=PTC"
+    assert download_name("inline; filename=\"claim.pdf\"", "", url) == "claim.pdf" && download_name("attachment; filename=claim.pdf; x=1", "", url) == "claim.pdf"
+    assert download_name("inline; filename=\"re_u.pdf\"; filename*=UTF-8''re%C3%A7u.pdf", "", url) == "reçu.pdf"
+    assert download_name("", "application/pdf; charset=x", url) == "123.pdf" && download_name("", "", "/api/") == "Download"
+    for bad in ["../../.bashrc", "..\\..\\.bashrc", "/etc/.bashrc"] { assert download_name("attachment; filename=\"$bad\"", "", url) == "bashrc" }
+    assert download_name("attachment; filename*=UTF-8''..%2F..%2Fa%0Ab.txt", "", url) == "ab.txt" && download_name("attachment; filename=\"", "", url) == "123"
+    let long = download_name("attachment; filename=\"${std.text.join(["é" for _ in 0..200u64], "")}.pdf\"", "", url)
+    assert long.len() <= NAME_MOST && long.ends_with(".pdf")
+}
+
+test "a download never takes the place of a file that is there" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let paths = [save_download(home, "claim.pdf", std.bytes.of_str(text).view_of()) ?? "" for text in ["one", "two", "three"]]
+        assert paths == ["$home/Downloads/claim.pdf", "$home/Downloads/claim (1).pdf", "$home/Downloads/claim (2).pdf"]
+        assert (std.sys.Fs.read_text(paths[0]) ?? "") == "one" && (std.sys.Fs.read_text(paths[2]) ?? "") == "three"
+        assert save_download("", "claim.pdf", b"x") is .None
+    }
+}
+
+const FORM_SCREEN: str = "{\"Col\":{\"children\":[{\"Input\":{\"id\":\"about\",\"placeholder\":\"What it was for\",\"mode\":\"Multiline\"}},{\"Input\":{\"id\":\"total\",\"mode\":\"Decimal\"}},{\"Input\":{\"id\":\"when\",\"mode\":\"Date\"}},{\"Input\":{\"id\":\"plain\",\"placeholder\":\"Plain\",\"mode\":\"Text\"}}]}}"
+
+fn write_about(mut a: App, move kind: ui.InputKind, mods: ui.Mods) { let key = a.blood[0].key; send(mut a, .TreeType { key, id: "about", ev: on_page(move kind, 0.0, mods), lines: true }) }
+fn about_h(a: App) -> f32 { match place_of(a, tree_id(a).child("col").index(0).child("f")) { .Some(r) => r.h, .None => 0.0 } }
+
+test "Return in a field with several lines starts a new one, and the app gets it all" {
+    let (a, key) = showing(FORM_SCREEN)
+    assert about_h(a) >= 100.0 && about_h(a) <= 120.0 && outline_of(a).contains("What it was for")
+    write_about(mut a, .Text { text: "Taxi" }, ui.Mods {})
+    write_about(mut a, .Key { key: .Enter, repeat: false }, ui.Mods {})
+    write_about(mut a, .Text { text: "Two of us" }, ui.Mods {})
+    assert a.blood[0].typed == [("about", "Taxi\nTwo of us")] && !a.blood[0].queue.any({ q => q.contains("\"Press\"") })
+    let said = outline_of(a)
+    assert said.contains("Taxi") && said.contains("Two of us")
+    // Unlike a secret, it can be copied and pasted.
+    a.todo = []
+    write_about(mut a, .Key { key: .Char { ch: 'a' }, repeat: false }, ui.Mods { cmd: true })
+    write_about(mut a, .Key { key: .Char { ch: 'c' }, repeat: false }, ui.Mods { cmd: true })
+    assert a.todo.any({ job => job is .CopyText { text } && text == "Taxi\nTwo of us" })
+    a.insert(.Lines { key, id: "about" }, "One\nline\nmore")
+    assert a.blood[0].typed == [("about", "One\nline\nmore")]
+    // What the app makes of it counts once it has heard everything, and it still has several lines.
+    a.blood[0].queue = []
+    a.show_screen(0, std.json.Value.parse(FORM_SCREEN.replace("\"mode\":\"Multiline\"", "\"mode\":\"Multiline\",\"value\":\"Tidy\""))?)
+    assert a.blood[0].edits[0].1.text == "Tidy" && a.blood[0].edits[0].1.many
+}
+
+test "a long text makes its field grow up to a point, with the caret always in sight" {
+    let (a, key) = showing(FORM_SCREEN)
+    let least = about_h(a)
+    a.insert(.Lines { key, id: "about" }, std.text.join(["line $i" for i in 0..8u64], "\n"))
+    let more = about_h(a)
+    a.insert(.Lines { key, id: "about" }, std.text.join(["\nrow $i" for i in 0..60u64], ""))
+    let most = about_h(a)
+    let said = outline_of(a)
+    assert least < more && more < most && most <= 320.0 && said.contains("row 59") && !said.contains("line 0")
+}
+
+test "numbers and dates say how they are written, and still send what is typed" {
+    let (a, key) = showing(FORM_SCREEN)
+    let said = outline_of(a)
+    assert said.contains("0.00") && said.contains("YYYY-MM-DD") && said.contains("Plain")
+    let field = tree_id(a).child("col").index(1).child("f").child("field")
+    provide { ui.WindowHost } { write_and_return(mut a, field, "42.50") }
+    assert a.blood[0].typed == [("total", "42.50")] && a.blood[0].queue.any({ q => q == event_json("Press", "total") }) && key > 0
+}
+
+test "the new parts stay inside a narrow pane, in a row too" {
+    let parts: Vec<str> = [PICKER.clone(), SELECT_SCREEN.clone(), IMAGE_SCREEN.clone(), LINK_SCREEN.clone(), FORM_SCREEN.clone()]
+    let (a, key) = showing("{\"Col\":{\"align\":\"Stretch\",\"children\":[${std.text.join(parts, ",")},{\"Row\":{\"children\":[${std.text.join(parts, ",")}]}}]}}")
+    a.picked_uploads(key, "add_receipt", ["/tmp/${std.text.join(["long" for _ in 0..20u64], "-")}.pdf"])
+    a.uploaded_blob((upload_in(mut a) ?? (0, "", "")).0, TOO_BIG, "")
+    for w in [1440.0f32, 620.0, 300.0] {
+        a.w = w
+        a.tend()
+        let room = a.stage()
+        let cols = tree_id(a).child("col")
+        let ids = [named(a, name) ?? ui.Id.none() for name in ["Add Receipts", "Category, Groceries and household", "What it was for"]]
+        for i in 0..5u64 { ids.push(cols.index(i)); ids.push(cols.index(5).child("row").index(i)) }
+        for id in ids {
+            let .Some(r) = place_of(a, id) else { assert false; return }
+            assert r.x >= room.x && r.x + r.w <= room.x + room.w + 0.5
+        }
     }
 }

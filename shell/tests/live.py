@@ -58,12 +58,25 @@ def claims_screen(method, given):
     state = given if method == "ui_draw" else {**given["state"]}
     event = {} if method == "ui_draw" else given["msg"]
     if event.get("kind") == "Input": state[event["id"]] = event["text"]
+    if event.get("kind") == "File": state["files"] = [*state.get("files", []), event]
     if event.get("kind") == "Press":
         sends.append({"note": state["note"], "pin": state["pin"]})
         state.update(said="Sent", pin="")
     node = {"Col": {"gap": 16, "pad": 24, "children": [{"Text": {"text": state["said"], "size": "Title"}}, {"Input": {"id": "pin", "value": state["pin"], "placeholder": "PIN", "secret": True}},
         {"Input": {"id": "note", "value": state["note"], "placeholder": "Note"}}, {"Button": {"id": "send", "label": "Send claim", "kind": "Primary"}}]}}
+    if form.is_set():
+        now.append(state)
+        options = [{"value": v, "label": l, "group": g} for v, l, g in (("Groceries/Household", "Groceries and household", "Living expenses"), ("Rent", "Rent", "Living expenses"), ("Utilities", "Power, gas and water", "Living expenses"),
+            ("Flights", "Air fares", "Travel"), ("Taxi", "Taxi and bus", "Travel"), ("Other", "Something else", ""))]
+        node = {"Col": {"gap": 16, "pad": 24, "children": [{"FilePicker": {"id": "add", "label": "Add receipts", "accept": "image/*,application/pdf", "multiple": True, "kind": "Primary"}},
+            {"Select": {"id": "category", "label": "Category", "value": state.get("category", "Rent"), "options": options}}, {"Input": {"id": "total", "value": state.get("total", ""), "mode": "Decimal"}},
+            {"Input": {"id": "about", "value": state.get("about", ""), "placeholder": "What was it for?", "mode": "Multiline"}}, {"Link": {"label": "See the form", "url": f"{BLOBS}/form?group=PTC"}},
+            {"Row": {"align": "Start", "children": [{"Image": {"url": f["result"]["url"], "alt": f["text"], "height": 180}} for f in state.get("files", [])]}}]}}
     return node if method == "ui_draw" else {"state": state, "calls": [], "node": node}
+form = threading.Event()  # Claims shows a form with every kind of field, a receipt to add and a file to open
+now = []  # what the form had in it, each time it was drawn
+BLOBS = "/api/plugins/ptc/claims/blobs"
+blobs = {"form": ("Claim form.pdf", "application/pdf", b"%PDF-1.7 the form")}  # the files of Claims, by id
 updated = threading.Event()  # Claims has other code now, until it is opened again
 google_client = threading.Event()
 sends = []  # the claims that were sent from it
@@ -71,7 +84,8 @@ icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
 def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 # The icon of a website: 32 by 32 of one colour that nothing else has.
-ICON = b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(PINK) * 32) * 32)) + _part(b"IEND", b"")
+def picture(w, h, rgb): return b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(rgb) * w) * h)) + _part(b"IEND", b"")
+ICON = picture(32, 32, PINK)
 snapshots = []  # when each was asked for, the mark it had, the thread it was for, the time zone, and how long Core could wait
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
 REVOKED = set()  # tokens that Core took once and doesn't any more
@@ -206,6 +220,16 @@ class Core(http.server.BaseHTTPRequestHandler):
             next(p for p in home["pages"] if p["group"] == "PTC")["items"].append(home["app_library"][-1])
             next(p for p in plugins["git"] if (p["owner"], p["repo"]) == (body["owner"], body["repo"])).update(commit="b20f6cc918", running_commit="b20f6cc918", pin="signed", signed_by="core")
             return self.tell({"ok": True, "owner": body["owner"], "name": body["repo"], "branch": "main", "commit": "b20f6cc918", "tree": "1f", "groups": ["PTC"]})
+        if path == BLOBS:
+            id = f"b{len(blobs)}"
+            blobs[id] = (body["name"], body["content_type"], base64.b64decode(body["data_b64"]))
+            return self.tell({"id": id, "name": body["name"], "content_type": body["content_type"], "size": len(blobs[id][2]), "url": f"{BLOBS}/{id}?group=PTC"})
+        if path.startswith(BLOBS):
+            name, kind, data = blobs[at[-1]]
+            self.send_response(200)
+            for k, v in (("Content-Type", kind), ("Content-Length", len(data)), ("Content-Disposition", f'inline; filename="{name}"')): self.send_header(k, str(v))
+            self.end_headers()
+            return self.wfile.write(data)
         if at[0] == "plugins" and at[-1] == "call":
             if body["method"] == "widget": return self.tell({"result": json.loads(raw(f'"{body["widget"]}" =>') if f'"{body["widget"]}" =>' in feeds else raw('        _ => r#"{"type"'))})
             if body["method"].startswith("ui_"):
@@ -469,6 +493,12 @@ for name in ("xdg-open", "google-chrome", "google-chrome-stable"):
 env["PATH"] = f"{BIN}:{env['PATH']}"
 def opened(): return [u.removeprefix(env["ONE_SERVER_URL"]) for u in WEB.read_text().split()] if WEB.exists() else []
 if PART == "signin": del env["ONE_SERVER_TOKEN"]
+if PART == "apps":  # the files that someone picks, and a home of its own to download to
+    env["HOME"] = TMP
+    RECEIPTS = [pathlib.Path(TMP, name) for name in ("taxi.png", "hotel.pdf")]
+    RECEIPTS[0].write_bytes(picture(300, 400, PINK))
+    RECEIPTS[1].write_bytes(b"%PDF-1.7 a hotel")
+    env["ONE_PICK_FILES"] = "\n".join(map(str, RECEIPTS))
 quiet = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 FOLDER = REPO
 WIDE = "if(a==12&&b==\"cd\"||" * 5 + "f(1)==\"end\"){go(34)}"  # 119 letters, of eight kinds and without a space
@@ -1818,6 +1848,48 @@ try:
         key("Return")
         check("and still has what was typed", until(lambda: sends[-1]["note"] == "For the taxi and the bus home again", 5), sends)
         check("each call says which Group the app is of", {a[2]["group"] for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]} == {"PTC"}, asks[-3:])
+        # A form with every kind of field. The next answer of the app has it.
+        form.set()
+        type_text("!")
+        add = lambda: find(WHITE_BUTTON, 0, 60, 700, 80, 3)
+        at = until(add, 5) and add() or (0, 0)
+        away()
+        shot("app-form")
+        click(at[0] + 20, at[1] - 10)
+        files = lambda: [(f["text"], f["result"]["content_type"], f["result"]["size"]) for f in now[-1].get("files", [])]
+        check("picked files are uploaded, and the app hears of each", until(lambda: len(files()) == 2, 8), files())
+        check("with what is in them", len(blobs) == 3 and blobs["b1"][2] == RECEIPTS[0].read_bytes() and blobs["b2"][2] == RECEIPTS[1].read_bytes(), list(blobs))
+        check("a picture from Core shows, once it is there", until(lambda: find(PINK, 0, 400, 1000, 480, 3), 5))
+        time.sleep(1)
+        away()
+        shot("app-files")
+        fetched = [a[1] for a in asks if a[0] == "GET" and a[1].startswith(f"{BLOBS}/b")]
+        check("each file is only asked for once", sorted(fetched) == [f"{BLOBS}/b1?group=PTC", f"{BLOBS}/b2?group=PTC"], fetched)
+        click(at[0] + 40, at[1] + 55)
+        time.sleep(.5)
+        shot("app-select")
+        type_text("travel")
+        shot("app-select-found")
+        type_text(" taxi", enter=True)
+        check("an option that was looked for is picked with Return", until(lambda: now[-1].get("category") == "Taxi", 5), now[-1])
+        click(at[0] + 40, at[1] + 55)
+        key("Escape")
+        click(at[0] + 40, at[1] + 103)
+        type_text("18.40")
+        click(at[0] + 40, at[1] + 150)
+        type_text("Taxi", enter=True)
+        type_text("for two of us")
+        check("Return in a field with several lines starts a new line", until(lambda: (now[-1].get("total"), now[-1].get("about")) == ("18.40", "Taxi\nfor two of us"), 5) and "about" not in pressed(), (now[-1], pressed()))
+        time.sleep(.5)
+        away()
+        shot("app-filled")
+        saved = pathlib.Path(TMP, "Downloads", "Claim form.pdf")
+        click(at[0] + 40, at[1] + 278)
+        check("a link to a file of the app saves it and opens it", until(lambda: WEB.exists() and str(saved) in WEB.read_text(), 5) and saved.read_bytes() == blobs["form"][2], WEB.exists() and WEB.read_text())
+        shot("app-saved")
+        click(at[0] + 40, at[1] + 278)
+        check("a second time it doesn't write over the first", until(pathlib.Path(TMP, "Downloads", "Claim form (1).pdf").exists, 5))
+        WEB.unlink(missing_ok=True)
         # A page that is somewhere else opens in the browser.
         dock("ptc/wiki")
         check("a page of someone else opens in the browser of the person", until(lambda: opened() == ["https://wiki.example.com/"], 4) and is_open("app:PTC/ptc/claims"), opened())

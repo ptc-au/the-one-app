@@ -179,6 +179,7 @@ pub fn App.sign_off(mut a: App) {
     a.world = World {}
     a.settle()
     for x in a.favicons { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
+    for x in a.pictures { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
     for x in a.thumbs { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
     let left: Vec<Do> = []
     for x in a.todo { if x is .DropImage { .. } { left.push(x.clone()) } }

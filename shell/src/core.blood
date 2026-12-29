@@ -70,6 +70,11 @@ pub enum Job {
     Search { query: str }
     /// A file that goes with a message.
     Upload { key: str, body: str }
+    /// A file for the Plugin of an app, as JSON for the address `to`, and one to put in Downloads.
+    UploadBlob { run: u64, to: str, body: str }
+    Download { url: str, label: str }
+    /// A picture on the screen of an app, made to fit in `wide` by `tall` dots.
+    Picture { url: str, wide: u64, tall: u64 }
     /// The icon of the website that a Thing links to, `side` dots wide.
     Favicon { thing: str, url: str, side: u64 }
     /// The code of a Thing's Blood screen, and a call that such a screen makes to its Thing. `run` is the program that asked.
@@ -94,8 +99,12 @@ pub enum Job {
 }
 /// Whether an action is one of the two tools of a file, which have an address of their own.
 fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.write" }
-/// `pixels` is the icon of a website, ready to draw. Every other answer is `text`.
-pub struct Answer { job: Job, status: u64, text: str, etag: str, pixels: Vec<u8> = [] }
+/// `pixels` is the icon of a website or a `picture`, ready to draw. `bytes` is a download, and `name` what a file is called. Every other
+/// answer is `text`.
+pub struct Answer { job: Job, status: u64, text: str, etag: str, pixels: Vec<u8> = [], picture: ReadyPicture = ReadyPicture {}, bytes: Vec<u8> = [], name: str = "" }
+
+/// The most bytes in a file that the Shell gets from Core.
+const DOWNLOAD_MAX: u64 = 64_000_000
 
 /// How soon to ask again when Core didn't answer.
 pub const RETRY_NS: u64 = 2_500_000_000
@@ -209,6 +218,8 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
         .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
         .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
+        .UploadBlob { to, body, .. } => http.ClientRequest.post("$server$to").with_json_body(body)
+        .Download { url, .. } | .Picture { url, .. } => http.ClientRequest.get("$server$url").with_max_response_bytes(DOWNLOAD_MAX)
         .Repo { ask } => {
             let thread = far_thread(ask.repo)
             match ask.what {
@@ -275,11 +286,19 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .Favicon { .. } => 9000
         // A Plugin may have to start first, and a preview or a merge reads a whole repo.
         .Fetch { .. } => 60000
+        // A big file takes a while over a slow connection.
+        .UploadBlob { .. } | .Download { .. } | .Picture { .. } => 60000
         _ => 15000
     }
     req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 5000, idle_ms: ms })
     let got = http.Client.execute_all([move req], 1)
     match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
+        .Some(.Ok(resp)) if (job is .Download { .. } || job is .Picture { .. }) && resp.status == 200 => {
+            let name = download_name(resp.headers.get("Content-Disposition") ?? "", resp.headers.get("Content-Type") ?? "", match job { .Download { url, .. } | .Picture { url, .. } => url.clone(), _ => "" })
+            let picture = if job is .Picture { wide, tall, .. } { picture_of(resp.body.view_of(), wide, tall) } else { ReadyPicture {} }
+            let bytes: Vec<u8> = if job is .Download { .. } { resp.body.view_of().to_vec() } else { [] }
+            Option.Some(Answer { job: move job, status: 200, text: "", etag: "", picture, bytes, name })
+        }
         .Some(.Ok(resp)) => if job is .Favicon { side, .. } { let pixels: Vec<u8> = if resp.status == 200 { icon_of(resp.body.view_of(), side) } else { [] }; Option.Some(Answer { job: move job, status: resp.status.to_u64(), text: "", etag: "", pixels }) } else { Option.Some(Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: (resp.headers.get("ETag") ?? "").replace("\"", "") }) }
         _ => Option.Some(Answer { job: move job, status: 0, text: "", etag: "" })
     }

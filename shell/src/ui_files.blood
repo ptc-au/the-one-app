@@ -1,0 +1,365 @@
+/// The files of the screens that the Shell draws: what a `FilePicker` uploads, what an `Image` shows, and what a `Link` downloads.
+/// Core only gives these files to someone who is signed in, so the Shell gets them with the person's token.
+namespace one.shell
+
+/// The most bytes in an uploaded file. Core takes no bigger ones.
+pub const BLOB_MAX: u64 = 15_728_640
+const TOO_BIG: str = "a file can be at most 15 MB"
+
+/// The types of files that the Shell knows, by the ending of their names.
+const FILE_TYPES: [(str, str); 18] = [
+    ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp"), ("gif", "image/gif"), ("heic", "image/heic"), ("heif", "image/heif")
+    ("pdf", "application/pdf"), ("txt", "text/plain"), ("csv", "text/csv"), ("json", "application/json"), ("zip", "application/zip")
+    ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"), ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"), ("mp4", "video/mp4"), ("mov", "video/quicktime"), ("mp3", "audio/mpeg")]
+/// The downloads that open by themselves. An app picks what a `Link` downloads, so nothing that could run as a program is in here.
+const OPENS: str = " jpg jpeg png webp gif heic heif pdf txt csv docx xlsx pptx "
+
+/// The ending of a file's name in lower case, without the dot.
+fn ending_of(name: str) -> str { match last_of(name, ".") { .Some(at) if at > 0 => lower(name[at + 1..name.len()].clone()), _ => "" } }
+pub fn content_type_of(name: str) -> str { let end = ending_of(name); for (x, kind) in FILE_TYPES { if x == end { return kind.clone() } }; "application/octet-stream" }
+
+/// The endings that an `accept` such as `image/*,application/pdf` allows. None means any file, also when it has a type that isn't known here:
+/// a picker that hides the right file is worse than one that shows too many.
+pub fn endings_in(accept: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in accept.split(",") {
+        let part = lower(raw.trim())
+        if part.is_empty() { continue }
+        let found: Vec<str> = if part.starts_with(".") { [part[1..part.len()].clone()] } else if part.ends_with("/*") { [x.clone() for (x, kind) in FILE_TYPES if kind.starts_with(part[0..part.len() - 1])] } else { [x.clone() for (x, kind) in FILE_TYPES if kind == part] }
+        if found.is_empty() || found.any({ x => x.is_empty() || x.contains(".") || x.contains("/") || x.contains(" ") }) { return [] }
+        for x in found { if !out.contains(x) { out.push(x.clone()) } }
+    }
+    out
+}
+
+// --- FilePicker ---
+
+/// What a file picker of a screen is doing. Its files go one after the other, so that only one of them is in memory. `paths` are those that
+/// still have to go, and the first is on its way as upload number `run`.
+pub struct Uploads { id: str, picking: bool = false, paths: Vec<str> = [], run: u64 = 0, problem: str = "" }
+
+/// The fields of the first node with this name and id.
+fn node_with(tree: std.json.Value, name: str, id: str) -> Option<std.json.Value> {
+    let (found, f) = node_of(tree)
+    if found == name && text_at(f, "id") == id { return .Some(f) }
+    for x in kids_of(f) { if node_with(x, name, id) is .Some(y) { return .Some(y) } }
+    .None
+}
+
+fn App.uploads_of(a: App, key: u64, id: str) -> Uploads {
+    if a.blood_ix(key) is .Some(i) && a.blood[i].uploads.find({ x => x.id == id }) is .Some(x) { x.clone() } else { Uploads { id: id.clone() } }
+}
+fn App.keep_uploads(mut a: App, i: u64, move x: Uploads) {
+    let id = x.id.clone()
+    a.blood[i].uploads.retain({ y => y.id != id })
+    a.blood[i].uploads.push(move x)
+}
+
+/// Asks the person for the files of a `FilePicker`.
+fn App.pick_uploads(mut a: App, key: u64, id: str) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let .Some(f) = node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "FilePicker", id) else { return }
+    let was = a.uploads_of(key, id)
+    if was.picking || !was.paths.is_empty() { return }
+    let why = if a.link == .Demo { "The demo doesn't upload files." } else if !a.blood[i].thing.starts_with(APP) { "Only the app of a Plugin can take files." } else { "" }
+    a.keep_uploads(i, Uploads { id: id.clone(), picking: why.is_empty(), problem: why.clone() })
+    if why.is_empty() { a.todo.push(.PickUploads { key, id: id.clone(), title: text_at(f, "label"), endings: endings_in(text_at(f, "accept")), many: flag_at(f, "multiple") }) }
+}
+
+/// The person picked these files, or none. `none` is when this computer has no window to pick a file in.
+pub fn App.picked_uploads(mut a: App, key: u64, id: str, paths: Vec<str>, none: bool = false) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let x = Uploads { paths: [p.clone() for p in paths if !p.is_empty()], problem: if none { "This computer can't show a file picker. Install zenity or kdialog." } else { "" }, id: id.clone() }
+    a.keep_uploads(i, move x)
+    a.next_upload(i, id)
+}
+fn App.next_upload(mut a: App, i: u64, id: str) {
+    let x = a.uploads_of(a.blood[i].key, id)
+    if x.paths.is_empty() { return }
+    x.run = a.next_key
+    a.next_key += 1
+    let (group, app) = app_of(a.blood[i].thing)
+    a.todo.push(.UploadBlob { run: x.run, path: x.paths[0].clone(), to: "${plugin_path(app, "blobs")}?group=${path_part(group)}" })
+    a.keep_uploads(i, move x)
+}
+
+/// Upload number `run` ended. `text` is what Core said, and `problem` why it didn't work. The code of the screen hears of each file by itself,
+/// and one that fails doesn't stop the others.
+pub fn App.uploaded_blob(mut a: App, run: u64, problem: str, text: str) {
+    let .Some(i) = a.blood.find_index({ t => t.uploads.any({ x => x.run == run && !x.paths.is_empty() }) }) else { return }
+    let .Some(x) = a.blood[i].uploads.find({ x => x.run == run }) else { return }
+    let x = x.clone()
+    let name = file_name(x.paths.try_remove(0) ?? "")
+    let blob = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+    let why = if !problem.is_empty() { problem.clone() } else if text_at(blob, "id").is_empty() { "the server's answer can't be read" } else { "" }
+    if !why.is_empty() { x.problem = "${x.problem}${if x.problem.is_empty() { "" } else { "\n" }}$name: $why" }
+    let id = x.id.clone()
+    a.keep_uploads(i, move x)
+    if why.is_empty() { a.blood[i].queue.push(file_event(id, name, blob.encode())); a.step_screen(a.blood[i].key) }
+    a.next_upload(i, id)
+}
+/// `blob` is JSON.
+fn file_event(id: str, name: str, blob: str) -> str { "${FILE_EVENT}\"id\":${quoted(id)},\"text\":${quoted(name)},\"result\":$blob}" }
+/// How such an event starts. A file that is uploaded already isn't lost when the screen breaks or its app is updated.
+const FILE_EVENT: str = "{\"kind\":\"File\","
+fn is_file_event(event: str) -> bool { event.starts_with(FILE_EVENT) }
+
+/// The button of a `FilePicker`, with why it didn't work under it.
+fn tree_files(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32) {
+    let id = text_at(f, "id")
+    let x = a.uploads_of(key, id)
+    v.col("files", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+        if !x.paths.is_empty() { dim_button(mut v, "b", UPLOADING) } else if x.picking { dim_button(mut v, "b", text_at(f, "label")) } else { button(mut v, "b", text_at(f, "label"), weight_of(f, .Main), .TreeFiles { key, id }) }
+        if !x.problem.is_empty() { prose(mut v, "problem", x.problem, room, 12.0, SANS, BAD) }
+    }
+}
+fn files_w(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value) -> f32 {
+    let x = a.uploads_of(key, text_at(f, "id"))
+    std.num.max(button_w(mut v, if x.paths.is_empty() { text_at(f, "label") } else { UPLOADING }), if x.problem.is_empty() { 0.0 } else { TREE_FIELD_W })
+}
+const UPLOADING: str = "Uploading..."
+fn weight_of(f: std.json.Value, usual: Weight) -> Weight { match text_at(f, "kind") { "Primary" => .Main, "Destructive" => .Danger, "Secondary" => .Plain, _ => usual } }
+
+// --- Image ---
+
+/// How many pictures of screens the window holds at a time. It has 256 slots, which the Shell's own icons share.
+const PICTURES: u64 = 32
+const PICTURE_H: f32 = 220.0
+const PICTURE_MOST: f32 = 1000.0
+const PICTURE_RETRY_MS: u64 = 60_000
+/// The most dots in a picture from a server: a phone makes some of 48 million.
+const PICTURE_DOTS: u64 = 50_000_000
+
+/// A picture that an `Image` shows. `tall` is how many dots high it was asked for, and `cut` is that it has more than that. After it was
+/// `asked` for, no `image` means that it's a file to show by its name. It is only asked for again after `retry_at`, or never when that is 0.
+pub struct TreePicture { url: str, tall: u64, cut: bool = false, asked: bool = true, image: ui.ImageId = ui.ImageId.none(), w: f32 = 0.0, h: f32 = 0.0, name: str = "", retry_at: u64 = 0, used: u64 = 0 }
+
+/// Only Core's own addresses, because the token of the person goes along.
+fn is_cores(url: str) -> bool { url.starts_with("/api/") }
+fn image_h(f: std.json.Value) -> f32 { match number_at(f, "height") { .Some(n) => std.num.clamp(n.to_f32(), 16.0, PICTURE_MOST), .None => PICTURE_H } }
+
+/// The pictures on the screens that show, each with the most points it is high.
+fn App.pictures_shown(a: App) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for page in a.blood_pages() { if a.blood_ix(page.0) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) { tree_pictures(tree, 0, mut out) } }
+    out
+}
+fn tree_pictures(node: std.json.Value, depth: u64, mut out: Vec<(str, f32)>) {
+    if depth > TREE_DEPTH { return }
+    let (name, f) = node_of(node)
+    if name == "Image" && is_cores(text_at(f, "url")) {
+        let (url, h) = (text_at(f, "url"), image_h(f))
+        if out.find_index({ x => x.0 == url }) is .Some(i) { out[i].1 = std.num.max(out[i].1, h) } else if out.len() < PICTURES { out.push((url, h)) }
+    }
+    for x in kids_of(f) { tree_pictures(x, depth + 1, mut out) }
+}
+
+/// The next picture to ask Core for, and how many dots high. One at a time, so that what the person presses gets its turn in between.
+pub fn App.picture_due(mut a: App) -> Option<(str, u64)> {
+    let due: Option<(str, u64)> = .None
+    a.picture_turn += 1
+    for (url, h) in a.pictures_shown() {
+        let tall = (h * a.scale).ceil().to_u64()
+        if a.pictures.find_index({ x => x.url == url }) is .Some(i) {
+            a.pictures[i].used = a.picture_turn
+            let x = a.pictures[i]
+            // One that was small in a list has to be sharp when it shows big.
+            if due is .None && ((x.retry_at > 0 && a.now >= x.retry_at) || (x.cut && x.tall < tall)) { due = .Some((url.clone(), tall)) }
+        } else if due is .None { due = .Some((url.clone(), tall)) }
+    }
+    if a.pictures.any({ x => x.asked }) { .None } else { due }
+}
+pub fn App.picture_asked(mut a: App, url: str, tall: u64) {
+    if a.pictures.find_index({ x => x.url == url }) is .Some(i) { a.pictures[i].asked = true; a.pictures[i].retry_at = 0; a.pictures[i].tall = tall; return }
+    a.pictures.push(TreePicture { url: url.clone(), tall, used: a.picture_turn })
+}
+/// Core answered. `image` is the picture in the window, or none when it can't be shown as one.
+pub fn App.picture_said(mut a: App, url: str, status: u64, name: str, image: ui.ImageId, w: f32, h: f32, cut: bool) {
+    let .Some(i) = a.pictures.find_index({ x => x.url == url }) else { if !image.is_none() { a.todo.push(.DropImage { image }) }; return }
+    let was = a.pictures[i].image
+    a.pictures[i].asked = false
+    // A server that is away or busy may still have it.
+    if status == 0 || status >= 500 { a.pictures[i].retry_at = a.now + PICTURE_RETRY_MS; return }
+    if !was.is_none() { a.todo.push(.DropImage { image: was }) }
+    a.pictures[i] = TreePicture { asked: false, image, w, h, cut, name: name.clone(), ..a.pictures[i].clone() }
+    while a.pictures.len() > PICTURES {
+        let last: u64 = 0
+        for n in 1..a.pictures.len() { if a.pictures[n].used < a.pictures[last].used { last = n } }
+        if !a.pictures[last].image.is_none() { a.todo.push(.DropImage { image: a.pictures[last].image }) }
+        let _ = a.pictures.try_remove(last)
+    }
+}
+
+/// The size of a picture of `w` by `h` that is `tall` points high, or less when it would get wider than `room`.
+pub fn fit_picture(w: f32, h: f32, tall: f32, room: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 { return (0.0, 0.0) }
+    let wide = std.num.min(tall * w / h, room)
+    (wide.round(), (wide * h / w).round())
+}
+
+const DOC_H: f32 = 48.0
+fn image_w(a: App, mut v: ui.View<Msg>, f: std.json.Value) -> f32 {
+    let tall = image_h(f)
+    let url = text_at(f, "url")
+    match a.pictures.find({ x => x.url == url }) { .Some(x) if !x.image.is_none() => fit_picture(x.w, x.h, tall, TREE_MAX).0, _ => if a.is_loading(url) { (tall * 0.75).round() } else { std.num.min(text_w(mut v, a.file_label(f)) + 50.0, TREE_FIELD_W) } }
+}
+/// Whether a picture is on its way, or about to be.
+fn App.is_loading(a: App, url: str) -> bool {
+    a.link == .Live && match a.pictures.find({ x => x.url == url }) { .Some(x) => x.asked, .None => a.pictures_shown().any({ x => x.0 == url }) }
+}
+fn App.file_label(a: App, f: std.json.Value) -> str {
+    let (alt, url) = (text_at(f, "alt"), text_at(f, "url"))
+    if !alt.is_empty() { return alt }
+    match a.pictures.find({ x => x.url == url }) { .Some(x) if !x.name.is_empty() => x.name.clone(), _ => "File" }
+}
+
+/// A picture, an empty box in its place while it loads, or a card with its name for a file that is no picture.
+fn tree_image(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
+    let url = text_at(f, "url")
+    if a.pictures.find({ x => x.url == url }) is .Some(x) && !x.image.is_none() {
+        let (w, h) = fit_picture(x.w, x.h, image_h(f), room)
+        let round = v.style(ui.Style { radius: 8.0, clip_children: true })
+        v.stack("picture", ui.Box { style: round, w: px(w), h: px(h) }) { mut v =>
+            v.describe(0u8, a.file_label(f))
+            v.image("i", ui.Size { w, h }, x.image)
+        }
+        return
+    }
+    let edge = ui.Style { radius: 8.0, bg: .Some(tone(FILL)), border_w: 1.0, border: .Some(tone(RIM)) }
+    if a.is_loading(url) {
+        v.rect("loading", ui.Box { style: v.style(edge), w: px(std.num.min(image_w(a, mut v, f), room)), h: px(image_h(f)) })
+        v.describe(0u8, "Loading ${a.file_label(f)}")
+        return
+    }
+    let w = std.num.min(image_w(a, mut v, f), room)
+    v.row("file", ui.Box { style: v.style(edge), w: px(w), h: px(DOC_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        icon(mut v, a, "i", "file-text", 16.0)
+        line(mut v, "t", a.file_label(f), w - 50.0)
+    }
+}
+
+/// A picture that is ready to draw.
+pub struct ReadyPicture { w: u64 = 0, h: u64 = 0, pixels: Vec<u8> = [], cut: bool = false }
+
+/// The picture in `bytes` the right way up, at most `wide` by `tall` dots. Without any pixels when it can't be read.
+pub fn picture_of(bytes: [u8], wide: u64, tall: u64) -> ReadyPicture {
+    let pic = try { image.decode(bytes, image.Caps { max_pixels: PICTURE_DOTS })? } catch { _ => return ReadyPicture {} }
+    let way = way_up(bytes)
+    let (w, h) = if way > 4 { (pic.h.to_f64(), pic.w.to_f64()) } else { (pic.w.to_f64(), pic.h.to_f64()) }
+    let k = std.num.min(1.0f64, std.num.min(wide.to_f64() / w, tall.to_f64() / h))
+    if k < 1.0 {
+        let (to_w, to_h) = (std.num.max((pic.w.to_f64() * k).round(), 1.0).to_u32(), std.num.max((pic.h.to_f64() * k).round(), 1.0).to_u32())
+        pic = try { image.resize(pic, to_w, to_h)? } catch { _ => return ReadyPicture {} }
+    }
+    let up = turned(move pic, way)
+    ReadyPicture { w: up.w.to_u64(), h: up.h.to_u64(), cut: k < 1.0, pixels: up.pixels.clone() }
+}
+
+/// How the camera was held, as a JPEG says it in its Exif data: 1 is upright, 3 upside down, and 6 and 8 on a side. The others are mirrored.
+/// `image.decode` leaves this to its caller, and most photos of a phone would lie on their side.
+fn way_up(bytes: [u8]) -> u64 {
+    if number_in(bytes, 0, 2, false) != 0xffd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= bytes.len() && bytes[at] == 0xff && bytes[at + 1] != 0xda {
+        if bytes[at + 1] == 0xe1 && number_in(bytes, at + 4, 4, false) == 0x45786966 {
+            let start = at + 10
+            let small = number_in(bytes, start, 1, false) == 0x49
+            let list = start + number_in(bytes, start + 4, 4, small)
+            for i in 0..number_in(bytes, list, 2, small) {
+                let field = list + 2 + i * 12
+                if number_in(bytes, field, 2, small) == 0x112 { let way = number_in(bytes, field + 8, 2, small); return if way >= 1 && way <= 8 { way } else { 1 } }
+            }
+        }
+        at += 2 + number_in(bytes, at + 2, 2, false)
+    }
+    1
+}
+/// A number of `n` bytes, or 0 past the end. `small` is with the lowest byte first.
+fn number_in(bytes: [u8], at: u64, n: u64, small: bool) -> u64 {
+    if at + n > bytes.len() { return 0 }
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + bytes[if small { at + n - 1 - i } else { at + i }].to_u64() }
+    out
+}
+fn turned(move pic: image.Image, way: u64) -> image.Image {
+    if way < 2 || way > 8 { return pic }
+    let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
+    let (to_w, to_h) = if way > 4 { (h, w) } else { (w, h) }
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..to_h { for x in 0..to_w {
+        let (sx, sy) = match way { 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), _ => (w - 1 - y, x) }
+        let at = (sy * w + sx) * 4
+        out.push_bytes(pic.pixels[at..at + 4])
+    } }
+    image.Image { w: to_w.to_u32(), h: to_h.to_u32(), pixels: move out }
+}
+
+// --- Link ---
+
+/// Opens a web page in the person's browser, or downloads a file from Core.
+fn App.tree_link(mut a: App, url: str, label: str) {
+    if is_web(url) { a.open_outside(url); return }
+    if !is_cores(url) { a.notice = "\"$label\" goes to an address that can't be opened."; return }
+    if a.link == .Demo { a.notice = "The demo doesn't download files."; return }
+    if a.downloading.contains(url) { return }
+    a.downloading.push(url.clone())
+    a.todo.push(.Download { url: url.clone(), label: label.clone() })
+}
+/// A download ended. `path` is where it is now, or empty with a `problem`.
+pub fn App.downloaded(mut a: App, url: str, label: str, path: str, problem: str) {
+    a.downloading.retain({ x => x != url })
+    if path.is_empty() { a.notice = "\"$label\" wasn't downloaded. $problem"; return }
+    a.say_done("Saved to Downloads")
+    if OPENS.contains(" ${ending_of(path)} ") { a.todo.push(.OpenFile { path: path.clone() }) }
+}
+
+/// What to call a download: the name in its `Content-Disposition`, or else the end of its address. With an ending in any case, because that
+/// says which program opens it.
+pub fn download_name(disposition: str, kind: str, url: str) -> str {
+    let name = clean_name(named_in(disposition))
+    if name.is_empty() { name = clean_name(unescaped(file_name(url.split("?")[0]))) }
+    if name.is_empty() { name = "Download" }
+    let of_kind = lower(kind.split(";")[0].trim())
+    if ending_of(name).is_empty() { for (x, k) in FILE_TYPES { if k == of_kind { return "$name.$x" } } }
+    name
+}
+/// The file name in a `Content-Disposition`. `filename*` counts first, because only that can have more than plain letters.
+fn named_in(disposition: str) -> str {
+    let low = lower(disposition)
+    if last_of(low, "filename*=") is .Some(at) {
+        let value = disposition[at + 10..disposition.len()].clone().split(";")[0].trim()
+        let parts = value.split("'")
+        if parts.len() == 3 { return unescaped(parts[2]) }
+    }
+    let .Some(at) = last_of(low, "filename=") else { return "" }
+    let value = disposition[at + 9..disposition.len()].clone().trim()
+    if value.starts_with("\"") { value.split("\"")[1].clone() } else { value.split(";")[0].trim() }
+}
+/// A name that is safe to give a file: no folder, nothing that hides it, and not too long.
+fn clean_name(given: str) -> str {
+    let name = std.text.from_utf8_lossy([if b == ':' { '-' } else { b } for b in std.bytes.of_str(file_name(given.replace("\\", "/"))) if b >= ' ' && b != 0x7f]).trim()
+    while name.starts_with(".") { name = name[1..name.len()].trim() }
+    if name.len() <= NAME_MOST { return name }
+    let end = ending_of(name)
+    if end.is_empty() || end.len() > 10 { return name[0..name.floor_char_boundary(NAME_MOST)].clone() }
+    "${name[0..name.floor_char_boundary(NAME_MOST - end.len() - 1)]}.$end"
+}
+const NAME_MOST: u64 = 120
+
+/// Writes a download in the person's Downloads folder, next to what is there already. Gives its path, or nothing when that doesn't work.
+pub fn save_download(home: str, name: str, bytes: [u8]) -> Option<str> needs { std.sys.Fs } {
+    if home.is_empty() { return .None }
+    let dir = "$home/Downloads"
+    let end = match last_of(name, ".") { .Some(at) if at > 0 => at, _ => name.len() }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for n in 0..1000u64 {
+            let path = if n == 0 { "$dir/$name" } else { "$dir/${name[0..end]} ($n)${name[end..name.len()]}" }
+            if try { let _ = std.sys.Fs.lstat(path)?; true } catch { _ => false } { continue }
+            std.sys.Fs.write_atomic(path, bytes)?
+            return .Some(path)
+        }
+        .None
+    } catch { std.sys.IoError { .. } => .None }
+}
