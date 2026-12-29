@@ -13,7 +13,7 @@ priv fn answer_connection(app: AppServer, call: WorkerCall, connection: str, too
         if h.name != connection { continue }
         if !h.methods.contains(tool) { fail not_found("${PLUGIN_FILE_NAME} doesn't name '${tool}' in the methods of '${connection}'") }
         // A tool with another name could do the same, so what leaves the Mac is checked here too.
-        if v.who.caller is .Agent && !call.terms.is_approved && sends_out(tool) { fail Fault { status: 403, message: "this sends something to other people, so ${call.key} has to mark its tool with \"needs_approval\": true", code: NEEDS_APPROVAL } }
+        if v.who.caller is .Agent && !call.terms.is_approved && one.core.plugin_host.sends_out(tool) { fail Fault { status: 403, message: "this sends something to other people, so ${call.key} has to mark its tool with \"needs_approval\": true", code: NEEDS_APPROVAL } }
         return call_mac_helper(app, call, v, connection, h.title, tool, input)?
     }
     fail not_found("${call.key} has no connection '${connection}'. ${PLUGIN_FILE_NAME} has to name it")

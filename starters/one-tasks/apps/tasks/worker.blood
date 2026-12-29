@@ -2,7 +2,7 @@
 
 pub fn tools() -> str {
     r#"[
-        {"name": "list", "description": "The tasks that aren't done, those due first on top. `waiting` is how many other tasks have to be done before it.", "input_schema": {"type": "object", "properties": {
+        {"name": "list", "description": "The tasks that aren't done, those due first on top. `waiting` is how many other tasks have to be done before it, and `done` how many tasks are done in all.", "input_schema": {"type": "object", "properties": {
             "status": {"type": "string", "enum": ["open", "ready", "claimed", "blocked", "done", "failed", "all"], "description": "`open` is everything but done, and the default."},
             "search": {"type": "string"}, "due_by": {"type": "string", "description": "YYYY-MM-DD"}, "limit": {"type": "integer", "default": 100}}}},
         {"name": "add", "description": "Add a task.", "input_schema": {"type": "object", "required": ["title"], "properties": {
@@ -157,7 +157,8 @@ fn list(q: List, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { Thin
     }
     let found = tasks(mut ctx, "$status AND (?1 = '' OR instr(lower(title || ' ' || notes), lower(?1)) > 0) AND (?2 = '' OR (due <> '' AND due <= ?2)) ORDER BY status = 'done', due = '', due, created_at LIMIT ?3",
         "[${json_text(q.search)},${json_text(q.due_by)},${std.num.clamp(q.limit, 1, 500)}]")?
-    "{\"tasks\":${std.json.encode<Vec<Task>>(found)},\"today\":${json_text(day_of(me.now))}}"
+    let done = json_at(first(ctx.db_query("SELECT count(*) AS n FROM task_list WHERE status = 'done'", "[]")?), "n")
+    "{\"tasks\":${std.json.encode<Vec<Task>>(found)},\"today\":${json_text(day_of(me.now))},\"done\":$done}"
 }
 
 fn add(a: Add, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {

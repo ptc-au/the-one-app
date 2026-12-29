@@ -5,7 +5,7 @@
 struct Task { id: str, title: str, due: str = "", status: str, holder_name: str = "", note: str = "", waiting: i64 = 0 }
 
 @derive(std.Json)
-struct Tasks { tasks: Vec<Task>, today: str = "" }
+struct Tasks { tasks: Vec<Task>, today: str = "", done: i64 = 0 }
 
 /// What each change gives.
 @derive(std.Json)
@@ -25,6 +25,8 @@ pub struct State {
     today: str = "",
     is_loaded: bool = false,
     shows_done: bool = false,
+    /// How many tasks are done.
+    done: i64 = 0,
     draft: str = "",
     /// When the new task is due.
     when: When = .Never,
@@ -69,6 +71,7 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
                 let got = std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }
                 s.tasks = got.tasks
                 s.today = got.today
+                s.done = got.done
                 s.is_loaded = true
                 return []
             }
@@ -173,6 +176,7 @@ pub fn draw(s: State) -> UiNode {
     if !s.tasks.is_empty() { page.push(.List { children: [row(t, s.today) for t in s.tasks] }) }
     else { page.push(.Text { text: if !s.is_loaded { "Loading…" } else if s.shows_done { "Nothing is done yet" } else { "Nothing to do" }, tone: .Muted }) }
     if s.undo != 0 { page.push(.Button { id: "undo", label: "Undo" }) }
-    page.push(.Toggle { id: "done", label: "Show done", on: s.shows_done })
+    // It stays while it's on, or nobody could turn it off again.
+    if s.done > 0 || s.shows_done { page.push(.Toggle { id: "done", label: "Show done", on: s.shows_done }) }
     .Col { children: page, gap: 16, align: .Stretch }
 }

@@ -31,14 +31,17 @@ pub fn Core.address(c: Core, asked_at: str) -> str {
 
 priv fn signin_link(address: str, code: str) -> str { "${address}/signin?code=${code}" }
 
-/// `POST /api/auth/connect-code`: a code for another computer or phone of whoever asks.
+/// `POST /api/auth/connect-code`: a code for another computer or phone of whoever asks. With `local_only` nothing but this computer can
+/// reach the address in it, and `note` says so.
 pub fn Core.connect_code(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let address = c.address(origin_of(req)?.text)
     let code = c.new_code(who.user_id, CONNECT_CODE_MS)?
+    let is_local = is_loopback(address)
+    let note = if is_local { ",\"note\":\"This address only works on this computer. To connect another one, open the One App at an address that it can reach.\"" } else { "" }
     c.audit(who.caller, "auth.connect_code", who.user_id)?
-    json_ok("{\"ok\":true,\"code\":${quoted(code)},\"expires_in\":${CONNECT_CODE_MS / 1000},\"device_command\":${quoted("one device --server ${address} --code ${code} --allow-shell-prompts")},\"signin_link\":${quoted(signin_link(address, code))}}").with_header("Cache-Control", "no-store")
+    json_ok("{\"ok\":true,\"code\":${quoted(code)},\"expires_in\":${CONNECT_CODE_MS / 1000},\"device_command\":${quoted("one device --server ${address} --code ${code} --allow-shell-prompts")},\"signin_link\":${quoted(signin_link(address, code))},\"local_only\":${is_local}${note}}").with_header("Cache-Control", "no-store")
 }
 
 /// `POST /api/auth/exchange-code`: signs in whoever brings a code, on a sign-in of its own.

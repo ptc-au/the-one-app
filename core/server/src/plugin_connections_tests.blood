@@ -133,6 +133,8 @@ test "a widget reads the calendar of the Mac of whoever looks" {
                     told(with_device(port, owner, mac, owner, "POST", "/api/plugins/one/apple/call", "{\"widget\":\"one/apple:reminders\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}", "\"ok\":false,\"error\":\"Allow Reminders\",\"fix\":\"allow_reminders\"")),
                     told(with_device(port, owner, mac, owner, "POST", "/api/rpc", "{\"tool\":\"one_apple__contacts_search\",\"input\":{\"query\":\"Sam\"}}", "\"ok\":false,\"error\":\"Allow Contacts\",\"fix\":\"allow_contacts\"")),
                     told(with_device(port, owner, mac, owner, "POST", "/api/rpc", "{\"tool\":\"one_apple__imessage_chats\",\"input\":{}}", "\"ok\":false,\"error\":\"Allow Messages\",\"fix\":\"allow_messages\"")),
+                    told(with_device(port, owner, mac, owner, "POST", "/api/rpc", "{\"tool\":\"one_apple__imessage_chats\",\"input\":{}}", "\"ok\":false,\"error\":\"Allow Full Disk Access for iMessage\",\"fix\":\"allow_full_disk_access\"")),
+                    told(with_device(port, owner, mac, owner, "POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"one_apple__imessage_chats\",\"arguments\":{}}}", "\"ok\":false,\"error\":\"Allow Messages\",\"fix\":\"allow_messages\"")),
                 ].to_vec()
                 stop.shutdown()
                 seen
@@ -142,16 +144,18 @@ test "a widget reads the calendar of the Mac of whoever looks" {
             if ran is .Err(e) { seen.push(e.message) }
             seen
         }
-        assert seen.len() == 5
+        assert seen.len() == 7
         assert seen[0].contains("Dentist") && seen[0].contains("Main St") && seen[0].starts_with("200 ")
         assert seen[0].ends_with("< device.native.call {\"device\":${quoted(mac.id)},\"helper\":\"one-apple-calendar\",\"method\":\"events\",\"params\":{\"days\":1}}")
         assert seen[1].starts_with("400 ") && seen[1].contains("{\"ok\":false,\"error\":\"Allow Calendar on Laptop\",\"fix\":\"allow_calendar\"}")
         // What the Mac says is missing gets to the app as it is.
-        let fixes = ["allow_reminders", "allow_contacts", "allow_messages"].to_vec()
+        let fixes = ["allow_reminders", "allow_contacts", "allow_messages", "allow_full_disk_access"].to_vec()
         for i in 0..fixes.len() {
             let got = seen[i + 2].clone()
             assert !got.starts_with("200 ") && got.contains(" on Laptop") && got.contains("\"fix\":${quoted(fixes[i])}}")
         }
+        // An agent reads it too.
+        assert seen[6].contains("\"structuredContent\":{\"error\":\"Allow Messages on Laptop\",\"fix\":\"allow_messages\"},\"isError\":true")
     }
 }
 

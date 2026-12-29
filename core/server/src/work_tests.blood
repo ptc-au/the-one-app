@@ -237,6 +237,8 @@ test "someone invited sees their own workspaces, how to sign in, and no invite t
                 assert [text_or(w, "name", "") for w in list_in(seen, "workspaces")] == ["Camps", "Sam"]
                 assert [text_or(w, "parent", "-") for w in list_in(seen, "workspaces")] == ["", ""]
                 assert is_owner(seen) == .Some(false) && is_owner(snap(owner)) == .Some(true)
+                // Settings finds the person among the members of a Group by this.
+                for token in [owner.clone(), sam.clone()] { assert id_of(object_of(raw_at(snap(token), "user", "{}"))) == id_of(get("/api/auth/me", token).json) }
                 assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
                 assert hint_at(sam, "localhost:8780") == "one login --server http://localhost:8780 && one device --server http://localhost:8780"
 

@@ -320,6 +320,10 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
     if !is_one_json(input_json) { fail HostError.invalid("the input of '${name}' must be JSON") }
     let type_id = thing_type_of(asker, thing_id)?
     let .Some(kind) = host.registry.thing(type_id) else { fail HostError.not_found("nothing here handles '${type_id}' Things") }
+    // Every way to a Thing comes through here, also from the code of another Thing that an agent wrote.
+    if asker.caller.kind == .Agent && !asker.caller.is_approved && host.registry.call_sends_out(type_id, name, input_json) {
+        fail HostError.denied("'${name}' sends something to other people, so an agent has to call it as a tool of its own, and its person has to allow it")
+    }
     let role = PluginStore.role_on(asker, thing_id)?
     let permissions = host.registry.permissions_for(type_id, role)
     for p in PluginStore.agent_permissions(asker, thing_id)? { if !permissions.contains(p) { permissions.push(p.clone()) } }

@@ -535,15 +535,17 @@ priv const MAX_SCREEN_CALLS: u64 = 20
 /// `{ state, calls, node }`, where `node` is the new tree. `calls` has only what is left after `MAX_SCREEN_CALLS`, for the client to run.
 ///
 /// The client keeps the state, so after an update of the Plugin it can have one that the new screen can't read. Then the `code` is
-/// `stale_screen`, and the client opens the screen again. `note` gets the reason, which is only for whoever wrote the screen.
+/// `stale_screen`, and the client opens the screen again and may repeat the event, as no tool ran yet. Any other failure of the screen is
+/// a `screen_error`, which a client must not repeat. `note` gets the reason, which is only for whoever wrote the screen.
 priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.json.Value, note: |str|, ask: |str, str| -> Result<str, Fault>) -> str needs { one.core.wasm_host.Wasm } fails { Fault } {
+    let ran: u64 = 0
     try {
         if method == "ui_open" { return screen.ui_open(input.encode())? }
         if method == "ui_draw" { return screen.ui_draw(input.encode())? }
         let state = raw_at(input, "state", "null")
         let events: Vec<str> = [raw_at(input, "msg", "null")]
         let left: Vec<one.core.wasm_host.UiCall> = []
-        let (at, ran): (u64, u64) = (0, 0)
+        let at: u64 = 0
         while at < events.len() {
             let reply = screen.ui_on(state, events[at])?
             at += 1
@@ -558,13 +560,12 @@ priv fn run_screen(screen: one.core.wasm_host.Module, method: str, input: std.js
             }
         }
         "{\"state\":${state},\"calls\":${std.json.encode<Vec<one.core.wasm_host.UiCall>>(left)},\"node\":${screen.ui_draw(state)?}}"
-    } catch {
-        one.core.wasm_host.WasmError.Failed { message, .. } => {
-            note(message)
-            fail Fault { status: 409, message: "This app was updated. Open it again.", code: "stale_screen" }
-        },
-        e => fail wasm_fault(e),
-    }
+    } catch { e => {
+        note(e.message())
+        // `ui_draw` and `ui_on` only fail this way when they can't read what they got.
+        if e is .Failed && ran == 0 && method != "ui_open" { fail Fault { status: 409, message: "This app was updated. Open it again.", code: "stale_screen" } }
+        fail Fault { status: 502, message: if ran == 0 { "This screen stopped working. Open it again." } else { "This screen stopped working. Check what was done before you try again." }, code: "screen_error" }
+    } }
 }
 
 /// What the code itself says is for whoever called it.

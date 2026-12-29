@@ -4,7 +4,8 @@ namespace one.core.server
 //
 // The call of an agent to such a tool doesn't run. Core keeps it as it was written, and the person gets it among the other questions of
 // that thread, with everything that it would send. Their yes runs exactly what they read, once. Nobody else can answer, and least of
-// all the agent. `call_running` refuses any other way for an agent to get to such a tool.
+// all the agent. `call_running` refuses any other way for an agent to get to such a tool of a Plugin, and `call_thing_as` in the plugin
+// host does so for a Thing. Which tools those are is up to `one.core.plugin_host.sends_out`.
 
 /// The `code` when an agent calls something that needs a person's yes.
 priv const NEEDS_APPROVAL: str = "needs_approval"
@@ -12,53 +13,109 @@ priv const HELD: str = "held_"
 /// The most that wait in one thread. An agent that keeps trying can't bury the person in questions.
 priv const MAX_HELD: u64 = 10
 priv const MAX_HELD_INPUT: u64 = 65_536
-/// What comes after `send` in the name of a tool that sends to other people. `send_back` is something else.
-priv const SENT_THINGS: [str; 14] = ["email", "emails", "mail", "message", "messages", "imessage", "sms", "text", "texts", "reply", "draft", "dm", "chat", "invite"]
-
 /// A call in `plugin_kv`, where its owner is `held_owner` of the thread and its key is `id`.
 @derive(std.Json)
-priv struct HeldCall { id: str, user_id: str, plugin: str, group: str, worker: str, tool: str, title: str, input_json: str, at: i64 }
-
-/// Whether a tool sends something to other people, going by its name: `send`, `imessage_send`, `send_email` or `gmail_send_draft`. A
-/// Plugin can say so of other tools with `"needs_approval": true`, and can't say that it isn't so of these.
-priv fn sends_out(tool: str) -> bool {
-    let parts = std.text.ascii_lower_str(tool).replace("-", "_").split("_")
-    for i in 0..parts.len() {
-        if !parts[i].starts_with("send") { continue }
-        let rest = after(parts[i], "send")
-        if rest.is_empty() && i + 1 == parts.len() { return true }
-        let what = if rest.is_empty() { parts[i + 1].clone() } else { rest }
-        if SENT_THINGS.any({ t => t == what }) { return true }
-    }
-    false
+priv struct HeldCall {
+    user_id: str,
+    title: str,
+    /// The first line that the person reads: the account or Mac it goes out from, and what sends it.
+    source: str = "",
+    /// The Thing it's a call of, or `""` when it's one of the Plugin `plugin` in `group`.
+    thing: str = "",
+    plugin: str = "",
+    group: str = "",
+    worker: str = "",
+    tool: str,
+    input_json: str,
+    id: str = "",
+    at: i64 = 0,
 }
 
 /// Whether an agent needs a person's yes for each call of a tool.
-pub fn Revision.needs_approval(r: Revision, tool: str) -> bool { sends_out(tool) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
+pub fn Revision.needs_approval(r: Revision, tool: str) -> bool { one.core.plugin_host.sends_out(tool) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
 
 priv fn is_held(request: str) -> bool { request.starts_with(HELD) }
 priv fn held_owner(thread_id: str) -> str { "held:${thread_id}" }
 
-/// Keeps the call of an agent until its person answers, and gives what the agent reads.
-priv fn hold_call(app: AppServer, v: Viewer, thread_id: str, title: str, call: PluginCall) -> str needs { Hosted } fails { Fault } {
-    let group = pin_in(v, call.key, call.group)?.group.clone()
-    let input_json = call.input.encode()
-    if input_json.len() > MAX_HELD_INPUT { fail bad_request("this is too long for ${v.user.name} to check. It can have at most ${MAX_HELD_INPUT} bytes") }
-    let what = std.json.encode<Vec<str>>([thread_id.clone(), v.user.id.clone(), call.key.clone(), group.clone(), call.worker.clone(), call.method.clone(), input_json.clone()])
-    let held = HeldCall {
-        id: "${HELD}${one.core.crypto.sha256_hex(std.bytes.of_str(what))[0..24]}", user_id: v.user.id.clone(), plugin: call.key.clone(), group, worker: call.worker.clone(), tool: call.method.clone(),
-        title: if title.trim().is_empty() { "Use ${call.method} of ${call.key}" } else { title.trim() }, input_json, at: now_ms(),
+/// Keeps an agent's call of a Plugin's tool until its person answers, and gives what the agent reads.
+priv fn hold_plugin_call(app: AppServer, v: Viewer, thread_id: str, title: str, call: PluginCall) -> str needs { Hosted } fails { Fault } {
+    let pin = pin_in(v, call.key, call.group)?
+    hold_call(app, v.user, thread_id, HeldCall {
+        user_id: v.user.id.clone(), title: if title.trim().is_empty() { "Use ${call.method} of ${call.key}" } else { title.trim() },
+        source: source_line(plugin_senders(app, v, run_key_of(pin)), call.key, pin.group),
+        plugin: call.key.clone(), group: pin.group.clone(), worker: call.worker.clone(), tool: call.method.clone(), input_json: call.input.encode(),
+    })?
+}
+
+/// The same for a tool of a Thing.
+priv fn hold_thing_call(app: AppServer, caller: one.core.world.Caller, thread_id: str, id: str, tool: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let (user, held) = app.with_core(|mut c: Core| -> (one.core.store.User, HeldCall) {
+        let n = c.need(caller, id, .Viewer)?
+        let user = try { c.store.get_user(person_of(caller))? } catch { e => fail store_fault(e) }
+        let place = match c.node(n.parent_id ?? "")? { .Some(w) => w.title.clone(), .None => "" }
+        (user.clone(), HeldCall {
+            user_id: user.id.clone(), title: "Use ${tool} of ${n.title}", source: source_line(c.thing_senders(user.id, n)?, n.title, place), thing: id.clone(), tool: tool.clone(), input_json: input.encode(),
+        })
+    })?
+    hold_call(app, user, thread_id, held)?
+}
+
+/// `From kim@gmail.com, with one/google in PTC`. It's a sentence, so no field of the input can look like it.
+priv fn source_line(from: Vec<str>, what: str, place: str) -> str {
+    let line = "${if from.is_empty() { "With" } else { "From ${std.text.join(from, " and ")}, with" }} ${what}${if place.is_empty() { "" } else { " in ${place}" }}"
+    line.replace("\r", " ").replace("\n", " ")
+}
+
+/// The person's own accounts that a Plugin can use, and their Mac when one of its helpers sends something.
+priv fn plugin_senders(app: AppServer, v: Viewer, run_key: str) -> Vec<str> needs { Hosted } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let .Some(now) = engine.revision(run_key) else { return [] }
+    let macs = match try engine.evaluate(v, .None) { .Ok(w) => w.devices.clone(), .Err(_) => [] }
+    app.with_core(|mut c: Core| -> Vec<str> {
+        let out = [c.account_name(v.user.id, a.provider) for a in now.accounts]
+        for h in now.helpers {
+            if !h.methods.any({ m => one.core.plugin_host.sends_out(m) }) { continue }
+            out.push(match try c.mac_for(v.user.id, h.name, h.title, macs) { .Ok(m) => m.name.clone(), .Err(_) => "your Mac" })
+        }
+        out
+    })
+}
+
+/// The device a Thing runs on, and the accounts and secrets it's connected to.
+pub fn Core.thing_senders(mut c: Core, user_id: str, n: Node) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    let device = text_or(n.config(), "device", "")
+    if !device.is_empty() { out.push(match c.find_device(user_id, device)? { .Some(d) => d.name.clone(), .None => device.clone() }) }
+    for conn in c.connections(n.id)? {
+        let .Some(to) = c.node(conn.to_thing)? else { continue }
+        if to.type_id != one.core.store.SERVER_ENCRYPTED { continue }
+        let is_own_account = text_or(to.config(), "subtype", "") == OAUTH_SECRET && c.typed_token(to.id)? is .None
+        out.push(if is_own_account { c.account_name(user_id, GOOGLE) } else { to.title.clone() })
     }
+    out
+}
+
+/// The account that a person connected at a provider, such as `kim@gmail.com`.
+pub fn Core.account_name(mut c: Core, user_id: str, provider: str) -> str needs { std.sys.Fs } {
+    match try c.vault_row(user_id, OAUTH_KEY, provider) { .Ok(.Some(s)) if !s.account_label.is_empty() => s.account_label.clone(), _ => "your ${capitalized(provider)} account" }
+}
+
+/// Keeps `call` for the person `user`. The same call again is still one question.
+priv fn hold_call(app: AppServer, user: one.core.store.User, thread_id: str, call: HeldCall) -> str needs { Hosted } fails { Fault } {
+    if call.input_json.len() > MAX_HELD_INPUT { fail bad_request("this is too long for ${user.name} to check. It can have at most ${MAX_HELD_INPUT} bytes") }
+    let what = std.json.encode<Vec<str>>([thread_id.clone(), user.id.clone(), call.thing.clone(), call.plugin.clone(), call.group.clone(), call.worker.clone(), call.tool.clone(), call.input_json.clone()])
+    let held = HeldCall { id: "${HELD}${one.core.crypto.sha256_hex(std.bytes.of_str(what))[0..24]}", at: now_ms(), ..call.clone() }
     app.with_core(|mut c: Core| {
         let waiting = c.held_calls(thread_id)?
         for h in waiting { if h.id == held.id { return } }
-        if waiting.len() >= MAX_HELD { fail conflict("${MAX_HELD} of your calls already wait for ${v.user.name}. Nothing was done. Wait until they answer those") }
+        if waiting.len() >= MAX_HELD { fail conflict("${MAX_HELD} of your calls already wait for ${user.name}. Nothing was done. Wait until they answer those") }
         let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?)", [text(held_owner(thread_id)), text(held.id), text(std.json.encode<HeldCall>(held))])?
-        c.audit(v.who.caller, "tool.${call.method}.asked", call.key)?
+        c.audit(.Agent { thread_id: thread_id.clone(), user_id: user.id.clone() }, "tool.${held.tool}.asked", if held.thing.is_empty() { held.plugin } else { held.thing })?
         c.set_watched(thread_id, "question")?
         c.changed()
     })?
-    "{\"done\":false,\"waiting_for_approval\":true,\"message\":${quoted("Nothing was sent yet. ${v.user.name} now sees exactly this in the chat, and it goes out if they press Allow. Tell them it's waiting, and don't call this again for the same thing.")}}"
+    "{\"done\":false,\"waiting_for_approval\":true,\"message\":${quoted("Nothing was sent yet. ${user.name} now sees exactly this in the chat, and it goes out if they press Allow. Tell them it's waiting, and don't call this again for the same thing.")}}"
 }
 
 /// The calls of a thread's agent that wait for its person, oldest first.
@@ -74,7 +131,7 @@ pub fn Core.drop_held_calls(mut c: Core, thread_id: str) needs { std.sys.Fs } fa
 
 /// The question as the apps show it, like `approval_json` of what an agent asks on a device.
 pub fn HeldCall.approval_json(h: HeldCall) -> str {
-    let shown = object_of("{\"id\":${quoted(h.id)},\"tool\":${quoted(h.tool)},\"title\":${quoted(h.title)},\"command\":${quoted(said_in(object_of(h.input_json)))},\"at\":${h.at}}")
+    let shown = object_of("{\"id\":${quoted(h.id)},\"tool\":${quoted(h.tool)},\"title\":${quoted(h.title)},\"command\":${quoted(std.text.join([l.clone() for l in [h.source.clone(), said_in(object_of(h.input_json))] if !l.is_empty()], "\n"))},\"at\":${h.at}}")
     approval_json(shown)
 }
 
@@ -87,7 +144,9 @@ priv fn said_in(input: std.json.Value) -> str {
 
 /// `thread.approve` for a held call. Only the person whose agent made it can answer.
 priv fn answer_held(app: AppServer, who: Who, thread_id: str, request: str, allow: bool) -> http.Response needs { Hosted } fails { Fault } {
-    let (held, v) = app.with_core(|mut c: Core| -> (HeldCall, Viewer) {
+    // It runs as the agent, which can do less than its person, such as in a chat that others see too.
+    let caller: one.core.world.Caller = .Agent { thread_id: thread_id.clone(), user_id: who.user_id.clone() }
+    let held = app.with_core(|mut c: Core| -> HeldCall {
         need_person(who)?
         let _ = c.need(who.caller, thread_id, .Editor)?
         let found = [h.clone() for h in c.held_calls(thread_id)? if h.id == request]
@@ -98,14 +157,11 @@ priv fn answer_held(app: AppServer, who: Who, thread_id: str, request: str, allo
         c.audit(who.caller, if allow { "thread.allow" } else { "thread.deny" }, thread_id)?
         c.changed()
         if !allow { c.tell(thread_id, "Not allowed: ${found[0].title}")? }
-        // It runs as the agent, which can do less than its person, such as in a chat that others see too.
-        let caller: one.core.world.Caller = .Agent { thread_id: thread_id.clone(), user_id: who.user_id.clone() }
-        (found[0].clone(), c.look_as(Who { user_id: who.user_id.clone(), caller, device_id: .None, token: "" })?)
+        found[0].clone()
     })?
     if allow {
-        let ran = try call_in_plugin(app, v, PluginCall { key: held.plugin.clone(), group: held.group.clone(), worker: held.worker.clone(), method: held.tool.clone(), input: object_of(held.input_json), terms: CallTerms { is_approved: true, ..CallTerms {} } })
+        let ran = try run_held(app, caller, held)
         app.with_core(|mut c: Core| {
-            c.audit(v.who.caller, "tool.${held.tool}", held.plugin)?
             c.tell(thread_id, match ran { .Ok(_) => "Allowed and done: ${held.title}", .Err(f) => "Allowed, but it didn't work: ${held.title}. ${f.message}" })?
             c.changed()
         })?
@@ -113,4 +169,15 @@ priv fn answer_held(app: AppServer, who: Who, thread_id: str, request: str, allo
     }
     deliver_soon(app)
     done()
+}
+
+/// Runs a call that its person just allowed.
+priv fn run_held(app: AppServer, caller: one.core.world.Caller, held: HeldCall) -> str needs { Hosted } fails { Fault } {
+    let input = object_of(held.input_json)
+    // This audits the call itself.
+    if !held.thing.is_empty() { return call_thing(app, caller, held.thing, held.tool, input, true)? }
+    let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: person_of(caller), caller: caller.clone(), device_id: .None, token: "" })? })?
+    let ran = try call_in_plugin(app, v, PluginCall { key: held.plugin.clone(), group: held.group.clone(), worker: held.worker.clone(), method: held.tool.clone(), input, terms: CallTerms { is_approved: true, ..CallTerms {} } })
+    app.with_core(|mut c: Core| { c.audit(caller, "tool.${held.tool}", held.plugin)? })?
+    ran?
 }

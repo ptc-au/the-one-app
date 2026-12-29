@@ -13,7 +13,7 @@ namespace one.thing
 pub struct ThingError {
     pub message: str
     /// What the caller can do about it, so that the app has a button for it: `connect_google`, `setup_google`, `allow_calendar`,
-    /// `allow_reminders`, `allow_contacts` or `allow_messages`. An error of `ctx` has it already.
+    /// `allow_reminders`, `allow_contacts`, `allow_messages` or `allow_full_disk_access`. An error of `ctx` has it already.
     pub fix: str = ""
 }
 
