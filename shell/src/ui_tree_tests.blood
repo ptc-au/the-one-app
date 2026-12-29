@@ -218,9 +218,9 @@ fn task_app() -> (App, u64) {
 fn tree_id(a: App) -> ui.Id { view_of(a).child("page").child("roll").child("tree") }
 fn task_id(a: App, at: Vec<u64>) -> ui.Id { let out = tree_id(a).child("col"); for i in at { out = out.index(i) }; out }
 
-test "a wide screen is a column of at most 720 points in the middle, and a narrow one takes all there is" {
+test "a wide screen is a column of at most 880 points in the middle, and a narrow one takes all there is" {
     let (a, _) = task_app()
-    for (w, wide) in [(1440.0f32, 720.0f32), (2000.0, 720.0), (700.0, 660.0)] {
+    for (w, wide) in [(1440.0f32, 880.0f32), (2000.0, 880.0), (900.0, 860.0), (700.0, 660.0)] {
         a.w = w
         a.tend()
         let .Some(r) = place_of(a, task_id(a, [])) else { assert false; return }
@@ -237,12 +237,56 @@ test "in a list a Toggle is a circle at the left to tick off, and a switch anywh
     assert t.w == 20.0 && t.h == 20.0 && (t.x - list.x).abs() < 0.5 && under.x == t.x + TICK_W
     assert !is_shown(a, row.index(0).child("t").child("face").child("switch")) && is_shown(a, task_id(a, [2]).child("t").child("face").child("switch"))
     let said = outline_of(a)
-    assert said.contains("Book the van, done") && said.contains("Call Sam, not done") && said.contains("Show done, off")
+    assert said.contains("Book the van, ticked") && said.contains("Call Sam, not ticked") && said.contains("Show done, off")
     // A press on the row turns it around.
     a.link = .Live
     a.blood[0].thing = "b"
     provide { ui.WindowHost } { host_press(mut a, row.index(0).child("t")) }
     assert told(a).contains("\"kind\":\"Toggle\",\"id\":\"t1\",\"text\":\"\",\"on\":false")
+}
+
+test "a ticked row of a list is as bright as the others, with a green check" {
+    let (a, _) = task_app()
+    let list = task_id(a, [1]).child("list")
+    let (on, off) = (list.index(0).child("in").child("col").index(0).child("t").child("face"), list.index(1).child("in").child("t").child("face"))
+    for row in [on, off] { assert look_of(a, row.child("l"), draw_main).color == .Some(tone(T1)) }
+    assert look_of(a, on.child("tick"), draw_main).bg == .Some(tone(GOOD)) && look_of(a, off.child("tick"), draw_main).bg is .None
+}
+
+const SEND_SCREEN: str = "{\"Col\":{\"children\":[{\"Button\":{\"id\":\"send\",\"label\":\"Send claim\",\"kind\":\"Primary\"}},{\"Button\":{\"id\":\"delete\",\"label\":\"Delete\"}}]}}"
+test "a button that is still working is dim, and more clicks on it aren't sent" {
+    let (a, key) = showing(SEND_SCREEN)
+    let box = named(a, "Send claim") ?? ui.Id.none()
+    let ready = look_of(a, box, draw_main).bg
+    provide { ui.WindowHost } { host_press(mut a, box) }
+    let first = screen_asks(mut a)
+    assert first.len() == 1 && first[0].1.body.contains("\"id\":\"send\"") && a.is_waiting(key, "Press", "send")
+    assert ready == .Some(tone(T1)) && look_of(a, box, draw_main).bg == .Some(tone(DIM))
+    for _ in 0..3u64 { send(mut a, .TreeEvent { key, kind: "Press", id: "send" }) }
+    assert a.blood[0].queue.is_empty()
+    // Another button still counts, but also only once.
+    for _ in 0..2u64 { send(mut a, .TreeEvent { key, kind: "Press", id: "delete" }) }
+    assert a.blood[0].queue == [event_json("Press", "delete")]
+    // The answer brings the button back, also when it is that something went wrong.
+    a.heard(first[0].1.key, 400, "{\"error\":\"Add a receipt first.\"}")
+    assert !a.is_waiting(key, "Press", "send") && look_of(a, box, draw_main).bg == ready
+    let other = screen_asks(mut a)
+    assert other.len() == 1 && other[0].1.body.contains("\"id\":\"delete\"")
+    a.heard(other[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$SEND_SCREEN}}")
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    assert screen_asks(mut a).len() == 1
+}
+
+test "Return submits again once something new was typed, also while the first one is still on its way" {
+    let (a, key) = drawn_app()
+    let enter = Msg.TreeEvent { key, kind: "Press", id: "note" }
+    send(mut a, enter.clone())
+    let _ = screen_asks(mut a)
+    send(mut a, enter.clone())
+    assert a.blood[0].queue.is_empty()
+    send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Eggs" })
+    for _ in 0..2u64 { send(mut a, enter.clone()) }
+    assert a.blood[0].queue == [event_json("Input", "note", "Eggs"), event_json("Press", "note")]
 }
 
 /// Types in a field of the drawn window, and then presses Return.
@@ -465,7 +509,8 @@ test "picked files are uploaded one after the other, and the app hears of each a
     assert second.1 == "/tmp/hotel \"A\".pdf"
     a.uploaded_blob(second.0, "", BLOB)
     assert a.blood[0].queue.len() == 1 && text_at(std.json.Value.parse(a.blood[0].queue[0])?, "text") == "hotel \"A\".pdf"
-    assert outline_of(a).contains("Add Receipts") && !outline_of(a).contains("Uploading...")
+    // The app still has to read them.
+    assert outline_of(a).contains("Working…") && !outline_of(a).contains("Uploading...")
     // An answer that comes twice counts once.
     a.uploaded_blob(second.0, "", BLOB)
     assert a.blood[0].queue.len() == 1
@@ -485,7 +530,16 @@ test "a file that can't be uploaded says why under the button, and the others st
     send(mut a, .TreeFiles { key, id: "add_receipt" })
     assert !words_of(a).contains("film.mov")
     a.picked_uploads(key, "add_receipt", [], true)
-    assert words_of(a).contains("Install zenity or kdialog")
+    assert words_of(a).contains("Could not open the file picker on this computer.") && !words_of(a).contains("zenity")
+}
+
+test "a file picker says that it is working while the app reads the files" {
+    let (a, key) = showing(PICKER)
+    a.picked_uploads(key, "add_receipt", ["/tmp/taxi.jpg"])
+    a.uploaded_blob((upload_in(mut a) ?? (0, "", "")).0, "", BLOB)
+    assert named(a, "Working…") is .Some(_) && named(a, "Add Receipts") is .None
+    a.heard(screen_asks(mut a)[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$PICKER}}")
+    assert named(a, "Working…") is .None && named(a, "Add Receipts") is .Some(_)
 }
 
 test "a file that is uploaded already isn't lost when the app is updated or its screen breaks" {
@@ -704,6 +758,10 @@ test "a download never takes the place of a file that is there" {
         let paths = [save_download(home, "claim.pdf", std.bytes.of_str(text).view_of()) ?? "" for text in ["one", "two", "three"]]
         assert paths == ["$home/Downloads/claim.pdf", "$home/Downloads/claim (1).pdf", "$home/Downloads/claim (2).pdf"]
         assert (std.sys.Fs.read_text(paths[0]) ?? "") == "one" && (std.sys.Fs.read_text(paths[2]) ?? "") == "three"
+        // The same file again is the one that is there already. One that only starts the same is another file.
+        for (text, path) in [("one", paths[0].clone()), ("three", paths[2].clone()), ("thr", "$home/Downloads/claim (3).pdf"), ("thr", "$home/Downloads/claim (3).pdf")] {
+            assert (save_download(home, "claim.pdf", std.bytes.of_str(text).view_of()) ?? "") == path
+        }
         assert save_download("", "claim.pdf", b"x") is .None
     }
 }
@@ -753,6 +811,12 @@ test "numbers and dates say how they are written, and still send what is typed" 
     let field = tree_id(a).child("col").index(1).child("f").child("field")
     provide { ui.WindowHost } { write_and_return(mut a, field, "42.50") }
     assert a.blood[0].typed == [("total", "42.50")] && a.blood[0].queue.any({ q => q == event_json("Press", "total") }) && key > 0
+}
+
+test "only amounts of money are written from the right" {
+    let (a, _) = showing("{\"Col\":{\"children\":[{\"Input\":{\"id\":\"rc\",\"mode\":\"Number\",\"value\":\"1063\"}},{\"Input\":{\"id\":\"total\",\"mode\":\"Decimal\",\"value\":\"42.50\"}}]}}")
+    let fonts = [look_of(a, tree_id(a).child("col").index(i).child("f").child("field"), draw_main).font for i in 0..2u64]
+    assert fonts[0] == ui.Font.sized(13.0, SANS) && fonts[1] == ui.Font.aligned(13.0, SANS, .Right)
 }
 
 test "the new parts stay inside a narrow pane, in a row too" {

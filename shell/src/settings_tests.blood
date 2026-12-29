@@ -169,7 +169,7 @@ test "a secret says whether it is set and never what it is, and goes after a que
     send(mut a, .Section { part: .Accounts })
     a.demo_feed()
     let said = outline_of(a)
-    for word in ["github.com", "XERO_TOKEN", "CLOUDFLARE_API_TOKEN", "Not set", "Connect in Chrome", "Signed in 2d ago"] { assert said.contains(word) }
+    for word in ["github.com", "Xero token", "Cloudflare API token", "Not set", "Connect in Chrome", "Signed in 2d ago"] { assert said.contains(word) }
     // Whatever Core sends beside it isn't kept.
     a.heard(VAULT, 200, "{\"secrets\":[{\"group\":\"PTC\",\"plugin\":\"ptc/claims\",\"name\":\"XERO_TOKEN\",\"kind\":\"secret\",\"configured\":true,\"account_label\":\"\",\"updated_at\":1,\"value\":\"hunter2\"}]}")
     assert !outline_of(a).contains("hunter2") && a.feeds.secrets[0].on
@@ -178,6 +178,10 @@ test "a secret says whether it is set and never what it is, and goes after a que
     assert asked_core(a).is_empty() && a.question is .Some(_)
     send(mut a, .Confirm)
     assert asked_core(a) == ["/api/vault/secret {\"group\":\"PTC\",\"plugin\":\"ptc/claims\",\"name\":\"XERO_TOKEN\"}"]
+}
+
+test "a secret has a name that people can read, and a website keeps its address" {
+    for (name, title) in [("CLOUDFLARE_API_TOKEN", "Cloudflare API token"), ("GEMINI_API_KEY", "Gemini API key"), ("XERO_TOKEN", "Xero token"), ("GOOGLE_CLIENT_ID", "Google client ID"), ("WEBHOOK_URL", "Webhook URL"), ("stripe_key", "Stripe key"), ("bank.example.com", "bank.example.com")] { assert secret_title(name) == title }
 }
 
 test "Connect in Chrome opens the sign-in of Google in the real browser" {
@@ -221,7 +225,7 @@ test "a secret that isn't set has a button that sets it, and what is typed only 
     assert a.to_set is .Some(_) && a.covered() && a.keys == vault_field()
     send(mut a, .Vault { ev: on_page(.Text { text: "hunter2" }, 0.0) })
     let said = outline_of(a)
-    assert said.contains("Set $name") && said.contains("•••••••") && !said.contains("hunter2") && !a.keep().contains("hunter2")
+    assert said.contains("Set ${secret_title(name)}") && !said.contains(name) && said.contains("•••••••") && !said.contains("hunter2") && !a.keep().contains("hunter2")
     for _ in 0..2u64 { send(mut a, .SetSecretDone) }
     let out = asked_core(a)
     assert out.len() == 1 && out[0].starts_with("/api/vault/secret ") && out[0].contains("\"value\":\"hunter2\"") && out[0].contains(quoted(name))
@@ -241,9 +245,9 @@ test "Google is one account, and what it needs to sign people in is under Advanc
     a.heard(VAULT, 200, "{\"secrets\":[{\"group\":\"You\",\"plugin\":\"one/google\",\"name\":\"google\",\"kind\":\"oauth\",\"configured\":true,\"account_label\":\"a@example.com\"},{\"group\":\"PTC\",\"plugin\":\"ptc/home\",\"name\":\"google\",\"kind\":\"oauth\",\"configured\":true,\"account_label\":\"a@example.com\"},{\"group\":\"You\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_CLIENT_SECRET\",\"kind\":\"secret\",\"configured\":false,\"account_label\":\"\"}]}")
     for t in mut a.world.things { t.oauth = .None }
     let said = outline_of(a)
-    assert said.split("a@example.com").len() == 2 && said.contains("Advanced") && !said.contains("GOOGLE_CLIENT_SECRET")
+    assert said.split("a@example.com").len() == 2 && said.contains("Advanced") && !said.contains("Google client secret")
     send(mut a, .Unfold { key: "advanced" })
-    assert outline_of(a).contains("GOOGLE_CLIENT_SECRET")
+    assert outline_of(a).contains("Google client secret")
 }
 
 test "there is one list of Groups, and only the owner deletes one, never one that is read only" {
