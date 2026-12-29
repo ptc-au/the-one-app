@@ -26,7 +26,7 @@ pub fn App.keep(a: App) -> str {
     let recent = ["{\"device\":${quoted(x.0)},\"path\":${quoted(x.1)}}" for x in a.recent]
     let told = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"asked\":${quoted(x.asked)},\"text\":${quoted(x.text)}}" for x in a.told]
     let areas = ["{\"owner\":${quoted(x.owner)},\"workspace\":${quoted(x.workspace)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas]
-    let cuts = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"text\":${quoted(x.text)}}" for x in a.cuts]
+    let cuts = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"text\":${quoted(x.text)},\"fresh\":${x.fresh}}" for x in a.cuts]
     "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"group\":${quoted(a.group)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"recalls\":${list_of(recalls)},\"told\":${list_of(told)},\"areas\":${list_of(areas)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"codes\":${list_of(codes)},\"recent\":${list_of(recent)}}\n"
 }
 
@@ -105,7 +105,7 @@ pub fn App.restore(mut a: App, text: str) {
     a.halted = words_at(v, "halted")
     a.recalls = each(v, "recalls", |x| Recall { driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort") })
     a.told = each(v, "told", |x| Told { thread: text_at(x, "thread"), after: text_at(x, "after"), asked: text_at(x, "asked"), text: text_at(x, "text") })
-    a.cuts = each(v, "cuts", |x| Cut { thread: text_at(x, "thread"), after: text_at(x, "after"), text: text_at(x, "text") })
+    a.cuts = each(v, "cuts", |x| Cut { thread: text_at(x, "thread"), after: text_at(x, "after"), text: text_at(x, "text"), fresh: flag_at(x, "fresh") })
     a.recent = each(v, "recent", |x| (text_at(x, "device"), text_at(x, "path")))
     for c in each(v, "chats", |x| (text_at(x, "thread"), text_at(x, "text"))) { a.chats.push(Chat { thread: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
     a.chats.retain({ c => a.world.thread_ix(c.thread) is .Some(_) })
@@ -123,7 +123,7 @@ pub fn App.restore(mut a: App, text: str) {
     }
     let screens = [t.key for t in a.blood]
     let shells = [t.id.clone() for t in a.terms]
-    for x in mut areas { x.prune({ r => match r { .BloodUi { key } => screens.contains(key), .Terminal { id } => shells.contains(id), _ => true } }) }
+    for x in mut areas { x.prune({ r => match r { .BloodUi { key } => screens.contains(key), .Terminal { id } => shells.contains(id), .Unit { thing } => !a.is_machine(thing), _ => true } }) }
     a.areas = move areas
     if a.areas.is_empty() { return }
     let open = text_at(v, "open")

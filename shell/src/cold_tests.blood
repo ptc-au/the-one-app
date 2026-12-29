@@ -72,21 +72,21 @@ fn own_computer(print: str) -> App {
 
 test "this computer needs no fingerprint compared, and approving it goes back to the thread that waits" {
     let a = own_computer("C41D 08EF 7A62 0000 1111 2222 3333 4444")
-    assert a.areas[a.at].owner == "own-box" && !a.connecting && a.starting_at == 0
+    assert a.is_on_device("own-box") && !a.connecting && a.starting_at == 0
     let words = outline_of(a)
     assert words.contains(OWN_KEY) && words.contains("Approve this computer") && !words.contains("shows the same fingerprint")
     a.todo = []
-    provide { ui.WindowHost } { host_press(mut a, device_in(a).child("ask").child("go").child("yes")) }
+    provide { ui.WindowHost } { host_press(mut a, device_in(a).child("ask").child("in").child("go").child("yes")) }
     assert sent(a) == "{\"action\":\"grant.approve\",\"id\":\"own-box\"}\n"
     a.settle()
-    assert a.areas[a.at].owner == "own-box"
+    assert a.is_on_device("own-box")
     a.world.pretend(node("{\"action\":\"grant.approve\",\"id\":\"own-box\"}"), NOW)
     a.settle()
     assert a.areas[a.at].owner == "s2" && a.back_to.is_empty() && a.toast == "This computer is connected"
     // Going to its page later stays there.
     send(mut a, .OpenThing { id: "own-box" })
     a.settle()
-    assert a.areas[a.at].owner == "own-box"
+    assert a.is_on_device("own-box")
     // Any other computer still has to show the same fingerprint.
     let b = own_computer("0000 08EF 7A62 0000 1111 2222 3333 4444")
     assert outline_of(b).contains("shows the same fingerprint") && !outline_of(b).contains(OWN_KEY)

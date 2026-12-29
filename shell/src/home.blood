@@ -28,7 +28,10 @@ const SEEK_H: f32 = 54.0
 const WIDGET_MS: u64 = 30_000
 
 /// A widget as Core drew it last, in one size.
-pub struct HomeCard { id: str, size: str, layout: std.json.Value, problem: str = "" }
+pub struct HomeCard { id: str, size: str, layout: std.json.Value, problem: str = ""
+    /// What puts that right, when Core knows: `google`, or `mac:` with what the Mac doesn't allow.
+    fix: str = ""
+}
 
 // --- What is on it ---
 
@@ -211,61 +214,16 @@ fn swapped(all: Vec<one.core.plugins.HomeTile>, i: u64, j: u64) -> Vec<one.core.
 
 /// Opens an app: a page that is somewhere else in the person's own browser, and one written in Blood here.
 fn App.open_tile(mut a: App, id: str, beside: bool) {
-    let .Some(t) = a.app_tile(id) else { a.notice = "${id_name(id)} isn't in any of your Plugins yet."; return }
-    if !t.url.is_empty() { a.todo.push(.OpenOutside { url: t.url.clone() }); return }
+    match a.app_tile(id) {
+        .Some(t) => if !t.url.is_empty() { a.todo.push(.OpenOutside { url: t.url.clone() }); return }
+        // One that is still in the Dock opens, and says there what happened to it.
+        .None => if !dock_ids(a.dock_tiles()).contains(id) { a.notice = "${id_name(id)} isn't in any of your Plugins yet."; return }
+    }
     let thing = "$APP$id"
     if beside { a.beside(thing, .None); return }
     if a.spot_of(thing) is .Some(_) { a.enter(thing); return }
     let key = a.make_blood(thing)
     a.own(.BloodUi { key })
-}
-
-fn App.took_files(mut a: App, text: str) {
-    try { a.feeds.files = std.json.decode<one.core.federation.FederatedView>(text)?.files.clone() } catch { _ => { if a.feeds.ix(FILES) is .Some(i) { a.feeds.asked[i].problem = "The server sent files that can't be read." } } }
-}
-
-/// The code of an app's screen, or why there is none.
-pub fn app_code(files: Vec<one.core.federation.MatchedFile>, id: str) -> Result<str, str> {
-    for f in files {
-        let parts = f.path.split("/")
-        if parts[0] != "apps" || !((parts.len() == 3 && parts[2] == "app.blood") || (parts.len() == 2 && f.path.ends_with(".blood"))) { continue }
-        let app = one.core.plugins.parse_app(f.content) catch { _ => continue }
-        // The file may only have the last part of the id.
-        let full = one.core.plugins.Source.of(f).id_of(app.id) catch { _ => continue }
-        if full != id { continue }
-        if app.kind != .Blood { return .Err("${app.name} only opens on the web.") }
-        for x in files { if x.owner == f.owner && x.repo == f.repo && x.group == f.group && x.path == app.entry { return .Ok(x.content.clone()) } }
-        return .Err("${app.name} has no ${app.entry} in its Plugin.")
-    }
-    .Err("This app isn't in any of your Plugins any more.")
-}
-
-/// The app screens on screen whose program has to be built or started now.
-pub fn App.apps_due(mut a: App, can_build: bool) -> Vec<u64> {
-    let out: Vec<u64> = []
-    // The apps of the demo have no program.
-    if a.link == .Demo { return out }
-    for page in a.blood_pages() {
-        let .Some(i) = a.blood_ix(page.0) else { continue }
-        if !a.blood[i].thing.starts_with(APP) || a.blood[i].stage == .Building || a.blood[i].stage == .Stopped { continue }
-        if !a.feeds.has(FILES) {
-            let why = a.feeds.problem(FILES)
-            if !why.is_empty() && a.blood[i].stage == .Asking { a.blood[i].problem = why }
-            continue
-        }
-        a.blood[i].problem = ""
-        match app_code(a.feeds.files, rest_of(a.blood[i].thing, APP)) {
-            .Ok(code) => {
-                if code == a.blood[i].code { continue }
-                if !can_build { a.blood[i].stage = .Stopped; a.blood[i].problem = "This computer can't run apps yet. It needs Blood in ~/.blood/bin, and the source of the One App in ONE_SOURCE_DIR."; continue }
-                a.blood[i].code = code
-                out.push(page.0)
-            }
-            // One that runs stays, also when its Plugin went.
-            .Err(why) => if a.blood[i].stage != .Running { a.blood[i].stage = .Stopped; a.blood[i].problem = why }
-        }
-    }
-    out
 }
 
 // --- Widgets ---
@@ -288,11 +246,12 @@ fn App.want_widgets(mut a: App, pages: Vec<one.core.plugins.HomePage>) {
         a.want_feed(Fetch { key: "$WIDGET_FEED${tile_key(t.id, t.size)}", path: plugin_path(t.id), how: .Post, body: "{\"widget\":${quoted(t.id)},\"method\":\"widget\",\"input\":{\"size\":${quoted(t.size)}}}", slow: true }, every)
     } }
 }
-fn App.took_widget(mut a: App, about: str, problem: str, v: std.json.Value) {
+fn App.took_widget(mut a: App, about: str, problem: str, fix: str, v: std.json.Value) {
     let parts = about.split("|")
     if parts.len() != 2 { return }
     let i = match a.card_ix(parts[0], parts[1]) { .Some(i) => i, .None => { a.feeds.widgets.push(HomeCard { id: parts[0].clone(), size: parts[1].clone(), layout: std.json.Value.Null }); a.feeds.widgets.len() - 1 } }
     a.feeds.widgets[i].problem = problem.clone()
+    a.feeds.widgets[i].fix = fix.clone()
     if problem.is_empty() { a.feeds.widgets[i].layout = node_at(v, "result") }
 }
 fn App.ask_widget(mut a: App, id: str, size: str) {
@@ -393,7 +352,7 @@ fn home_bar(a: App, mut v: ui.View<Msg>, r: Rect) {
                     for g in groups { wide = std.num.max(wide, text_w(mut v, g.name, 13.0, SANS_SEMIBOLD) + 28.0 + (if g.read_only { LOCK_W } else { 0.0 })) }
                     wide = std.num.min(wide, most)
                     for g in groups {
-                        let on = g.name == shown
+                        let on = !a.library && g.name == shown
                         let look = ui.Style { radius: 14.0, bg: if on { .Some(tone(PILL_ON)) } else { .None }, hover_bg: .Some(tone(if on { PILL_ON } else { FILL })) }
                         press(mut v, "group-${g.name}", if g.read_only { "${g.name}, read only" } else { g.name.clone() }, look, ui.Box { w: px(wide), h: px(28.0), gap: 5.0, align: .Center, justify: .Center }, on, .Some(.PickGroup { name: g.name.clone() })) { mut v =>
                             line(mut v, "n", g.name, std.num.min(text_w(mut v, g.name, 13.0, SANS_SEMIBOLD), wide - 12.0 - (if g.read_only { LOCK_W } else { 0.0 })), if on { WHITE } else { T2 }, 13.0, SANS_SEMIBOLD)
@@ -435,8 +394,8 @@ fn page_rows(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.H
     let n: u64 = 0
     while n < all.len() {
         let end = std.num.min(n + across, all.len())
-        // The widgets of pages side by side start at the same height, also when only one page has a title.
-        let titled = all[n..end].any({ p => !p.title.is_empty() })
+        // The widgets of pages side by side start at the same height, also when only one page has a title. So do those of every Group.
+        let titled = (ends && n == 0) || all[n..end].any({ p => !p.title.is_empty() })
         v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap: PAGE_GAP, justify: .Center, pad: ui.Insets { left: 0.0, top: if n == 0 { 0.0 } else { PAGE_GAP / 2.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
             for i in n..n + across {
                 // The last row starts where the ones above it do.
@@ -501,6 +460,29 @@ pub fn take_headline(mut all: Vec<std.json.Value>, word: str) -> Headline {
     out
 }
 
+/// Why a widget has nothing to show in a line or two, and the button that does something about it.
+pub struct Trouble { says: str, label: str, msg: Msg }
+
+/// `word` is what the widget shows, such as "Calendar".
+pub fn App.trouble(a: App, id: str, size: str, word: str, problem: str, fix: str) -> Trouble {
+    let said = lower(problem)
+    let macs = [d.name.clone() for d in a.world.devices if d.os == "macos"]
+    let mac = if macs.len() == 1 { macs[0].clone() } else { "your Mac" }
+    let again: Trouble = Trouble { says: "", label: "Try again", msg: .AskWidget { id: id.clone(), size: size.clone() } }
+    if fix == "google" || said.contains("connect your google account") { return Trouble { says: "Google isn't connected", label: "Connect", msg: .Section { part: .Accounts } } }
+    if fix == "mac:asking" || said.contains("click allow") { return Trouble { says: "Click Allow on $mac", ..again } }
+    let device = if said.contains("without asking") { "$mac doesn't let the One App read $word" }
+        else if fix.starts_with("mac:") || said.contains("system settings") || said.contains("x-apple.") { "Turn on $word in System Settings on $mac" }
+        else if said.contains("isn't connected") || said.contains("choose your mac") { first_sentence(problem) } else { "" }
+    if device.is_empty() { Trouble { says: first_sentence(problem), ..again } } else { Trouble { says: device, label: "Devices", msg: .Section { part: .Devices } } }
+}
+/// The first sentence, without the addresses in it.
+pub fn first_sentence(s: str) -> str {
+    let out = std.text.join([w.clone() for w in s.split(" ") if !w.contains("://") && !w.contains("x-apple.")], " ")
+    for i in 0..out.len() { if i + 1 < out.len() && out[i..i + 2] == ". " { return out[0..i].clone() } }
+    if out.ends_with(".") { out[0..out.len() - 1].clone() } else { out }
+}
+
 /// A widget: a line in the colour of its app, and under it what its Plugin draws, as much of that as fits whole.
 fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect, menu: Menu) {
     let st = v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..card_face() })
@@ -532,12 +514,14 @@ fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect,
             }
         } else {
             let is_new = a.feeds.home is .Some(h) && !h.widgets.any({ x => x.id == t.id })
-            let why = if !t.available { "This widget isn't in any of your Plugins." } else if is_new { "Its data shows once the pull request is merged." } else if found is .Some(i) { a.feeds.widgets[i].problem.clone() } else { "" }
-            let again = t.available && !is_new && !why.is_empty()
-            v.col("wait", ui.Box { w: px(room), h: .Hug, gap: 10.0 }) { mut v =>
-                card_note(mut v, if why.is_empty() { "Loading" } else { why }, room, high - (if again { 40.0 } else { 0.0 }))
-                if again { button(mut v, "again", "Try again", .Plain, .AskWidget { id: t.id.clone(), size: t.size.clone() }) }
-            }
+            let why = if !t.available { "This widget isn't in any of your Plugins." } else if is_new { "Its data shows once the pull request is merged." } else { "Loading" }
+            if t.available && !is_new && found is .Some(i) && !a.feeds.widgets[i].problem.is_empty() {
+                let x = a.trouble(t.id, t.size, word, a.feeds.widgets[i].problem, a.feeds.widgets[i].fix)
+                v.col("wait", ui.Box { w: px(room), h: .Hug, gap: 10.0 }) { mut v =>
+                    card_note(mut v, x.says, room, std.num.min(high - 40.0, line_h(13.0) * 2.0))
+                    button(mut v, "fix", x.label, .Plain, x.msg.clone())
+                }
+            } else { v.col("wait", ui.Box { w: px(room), h: .Hug }) { mut v => card_note(mut v, why, room, high) } }
         }
     } }
     hear(mut v) { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), ..menu.clone() } }) } else { ui.Reply.Pass } }
@@ -608,8 +592,11 @@ pub fn App.shelves(a: App) -> Vec<Shelf> {
     let query = lower(a.library_text.trim())
     let names = [g.name.clone() for g in h.groups]
     for t in h.app_library { if !names.contains(t.from_group) { names.push(t.from_group.clone()) } }
+    // An app that more than one Group has is the same app, so it is there once: in the person's own Group, else in the first that has it.
+    let seen: Vec<str> = []
     for g in names {
-        let apps = [t.clone() for t in h.app_library if t.from_group == g && (query.is_empty() || lower("${tile_name(t)} $g").contains(query))]
+        let apps: Vec<one.core.plugins.HomeTile> = []
+        for t in h.app_library { if t.from_group == g && !seen.contains(t.id) { seen.push(t.id.clone()); if query.is_empty() || lower("${tile_name(t)} $g").contains(query) { apps.push(t.clone()) } } }
         let title = if g.is_empty() { "Other" } else { g.clone() }
         if apps.is_empty() { continue }
         if apps.len() <= FEW_APPS { out.push(Shelf { name: title, group: g.clone(), apps }); continue }
@@ -636,7 +623,8 @@ fn library(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
     let .Some(h) = a.feeds.home else { return }
     let query = lower(a.library_text.trim())
     let shelves = a.shelves()
-    let widgets = [x.clone() for x in h.widgets if query.is_empty() || lower("${x.name} ${x.group}").contains(query)]
+    let widgets: Vec<one.core.plugins.HomeWidget> = []
+    for x in h.widgets { if !widgets.any({ y => y.id == x.id }) && (query.is_empty() || lower("${a.widget_name(x)} ${x.group}").contains(query)) { widgets.push(x.clone()) } }
     let all = std.num.min(w - 32.0, LIBRARY_W)
     let columns: u64 = if all >= 720.0 { 2 } else { 1 }
     let wide = (all - CELL_GAP * (columns - 1).to_f32()) / columns.to_f32()
@@ -680,6 +668,11 @@ fn draw_shelf(a: App, mut v: ui.View<Msg>, pane: u64, s: Shelf, wide: f32, acros
         }
     }
 }
+/// The name of a widget with the app it is for in front, as "Today" alone says too little in a list.
+fn App.widget_name(a: App, x: one.core.plugins.HomeWidget) -> str {
+    let word = a.widget_look(x.id, x.name).word
+    if word.is_empty() || lower(x.name).contains(lower(word)) { x.name.clone() } else { "$word, ${x.name}" }
+}
 fn draw_widget_list(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.HomeWidget>, wide: f32) {
     let st = shelf_face(mut v)
     v.col("widgets", ui.Box { style: st, w: px(wide), h: .Hug, gap: 6.0 }) { mut v =>
@@ -690,9 +683,13 @@ fn draw_widget_list(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.pl
             if i > 0 { hairline(mut v, "line-$i") }
             v.row("widget-${x.id}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center }) { mut v =>
                 app_icon(mut v, a, "icon", a.widget_look(x.id, x.name).symbol, x.name, 24.0, true)
-                line(mut v, "n", x.name, std.num.max(wide - 140.0, 60.0))
+                let name = a.widget_name(x)
+                let room = std.num.max(wide - CARD_PAD - 16.0 - 24.0 - 10.0 * 4.0 - button_w(mut v, "Add"), 60.0)
+                let group = if x.group.is_empty() { 0.0 } else { std.num.min(text_w(mut v, x.group, 12.0), room * 0.35) }
+                line(mut v, "n", name, std.num.min(text_w(mut v, name), room - group))
+                if group > 0.0 { line(mut v, "g", x.group, group, T2, 12.0) }
                 v.space()
-                quiet(mut v, "add", "Add", .OpenHere { menu })
+                button(mut v, "add", "Add", .Plain, .OpenHere { menu })
             }
         } }
     }

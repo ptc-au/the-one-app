@@ -277,7 +277,7 @@ const MENU_AWAY: f32 = 8.0
 /// The top of a menu that is `all` tall, and how much of it shows. It opens down from `start`, or with `up` ends there, but is
 /// always whole in a window of `h`: it moves over what it came from before it gets shorter, and then the rest scrolls.
 pub fn menu_place(all: f32, start: f32, up: bool, h: f32) -> (f32, f32) {
-    let tall = std.num.min(all, std.num.max(h - MENU_AWAY * 2.0, 60.0))
+    let tall = std.num.min(all, std.num.max(if up { std.num.min(start, h - MENU_AWAY) - MENU_AWAY } else { h - MENU_AWAY * 2.0 }, 60.0))
     (std.num.clamp(if up { start - tall } else { start }, MENU_AWAY, std.num.max(h - MENU_AWAY - tall, MENU_AWAY)), tall)
 }
 const FOLDER_H: f32 = 42.0

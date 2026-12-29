@@ -202,6 +202,13 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
             line(mut v, "t", text, std.num.min(text_w(mut v, text, 12.0, face), b.w - 100.0), T2, 12.0, face)
             counts(mut v, added, removed)
         }
+        .Divider { text } => v.row("divider", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            let side = std.num.max((b.w - text_w(mut v, text, 12.0) - 26.0) / 2.0, 0.0)
+            let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+            v.rect("left", ui.Box { style: st, w: px(side), h: px(1.0) })
+            say(mut v, "t", text, T2, 12.0)
+            v.rect("right", ui.Box { style: st, w: px(side), h: px(1.0) })
+        }
         .Settled { ok, text } => v.row("settled", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
             icon(mut v, a, "i", if ok { "check" } else { "x" }, 12.0)
             line(mut v, "t", text, std.num.min(text_w(mut v, text, 12.5), b.w - 18.0), T2, 12.5)
@@ -495,7 +502,7 @@ pub fn App.hides(a: App, thread: str, request: str) -> bool {
     let hidden = false
     for (group, view) in a.areas[a.at].visible() {
         if !(view is .Chat { thread: shown } && shown == thread) { continue }
-        let r = a.rect_of(group)
+        let r = a.chat_rect(group)
         let lines = asked_lines(a, x, card_inner(r.w)).len()
         if closed_rows(lines, card_most(r.h)) == lines { return false }
         hidden = true
@@ -649,12 +656,14 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         .Text { .. } => ()
         // A right click leaves the caret and what is picked alone.
         .Down { button, .. } => if button != .Left { return .Pass }
-        .Move | .Up { .. } | .Cancel => if into is .Secret { .. } || into is .Token || into is .GoogleSecret { .. } { return .Pass }
+        .Move | .Up { .. } | .Cancel => if into.is_secret() { return .Pass }
         _ => return .Pass
     }
     match into {
         .Secret { thread } => .Send(.Secret { thread: thread.clone(), ev: move ev })
         .Token => .Send(.Token { ev: move ev })
+        .Vault => .Send(.Vault { ev: move ev })
+        .Hidden { key, id } => .Send(.TreeType { key, id: id.clone(), ev: move ev })
         .GoogleSecret { thing } => .Send(.GoogleSecret { thing: thing.clone(), ev: move ev })
         .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
@@ -958,11 +967,20 @@ fn draw_scrollbar(mut v: ui.View<Msg>, x: Scrolled, right: f32 = 3.0) {
 /// The thumb of what scrolls in this stack under the name `key`.
 pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str) { if a.scroll_at(v.scope_id().child(key)) is .Some(x) { draw_scrollbar(mut v, x) } }
 
-/// A part that scrolls and has a thumb. What scrolls is `key` in `roll`.
+/// How far up what scrolls fades out over the Dock, instead of being cut through its letters.
+const FADE_H: f32 = 24.0
+/// A part that scrolls and has a thumb. What scrolls is `key` in `roll`, over `back`.
 @inline
-fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> (), back: u32 = BG) {
     v.stack("roll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad }) { mut v => body(mut v) }
+        if a.scroll_at(v.scope_id().child(key)) is .Some(x) && x.most - x.top > 1.0 {
+            v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: tone(back, 0.0), to: tone(back), vertical: true }), blocks_input: false })
+                v.rect("in", ui.Box { style: st, w: .Fill, h: px(FADE_H) })
+                v.decorative()
+            }
+        }
         bar_of(mut v, a, key)
     }
 }
@@ -988,7 +1006,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
         v.stack("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let .Some(n) = a.page(thread, w) else { return }
             let page = a.pages[n]
-            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, s, w); if a.feeds.activity == s.id { activity_drawer(a, mut v, s.id, r.w, r.h) }; return }
+            if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, s, w); return }
             // It opens at its end, before the window has said how far it is scrolled.
             let top = (match place { .Some(x) => x.top, .None => std.num.max(page.h + CHAT_PAD * 2.0 - r.h, 0.0) }) - CHAT_PAD
             let from = top - SPARE
@@ -1017,7 +1035,6 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
                     }
                 }
             }
-            if a.feeds.activity == s.id { activity_drawer(a, mut v, s.id, r.w, r.h) }
         }
         v.col("foot", ui.Box { w: px(wide), h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
             let most = card_most(r.h)

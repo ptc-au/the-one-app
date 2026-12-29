@@ -54,7 +54,9 @@ fn computer(id: str, name: str) -> Thing { Thing { id: id.clone(), kind: DEVICE,
 /// Takes every computer away, also those that wait.
 fn no_computers(mut a: App) { a.world.devices = []; a.world.things.retain({ t => t.kind != DEVICE }); a.settle() }
 /// The page of the computer that shows.
-fn device_in(a: App) -> ui.Id { page_in(a, "device") }
+/// The page of a computer, which is in Settings.
+fn device_in(a: App) -> ui.Id { part_in(a) }
+
 
 test "the demo reads as a full snapshot" {
     let a = demo_app()
@@ -281,6 +283,7 @@ test "a click on any Thing opens it" {
             "link" | "server-service" => view is .Settings && outside(a) == [address_of(t.url, a.server)]
             "repo" => view is .Diff { .. }
             "terminal" => view is .Terminal { id } && id == t.id
+            "device" => view is .Settings && a.is_on_device(t.id)
             "file" => view is .Unit { thing } && thing == t.id && (a.units[a.unit_ix(thing) ?? 0].ready || a.units[a.unit_ix(thing) ?? 0].asked)
             _ => view is .Unit { thing } && thing == t.id && a.units[a.unit_ix(thing) ?? 0].edit.text == t.toml
         }

@@ -21,7 +21,8 @@ pub const EDGE: u32 = 0x858585
 pub const HOVER: u32 = 0x151515
 pub const INK: u32 = 0x000000
 pub const BAD: u32 = 0xf2857b
-pub const GOOD: u32 = 0x7cc596
+/// All is well: a computer that is on, an agent at work, an account that is connected.
+pub const GOOD: u32 = 0x30d158
 /// "You are needed", links, and what is picked.
 pub const BLUE: u32 = 0x82b4e6
 /// A model that is kept at the top.
@@ -269,14 +270,17 @@ pub fn App.paced(a: App, dy: f32, precise: bool = false) -> f32 { if !a.is_mac &
 /// A right click opens the button's menu, and a button that is there for a menu opens `here` right under itself. Resting on
 /// it shows its name.
 fn press_reply(ev: ui.InputEvent, menu: Option<Menu>, tip: Option<(str, bool)>, here: Option<Menu> = .None) -> ui.Reply<Msg> {
-    if here is .Some(m) && ev.kind is .Down { button, .. } && button == .Left { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x, y: .Some(ev.rect.y + ev.rect.h + 4.0), ..m.clone() } }) }
-    if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Tab { .None } else { .Some(ev.rect.y + ev.rect.h + 4.0) }, ..m.clone() } }) }
+    if here is .Some(m) && ev.kind is .Down { button, .. } && button == .Left { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x, y: .Some(menu_start(m, ev.rect)), ..m.clone() } }) }
+    if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Tab { .None } else { .Some(menu_start(m, ev.rect)) }, ..m.clone() } }) }
     if tip is .Some((text, shown)) {
         if ev.kind is .Move && !shown { return .Send(.Hover { text: text.clone(), rect: ev.rect }) }
         if ev.kind is .Leave { return .Send(.Hover { text: "", rect: ev.rect }) }
     }
     .Pass
 }
+
+/// Where the menu of a button starts: under it, or for one that opens upward over it and clear of the Dock around it.
+fn menu_start(m: Menu, r: ui.Rect) -> f32 { if m.up { r.y - 14.0 } else { r.y + r.h + 4.0 } }
 
 /// The names of buttons that only have an icon, next to them.
 pub fn draw_tip(a: App, mut v: ui.View<Msg>) {
@@ -312,10 +316,13 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move ms
 }
 
 /// A button that does nothing yet, because something is still missing.
-pub fn dim_button(mut v: ui.View<Msg>, key: str, label: str) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)) })
-    v.row(key, ui.Box { style: st, w: px(button_w(mut v, label)), h: px(30.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", label, EDGE, 13.0, SANS_MEDIUM) }
+/// `why` says what, and whether that shows.
+pub fn dim_button(mut v: ui.View<Msg>, key: str, label: str, why: Option<(str, bool)> = .None) {
+    let w = button_w(mut v, label)
+    press(mut v, key, label, ui.Style { radius: 8.0, bg: .Some(tone(DIM)) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .None, { mut v => say(mut v, "t", label, EDGE, 13.0, SANS_MEDIUM) }, .None, .None, why)
 }
+/// Behind a button that does nothing yet. It is seen on the window and on a card.
+const DIM: u32 = 0x1c1c1f
 
 /// The field's own text starts this far in, and an empty one says what goes there a little after its caret.
 const FIELD_PAD: f32 = 8.0
@@ -367,9 +374,7 @@ pub fn driver_mark(driver: str) -> Mark {
 }
 
 /// The mark of any Thing. That of a computer says how it is doing.
-pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { ONLINE } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
-/// A computer that is on.
-pub const ONLINE: u32 = 0x38bdf8
+pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { GOOD } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
 
 /// The mark of a Thing: its kind, and for a file whether it is code or prose.
@@ -424,7 +429,7 @@ pub fn mark_pairs() -> Vec<(str, u32)> {
     for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "other"] { all.push(thing_mark(kind, "")) }
     for name in ["GitHub", "Browser"] { all.push(thing_mark("server-service", name)) }
     for end in ["", ".md", ".ts", ".js", ".py", ".rs", ".json"] { all.push(thing_mark("file", "x$end")) }
-    for name in ["laptop", "desktop-tower"] { for rgb in [ONLINE, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
+    for name in ["laptop", "desktop-tower"] { for rgb in [GOOD, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
     let out: Vec<(str, u32)> = []
     for m in all { if !out.contains((m.name.clone(), m.rgb)) { out.push((m.name.clone(), m.rgb)) } }
     out

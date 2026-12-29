@@ -39,7 +39,7 @@ pub fn App.asked_now(a: App, thread: str) -> Option<Approval> {
 /// with the card.
 fn App.lay_pages(mut a: App) {
     let want: Vec<(str, f32, str)> = []
-    for (group, view) in a.areas[a.at].visible() { if view is .Chat { thread } { want.push((thread.clone(), chat_w(a.rect_of(group).w), match a.asked_now(thread) { .Some(x) => x.id.clone(), .None => "" })) } }
+    for (group, view) in a.areas[a.at].visible() { if view is .Chat { thread } { want.push((thread.clone(), chat_w(a.chat_rect(group).w), match a.asked_now(thread) { .Some(x) => x.id.clone(), .None => "" })) } }
     for (group, view) in a.areas[a.at].visible() { if view is .Archived { id } { want.push((id.clone(), chat_w(a.rect_of(group).w), "")) } }
     let rev = a.rev
     a.pages.retain({ p => p.rev == rev && want.contains((p.thread.clone(), p.w, p.card.clone())) })
@@ -87,7 +87,7 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
             .Archived { id: old } => if a.old_thread(old) is .Some(_) { .Some(id.child("old").child("turns")) } else { .None }
-            .Unit { thing } => if a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines")) }
+            .Unit { thing } => if a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines")) }
             .Diff { repo } => if a.repo_ix(repo) is .Some(m) && a.repos[m].log_on && a.repos[m].past is .None { .Some(id.child("log").child("rows")) } else if a.shown_ix(repo) is .Some(n) { if a.repos[n].files_on { return if a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines")) } else { .None } }; .Some(id.child("body").child("lines").child("code").child(a.repos[n].lines_key())) } else { .None }
             _ => .None
         }
@@ -104,13 +104,14 @@ pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
         let .Some(id) = a.areas[a.at].view_id(group) else { continue }
         match view {
             .Home => out.push(id.child("home").child("roll").child("pages"))
-            .Unit { thing } => if a.is_machine(thing) { out.push(id.child("page").child("device")) } else if a.shows_detail(thing) { out.push(id.child("page").child("detail")) }
+            .Unit { thing } => if a.shows_detail(thing) { out.push(id.child("page").child("detail")) }
             .Settings => {
                 let all = id.child("settings")
                 if a.part != .Plugins { out.push(all.child("roll").child("part-${a.part.icon()}")); continue }
                 // The list and the Plugin are side by side where there is room for both.
                 for x in [all.child("roll").child("list"), all.child("roll").child("plugin"), all.child("plugins").child("picks").child("roll").child("list"), all.child("plugins").child("roll").child("plugin")] { out.push(x) }
             }
+            .Chat { thread } => if thread == a.feeds.activity && a.areas[a.at].lay_id(group) is .Some(lay) { out.push(lay.child("activity").child("at").child("roll").child("steps")) }
             .BloodUi { .. } => out.push(id.child("page").child("roll").child("tree"))
             .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
             _ => ()
@@ -133,7 +134,7 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             // A secret that is asked for is what the keyboard is for, until the person picks the message box.
             .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); let first = a.chat_ix(thread) is .Some(c) && a.chats[c].to_secret; .Some(if a.wants_secret(thread) && (first || a.keys != foot.child("composer").child("say")) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
-            .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
+            .Unit { thing } => if a.shows_preview(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .BloodUi { .. } => .Some(id.child("page"))
             .Terminal { .. } => .Some(id.child("term"))
             .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].files_on && a.repos[n].loaded && !a.repos[n].shows_page() { .Some(id.child("body").child("edit").child("text").child("lines").child("in")) } else { .None }
@@ -487,7 +488,7 @@ pub fn App.found_in(a: App, thread: str) -> Vec<Hit> {
 fn row_text(s: Thread, b: Block) -> str {
     match b.kind {
         .Fold { title, note, .. } => "$title\n$note"
-        .Label { text, .. } | .Settled { text, .. } => text.clone()
+        .Label { text, .. } | .Settled { text, .. } | .Divider { text } => text.clone()
         .Bubble { files, .. } => std.text.join([f.name.clone() for f in files], "\n")
         .Queued { i } => if i < s.queued.len() { "${s.queued[i].text}\n${s.queued[i].note}" } else { "" }
         .Helper { i } => if i < s.helpers.len() { s.helpers[i].name.clone() } else { "" }

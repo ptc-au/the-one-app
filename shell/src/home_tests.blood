@@ -285,3 +285,84 @@ test "Escape closes the App Library" {
     send(mut a, .StopHere)
     assert !a.library && a.areas[a.at].current() == .Some(ViewRef.Home)
 }
+
+test "a menu of the Dock opens over it, and never covers the icon that it is about" {
+    for (w, h) in [(1440.0f32, 900.0f32), (900.0, 500.0), (420.0, 360.0)] {
+        let a = home_app()
+        a.w = w
+        a.h = h
+        a.tend()
+        for slot in ["app-ptc/claims", "app-one/tasks"] {
+            let .Some(at) = place_of(a, dock_id(slot)) else { continue }
+            send(mut a, .OpenMenu { menu: Menu { kind: .DockApp, group: a.areas[a.at].focused, about: rest_of(slot, "app-"), workspace: YOU, x: at.x, y: .Some(menu_start(Menu { kind: .DockApp, group: 0, up: true }, at)), up: true } })
+            let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
+            assert card.h >= 60.0 && card.y >= 0.0 && card.y + card.h <= at.y - 10.0
+            send(mut a, .CloseMenu)
+        }
+    }
+}
+
+test "a widget that can't show says why in a few words, with the button that helps" {
+    let a = home_app()
+    let ask = [
+        ("Gmail", "Connect your Google account in Settings to use Gmail.", "", "Google isn't connected", "Connect")
+        ("Calendar", "Something else", "google", "Google isn't connected", "Connect")
+        ("Reminders", "macOS doesn't let one read your reminders: it's turned off on the Mac. To allow it, open System Settings > Privacy (x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders) and turn it on.", "", "Turn on Reminders in System Settings on MacBook Air", "Devices")
+        ("Calendar", "No", "mac:Calendars", "Turn on Calendar in System Settings on MacBook Air", "Devices")
+        ("Calendar", "macOS is asking on the Mac's screen whether one may read your calendars. Click Allow there, then ask again.", "", "Click Allow on MacBook Air", "Try again")
+        ("Calendar", "MacBook Air isn't connected. Run `one device` on it, then try again.", "", "MacBook Air isn't connected", "Devices")
+        ("Today", "Google said 500: Backend error. See https://developers.google.com/x for more", "", "Google said 500: Backend error", "Try again")
+    ]
+    for d in mut a.world.devices { d.os = if d.name == "MacBook Air" { "macos" } else { "linux" } }
+    for (word, problem, fix, says, label) in ask {
+        let x = a.trouble("one/x:y", "small", word, problem, fix)
+        assert x.says == says && x.label == label
+    }
+}
+
+test "the button of a widget error goes where it is put right" {
+    let a = home_app()
+    let i = a.card_ix("one/google:inbox", "large") ?? 0
+    let key = "$WIDGET_FEED${tile_key(a.feeds.widgets[i].id, a.feeds.widgets[i].size)}"
+    a.feeds.widgets[i].layout = std.json.Value.Null
+    a.heard(key, 502, "{\"error\":\"Gmail said no\",\"fix\":\"google\"}")
+    assert a.feeds.widgets[i].fix == "google"
+    let said = outline_of(a)
+    assert said.contains("Google isn't connected") && said.contains("Connect") && !said.contains("Gmail said no")
+    let x = a.trouble(a.feeds.widgets[i].id, "large", "Gmail", a.feeds.widgets[i].problem, a.feeds.widgets[i].fix)
+    send(mut a, x.msg.clone())
+    assert a.areas[a.at].current() == .Some(ViewRef.Settings) && a.part == .Accounts
+    // Once it works, nothing of that is left.
+    a.heard(key, 200, "{\"result\":{\"type\":\"text\",\"text\":\"Hi\"}}")
+    assert a.feeds.widgets[i].problem.is_empty() && a.feeds.widgets[i].fix.is_empty()
+}
+
+test "an app and a widget are in the App Library once, whichever Groups have them" {
+    let a = home_app()
+    if a.feeds.home.clone() is .Some(h) {
+        let more = h.clone()
+        for t in h.app_library { if t.id == "one/tasks" { more.app_library.push(one.core.plugins.HomeTile { group: "PTC", from_group: "PTC", ..t.clone() }) } }
+        for x in h.widgets { if x.id == "one/google:day" { more.widgets.push(one.core.plugins.HomeWidget { group: "PTC", ..x.clone() }) } }
+        assert more.app_library.len() == h.app_library.len() + 1 && more.widgets.len() == h.widgets.len() + 1
+        a.feeds.home = .Some(more)
+    }
+    send(mut a, .Library { on: true })
+    let ids: Vec<str> = []
+    for s in a.shelves() { for t in s.apps { assert !ids.contains(t.id); ids.push(t.id.clone()) } }
+    let said = outline_of(a)
+    // "Today" alone says too little beside the other widgets.
+    assert ids.contains("one/tasks") && said.split("Calendar, Today").len() == 2
+}
+
+test "the pages of every Group start at the same height" {
+    let a = home_app()
+    let tops: Vec<f32> = []
+    for group in [YOU, "Family", "PTC"] {
+        send(mut a, .PickGroup { name: group.clone() })
+        a.demo_feed()
+        let grid = home_view_id(a).child("roll").child("pages").index(0).child("page-${a.home_pages(group)[0].index}").child("grid")
+        let .Some(at) = place_of(a, grid) else { assert false; return }
+        tops.push(at.y)
+    }
+    assert tops.all({ y => y == tops[0] })
+}

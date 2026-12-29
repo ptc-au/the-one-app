@@ -230,12 +230,15 @@ test "the Branch part shows the whole branch, and Open PR once it was pushed" {
     a.repo_said(RepoSaid { repo: "/r", what: .Branch, base: "main", files: [file.clone()] })
     let shown = a.shown_ix("/r") ?? 99
     assert a.repos[shown].files.len() == 1 && a.repos[a.repo_ix("/r") ?? 0].files[0].path == "src/z.ts"
-    let pr = view_of(a).child("whole").child("pr").child("press")
+    let pr = view_of(a).child("whole").child("pr")
     let changes = RepoSaid { repo: "/r", what: .Changes, branch: "fix", remote_url: "git@github.com:me/app.git", default_branch: "main" }
     a.repo_said(changes.clone())
-    assert a.repos[a.repo_ix("/r") ?? 0].branch_on && place_of(a, pr) is .None
+    assert a.repos[a.repo_ix("/r") ?? 0].branch_on
+    provide { ui.WindowHost } { host_press(mut a, pr) }
+    assert outside(a).is_empty()
     a.repo_said(RepoSaid { has_upstream: true, ..changes.clone() })
-    assert place_of(a, pr) is .Some(_)
+    provide { ui.WindowHost } { host_press(mut a, pr) }
+    assert outside(a) == ["https://github.com/me/app/compare/main...fix?expand=1"]
     // A Core that doesn't say where the checkout came from.
     a.repo_said(RepoSaid { remote_url: "", default_branch: "", has_upstream: true, ..changes })
     assert place_of(a, pr) is .None
@@ -285,11 +288,14 @@ fn owner_app() -> App {
 test "the owner sees people and groups in Settings, and nobody else does" {
     let a = owner_app()
     send(mut a, .Section { part: .Groups })
-    let page = part_in(a)
+    let page = part_in(a).child("people")
     assert place_of(a, page.child("person-u2").child("remove")) is .Some(_) && place_of(a, page.child("person-u3")) is .None
     // Nobody takes themselves out by accident.
     assert place_of(a, page.child("person-u1")) is .Some(_) && place_of(a, page.child("person-u1").child("remove")) is .None
-    assert place_of(a, page.child("in-g1-u1")) is .Some(_)
+    // Who is in a Group is on its own page, with the way back.
+    send(mut a, .OpenGroup { name: a.world.groups[0].name.clone() })
+    assert place_of(a, page.child("in-u1")) is .Some(_) && place_of(a, page.child("person-u2")) is .None
+    send(mut a, .Section { part: .Groups })
     a.world.is_owner = false
     assert place_of(a, page.child("person-u2")) is .None
     // An older Core has no groups.

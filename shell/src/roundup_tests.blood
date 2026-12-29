@@ -156,7 +156,7 @@ test "unsaved code can be saved before another file opens or its tab closes" {
 test "a device that waits says so and shows its fingerprint, and the command to add one has a code" {
     let a = live_app()
     send(mut a, .OpenThing { id: "mac-studio" })
-    assert place_of(a, device_in(a).child("ask").child("f")) is .Some(_)
+    assert place_of(a, device_in(a).child("ask").child("in").child("f")) is .Some(_)
     // One code at a time, a new one when it ends, and what always works while there is none.
     a.todo = []
     a.now = NOW

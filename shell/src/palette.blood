@@ -378,6 +378,18 @@ fn App.is_helper(a: App, t: Thing) -> bool {
     false
 }
 
+/// How tall the list is. That is the same for every place in it, so that nothing jumps while it moves, and always enough for all of
+/// `PALETTE_ROWS` with the names of their groups.
+pub fn list_h(all: Vec<Found>) -> f32 {
+    let most: u64 = 1
+    for from in 0..std.u64.saturating_sub(all.len(), PALETTE_ROWS) + 1 {
+        let names: u64 = 0
+        for i in from..std.num.min(from + PALETTE_ROWS, all.len()) { if i == from || heads(all, i) { names += 1 } }
+        most = std.num.max(most, names)
+    }
+    std.num.max(std.num.min(rows_h(all, 0), PALETTE_ROWS.to_f32() * PALETTE_ROW + most.to_f32() * PALETTE_HEAD), PALETTE_ROW) + 12.0
+}
+
 fn App.place(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" } }
 
 /// The first of `n` rows that shows. The one that Enter runs is always in view.
@@ -403,7 +415,8 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
         .OpenTile { id, .. } => { draw_glyph(mut v, a, "mark", id, MARK_W); return }
-        .OpenPlugin { .. } => Mark { name: "git-branch" }, .PickGroup { .. } => Mark { name: "users-three-fill" }, .Section { part } => Mark { name: part.icon() }, .AskAgent { .. } => Mark { name: "robot" }
+        .OpenPlugin { id } => { if a.feeds.plugins.find({ p => p.id == id }) is .Some(p) { app_icon(mut v, a, "mark", p.icon, p.name, MARK_W) }; return }
+        .PickGroup { .. } => Mark { name: "users-three-fill" }, .Section { part } => Mark { name: part.icon() }, .AskAgent { .. } => Mark { name: "robot" }
         .GoHome => Mark { name: "home" }, .Library { .. } => Mark { name: "squares-four" }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }
         .Archive { .. } | .DeleteThing { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } => Mark { name: "pencil-simple" }
@@ -415,10 +428,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
 pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
     let all = a.found(p.query)
     let at = std.num.min(p.at, std.u64.saturating_sub(all.len(), 1))
-    let groups: u64 = 0
-    for i in 0..all.len() { if heads(all, i) { groups += 1 } }
-    // As tall for every place in the list, so that nothing jumps while it moves.
-    let height = std.num.max(std.num.min(rows_h(all, 0), PALETTE_ROWS.to_f32() * PALETTE_ROW + std.num.min(groups, 3).to_f32() * PALETTE_HEAD), PALETTE_ROW) + 12.0
+    let height = list_h(all)
     let first = p.first(all.len())
     // At the end of the list the rows fill it.
     while first > 0 && rows_h(all, first - 1) + 12.0 <= height { first -= 1 }
@@ -452,11 +462,12 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
                     for i in first..all.len() {
                         let x = all[i]
                         if i == first || heads(all, i) {
-                            if y + PALETTE_HEAD + PALETTE_ROW * 0.5 > height { break }
+                            if y + PALETTE_HEAD + PALETTE_ROW > height - 6.0 { break }
                             v.row("head-${x.group()}", ui.Box { w: .Fill, h: px(PALETTE_HEAD), align: .End, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 5.0 } }) { mut v => say(mut v, "t", x.group(), T2, 11.5, SANS_MEDIUM) }
                             y += PALETTE_HEAD
                         }
-                        if y >= height { break }
+                        // A row that doesn't fit whole waits until the list moves.
+                        if y + PALETTE_ROW > height - 6.0 { break }
                         y += PALETTE_ROW
                         let on = i == at
                         press(mut v, "row-$i", x.title, ui.Style { radius: 7.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) }, ui.Box { w: .Fill, h: px(PALETTE_ROW), gap: 11.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.Run { i })) { mut v =>

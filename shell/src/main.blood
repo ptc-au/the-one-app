@@ -547,8 +547,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             app.blood[i].h = h.to_f32() / dots
         }
 
-        for key in app.apps_due(blood.can_build()) { blood.open(mut app, key, now); changed = true }
-
         // Changes and terminals. Only the ones on screen are read or started.
         app.follow_repos(now)
         if now - folders_at >= HERE_NS {
@@ -860,7 +858,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
     let moved = false
     let seen: Vec<Scrolled> = []
     for shown in a.areas[a.at].visible() {
-        let place = a.rect_of(shown.0)
+        let place = a.chat_rect(shown.0)
         let .Some(turns) = a.scroll_id(shown.0) else { continue }
         // What was said in an archived thread starts at its end as well.
         let is_chat = shown.1 is .Chat { .. } || shown.1 is .Archived { .. }

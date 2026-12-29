@@ -440,7 +440,7 @@ pub fn draw_mentions(a: App, mut v: ui.View<Msg>) {
     let all = a.mentions(thread)
     let .Some(c) = a.chat_ix(thread) else { return }
     if all.is_empty() || !a.has_keys(group) { return }
-    let r = a.rect_of(group)
+    let r = a.chat_rect(group)
     let (x, bottom, wide) = over_composer(a, a.chats[c], r)
     let w = std.num.min(wide, 460.0)
     let h = all.len().to_f32() * PATH_ROW + 10.0

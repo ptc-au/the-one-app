@@ -161,7 +161,7 @@ pub fn draw_slashes(a: App, mut v: ui.View<Msg>) {
     let all = a.slashes(thread)
     let .Some(c) = a.chat_ix(thread) else { return }
     if all.is_empty() { return }
-    let r = a.rect_of(group)
+    let r = a.chat_rect(group)
     let (x, bottom, wide) = over_composer(a, a.chats[c], r)
     let w = std.num.min(wide, 420.0)
     let skills: u64 = 0

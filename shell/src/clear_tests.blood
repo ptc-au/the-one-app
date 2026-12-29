@@ -232,7 +232,7 @@ test "the only owner can't be taken out, and one of two can" {
     let a = owner_app()
     a.user_id = "someone"
     send(mut a, .Section { part: .Groups })
-    let first = part_in(a).child("person-u1")
+    let first = part_in(a).child("people").child("person-u1")
     assert is_shown(a, first) && !is_shown(a, first.child("remove"))
     for p in mut a.world.people { if p.id == "u2" { p.role = "owner" } }
     assert is_shown(a, first.child("remove"))

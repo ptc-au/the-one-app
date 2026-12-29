@@ -559,6 +559,25 @@ test "the wheel and the arrow keys share one list in the search" {
     assert a.palette is .Some(p) && p.first(n) == 0 && p.at < PALETTE_ROWS
 }
 
+test "the search only draws whole rows, wherever the list is" {
+    let a = live_app()
+    a.demo_feed()
+    send(mut a, .Search { on: true })
+    let list = ui.key("root").child("palette").child("mid").child("card").child("list")
+    let n = a.found("").len()
+    for step in 0..n {
+        let rows = [list.child("rows").child("row-$i") for i in 0..n]
+        rows.push(list)
+        let all = places(a, rows, draw_main)
+        let box = all[n]
+        let shown: u64 = 0
+        for i in 0..n { if all[i].w > 0.0 { shown += 1; assert all[i].y >= box.y && all[i].y + all[i].h <= box.y + box.h } }
+        // The one that Enter runs is always among them.
+        assert shown >= PALETTE_ROWS && all[step].w > 0.0
+        send(mut a, .Choose { step: 1 })
+    }
+}
+
 test "Share makes an invite for a workspace, with a link to copy" {
     let a = live_app()
     send(mut a, .Share { target: "one" })
@@ -684,13 +703,11 @@ test "what scrolls has a thumb, and the open change says its whole path" {
     let edit = b.scroll_id(b.areas[b.at].focused) ?? ui.Id.none()
     b.scrolls.push(Scrolled { id: edit, top: 0.0, most: 900.0, view: 400.0, at_end: false })
     assert place_of(b, (b.areas[b.at].view_id(b.areas[b.at].focused) ?? ui.Id.none()).child("edit").child("bar").child("thumb")) is .Some(_)
-    for (view, key) in [(ViewRef.Unit { thing: "linux-box" }, "device"), ] {
-        let c = live_app()
-        send(mut c, .Show { view: view.clone() })
-        let page = (c.areas[c.at].view_id(c.areas[c.at].focused) ?? ui.Id.none()).child("page")
-        c.scrolls.push(Scrolled { id: page.child(key), top: 0.0, most: 900.0, view: 400.0, at_end: false })
-        assert c.other_scrolls().contains(page.child(key)) && place_of(c, page.child("bar").child("thumb")) is .Some(_)
-    }
+    let c = live_app()
+    send(mut c, .OpenThing { id: "linux-box" })
+    let page = view_of(c).child("settings").child("roll")
+    c.scrolls.push(Scrolled { id: page.child("part-laptop"), top: 0.0, most: 900.0, view: 400.0, at_end: false })
+    assert place_of(c, page.child("bar").child("thumb")) is .Some(_)
 }
 
 test "the word Skip ends where the text above it does" {

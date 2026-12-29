@@ -46,28 +46,25 @@ home = {
     "pages": [{"group": g, "index": int(n), "title": t, "items": [tile(g, x) for x in items.split(" ")]} for g, n, t, items in re.findall(r'demo_page\("(\w+)", (\d), "(\w*)", "([^"]+)"\)', feeds)],
     "app_library": [tile(of, id) for id, _, _, of in APPS],
     "widgets": [{"id": id, "group": of, "name": name, "sizes": ["small", "medium", "large"], "refresh_seconds": 60} for id, name, of in WIDGETS], "faults": [], "revision": "r1"}
+if PART == "apps":  # Tasks went with its Plugin, and is still in the Dock
+    home["app_library"] = [t for t in home["app_library"] if t["id"] != "one/tasks"]
+    for t in home["dock"]: t["available"] = t["id"] != "one/tasks"
 channels = json.loads(raw("const DEMO_CHANNELS").replace("NEW", ""))["channels"]
 said_in = {c["id"]: ago(raw(f'"{c["id"]}" =>')) for c in channels}  # what each channel shows, with the steps of its agent
 plugins, secrets = json.loads(raw("const DEMO_PLUGINS")), ago(raw("const DEMO_SECRETS"))
-# An app that only says what is on its screen, so that the Shell draws it.
-SCREEN = {"apps/claims/app.blood": 'App { id: "ptc/claims", name: "Claims", icon: "receipt", kind: .Blood, entry: "apps/claims/screen.blood", worker: "", access: .Group }', "apps/claims/screen.blood": """
-@derive(std.Json)
-pub struct State { said: str = "Two to finish", note: str = "" }
-pub fn open(_init: str) -> State { State {} }
-pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
-    match event.kind {
-        .Input => s.note = event.text.clone()
-        .Press => return [UiCall { method: "send", input: "{\\"note\\":${std.json.encode<str>(s.note)}}" }]
-        .Result => s.said = "Sent"
-        .Failed => s.said = event.text.clone()
-        _ => ()
-    }
-    []
-}
-pub fn draw(s: State) -> UiNode {
-    .Col { gap: 16, pad: 24, children: [.Text { text: s.said.clone(), size: .Title }, .Input { id: "note", value: s.note.clone(), placeholder: "Note" }, .Button { id: "send", label: "Send claim", kind: .Primary }] }
-}
-"""}
+# The screen of Claims, which its code on the server draws. Nothing of it is built on this computer.
+def claims_screen(method, given):
+    if method == "ui_open": return {"said": "Two to finish", "note": "", "pin": ""}
+    state = given if method == "ui_draw" else {**given["state"]}
+    event = {} if method == "ui_draw" else given["msg"]
+    if event.get("kind") == "Input": state[event["id"]] = event["text"]
+    if event.get("kind") == "Press":
+        sends.append({"note": state["note"], "pin": state["pin"]})
+        state.update(said="Sent", pin="")
+    node = {"Col": {"gap": 16, "pad": 24, "children": [{"Text": {"text": state["said"], "size": "Title"}}, {"Input": {"id": "pin", "value": state["pin"], "placeholder": "PIN", "secret": True}},
+        {"Input": {"id": "note", "value": state["note"], "placeholder": "Note"}}, {"Button": {"id": "send", "label": "Send claim", "kind": "Primary"}}]}}
+    return node if method == "ui_draw" else {"state": state, "calls": [], "node": node}
+sends = []  # the claims that were sent from it
 icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
 def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -206,11 +203,12 @@ class Core(http.server.BaseHTTPRequestHandler):
             return self.tell({"ok": True, "owner": body["owner"], "name": body["repo"], "branch": "main", "commit": "b20f6cc918", "tree": "1f", "groups": ["PTC"]})
         if at[0] == "plugins" and at[-1] == "call":
             if body["method"] == "widget": return self.tell({"result": json.loads(raw(f'"{body["widget"]}" =>') if f'"{body["widget"]}" =>' in feeds else raw('        _ => r#"{"type"'))})
-            return self.tell({"result": {"left": 1} if body["method"] == "send" else {"ok": True}})
+            if body["method"].startswith("ui_"):
+                if body["app"] != "ptc/claims": return self.tell({"error": f"none of your groups has the Plugin {body['app']}"}, 404)
+                return self.tell({"result": claims_screen(body["method"], body["input"])})
+            return self.tell({"result": {"ok": True}})
         if path == "/api/vault/status": return self.tell(secrets)
         if path == "/api/vault/secret": return self.tell({"ok": True})
-        if path == "/api/federation": return self.tell({"user_id": "", "groups": [], "files": [
-            {"owner": "ptc", "repo": "claims", "group": "PTC", "path": path, "item_id": f"ptc/claims:{path}", "plugin_id": "apps", "content": code, "read_only": True} for path, code in SCREEN.items()], "faults": [], "revision": "r1"})
         if path == "/api/channels" and how == "POST":
             made = f"made{len(channels)}"
             channels.append({"id": made, "name": body["name"], "provider": body["provider"], "model": body.get("model", ""), "effort": "", "device": "linux-box", "status": "idle", "status_items": []})
@@ -229,7 +227,7 @@ class Core(http.server.BaseHTTPRequestHandler):
             return self.tell({"ok": True})
         self.tell({}, 404)
 
-    def is_feed(self): return any(self.path.startswith("/api/" + x) for x in ("home", "channels", "plugins", "vault", "federation", "groups/"))
+    def is_feed(self): return any(self.path.startswith("/api/" + x) for x in ("home", "channels", "plugins", "vault", "groups/"))
 
     def do_DELETE(self):
         if not self.locked(): self.feed("DELETE")
@@ -728,7 +726,7 @@ try:
     def sign_out(networks=1):
         """The button is under the networks, in Settings, Agent."""
         section(3)
-        click(1185, 337 + 36 * networks)
+        click(1113, 382 + 45 * networks)
         key("Return")
     def dark(a, b): return max(pixel(a, b)) < 12  # behind a dialog
     def no_computers():
@@ -1276,7 +1274,7 @@ try:
         check("Ctrl+, opens Settings", alone() and title() != before)
         section(3)
         shot("settings-agent")
-        click(1185, 104)
+        click(1105, 108)
         shot("usual-agent")
         key("Down", "Down", "Return")
         time.sleep(.6)
@@ -1665,27 +1663,27 @@ try:
         changes = lambda: [a for a in asks if a[0] != "GET" and not a[1].endswith("/call")]
         section(0)
         time.sleep(1)
-        click(285, 441)
+        click(300, 542)
         time.sleep(.5)
         away()
         shot("core-plugins")
-        check("Core plugins fold open", bool(find((160, 160, 160), 236, 470, 80, 16, 60)))
-        click(285, 441)
+        check("Core Plugins fold open", bool(find((160, 160, 160), 236, 570, 80, 40, 60)))
+        click(300, 542)
 
         # A pull request: how Home looks with it, beside what it changed, and then it goes in.
-        click(283, 130)
+        click(283, 340)
         time.sleep(1.5)
         away()
         shot("plugin")
-        click(1370, 195)
+        click(1230, 208)
         check("what wasn't looked at can't be merged", not changes(), changes())
-        click(1288, 195)
+        click(1143, 208)
         check("Preview asks for the branch", until(lambda: [(a[1], a[2]["branch"]) for a in changes()] == [("/api/plugins/preview", "receipt-camera")], 4), changes())
         time.sleep(2)
         away()
         shot("previewed")
         check("and shows Home with it beside the changes, without running it", line_at(719) and like(pixel(600, 330), (21, 21, 25)) and all(t["id"] != "ptc/claims:camera" for t in home["app_library"]), (pixel(719, 22), pixel(600, 330)))
-        click(651, 187)
+        click(645, 200)
         check("Merge PR merges what was looked at", until(lambda: len(merged) == 1, 4) and {k: merged[0][k] for k in ("owner", "repo", "branch", "commit", "number")} == {"owner": "ptc", "repo": "claims", "branch": "receipt-camera", "commit": "9c1e40d7ab", "number": "12"}, merged)
         got = lambda: [a for a in actions + [{"path": a[1], **a[2]} for a in changes()] if "signature" in a]
         check("and this computer signs what runs now", until(lambda: [(a["commit"], a["signer"], bool(a["signature"])) for a in got()] == [("b20f6cc918", "linux-box", True)], 5), got())
@@ -1702,17 +1700,17 @@ try:
         time.sleep(.5)
         away()
         shot("devices")
-        click(1210, 223)
-        check("a computer that waits opens to be approved", until(lambda: remembered().get("open") not in ("settings", "app:ptc/claims:camera"), 3), remembered().get("open"))
+        click(1124, 228)
+        check("a computer that waits opens in Settings to be approved", remembered().get("open") == "settings" and not find(BLUE, 480, 200, 700, 50), remembered().get("open"))
         time.sleep(1)
         shot("approve")
-        click(1096, 210)
+        click(1108, 213)
         time.sleep(1.5)
         away()
         shot("approved")
         check("and Approve signs a grant for it", bool(sent("GRANT") or sent("grant.create") or [a for a in actions if "grant" in a["action"].lower() or "approve" in a["action"].lower()]), actions[-3:])
         section(1)
-        click(1210, 316)
+        click(1110, 328)
         time.sleep(1)
         shot("connect")
         check("Connect shows a command with a code, over the page", len(sent("CODE")) == 1 and dark(300, 700), sent("CODE"))
@@ -1724,13 +1722,13 @@ try:
         away()
         shot("accounts")
         check("nothing secret is on screen or asked for", any(a[1] == "/api/vault/status" for a in asks) and not any("value" in s for s in secrets["secrets"]))
-        click(1235, 164)
+        click(1112, 168)
         time.sleep(.5)
         shot("revoke-login")
         check("Revoke asks first", not [a for a in asks if a[0] == "DELETE"])
         key("Return")
         check("and then forgets it", until(lambda: [a[2] for a in asks if a[0] == "DELETE"] == [{"site": "github.com"}], 4), asks[-3:])
-        click(1160, 164)
+        click(1025, 168)
         check("a login is made in the person's own Chrome", until(lambda: opened() == ["https://github.com"], 4), opened())
 
         # Groups.
@@ -1740,20 +1738,24 @@ try:
         shot("groups")
 
     if PART == "apps":
-        # The screen of an app that says what is on it, and the Shell draws that.
-        calls_of = lambda: [a for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]]
+        # The screen of an app is run by the server, and the Shell draws what it says.
+        calls_of = lambda: [a[2]["method"] for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]]
         dock("ptc/claims")
         check("an app opens from the Dock", is_open("app:ptc/claims"), remembered().get("open"))
         WHITE_BUTTON = (237, 237, 237)
         drawn = lambda: find(WHITE_BUTTON, 0, 150, 700, 200, 3)
-        check("it is built and drawn", until(drawn, 60))
+        check("it is drawn at once, with nothing to build", until(drawn, 5) and calls_of()[:3] == ["ui_open", "ui_draw", "ui_on"], calls_of())
         away()
         shot("app")
         at = drawn() or (0, 0)
+        click(at[0] + 60, at[1] - 103)
+        type_text("4711")
         click(at[0] + 60, at[1] - 55)
         type_text("For the taxi")
+        time.sleep(.5)
+        shot("app-secret")
         click(at[0] + 20, at[1] - 10)
-        check("a press in it reaches its Plugin, with what was typed", until(lambda: [(a[2]["app"], a[2]["method"], a[2]["input"]) for a in calls_of()] == [("ptc/claims", "send", {"note": "For the taxi"})], 5), calls_of())
+        check("a press in it reaches its code, with all that was typed", until(lambda: sends == [{"note": "For the taxi", "pin": "4711"}], 5), sends)
         time.sleep(1)
         away()
         shot("app-sent")
@@ -1762,9 +1764,12 @@ try:
         check("a page of someone else opens in the browser of the person", until(lambda: opened() == ["https://wiki.example.com/"], 4) and is_open("app:ptc/claims"), opened())
         # An app that is in no Plugin any more says so.
         dock("one/tasks")
-        time.sleep(2)
+        time.sleep(1)
         away()
         shot("app-gone")
+        at = find(WHITE_BUTTON, 500, 380, 440, 200, 3) or (0, 0)
+        click(at[0] + 20, at[1] - 10)
+        check("and leaves the Dock from there", until(lambda: edits == [("You", "SetDock", {"ids": ["ptc/claims", "one/automations", "one/google:gmail", "ptc/wiki"]})], 4), edits)
 
     if PART == "fit":
         # A terminal has the rows and columns of its pane: at once, and after each change.
@@ -1882,7 +1887,7 @@ try:
         # An invite, from the Groups in Settings.
         section(4)
         shot("groups")
-        click(445, 384)
+        click(1117, 471)
         shot("share-invite")
         button = find((35, 35, 35), 850, 400, 140, 400, 3)
         if button: click(button[0] + 20, button[1] - 10)
@@ -2409,14 +2414,14 @@ try:
         check("a pasted sign-in link signs in", until(lambda: in_settings() and bool(token()), 6) and [a["code"] for a in sent("EXCHANGE")] == ["si-42"], sent("EXCHANGE"))
 
         # A second network, from Settings. This computer remembers both, and goes from one to the other without a token.
-        NET = (470, 300)  # the first network in Settings, Agent
+        NET = (520, 337)  # the first network in Settings, Agent
         networks = lambda: [n["server"] for n in json.loads(pathlib.Path(TMP, "networks.json").read_text())]
         here, there = f"http://localhost:{core.server_port}", f"http://127.0.0.1:{core.server_port}"
         check("the server is remembered as a network", networks() == [here], networks())
         go("s1")
         section(3)
         shot("networks")
-        click(NET[0], NET[1] + 36)  # + Add network
+        click(1123, NET[1] + 45)  # Add a network
         shot("add-server")
         click(720, 493)
         type_text(there)
@@ -2437,7 +2442,7 @@ try:
         # One that ended its session asks for a token again, and the way back stays open.
         REVOKED.add(GOOD)
         section(3)
-        click(NET[0], NET[1] + 36)
+        click(NET[0], NET[1] + 45)
         time.sleep(1.5)
         shot("network-asks")
         check("a network that wants a new token asks for it", not is_in() and saved.read_text() == here, saved.read_text())
@@ -2949,7 +2954,7 @@ try:
         google.update(connected=True, email="sam@example.com")
         time.sleep(4)
         away(); shot("setup-google-connected")
-        check("once they signed in it says so, with a green dot", bool(find((124, 197, 150), 407, 125, 25, 30)))
+        check("once they signed in it says so, with a green dot", bool(find((48, 209, 88), 407, 125, 25, 30)))
 
     core.shutdown()
     core.server_close()

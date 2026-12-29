@@ -12,8 +12,6 @@ const DOCK_SIDE: f32 = 44.0
 pub const SLOT: f32 = 54.0
 /// The same on every side, and between two icons.
 const TRAY_PAD: f32 = 10.0
-/// A computer or an agent that is at work.
-pub const WORKING: u32 = 0x30d158
 
 /// The list with one of its items at another place.
 pub fn moved(all: Vec<str>, from: u64, to: u64) -> Vec<str> {
@@ -70,7 +68,7 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
             dock_slot(a, mut v, "agent", 0.0, "Agent", agent, .GoAgent, .None) { mut v => own_icon(a, mut v, "agent") }
             if a.agents_work() {
                 let ring = v.style(ui.Style { radius: 7.0, bg: .Some(tone(DOCK)) })
-                let light = v.style(ui.Style { radius: 5.0, bg: .Some(tone(WORKING)) })
+                let light = v.style(ui.Style { radius: 5.0, bg: .Some(tone(GOOD)) })
                 put(mut v, "ring", Rect { x: TRAY_PAD + DOCK_SIDE - 11.0, y: 5.0, w: 14.0, h: 14.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("light", ui.Box { style: light, w: px(10.0), h: px(10.0) }) } }
             }
             let ids = dock_ids(apps)

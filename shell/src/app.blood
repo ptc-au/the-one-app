@@ -43,6 +43,11 @@ pub enum Msg {
     AskAgent { text: str }
     /// A part of Settings, and one of its Plugins.
     Section { part: Part }
+    OpenGroup { name: str }
+    SetSecret { group: str, plugin: str, name: str }
+    SetSecretStop
+    SetSecretDone
+    Vault { ev: ui.InputEvent }
     OpenPlugin { id: str }
     ShowCore { on: bool }
     OpenCore { id: str }
@@ -111,6 +116,8 @@ pub enum Msg {
     BloodIn { key: u64, ev: ui.InputEvent }
     /// Something done in a screen that the Shell draws: `kind` is the name of a `UiEventKind`.
     TreeEvent { key: u64, kind: str, id: str, text: str = "", on: bool = false }
+    /// Typing in a field of it that only shows dots.
+    TreeType { key: u64, id: str, ev: ui.InputEvent }
     BloodReload { key: u64 }
     /// Picks a file to go with the next message, takes one away again, and puts one in that an @ names.
     Attach { thread: str }
@@ -344,7 +351,10 @@ pub enum Msg {
 }
 
 /// Which text a paste or an edit is for.
-@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str }, GoogleSecret { thing: str } }
+@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str }, GoogleSecret { thing: str }, Vault
+    /// One that only shows dots, in the screen of an app.
+    Hidden { key: u64, id: str }
+}
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
 /// A `safe` one loses nothing that can't be brought back.
@@ -636,6 +646,10 @@ pub struct App {
     dock_drag: Option<(str, f32)> = .None
     /// The part of Settings that shows.
     part: Part = .Plugins
+    /// The computer or the Group that is open in that part.
+    part_at: str = ""
+    /// The secret that is being set.
+    to_set: Option<SecretForm> = .None
     /// When Escape was last pressed while an agent worked.
     esc_at: u64 = 0
     /// What agents had written when they were stopped.
@@ -918,17 +932,19 @@ fn App.follow_computers(mut a: App) {
 }
 /// Whether a computer has the key that is kept on this one, so that nobody has to compare its fingerprint.
 pub fn App.has_this_key(a: App, m: Machine) -> bool { !a.here_print.is_empty() && lower(m.fingerprint) == lower(a.here_print) }
+/// Whether the page of a computer is on screen.
+fn App.is_on_device(a: App, id: str) -> bool { a.areas[a.at].owner == "settings" && a.part == .Devices && a.part_at == id }
 /// Goes back to what was open before this computer was started from here, once it was let in.
 fn App.follow_own(mut a: App) {
     if a.back_to.is_empty() { return }
     for t in a.world.things {
         let .Some(m) = t.machine else { continue }
         // One that is let in but not there yet only counts on its own page, where it was just approved.
-        if !a.has_this_key(m) || m.status != "active" || !(m.online || a.areas[a.at].owner == t.id) { continue }
+        if !a.has_this_key(m) || m.status != "active" || !(m.online || a.is_on_device(t.id)) { continue }
         let back = std.mem.take(mut a.back_to)
         a.starting_at = 0
         a.connecting = false
-        if a.areas[a.at].owner == t.id && a.is_item(back) { a.enter(back) }
+        if a.is_on_device(t.id) && a.is_item(back) { a.enter(back) }
         a.say_done("This computer is connected")
         return
     }
@@ -1157,7 +1173,7 @@ fn App.close_tab(mut a: App, group: u64, tab: u64) {
 }
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.to_set is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// How tall the header over a pane is.
 pub fn App.band(a: App) -> f32 { if a.areas[a.at].panes().len() > 1 { STRIP_H } else { HEAD_H } }
@@ -1172,6 +1188,21 @@ pub fn App.rects(a: App) -> Vec<(u64, Rect)> { a.areas[a.at].layout_rects(a.stag
 fn App.rect_of(a: App, group: u64) -> Rect {
     for r in a.rects() { if r.0 == group { return r.1 } }
     a.stage()
+}
+
+/// How much of a pane the Activity of its chat takes. It stands beside the chat, or in its place where both don't fit.
+pub fn App.steps_w(a: App, group: u64) -> f32 {
+    let .Some(p) = a.areas[a.at].pane(group) else { return 0.0 }
+    if !(p.shown() is .Some(view) && view is .Chat { thread } && thread == a.feeds.activity) { return 0.0 }
+    let room = a.rect_of(group).w
+    let w = std.num.clamp(room * 0.4, STEPS_LEAST, STEPS_MOST)
+    if room - w >= BESIDE_STEPS { w } else { room }
+}
+/// Where the chat of a pane is. Whatever measures a chat measures this.
+pub fn App.chat_rect(a: App, group: u64) -> Rect {
+    let r = a.rect_of(group)
+    let steps = a.steps_w(group)
+    if steps < r.w { Rect { w: r.w - steps, ..r } } else { r }
 }
 
 /// Whether there is room to split a pane this way.
@@ -1261,7 +1292,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// not the focused one before, and it keeps it.
 fn is_field_text(msg: Msg) -> bool {
     match msg {
-        .LibraryText { .. } | .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        .LibraryText { .. } | .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .Vault { .. } | .TreeType { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
         _ => false
     }
 }
@@ -1301,7 +1332,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StartFresh { thread } => a.start_fresh(thread)
         .Activity { thread, on } => a.show_activity(thread, on)
         .AskAgent { text } => { a.palette = .None; a.ask_agent(text); a.focus_box(mut cmds) }
-        .Section { part } => { a.menu = .None; a.part = part; a.go_way(.Settings) }
+        .Section { part } => { a.menu = .None; a.part = part; a.part_at = ""; a.go_way(.Settings) }
+        .OpenGroup { name } => { a.menu = .None; a.part = .Groups; a.part_at = name; a.go_way(.Settings) }
+        .SetSecret { group, plugin, name } => { a.to_set = .Some(SecretForm { group, plugin, name }); a.keys = vault_field(); cmds.focus(vault_field()) }
+        .SetSecretStop => { a.to_set = .None; a.wants_keys = true }
+        .SetSecretDone => a.set_secret()
+        .Vault { ev } => a.edit(.Vault, move ev, mut cmds)
         .OpenPlugin { id } => { a.menu = .None; a.part = .Plugins; a.pick_plugin(id); a.go_way(.Settings) }
         .ShowCore { on } => a.feeds.core_open = on
         .OpenCore { id } => a.feeds.core_at = if a.feeds.core_at == id { "" } else { id }
@@ -1403,7 +1439,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.take(.Config { thread, cwd: path }, mut cmds)
         }
         // Pressed with a key. The pointer opens it under the button, see `press_reply`.
-        .OpenHere { menu } => { let r = a.rect_of(menu.group); a.take(.OpenMenu { menu: if a.tip.is_empty() { Menu { x: r.x + r.w - PICKER_W - 4.0, ..menu } } else { Menu { x: a.tip_at.x, y: .Some(a.tip_at.y + a.tip_at.h + 4.0), ..menu } } }, mut cmds) }
+        .OpenHere { menu } => { let r = a.rect_of(menu.group); a.take(.OpenMenu { menu: if a.tip.is_empty() { Menu { x: r.x + r.w - PICKER_W - 4.0, ..menu } } else { Menu { x: a.tip_at.x, y: .Some(menu_start(menu, a.tip_at)), ..menu } } }, mut cmds) }
         .CloseMenu => { a.menu = .None; a.focus_box(mut cmds) }
         .MenuStep { step } => {
             a.menu_at = a.menu_next(step)
@@ -1459,6 +1495,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ChatFindOff { thread } => if a.chat_ix(thread) is .Some(c) { a.chats[c].find = .None; a.chats[c].pick = .None; a.chats[c].spot = ""; a.focus_box(mut cmds) }
         .BloodIn { key, ev } => a.blood_input(key, move ev)
+        .TreeType { key, id, ev } => a.edit(.Hidden { key, id }, move ev, mut cmds)
         .TreeEvent { key, kind, id, text, on } => a.tree_event(key, kind, id, text, on)
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
         .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0; a.repos[n].lines = .None } }
@@ -2189,8 +2226,21 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
         .Code { repo } => if a.repo_ix(repo) is .Some(n) { a.repos[n].file_problem = ""; f(mut a.repos[n].code) } else { .Nothing }
         .Token => { a.token_problem = ""; f(mut a.token) }
         .GoogleSecret { thing } => { let form = a.google_form(thing); a.google = GoogleForm { problem: "", ..form }; f(mut a.google.secret) }
+        .Hidden { key, id } => {
+            let .Some(i) = a.blood_ix(key) else { return .Nothing }
+            let n = match a.blood[i].hidden.find_index({ x => x.0 == id }) { .Some(n) => n, .None => { a.blood[i].hidden.push((id.clone(), Edit.of(input_value(a.blood[i].tree.clone() ?? std.json.Value.Null, id), false))); a.blood[i].hidden.len() - 1 } }
+            let was = a.blood[i].hidden[n].1.text.clone()
+            let ask = f(mut a.blood[i].hidden[n].1)
+            let text = a.blood[i].hidden[n].1.text.clone()
+            if text != was { a.tree_event(key, "Input", id, text, false) }
+            ask
+        }
+        .Vault => { let .Some(form) = a.to_set.clone() else { return .Nothing }; let ask = f(mut form.value); a.to_set = .Some(SecretForm { problem: "", ..form }); ask }
     }
 }
+
+/// Whether what is in it only shows as dots.
+pub fn Field.is_secret(f: Field) -> bool { f is .Secret { .. } || f is .Token || f is .GoogleSecret { .. } || f is .Vault || f is .Hidden { .. } }
 
 /// Types text into the box it is for, if that is still open.
 pub fn App.insert(mut a: App, into: Field, text: str) {
@@ -2220,7 +2270,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     let wide = ev.rect.w
     let typed = ev.kind is .Text { .. } || ev.kind is .Key { .. }
     let ask = match into {
-        .Toml { .. } | .Secret { .. } | .Token | .GoogleSecret { .. } => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
+        .Toml { .. } | .Secret { .. } | .Token | .GoogleSecret { .. } | .Vault | .Hidden { .. } => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
         .Code { repo } if a.types_doc(repo) => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
@@ -2229,11 +2279,11 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     if typed { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Code { repo } => a.save_code(repo) }
+        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { .. } => () }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {
-            if into is .Secret { .. } || into is .Token || into is .GoogleSecret { .. } { return }
+            if into.is_secret() { return }
             let picked = ""
             let _ = a.with_edit(into) { mut e => picked = e.selection(); if ask == .Cut { e.insert("") }; .Nothing }
             a.todo.push(.CopyText { text: picked })

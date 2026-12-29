@@ -28,10 +28,10 @@ test "an app opens in a pane, and its screen is drawn from what it returns" {
     assert a.blood.len() == 1 && a.areas[a.at].current() == .Some(ViewRef.BloodUi { key })
 }
 
-test "a press, a switch and what is typed go to the program of the screen" {
-    let (a, key) = screen_app()
-    a.link = .Live
-    a.todo = []
+test "a press, a switch and what is typed go to the program of the screen of a Thing" {
+    let (a, key) = blood_app()
+    a.blood[0].stage = .Running
+    a.blood[0].tree = .Some(demo_screen("ptc/claims"))
     send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
     send(mut a, .TreeEvent { key, kind: "Toggle", id: "mfb", on: false })
     send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Say \"hi\"" })
@@ -63,15 +63,117 @@ test "a tree that is too deep or no tree at all doesn't take the Shell down" {
     }
 }
 
-fn claims_file(path: str, content: str) -> one.core.federation.MatchedFile { one.core.federation.MatchedFile { owner: "ptc", repo: "claims", group: "PTC", path: path.clone(), item_id: "ptc/claims:$path", plugin_id: "apps", content: content.clone(), read_only: true } }
+/// The Claims app, opened with a server that still has to answer.
+fn hosted_app() -> (App, u64) {
+    let a = claims_app()
+    a.todo = []
+    send(mut a, .OpenTile { id: "ptc/claims" })
+    a.feeds_due()
+    let key = a.blood[0].key
+    (move a, key)
+}
+/// What the server was asked for the screens of apps, as the method and the whole question.
+fn screen_asks(mut a: App) -> Vec<(str, Fetch)> {
+    let out: Vec<(str, Fetch)> = []
+    for job in std.mem.take(mut a.todo) { if job is .Fetch { ask } && ask.key.starts_with(SCREEN) { out.push((ask.key.split("/")[2].clone(), ask.clone())) } }
+    out
+}
+const NOTE_SCREEN: str = "{\"Col\":{\"children\":[{\"Text\":{\"text\":\"Draft claim\"}},{\"Input\":{\"id\":\"note\",\"value\":\"\"}},{\"Input\":{\"id\":\"pin\",\"placeholder\":\"PIN\",\"secret\":true}}]}}"
 
-test "the code of an app comes from the Plugin that has it, by its full id" {
-    let files: Vec<one.core.federation.MatchedFile> = [
-        claims_file("apps/claims.blood", "App { id: \"claims\", name: \"Claims\", icon: \"receipt\", entry: \"apps/claims/page.blood\" }"), claims_file("apps/claims/page.blood", "pub fn view() -> UiNode { .Spacer }")
-        claims_file("apps/more/app.blood", "App { id: \"more\", name: \"More\", icon: \"\", entry: \"apps/more/page.blood\" }"), claims_file("apps/site.blood", "App { id: \"site\", name: \"Site\", kind: .Url, url: \"https://a.example/\" }")
-    ]
-    assert app_code(files, "ptc/claims") is .Ok(code) && is_drawn_here(code)
-    assert app_code(files, "ptc/claims:more") is .Err(why) && why.contains("has no apps/more/page.blood")
-    assert app_code(files, "ptc/claims:site") is .Err(web) && web.contains("only opens on the web")
-    assert app_code(files, "claims") is .Err(_) && app_code([], "ptc/claims") is .Err(gone) && gone.contains("isn't in any of your Plugins")
+test "an app is opened, drawn and run by the server, with nothing to build here" {
+    let (a, key) = hosted_app()
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && asks[0].0 == "ui_open" && asks[0].1.path == "/api/plugins/ptc/claims/call" && asks[0].1.slow
+    assert asks[0].1.body == "{\"app\":\"ptc/claims\",\"method\":\"ui_open\",\"input\":{}}"
+    // It is asked once, however often the Shell looks.
+    a.feeds_due()
+    assert screen_asks(mut a).is_empty() && outline_of(a).contains("Loading")
+    a.heard(asks[0].1.key, 200, "{\"result\":{\"n\":1}}")
+    let draw = screen_asks(mut a)
+    assert draw.len() == 1 && draw[0].0 == "ui_draw" && draw[0].1.body.contains("\"input\":{\"n\":1}")
+    a.heard(draw[0].1.key, 200, "{\"result\":$NOTE_SCREEN}")
+    assert a.blood[0].stage == .Running && outline_of(a).contains("Draft claim")
+    // Then its code hears that it opened, with the state that it gave.
+    let on = screen_asks(mut a)
+    assert on.len() == 1 && on[0].0 == "ui_on" && on[0].1.body.contains("\"state\":{\"n\":1}") && on[0].1.body.contains("\"kind\":\"Open\"")
+    a.heard(on[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":{\"Text\":{\"text\":\"Three receipts\"}}}}")
+    assert outline_of(a).contains("Three receipts") && a.blood[0].state == "{\"n\":2}" && screen_asks(mut a).is_empty()
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    let press = screen_asks(mut a)
+    assert press.len() == 1 && press[0].1.body.contains("\"state\":{\"n\":2}") && press[0].1.body.contains("\"id\":\"send\"")
+}
+
+/// The same app with its screen there and nothing left to hear.
+fn drawn_app() -> (App, u64) {
+    let (a, key) = hosted_app()
+    for said in ["{\"n\":1}", NOTE_SCREEN.clone(), "{\"state\":{\"n\":1},\"calls\":[],\"node\":$NOTE_SCREEN}"] {
+        for x in screen_asks(mut a) { a.heard(x.1.key, 200, "{\"result\":$said}") }
+    }
+    a.todo = []
+    (move a, key)
+}
+
+test "events go to the server one after the other, and of what is typed only the last" {
+    let (a, key) = drawn_app()
+    for text in ["T", "Ta", "Taxi"] { send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: text.clone() }) }
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    let first = screen_asks(mut a)
+    assert first.len() == 1 && first[0].1.body.contains("\"text\":\"T\"") && a.blood[0].queue.len() == 2
+    // Its answer is older than what stands in the field.
+    a.heard(first[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$NOTE_SCREEN}}")
+    assert a.blood[0].typed == [("note", "Taxi")]
+    let second = screen_asks(mut a)
+    assert second.len() == 1 && second[0].1.body.contains("\"text\":\"Taxi\"") && second[0].1.body.contains("\"state\":{\"n\":2}")
+    a.heard(second[0].1.key, 200, "{\"result\":{\"state\":{\"n\":3},\"calls\":[],\"node\":$NOTE_SCREEN}}")
+    assert a.blood[0].typed.is_empty() && screen_asks(mut a)[0].1.body.contains("\"id\":\"send\"")
+}
+
+test "an app that can't open says why and tries again, and late answers count for nothing" {
+    let (a, key) = hosted_app()
+    let old = screen_asks(mut a)
+    a.heard(old[0].1.key, 503, "{\"error\":\"ptc/claims doesn't run: its key is missing\"}")
+    assert a.blood[0].stage == .Stopped && outline_of(a).contains("its key is missing") && outline_of(a).contains("Try again")
+    send(mut a, .BloodReload { key })
+    a.feeds_due()
+    let again = screen_asks(mut a)
+    assert again.len() == 1 && again[0].0 == "ui_open" && again[0].1.key != old[0].1.key
+    a.heard(old[0].1.key, 200, "{\"result\":{\"n\":9}}")
+    assert a.blood[0].state.is_empty() && screen_asks(mut a).is_empty()
+    // What goes wrong in one that shows takes nothing away.
+    let (b, k) = drawn_app()
+    send(mut b, .TreeEvent { key: k, kind: "Press", id: "send" })
+    let press = screen_asks(mut b)
+    b.heard(press[0].1.key, 400, "{\"error\":\"Add a receipt first.\"}")
+    assert outline_of(b).contains("Draft claim") && b.notice == "Add a receipt first." && b.blood[0].stage == .Running
+}
+
+test "a secret of an app shows as dots, goes to its code, and can't be copied" {
+    let (a, key) = drawn_app()
+    for ch in ["4", "7", "1", "1"] { send(mut a, .TreeType { key, id: "pin", ev: on_page(.Text { text: ch.clone() }, 0.0) }) }
+    let asks = screen_asks(mut a)
+    assert asks.len() == 1 && a.blood[0].queue.len() == 1 && a.blood[0].queue[0].contains("\"text\":\"4711\"")
+    let said = outline_of(a)
+    assert said.contains("••••") && !said.contains("4711")
+    a.todo = []
+    send(mut a, .TreeType { key, id: "pin", ev: on_page(.Key { key: .Char { ch: 'a' }, repeat: false }, 0.0, ui.Mods { cmd: true }) })
+    send(mut a, .TreeType { key, id: "pin", ev: on_page(.Key { key: .Char { ch: 'c' }, repeat: false }, 0.0, ui.Mods { cmd: true }) })
+    assert !a.todo.any({ job => job is .CopyText { .. } })
+    // Once its code took it and emptied the field, the dots go.
+    let next = asks[0].1.key.clone()
+    for _ in 0..2 { a.heard(next, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$NOTE_SCREEN}}") }
+    assert a.blood[0].hidden[0].1.text.is_empty() && !outline_of(a).contains("••••")
+}
+
+test "an app whose Plugin went can leave the Dock right there" {
+    let (a, _) = hosted_app()
+    let asks = screen_asks(mut a)
+    a.heard(asks[0].1.key, 404, "{\"error\":\"none of your groups has the Plugin ptc/claims\"}")
+    if a.feeds.home.clone() is .Some(h) {
+        let one = [t.clone() for t in h.app_library if t.id == "ptc/claims"][0].clone()
+        a.feeds.home = .Some(one.core.plugins.HomePayload { app_library: [t.clone() for t in h.app_library if t.id != "ptc/claims"], dock: [one.core.plugins.HomeTile { group: YOU, available: false, ..one }], ..h })
+    }
+    let said = outline_of(a)
+    assert said.contains("Claims isn't in any of your Plugins any more.") && said.contains("Remove from Dock") && !said.contains("Try again")
+    provide { ui.WindowHost } { host_press(mut a, view_of(a).child("page").child("wait").child("forget")) }
+    assert a.dock_tiles().is_empty() && !outline_of(a).contains("Remove from Dock")
 }
