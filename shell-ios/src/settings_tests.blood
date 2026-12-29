@@ -517,3 +517,19 @@ test "a token that the server refuses asks to sign in, and nothing goes out over
     }
     for (server, safe) in [("https://a.b", true), ("http://localhost:1", true), ("http://127.0.0.1", true), ("http://127.0.0.1@evil.com", false), ("http://localhost.evil.com", false), ("http://10.0.0.1", false)] { assert safe_for_secrets(server) == safe }
 }
+
+test "Sign out ends well above the home indicator" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] { for scale in ["1.0", "2.0"] {
+            let t = Host.settings()
+            assert t.world("{\"host\":{\"text_scale\":$scale,\"full_h\":760,\"home_h\":34}}")
+            t.sized(w, 760)
+            t.send(ui.engine.EV_MOVE, 195 * 16, 400 * 16, "")
+            for _ in 0..20 { t.send(ui.engine.EV_SCROLL, 0, -200 * 16, "") }
+            t.moving(EV_LIFT, 0, 0)
+            for _ in 0..60 { t.wait(16) }
+            let out = t.place("Sign out")
+            if out.3 < TOUCH || out.1 + out.3 > 760.0 - 34.0 - 24.0 + 0.6 { dbg("$w $scale: ${out.1} ${out.3}"); assert false }
+        } }
+    }
+}

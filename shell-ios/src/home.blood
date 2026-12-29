@@ -11,7 +11,7 @@ const COLUMNS: u64 = 4
 const APP_ICON: f32 = 60.0
 /// Left and right of the icons and widgets. The tray of the Dock stands out past them, so that its icons are under theirs.
 const HOME_SIDE: f32 = 24.0
-const HOME_PAD: f32 = 13.0
+const HOME_PAD: f32 = 14.0
 const HOME_ROUND: f32 = 22.0
 /// From this text size on every widget is as wide as the page.
 const WIDE_TEXT: f32 = 1.4

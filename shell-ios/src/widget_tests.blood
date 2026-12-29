@@ -333,3 +333,17 @@ test "a small widget is a square, and widgets, icons and the Dock end at the sam
         }
     }
 }
+
+test "the button of a widget that couldn't load is as far from its left edge as from its bottom" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] {
+            let t = Host.ready("", home_with("one/google:calendar", "Up next", "small"))
+            t.sized(w, 760)
+            t.refuses("face/You/one/google:calendar/small", "The Mac is asleep")
+            t.frame()
+            let (card, pills) = (t.card_at(), t.filled(FILL2, 15.0))
+            assert pills.len() == 1 && std.f32.abs(pills[0].0 - card.0 - HOME_PAD) < 0.6 && std.f32.abs(card.1 + card.3 - pills[0].1 - pills[0].3 - HOME_PAD) < 0.6
+            assert t.place("Retry").3 >= TOUCH
+        }
+    }
+}

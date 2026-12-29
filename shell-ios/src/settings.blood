@@ -10,7 +10,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         v.spacer("top", px(1.0), px(8.0))
         if !away {
             v.col("me", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => profile(a, mut v, w - CARD * 2.0) }
-            v.spacer("gap-me", px(1.0), px(24.0))
+            v.spacer("gap-me", px(1.0), px(16.0))
             v.col("parts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
                 let w = w - CARD * 2.0
                 let bad = a.world.plugins.any({ p => !p.faults.is_empty() })
@@ -25,7 +25,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
                 rule_in(mut v, "r4", TILE_LEAD)
                 part_row(mut v, "Groups", "", T2, w, .Groups)
             }
-            v.spacer("gap0", px(1.0), px(24.0))
+            v.spacer("gap0", px(1.0), px(16.0))
         }
         v.col("account", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             let w = w - CARD * 2.0
@@ -38,14 +38,14 @@ fn settings(a: App, mut v: ui.View<Msg>) {
             if !away && a.link != .Live { rule(mut v, "r3", FILL); card_row(mut v, "again", "Reconnect", .Reconnect) }
         }
         if a.many_networks() { networks_card(a, mut v, w) }
-        v.spacer("gap1", px(1.0), px(24.0))
+        v.spacer("gap1", px(1.0), px(16.0))
         v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
             rule(mut v, "r", FILL)
             detail(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
         }
         if !a.token || a.server.is_empty() { return }
-        v.spacer("gap2", px(1.0), px(24.0))
+        v.spacer("gap2", px(1.0), px(16.0))
         v.col("out", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "out", "Sign out", .SignOut, BAD) }
     }
 }

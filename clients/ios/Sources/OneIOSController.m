@@ -124,9 +124,35 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
 }
 @end
 
-/// A message while it is typed. Blood draws the box around it.
+/// The bar over a keyboard without a key that puts it away: Done at its end, and Clear at its start when there is a `clear`.
+static UIToolbar *keyboardBar(id target, SEL done, SEL clear) {
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray array];
+    if (clear) [items addObject:[[UIBarButtonItem alloc] initWithTitle:@"Clear" style:UIBarButtonItemStylePlain target:target action:clear]];
+    [items addObject:[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil]];
+    [items addObject:[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:target action:done]];
+    bar.items = items;
+    [bar sizeToFit];
+    return bar;
+}
+
+/// Holds the fields that iOS draws and cuts them off at its edges, so that one in an app's screen scrolls under the bar at the top like the
+/// rest of the page. Only the fields themselves take touches.
+@interface FieldsView : UIView
+@end
+
+@implementation FieldsView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+@end
+
+/// A message while it is typed, or a field of an app for more than one line. Blood draws the box around it.
 @interface DraftView : UITextView
 @property(nonatomic, copy) void (^onSend)(void);
+/// Whether there is a Done over the keyboard. Return starts a new line, and unlike a message a field of an app has no other way out.
+@property(nonatomic) BOOL hasDone;
 @end
 
 @implementation DraftView
@@ -154,6 +180,12 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
     return @[send];
 }
 - (void)sendNow { if (self.onSend) self.onSend(); }
+- (void)setHasDone:(BOOL)hasDone {
+    if (_hasDone == hasDone) return;
+    _hasDone = hasDone;
+    self.inputAccessoryView = hasDone ? keyboardBar(self, @selector(resignFirstResponder), NULL) : nil;
+    [self reloadInputViews];
+}
 @end
 
 /// The same for a name, a search or a secret, which are one line.
@@ -227,16 +259,6 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
     if (_days && !self.text.length) [self dayPicked];
     [self resignFirstResponder];
 }
-/// The bar over a keyboard that has no Return.
-- (UIToolbar *)barWithClear:(BOOL)clear {
-    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
-    UIBarButtonItem *gap = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
-    UIBarButtonItem *none = [[UIBarButtonItem alloc] initWithTitle:@"Clear" style:UIBarButtonItemStylePlain target:self action:@selector(clearDay)];
-    bar.items = clear ? @[none, gap, done] : @[gap, done];
-    [bar sizeToFit];
-    return bar;
-}
 /// Sets it up for "line", "name", "person", "email", "search", "url", "secret", "number", "decimal" or "date".
 - (void)take:(NSString *)kind {
     BOOL number = [kind isEqual:@"number"], date = [kind isEqual:@"date"];
@@ -249,7 +271,7 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
         [_days addTarget:self action:@selector(dayPicked) forControlEvents:UIControlEventValueChanged];
     }
     self.inputView = _days;
-    self.inputAccessoryView = number || _decimal || date ? [self barWithClear:date] : nil;
+    self.inputAccessoryView = number || _decimal || date ? keyboardBar(self, @selector(finish), date ? @selector(clearDay) : NULL) : nil;
     // A day is picked and not typed, so there is no caret.
     self.tintColor = date ? UIColor.clearColor : grey(0xed);
     BOOL secret = [kind isEqual:@"secret"], search = [kind isEqual:@"search"], name = [kind isEqual:@"name"], person = [kind isEqual:@"person"], email = [kind isEqual:@"email"], url = [kind isEqual:@"url"];
@@ -395,6 +417,8 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     ShieldView *_shield;
     /// Where in a page this is, at the right edge while it scrolls.
     UIView *_thumb;
+    /// What all of those are in.
+    FieldsView *_fields;
     DraftView *_draft;
     LineField *_line;
     /// For a secret, and there only while one is typed. iOS goes on offering passwords in a field that once held one, so `_line` never does.
@@ -450,9 +474,12 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     _shield = [[ShieldView alloc] initWithFrame:self.view.bounds];
     _shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view insertSubview:_shield aboveSubview:_surface];
+    _fields = [[FieldsView alloc] initWithFrame:self.view.bounds];
+    _fields.clipsToBounds = YES;
+    [self.view addSubview:_fields];
     _draft = [[DraftView alloc] initWithFrame:CGRectZero];
     _draft.delegate = self;
-    [self.view addSubview:_draft];
+    [_fields addSubview:_draft];
     _line = [self addLine];
     _thumb = [[UIView alloc] initWithFrame:CGRectZero];
     _thumb.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
@@ -1139,7 +1166,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     line.delegate = self;
     line.font = [self fieldFont];
     [line addTarget:self action:@selector(sendDraft) forControlEvents:UIControlEventEditingChanged];
-    [self.view addSubview:line];
+    [_fields addSubview:line];
     return line;
 }
 
@@ -1172,8 +1199,14 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     LineField *line = [kind isEqual:@"text"] ? nil : [kind isEqual:@"secret"] ? _secret : _line;
     UIView<UITextInput> *view = line ?: _draft;
     CGRect frame = CGRectMake([field[@"x"] doubleValue], [field[@"y"] doubleValue], [field[@"w"] doubleValue], [field[@"h"] doubleValue]);
-    frame = [self.view convertRect:frame fromView:_surface];
+    // A field of an app only shows in the part of the page that scrolls, and any other one on the whole screen.
+    NSDictionary *page = [field[@"page"] isKindOfClass:NSDictionary.class] ? field[@"page"] : nil;
+    CGRect room = self.view.bounds;
+    if (page) room = [self.view convertRect:CGRectMake(0, [page[@"y"] doubleValue], _surface.bounds.size.width, [page[@"h"] doubleValue]) fromView:_surface];
+    if (!CGRectEqualToRect(_fields.frame, room)) _fields.frame = room;
+    frame = [_fields convertRect:frame fromView:_surface];
     if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+    if (!line) _draft.hasDone = page != nil;
     int32_t fieldID = [field[@"id"] intValue];
     if (fieldID != _draftID) {
         BOOL opening = !_draftID || view != _typing;
@@ -1221,6 +1254,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     return ![field isKindOfClass:LineField.class] || !((LineField *)field).picksDay;
 }
 
+/// Blood knows whether Return does something in this field or only puts the keyboard away; see `App.submit_field`.
 - (BOOL)textFieldShouldReturn:(UITextField *)field { (void)field; [self sendKey:UI_KEY_ENTER]; return NO; }
 
 /// The keyboard went away by itself, such as with its own hide key.

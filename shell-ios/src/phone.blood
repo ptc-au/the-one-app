@@ -122,9 +122,9 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     let ev = ev.clone()
     // How fast a page coasts, in points per second. Blood would take it for a sideways scroll.
     let speed = if coasts { ev.a.to_f32() } else { 0.0 }
-    // A finger that pulls the conversation down puts the keyboard away, as in Messages, and so does one that pulls what a search found. The
-    // one that pulled the search open is still on its way then, and `spent`.
-    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && (p.on_chat() || (p.app.typing == .Search && !p.spent) || (p.app.tight() && p.scrolled_to() < 1.0)) { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
+    // A finger that pulls the conversation down puts the keyboard away, as in Messages, and so does one that pulls the screen of an app or what
+    // a search found. The one that pulled the search open is still on its way then, and `spent`.
+    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && (p.on_chat() || p.app.typing == .Input || (p.app.typing == .Search && !p.spent) || (p.app.tight() && p.scrolled_to() < 1.0)) { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
     if ev.kind == ui.engine.EV_SCROLL { ev.a = 0; ev.b = p.unpulled(ev.b, coasts) }
     let from = p.scrolled_to()
     if ev.kind == EV_TOP { p.app.unpull(); p.rising = true; p.rise_ns = ev.t_ns; p.app.follow = false }
@@ -710,7 +710,8 @@ pub fn phone_take_url(handle: u64, mut out: [u8]) -> u64 {
 
 /// Where the host's text view goes while something is typed: `{"id":1,"kind":"text","label":"..","x":..,"y":..,"w":..,"h":..}`
 /// in points, or 0. `kind` is "text" for many lines, "line", "person" and "email" for your own, "url", "search", "secret", "number", "decimal" or "date", which is typed as 2026-12-24. With a new `id` it takes its text
-/// from `phone_draft`. It sends all of its text back in EV_COMMIT, with the `id` in `a` and the height it wants, in
+/// from `phone_draft`. A field of an app's screen also has `"page":{"y":..,"h":..}`, the part of the page that it scrolls in: it must not show
+/// outside of that, and needs a way to put the keyboard away. The host sends all of its text back in EV_COMMIT, with the `id` in `a` and the height it wants, in
 /// sixteenths of a point, in `b`.
 pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
@@ -718,7 +719,8 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     if p.field_open && p.calm == 0 {
         let (input, hint) = p.app.input_now()
         let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Value => ("secret", VALUE.clone()), .ClientId => ("url", CLIENT_ID.clone()), .ClientSecret => ("secret", CLIENT_SECRET.clone()), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.sheet == .Select { "Search" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (input, hint), .Server => ("url", ADDRESS.clone()), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
-        if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
+        let page = if p.app.typing == .Input && p.talk() is .Some(i) { let r = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]; ",\"page\":{\"y\":${r.y},\"h\":${r.h}}" } else { "" }
+        if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}$page}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
     n

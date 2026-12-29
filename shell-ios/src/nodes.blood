@@ -148,11 +148,18 @@ fn App.screen_event(mut a: App, kind: str, id: str, text: str, on: bool) {
 
 const TYPED: str = "{\"kind\":\"Input\""
 
-/// Return in a field, which an app hears as a press of that field. The keyboard stays for the next thing, until the field goes.
+/// Return in a field. In a form with more fields it only puts the keyboard away, so that nothing is saved halfway. In a field on its own,
+/// such as a search or a new task, the app hears it as a press of that field. The keyboard then stays for the next one, until Return is
+/// pressed with nothing typed or the field goes.
 fn App.submit_field(mut a: App) {
-    let id = match a.screen { .Some(s) => s.field.clone(), .None => return }
+    let fields: Vec<(str, str)> = []
+    let (id, more) = match a.screen {
+        .Some(s) => { if s.node is .Some(tree) { fields_in(tree, mut fields) }; (s.field.clone(), !s.typed_in(s.field).trim().is_empty()) }
+        .None => return
+    }
+    if fields.len() > 1 { a.typing = .Nothing; return }
     a.screen_event("Press", id, "", false)
-    a.typing = .Input
+    if more { a.typing = .Input }
 }
 
 /// Of what is typed in one field, only the last goes to an app that is still busy.
@@ -288,7 +295,7 @@ fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
     std.num.min(match kind {
         "Text" => { let (size, face) = size_of(text_at(x, "size")); v.measure_text(text_at(x, "text"), font(v, size, face)) + 1.0 }
         "Badge" => v.measure_text(text_at(x, "text"), font(v, 13.0, ui.FACE_MEDIUM)) + 20.0
-        "Button" => v.measure_text(text_at(x, "label"), font(v, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM)) + 34.0
+        "Button" => std.num.max(button_w(mut v, text_at(x, "label")), TOUCH)
         "FilePicker" => icon_button_w(mut v, text_at(x, "label"), UPLOADING)
         "Link" => icon_button_w(mut v, text_at(x, "label"), OPENING)
         "Icon" => 22.0, "Spacer" => 0.0, "Divider" => 1.0
@@ -318,12 +325,23 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
             let .Some(rows) = x.get_first_view("children") else { return }
             let inner = room - pad * 2.0
-            let widths = row_widths(mut v, rows, inner, gap)
-            v.row("row", ui.Box { w: px(room), h: .Hug, gap, pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Center) }) { mut v =>
-                for i in 0..rows.len() {
-                    let .Some(child) = rows.at_view(i) else { continue }
-                    if opened(child).0 == "Spacer" { v.space(); continue }
-                    v.col_ix(i, ui.Box { w: px(widths[i]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[i], depth + 1, mut left, listed) }
+            let wants: Vec<(f32, bool)> = []
+            for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { wants.push((node_w(mut v, child, inner), is_button(opened(child).0))) } else { wants.push((0.0, false)) } }
+            let lines = row_lines(wants, inner, gap)
+            v.col("row", ui.Box { w: px(room), h: .Hug, gap, pad: ui.Insets.all(pad) }) { mut v =>
+                let spaced = false
+                for n in 0..lines.len() {
+                    let line = lines[n].clone()
+                    let widths = row_widths([wants[i] for i in line], inner, gap)
+                    // What a Spacer puts at the end stays there on the next line.
+                    let justify: ui.Justify = if spaced { .End } else { .Start }
+                    v.row_ix(n, ui.Box { w: px(inner), h: .Hug, gap, justify, align: align_of(text_at(x, "align"), .Center) }) { mut v =>
+                        for k in 0..line.len() {
+                            let .Some(child) = rows.at_view(line[k]) else { continue }
+                            if opened(child).0 == "Spacer" { v.space(); spaced = true; continue }
+                            v.col_ix(line[k], ui.Box { w: px(widths[k]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[k], depth + 1, mut left, listed) }
+                        }
+                    }
                 }
             }
         }
@@ -333,7 +351,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let st = v.style(ui.Style { radius: 12.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(FILL2)) })
             v.row("badge", ui.Box { style: st, w: .Hug, h: tall(v, 24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => line(mut v, "t", text_at(x, "text"), room - 18.0, if rgb == T1 { T2 } else { rgb }, 13.0, ui.FACE_MEDIUM) }
         }
-        "Button" | "FilePicker" | "Link" => { let w = std.num.max(node_w(mut v, node, room), TOUCH); button_node(a, mut v, s, kind, x, w, room) }
+        "Button" | "FilePicker" | "Link" => { let w = std.num.max(node_w(mut v, node, room), std.num.min(TOUCH, room)); button_node(a, mut v, s, kind, x, w, room) }
         "Select" => select_node(mut v, s, x, room)
         "Image" => image_node(a, mut v, x, room)
         "Input" => input_node(a, mut v, s, x, room)
@@ -364,17 +382,32 @@ const RING: f32 = 24.0
 /// How far the words after the ring stand in, and what is under them.
 const RING_LEAD: f32 = 36.0
 
+/// How wide each tab is, and how much smaller its label gets, for labels this wide in `room`. They are all the same width while every label
+/// fits that. Otherwise each is as wide as its label needs, and only when that is too much do the labels shrink.
+fn tab_widths(labels: Vec<f32>, room: f32) -> (Vec<f32>, f32) {
+    let n = labels.len().to_f32()
+    if !labels.any({ x => x + TAB_AIR > room / n }) { return ([room / n for _ in labels], 1.0) }
+    let sum: f32 = 0.0
+    for x in labels { sum += x }
+    let scale = std.num.clamp((room - TAB_AIR * n) / sum, 0.75, 1.0)
+    let least = std.num.min(TOUCH, room / n)
+    let wants = [std.num.max(x * scale + TAB_AIR, least) for x in labels]
+    let all: f32 = 0.0
+    for x in wants { all += x }
+    if all <= room { return ([x + (room - all) / n for x in wants], scale) }
+    // Everything over what a finger needs gives way in the same measure.
+    let give = (room - least * n) / (all - least * n)
+    ([least + (x - least) * give for x in wants], scale)
+}
+
 /// A segmented control, as on the iPhone. What takes the tap is higher than what shows.
 fn tabs_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let items = each(x, "items", |t| (text_at(t, "id"), text_at(t, "label")))
     if items.is_empty() { return }
     let (now, z) = (text_at(x, "selected"), std.num.clamp(zoom(v), 1.0, BAR_MOST))
-    let (each_w, high) = ((w - TABS_PAD * 2.0) / items.len().to_f32(), TABS_H * z)
-    // All of them get smaller when one doesn't fit, so that they stay alike.
-    let size = up_to(v, 14.0, BAR_MOST)
-    let (longest, room): (f32, f32) = (1.0, each_w - 6.0)
-    for t in items { longest = std.num.max(longest, v.measure_text(t.1, font(v, size, ui.FACE_SEMIBOLD)) + 1.0) }
-    if longest > room { size *= std.num.max(room / longest, 0.75) }
+    let (high, full) = (TABS_H * z, up_to(v, 14.0, BAR_MOST))
+    let (widths, scale) = tab_widths([v.measure_text(t.1, font(v, full, ui.FACE_SEMIBOLD)) + 1.0 for t in items], w - TABS_PAD * 2.0)
+    let size = full * scale
     v.stack("tabs", ui.Box { w: px(w), h: px(std.num.max(high, TOUCH)) }) { mut v =>
         v.row("under", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
@@ -385,12 +418,12 @@ fn tabs_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
             for i in 0..items.len() {
                 let (id, label) = items[i].clone()
                 let on = id == now
-                v.stack_ix(i, ui.Box { w: px(each_w), h: .Fill }) { mut v =>
+                v.stack_ix(i, ui.Box { w: px(widths[i]), h: .Fill }) { mut v =>
                     press(mut v, label, ui.Style {}, if on { ui.SELECTED } else { 0u8 }, .Press { id: id.clone() })
                     v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                         v.decorative()
                         let pill = v.style(ui.Style { radius: 8.0, bg: .Some(tone(TAB_ON, if on { 1.0 } else { 0.0 })) })
-                        v.row("pill", ui.Box { style: pill, w: .Fill, h: px(high - TABS_PAD * 2.0), align: .Center, justify: .Center }) { mut v => line(mut v, "t", label, room, if on { 0xffffff } else { TAB_OFF }, size, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }
+                        v.row("pill", ui.Box { style: pill, w: .Fill, h: px(high - TABS_PAD * 2.0), align: .Center, justify: .Center }) { mut v => line(mut v, "t", label, widths[i] - TAB_AIR + 1.0, if on { 0xffffff } else { TAB_OFF }, size, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }
                     }
                 }
             }
@@ -399,6 +432,8 @@ fn tabs_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
 }
 const TABS_H: f32 = 36.0
 const TABS_PAD: f32 = 3.0
+/// The least room beside the label of a tab, both sides together.
+const TAB_AIR: f32 = 10.0
 const TABS_BG: u32 = 0x1C1C1E
 const TAB_ON: u32 = 0x3A3A3C
 pub const TAB_OFF: u32 = 0x8E8E93
@@ -410,7 +445,7 @@ fn is_button(kind: str) -> bool { kind == "Button" || kind == "FilePicker" || ki
 fn button_node(a: App, mut v: ui.View<Msg>, s: Screen, kind: str, x: std.json.Value, w: f32, room: f32) {
     if kind == "FilePicker" { picker_node(mut v, s, x, w, room); return }
     if kind == "Link" { link_node(a, mut v, x, w); return }
-    v.row("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight_of(text_at(x, "kind")), .Press { id: text_at(x, "id") }, !flag_at(x, "disabled")) }
+    v.row("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight_of(text_at(x, "kind")), .Press { id: text_at(x, "id") }, !flag_at(x, "disabled"), "", 1.0, "", w - BUTTON_LEAST * 2.0) }
 }
 
 /// Whether a node takes all the width there is, whatever is in it. A switch has its name at the start and the switch itself at the end.
@@ -427,21 +462,46 @@ fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32
         let room = room - in_
         if lines && i > 0 { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
         let (kind, inner) = opened(child)
-        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => if wide && is_button(kind) { button_node(a, mut v, s, kind, inner, room, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
+        // The lines of a list stay clear of what is in it. Something to tick off has that room already.
+        let air = if lines && kind != "Toggle" { LIST_AIR } else { 0.0 }
+        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: air, right: 0.0, bottom: air } }) { mut v => if wide && is_button(kind) { button_node(a, mut v, s, kind, inner, room, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
     }
 }
 
-/// What is short in a row keeps its width, and the rest share what is left.
-fn row_widths(mut v: ui.View<Msg>, rows: std.json.Value, room: f32, gap: f32) -> Vec<f32> {
-    let wants = [match rows.at_view(i) { .Some(x) => node_w(mut v, x, room), .None => 0.0 } for i in 0..rows.len()]
-    let free = room - gap * (rows.len() - std.num.min(rows.len(), 1)).to_f32()
-    let all: f32 = 0.0
-    for w in wants { all += w }
-    if all <= free { return wants }
+/// Over and under what is in a row of a list.
+const LIST_AIR: f32 = 8.0
+
+/// How wide each part of a line may be, for parts that want this much and say whether they are a button. When it is only a little too much,
+/// the buttons take less room around their labels. Otherwise what is short keeps its width, and the rest share what is left.
+fn row_widths(wants: Vec<(f32, bool)>, room: f32, gap: f32) -> Vec<f32> {
+    let free = room - gap * (wants.len() - std.num.min(wants.len(), 1)).to_f32()
+    let (all, buttons): (f32, u64) = (0.0, 0)
+    for (w, button) in wants { all += w; if button { buttons += 1 } }
+    if all <= free { return [w for (w, _) in wants] }
+    let less = (all - free) / std.num.max(buttons, 1).to_f32()
+    if buttons > 0 && less <= BUTTON_GIVE { return [if button { w - less } else { w } for (w, button) in wants] }
     let (long, rest): (u64, f32) = (0, free)
-    let share = free / std.num.max(rows.len(), 1).to_f32()
-    for w in wants { if w > share { long += 1 } else { rest -= w } }
-    [if w > share { std.num.max(rest / long.to_f32(), 24.0) } else { w } for w in wants]
+    let share = free / std.num.max(wants.len(), 1).to_f32()
+    for (w, _) in wants { if w > share { long += 1 } else { rest -= w } }
+    [if w > share { std.num.max(rest / long.to_f32(), 24.0) } else { w } for (w, _) in wants]
+}
+
+/// The parts of a row by the line they are on, which is one line unless a button would lose some of its label there.
+fn row_lines(wants: Vec<(f32, bool)>, room: f32, gap: f32) -> Vec<Vec<u64>> {
+    let widths = row_widths(wants, room, gap)
+    let fits = true
+    for i in 0..wants.len() { if wants[i].1 && widths[i] < wants[i].0 - BUTTON_GIVE - 0.5 { fits = false } }
+    if fits { return [[i for i in 0..wants.len()]] }
+    let out: Vec<Vec<u64>> = []
+    let line: Vec<u64> = []
+    let used: f32 = 0.0
+    for i in 0..wants.len() {
+        let more = (if line.is_empty() { 0.0 } else { gap }) + wants[i].0
+        if !line.is_empty() && used + more > room { out.push(std.mem.take(mut line)); used = wants[i].0 } else { used += more }
+        line.push(i)
+    }
+    out.push(line)
+    out
 }
 
 /// A field of the app. While it is typed in, the host lays its own text view over it, as with every other.
