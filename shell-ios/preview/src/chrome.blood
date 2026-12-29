@@ -1,0 +1,215 @@
+/// What iOS draws around and over the phone: the status bar, the home indicator, menus, questions, and the field that is typed in.
+namespace one.ios_preview
+
+const INK: u32 = 0xededed
+const SOFT: u32 = 0x9a9aa0
+const RED: u32 = 0xff6961
+const CARD: u32 = 0x252528
+const RIM: u32 = 0x3a3a3e
+const BLUE: u32 = 0x0a84ff
+fn tone(rgb: u32, alpha: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+fn holds(at: ui.Rect, x: f32, y: f32) -> bool { x >= at.x && y >= at.y && x < at.x + at.w && y < at.y + at.h }
+
+// --- Menus ---
+
+pub struct Choice { at: u64, label: str, symbol: str, note: str, on: bool, danger: bool, apart: bool }
+/// `from` is what the menu hangs from, on the surface of the phone.
+pub struct Menu { n: i64, title: str, from: ui.Rect, choices: Vec<Choice> }
+
+pub fn menu_of(v: std.json.Value) -> Menu {
+    let from = ui.Rect.new(-1.0, 0.0, 0.0, 0.0)
+    if v.get_first_view("from") is .Some(r) { from = rect_at(r) }
+    else if v.get_first_view("lift") is .Some(r) { from = rect_at(r) }
+    else if v.get_first_view("x") is .Some(_) { from = ui.Rect.new(real_at(v, "x"), real_at(v, "y"), 1.0, 1.0) }
+    let all: Vec<Choice> = []
+    if v.get_first_view("choices") is .Some(rows) {
+        for i in 0..rows.len() {
+            if rows.at_view(i) is .Some(c) { all.push(Choice { at: i, label: one.shell_ios.text_at(c, "label"), symbol: one.shell_ios.text_at(c, "symbol"), note: one.shell_ios.text_at(c, "note"), on: one.shell_ios.flag_at(c, "on"), danger: one.shell_ios.flag_at(c, "danger"), apart: one.shell_ios.flag_at(c, "apart") }) }
+        }
+    }
+    // What stands apart from the rest is under a line of its own.
+    let choices = [c.clone() for c in all if !c.apart]
+    for c in all { if c.apart { choices.push(c.clone()) } }
+    Menu { n: one.shell_ios.number_at(v, "n") ?? 0, title: one.shell_ios.text_at(v, "title"), from, choices }
+}
+
+const MENU_W: f32 = 250.0
+const MENU_PAD: f32 = 8.0
+const APART: f32 = 13.0
+fn Choice.tall(c: Choice) -> f32 { if c.note.is_empty() { 42.0 } else { 56.0 } }
+fn Menu.head(m: Menu) -> f32 { if m.title.is_empty() { 0.0 } else { 30.0 } }
+
+/// Where the menu goes on a screen of `w` by `h`, and each of its rows. The surface of the phone starts at `top`.
+pub fn Menu.place(m: Menu, w: f32, h: f32, top: f32, bottom: f32) -> (ui.Rect, Vec<ui.Rect>) {
+    let tall = MENU_PAD * 2.0 + m.head()
+    for i in 0..m.choices.len() { tall += m.choices[i].tall() + (if i > 0 && m.choices[i].apart && !m.choices[i - 1].apart { APART } else { 0.0 }) }
+    // Without a place it hangs from the button at the end of the bar.
+    let from = if m.from.x < 0.0 { ui.Rect.new(w - 48.0, top + 44.0, 44.0, 1.0) } else { ui.Rect.new(m.from.x, m.from.y + top, m.from.w, m.from.h) }
+    let x = std.num.clamp(from.x + (from.w - MENU_W) * 0.5, 8.0, w - MENU_W - 8.0)
+    let under = from.y + from.h + 6.0
+    let y = if under + tall <= h - bottom { under } else { std.num.max(from.y - tall - 6.0, top) }
+    let rows: Vec<ui.Rect> = []
+    let at = y + MENU_PAD + m.head()
+    for i in 0..m.choices.len() {
+        if i > 0 && m.choices[i].apart && !m.choices[i - 1].apart { at += APART }
+        rows.push(ui.Rect.new(x, at, MENU_W, m.choices[i].tall()))
+        at += m.choices[i].tall()
+    }
+    (ui.Rect.new(x, y, MENU_W, tall), rows)
+}
+
+fn Menu.draw(m: Menu, mut s: Sketch, w: f32, h: f32, top: f32, bottom: f32) {
+    let (card, rows) = m.place(w, h, top, bottom)
+    s.shade(card, 22.0)
+    s.fill(card, 22.0, tone(CARD), MENU, tone(RIM), 0.7)
+    s.say(m.title, ui.Rect.new(card.x + 20.0, card.y + MENU_PAD, card.w - 40.0, 30.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, MENU)
+    let ticks = m.choices.any({ c => c.on })
+    let icons = m.choices.any({ c => !c.symbol.is_empty() })
+    for i in 0..rows.len() {
+        let c = m.choices[i].clone()
+        let r = rows[i]
+        if i > 0 && c.apart && !m.choices[i - 1].apart { s.fill(ui.Rect.new(r.x + 20.0, r.y - 7.0, r.w - 40.0, 0.7), 0.0, tone(RIM), MENU) }
+        let x = r.x + 18.0
+        let ink = if c.danger { RED } else { INK }
+        if ticks { if c.on { s.symbol("checkmark", ui.Rect.new(x, r.y, 18.0, r.h), 15.0, ink, MENU) }; x += 26.0 }
+        if icons { s.symbol(c.symbol, ui.Rect.new(x, r.y + (r.h - 24.0) * 0.5, 24.0, 24.0), 17.0, ink, MENU); x += 34.0 }
+        let room = r.x + r.w - 16.0 - x
+        if c.note.is_empty() { s.say(c.label, ui.Rect.new(x, r.y, room, r.h), 17.0, ui.FACE_REGULAR, 0u8, ink, MENU) }
+        else {
+            s.say(c.label, ui.Rect.new(x, r.y + 8.0, room, 22.0), 17.0, ui.FACE_REGULAR, 0u8, ink, MENU)
+            s.say(c.note, ui.Rect.new(x, r.y + 29.0, room, 18.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, MENU)
+        }
+    }
+}
+
+/// A soft shadow under something that lies over the page.
+fn Sketch.shade(mut s: Sketch, at: ui.Rect, radius: f32) {
+    s.quads.push(ui.engine.quad(at, ui.Rect.zero(), ui.engine.QUAD_RECT, on_top(MENU - 1), radius, 0.0, tone(CARD), ui.Color.clear(), 18.0, 8.0, 0.5, 1.0))
+}
+
+// --- Questions ---
+
+pub struct Alert { n: i64, title: str, message: str, button: str, danger: bool }
+const ALERT_W: f32 = 300.0
+
+/// Where the card goes, and its two buttons: no and yes.
+pub fn Alert.place(_a: Alert, lines: u64, w: f32, h: f32) -> (ui.Rect, ui.Rect, ui.Rect) {
+    let tall = 22.0 + 24.0 + (if lines == 0 { 0.0 } else { 6.0 + lines.to_f32() * 20.0 }) + 20.0 + 48.0 + 14.0
+    let card = ui.Rect.new((w - ALERT_W) * 0.5, (h - tall) * 0.5, ALERT_W, tall)
+    let y = card.y + tall - 62.0
+    let half = (ALERT_W - 28.0 - 8.0) * 0.5
+    (card, ui.Rect.new(card.x + 14.0, y, half, 48.0), ui.Rect.new(card.x + 22.0 + half, y, half, 48.0))
+}
+fn Alert.draw(a: Alert, mut s: Sketch, lines: Vec<str>, w: f32, h: f32) {
+    let (card, no, yes) = a.place(lines.len(), w, h)
+    s.fill(ui.Rect.new(0.0, 0.0, w, h), 0.0, tone(0, 0.45), MENU)
+    s.shade(card, 32.0)
+    s.fill(card, 32.0, tone(CARD), MENU, tone(RIM), 0.7)
+    s.say(a.title, ui.Rect.new(card.x + 22.0, card.y + 22.0, card.w - 44.0, 24.0), 17.0, ui.FACE_SEMIBOLD, 0u8, INK, MENU)
+    for i in 0..lines.len() { s.say(lines[i], ui.Rect.new(card.x + 22.0, card.y + 52.0 + i.to_f32() * 20.0, card.w - 44.0, 20.0), 15.0, ui.FACE_REGULAR, 0u8, SOFT, MENU) }
+    s.fill(no, 24.0, tone(0x3a3a3e), MENU)
+    s.fill(yes, 24.0, tone(if a.danger { 0x3a3a3eu32 } else { BLUE }), MENU)
+    s.say("Cancel", no, 17.0, ui.FACE_MEDIUM, 1u8, INK, MENU)
+    s.say(a.button, yes, 17.0, ui.FACE_MEDIUM, 1u8, if a.danger { RED } else { 0xffffffu32 }, MENU)
+}
+
+// --- Typing ---
+
+/// The field of iOS over the place that the phone keeps for it. `at` is on the surface of the phone.
+pub struct Typing { id: i32, kind: str, at: ui.Rect, text: str }
+fn Typing.is_long(t: Typing) -> bool { t.kind == "text" }
+const FIELD_SIZE: f32 = 16.0
+const LINE_H: f32 = 19.1
+const FIELD_PAD: f32 = 12.0
+
+/// Breaks text into lines of at most `room` points, between words where it can. `wide` measures a piece of text.
+pub fn wrap(text: str, room: f32, wide: |str| -> f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\n") {
+        let line = ""
+        let words = part.split(" ")
+        for i in 0..words.len() {
+            let word = words[i].clone()
+            let next = if i == 0 { word.clone() } else { "$line $word" }
+            if wide(next) <= room { line = next; continue }
+            if i > 0 { out.push(line) }
+            line = word.clone()
+            // One word that is too long for a line goes on in the next.
+            while line.len() > 1 && wide(line) > room {
+                let n = line.floor_char_boundary(line.len() - 1)
+                while n > 1 && wide(line[0..n].clone()) > room { n = line.floor_char_boundary(n - 1) }
+                if n == 0 { break }
+                out.push(line[0..n].clone())
+                line = line[n..line.len()].clone()
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// The text as it shows, in lines.
+fn Typing.lines(t: Typing, wide: |str| -> f32) -> Vec<str> {
+    let room = t.at.w - FIELD_PAD * 2.0
+    if t.is_long() { return wrap(t.text, room, wide) }
+    if t.kind == "secret" { let dots = ""; for _ in t.text.chars() { dots.push("•") }; return [dots] }
+    // A line that is too long shows its end, where the caret is.
+    let line = t.text.clone()
+    while wide(line) > room { let n: u64 = 1; while !line.is_char_boundary(n) { n += 1 }; line = line[n..line.len()].clone() }
+    [line]
+}
+/// The height that the phone must keep for it. A field of one line has its own.
+fn Typing.tall(t: Typing, wide: |str| -> f32) -> f32 { if t.is_long() { (t.lines(wide).len().to_f32() * LINE_H + FIELD_PAD * 2.0).ceil() } else { 0.0 } }
+
+fn Typing.draw(t: Typing, mut s: Sketch, dy: f32, wide: |str| -> f32) {
+    let lines = t.lines(wide)
+    let tall = lines.len().to_f32() * LINE_H
+    // Text that is higher than its place shows its end.
+    let y = t.at.y + dy + (if !t.is_long() { (t.at.h - LINE_H) * 0.5 } else { std.num.min(FIELD_PAD, t.at.h - FIELD_PAD - tall) })
+    for i in 0..lines.len() {
+        let line = ui.Rect.new(t.at.x + FIELD_PAD, y + i.to_f32() * LINE_H, t.at.w - FIELD_PAD, LINE_H)
+        if line.y < t.at.y + dy - 1.0 { continue }
+        s.say(lines[i], line, FIELD_SIZE, ui.FACE_REGULAR, 0u8, INK, FIELD)
+        if i + 1 == lines.len() { s.fill(ui.Rect.new(line.x + wide(lines[i]) + 0.5, line.y - 1.0, 2.0, LINE_H + 2.0), 1.0, tone(INK), FIELD) }
+    }
+}
+
+// --- The edges of the screen ---
+
+/// Everything above the safe area belongs to iOS, so a page that scrolls under it doesn't show there.
+fn draw_bars(mut s: Sketch, clock: str, w: f32, h: f32, top: f32, bottom: f32, sheet: bool) {
+    if !sheet { s.fill(ui.Rect.new(0.0, 0.0, w, top), 0.0, tone(0), BAR) }
+    if top >= 40.0 {
+        let y = top * 0.5 + 2.0
+        s.say(clock, ui.Rect.new(w * 0.17 - 40.0, y - 11.0, 80.0, 22.0), 17.0, ui.FACE_SEMIBOLD, 1u8, 0xffffff, BAR)
+        let x = w * 0.83 - 38.0
+        for i in 0..4 { let tall = 4.5 + i.to_f32() * 2.6; s.fill(ui.Rect.new(x + i.to_f32() * 5.0, y + 6.0 - tall, 3.2, tall), 1.0, tone(0xffffff), BAR) }
+        s.symbol("wifi", ui.Rect.new(x + 24.0, y - 9.0, 20.0, 18.0), 14.5, 0xffffff, BAR)
+        s.fill(ui.Rect.new(x + 49.0, y - 6.2, 25.0, 12.6), 4.0, ui.Color.clear(), BAR, tone(0xffffff, 0.4), 1.0)
+        s.fill(ui.Rect.new(x + 51.0, y - 4.2, 21.0, 8.6), 2.4, tone(0xffffff), BAR)
+        s.fill(ui.Rect.new(x + 75.2, y - 2.0, 1.6, 4.2), 0.8, tone(0xffffff, 0.45), BAR)
+    }
+    if bottom >= 20.0 { s.fill(ui.Rect.new((w - 144.0) * 0.5, h - 13.0, 144.0, 5.0), 2.5, tone(0xffffff), BAR) }
+}
+
+/// How far below a page a sheet starts, the page that lies behind it, and the corners of both.
+pub const SHEET_GAP: f32 = 10.0
+const SHRINK: f32 = 0.92
+const CORNER: f32 = 20.0
+/// The page behind a sheet. Of a page that shrank only the empty edge shows, so that is all there is.
+fn draw_behind(mut s: Sketch, w: f32, h: f32, top: f32) {
+    let page = ui.engine.quad(ui.Rect.new(w * (1.0 - SHRINK) * 0.5, top, w * SHRINK, h), ui.Rect.zero(), ui.engine.QUAD_RECT, 0, CORNER, 1.0, tone(0x0f0f0f), tone(0x292929), 0.0, 0.0, 0.0, 1.0)
+    let all: Vec<ui.engine.QuadInst> = [page]
+    for q in s.quads { all.push(q) }
+    s.quads = move all
+}
+/// Rounds the corners at the top of a sheet, which UIKit does to the whole surface.
+fn Sketch.round_top(mut s: Sketch, w: f32) {
+    for i in 0..s.quads.len() {
+        let q = s.quads[i]
+        let r = std.simd.f32x4.to_array(q.rect)
+        if r[1] > 0.5 || r[3] < CORNER || q.kind != ui.engine.QUAD_RECT { continue }
+        let (left, right) = (r[0] <= 0.5, r[0] + r[2] >= w - 0.5)
+        if left || right { s.quads[i] = q.with_radii(if left { CORNER } else { 0.0 }, if right { CORNER } else { 0.0 }, 0.0, 0.0) }
+    }
+}

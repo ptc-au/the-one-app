@@ -1,0 +1,243 @@
+/// `one-ios-preview`: opens the window or the surface for a picture, starts the workers, and plays events and scripts.
+namespace one.ios_preview
+
+extern service LibEnv {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv"
+}
+
+const NAME: str = "one-ios-preview"
+const MS: u64 = 1_000_000
+/// How long the first screen may take to load.
+const LOAD_MS: u64 = 20_000
+const WORKERS: u64 = 6
+/// The time and place of the made-up data.
+const DEMO_NOW: i64 = 1_766_665_000_000
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => () } }
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The checkout this was built in, which has the fonts and images. The program is in its `bin`.
+fn home_of() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? ""
+    let dir = try { own[0..own.rfind("/")?].clone() } catch { _ => "." }
+    for place in ["$dir/..", "."] { if is_there("$place/shell-ios/preview/fonts.conf") { return .Some(place.clone()) } }
+    .None
+}
+
+/// Linux has no San Francisco, so its fonts come from `fonts.conf`. It is read once, when the first surface opens.
+fn use_fonts(root: str) needs { std.sys.Env, LibEnv } {
+    let path = if root.starts_with("/") { root.clone() } else { "${std.sys.Env.var("PWD") ?? "."}/$root" }
+    provide { std.mem.Arena } {
+        let _ = try { LibEnv.setenv(std.ffi.CStr.from_str("FONTCONFIG_FILE")?, std.ffi.CStr.from_str("$path/shell-ios/preview/fonts.conf")?, 1) } catch { _ => -1 }
+    }
+}
+
+const MARKS: [(str, str); 6] = [
+    ("one-agent", "agent"), ("one-provider-antigravity", "antigravity"), ("one-provider-claude", "claude")
+    ("one-provider-codex", "codex"), ("one-provider-opencode", "opencode"), ("one-provider-pi", "pi")
+]
+
+fn Host.load_marks(mut h: Host, root: str) needs { ui.WindowHost, std.sys.Fs } {
+    for (name, file) in MARKS {
+        let bytes = try { std.sys.Fs.read("$root/clients/ios/Assets.xcassets/$name.imageset/$file@3x.png")? } catch { _ => continue }
+        let pic = try { image.decode(bytes.view_of(), image.Caps {})? } catch { _ => continue }
+        let id = h.upload(pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+        h.marks.push((name.clone(), id.to_u32()))
+    }
+}
+
+fn open_surface(kind: u64, w: f32, tall: f32, scale: u64) -> u64 needs { ui.WindowHost } {
+    let host = ui.WindowHost.open(w.to_u64(), tall.to_u64(), std.bytes.of_str("One Preview").view_of(), kind)
+    if host != 0 && scale == 3 { let _ = ui.WindowHost.set_ui_scale(host, 1500) }
+    host
+}
+
+fn run(args: Args, root: str) -> u8 needs { ui.WindowHost, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let begun = std.sys.Clock.now()
+    let url = std.sys.Env.var("ONE_SERVER_URL") ?? ""
+    if url.is_empty() { url = if args.demo { "https://one.example.com" } else { "http://127.0.0.1:8780" } }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    let token = if args.demo { "" } else { std.sys.Env.var("ONE_SERVER_TOKEN") ?? "" }
+    if !token.is_empty() && !one.shell_ios.safe_for_secrets(url) {
+        std.sys.Stdio.eprintln("$NAME: the token isn't sent to $url, because that isn't https and not this computer")
+        return 2
+    }
+    let steps: Vec<Step> = []
+    if !args.script.is_empty() {
+        let text = try { std.sys.Fs.read_text(args.script)? } catch { _ => { std.sys.Stdio.eprintln("$NAME: ${args.script} can't be read"); return 2 } }
+        steps = try { read_script(text)? } catch { BadLine { line, text: what } => { std.sys.Stdio.eprintln("$NAME: ${args.script}:$line: can't understand \"$what\""); return 2 } }
+    }
+    let swaps = !(std.os.target() is .MacOs)
+
+    let unseen = ui.SurfaceMode.Headless { scale: if args.scale == 1 { .Scale1x } else { .Retina2x } }.open_bits()
+    let window = open_surface(if args.has_window() { ui.SurfaceMode.Standard {}.open_bits() } else { unseen }, args.w, args.h, args.scale)
+    if window == 0 { std.sys.Stdio.eprintln("$NAME: no display to open a window on"); return 1 }
+    defer { let _ = ui.WindowHost.close(window) }
+    let glass = open_surface(unseen, 64.0, 64.0, args.scale)
+    if glass == 0 { std.sys.Stdio.eprintln("$NAME: no surface to measure text on"); return 1 }
+    defer { let _ = ui.WindowHost.close(glass) }
+    if swaps {
+        for host in [window, glass] {
+            for face in [one.shell_ios.FACE_ITALIC, one.shell_ios.FACE_BOLD_ITALIC] { let _ = ui.WindowHost.font(host, face.to_u64(), std.bytes.of_str("$root/shell/fonts/AlloUI-Italic.ttf").view_of(), 0) }
+            let _ = ui.WindowHost.font(host, ICONS.to_u64(), std.bytes.of_str("$root/shell-ios/preview/icons/Framework7Icons-Regular.ttf").view_of(), 0)
+        }
+    }
+
+    let h = Host { phone: one.shell_ios.phone_open(std.bytes.of_str("").view_of()), window, glass, args: args.clone(), server: url.clone(), signed_in: args.demo || !token.is_empty(), still: !args.has_window(), swaps }
+    defer { let _ = one.shell_ios.phone_close(h.phone) }
+    h.load_marks(root)
+
+    let server = Server { url, token, demo: args.demo, picks: std.sys.Env.var("ONE_PICK_FILES") ?? "", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let news = std.sync.Channel.unbounded<News>()
+    let code: u8 = 0
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { hands.push(fork { work(server, jobs, news) }) }
+        let wall = std.sys.Clock.wall()
+        let zone = try { std.sys.Clock.zone_offset(wall)? } catch { _ => 0 }
+        if args.demo { h.start(DEMO_NOW, 0, std.sys.Clock.now()) } else { h.start(wall.ns / 1_000_000, zone, std.sys.Clock.now()) }
+        code = if args.has_window() { h.watch(zone, jobs, news) } else { h.play(steps, zone, begun, jobs, news) }
+        jobs.close()
+        for hand in move hands { std.tasks.Task.join_ok(move hand) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    code
+}
+
+/// One round: what the workers found out, what goes by the clock, and what the phone wants next.
+fn Host.pass(mut h: Host, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> u64 needs { ui.WindowHost, std.sys.Clock, std.sys.Process } {
+    let now = std.sys.Clock.now()
+    loop { match news.try_recv() { .Ok(x) => h.heard(move x, now), .Err(_) => break } }
+    h.step(now)
+    h.collect(now)
+    for job in std.mem.take(mut h.jobs) { let _ = jobs.try_send(job.clone()) }
+    now
+}
+
+fn clock_of(zone: i64) -> str needs { std.sys.Clock } {
+    let t = one.shell_ios.local_time(std.sys.Clock.wall().ns / 1_000_000, zone)
+    let hour = std.num.parse_u64(t[11..13]) ?? 0
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}${t[13..16]}"
+}
+
+/// Shows the window until someone closes it.
+fn Host.watch(mut h: Host, zone: i64, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Process } {
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = Vec.filled(64, none)
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    loop {
+        // Short naps while something moves or an answer is on its way, so that both show at once.
+        let nap: u64 = if h.dirty || h.moves() { 4 } else if h.out > 0 || h.finger is .Some(_) { 8 } else { 40 }
+        let n = ui.WindowHost.poll(h.window, nap, mut events)
+        for i in 0..n {
+            let e = events[i]
+            let now = std.sys.Clock.now()
+            let strong = (e.mods & 9) != 0
+            match e.kind {
+                ui.engine.EV_QUIT => return 0
+                ui.engine.EV_RESIZE => { h.args.w = e.a.to_f32() / 16.0; h.args.h = e.b.to_f32() / 16.0; let _ = h.news(h.heights()); h.resize(now); h.dirty = true }
+                ui.engine.EV_MOVE => { x = e.a.to_f32() / 16.0; y = e.b.to_f32() / 16.0; h.move_to(x, y, now) }
+                ui.engine.EV_DOWN => { x = e.a.to_f32() / 16.0; y = e.b.to_f32() / 16.0; h.down(x, y, now) }
+                ui.engine.EV_UP => { h.move_to(e.a.to_f32() / 16.0, e.b.to_f32() / 16.0, now); h.up(now) }
+                ui.engine.EV_SCROLL => h.roll(x, y, e.b, now)
+                // 118 and 86 are v and V.
+                ui.engine.EV_KEY => if strong && (e.a == 118 || e.a == 86) { if ui.engine.host_clipboard_read(h.window) is .Some(text) { h.type_text(text, now) } } else { h.key(e.a, strong, now) }
+                ui.engine.EV_TEXT => if !strong && e.b >= 32 && e.b != 127 { h.type_text(std.text.from_scalar(e.b.to_u32()), now) }
+                _ => ()
+            }
+        }
+        let _ = h.pass(jobs, news)
+        if !h.args.demo { let t = clock_of(zone); if t != h.clock { h.clock = t; h.dirty = true } }
+        if h.dirty { h.draw() }
+    }
+}
+
+/// Lets `ms` go by. With `calm` it stops as soon as nothing is left to load or move, and answers whether that came.
+fn Host.spend(mut h: Host, ms: u64, calm: bool, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> bool needs { ui.WindowHost, std.sys.Clock, std.sys.Process } {
+    let until = std.sys.Clock.now() + ms * MS
+    loop {
+        let now = h.pass(jobs, news)
+        if calm && h.is_settled(now) { return true }
+        if now >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+fn Host.shoot(mut h: Host, path: str) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    h.draw()
+    let ok = ui.WindowHost.screenshot(h.window, std.bytes.of_str(path).view_of()) != 0
+    if !ok { std.sys.Stdio.eprintln("$NAME: $path could not be saved") }
+    ok
+}
+
+/// Plays a script without a window, and saves the pictures.
+fn Host.play(mut h: Host, steps: Vec<Step>, zone: i64, begun: u64, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !h.args.demo { h.clock = clock_of(zone) }
+    let _ = h.spend(LOAD_MS, true, jobs, news)
+    let code: u8 = 0
+    if !h.live {
+        let why = if !h.signed_in { "wants a sign-in. ONE_SERVER_TOKEN has the token for it" } else { match h.status { 0 => "didn't answer", 401 | 403 => "doesn't know this ONE_SERVER_TOKEN", _ => "answered with an error, ${h.status}" } }
+        std.sys.Stdio.eprintln("$NAME: ${h.server} $why")
+        code = 1
+    }
+    for step in steps {
+        match step {
+            .Wait { ms } => { let _ = h.spend(ms, false, jobs, news) }
+            .Settle { ms } => { if !h.spend(ms, true, jobs, news) { std.sys.Stdio.eprintln("$NAME: still busy after $ms ms") } }
+            .Tap { x, y } => { h.down(x, y, std.sys.Clock.now()); let _ = h.spend(30, false, jobs, news); h.up(std.sys.Clock.now()); let _ = h.pass(jobs, news) }
+            .Hold { x, y } => { h.down(x, y, std.sys.Clock.now()); let _ = h.spend(HOLD_NS / MS + 50, false, jobs, news); h.up(std.sys.Clock.now()); let _ = h.pass(jobs, news) }
+            .Swipe { x, y, to_x, to_y, ms } => {
+                let from = std.sys.Clock.now()
+                h.down(x, y, from)
+                loop {
+                    let _ = h.spend(8, false, jobs, news)
+                    let now = std.sys.Clock.now()
+                    let part = if ms == 0 { 1.0f32 } else { std.num.min((now - from).to_f32() / (ms * MS).to_f32(), 1.0) }
+                    h.move_to(x + (to_x - x) * part, y + (to_y - y) * part, now)
+                    if part >= 1.0 { break }
+                }
+                h.up(std.sys.Clock.now())
+                let _ = h.pass(jobs, news)
+            }
+            .Type { text } => { h.type_text(text, std.sys.Clock.now()); let _ = h.pass(jobs, news) }
+            .Key { key } => { h.key(key, false, std.sys.Clock.now()); let _ = h.pass(jobs, news) }
+            .Shot { path } => if !h.shoot(path) { code = 1 }
+        }
+        for what in std.mem.take(mut h.said) { say(what) }
+    }
+    if !h.args.shot.is_empty() {
+        if !steps.is_empty() { let _ = h.spend(SETTLE_MS, true, jobs, news) }
+        if !h.shoot(h.args.shot.clone()) { code = 1 }
+    }
+    std.sys.Stdio.eprintln("$NAME: done in ${(std.sys.Clock.now() - begun) / MS} ms")
+    code
+}
+
+pub fn main() -> u8 {
+    let args = Args {}
+    let root = ""
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemStdio, std.sys.SystemProcess, LibEnv } {
+        args = read_args(std.os.args())
+        if args.help { say(USAGE); return 0 }
+        if !args.bad.is_empty() { std.sys.Stdio.eprintln("$NAME: can't understand ${args.bad}\n\n$USAGE"); return 2 }
+        root = home_of() ?? ""
+        if root.is_empty() { std.sys.Stdio.eprintln("$NAME: run this from the checkout it was built in, which has its fonts"); return 1 }
+        // Before anything else runs, because the environment is only safe to change then.
+        if !(std.os.target() is .MacOs) { use_fonts(root) }
+    }
+    provide {
+        std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.os.Libc
+        ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        provide { http.DnsLookup } {
+            // Core is often plain http on this computer. The token only goes where `safe_for_secrets` allows it.
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                std.sys.Process.ignore_sigpipe()
+                run(args, root)
+            }
+        }
+    }
+}

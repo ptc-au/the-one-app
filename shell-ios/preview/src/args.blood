@@ -1,0 +1,130 @@
+/// The words on the command line, and the script that `--script` plays.
+namespace one.ios_preview
+
+pub const USAGE: str = r#"one-ios-preview: the iPhone app of the One App in a window, drawn by the same code as on the phone.
+
+  one-ios-preview                 with the server at ONE_SERVER_URL (http://127.0.0.1:8780), signed in with ONE_SERVER_TOKEN
+  one-ios-preview --demo          with made-up data and no server
+
+  --size WxH          the screen in points (402x874, an iPhone 18 Pro)
+  --scale 1|2|3       pixels for each point in a picture (1)
+  --insets TOP,BOTTOM the safe area in points (62,34)
+  --screenshot FILE   loads what is on screen, saves a PNG and exits
+  --script FILE       plays a file with one of these on each line, and exits:
+      wait 1500                 waits so many ms
+      settle [3000]             waits until everything loaded and nothing moves, for so many ms at most
+      tap X Y                   taps, in points from the top left of the screen
+      hold X Y                  keeps a finger down until it does something
+      swipe X Y X2 Y2 [MS]      drags a finger, in 180 ms
+      type "words"              types in the open field
+      key Return                Return, Escape, Backspace or Tab
+      shot FILE                 saves a PNG
+
+ONE_PICK_FILES has the files that a file picker gives, one on each line, so that no window opens for it.
+"#
+
+pub struct Args {
+    demo: bool = false
+    w: f32 = 402.0
+    h: f32 = 874.0
+    top: f32 = 62.0
+    bottom: f32 = 34.0
+    scale: u64 = 1
+    shot: str = ""
+    script: str = ""
+    help: bool = false
+    /// What can't be understood, or empty.
+    bad: str = ""
+}
+/// Whether a person looks at a window. Otherwise nothing opens, and nothing takes time to move.
+pub fn Args.has_window(a: Args) -> bool { a.shot.is_empty() && a.script.is_empty() }
+
+fn number(word: str) -> Option<f32> { try { .Some(std.num.parse_f64(word)?.to_f32()) } catch { _ => .None } }
+fn pair(word: str, between: str) -> Option<(f32, f32)> {
+    let parts = word.split(between)
+    if parts.len() != 2 { return .None }
+    let (.Some(a), .Some(b)) = (number(parts[0]), number(parts[1])) else { return .None }
+    .Some((a, b))
+}
+
+pub fn read_args(words: Vec<str>) -> Args {
+    let a = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i].clone()
+        i += 1
+        if w == "--demo" { a.demo = true; continue }
+        if w == "--help" || w == "-h" { a.help = true; continue }
+        if i == words.len() { a.bad = move w; return a }
+        let next = words[i].clone()
+        i += 1
+        let fine = match w {
+            "--size" => match pair(next, "x") { .Some((x, y)) if x >= 200.0 && y >= 300.0 && x <= 2000.0 && y <= 3000.0 => { a.w = x; a.h = y; true }, _ => false }
+            "--insets" => match pair(next, ",") { .Some((x, y)) if x >= 0.0 && y >= 0.0 && x <= 200.0 && y <= 200.0 => { a.top = x; a.bottom = y; true }, _ => false }
+            "--scale" => match next { "1" => { a.scale = 1; true }, "2" => { a.scale = 2; true }, "3" => { a.scale = 3; true }, _ => false }
+            "--screenshot" => { a.shot = next.clone(); true }
+            "--script" => { a.script = next.clone(); true }
+            _ => false
+        }
+        if !fine { a.bad = "$w $next"; return a }
+    }
+    a
+}
+
+@derive(Eq, Show)
+pub enum Step {
+    Wait { ms: u64 }
+    Settle { ms: u64 }
+    Tap { x: f32, y: f32 }
+    Hold { x: f32, y: f32 }
+    Swipe { x: f32, y: f32, to_x: f32, to_y: f32, ms: u64 }
+    Type { text: str }
+    Key { key: i32 }
+    Shot { path: str }
+}
+
+/// A line of a script that makes no sense, counted from 1.
+pub struct BadLine { line: u64, text: str }
+
+pub const SETTLE_MS: u64 = 3000
+const SWIPE_MS: u64 = 180
+
+pub fn key_code(name: str) -> Option<i32> {
+    match name { "Return" | "Enter" => .Some(13), "Escape" => .Some(27), "Backspace" => .Some(127), "Tab" => .Some(9), _ => .None }
+}
+
+/// Empty lines, and those that start with #, are for people.
+pub fn read_script(text: str) -> Vec<Step> fails { BadLine } {
+    let out: Vec<Step> = []
+    let n: u64 = 0
+    for raw in text.split("\n") {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let .Some(step) = read_step(line) else { fail BadLine { line: n, text: line } }
+        out.push(move step)
+    }
+    out
+}
+
+fn read_step(line: str) -> Option<Step> {
+    let word = line.split(" ")[0].clone()
+    let rest = line[word.len()..line.len()].trim()
+    let n: Vec<f32> = []
+    if word != "type" && word != "key" && word != "shot" {
+        for x in rest.split(" ") { if !x.is_empty() { match number(x) { .Some(v) if v >= 0.0 => n.push(v), _ => return .None } } }
+    }
+    match word {
+        "wait" if n.len() == 1 => .Some(.Wait { ms: n[0].to_u64() })
+        "settle" if n.len() < 2 => .Some(.Settle { ms: if n.is_empty() { SETTLE_MS } else { n[0].to_u64() } })
+        "tap" if n.len() == 2 => .Some(.Tap { x: n[0], y: n[1] })
+        "hold" if n.len() == 2 => .Some(.Hold { x: n[0], y: n[1] })
+        "swipe" if n.len() == 4 || n.len() == 5 => .Some(.Swipe { x: n[0], y: n[1], to_x: n[2], to_y: n[3], ms: if n.len() == 5 { n[4].to_u64() } else { SWIPE_MS } })
+        // In quotes it is a JSON string, so it can have a line end in it.
+        "type" if rest.starts_with("\"") => { let v = std.json.Value.parse(rest) ?? return .None; match v.as_str() { .Some(s) => .Some(.Type { text: s.clone() }), .None => .None } }
+        "type" if !rest.is_empty() => .Some(.Type { text: rest })
+        "key" => match key_code(rest) { .Some(key) => .Some(.Key { key }), .None => .None }
+        "shot" if !rest.is_empty() => .Some(.Shot { path: rest })
+        _ => .None
+    }
+}
