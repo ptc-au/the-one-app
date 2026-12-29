@@ -144,7 +144,7 @@ priv fn commit_home(
             let new = now.clone()
             for e in edits { new.content = one.core.plugins.edit_home(new, e)? }
             if base == pin.commit_sha && new.content == now.content { return .None }
-            let changes: Vec<one.core.repos.FileChange> = [one.core.repos.FileChange { path: file.path.clone(), content: .Some(new.content.clone()) }]
+            let changes: Vec<one.core.repos.FileChange> = [one.core.repos.FileChange.text(file.path, new.content)]
             match try one.core.repos.commit_and_push(spec, cache, pin.branch, v.user.name, v.user.email, "Change the Home Screen", changes, .Some(base.clone())) {
                 .Ok(done) => return .Some(done.1.clone()),
                 // Someone pushed the same edit, so what's left is to use their commit.

@@ -15,7 +15,7 @@ priv extern service Host {
 priv fn take(n: u32) -> str needs { Host } {
     let message = std.bytes.Bytes.zeroed(n.to_u64())
     Host.read(mut message.slice_mut(0, n.to_u64()))
-    std.text.from_utf8_lossy(message.view_of())
+    std.bytes.Bytes.into_str_lossy(move message)
 }
 
-priv fn give(output: str) needs { Host } { Host.write(std.bytes.of_str(output)) }
+priv fn give(output: str) needs { Host } { Host.write(output) }

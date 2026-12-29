@@ -2,16 +2,16 @@ namespace one.core.server
 
 // What the code of a Plugin reaches with `ctx.call`, tried with the Plugins in `starters/`.
 
-/// The files of a Plugin in `starters/`, with their paths in it.
-priv fn starter_files(name: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// The files of `starters/<name>`, as the changes of a push.
+priv fn starter_files(name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let root = "starters/${name}"
-    let out: Vec<(str, str)> = []
+    let out: Vec<str> = []
     let folders: Vec<str> = [""]
     while !folders.is_empty() {
         let folder = folders.pop() ?? ""
         for e in std.sys.Fs.list(if folder.is_empty() { root.clone() } else { "${root}/${folder}" })? {
             let path = if folder.is_empty() { e.name.clone() } else { "${folder}/${e.name}" }
-            if e.kind == .Dir { folders.push(path) } else { out.push((path.clone(), std.sys.Fs.read_text("${root}/${path}")?)) }
+            if e.kind == .Dir { folders.push(path) } else { out.push("{\"path\":${quoted(path)},\"data_b64\":\"${to_base64(std.sys.Fs.read("${root}/${path}")?)}\"}") }
         }
     }
     out
@@ -20,9 +20,8 @@ priv fn starter_files(name: str) -> Vec<(str, str)> needs { std.sys.Fs } fails {
 /// Makes the Plugin `<by>/<repo>` from `starters/<by>-<repo>`, with the files of `more` too, and adds it to the group.
 priv fn add_starter(owner: str, group: (str, str), repo: str, more: Vec<(str, str)>, mac: TestDevice, by: str = "one") needs { http.App, std.sys.Fs, one.core.crypto.Sodium } fails { std.sys.IoError, std.Malformed, one.core.crypto.CryptoError } {
     assert post("/api/repos", owner, "{\"owner\":${quoted(by)},\"name\":${quoted(repo)}}").status == 200
-    let files = starter_files("${by}-${repo}")?
-    for f in more { files.push(f.clone()) }
-    let changes = ["{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}" for f in files]
+    let changes = starter_files("${by}-${repo}")?
+    for f in more { changes.push("{\"path\":${quoted(f.0)},\"content\":${quoted(f.1)}}") }
     let pushed = post("/api/repos/${by}/${repo}/push", owner, "{\"branch\":\"main\",\"message\":\"Add it\",\"changes\":${json_list(changes)}}")
     assert pushed.status == 200
     assert post("/api/groups/${group.0}/plugins", owner, signed_pin(group.1, pushed.json, mac)?).status == 200

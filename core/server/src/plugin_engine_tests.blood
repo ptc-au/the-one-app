@@ -509,7 +509,7 @@ test "the Dock and pages are saved in one commit, also on top of what someone el
                 let pushed = provide { one.core.repos.HostKeys.None } {
                     let theirs = "${root}/theirs"
                     let _ = one.core.repos.fetch(spec_of(row)?, theirs)?
-                    one.core.repos.commit_and_push(spec_of(row)?, theirs, "main", "Lee", "lee@example.com", "Rename it", [one.core.repos.FileChange { path: "home.blood", content: .Some(text) }])?.0
+                    one.core.repos.commit_and_push(spec_of(row)?, theirs, "main", "Lee", "lee@example.com", "Rename it", [one.core.repos.FileChange.text("home.blood", text)])?.0
                 }
                 assert post("/api/home/edit", owner, "{\"edits\":[{\"SetDock\":{\"ids\":[]}},${set_page(0, "Now")}]}").status == 200
                 assert titles_at(owner) == ["Now", "Trips"] && names_at(owner, "dock").is_empty() && home_faults(owner).is_empty()

@@ -19,10 +19,10 @@ An automation runs one tool of a Plugin, at a set time or after an event. Each o
 
    ```blood
    Automation {
-       id: "friday-report"
-       name: "Friday report"
-       schedule: "0 16 * * 5"
-       action: "ptc/claims:list"
+       id: "finance-replies"
+       name: "Look for finance's replies"
+       schedule: "0 16 * * 1-5"
+       action: "ptc/claims:check_replies"
    }
    ```
 

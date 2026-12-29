@@ -12,14 +12,18 @@ priv fn new_row(mut s: one.core.store.Store, place: str, kind: str, name: str, c
 
 priv fn signed_row(payload: str) -> str { "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload},\"signature\":{}}}" }
 
-/// The newest files of a repo that the store knows.
+/// The newest files of a repo that the store knows, without those that aren't text.
 priv fn repo_files(mut s: one.core.store.Store, owner: str, name: str) -> Vec<one.core.federation.SourceFile> needs { std.sys.Fs, std.sys.Process } fails { Failure } {
     try {
         let r = s.get_repo(owner, name)?
         let spec = one.core.repos.RepoSpec { owner: r.owner.clone(), name: r.name.clone(), host: .Local, remote: r.remote.clone(), default_branch: r.default_branch.clone() }
         let cache = one.core.server.repo_cache(s.data_dir(), r.owner, r.name)
         let out: Vec<one.core.federation.SourceFile> = []
-        for e in one.core.repos.read_tree(spec, cache, r.head_commit)? { if !e.is_dir { out.push(one.core.federation.SourceFile { path: e.path.clone(), content: one.core.repos.read_file(spec, cache, r.head_commit, e.path)? }) } }
+        for e in one.core.repos.read_tree(spec, cache, r.head_commit)? {
+            if e.is_dir { continue }
+            let content = one.core.repos.read_file(spec, cache, r.head_commit, e.path) catch { one.core.repos.RepoError.NotText { .. } => continue, _ => ? }
+            out.push(one.core.federation.SourceFile { path: e.path.clone(), content })
+        }
         out
     } catch {
         one.core.repos.RepoError.NotFound { what } => fail Failure { message: "no ${what}" },

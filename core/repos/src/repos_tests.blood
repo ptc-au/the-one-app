@@ -27,7 +27,7 @@ priv fn outcome<T>(r: Result<T, RepoError>) -> str {
     }
 }
 
-priv fn put(path: str, text: str) -> FileChange { FileChange { path: path.clone(), content: .Some(text.clone()) } }
+priv fn put(path: str, text: str) -> FileChange { FileChange.text(path, text) }
 priv fn delete(path: str) -> FileChange { FileChange { path: path.clone(), content: .None } }
 
 priv fn commit(repo: RepoSpec, cache: str, branch: str, message: str, changes: Vec<FileChange>) -> CommitInfo needs { Hosts } fails { RepoError } {

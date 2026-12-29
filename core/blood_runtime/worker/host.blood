@@ -113,11 +113,11 @@ pub struct HttpRes { pub status: u16 = 200, pub content_type: str = "text/html; 
 pub fn json_text(text: str) -> str { std.json.encode<str>(text) }
 
 /// The text of a JSON string, or `""` for any other JSON.
-pub fn text_in(json: str) -> str { std.json.Cursor.new(std.bytes.of_str(json)).as_str() ?? "" }
+pub fn text_in(json: str) -> str { std.json.Cursor.new(json).as_str() ?? "" }
 
 /// The value at `key` of a JSON object as JSON, or `null`.
 pub fn json_at(json: str, key: str) -> str {
-    match std.json.Cursor.new(std.bytes.of_str(json)).get_field(key) ?? Option<std.json.Cursor>.None {
+    match std.json.Cursor.new(json).get_field(key) ?? Option<std.json.Cursor>.None {
         .Some(c) => match try c.raw() { .Ok(raw) => std.text.from_utf8_lossy(raw), .Err(_) => "null" },
         .None => "null",
     }

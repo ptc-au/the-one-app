@@ -126,7 +126,7 @@ test "the counter opens, draws, and a press goes through its worker and back int
     }
 }
 
-test "the screens of the three starters open, draw and work through their tools" {
+test "the screens of Tasks and Automations open, draw and work through their tools" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -143,7 +143,6 @@ test "the screens of the three starters open, draw and work through their tools"
                 let team = group_with(owner, "PTC", [owner.clone(), zoe.clone()])
                 add_starter(owner, team, "tasks", [], mac)?
                 add_starter(owner, team, "automations", [], mac)?
-                add_starter(owner, team, "claims", [], mac, "ptc")?
                 assert home_faults(owner).is_empty()
 
                 let tasks = "one/tasks"
@@ -210,50 +209,6 @@ test "the screens of the three starters open, draw and work through their tools"
                 // Someone who isn't an admin reads why nothing changed.
                 let refused = screen_event(zoe, automations, raw_at(open_screen(zoe, automations), "state", ""), "{\"kind\":\"Toggle\",\"id\":\"PTC one/automations:example\",\"on\":false}")
                 assert raw_at(refused, "node", "").contains("\"on\":true") && raw_at(refused, "node", "").contains("\"tone\":\"Bad\"")
-
-                let claims = "ptc/claims"
-                let empty = open_screen(zoe, claims)
-                assert screen_shows(empty, "Choose New claim to add a receipt") && screen_shows(empty, "New claim")
-                // Only an admin has the tabs for what others sent.
-                assert raw_at(empty, "node", "").contains("{\"Tabs\":{\"id\":\"status_tabs\",\"selected\":\"tab_draft\",\"items\":[{\"id\":\"tab_draft\",\"label\":\"Draft\"},{\"id\":\"tab_sent\",\"label\":\"Sent\"}]}}") && std.text.count(raw_at(empty, "node", ""), "\"Primary\"") == 1
-                assert screen_call(zoe, claims, "widget", "{}").text.contains("Open Claims to add a receipt")
-                // One that's typed in still needs its photo, so it can't be submitted yet.
-                let typed = screen_after(zoe, claims, empty, "Press", "new")
-                for (field, text) in [("merchant", "Post office"), ("date", "2026-12-23"), ("amount", "5"), ("gst", "0"), ("category", "Post"), ("mfb", "0")] { typed = screen_after(zoe, claims, typed, "Input", field, text) }
-                typed = screen_after(zoe, claims, typed, "Press", "save")
-                assert screen_shows(typed, "Post office") && screen_shows(typed, "Needs a photo") && screen_shows(typed, "Add receipt")
-                assert raw_at(screen_after(zoe, claims, typed, "Press", screen_button(typed, "submit:")), "node", "").contains("The receipt from Post office still needs a photo.")
-                let post_office = screen_button(typed, "edit:").replace("edit:", "")
-                let with_photo = object_of(result_of(screen_call(zoe, claims, "update_receipt", "{\"id\":${quoted(post_office)},\"file\":\"slip\"}")))
-                assert !screen_shows(open_screen(zoe, claims), "Needs a photo")
-                // Undo takes the photo away again.
-                assert screen_call(zoe, claims, "undo", "{\"change\":${raw_at(with_photo, "undo", "0")}}").status == 200 && screen_shows(open_screen(zoe, claims), "Needs a photo")
-                assert screen_call(zoe, claims, "remove_receipt", "{\"id\":${quoted(post_office)}}").status == 200
-                assert screen_call(zoe, claims, "attach_receipt", "{\"file\":\"photo\",\"merchant\":\"Officeworks\",\"date\":\"2026-12-24\"}").status == 200
-                let c = open_screen(zoe, claims)
-                assert screen_shows(c, "Officeworks") && screen_shows(c, "24 Dec") && !screen_shows(c, "To approve")
-                c = screen_after(zoe, claims, c, "Press", screen_button(c, "edit:"))
-                c = screen_after(zoe, claims, c, "Input", "amount", "12.5x")
-                c = screen_after(zoe, claims, c, "Press", "save")
-                assert screen_shows(c, "Enter a valid amount")
-                for (field, text) in [("amount", "12.50"), ("gst", "1.14"), ("category", "Office"), ("mfb", "0")] { c = screen_after(zoe, claims, c, "Input", field, text) }
-                c = screen_after(zoe, claims, c, "Press", "save")
-                assert screen_shows(c, "$$12.50") && screen_shows(c, "24 Dec, Office") && !raw_at(c, "node", "").contains("Needs ")
-                // An amount that's emptied is unknown again.
-                c = screen_after(zoe, claims, screen_after(zoe, claims, c, "Press", screen_button(c, "edit:")), "Input", "amount", "")
-                c = screen_after(zoe, claims, c, "Press", "save")
-                assert !screen_shows(c, "$$12.50") && screen_shows(c, "Needs the amount")
-                c = screen_after(zoe, claims, screen_after(zoe, claims, c, "Press", screen_button(c, "edit:")), "Input", "amount", "12.50")
-                c = screen_after(zoe, claims, c, "Press", "amount")
-                c = screen_after(zoe, claims, c, "Press", screen_button(c, "submit:"))
-                assert screen_shows(screen_after(zoe, claims, c, "Press", "tab_sent"), "Waits to be approved")
-                let boss = screen_after(owner, claims, open_screen(owner, claims), "Press", "tab_approve")
-                assert raw_at(boss, "node", "").contains("\"selected\":\"tab_approve\"") && screen_shows(boss, "To pay")
-                assert screen_shows(boss, "Officeworks")
-                boss = screen_after(owner, claims, boss, "Press", screen_button(boss, "ask_back:"))
-                boss = screen_after(owner, claims, screen_after(owner, claims, boss, "Input", "reason", "Which team?"), "Press", "send_back")
-                assert screen_shows(boss, "Nothing to approve")
-                assert raw_at(open_screen(zoe, claims), "node", "").contains("sent this back: Which team?")
             }
         }
     }

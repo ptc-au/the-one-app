@@ -120,14 +120,17 @@ priv fn create_repo(app: AppServer, req: http.Request) -> http.Response needs { 
 }
 
 /// `POST /api/repos/<owner>/<name>/push` with `{ branch, message, changes, base }`: commits as the caller and pushes. Each change
-/// is `{ path, content }`, and one with a null `content` deletes the file. Without a `branch` it's the default one. `base` is
-/// the commit that the changes were made on, if that has to be the newest. Groups keep the commit they have pinned.
+/// is `{ path, content }`, or `{ path, data_b64 }` for a file that isn't text, and one with a null `content` deletes the file.
+/// Without a `branch` it's the default one. `base` is the commit that the changes were made on, if that has to be the newest.
+/// Groups keep the commit they have pinned.
 priv fn push_to_repo(app: AppServer, req: http.Request) -> http.Response needs { Hosted, std.sys.Random } fails { Fault } {
     let body = body_object(req)?
     let changes: Vec<one.core.repos.FileChange> = []
     for item in items(body, "changes")? {
+        let path = need_text(item, "path")?
+        if maybe_text_at(item, "data_b64")? is .Some(data) { changes.push(one.core.repos.FileChange { path, content: .Some(from_base64(data)?) }); continue }
         if item.get_first_view("content") is .None { fail bad_request("each of 'changes' needs a 'content', or null to delete the file") }
-        changes.push(one.core.repos.FileChange { path: need_text(item, "path")?, content: maybe_text_at(item, "content")? })
+        changes.push(if maybe_text_at(item, "content")? is .Some(text) { one.core.repos.FileChange.text(path, text) } else { one.core.repos.FileChange { path, content: .None } })
     }
     let (who, user, keys, data_dir) = app.with_core(|mut c: Core| -> (Who, one.core.store.User, RepoKeys, str) {
         let who = c.need_owner(req)?
