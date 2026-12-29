@@ -69,7 +69,11 @@ test "the counter opens, draws, and a press goes through its worker and back int
                 let you = group_with(owner, "You", [owner.clone()])
                 let counter = std.sys.Fs.read_text("core/blood_runtime/example/counter.blood")?
                 let endless = counter.replace(".Result => { s.count", ".Result if event.id == \"add\" => return [UiCall { method: \"add\" }],\n        .Result => { s.count")
+                // It reads past the end of a list when it hears of a result, and when it draws a count below 0.
+                let crash = "{ let none: Vec<i64> = []; s.count = .Some(none[0]) }"
+                let crashing = counter.replace(".Result => {", ".Result if s.count.is_some() => ${crash},\n        .Result => {").replace("pub fn draw(s: State) -> UiNode {", "pub fn draw(given: State) -> UiNode {\n    let s = given.clone()\n    if (s.count ?? 0) < 0 ${crash}")
                 new_plugin(owner, you, "counter", [
+                    ("apps/broken.blood", "App { id: \"broken\", name: \"Broken\", entry: \"apps/broken/screen.blood\", worker: \"apps/counter/worker.blood\" }"), ("apps/broken/screen.blood", crashing),
                     ("apps/counter/app.blood", "App { id: \"kim/counter\", name: \"Counter\", entry: \"apps/counter/screen.blood\", worker: \"apps/counter/worker.blood\" }"),
                     ("apps/counter/screen.blood", counter), ("apps/counter/worker.blood", std.sys.Fs.read_text("core/blood_runtime/example/app.blood")?),
                     ("apps/loop.blood", "App { id: \"loop\", name: \"Loop\", entry: \"apps/loop/screen.blood\", worker: \"apps/counter/worker.blood\" }"), ("apps/loop/screen.blood", endless),
@@ -103,6 +107,13 @@ test "the counter opens, draws, and a press goes through its worker and back int
                 for stale in [screen_call(owner, id, "ui_draw", "{\"count\":\"x\"}"), screen_call(owner, id, "ui_on", "{\"state\":{\"count\":\"x\"},\"msg\":${phone_event("Open", "")}}")] {
                     assert stale.status == 409 && stale.text == "{\"ok\":false,\"error\":\"This app was updated. Open it again.\",\"code\":\"stale_screen\"}"
                 }
+                // One that fails after a tool ran, or that crashes, isn't an update. A client that tried it again would add twice.
+                let before = result_of(screen_call(owner, id, "count", "{}"))
+                let broken = screen_call(owner, "kim/counter:broken", "ui_on", "{\"state\":{\"count\":1},\"msg\":${phone_event("Press", "add")}}")
+                assert broken.status == 502 && text_or(broken.json, "code", "") == "screen_error" && text_or(broken.json, "error", "").contains("Check what was done")
+                assert result_of(screen_call(owner, id, "count", "{}")) != before
+                let crashed = screen_call(owner, "kim/counter:broken", "ui_draw", "{\"count\":-1}")
+                assert crashed.status == 502 && text_or(crashed.json, "code", "") == "screen_error"
                 assert screen_call(zoe, id, "ui_open", "{}").status == 404 && screen_call("", id, "ui_open", "{}").status == 401 && screen_call(owner, "kim/counter:nope", "ui_open", "{}").status == 404
 
                 // A screen that doesn't compile keeps the commit out.
@@ -137,7 +148,7 @@ test "the screens of the three starters open, draw and work through their tools"
 
                 let tasks = "one/tasks"
                 let t = open_screen(owner, tasks)
-                assert screen_shows(t, "Nothing to do") && screen_shows(t, "New task")
+                assert screen_shows(t, "Nothing to do") && screen_shows(t, "New task") && !screen_shows(t, "Show done")
                 // A call that fails shows why, and what was typed stays.
                 let bad = screen_event(owner, tasks, raw_at(t, "state", ""), "{\"kind\":\"Failed\",\"id\":\"add\",\"text\":\"The disk is full.\"}")
                 assert screen_shows(bad, "The disk is full.")
@@ -147,9 +158,9 @@ test "the screens of the three starters open, draw and work through their tools"
                 assert screen_shows(t, "Buy \"milk\"") && raw_at(t, "state", "").contains("\"draft\":\"\"") && !screen_shows(t, "Nothing to do")
                 let milk = screen_button(t, "edit:").replace("edit:", "")
                 t = ticked(owner, tasks, t, milk, true)
-                assert screen_shows(t, "Nothing to do")
+                assert screen_shows(t, "Nothing to do") && screen_shows(t, "Show done")
                 t = screen_after(owner, tasks, t, "Press", "undo")
-                assert screen_shows(t, "Buy \"milk\"")
+                assert screen_shows(t, "Buy \"milk\"") && !screen_shows(t, "Show done")
                 t = ticked(owner, tasks, ticked(owner, tasks, t, milk, true), "done", true)
                 assert screen_shows(t, "Buy \"milk\"") && raw_at(t, "node", "").contains("\"on\":true")
                 t = ticked(owner, tasks, ticked(owner, tasks, t, milk, false), "done", false)
@@ -203,6 +214,9 @@ test "the screens of the three starters open, draw and work through their tools"
                 let claims = "ptc/claims"
                 let empty = open_screen(zoe, claims)
                 assert screen_shows(empty, "Tap New claim to add a receipt") && screen_shows(empty, "New claim")
+                // The tab that shows doesn't look like the button.
+                assert raw_at(empty, "node", "").contains("{\"Badge\":{\"text\":\"Draft\"") && std.text.count(raw_at(empty, "node", ""), "\"Primary\"") == 1
+                assert screen_call(zoe, claims, "widget", "{}").text.contains("Open Claims to add a receipt")
                 // One that's typed in still needs its photo, so it can't be submitted yet.
                 let typed = screen_after(zoe, claims, empty, "Press", "new")
                 for (field, text) in [("merchant", "Post office"), ("date", "2026-12-23"), ("amount", "5"), ("gst", "0"), ("category", "Post"), ("mfb", "0")] { typed = screen_after(zoe, claims, typed, "Input", field, text) }

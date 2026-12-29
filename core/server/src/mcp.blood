@@ -64,7 +64,14 @@ priv fn call_mcp_tool(app: AppServer, who: Who, params: std.json.Value) -> str n
             let structured = if json.starts_with("{") { ",\"structuredContent\":${json}" } else { "" }
             "{\"content\":[{\"type\":\"text\",\"text\":${quoted(json)}}]${structured},\"isError\":false}"
         },
-        .Err(e) => "{\"content\":[{\"type\":\"text\",\"text\":${quoted(e.message)}}],\"isError\":true}",
+        .Err(e) => {
+            // The same fields as in an answer of the HTTP API.
+            let more: Vec<str> = []
+            if !e.code.is_empty() { more.push("\"code\":${quoted(e.code)}") }
+            if !e.fix.is_empty() { more.push("\"fix\":${quoted(e.fix)}") }
+            let structured = if more.is_empty() { "" } else { ",\"structuredContent\":{\"error\":${quoted(e.message)},${std.text.join(more, ",")}}" }
+            "{\"content\":[{\"type\":\"text\",\"text\":${quoted(e.message)}}]${structured},\"isError\":true}"
+        },
     }
 }
 

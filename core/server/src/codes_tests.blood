@@ -18,6 +18,14 @@ test "a connect code signs in once on a sign-in of its own, and a sign-out ends 
                 let link = text_or(made.json, "signin_link", "")
                 assert link.ends_with("/signin?code=${code}") && link.starts_with("http")
                 assert text_or(made.json, "device_command", "") == "one device --server ${link.split("/signin")[0]} --code ${code} --allow-shell-prompts"
+                // The test server is at a loopback address, which no other device can reach.
+                assert bool_at(made.json, "local_only") == .Some(true) && text_or(made.json, "note", "").contains("only works on this computer")
+                app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com" })
+                let public = post("/api/auth/connect-code", owner, "{}").json
+                assert bool_at(public, "local_only") == .Some(false) && public.get_first_view("note").is_none() && text_or(public, "signin_link", "").starts_with("https://one.example.com/")
+                app.with_core(|mut c: Core| { c.memory.public_url = "" })
+                for local in ["http://127.0.0.1:8780", "http://localhost", "https://localhost:8443", "http://[::1]:8780"] { assert is_loopback(local) }
+                for other in ["https://one.example.com", "http://192.168.1.5:8780", "http://localhost.example.com", "http://[2001:db8::1]:8780"] { assert !is_loopback(other) }
                 // Only its hash is kept.
                 assert app.with_core(|mut c: Core| -> bool { c.rows("SELECT 1 FROM sign_in_codes WHERE code_hash = ?", [text(code)])?.is_empty() })?
 

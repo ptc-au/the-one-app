@@ -94,6 +94,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
                 let schema = match try std.json.Value.parse(cell(r, 2)) { .Ok(v) if one.core.plugin_host.schema_problem(v) is .None => cell(r, 2), _ => "{\"type\":\"object\"}" }
                 added.push(CatalogTool {
                     name: tool_name(slug(n.title.strip_suffix(SERVICE_ENDING) ?? n.title).replace("-", "_"), cell(r, 0), ""), description: cell(r, 1), input_schema_json: schema, thing_id: n.id.clone(), own_name: cell(r, 0),
+                    needs_approval: one.core.plugin_host.sends_out(cell(r, 0)),
                 })
             }
         }
@@ -114,6 +115,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
         if role == .None || !may { continue }
         out.push(CatalogTool {
             name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
+            needs_approval: !t.thing_type.is_empty() && registry.call_sends_out(t.thing_type, t.name, "{}"),
         })
     }
     for t in plugin_tools(app, caller)? { added.push(t.clone()) }
@@ -178,7 +180,7 @@ priv fn call_plugin_tool(app: AppServer, caller: one.core.world.Caller, t: Catal
     let has_groups = !t.group_field.is_empty()
     let group = if has_groups { maybe_text_at(input, t.group_field)? ?? fail bad_request("specify '${t.group_field}' because this Plugin is in more than one Group") } else { "" }
     let call = PluginCall { key: t.plugin.clone(), group, worker: t.worker.clone(), method: t.own_name.clone(), input: if has_groups { without(input, t.group_field) } else { input.clone() } }
-    if t.needs_approval && caller is .Agent { thread_id, .. } { return hold_call(app, v, thread_id, t.title, call)? }
+    if t.needs_approval && caller is .Agent { thread_id, .. } { return hold_plugin_call(app, v, thread_id, t.title, call)? }
     let json = call_in_plugin(app, v, call)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${t.own_name}", t.plugin)? })?
     json
@@ -236,7 +238,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     let .Some(tool) = spec else {
         for t in catalog(app, caller)? {
             if t.name == name && !t.plugin.is_empty() { return call_plugin_tool(app, caller, t, input)? }
-            if t.name == name && t.thing_id != "" { return call_thing(app, caller, t.thing_id, t.own_name, input)? }
+            if t.name == name && t.thing_id != "" { return call_or_hold(app, caller, t.thing_id, t.own_name, input)? }
         }
         fail not_found("there is no tool '${name}'")
     }
@@ -244,7 +246,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     let target = app.with_core(|mut c: Core| -> Node { c.need(caller, on, .Viewer)? })?
     if tool.thing_type != "" && tool.thing_type != target.type_id { fail bad_request("'${name}' works on '${tool.thing_type}', and '${target.title}' is a '${target.type_id}'") }
     if tool.thing_type == "" && !target.is_workspace { fail bad_request("'${name}' is called from a workspace") }
-    if tool.thing_type != "" { return call_thing(app, caller, on, name, input)? }
+    if tool.thing_type != "" { return call_or_hold(app, caller, on, name, input)? }
     let role = app.with_core(|mut c: Core| -> one.core.world.Role { c.role(caller, on)? })?
     let info = caller_info(caller)
     info.role = role.name()
@@ -258,8 +260,27 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     settle(app, out)?
 }
 
-/// Calls a tool or method of one Thing. The host checks the caller's role on it.
-priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+/// Calls a tool of one Thing, unless an agent would send something to other people with it. That waits for its person.
+priv fn call_or_hold(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    if caller is .Agent { thread_id, .. } {
+        let sends = app.with_core(|mut c: Core| -> bool {
+            let n = c.need(caller, id, .Viewer)?
+            let registry = c.memory.loaded.registry
+            if !registry.call_sends_out(n.type_id, name, input.encode()) { return false }
+            // Its person isn't asked about something that would be refused after their yes.
+            if registry.tool(name) is .Some(t) && !c.may(n.type_id, c.role(caller, id)?, t.permission_required) && !c.agent_permissions(caller, n)?.contains(t.permission_required) {
+                fail forbidden("'${name}' needs '${t.permission_required}'")
+            }
+            true
+        })?
+        if sends { return hold_thing_call(app, caller, thread_id, id, name, input)? }
+    }
+    call_thing(app, caller, id, name, input)?
+}
+
+/// Calls a tool or method of one Thing. The host checks the caller's role on it, and that an agent sends nothing to other people unless
+/// `is_approved` says that its person allowed this call.
+priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value, is_approved: bool = false) -> str needs { Hosted } fails { Fault } {
     // A prompt that is already signed needs nobody but its device.
     let is_sent = app.with_core(|mut c: Core| -> bool {
         let _ = c.need(caller, id, .Viewer)?
@@ -279,7 +300,9 @@ priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name:
         } else { input.clone() }
     } else { input.clone() }
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
-        host.call_thing(thing_call(app, caller, id, name, call_input))?.value_json
+        let call = thing_call(app, caller, id, name, call_input)
+        call.caller.is_approved = is_approved
+        host.call_thing(call)?.value_json
     })
     let json = settle(app, out)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${name}", id)? })?

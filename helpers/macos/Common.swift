@@ -32,7 +32,7 @@ func startedAsItself() -> Int32 {
 
 /// An error the caller can read and act on. With a `fix`, a person has to allow something: the server puts the name of the Mac
 /// after the text, as in "Allow Calendar on MacBook Air", and the app shows a button for it. The apps know these fixes, and no
-/// others: `allow_calendar`, `allow_reminders`, `allow_contacts` and `allow_messages`.
+/// others: `allow_calendar`, `allow_reminders`, `allow_contacts`, `allow_messages` (Automation) and `allow_full_disk_access`.
 struct Refusal: Error, CustomStringConvertible {
     var description: String
     var fix: String?

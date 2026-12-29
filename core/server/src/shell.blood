@@ -476,7 +476,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         }
     }
     let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
-    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(arch_threads)},\"archived_things\":${json_list(arch_things)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${json_list(catalog_items)},\"people\":${json_list(people)},\"groups\":${json_list(groups)}}"
+    "{\"user\":{\"id\":${quoted(who.user_id)},\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(arch_threads)},\"archived_things\":${json_list(arch_things)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${json_list(catalog_items)},\"people\":${json_list(people)},\"groups\":${json_list(groups)}}"
 }
 
 /// Someone who gets into every workspace that no private one is around, without a role there. `parties` is them and their groups.
@@ -538,7 +538,8 @@ priv fn push_members_fast(
 
 /// Whether an address only works on the computer that it's opened on.
 priv fn is_loopback(address: str) -> bool {
-    is_loopback_name(after(address, "http://").split("/")[0].split(":")[0].clone())
+    let host = after(after(address, "http://"), "https://").split("/")[0].clone()
+    host.starts_with("[::1]") || is_loopback_name(host.split(":")[0].clone())
 }
 
 /// How many archived threads a snapshot has, and how many archived Things.

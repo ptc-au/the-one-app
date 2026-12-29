@@ -23,6 +23,8 @@ pub struct CallerInfo {
     /// How long a Thing's code may run for a call that only draws a screen, or 0 for the usual time. When that's up
     /// the whole call ends as `TimedOut`, whatever the code in between makes of errors.
     pub draw_ms: u64 = 0
+    /// Whether a person said yes to exactly this call of their agent. Without it, an agent can't send anything to other people.
+    pub is_approved: bool = false
 }
 
 /// `s` as a call that also came through these.

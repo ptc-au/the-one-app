@@ -1,0 +1,72 @@
+namespace one.core.plugin_host
+
+// Which calls send something to other people, such as an email or a message. An agent needs its person's yes for each of those.
+//
+// Tools come from Plugins, Things and MCP servers, so the name is all there is to go by.
+
+/// What comes after `send`, `resend` or `post` in the name of a tool that sends to other people. `send_back` is something else.
+priv const SENT_THINGS: [str; 24] = [
+    "email", "emails", "mail", "message", "messages", "imessage", "sms", "text", "texts", "reply", "draft", "dm", "chat", "invite",
+    "invites", "all", "file", "photo", "image", "media", "document", "audio", "video", "attachment",
+]
+
+/// The fields that name the function a tool like `service_call` runs.
+priv const INNER_NAMES: [str; 2] = ["method", "tool"]
+
+/// Whether a tool sends something to other people, going by its name: `send`, `imessage_send`, `sendEmail`, `gmail_send_draft`, `reply`,
+/// `forward_email` or `chat.postMessage`.
+pub fn sends_out(tool: str) -> bool {
+    let words = words_of(tool)
+    for i in 0..words.len() {
+        let word = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        // A draft of a reply stays where it is.
+        if (word == "reply" || word == "forward") && !(i > 0 && words[i - 1] == "draft") { return true }
+        for verb in ["reply", "forward"] {
+            if word.starts_with(verb) && (["to", "all"].any({ t => t == after_verb(word, verb) }) || is_sent_thing(after_verb(word, verb), next)) { return true }
+        }
+        if (word == "send" || word == "resend") && next.is_empty() { return true }
+        for verb in ["send", "resend", "post"] {
+            if word == verb { for later in words[i + 1..words.len()] { if is_sent_thing(later, "") { return true } } }
+            else if word.starts_with(verb) && is_sent_thing(after_verb(word, verb), next) { return true }
+        }
+    }
+    false
+}
+
+/// The same for a call of a Thing. `service_call` and tools like it have the name of what they run in their input.
+pub fn Registry.call_sends_out(r: Registry, type_id: str, name: str, input_json: str) -> bool {
+    // A plugin's own tool that takes something signed is safe, because only a person's device can sign it.
+    if r.tools.any({ (t: ToolSpec) -> bool => t.name == name && t.thing_type == type_id && takes_signed(t.input_schema_json) }) { return false }
+    if sends_out(name) { return true }
+    // JavaScript takes the last of two fields with the same name, and turns a list into text, so all of them count.
+    if (std.json.Value.parse(input_json) ?? .Null) is .Object { keys, values } {
+        for i in 0..keys.len() { if INNER_NAMES.any({ n => n == keys[i] }) && sends_out(values[i].as_str() ?? values[i].encode()) { return true } }
+    }
+    false
+}
+
+priv fn takes_signed(schema_json: str) -> bool {
+    let schema = std.json.Value.parse(schema_json) ?? .Null
+    match schema.get_first_view("properties") { .Some(p) => p.get_first_view("signed").is_some(), .None => false }
+}
+
+priv fn after_verb(word: str, verb: str) -> str { word[verb.len()..word.len()].clone() }
+
+/// Whether `rest` names something that's sent. A name like `sendiMessage` has its end in the `next` word.
+priv fn is_sent_thing(rest: str, next: str) -> bool { SENT_THINGS.any({ t => t == rest || (!rest.is_empty() && t == "${rest}${next}") }) }
+
+/// `Send-Email`, `sendEmail` and `mail.send_email2` as lowercase words. Anything but a letter ends a word.
+priv fn words_of(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (word, was_lower) = ("", false)
+    for b in std.bytes.of_str(name) {
+        let is_upper = b >= 65 && b <= 90
+        let is_lower = b >= 97 && b <= 122
+        if !word.is_empty() && ((is_upper && was_lower) || !(is_upper || is_lower)) { out.push(word.clone()); word = "" }
+        if is_upper || is_lower { word.push(std.text.from_scalar((if is_upper { b + 32 } else { b }).to_u32())) }
+        was_lower = is_lower
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
