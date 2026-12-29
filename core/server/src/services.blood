@@ -367,22 +367,26 @@ priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys
     }
 }
 
-priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+priv fn exec_file(path: str, sql: str, params_json: str, retries: u64 = OPEN_RETRIES) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     one.core.plugin_host.need_own_file(sql) catch { e => fail plugin_fault(e) }
     let params = sql_params(params_json)?
     try {
-        let db = open_db(path)?
+        let db = open_db(path, retries)?
         defer bsqlite.Database.close(move db)
         let changed = db.exec_params(sql, params)?
         if changed > 0 { changed.to_u64() } else { 0 }
     } catch { e => fail sql_fault(e, sql) }
 }
 
+/// The `code` when someone else has the database locked.
+priv const DB_BUSY: str = "db_busy"
+
 /// SQL mistakes come from the code that wrote the SQL, so it gets to know which one.
 priv fn sql_fault(e: bsqlite.Error, sql: str) -> Fault {
     match e {
         .ResourceLimit => bad_request("this reads too much at once: add a WHERE or a LIMIT"),
         .Sql { at } => bad_request("SQL error near: ${sql[sql.floor_char_boundary(at)..sql.len()]}"),
+        .Busy => Fault { code: DB_BUSY.clone(), ..bad_request("the database refused it: ${e}") },
         _ => bad_request("the database refused it: ${e}"),
     }
 }

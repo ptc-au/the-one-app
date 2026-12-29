@@ -277,7 +277,73 @@ test "the code of a Plugin draws, crops, covers and joins the files of whoever c
                 }
                 assert std.sys.Fs.list(folder)?.len() == kept + 8
                 assert text_or(scans(ann, "info", "{\"id\":\"../scope\"}").json, "error", "") == "there is no such file"
+
+                // --- Someone who has as much going on as they may waits, and nobody else does
+                let ann_id = id_of(get("/api/auth/me", ann).json)
+                let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: ann_id.clone(), caller: .User { user_id: ann_id.clone() }, device_id: .None, token: "" })? })?
+                let engine = engine_of(app.core)
+                defer PluginEngine.release(move engine)
+                for _ in 0..MAX_MEDIA_OF_ONE { engine.begin_media(ann_id, 0)? }
+                let info = PluginCall { key: "kim/scans", app_id: "kim/scans", method: "info", input: object_of("{\"id\":${quoted(bill)}}"), terms: CallTerms { ends_at: now_ms() + 300, ..CallTerms {} } }
+                assert (try call_running(app, v, info)) is .Err(_)
+                let own = put_scan(bob, "bob.pdf", "application/pdf", text_pdf(["BOB"]))
+                assert scans(bob, "info", "{\"id\":${quoted(own)}}").text == "{\"result\":{\"pages\":1,\"is_pdf\":true}}"
+                for _ in 0..MAX_MEDIA_OF_ONE { engine.end_media(ann_id) }
+                assert scans(ann, "info", "{\"id\":${quoted(bill)}}").status == 200
+                // Ghostscript left nothing behind.
+                assert left_in(std.path.parent(folder) ?? "").all({ n => !n.starts_with("ghostscript") })
             }
         }
+    }
+}
+
+/// Why this person can't work on another picture now.
+priv fn no_room(e: PluginEngine, user_id: str) -> Fault needs { std.sys.Clock } { match try e.begin_media(user_id, now_ms() + 30) { .Ok(_) => Fault { status: 200, message: "" }, .Err(f) => f.clone() } }
+
+priv fn left_in(folder: str) -> Vec<str> needs { std.sys.Fs } { [x.name.clone() for x in std.sys.Fs.list(folder) ?? []] }
+
+test "one person can't take all the room for pictures and PDFs, and gives back what they had" {
+    provide { std.sys.Host } {
+        let engine = PluginEngine.new()
+        defer PluginEngine.release(move engine)
+        for _ in 0..2 {
+            for user in ["ann", "ann", "bob", "bob"] { engine.begin_media(user, now_ms() + 30)? }
+            let (own, all) = (no_room(engine, "ann"), no_room(engine, "cid"))
+            assert own.status == 503 && own.message.contains("2 of your pictures and PDFs") && all.status == 503 && all.message.contains("too many pictures")
+            engine.end_media("bob")
+            // Room that Ann may not have is there for others.
+            assert no_room(engine, "ann").status == 503
+            engine.begin_media("cid", now_ms() + 30)?
+            for user in ["ann", "ann", "bob", "cid"] { engine.end_media(user) }
+            assert engine.with(|mut s: EngineState| -> u64 { s.media_of.len() }) == 0
+        }
+        assert (try engine.begin_media("ann", now_ms() - 1)) is .Err(f) && f.status == 504
+    }
+}
+
+test "Ghostscript is stopped in time, and none of its files stay behind however it ends" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = "${tmp.path()}/blobs"
+        std.sys.Fs.create_dir(folder)?
+        std.sys.Fs.write("${folder}/a", text_pdf(["ONE", "TWO"]))?
+        std.sys.Fs.write("${folder}/b", std.bytes.of_str("%PDF-1.4\nnothing"))?
+        let blob = Blob { id: "a", name: "a.pdf", content_type: "application/pdf", size: 1 }
+        let f = MediaFile { blob, bytes: [], folder, sizes: [], pages: 1, is_pdf: true, ends_at: now_ms() + 20_000 }
+        MediaFile.read_pages(mut f)?
+        assert f.pages == 2 && f.sizes == [(400.0, 600.0), (400.0, 600.0)] && left_in(tmp.path()) == ["blobs"]
+        assert MediaFile.draw(f, 1, PAGE_DPI, 4000)?.h == 1250 && left_in(tmp.path()) == ["blobs"]
+        // More than the caller takes.
+        assert (try MediaFile.run_ghostscript(f, ["-dBATCH", "-dNOPAUSE", "-sstdout=%stderr", "-sDEVICE=ppmraw", "-sOutputFile=-", "a"], 1000)) is .Err(big) && big.status == 413 && left_in(tmp.path()) == ["blobs"]
+        let bad = MediaFile { blob: Blob { id: "b", ..f.blob.clone() }, ..f.clone() }
+        assert (try MediaFile.read_pages(mut bad)) is .Err(damaged) && damaged.status == 400 && left_in(tmp.path()) == ["blobs"]
+
+        // A script that makes a file and never ends. The file is in the folder that goes, and not in that of the server.
+        let slow = MediaFile { ends_at: now_ms() + 500, ..f.clone() }
+        assert (try MediaFile.run_ghostscript(slow, ["-dNODISPLAY", "-c", "(x) (w) .tempfile pop print flush quit"], 1000)) is .Ok(name) && std.text.from_utf8_lossy(name).starts_with("../ghostscript-") && left_in(tmp.path()) == ["blobs"]
+        let from = now_ms()
+        assert (try MediaFile.run_ghostscript(slow, ["-dNODISPLAY", "-c", "(x) (w) .tempfile pop pop {} loop"], 1000)) is .Err(late) && late.status == 504
+        assert now_ms() - from < 5_000 && left_in(tmp.path()) == ["blobs"]
     }
 }

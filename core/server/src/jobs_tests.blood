@@ -4,7 +4,7 @@ namespace one.core.server
 
 priv const READER_WORKER: str = r#"
 pub fn tools() -> str {
-    "[{\"name\":\"add\",\"description\":\"Add a receipt.\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"mail\",\"description\":\"Mail it.\",\"needs_approval\":true,\"input_schema\":{\"type\":\"object\"}},{\"name\":\"stage\",\"description\":\"Add it.\",\"input_schema\":{\"type\":\"object\"}}]"
+    "[{\"name\":\"add\",\"description\":\"Add a receipt.\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"mail\",\"description\":\"Mail it.\",\"needs_approval\":true,\"input_schema\":{\"type\":\"object\"}},{\"name\":\"stage\",\"description\":\"Add it.\",\"input_schema\":{\"type\":\"object\"}},{\"name\":\"mail_twice\",\"description\":\"Mail it now and later.\",\"needs_approval\":true,\"input_schema\":{\"type\":\"object\"}}]"
 }
 
 fn note(mut ctx: ThingCtx, id: str, status: str) needs { One } fails { ThingError } {
@@ -29,6 +29,8 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
         "flood" => { for _ in 0..40 { ctx.job_enqueue("read", "{\"id\":\"flood\"}")? } },
         "mail" => note(mut ctx, "mail", "sent")?,
         "stage" => ctx.job_enqueue("mail")?,
+        "mail_twice" => { note(mut ctx, "first mail", "sent")?; ctx.job_enqueue("mail")? },
+        "version" => return "\"VERSION\"",
         "wrong" => { let _ = One.ask("job.enqueue", input)? },
         _ => fail ThingError { message: "no '$method'" },
     }
@@ -158,7 +160,8 @@ test "a background job has the rights of whoever started it, and can't go on for
                 let family = id_of(find(snap(owner), "workspaces", "name", "family"))
                 let sam = join(owner, family, "viewer", "sam@example.com")
                 let sam_id = id_of(get("/api/auth/me", sam).json)
-                let ptc = group_with(owner, "PTC", [owner.clone(), sam.clone()])
+                let ann = join(owner, family, "viewer", "ann@example.com")
+                let ptc = group_with(owner, "PTC", [owner.clone(), sam.clone(), ann.clone()])
                 new_plugin(owner, ptc, "reader", reader_files(), mac)?
                 assert home_faults(owner) == []
 
@@ -175,15 +178,23 @@ test "a background job has the rights of whoever started it, and can't go on for
                 assert !run_next_job(app) && text_or(row_of(owner, "depth 1++"), "status", "") == "ran" && row_of(owner, "depth 1+++").encode() == "{}"
                 assert reader_logs(app).contains("background job 'again': this background job was started by another one, so it can't start more")
 
-                // There is only room for so many.
+                // There is only room for so many, and one person can't take all of it, also not with their agent.
+                let agent = agent_in(owner, id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Mine\"").json))
                 let flood = reader(sam, "flood")
-                assert flood.status == 400 && text_or(flood.json, "error", "").contains("already has 32 background jobs") && jobs_left(app).len() == MAX_JOBS
-                for _ in 0..MAX_JOBS { assert run_next_job(app) }
-                assert !run_next_job(app)
+                assert flood.status == 400 && text_or(flood.json, "error", "").contains("you already have 16 background jobs in kim/reader") && jobs_left(app).len() == MAX_JOBS_OF_ONE
+                assert reader(owner, "flood").status == 400 && jobs_left(app).len() == MAX_JOBS
+                assert MAX_JOBS == 2 * MAX_JOBS_OF_ONE
+                let late = reader(ann, "add", "{\"id\":\"late\"}")
+                assert late.status == 400 && text_or(late.json, "error", "").contains("kim/reader already has 32 background jobs")
+                // Those of Sam came first.
+                for _ in 0..MAX_JOBS_OF_ONE { assert run_next_job(app) }
+                assert mcp_tool(agent, "kim_reader__add", "{\"id\":\"over\"}").contains("you already have 16 background jobs")
+                assert reader(ann, "add", "{\"id\":\"late\"}").status == 200 && jobs_left(app).len() == MAX_JOBS_OF_ONE + 1
+                for _ in 0..MAX_JOBS_OF_ONE + 1 { assert run_next_job(app) }
+                assert !run_next_job(app) && text_or(row_of(owner, "late"), "status", "") == "done"
                 for wrong in ["{}", "{\"method\":\"\"}", "{\"method\":\"read\",\"input\":[1]}", "{\"method\":\"read\",\"input\":\"x\"}"] { assert reader(sam, "wrong", wrong).status == 400 }
 
                 // An agent's job is still the agent's, and doesn't get around what needs a person's yes.
-                let agent = agent_in(owner, id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Mine\"").json))
                 assert mcp_tool(agent, "kim_reader__add", "{\"id\":\"r3\"}") == "true" && run_next_job(app)
                 assert text_or(row_of(owner, "r3"), "by", "") == "agent ${id_of(get("/api/auth/me", owner).json)}"
                 assert mcp_tool(agent, "kim_reader__stage") == "true" && run_next_job(app)
@@ -194,6 +205,104 @@ test "a background job has the rights of whoever started it, and can't go on for
                 assert reader(sam, "add", "{\"id\":\"r4\"}").status == 200
                 assert send(.Delete, "/api/groups/${ptc.0}/members/${sam_id}", owner, "").status == 200
                 assert run_next_job(app) && text_or(row_of(owner, "r4"), "status", "") == "reading"
+            }
+        }
+    }
+}
+
+test "a person's yes is for the call that they saw, and not for a background job that it starts" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "reader", reader_files(), mac)?
+                assert home_faults(owner) == []
+                let alone = id_of(act(owner, "workspace.new", "", "\"name\":\"Alone\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", alone, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+
+                assert mcp_tool(agent, "kim_reader__mail_twice").contains("Nothing was sent yet") && row_of(owner, "first mail").encode() == "{}"
+                let asked = asked_in(owner, chat)
+                assert asked.len() == 1 && say_yes_or_no(owner, chat, text_or(asked[0], "id", ""), true).status == 200
+                // What the person said yes to was done, and its job waits without that yes.
+                assert text_or(row_of(owner, "first mail"), "status", "") == "sent"
+                let engine = engine_of(app.core)
+                defer PluginEngine.release(move engine)
+                assert engine.with(|mut s: EngineState| -> Vec<bool> { [j.terms.is_approved for j in s.jobs] }) == [false]
+                assert run_next_job(app) && jobs_left(app).is_empty() && row_of(owner, "mail").encode() == "{}"
+                assert reader_logs(app).contains("background job 'mail': 'mail' of kim/reader needs a person's yes for each call")
+
+                // Not even a job that says it has one.
+                engine.with(|mut s: EngineState| { s.jobs = [] })
+                assert mcp_tool(agent, "kim_reader__stage") == "true"
+                engine.with(|mut s: EngineState| { for j in mut s.jobs { j.terms.is_approved = true } })
+                assert run_next_job(app) && row_of(owner, "mail").encode() == "{}"
+
+                // A person's own job needs no yes.
+                assert reader(owner, "mail_twice").status == 200 && run_next_job(app) && text_or(row_of(owner, "mail"), "status", "") == "sent"
+            }
+        }
+    }
+}
+
+test "a new commit doesn't wait for a background job, and goes in once that is over" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Laptop", "macos")?
+                let ptc = group_with(owner, "PTC", [owner.clone()])
+                new_plugin(owner, ptc, "reader", reader_files(), mac)?
+                new_plugin(owner, ptc, "notes", notes_files(), mac)?
+                assert home_faults(owner) == []
+                let next = signed_pin(ptc.1, push_files(owner, "reader", [("apps/reader/worker.blood", READER_WORKER.replace("VERSION", "two"))]).json, mac)?
+                let next_notes = signed_pin(ptc.1, push_files(owner, "notes", [("apps/notes/worker.blood", NOTES_WORKER.replace("VERSION", "two"))]).json, mac)?
+                let core = app.core
+                scope {
+                    let added = reader(owner, "add", "{\"id\":\"r1\",\"slow\":true}").status
+                    let job = fork {
+                        let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
+                        defer AppServer.close(move own)
+                        run_next_job(own)
+                    }
+                    let request = waiting_request(app)
+
+                    // The job is still in the old commit after all of this, so nothing waited for it.
+                    let pinned = post("/api/groups/${ptc.0}/plugins", owner, next).status
+                    let other_pinned = post("/api/groups/${ptc.0}/plugins", owner, next_notes).status
+                    tick(app)
+                    let (old, other) = (reader(owner, "version").text, notes(owner, "version").text)
+                    // Jobs that come now wait for the new commit, or it could wait for ever.
+                    let second = reader(owner, "add", "{\"id\":\"r2\"}").status
+                    let started = run_next_job(app)
+                    let waiting = jobs_left(app)
+                    let faults = home_faults(owner)
+
+                    let answered = answer_helper(owner, mac.id, request)
+                    let ran = std.tasks.Task.join_ok(move job)
+                    tick(app)
+
+                    assert added == 200 && request != "" && pinned == 200 && other_pinned == 200
+                    assert old == "{\"result\":\"VERSION\"}" && other == "{\"result\":\"two\"}" && faults == []
+                    assert second == 200 && !started && waiting == [JobState.Running, JobState.Ready]
+                    assert answered && ran && text_or(row_of(owner, "r1"), "status", "") == "done"
+                    assert reader(owner, "version").text == "{\"result\":\"two\"}"
+                    assert run_next_job(app) && text_or(row_of(owner, "r2"), "status", "") == "done" && jobs_left(app).is_empty()
+                }
             }
         }
     }

@@ -50,12 +50,27 @@ pub enum UiNode {
     Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [] },
     /// Two panes beside each other. `ratio` is how much of the width `master` gets, in percent. Without a `detail` that pane shows
     /// `empty_text`. A narrow screen shows one pane at a time: `detail` when `open` is true, and `master` otherwise.
-    Split { master: Vec<UiNode> = [], detail: Vec<UiNode> = [], empty_text: str = "", open: bool = false, ratio: u32 = 38 },
+    /// `master_footer` and `detail_footer` stay in place below their pane while it scrolls, and `detail_title` is the heading of `detail`.
+    /// `detail_key` says what `detail` is about, such as the id of the open row. When it changes, `detail` scrolls back to its top.
+    Split {
+        master: Vec<UiNode> = [],
+        detail: Vec<UiNode> = [],
+        empty_text: str = "",
+        open: bool = false,
+        ratio: u32 = 38,
+        master_footer: Vec<UiNode> = [],
+        detail_title: str = "",
+        detail_footer: Vec<UiNode> = [],
+        detail_key: str = "",
+    },
     /// Children under a heading.
     Section { title: str, children: Vec<UiNode> = [] },
     /// A row to press, which is a `Press` with its `id`. `thumb_url` is a picture like the `url` of an `Image`, and is shown instead of
     /// `leading_icon`. `trailing` and `trailing_sub` are at the end of the row, such as an amount and its status. With a `destructive_id`
     /// the row also has an action called `destructive_label`, such as a swipe, which is a `Press` with that id.
+    ///
+    /// `check` is `"on"` or `"off"` for a row with a checkmark, and `""` for one without. `type_icon` is a small icon beside `trailing`,
+    /// and `badge_icon` one in the corner of the picture, such as a warning.
     PressRow {
         id: str,
         title: str,
@@ -70,6 +85,11 @@ pub enum UiNode {
         tone: UiTone = .Normal,
         destructive_id: str = "",
         destructive_label: str = "Remove",
+        check: str = "",
+        type_icon: str = "",
+        type_tone: UiTone = .Normal,
+        badge_icon: str = "",
+        badge_tone: UiTone = .Normal,
     },
     /// One bar that is divided into parts, such as how a total is split.
     SplitBar { parts: Vec<UiBarPart> = [] },

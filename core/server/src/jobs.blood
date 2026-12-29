@@ -12,6 +12,8 @@ priv const JOB_WORKERS: u64 = 8
 priv const MAX_JOBS_AT_ONCE: u64 = 4
 /// The most jobs that one Plugin of one group can have, both waiting and running.
 priv const MAX_JOBS: u64 = 32
+/// How many of those can be from one person and their agents, so that nobody takes all of them.
+priv const MAX_JOBS_OF_ONE: u64 = 16
 /// A person's call can start a job, and that job another, but not that one.
 priv const MAX_JOB_DEPTH: u32 = 2
 /// The longest input as JSON. Anything larger can be a blob.
@@ -54,14 +56,16 @@ priv fn enqueue_job(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCal
     let id = engine.new_call_id()
     let job = Job {
         id, from: call.id, run_key: call.run_key.clone(), key: call.key.clone(), group: call.group.clone(), worker: call.worker.clone(), method, input: object_of(given),
-        who: v.who.clone(), terms: CallTerms { job_depth: call.terms.job_depth + 1, ends_at: 0, ..call.terms },
+        // A person's yes is for the call that they saw, and never for a job that it starts.
+        who: v.who.clone(), terms: CallTerms { is_approved: false, job_depth: call.terms.job_depth + 1, ends_at: 0, ..call.terms },
     }
-    let has_room = engine.with(|mut s: EngineState| -> bool {
-        if [j.id for j in s.jobs if j.run_key == call.run_key].len() >= MAX_JOBS { return false }
+    let full = engine.with(|mut s: EngineState| -> Option<str> {
+        if [j.id for j in s.jobs if j.run_key == call.run_key].len() >= MAX_JOBS { return .Some("${call.key} already has ${MAX_JOBS} background jobs") }
+        if [j.id for j in s.jobs if j.run_key == call.run_key && j.who.user_id == job.who.user_id].len() >= MAX_JOBS_OF_ONE { return .Some("you already have ${MAX_JOBS_OF_ONE} background jobs in ${call.key}") }
         s.jobs.push(job.clone())
-        true
+        .None
     })
-    if !has_room { fail Fault { status: 429, message: "${call.key} already has ${MAX_JOBS} background jobs. Try again in a moment" } }
+    if full is .Some(why) { fail Fault { status: 429, message: "${why}. Try again in a moment" } }
 }
 
 /// Lets the jobs start that the call `id` asked for. It's also for a call that failed, as what it saved before that stays saved.
@@ -81,6 +85,8 @@ priv fn run_next_job(app: AppServer) -> bool needs { Hosted, std.sys.Stdio } {
     let next = engine.with(|mut s: EngineState| -> Option<Job> {
         for i in 0..s.jobs.len() {
             let run_key = s.jobs[i].run_key.clone()
+            // Otherwise a Plugin that always has jobs would never get its new commit.
+            if s.running.get_view(run_key) is .Some(p) && p.is_update_waiting { continue }
             if s.jobs[i].state != .Ready || [j.id for j in s.jobs if j.run_key == run_key && j.state == .Running].len() >= MAX_JOBS_AT_ONCE { continue }
             s.jobs[i].state = .Running
             return .Some(s.jobs[i].clone())
@@ -99,7 +105,7 @@ priv fn run_next_job(app: AppServer) -> bool needs { Hosted, std.sys.Stdio } {
 priv fn run_job(app: AppServer, job: Job) needs { Hosted } fails { Fault } {
     // Looks the person up again, as they may have left the group in the meantime.
     let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(job.who)? })?
-    let terms = CallTerms { ends_at: now_ms() + JOB_MS, ..job.terms }
+    let terms = CallTerms { is_approved: false, ends_at: now_ms() + JOB_MS, ..job.terms }
     let _ = call_running(app, v, PluginCall { key: job.key.clone(), group: job.group.clone(), worker: job.worker.clone(), method: job.method.clone(), input: job.input.clone(), terms })?
 }
 

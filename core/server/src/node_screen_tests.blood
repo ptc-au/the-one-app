@@ -105,11 +105,11 @@ test "a screen can have panes and rows, and is asked again while it waits for so
                 let node = raw_at(opened, "node", "")
                 assert node.starts_with("{\"Screen\":{\"title\":\"Claims\",\"header_actions\":[{\"Button\":") && int_at(opened, "poll_ms") == .Some(0)
                 assert node.contains("{\"Banner\":{\"text\":\"Polled 0\",\"action_id\":\"stop\",\"action_label\":\"Stop\",\"tone\":\"Normal\"}}")
-                assert node.contains("{\"Section\":{\"title\":\"Drafts\",\"children\":[{\"PressRow\":{\"id\":\"r1\",\"title\":\"Cafe\",\"subtitle\":\"\",\"trailing\":\"$16.90\",\"trailing_sub\":\"\",\"leading_icon\":\"\",\"leading_tone\":\"Normal\",\"thumb_url\":\"/x\",\"selected\":false,\"chevron\":true,\"tone\":\"Normal\",\"destructive_id\":\"drop:r1\",\"destructive_label\":\"Remove\"}}]}}")
-                assert node.contains("\"empty_text\":\"\",\"open\":false,\"ratio\":38}") && node.contains("{\"DropZone\":{\"id\":\"files\",\"label\":\"Drop files here\",\"accept\":\"*/*\",\"multiple\":true,\"children\":[{\"Input\":") && node.contains("\"mode\":\"Email\"")
+                assert node.contains("{\"Section\":{\"title\":\"Drafts\",\"children\":[{\"PressRow\":{\"id\":\"r1\",\"title\":\"Cafe\",\"subtitle\":\"\",\"trailing\":\"$16.90\",\"trailing_sub\":\"\",\"leading_icon\":\"\",\"leading_tone\":\"Normal\",\"thumb_url\":\"/x\",\"selected\":false,\"chevron\":true,\"tone\":\"Normal\",\"destructive_id\":\"drop:r1\",\"destructive_label\":\"Remove\",\"check\":\"\",\"type_icon\":\"\",\"type_tone\":\"Normal\",\"badge_icon\":\"\",\"badge_tone\":\"Normal\"}}]}}")
+                assert node.contains("\"empty_text\":\"\",\"open\":false,\"ratio\":38,\"master_footer\":[],\"detail_title\":\"\",\"detail_footer\":[],\"detail_key\":\"\"}") && node.contains("{\"DropZone\":{\"id\":\"files\",\"label\":\"Drop files here\",\"accept\":\"*/*\",\"multiple\":true,\"children\":[{\"Input\":") && node.contains("\"mode\":\"Email\"")
                 assert node.contains("{\"SplitBar\":{\"parts\":[{\"label\":\"Food\",\"percent\":60,\"tone\":\"Accent\"},{\"label\":\"Fuel\",\"percent\":40,\"tone\":\"Warning\"}]}}")
                 let picked = screen_after(owner, id, opened, "Press", "r1")
-                assert raw_at(picked, "node", "").contains("\"selected\":true") && raw_at(picked, "node", "").contains("\"open\":true,\"ratio\":38}")
+                assert raw_at(picked, "node", "").contains("\"selected\":true") && raw_at(picked, "node", "").contains("\"open\":true,\"ratio\":38,")
 
                 // It asks to be polled until it has what it waits for.
                 let added = screen_after(owner, id, picked, "Press", "add")

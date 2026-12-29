@@ -5,6 +5,8 @@ namespace one.core.server
 
 /// How many of these run at once on the whole server.
 priv const MAX_MEDIA_AT_ONCE: u64 = 4
+/// How many of those can be for one person, so that someone with a few slow PDFs doesn't hold up everyone else.
+priv const MAX_MEDIA_OF_ONE: u64 = 2
 /// A photo of 48 megapixels fits.
 priv const MAX_PIXELS: u64 = 50_000_000
 /// The most pages that `media.redact` and `media.join_pdf` take.
@@ -48,15 +50,13 @@ priv struct PdfPage { jpeg: Vec<u8>, width: u32, height: u32, wide: f64, high: f
 
 priv fn answer_media(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, name: str, input: std.json.Value) -> str needs { Base, std.sys.Process } fails { Fault } {
     let data_dir = with_lock(core, |mut c: Core| -> str { c.cfg.data_dir.clone() })
-    let blobs = blob_store(data_dir, call.group_id, call.pin, match call.viewer { .Some(v) => v.user.id.clone(), .None => "" })
+    let user_id = match call.viewer { .Some(v) => v.user.id.clone(), .None => "" }
+    let blobs = blob_store(data_dir, call.group_id, call.pin, user_id)
     let engine = engine_of(core)
     defer PluginEngine.release(move engine)
-    let left = std.time.millis(time_left(call.terms.ends_at)?)
-    if !std.sync.Shared.with<std.sync.Semaphore, bool>(engine.media_slots, |s: std.sync.Semaphore| -> bool { s.acquire_timeout(1, left) }) {
-        fail Fault { status: 503, message: "too many pictures and PDFs are being worked on. Try again in a moment" }
-    }
-    defer std.sync.Shared.with<std.sync.Semaphore, ()>(engine.media_slots, |s: std.sync.Semaphore| { s.release(1) })
     let ends_at = call.terms.ends_at
+    engine.begin_media(user_id, ends_at)?
+    defer engine.end_media(user_id)
     match name {
         "media.pdf_info" => {
             let f = open_media(blobs, need_text(input, "blob_id")?, ends_at)?
@@ -107,6 +107,37 @@ priv fn answer_media(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCa
         },
         _ => fail not_found("Core has no '${name}'"),
     }
+}
+
+/// Waits until there is room to work on one more picture or PDF for this person, at most until `ends_at`. `end_media` gives it back.
+pub fn PluginEngine.begin_media(e: PluginEngine, user_id: str, ends_at: i64) needs { std.sys.Clock } fails { Fault } {
+    let until = now_ms() + time_left(ends_at)?
+    // Their own limit comes first, so whoever waits for that takes no room from others.
+    while !e.with(|mut s: EngineState| -> bool {
+        let running = s.media_of.lookup(user_id) ?? 0
+        if running < MAX_MEDIA_OF_ONE { s.media_of.insert(user_id.clone(), running + 1) }
+        running < MAX_MEDIA_OF_ONE
+    }) {
+        if now_ms() >= until { fail Fault { status: 503, message: "${MAX_MEDIA_OF_ONE} of your pictures and PDFs are being worked on already. Try again in a moment" } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let left = std.time.millis(std.num.max(until - now_ms(), 0))
+    if !std.sync.Shared.with<std.sync.Semaphore, bool>(e.media_slots, |s: std.sync.Semaphore| -> bool { s.acquire_timeout(1, left) }) {
+        e.forget_media(user_id)
+        fail Fault { status: 503, message: "too many pictures and PDFs are being worked on. Try again in a moment" }
+    }
+}
+
+pub fn PluginEngine.end_media(e: PluginEngine, user_id: str) {
+    std.sync.Shared.with<std.sync.Semaphore, ()>(e.media_slots, |s: std.sync.Semaphore| { s.release(1) })
+    e.forget_media(user_id)
+}
+
+priv fn PluginEngine.forget_media(e: PluginEngine, user_id: str) {
+    e.with(|mut s: EngineState| {
+        let running = s.media_of.remove(user_id) ?? 0
+        if running > 1 { s.media_of.insert(user_id.clone(), running - 1) }
+    })
 }
 
 // --- What a call gives ---
@@ -160,7 +191,7 @@ priv fn too_many_pages() -> Fault { Fault { status: 413, message: "this can take
 
 // --- Reading files ---
 
-priv fn open_media(blobs: BlobStore, id: str, ends_at: i64) -> MediaFile needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+priv fn open_media(blobs: BlobStore, id: str, ends_at: i64) -> MediaFile needs { Base, std.sys.Process } fails { Fault } {
     let (blob, bytes) = BlobStore.get(blobs, id)?
     // Ghostscript also runs PostScript. Only a file that starts like this is certainly not that.
     let is_pdf = std.bytes.starts_with(bytes, std.bytes.of_str("%PDF-"))
@@ -184,7 +215,7 @@ pub fn MediaFile.need_few_pages(f: MediaFile) fails { Fault } { if f.pages > MAX
 /// Prints `pages <n>`, and `size <box> <unit>` for each of the first pages. `FILE` is the id of a blob, so nothing in it needs escaping.
 priv const PAGES_SCRIPT: str = "(FILE) (r) file runpdfbegin pdfpagecount dup (pages ) print = dup MOST gt { pop MOST } if 1 1 3 -1 roll { pdfgetpage dup /CropBox pget not { dup /MediaBox pget not { [0 0 612 792] } if } if (size ) print { =only ( ) print } forall /UserUnit pget not { 1 } if = } for quit"
 
-pub fn MediaFile.read_pages(mut f: MediaFile) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+pub fn MediaFile.read_pages(mut f: MediaFile) needs { Base, std.sys.Process } fails { Fault } {
     let script = PAGES_SCRIPT.replace("FILE", f.blob.id).replace("MOST", "${MAX_MEDIA_PAGES}")
     let said = std.text.from_utf8_lossy(f.run_ghostscript(["-dNODISPLAY", "--permit-file-read=${f.blob.id}", "-c", script], 1_048_576)?)
     f.pages = 0
@@ -199,7 +230,7 @@ pub fn MediaFile.read_pages(mut f: MediaFile) needs { std.sys.Clock, std.sys.Pro
 }
 
 /// The page as it looks on a screen, without transparency. The longest side has at most `max_px` pixels.
-pub fn MediaFile.draw(f: MediaFile, page: u64, dpi: f64, max_px: u32) -> image.Image needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+pub fn MediaFile.draw(f: MediaFile, page: u64, dpi: f64, max_px: u32) -> image.Image needs { Base, std.sys.Process } fails { Fault } {
     let _ = time_left(f.ends_at)?
     try {
         if f.is_pdf { return fit(image.decode(f.draw_pdf(page, dpi)?, media_caps())?, max_px)? }
@@ -215,7 +246,7 @@ pub fn MediaFile.draw(f: MediaFile, page: u64, dpi: f64, max_px: u32) -> image.I
 }
 
 /// One page of a PDF as a PPM.
-pub fn MediaFile.draw_pdf(f: MediaFile, page: u64, dpi: f64) -> Vec<u8> needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+pub fn MediaFile.draw_pdf(f: MediaFile, page: u64, dpi: f64) -> Vec<u8> needs { Base, std.sys.Process } fails { Fault } {
     let (wide, high): (f64, f64) = if page <= f.sizes.len() { f.sizes[page - 1] } else { (0.0, 0.0) }
     let longest = std.f64.max(wide, high)
     let sharp = if longest > 0.0 { std.f64.min(dpi, MAX_DRAWN_SIDE * 72.0 / longest) } else { dpi }
@@ -227,17 +258,26 @@ pub fn MediaFile.draw_pdf(f: MediaFile, page: u64, dpi: f64) -> Vec<u8> needs { 
     drawn
 }
 
+/// A drawing of up to `MaxBitmap` bytes is kept in memory. A larger one is drawn in bands with buffers of these sizes.
+priv const GHOSTSCRIPT_LIMITS: [str; 5] = ["-dSAFER", "-q", "-dMaxBitmap=100000000", "-dBufferSpace=50000000", "-dBandBufferSpace=50000000"]
+
 /// Runs Ghostscript in the folder of the blobs and gives what it prints. `-dSAFER` keeps the PDF from
 /// running programs and from reading or writing other files.
-pub fn MediaFile.run_ghostscript(f: MediaFile, args: Vec<str>, most: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Process } fails { Fault } {
-    let all: Vec<str> = ["-dSAFER", "-q"]
+pub fn MediaFile.run_ghostscript(f: MediaFile, args: Vec<str>, most: u64) -> Vec<u8> needs { Base, std.sys.Process } fails { Fault } {
+    let all = GHOSTSCRIPT_LIMITS.to_vec()
     for a in args { all.push(a.clone()) }
-    let env: Vec<str> = ["PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "LC_ALL=C"]
+    // Ghostscript leaves its temporary files behind when it's stopped, so they get a folder of their own, beside that of the blobs.
+    let temp = "ghostscript-${one.core.crypto.random_hex(8)}"
+    let temp_path = "${std.path.parent(f.folder) ?? "."}/${temp}"
+    std.sys.Fs.create_dir(temp_path) catch { std.sys.IoError { .. } => fail Fault { status: 500, message: "this server can't write to the folder of this Plugin" } }
+    defer { let _ = try std.sys.Fs.remove_tree(temp_path) }
+    let env: Vec<str> = ["PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "LC_ALL=C", "TMPDIR=../${temp}"]
     let cmd = std.sys.Command { program: "gs", args: all, cwd: f.folder.clone(), env: .Some(env), stdout: .Capture, stderr: .Null, timeout_ns: time_left(f.ends_at)?.to_u64() * 1_000_000 }
     let missing = Fault { status: 500, message: "this server can't open PDFs: install Ghostscript" }
-    let out = std.sys.run_bytes(cmd, most) catch { std.sys.IoError { .. } => fail missing }
+    let late = Fault { status: 504, message: TOOK_TOO_LONG.clone() }
+    let out = std.sys.run_bytes(cmd, most) catch { std.sys.IoError { kind, .. } => fail if kind == .TimedOut { late } else { missing } }
     if out.spawn is .Some(_) { fail missing }
-    if out.timed_out { fail Fault { status: 504, message: TOOK_TOO_LONG.clone() } }
+    if out.timed_out { fail late }
     if out.truncated { fail Fault { status: 413, message: "'${f.blob.name}' has a page that is too large to draw" } }
     if !(out.status is .Code { code: 0 }) { fail bad_request("'${f.blob.name}' can't be opened. It may be damaged or need a password") }
     out.stdout.clone()

@@ -62,3 +62,32 @@ test "a server database with a version is backed up before the next one" {
         assert copy.query("SELECT 1 FROM plugin_kv")?.rows.len() == 1
     }
 }
+
+test "a database that someone else has locked for a moment still opens" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "busy.sqlite")
+        let holder = open_db(path)?
+        defer bsqlite.Database.close(move holder)
+        let _ = holder.exec("CREATE TABLE t(v); INSERT INTO t VALUES(1); BEGIN EXCLUSIVE; UPDATE t SET v = 2")?
+        assert (try { bsqlite.Database.close(bsqlite.Database.open_rw(path)?); false } catch { e => e is .Busy })
+        let seen = scope {
+            let opened = fork {
+                try {
+                    let db = open_db(path)?
+                    defer bsqlite.Database.close(move db)
+                    int_cell(db.query("SELECT v FROM t")?.rows[0], 0)
+                } catch { _ => -1 }
+            }
+            test_sleep(200)
+            let _ = try holder.exec("COMMIT")
+            std.tasks.Task.join_ok(move opened)
+        }
+        assert seen == 2
+        // It gives up on one that stays locked.
+        let _ = holder.exec("BEGIN EXCLUSIVE; UPDATE t SET v = 3")?
+        assert (try { bsqlite.Database.close(open_db(path)?); false } catch { e => e is .Busy })
+        let _ = holder.exec("ROLLBACK")?
+    }
+}

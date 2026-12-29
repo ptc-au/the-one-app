@@ -43,6 +43,8 @@ priv struct RunningPlugin {
     calls: u64 = 0,
     /// Whether a new commit is being put in. New calls wait for that, and it waits for the running ones.
     is_swapping: bool = false,
+    /// Whether a new commit waits until nobody is in the old one's code. No background job starts until it's in.
+    is_update_waiting: bool = false,
 }
 
 priv struct EngineState {
@@ -64,6 +66,8 @@ priv struct EngineState {
     jobs: Vec<Job> = [],
     /// The last id that `new_call_id` gave.
     last_id: u64 = 0,
+    /// How many pictures and PDFs are worked on for each person, by user id; see `MAX_MEDIA_OF_ONE`.
+    media_of: Map<str, u64> = Map.new(),
 }
 
 /// Never take another lock while holding `state`, and never hold it while running code or git.
@@ -169,6 +173,9 @@ priv struct ScopeFile { group_id: str, branch: str, commit: str, tree: str }
 priv struct Attached { group_id: str, pin: one.core.federation.PluginPin, repo: one.core.store.Repo }
 
 /// Brings what runs in line with what groups have pinned now. It's quick when nothing changed.
+///
+/// A Plugin that someone is still in keeps its old commit for now, because a background job can take a minute and everyone who
+/// refreshes would have to wait for it. `tick` calls this again once the Plugin is free.
 priv fn refresh_plugins(app: AppServer) needs { Hosted } {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
@@ -186,7 +193,7 @@ priv fn refresh_plugins(app: AppServer) needs { Hosted } {
     let known = engine.with(|mut s: EngineState| -> Vec<str> { [k.clone() for k in s.running.keys_view()] })
     for key in known.clone() {
         if attached.any({ (a: Attached) -> bool => run_key_of(a.pin) == key }) { continue }
-        engine.begin_swap(key)
+        if engine.is_held_up(key) || !engine.begin_swap(key) { continue }
         engine.with(|mut s: EngineState| { if s.running.remove(key) is .Some(old) { let _ = old.scopes.unload(key) } })
         has_changed = true
     }
@@ -198,9 +205,15 @@ priv fn refresh_plugins(app: AppServer) needs { Hosted } {
             s.running.insert(key.clone(), RunningPlugin { group_id: a.group_id.clone(), scopes: one.core.wasm_host.ScopeRegistry.new() })
             false
         })
-        if is_known { continue }
-        has_changed = true
+        if is_known {
+            // The new commit may have been taken back while it waited.
+            engine.change(key, |mut p: RunningPlugin| { p.is_update_waiting = false })
+            continue
+        }
+        if engine.is_held_up(key) { continue }
         let wrong = try start_revision(app, engine, things, tools, data_dir, a)
+        if wrong is .Ok(false) { continue }
+        has_changed = true
         engine.change(key, |mut p: RunningPlugin| {
             p.tried = a.pin.commit_sha.clone()
             p.fault = match wrong { .Ok(_) => .None, .Err(f) => .Some(f.clone()) }
@@ -238,29 +251,46 @@ pub fn PluginEngine.revision(e: PluginEngine, key: str) -> Option<Revision> {
     now.clone()
 }
 
-/// Waits until nobody is in the Plugin's code, and keeps new calls out until `end_swap`.
-pub fn PluginEngine.begin_swap(e: PluginEngine, key: str) needs { std.sys.Clock } {
+/// How long a new commit waits for the calls of the old one before it lets them go on and is put in later.
+priv const SWAP_WAIT_MS: i64 = 2_000
+
+/// Waits until nobody is in the Plugin's code, and keeps new calls out until `end_swap`. Says false when that takes too long. Then
+/// calls go on as before, and `is_update_waiting` is set.
+pub fn PluginEngine.begin_swap(e: PluginEngine, key: str) -> bool needs { std.sys.Clock } {
+    let until = now_ms() + SWAP_WAIT_MS
     e.change(key, |mut p: RunningPlugin| { p.is_swapping = true })
-    while e.with(|mut s: EngineState| -> bool { if s.running.get_view(key) is .Some(p) { p.calls > 0 } else { false } }) { std.sys.Clock.sleep(std.time.millis(5)) }
+    while e.with(|mut s: EngineState| -> bool { if s.running.get_view(key) is .Some(p) { p.calls > 0 } else { false } }) {
+        if now_ms() >= until {
+            e.change(key, |mut p: RunningPlugin| { p.is_swapping = false; p.is_update_waiting = true })
+            return false
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    e.change(key, |mut p: RunningPlugin| { p.is_update_waiting = false })
+    true
 }
+
+/// Whether a new commit already waited once, and someone is still in the old one's code.
+pub fn PluginEngine.is_held_up(e: PluginEngine, key: str) -> bool { e.with(|mut s: EngineState| -> bool { if s.running.get_view(key) is .Some(p) { p.is_update_waiting && p.calls > 0 } else { false } }) }
 
 pub fn PluginEngine.end_swap(e: PluginEngine, key: str) { e.change(key, |mut p: RunningPlugin| { p.is_swapping = false }) }
 
-/// Puts a commit in the place of the one that runs, or fails and leaves everything as it was.
+/// Puts a commit in the place of the one that runs, or fails and leaves everything as it was. Says false when that has to wait, as
+/// `begin_swap` does.
 priv fn start_revision(
     app: AppServer, engine: PluginEngine, things: BloodThings, tools: BloodTools, data_dir: str, a: Attached,
-) needs { Hosted } fails { one.core.plugins.WorkspaceFault } {
+) -> bool needs { Hosted } fails { one.core.plugins.WorkspaceFault } {
     let key = run_key_of(a.pin)
     let folder = plugin_folder(data_dir, a.group_id, a.pin)
     // Without its old data it would start again with none.
     move_old_data(data_dir, a) catch { _ => fail engine_fault(a.pin, "", "data", "the server can't move the data of this Plugin to the folder of its group") }
     let ready = prepare(engine, things, tools, data_dir, folder, a.pin, a.repo)?
-    engine.begin_swap(key)
+    if !engine.begin_swap(key) { return false }
     defer engine.end_swap(key)
     let has_code = !ready.workers.is_empty() || !ready.screens.is_empty()
     if !has_code && ready.revision.db.is_empty() {
         engine.change(key, |mut p: RunningPlugin| { let _ = p.scopes.unload(key); p.now = .Some(ready.revision.clone()) })
-        return
+        return true
     }
     let db = ready.revision.db.clone()
     let kept = "${db}.before"
@@ -293,6 +323,7 @@ priv fn start_revision(
     // Without it, a restart only has the newest commit to try.
     let _ = try write_scope_file(folder, said)
     engine.change(key, |mut p: RunningPlugin| { p.now = .Some(ready.revision.clone()) })
+    true
 }
 
 /// The tools that a worker says it has. One that can't be used is left out, and the logs say why.
@@ -486,8 +517,12 @@ pub fn Revision.worker_call(r: Revision, group_id: str) -> WorkerCall {
 
 /// Answers the code of one Plugin, for one call. It takes Core's lock for a moment at a time.
 priv layer PluginHost(app: AppServer, call: WorkerCall): one.core.wasm_host.WasmHost needs { Hosted } {
+    // Some code tries again by itself many times. Only its first wait for a locked database is a long one, so that it still has time
+    // to say what's wrong.
+    let was_busy: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
     fn ask(name: str, input_json: str) -> str fails { one.core.wasm_host.Refused } {
-        try { answer_worker(app, call, name, input_json)? } catch { one.core.plugin_host.HostError { message, fix, .. } => fail one.core.wasm_host.Refused { message, fix } }
+        try { answer_worker(app, call, name, input_json, was_busy)? } catch { one.core.plugin_host.HostError { message, fix, .. } => fail one.core.wasm_host.Refused { message, fix } }
     }
 }
 
@@ -495,7 +530,7 @@ priv fn need_time(t: CallTerms) needs { std.sys.Clock } fails { one.core.plugin_
     if t.ends_at > 0 && now_ms() >= t.ends_at { fail one.core.plugin_host.HostError.failed(TOOK_TOO_LONG) }
 }
 
-priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: str) -> str needs { Hosted } fails { one.core.plugin_host.HostError } {
+priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: str, was_busy: std.sync.Atomic<bool>) -> str needs { Hosted } fails { one.core.plugin_host.HostError } {
     let core = app.core
     let input = object_of(input_json)
     need_time(call.terms)?
@@ -509,7 +544,11 @@ priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: s
             rows
         },
         "db.exec" => {
-            let changed = try { exec_file(call.need_db()?, text_or(input, "sql", ""), raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }
+            let retries = if was_busy.load(std.sync.Ordering.Acquire) { 0 } else { OPEN_RETRIES }
+            let changed = try { exec_file(call.need_db()?, text_or(input, "sql", ""), raw_at(input, "params", "[]"), retries)? } catch { f => {
+                if f.code == DB_BUSY { was_busy.store(true, std.sync.Ordering.Release) }
+                fail host_error(f)
+            } }
             // Screens that show this data ask for it again.
             if changed > 0 { with_lock(core, |mut c: Core| { c.changed() }) }
             "${changed}"

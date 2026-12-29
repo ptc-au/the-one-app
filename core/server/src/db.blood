@@ -42,13 +42,29 @@ priv const SERVER_SCHEMA: [str; 14] = [
     "CREATE TABLE IF NOT EXISTS sign_in_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL)",
 ]
 
+/// How often `open_db` tries again while someone else has the file locked, and how long it waits in between.
+priv const OPEN_RETRIES: u64 = 20
+priv const OPEN_RETRY_MS: i64 = 50
+
 /// Opens a database to write to. Its SQL clock is the time now. bsqlite's stands still, so `with_lock` sets it again
 /// for the databases that stay open.
-priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+priv fn open_db(path: str, retries: u64 = OPEN_RETRIES) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let db = open_rw_when_free(path, retries)?
     db.set_busy_timeout(std.time.seconds(5))
     db.set_clock_wall_ns(std.sys.Clock.wall().ns)
     db
+}
+
+/// Opening takes a lock too, and `set_busy_timeout` only counts once the database is open.
+priv fn open_rw_when_free(path: str, retries: u64) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for _ in 0..retries {
+        match try bsqlite.Database.open_rw(path) {
+            .Ok(db) => return db,
+            .Err(.Busy) => std.sys.Clock.sleep(std.time.millis(OPEN_RETRY_MS)),
+            .Err(e) => fail e,
+        }
+    }
+    bsqlite.Database.open_rw(path)?
 }
 
 priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { bsqlite.Error, one.core.store.StoreError } {
