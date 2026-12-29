@@ -722,10 +722,10 @@ try:
         """Presses something in the Dock."""
         click(*slot(["agent", *(t["id"] for t in home["dock"]), "settings"].index(what)))
     def open_menu(a, b):
-        """Opens the menu of what is there. Blood's window doesn't tell about the right button on X11, and Ctrl and a click is the same."""
+        """Opens the menu of what is there."""
         x("mousemove", a, b)
         time.sleep(.3)
-        x("keydown", "ctrl", "click", 1, "keyup", "ctrl")
+        x("click", 3)
         time.sleep(.5)
     def channel_menu(n, place):
         """Row `n` of the menu of the channel in this place of the list."""
@@ -2609,7 +2609,7 @@ try:
         away()
         check("so it closes without a question", not is_open("skill") and alone())
 
-        # Ctrl and a click opens the menu of what is under the pointer.
+        # A right click opens the menu of what is under the pointer.
         go("s3")
         for what, at in (("channel", (90, 60)), ("header", (START + 60, HEAD // 2)), ("Dock", slot(2))):
             before = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
@@ -2617,7 +2617,7 @@ try:
             shot(f"menu-of-{what}")
             after = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
             changed = sum(before[n:n + 3] != after[n:n + 3] for n in range(0, len(before), 3))
-            check(f"Ctrl and a click on a {what} opens its menu", changed > 8000, changed)
+            check(f"a right click on a {what} opens its menu", changed > 8000, changed)
             key("Escape")
 
         # Ctrl+J opens the terminal, and puts it away.

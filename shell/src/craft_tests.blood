@@ -5,6 +5,14 @@ fn chat_of(a: App, thread: str) -> Chat { a.chats[a.chat_ix(thread) ?? 0].clone(
 fn thread_at(a: App, thread: str) -> u64 { a.world.thread_ix(thread) ?? 0 }
 fn on_page(move kind: ui.InputKind, x: f32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { ui.InputEvent { kind, x, y: 20.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, time_ns: 0, mods } }
 
+test "a right click opens a menu, and on a Mac so does Ctrl and a click" {
+    assert is_menu_click(on_page(.Down { button: .Right, clicks: 1 }, 5.0), false)
+    let with_ctrl = on_page(.Down { button: .Left, clicks: 1 }, 5.0, ui.Mods { ctrl: true })
+    assert is_menu_click(with_ctrl, true) && !is_menu_click(with_ctrl, false)
+    // What Ctrl is on Linux and Windows, where it is for shortcuts.
+    assert !is_menu_click(on_page(.Down { button: .Left, clicks: 1 }, 5.0, ui.Mods { cmd: true }), false)
+}
+
 test "a double click never answers two approvals" {
     let a = live_app()
     let s = thread_at(a, "s2")

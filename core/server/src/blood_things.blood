@@ -29,7 +29,7 @@ priv struct BloodTools {
 }
 
 /// The parts of `pkg` that a screen is made of.
-priv const SCREEN_PACKAGES: [str; 9] = ["abi", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
+priv const SCREEN_PACKAGES: [str; 12] = ["abi", "color", "gpu", "motion", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
 
 /// What goes around the code and the screens of a Plugin.
 priv const PLUGIN_FILES: [str; 8] = [
@@ -179,7 +179,8 @@ priv fn copy_packages(tools: BloodTools, dir: str) needs { std.sys.Fs } fails { 
     let mark = std.path.join(dir, "pkg.version")
     if (std.sys.Fs.read_text(mark) ?? "") == tools.version { return }
     std.sys.Fs.remove_tree(std.path.join(dir, "pkg"))?
-    for name in ["abi", "ui", "verify"] { copy_package(std.path.join(tools.pkg_dir, name), std.path.join(dir, "pkg/${name}"))? }
+    // A package brings the ones in its folder along.
+    for name in SCREEN_PACKAGES { if !name.contains("/") { copy_package(std.path.join(tools.pkg_dir, name), std.path.join(dir, "pkg/${name}"))? } }
     std.sys.Fs.write_atomic(std.path.join(dir, "workspace.blood"), std.bytes.of_str("Workspace { members: [\".\", ${std.text.join([quoted("pkg/${p}") for p in SCREEN_PACKAGES], ", ")}] }\n"))?
     std.sys.Fs.write_atomic(mark, std.bytes.of_str(tools.version))?
 }

@@ -78,6 +78,23 @@ test "the Dock stays where it is, whatever is open and whichever Group shows" {
     }
 }
 
+test "the Dock is glass that looks the same over black, and lets more through where the window can blur it" {
+    let a = home_app()
+    let r = a.dock_rect()
+    for (can_frost, solid) in [(false, 0.9f32), (true, 0.6f32)] {
+        a.can_frost = can_frost
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+        let trays = [q for q in win.core.fb.quads if std.simd.f32x4.to_array(q.rect) == [r.x, r.y, r.w, r.h]]
+        assert trays.len() == 1 && (trays[0].flags & ui.engine.QUAD_FROST != 0) == can_frost && trays[0].flags & ui.engine.QUAD_OVERLAY != 0
+        // The colour in a shape is multiplied by how solid it is, so this is what it adds to black.
+        let fill = std.simd.f16x4.to_array(trays[0].fill)
+        let ink = tone(DOCK)
+        for (is, want) in [(fill[0], ink.r), (fill[1], ink.g), (fill[2], ink.b), (fill[3], solid)] { assert (is.to_f32() - want).abs() < 0.001 }
+    }
+}
+
 test "the bot in the Dock has a green dot while an agent works" {
     let a = home_app()
     let ring = ui.key("root").child("dock").child("at").child("slots").child("ring")

@@ -6,8 +6,8 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the design, workspace package spl
 
 ## Prerequisites
 
-- **Blood compiler**: `blood 0.0.22` (self-hosted) in `PATH` with its bundled `std-store`.
-- **Blood `regex` dependency**: a sibling `blood` checkout (or set `BLOOD_REPO`) containing the `v0.0.22` commit pinned in [`psychoscript/deps.sh`](./psychoscript/deps.sh). Otherwise the script fetches tag `v0.0.22` anonymously from `https://github.com/anomalyco/blood.git` and verifies its commit SHA. The script replaces the ignored `pkg/regex` (and its `test_deps` sibling `pkg/verify`) directories with the unmodified packages. No checkout is needed at runtime.
+- **Blood compiler**: `blood 0.0.26` (self-hosted) in `PATH` with its bundled `std-store`.
+- **Blood `regex` dependency**: a sibling `blood` checkout (or set `BLOOD_REPO`) containing the `v0.0.26` commit pinned in [`psychoscript/deps.sh`](./psychoscript/deps.sh). Otherwise the script fetches tag `v0.0.26` anonymously from `https://github.com/anomalyco/blood.git` and verifies its commit SHA. The script replaces the ignored `pkg/regex` (and its `test_deps` sibling `pkg/verify`) directories with the unmodified packages. No checkout is needed at runtime.
 - **C11 compiler** (for the C smoke test): `cc` / `clang` / `gcc` with POSIX threads.
 - **Rust toolchain** (optional, for the FFI embedder): Rust `1.99.1` (`cargo`, matching `crates/psychoscript-blood/Cargo.toml`).
 

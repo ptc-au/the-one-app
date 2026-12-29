@@ -183,5 +183,5 @@ fn send_answer(d: Device, connection: i64, to: Asker, result: Result<str, Failur
             },
         }
     }
-    if sent is .Err(f) { log("Couldn't answer ${match to { .Plugin { .. } => "the server", .Signer { peer, .. } => (peer ?? Peer { device_id: "", sign_key: "", box_key: "" }).device_id }}: ${f.message}") }
+    if sent is .Err(f) { log("Couldn't answer ${match to { .Plugin { .. } => "the server", .Signer { peer, .. } => match peer { .Some(p) => p.device_id.clone(), .None => "" } }}: ${f.message}") }
 }

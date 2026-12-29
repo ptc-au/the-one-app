@@ -60,10 +60,9 @@ fn mark_of(a: App, view: ViewRef) -> Mark {
     }
 }
 
-/// A right click, or Ctrl and a click, which is the same thing on a Mac. Elsewhere Ctrl is the key for shortcuts, which `ui` calls
-/// `cmd`, and on X11 its window only knows the left button.
+/// A right click, or Ctrl and a click on a Mac.
 fn is_menu_click(ev: ui.InputEvent, is_mac: bool = on_mac()) -> bool {
-    match ev.kind { .Down { button, .. } => button == .Right || ev.mods.ctrl || (ev.mods.cmd && !is_mac), _ => false }
+    match ev.kind { .Down { button, .. } => button == .Right || (is_mac && ev.mods.ctrl), _ => false }
 }
 
 /// One of the few things to do with a pane, as a word, or as an icon where there is no room for one.

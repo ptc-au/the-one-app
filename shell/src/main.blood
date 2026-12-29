@@ -102,6 +102,7 @@ fn run(args: Args) -> u8
     app.w = args.w
     app.h = args.h
     app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
+    app.can_frost = ui.host_capabilities().has_cap(.QuadFrost)
     app.now = wall_ms()
     app.host = std.sys.Env.hostname() ?? ""
     app.here = if args.demo { "linux-box" } else { enrolled_id(device_dir()) }
@@ -249,10 +250,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         { s, mut sh =>
             if win == .Main {
                 sh.window_with(.Main, "the One App", ui.app.WindowSpec {
-                    kind: .Standard { initial_size: ui.app.Size { w: args.w, h: args.h }, min: .Some(ui.app.Size { w: 720.0, h: 480.0 }) }, capacity: 8192
+                    kind: .Standard { initial_size: ui.Size { w: args.w, h: args.h }, min: .Some(ui.Size { w: 720.0, h: 480.0 }) }, capacity: 8192
                 })
             } else {
-                sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: s.widgets_h }, close: .Close }, capacity: 1024 })
+                sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.Size { w: WIDGETS_W, h: s.widgets_h }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
             // The keyboard only goes to what was drawn, so that takes a message of its own.

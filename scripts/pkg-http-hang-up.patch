@@ -1,0 +1,13 @@
+A client that hangs up ends its request, also while that waits for a worker. Blood 0.0.26 keeps the request open, because the client may
+only have stopped sending. The relay would then give a device's next envelope to a connection that nobody reads.
+--- a/pkg/http/server/app_service.blood
++++ b/pkg/http/server/app_service.blood
+@@ -579,7 +579,7 @@
+                 let head_only: bool = head.method is Method.Head
+                 if action is StreamAction.StartSse { config: scfg } {
+                     let deferred: bool = ServiceDispatchOps.is_deferred_stream(id)
+-                    let peer_read: PeerRead = if deferred && worker_route { .AllowEof } else { .Open }
++                    let peer_read: PeerRead = .Open
+                     if deferred && (offloads || (!close_now && !rx_mutated && head.minor >= 1)) {
+                         if offloads {
+                             c.rx = std.mem.replace<std.bytes.Bytes>(
