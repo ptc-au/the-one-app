@@ -4,7 +4,11 @@ namespace one.shell_ios
 const AT_SECRETS: str = r#"{"secrets":[
  {"group":"You","plugin":"sam/personal","name":"google","kind":"oauth","configured":true,"account_label":"sam@example.com","updated_at":1766660000000,"value":"ya29.leaked"},
  {"group":"You","plugin":"sam/personal","name":"stripe_key","kind":"secret","configured":true,"account_label":"","updated_at":1766660000000},
- {"group":"PTC","plugin":"ptc/claims","name":"bank_login","kind":"session","configured":false,"account_label":"","updated_at":0}]}"#
+ {"group":"You","plugin":"browser","name":"bank.example.com","kind":"session","configured":true,"account_label":"","updated_at":1766664000000},
+ {"group":"PTC","plugin":"ptc/claims","name":"bank_key","kind":"secret","configured":false,"account_label":"","updated_at":0},
+ {"group":"You","plugin":"one/google","name":"GOOGLE_OAUTH","kind":"oauth","configured":false,"account_label":"","updated_at":0},
+ {"group":"You","plugin":"one/google","name":"GOOGLE_CLIENT_ID","kind":"secret","configured":true,"account_label":"","updated_at":1766660000000},
+ {"group":"You","plugin":"one/google","name":"GOOGLE_CLIENT_SECRET","kind":"secret","configured":false,"account_label":"","updated_at":0}]}"#
 
 /// Settings, with one of its parts open when `part` has a name.
 fn Host.settings(part: str = "") -> Host needs { ui.WindowHost } {
@@ -19,7 +23,7 @@ test "Settings has five parts, and < goes back to Home" {
     provide { ui.WindowHost } {
         let t = Host.settings()
         for part in ["Plugins", "Devices", "Accounts & Secrets", "Agent", "Groups"] { assert t.shows(part) && t.place(part).3 >= TOUCH }
-        assert t.value("Plugins") == "Problem" && t.value("Devices") == "Needs you" && t.says("Sam") && t.says(SERVER)
+        assert t.value("Plugins") == "Problem" && t.value("Devices") == "Needs you" && t.says("Sam") && t.says("one.example.com") && !t.says(SERVER)
         for part in ["Plugins", "Devices", "Accounts & Secrets", "Agent", "Groups"] {
             t.tap(part)
             assert t.says(part) && !t.shows("Sign out")
@@ -34,14 +38,19 @@ test "Settings has five parts, and < goes back to Home" {
 test "Plugins are under their Groups with where they are, how they stand and what is wrong, and the core folds" {
     provide { ui.WindowHost } {
         let t = Host.settings("Plugins")
-        assert t.value("Personal") == "Artifacts · main, Signed" && t.value("Claims") == "GitHub · main, 1 problem, Read only"
+        assert t.value("Personal").is_empty() && t.value("Claims") == "1 problem, Read only"
+        // Each with the icon of its app, and nothing about where it comes from.
+        assert t.has_icon("house.fill", "16777215") && t.has_icon("doc.text.fill", "16777215") && !t.says("Artifacts") && !t.says("Signed")
+        assert t.reads(PULLS, AT_PULLS) && t.value("Personal") == "2 open PRs"
         assert t.shows("Core plugins (10)") && !t.says("Reads and writes files")
         t.tap("Core plugins (10)")
         assert t.says("Files") && t.says("Reads and writes files")
         t.tap("Core plugins (10)")
         assert !t.says("Reads and writes files")
         t.tap("Claims")
-        assert t.says("ptc/claims") && t.says("plugin.toml: no name") && t.says("3333333") && !t.says("3333333c")
+        assert t.says("plugin.toml: no name") && t.says("1 problem") && !t.says("3333333")
+        t.tap("Details")
+        assert t.says("ptc/claims") && t.says("GitHub") && t.says("3333333") && !t.says("3333333c")
         // One that can't be changed has no pull request to merge.
         assert !t.shows("Preview") && !t.shows("Merge PR")
     }
@@ -137,27 +146,102 @@ test "Accounts & Secrets says what is saved and never what it is, and takes it a
     provide { ui.WindowHost } {
         let t = Host.settings("Accounts & Secrets")
         assert t.wants().contains(SECRETS) && t.reads(SECRETS, AT_SECRETS)
-        assert t.says("sam@example.com") && t.says("Stripe key") && t.says("Bank login") && t.says("Not set") && t.says("PTC · Claims")
+        assert t.value("Google") == "Connected, sam@example.com" && t.value("Stripe key").starts_with("Set") && t.value("Bank key") == "Not set" && t.value("bank.example.com").starts_with("Signed in") && t.says("PTC · Claims")
         assert !t.says("ya29") && !t.saved().contains("ya29") && !t.saved().contains("sam@example.com")
-        t.tap("Remove Stripe key")
+        // What only an owner sets up is folded away, and nobody reads how it is stored.
+        assert !t.shows("Google client ID") && !t.says("GOOGLE_") && !t.says("Google account")
+        t.tap("Advanced")
+        assert t.value("Google client ID").starts_with("Set") && t.value("Google client secret") == "Not set" && !t.says("GOOGLE_")
+        t.tap("Stripe key")
+        t.tap("Remove")
         assert t.is_quiet()
         t.yes("Remove 'Stripe key'?", "Remove")
         assert t.asked() == "forget/You/sam/personal/stripe_key DELETE /api/vault/secret {\"group\":\"You\",\"plugin\":\"sam/personal\",\"name\":\"stripe_key\"}" && t.says("Removing…")
         t.refuses("forget/You/sam/personal/stripe_key", "Not yours")
-        assert t.says("Not yours") && t.shows("Remove Stripe key")
+        assert t.says("Not yours") && t.shows("Remove")
+        t.tap("Remove")
+        t.yes("Remove 'Stripe key'?", "Remove")
+        let _ = t.asked()
+        t.answers("forget/You/sam/personal/stripe_key")
+        assert !t.shows("Remove") && t.value("Stripe key") == "Not set"
+        // A login goes by its site, whoever has it.
+        t.tap("bank.example.com")
+        assert !t.shows("Save") && t.says("Your agents use this login")
+        t.tap("Remove")
+        t.yes("Remove 'bank.example.com'?", "Remove")
+        assert t.asked().ends_with("DELETE /api/vault/secret {\"site\":\"bank.example.com\"}")
     }
 }
 
-test "Google signs in with Safari, once at a time" {
+test "a secret gets a value that is hidden, goes to the server once, and is kept nowhere" {
     provide { ui.WindowHost } {
         let t = Host.settings("Accounts & Secrets")
         assert t.reads(SECRETS, AT_SECRETS)
-        t.tap("Sign in with Google")
-        assert t.url() == GOOGLE_URL && t.disabled("Opening Safari…") && t.is_quiet()
+        t.tap("Bank key")
+        assert t.says("Bank key") && t.disabled("Save") && !t.shows("Remove") && t.says("never shown again")
+        t.tap("Value")
+        assert t.field().contains("\"kind\":\"secret\"")
+        t.write("sk_live_1")
+        t.frame()
+        assert !t.disabled("Save") && !t.says("sk_live_1") && !t.saved().contains("sk_live_1")
+        t.tap("Save")
+        let key = "value/PTC/ptc/claims/bank_key"
+        assert t.asked() == "$key POST /api/vault/secret {\"group\":\"PTC\",\"plugin\":\"ptc/claims\",\"name\":\"bank_key\",\"kind\":\"secret\",\"account_label\":\"\",\"value\":\"sk_live_1\"}"
+        t.frame()
+        assert t.disabled("Saving…")
+        // It is still there to be sent again when that didn't work.
+        t.refuses(key, "The vault is locked")
+        assert t.says("The vault is locked") && !t.disabled("Save")
+        t.tap("Save")
+        assert t.asked().contains("sk_live_1")
+        t.answers(key)
+        assert !t.shows("Save") && t.value("Bank key").starts_with("Set") && !t.saved().contains("sk_live_1")
+        // Whatever closes the sheet, what was typed goes with it.
+        t.tap("Bank key")
+        t.tap("Value")
+        t.write("sk_live_2")
+        t.tap("Cancel")
+        t.tap("Bank key")
+        assert t.disabled("Save") && t.typed("Value").is_empty()
+        t.tap("Value")
+        t.write("sk_live_3")
+        t.update(.Go { place: .Devices, id: "" })
+        t.frame()
+        let p = std.hot.box_take<Phone>(t.h)
+        assert p.app.value.is_empty() && p.app.value_for.is_empty()
+        std.hot.box_put<Phone>(t.h, move p)
+    }
+}
+
+test "someone who doesn't own the network sees which secrets there are, and can't change them" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Accounts & Secrets")
+        assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT.replace("\"is_owner\":true", "\"is_owner\":false")) && t.reads(SECRETS, AT_SECRETS)
+        t.tap("Stripe key")
+        assert t.says("Only an owner of this network can change it") && !t.shows("Save") && !t.shows("Remove") && t.shows("Done")
+    }
+}
+
+test "Google signs in with Safari, once at a time, and says whether it is connected" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Accounts & Secrets")
+        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with("Connect,")
+        t.tap("Google")
+        assert t.url() == GOOGLE_URL && t.disabled("Google") && t.value("Google").starts_with("Opening Safari…") && t.is_quiet()
         t.update(.ConnectGoogle)
         assert t.url().is_empty()
-        assert t.world("{\"host\":{\"google\":true}}") && !t.disabled("Sign in with Google")
+        assert t.world("{\"host\":{\"google\":true}}") && !t.disabled("Google")
+        // The list of secrets doesn't have it. What the server says about its Plugin does.
+        assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT.replace("\"things\":[", "\"things\":[{\"id\":\"g\",\"type\":\"plugin\",\"name\":\"Google\",\"oauth\":{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":true,\"email\":\"sam@example.com\"}},"))
+        assert t.value("Google") == "Connected, sam@example.com"
+        t.tap("Google")
+        t.menu_pick("Use another account")
+        assert t.url() == GOOGLE_URL
     }
+}
+
+test "a stored name reads as people would write it" {
+    for (name, title) in [("GOOGLE_CLIENT_ID", "Google client ID"), ("stripe_key", "Stripe key"), ("OPENAI_API_KEY", "OpenAI API key"), ("bank.example.com", "bank.example.com")] { assert secret_title(name) == title }
 }
 
 test "what new channels start with is one agent, model, effort and access" {
@@ -207,8 +291,8 @@ test "more than one network can be switched to, forgotten and added" {
         t.tap("Remove 'Work'")
         t.yes("Remove 'Work'?", "Remove")
         assert t.url() == "$NETWORK_URL{\"op\":\"remove\",\"server\":\"https://two.example.com\"}"
-        t.tap("Add another server…")
-        assert t.shows("Add server") || t.says("Add server")
+        t.tap("Add a network")
+        assert t.says("Add a network")
         t.write("https://three.example.com")
         t.tap("Paste your token or invite link")
         t.write("tok_1")
@@ -222,7 +306,7 @@ test "a phone that isn't signed in asks where and with what, and says why that d
         let t = Host.open()
         t.frame()
         assert t.says("Sign in to the One App") && !t.shows("Agent") && t.wants().is_empty()
-        t.tap("Server URL")
+        t.tap("Network address")
         t.write("one.example.com")
         t.tap("Paste your token or invite link")
         t.write("tok_1")

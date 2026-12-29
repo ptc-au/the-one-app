@@ -21,9 +21,9 @@ pub fn header_of(t: Tile) -> Header {
     let says = "${t.id} ${t.name} ${t.icon}".lower()
     if says_any(says, "calendar event") { return Header { symbol: "calendar", rgb: 0xFF453A, word: "Calendar", bars: true } }
     if says_any(says, "reminder") { return Header { symbol: "list.bullet", rgb: 0xFF9F0A, word: "Reminders" } }
-    if says_any(says, "claim receipt expense") { return Header { symbol: "doc.text.fill", rgb: 0xA78BFA, word: "Claims" } }
+    if says_any(says, "claim receipt expense") { return Header { symbol: "doc.text.fill", rgb: 0x4FC794, word: "Claims" } }
     if says_any(says, "mail envelope") { return Header { symbol: "envelope.fill", rgb: 0x4E9AF1, word: "Mail" } }
-    if says_any(says, "task checklist") { return Header { symbol: "checklist", rgb: 0x30D158, word: "Tasks" } }
+    if says_any(says, "task checklist") { return Header { symbol: "checklist", rgb: 0x4AA8FF, word: "Tasks" } }
     Header { symbol: "square.grid.2x2", rgb: 0x4E9AF1, word: tile_name(t) }
 }
 
@@ -37,12 +37,86 @@ pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
         v.row("head", ui.Box { w: px(room), h: px(top), gap: 5.0, align: .Center }) { mut v =>
             let ink = if t.available { head.rgb } else { EDGE }
             v.system_symbol("i", head.symbol, top, top * 0.75, ui.FACE_SEMIBOLD, .Color { color: shade(v, ink) })
-            line(mut v, "n", head.word, room - top - 5.0, ink, up_to(v, 11.0, BAR_MOST), ui.FACE_BOLD)
+            let old = a.stale_word(t)
+            let size = up_to(v, 11.0, BAR_MOST)
+            let end = match old { .Some(word) => v.measure_text(word, font(v, size)) + top + 10.0, .None => 0.0 }
+            line(mut v, "n", head.word, room - top - 5.0 - end, ink, size, ui.FACE_BOLD)
+            if old is .Some(word) { v.space(); if !word.is_empty() { say(mut v, "since", word, EDGE, size) }; icon(mut v, "old", "exclamationmark.arrow.circlepath", top * 0.75, EDGE) }
         }
         if !t.available { note(mut v, "Not available", room, high); return }
-        let .Some(f) = a.faces.get_view(face_key(t)) else { note(mut v, "Loading…", room, high); return }
-        let .Some(tree) = f.tree else { note(mut v, f.trouble, room, high); return }
+        if a.face_trouble(t) is .Some(x) { trouble_note(mut v, a, t, x, room, high); return }
+        let tree: Option<std.json.Value> = match a.faces.get_view(face_key(t)) { .Some(f) => f.tree.clone(), .None => .None }
+        let .Some(tree) = tree else { note(mut v, "Loading…", room, high); return }
         parts(mut v, a, t, tree, head, room, high)
+    }
+}
+
+// --- When it couldn't be had ---
+
+/// Why a widget shows nothing, in a few words, and the button that helps. Nobody reads the text of a server or of macOS here.
+pub struct Trouble { says: str, word: str, to: Option<Place> = Option.None }
+
+/// What is wrong in `why`, when someone has to do something about it. `fix` is what the server says would help, and `head` what the
+/// widget is about, which says what the Mac should allow.
+pub fn setup_of(fix: str, why: str, head: Header) -> Option<Trouble> {
+    let (fix, low) = (fix.lower(), why.lower())
+    let asks = says_any(low, "connect settings sign")
+    if fix.contains("google") || (fix.is_empty() && low.contains("google") && asks) { return .Some(Trouble { says: if low.contains("again") { "Connect Google again" } else { "Connect Google" }, word: "Connect", to: .Some(.Secrets) }) }
+    let refused = low.contains("x-apple.systempreferences") || low.contains("system settings") || low.contains("macos")
+    if refused || says_any(fix, "calendar reminder mac privacy permission") || (says_any(low, "calendar reminder") && says_any(low, "allow permission access")) {
+        let what = if head.word == "Calendar" || head.word == "Reminders" { head.word.clone() } else if says_any("$fix $low", "reminder") { "Reminders" } else if says_any("$fix $low", "calendar") { "Calendar" } else { "access" }
+        return .Some(Trouble { says: "Allow $what on Mac", word: "Open Settings", to: .Some(.Devices) })
+    }
+    if says_any(fix, "setting connect account secret sign") || low.contains("in settings") { return .Some(Trouble { says: "Finish setup in Settings", word: "Open Settings", to: .Some(.Secrets) }) }
+    .None
+}
+
+/// The first sentence of `why` when that is short and plain, and otherwise only that it didn't work.
+pub fn brief_trouble(why: str) -> str {
+    let one = why.trim().split(". ")[0].trim()
+    if one.ends_with(".") { one = one[0..one.len() - 1].clone() }
+    if one.is_empty() || one.len() > BRIEF || ["/", "`", "{", "<", "\n", "_", "::"].any({ x => one.contains(x) }) { NO_FACE.clone() } else { one }
+}
+/// The most letters that fit on two lines of a small widget.
+const BRIEF: u64 = 44
+
+/// Why the widget shows nothing of its own, or `.None` while it does or is still on its way. Something that a person has to do goes over
+/// what it showed last, and a server that is only away doesn't.
+fn App.face_trouble(a: App, t: Tile) -> Option<Trouble> {
+    let f = a.faces.get_view(face_key(t))?
+    let head = header_of(t)
+    if !f.trouble.is_empty() {
+        if setup_of(f.fix, f.trouble, head) is .Some(x) { return .Some(x) }
+        // A tap already asked for it again.
+        return if f.tree is .Some(_) || f.asked == 0 { .None } else { .Some(Trouble { says: brief_trouble(f.trouble), word: "Retry" }) }
+    }
+    // Some widgets say it in place of what they show.
+    let all: Vec<std.json.Value> = []
+    if f.tree is .Some(tree) { flat(tree, 0, mut all) }
+    if all.len() == 1 && text_at(all[0], "type") == "text" { setup_of("", text_at(all[0], "text"), head) } else { .None }
+}
+
+/// How old what the widget shows is, when it couldn't be had since. Empty for less than a minute.
+fn App.stale_word(a: App, t: Tile) -> Option<str> {
+    let f = a.faces.get_view(face_key(t))?
+    if f.trouble.is_empty() || f.tree is .None || a.face_trouble(t) is .Some(_) { return .None }
+    let since = ago(a.now, f.fresh)
+    .Some(if since.is_empty() || since == "now" { "" } else { "$since ago" })
+}
+
+fn App.fix_msg(_a: App, t: Tile, x: Trouble) -> Msg { match x.to { .Some(place) => .Go { place, id: "" }, .None => .RetryFace { key: face_key(t) } } }
+/// What a tap on a widget does, and what VoiceOver adds to its name.
+fn App.widget_tap(a: App, t: Tile) -> (Msg, str) {
+    if a.face_trouble(t) is .Some(x) { return (a.fix_msg(t, x), x.says.clone()) }
+    (.OpenWidget { t: t.clone() }, if a.stale_word(t) is .Some(_) { "Couldn't refresh" } else { "" })
+}
+
+/// What is wrong, and the button for it under that.
+fn trouble_note(mut v: ui.View<Msg>, a: App, t: Tile, x: Trouble, room: f32, high: f32) {
+    let most = std.num.clamp(lines_in(v, high - TOUCH, 13.0), 1, 2)
+    v.col("trouble", ui.Box { w: px(room), h: px(high), justify: .SpaceBetween }) { mut v =>
+        words(mut v, "says", broken(mut v, x.says, room, 13.0, ui.FACE_MEDIUM, most), room, T1, 13.0, ui.FACE_MEDIUM)
+        small_button(mut v, "fix", x.word, a.fix_msg(t, x), true, BLUE)
     }
 }
 
@@ -277,12 +351,17 @@ fn tick(mut v: ui.View<Msg>, a: App, widget: str, head: Header, done: std.json.V
 fn act_button(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value) {
     let action = text_at(node, "action")
     let on = a.can_act(widget, action)
+    small_button(mut v, "b", title_of(node), .Act { widget: widget.clone(), action: action.clone() }, on)
+}
+
+/// A pill in a widget. A finger can hit more of it than shows.
+fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, on: bool, rgb: u32 = T1) {
     let st = v.style(ui.Style { radius: 15.0, bg: .Some(tone(FILL2)) })
-    v.stack("b", ui.Box { w: .Hug, h: px(TOUCH), min_w: TOUCH }) { mut v =>
-        press(mut v, title_of(node), ui.Style {}, if on { 0u8 } else { ui.DISABLED }, .Act { widget: widget.clone(), action: action.clone() })
+    v.stack(key, ui.Box { w: .Hug, h: px(TOUCH), min_w: TOUCH }) { mut v =>
+        press(mut v, label, ui.Style {}, if on { 0u8 } else { ui.DISABLED }, move msg)
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            v.row("pill", ui.Box { style: st, w: .Hug, h: px(30.0), min_w: TOUCH, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => say(mut v, "t", title_of(node), if on { T1 } else { T2 }, text_size(v, 12.0), ui.FACE_SEMIBOLD) }
+            v.row("pill", ui.Box { style: st, w: .Hug, h: px(30.0), min_w: TOUCH, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => say(mut v, "t", label, if on { rgb } else { T2 }, text_size(v, 12.0), ui.FACE_SEMIBOLD) }
         }
     }
 }

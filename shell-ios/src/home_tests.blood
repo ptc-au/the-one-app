@@ -18,7 +18,7 @@ fn Host.swipes(mut t: Host, x: f32, y: f32, by: f32, speed: i32) needs { ui.Wind
     t.frame()
 }
 /// Where the Dock and everything in it is.
-fn Host.dock_at(t: Host) -> Vec<(f32, f32, f32, f32)> { [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings", "Next page", "Search"]] }
+fn Host.dock_at(t: Host) -> Vec<(f32, f32, f32, f32)> { [t.place(s) for s in ["Agent", "Claims", "Tasks", "Settings"]] }
 fn Host.group(t: Host) -> str { let p = std.hot.box_take<Phone>(t.h); let out = p.app.group.clone(); std.hot.box_put<Phone>(t.h, move p); out }
 fn Host.edits(t: Host) -> bool { let p = std.hot.box_take<Phone>(t.h); let out = p.app.editing is .Some(_); std.hot.box_put<Phone>(t.h, move p); out }
 /// Picks a Group from the menu that hangs from the name of the open one.
@@ -48,7 +48,10 @@ test "a tap on the Group's name opens the iPhone's own menu of the Groups, and a
         // It hangs from the name, and until something is picked nothing changes.
         let (x, y, w, h) = t.place("You")
         let from = menu.get_first_view("from") ?? std.json.Value.Null
-        assert std.f32.abs((number_at(from, "w") ?? 0).to_f32() - w) < 1.1 && t.group() == "You" && t.dock_at() == dock
+        assert std.f32.abs((number_at(from, "w") ?? 0).to_f32() - w) < 1.1 && std.f32.abs((number_at(from, "x") ?? 0).to_f32() - x) < 1.1
+        // It opens 8 points under the capsule, which stays in sight.
+        let low = (number_at(from, "y") ?? 0).to_f32() + (number_at(from, "h") ?? 0).to_f32() - (y + h * (1.0 + PILL_SEEN) / 2.0)
+        assert low >= 7.0 && low <= 10.0 && t.group() == "You" && t.dock_at() == dock
         assert t.world("{\"host\":{\"chosen\":${number_at(menu, "n") ?? -1},\"choice\":2}}")
         // The whole name is there with the first frame, and the last one is gone.
         assert t.group() == "PTC" && t.value("PTC") == "Group 3 of 3, read only" && t.has_icon("lock.fill", "${T2}") && !t.shows("You") && !t.shows("Mail") && t.dock_at() == dock
@@ -340,7 +343,7 @@ test "pulling Home down opens the search, and so does its button" {
         t.drags(195.0, 300.0, 60.0)
         assert !t.shows("Cancel")
         t.drags(195.0, 300.0, 120.0)
-        assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"Search\"") && !t.shows("Settings") && !t.shows("Agent")
+        assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"Search\"") && !t.shows("Next page")
         t.tap("Cancel")
         assert t.shows("Settings") && t.field().is_empty()
         t.tap("Search")
@@ -408,7 +411,6 @@ test "the Group and page that are gone make room for ones that are there" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap("Next page")
-        t.tap("Next page")
         t.to("Family")
         assert t.value("Next page") == "Page 1 of 2"
         assert t.reads(HOME, AT_HOME.replace("\"name\":\"Family\"", "\"name\":\"Kin\"")) && t.group() == "You"
@@ -423,4 +425,98 @@ test "small, medium and large widgets take 2 by 2, 4 by 2 and 4 by 4 places, and
     let (at, rows) = a.places([tile(true, "small"), tile(false, ""), tile(true, "medium"), tile(false, ""), tile(true, "large"), tile(false, "")])
     assert at == [(0, 0), (2, 0), (0, 2), (3, 0), (0, 4), (2, 1)] && rows == 8
     assert a.span(tile(true, "medium")) == (4, 2)
+}
+
+test "a finger from the left edge turns back a page when nothing lies over Home, and goes back otherwise" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Next page")
+        assert !phone_deep(t.h) && t.value("Next page") == "Page 2 of 3"
+        t.swipes(5.0, 300.0, 200.0, 0)
+        assert t.value("Next page") == "Page 1 of 3"
+        t.tap("Next page")
+        t.tap("Next page")
+        assert t.shows("App Library") && !phone_deep(t.h)
+        t.swipes(5.0, 300.0, 200.0, 0)
+        assert t.shows("Cloudflare") && t.value("Next page") == "Page 2 of 3"
+        // On the first page there is nothing before it.
+        t.swipes(5.0, 300.0, 200.0, 0)
+        t.swipes(5.0, 300.0, 200.0, 0)
+        assert t.value("Next page") == "Page 1 of 3"
+        // The edge belongs to the page that is open over Home, to a sheet, and to the search.
+        t.tap("Search")
+        assert phone_deep(t.h)
+        t.tap("Cancel")
+        t.tap("Settings")
+        assert phone_deep(t.h)
+        t.tap("Back")
+        assert !phone_deep(t.h)
+    }
+}
+
+test "the last row of a full page goes up until it is clear of the Dock" {
+    provide { ui.WindowHost } {
+        let (at, end) = (AT_HOME.find("\"pages\":[") ?? 0, AT_HOME.find("],\n\"app_library\"") ?? 0)
+        let many = std.text.join(["{\"kind\":\"app\",\"id\":\"x/$i\",\"group\":\"You\",\"from_group\":\"You\",\"name\":\"App $i\",\"icon\":\"\",\"size\":\"\",\"url\":\"\",\"available\":true}" for i in 0..40], ",")
+        for w in [320i32, 390, 430] {
+            let t = Host.ready("", "${AT_HOME[0..at]}\"pages\":[{\"group\":\"You\",\"index\":0,\"title\":\"\",\"items\":[$many]}${AT_HOME[end..AT_HOME.len()]}")
+            assert t.world("{\"host\":{\"full_h\":760,\"home_h\":34}}")
+            t.sized(w, 760)
+            t.send(ui.engine.EV_DOWN, 195 * 16, 400 * 16, "")
+            for _ in 0..20 { t.send(ui.engine.EV_SCROLL, 0, -200 * 16, "") }
+            t.lifts()
+            for _ in 0..60 { t.wait(16) }
+            let last = t.place("App 39")
+            assert last.2 > 0.0 && last.1 + last.3 <= t.place("Next page").1 + 0.6
+        }
+    }
+}
+
+test "a search finds the pages of the One App itself, and Return opens the first thing it found" {
+    provide { ui.WindowHost } {
+        for (want, name, there) in [("agent", "Agent", "Channel settings"), ("sett", "Settings", "Sign out"), ("plug", "Plugins", "Core plugins (10)"), ("devi", "Devices", "Connect a computer"), ("secret", "Accounts & Secrets", "Google"), ("google", "Accounts & Secrets", "Google"), ("groups", "Groups", "Back")] {
+            for enter in [false, true] {
+                let t = Host.ready()
+                assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS) && t.reads(GROUPS, AT_GROUPS)
+                t.tap("Search")
+                // They are there before anything is typed.
+                assert t.shows(name) && t.says("Apps")
+                t.write(want)
+                t.frame()
+                assert t.shows(name) && t.place(name).3 >= TOUCH
+                if enter { t.send(ui.engine.EV_KEY, KEY_ENTER, 0, ""); t.frame() } else { t.tap(name) }
+                if !t.shows(there) || t.shows("Cancel") { dbg("$want $enter"); assert false }
+            }
+        }
+        // With nothing found, Return asks the agent.
+        let t = Host.ready()
+        t.tap("Search")
+        t.write("nothing like it")
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        t.frame()
+        assert t.asked().contains("nothing like it") && t.shows("Channel settings")
+    }
+}
+
+test "a search has its ✕ only when there is something to clear" {
+    provide { ui.WindowHost } {
+        for step in [Msg.Search, Msg.SearchLibrary] {
+            let t = Host.ready()
+            t.update(step.clone())
+            t.frame()
+            assert !t.shows("Clear search") && !t.has_icon("xmark.circle.fill", "${T2}")
+            t.write("cl")
+            t.frame()
+            assert t.shows("Clear search")
+            t.tap("Clear search")
+            assert !t.shows("Clear search")
+        }
+    }
+}
+
+test "icons have the symbols and colours of what they are for" {
+    assert app_symbol("clock.arrow.circlepath") == "bolt.fill" && app_symbol("receipt") == "doc.text.fill" && app_symbol("star") == "star"
+    let (_, low) = app_tones("one/automations", "clock.arrow.circlepath")
+    assert low == 0x5E3CF0
+    assert app_tones("a/b", "").1 == app_tones("a/b", "").1
 }

@@ -137,7 +137,7 @@ fn sheet_head(a: App, mut v: ui.View<Msg>, name: str, leave: str, act: Act) {
             if !leave.is_empty() {
                 v.stack("leave", ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
                     press(mut v, leave, ui.Style { radius: 10.0, pressed_bg: .Some(tone(FILL)) }, 0, .Back)
-                    v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", leave, T1, size) } }
+                    v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", leave, if leave == "Cancel" { BLUE } else { T1 }, size) } }
                 }
             }
             v.space()
@@ -300,7 +300,7 @@ fn find_field(a: App, mut v: ui.View<Msg>, hint: str, w: f32) {
 
 /// The server and the token, from Settings or when the server doesn't take the token any more.
 fn server_sheet(a: App, mut v: ui.View<Msg>) {
-    sheet_head(a, mut v, if a.joining is .Some(j) { if j.workspace.is_empty() { "Join" } else { "Join ${j.workspace}" } } else if a.adding { "Add server" } else if a.needs_token() { "Sign in" } else { "Server" }, "Cancel", Act { word: a.sign_in_word(), msg: .SignIn, on: a.can_sign_in() })
+    sheet_head(a, mut v, if a.joining is .Some(j) { if j.workspace.is_empty() { "Join" } else { "Join ${j.workspace}" } } else if a.adding { "Add a network" } else if a.needs_token() { "Sign in" } else { "Network" }, "Cancel", Act { word: a.sign_in_word(), msg: .SignIn, on: a.can_sign_in() })
     v.scroll("server", page(a)) { mut v => sign_in_fields(a, mut v, a.w - SIDE * 2.0) }
 }
 
@@ -314,12 +314,13 @@ fn App.can_sign_in(a: App) -> bool {
 /// Whether the host has no token that goes with the address in the sheet.
 fn App.needs_token(a: App) -> bool { a.adding || !a.token || a.link == .SignIn }
 
+const ADDRESS: str = "Network address"
 /// Where to sign in, with what, and why that didn't work.
 fn sign_in_fields(a: App, mut v: ui.View<Msg>, w: f32) {
     if a.joining is .Some(j) { join_fields(a, mut v, j, w); return }
     v.col("fields", ui.Box { w: px(w), h: .Hug, gap: 6.0 }) { mut v =>
-        say(mut v, "c1", "Server", T2, 13.0, ui.FACE_MEDIUM)
-        field(a, mut v, "server", "Server URL", a.address, w, .Server, 48.0, "https://one.example.com")
+        say(mut v, "c1", ADDRESS, T2, 13.0, ui.FACE_MEDIUM)
+        field(a, mut v, "server", ADDRESS, a.address, w, .Server, 48.0, "https://one.example.com")
         v.spacer("gap", px(1.0), px(8.0))
         say(mut v, "c2", "Token", T2, 13.0, ui.FACE_MEDIUM)
         field(a, mut v, "token", if !a.needs_token() { "Saved" } else { "Paste your token or invite link" }, dots(a.key), w, .Token, 48.0)

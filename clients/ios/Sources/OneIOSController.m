@@ -887,7 +887,8 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     _thumb.alpha = 0;
 }
 
-/// A swipe back starts at the left edge, when there is something to go back to. Everywhere else a sideways finger slides what is too wide.
+/// A swipe back starts at the left edge, when there is something to go back to. Everywhere else, and at the edge when there is nothing to go back to,
+/// a sideways finger slides what is too wide or turns the pages of Home.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     // Every recognizer is asked before the view hears of the touch, so this is the first moment to stop a page.
     _touched = [touch locationInView:self.view];
@@ -899,7 +900,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     }
     if (gesture == _halt) return touch.view == _surface && touch.timestamp == _haltedAt;
     if (gesture == _drag) return touch.view == _surface;
-    BOOL edge = _touched.x < self.view.safeAreaInsets.left + kEdge;
+    BOOL edge = _touched.x < self.view.safeAreaInsets.left + kEdge && _surface.handle && blood_ios_deep(_surface.handle);
     return gesture == _edge ? edge : !edge && touch.view == _surface;
 }
 
@@ -1387,6 +1388,7 @@ static void (^moreTime(void))(void) {
     if (changes) [self forgetReads];
     id answer = jsonOf(data);
     BOOL took = status >= 200 && status < 300;
+    // What would help goes along with what is wrong; Blood makes a button of it.
     [self answer:asked json:answer wrong:took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server" unknown:status == 0];
     if (status == 401) [self news:@{@"link": @"sign_in"}];
     // That may be about this phone, if someone revoked it meanwhile.
@@ -1407,7 +1409,7 @@ static void (^moreTime(void))(void) {
     NSString *key = textIn(asked, @"key") ?: @"";
     if (!wrong && [self news:@{@"answer": @{@"key": key, @"ok": @YES, @"json": json ?: @{}}}]) return;
     if (![self isCall:asked]) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
-    [self news:@{@"answer": @{@"key": key, @"ok": @NO, @"error": wrong ?: @"Couldn't read the server's answer", @"unknown": @(unknown)}}];
+    [self news:@{@"answer": @{@"key": key, @"ok": @NO, @"error": wrong ?: @"Couldn't read the server's answer", @"fix": wrong && [json isKindOfClass:NSDictionary.class] ? json[@"fix"] ?: @"" : @"", @"unknown": @(unknown)}}];
 }
 
 #pragma mark Pages and settings

@@ -9,52 +9,78 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 2.0) })
         v.spacer("top", px(1.0), px(8.0))
         if !away {
+            v.col("me", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => profile(a, mut v, w - CARD * 2.0) }
+            v.spacer("gap-me", px(1.0), px(24.0))
             v.col("parts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
                 let w = w - CARD * 2.0
                 let bad = a.world.plugins.any({ p => !p.faults.is_empty() })
-                part_row(mut v, "Plugins", "puzzlepiece.extension", if bad { "Problem" } else { "" }, if bad { BAD } else { T2 }, w, .Plugins)
-                rule(mut v, "r1", FILL)
+                part_row(mut v, "Plugins", if bad { "Problem" } else { "" }, if bad { BAD } else { T2 }, w, .Plugins)
+                rule_in(mut v, "r1", TILE_LEAD)
                 let waits = a.world.devices.any({ d => a.world.asks(d) })
-                part_row(mut v, "Devices", "laptopcomputer.and.iphone", if waits { "Needs you" } else { "" }, BLUE, w, .Devices)
-                rule(mut v, "r2", FILL)
-                part_row(mut v, "Accounts & Secrets", "key", "", T2, w, .Secrets)
-                rule(mut v, "r3", FILL)
-                part_row(mut v, "Agent", "cpu", a.runs(a.usual()).model, T2, w, .Defaults)
-                rule(mut v, "r4", FILL)
-                part_row(mut v, "Groups", "person.2", "", T2, w, .Groups)
+                part_row(mut v, "Devices", if waits { "Needs you" } else { "" }, BLUE, w, .Devices)
+                rule_in(mut v, "r2", TILE_LEAD)
+                part_row(mut v, "Accounts & Secrets", "", T2, w, .Secrets)
+                rule_in(mut v, "r3", TILE_LEAD)
+                part_row(mut v, "Agent", a.runs(a.usual()).model, T2, w, .Defaults)
+                rule_in(mut v, "r4", TILE_LEAD)
+                part_row(mut v, "Groups", "", T2, w, .Groups)
             }
             v.spacer("gap0", px(1.0), px(24.0))
         }
         v.col("account", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             let w = w - CARD * 2.0
-            if !away { fact(mut v, "Signed in as", if a.world.user.is_empty() { "Nobody" } else { a.world.user.clone() }, w); rule(mut v, "r1", FILL) }
-            fact(mut v, "Server", if a.server.is_empty() { "Not set" } else { a.server.clone() }, w)
             // One that works goes without saying, and the top of the page has "Offline".
             let state = if a.is_unsafe() { UNSAFE } else if a.link != .Live && a.link != .Offline && !a.server.is_empty() { link_name(a.link) } else { "" }
-            if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 14.0) } }
-            rule(mut v, "r2", FILL)
-            card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
+            if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 15.0) }; rule(mut v, "r2", FILL) }
+            card_row(mut v, "set", if away { "Sign in" } else { "Change address" }, .Configure, T1, true)
             if a.many_networks() { rule(mut v, "r5", FILL); card_row(mut v, "switch", "Switch network", .Open { sheet: .Networks }, T1, true) }
-            else if !away { rule(mut v, "r4", FILL); card_row(mut v, "add", "Add another server…", .AddServer, T1, true) }
+            else if !away { rule(mut v, "r4", FILL); card_row(mut v, "add", ADD_NETWORK, .AddServer, T1, true) }
             if !away && a.link != .Live { rule(mut v, "r3", FILL); card_row(mut v, "again", "Reconnect", .Reconnect) }
         }
         if a.many_networks() { networks_card(a, mut v, w) }
         v.spacer("gap1", px(1.0), px(24.0))
         v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
+            rule(mut v, "r", FILL)
+            detail(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
         }
+        if !a.token || a.server.is_empty() { return }
         v.spacer("gap2", px(1.0), px(24.0))
-        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            fact(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
-            if a.token && !a.server.is_empty() { rule(mut v, "r", FILL); card_row(mut v, "out", "Sign out", .SignOut, BAD) }
-        }
+        v.col("out", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "out", "Sign out", .SignOut, BAD) }
+    }
+}
+const ADD_NETWORK: str = "Add a network"
+
+/// Who is signed in, and to which network.
+fn profile(a: App, mut v: ui.View<Msg>, w: f32) {
+    let name = if a.world.user.is_empty() { "Not signed in" } else if a.world.user.contains("@") { a.world.user.clone() } else { capital(a.world.user) }
+    let face = v.style(ui.Style { radius: 26.0, gradient: .Some(ui.Gradient { from: mix(0xffffff, 0.3, 0x6E6E78), to: tone(0x6E6E78), vertical: true }) })
+    v.row("profile", ui.Box { w: .Fill, h: tall(v, 76.0), gap: 13.0, align: .Center }) { mut v =>
+        v.row("face", ui.Box { style: face, w: px(52.0), h: px(52.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", first_letter(name), 0xffffff, 24.0 / zoom(v), ui.FACE_SEMIBOLD) }
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, w - 65.0, T1, 19.0, ui.FACE_SEMIBOLD); line(mut v, "u", plain_address(a.server), w - 65.0, T2, 14.0) } }
     }
 }
 
+/// How large the coloured tile at the start of a row of Settings is, and how far the words after it stand in.
+const TILE: f32 = 29.0
+const TILE_LEAD: f32 = 42.0
+/// A white symbol on a tile of its colour, as Settings on the iPhone has them.
+fn tile_icon(mut v: ui.View<Msg>, key: str, symbol: str, rgb: u32, size: f32 = TILE, room: f32 = TILE_LEAD) {
+    let st = v.style(ui.Style { radius: size * 0.24, squircle: true, bg: .Some(tone(rgb)) })
+    v.row(key, ui.Box { w: px(room), h: .Hug }) { mut v => v.row("tile", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => if symbol == AGENT_ICON { v.system_symbol("s", symbol, size * 0.66, size * 0.66, ui.FACE_REGULAR, .Native {}) } else { glyph(mut v, symbol, size, 0xffffff) } } }
+}
+/// A line between two rows, from where their words start.
+fn rule_in(mut v: ui.View<Msg>, key: str, in_: f32) { v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: in_, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => rule(mut v, "l", FILL) } }
+
+/// The symbol of a part of Settings and the colour of its tile, which Search has too.
+fn part_look(place: Place) -> (str, u32) {
+    match place { .Plugins => ("puzzlepiece.extension.fill", 0x5E5CE6), .Devices => ("laptopcomputer.and.iphone", 0x0A84FF), .Secrets => ("key.fill", 0x6E6E78), .Groups => ("person.2.fill", 0x2A9D4A), .Settings => ("gearshape.fill", 0x5B5B63), _ => (AGENT_ICON.clone(), 0x5555E8) }
+}
+
 /// One part of Settings, with a word about it at the end.
-fn part_row(mut v: ui.View<Msg>, name: str, symbol: str, word: str, rgb: u32, w: f32, place: Place) {
+fn part_row(mut v: ui.View<Msg>, name: str, word: str, rgb: u32, w: f32, place: Place) {
     // The largest text leaves the word no room, and then only its colour says that there is something.
-    let room = w - ROW_LEAD - 20.0
+    let room = w - TILE_LEAD - 20.0
     let left = room - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)) - 16.0
     let fits = v.measure_text(word, font(v, 14.0)) <= left
     v.stack("part-$name", ui.Box { w: .Fill, h: tall(v, 54.0) }) { mut v =>
@@ -62,7 +88,8 @@ fn part_row(mut v: ui.View<Msg>, name: str, symbol: str, word: str, rgb: u32, w:
         if !word.is_empty() { v.describe(0, word) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
-            lead_icon(mut v, symbol, T1)
+            let (symbol, tile) = part_look(place)
+            tile_icon(mut v, "lead", symbol, tile)
             if left >= -16.0 { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM) } else { line(mut v, "n", name, room, T1, up_to(v, BODY, BAR_MOST), ui.FACE_MEDIUM) }
             v.space()
             if !word.is_empty() { if fits { say(mut v, "w", word, rgb, 14.0) } else if rgb != T2 { blue_dot(mut v, rgb) } }
@@ -113,46 +140,122 @@ fn groups(a: App, mut v: ui.View<Msg>) {
 
 // --- Accounts & Secrets ---
 
-fn secret_name(s: Saved) -> str { if s.account.is_empty() { plain_words(s.name) } else { "${plain_words(s.name)} (${s.account})" } }
-fn kind_word(kind: str) -> str { match kind { "oauth" => "Account", "session" => "Signed in", _ => "Secret" } }
+/// A stored name as people would write it: "GOOGLE_CLIENT_ID" is "Google client ID". A site keeps its address.
+pub fn secret_title(name: str) -> str {
+    if name.contains(".") { return name.clone() }
+    let low = if name == name.upper() { name.lower() } else { name.clone() }
+    let words = [match x { "id" => "ID", "api" => "API", "url" => "URL", "ai" => "AI", "github" => "GitHub", "openai" => "OpenAI", "oauth" => "account", _ => x.clone() } for x in low.replace("-", "_").replace(" ", "_").split("_") if !x.is_empty()]
+    capital(std.text.join(words, " "))
+}
+fn secret_name(s: Saved) -> str { if s.account.is_empty() { secret_title(s.name) } else { "${secret_title(s.name)} (${s.account})" } }
+fn is_google(name: str) -> bool { name.lower().contains("google") }
+/// Whether only someone who sets up a network needs it, so that it folds away.
+fn is_advanced(s: Saved) -> bool { let low = s.name.lower(); s.kind != "oauth" && (low.ends_with("client_id") || low.ends_with("client_secret")) }
 
+/// The accounts that someone signs in to, then what the Plugins of each Group need, and what only an owner sets up at the end.
 fn secrets(a: App, mut v: ui.View<Msg>) {
     nav_bar(a, mut v, "Accounts & Secrets", "", !a.has(SECRETS), TOUCH) { mut _v => () }
     let w = a.w - SIDE * 2.0
     v.scroll("secrets", page(a)) { mut v =>
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
-        v.spacer("top", px(1.0), px(12.0))
-        let opens = a.doing(GOOGLE_KEY)
-        v.row("google", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if opens { "Opening Safari…" } else { "Sign in with Google" }, .Plain, .ConnectGoogle, !opens && a.link == .Live) }
+        let room = w - CARD * 2.0
         if !a.has(SECRETS) { waiting(a, mut v, SECRETS); return }
-        if a.world.secrets.is_empty() { none_yet(mut v, "Nothing saved yet") }
+        section(mut v, "accounts", "Accounts", w)
+        // Google is there also when no Plugin asked for it yet. Any other account is one that a Plugin or an agent uses.
+        let others = [s.clone() for s in a.world.secrets if s.kind == "session" || (s.kind == "oauth" && !is_google(s.name))]
+        v.col("of-accounts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => { google_row(a, mut v, room); for s in others { rule_in(mut v, "r-${s.key()}", TILE_LEAD); secret_row(a, mut v, s, room, true) } } }
+        let plain = [s.clone() for s in a.world.secrets if s.kind != "session" && s.kind != "oauth" && !is_advanced(s)]
         let places: Vec<(str, str)> = []
-        for s in a.world.secrets { if !places.any({ p => p.0 == s.group && p.1 == s.plugin }) { places.push((s.group.clone(), s.plugin.clone())) } }
+        for s in plain { if !places.any({ p => p.0 == s.group && p.1 == s.plugin }) { places.push((s.group.clone(), s.plugin.clone())) } }
         for p in places {
-            let own = [s.clone() for s in a.world.secrets if s.group == p.0 && s.plugin == p.1]
-            section(mut v, "at-${p.0}/${p.1}", "${p.0} · ${a.plugin_name(p.1)}", w)
-            v.col("of-${p.0}/${p.1}", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..own.len() { if i > 0 { rule(mut v, "r$i", FILL) }; secret_row(a, mut v, own[i], w - CARD * 2.0) } }
+            let own = [s.clone() for s in plain if s.group == p.0 && s.plugin == p.1]
+            section(mut v, "at-${p.0}/${p.1}", a.used_by(own[0]), w)
+            v.col("of-${p.0}/${p.1}", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..own.len() { if i > 0 { rule(mut v, "r$i", FILL) }; secret_row(a, mut v, own[i], room, false) } }
         }
+        let deep = [s.clone() for s in a.world.secrets if is_advanced(s)]
+        if deep.is_empty() { return }
+        v.spacer("gap", px(1.0), px(14.0))
+        if !folder(a, mut v, ADVANCED, "Advanced") { return }
+        v.col("of-advanced", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..deep.len() { if i > 0 { rule(mut v, "r$i", FILL) }; secret_row(a, mut v, deep[i], room, false) } }
     }
 }
+const ADVANCED: str = "advanced"
 
 /// The name of the Plugin at `path`, such as "ptc/claims", or the path when the list of them isn't here.
 fn App.plugin_name(a: App, path: str) -> str { for p in a.world.plugins { if "${p.owner}/${p.repo}" == path { return p.name.clone() } }; path.clone() }
+fn App.used_by(a: App, s: Saved) -> str { "${s.group} · ${a.plugin_name(s.plugin)}" }
 
-/// A secret, or an account. It only says whether it is there.
-fn secret_row(a: App, mut v: ui.View<Msg>, s: Saved, w: f32) {
-    let goes = a.doing("forget/${s.key()}")
-    let word = if goes { "Removing…" } else if s.there { "Remove" } else { "Not set" }
-    let end = v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)) + 16.0
-    let since = if s.there && s.updated_at > 0 && a.now > 0 { " · ${ago(a.now, s.updated_at)}" } else { "" }
-    v.row("secret-${s.name}", ui.Box { w: .Fill, h: tall(v, 62.0), align: .Center }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            line(mut v, "n", plain_words(s.name), w - end, T1, BODY, ui.FACE_MEDIUM)
-            line(mut v, "u", "${if s.account.is_empty() { kind_word(s.kind) } else { s.account.clone() }}$since", w - end, T2, 14.0)
+/// This person's Google account, which signs in with Safari.
+fn google_row(a: App, mut v: ui.View<Msg>, w: f32) {
+    let saved = a.world.secrets.find_index({ s => s.kind == "oauth" && s.there && is_google(s.name) })
+    let on = a.world.google || saved is .Some(_)
+    let who = if !a.world.google_as.is_empty() { a.world.google_as.clone() } else { match saved { .Some(i) => a.world.secrets[i].account.clone(), .None => "" } }
+    let opens = a.doing(GOOGLE_KEY)
+    let word = if opens { "Opening Safari…" } else if on { "Connected" } else { "Connect" }
+    account_row(mut v, "google", "Google", if on { who } else { "Gmail and Calendar" }, word, if opens { T2 } else if on { GOOD } else { BLUE }, ("envelope.fill", 0x0A7AFF), !opens, w, if on { .GoogleMenu } else { .ConnectGoogle })
+}
+
+/// A row that says how one stands and can be pressed. One with a `tile` has that at its start.
+fn account_row(mut v: ui.View<Msg>, key: str, name: str, under: str, word: str, rgb: u32, tile: (str, u32), on: bool, w: f32, move msg: Msg) {
+    let lead = if tile.0.is_empty() { 0.0 } else { TILE_LEAD }
+    let end = v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)) + 32.0
+    // The largest text has the word on a line of its own.
+    let beside = w - lead - end >= v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM))
+    let below = if beside { under.clone() } else if under.is_empty() { word.clone() } else { "$word · $under" }
+    let room = if beside { w - lead - end } else { w - lead - 24.0 }
+    v.stack(key, ui.Box { w: .Fill, h: tall(v, if below.is_empty() { 54.0 } else { 62.0 }) }) { mut v =>
+        let flags = if on { 0u8 } else { ui.DISABLED }
+        press(mut v, name, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, flags, move msg)
+        v.describe(flags, if under.is_empty() { word.clone() } else { "$word, $under" })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            if lead > 0.0 { tile_icon(mut v, "lead", tile.0, tile.1) }
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, room, T1, BODY, ui.FACE_MEDIUM); if !below.is_empty() { line(mut v, "u", below, room, if beside { T2 } else { rgb }, 14.0) } } }
+            if beside { say(mut v, "w", word, rgb, 14.0, ui.FACE_MEDIUM) }
+            v.spacer("gap", px(8.0), px(1.0))
+            icon(mut v, "c", "chevron.right", 12.0, EDGE)
         }
-        if s.there && !goes { text_button(mut v, "out", word, .Forget { key: s.key() }, BAD, "Remove ${secret_name(s)}") } else { say(mut v, "w", word, EDGE, 14.0) }
     }
 }
+
+/// A secret, or an account that isn't Google's. It only says whether it is there, and opens what can be done with it.
+fn secret_row(a: App, mut v: ui.View<Msg>, s: Saved, w: f32, tiled: bool) {
+    let goes = a.doing("forget/${s.key()}")
+    let (yes, no) = if tiled { ("Signed in", "Not signed in") } else { ("Set", "Not set") }
+    let since = if s.there && s.updated_at > 0 && a.now > 0 { let n = ago(a.now, s.updated_at); if n == "now" { "Just now" } else { "$n ago" } } else { "" }
+    account_row(mut v, "secret-${s.key()}", secret_title(s.name), if s.account.is_empty() || s.account == s.name { since } else { s.account.clone() }, if goes { "Removing…" } else if s.there { yes } else { no }, if s.there && !goes { GOOD } else { T2 }, if tiled { ("globe", 0x6E6E78) } else { ("", 0) }, !goes, w, .OpenSecret { key: s.key() })
+}
+
+/// One secret: what it is for, a field for a new value, and the way to take it away. What is in it now is never shown, because it never
+/// comes here.
+fn secret_sheet(a: App, mut v: ui.View<Msg>) {
+    let .Some(i) = a.world.secrets.find_index({ s => s.key() == a.value_for }) else { sheet_head(a, mut v, "Secret", "", Act { word: "Done", msg: .Back }); return }
+    let s = a.world.secrets[i]
+    let w = a.w - SIDE * 2.0
+    // Someone signs in to an account, and doesn't type it.
+    let typed = s.kind != "session" && s.kind != "oauth"
+    let may = typed && a.world.is_owner
+    let saves = a.doing("value/${s.key()}")
+    if may { sheet_head(a, mut v, secret_title(s.name), "Cancel", Act { word: if saves { "Saving…" } else { "Save" }, msg: .SaveValue, on: !saves && !a.value.trim().is_empty() }) } else { sheet_head(a, mut v, secret_title(s.name), "", Act { word: "Done", msg: .Back }) }
+    v.scroll("secret", page(a)) { mut v =>
+        v.spacer("top", px(1.0), px(8.0))
+        if may {
+            say(mut v, "c", if s.there { "New value" } else { VALUE }, T2, 13.0, ui.FACE_MEDIUM)
+            v.spacer("gap0", px(1.0), px(6.0))
+            field(a, mut v, "value", VALUE, dots(a.value), w, .Value, 48.0, if s.there { "Replaces the saved one" } else { "Paste it here" })
+            v.spacer("gap1", px(1.0), px(10.0))
+        }
+        let who = if s.plugin == "browser" { "Your agents use this login." } else { "${a.plugin_name(s.plugin)} uses it in ${s.group}." }
+        let more = if may { "It goes to your server and is never shown again." } else if typed { "Only an owner of this network can change it." } else if s.there { "" } else { "Sign in to it on your computer." }
+        prose(mut v, "why", if more.is_empty() { who } else { "$who $more" }, w, T2, 14.0)
+        if !s.there || (typed && !a.world.is_owner) { return }
+        v.spacer("gap2", px(1.0), px(20.0))
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(FILL)), pad: ui.Insets.xy(CARD, 0.0) })
+        let goes = a.doing("forget/${s.key()}")
+        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => if goes { detail(mut v, "Removing…", "", w - CARD * 2.0) } else { card_row(mut v, "out", "Remove", .Forget { key: s.key() }, BAD) } }
+    }
+}
+const VALUE: str = "Value"
 
 // --- Devices ---
 
@@ -235,7 +338,7 @@ fn device(a: App, mut v: ui.View<Msg>, id: str) {
         if !d.folders.is_empty() {
             section(mut v, "allowed", "Allowed folders", w)
             v.col("folders", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-                for i in 0..d.folders.len() { if i > 0 { rule(mut v, "r$i") }; v.col("folder-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "p", d.folders[i], w, T1, 15.0) } }
+                for i in 0..d.folders.len() { if i > 0 { rule(mut v, "r$i", FILL) }; v.col("folder-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "p", d.folders[i], w, T1, 15.0) } }
             }
         }
         // A role where it is doesn't give a say over it.
@@ -282,8 +385,8 @@ fn networks_card(a: App, mut v: ui.View<Msg>, w: f32) {
                 v.space()
                 text_button(mut v, "out", "Remove", .RemoveNetwork { server: n.server.clone() }, BAD, "Remove '${n.name}'")
             }
-            rule(mut v, "under-${n.server}")
+            rule(mut v, "under-${n.server}", FILL)
         }
-        card_row(mut v, "add", "Add another server…", .AddServer, T1, true)
+        card_row(mut v, "add", ADD_NETWORK, .AddServer, T1, true)
     }
 }

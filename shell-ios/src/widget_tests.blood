@@ -85,14 +85,14 @@ test "a small widget shows two things at the most, and how many more there are" 
 
 test "a widget has its kind and a symbol of that colour at the top, and words of one size under it" {
     let of = [("one/google:calendar", "Up next", "Calendar"), ("one/reminders:today", "Today", "Reminders"), ("one/tasks:today", "Today", "Tasks"), ("one/google:unread", "Unread mail", "Mail"), ("ptc/claims:claims", "Claims to approve", "Claims"), ("ptc/x:y", "Hall", "Hall")]
-    let rgb = [0xFF453Au32, 0xFF9F0A, 0x30D158, 0x4E9AF1, 0xA78BFA, 0x4E9AF1]
+    let rgb = [0xFF453Au32, 0xFF9F0A, 0x4AA8FF, 0x4E9AF1, 0x4FC794, 0x4E9AF1]
     for i in 0..of.len { let h = header_of(Tile { is_widget: true, id: of[i].0.clone(), name: of[i].1.clone() }); assert h.word == of[i].2 && h.rgb == rgb[i] }
     provide { ui.WindowHost } {
         let t = Host.widget("one/tasks:today", "Today", "small", a_text("Nothing due today"))
-        assert t.in_card("tasks") == ["Tasks", "Nothing due today"] && t.has_icon("checklist", "${0x30D158u32}")
+        assert std.text.join(t.in_card("tasks"), " ") == "Tasks Nothing due today" && t.has_icon("checklist", "${0x4AA8FFu32}")
         // The first line stands at the top of the card, and the name of the widget is under it.
         let card = t.card_at()
-        let (head, note, name) = (t.down("Tasks"), t.down("Nothing due today"), t.down("Today"))
+        let (head, note, name) = (t.down("Tasks"), t.down("Nothing due"), t.down("Today"))
         assert head < note && note < card.1 + 60.0 && name >= card.1 + card.3
     }
 }
@@ -105,6 +105,131 @@ test "a circle ticks a task off, and shows that it is on its way" {
         assert t.shows("Done, Pay rent") && t.place("Done, Pay rent").2 >= TOUCH && t.place("Done, Pay rent").3 >= TOUCH && t.has_icon("circle", "${EDGE}")
         t.tap("Done, Pay rent")
         while true { let a = t.action(); assert !a.is_empty(); if a.contains("complete:Pay rent") { break } }
-        assert t.disabled("Done, Pay rent") && t.has_icon("checkmark.circle.fill", "${0x30D158u32}") && !t.disabled("Done, Call Lee")
+        assert t.disabled("Done, Pay rent") && t.has_icon("checkmark.circle.fill", "${0x4AA8FFu32}") && !t.disabled("Done, Call Lee")
+    }
+}
+
+/// One of these on the page, after the server refused it with `why` and maybe with what would help.
+fn Host.failed(id: str, name: str, why: str, fix: str = "\"\"") -> Host needs { ui.WindowHost } {
+    let t = Host.ready("", home_with(id, name, "small"))
+    assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS)
+    assert t.fails("face/$id/small", why, fix)
+    t
+}
+fn Host.fails(mut t: Host, key: str, why: str, fix: str = "\"\"") -> bool needs { ui.WindowHost } { t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":${quoted(why)},\"fix\":$fix}}}") }
+/// How often the widgets were asked for since the last time.
+fn Host.asked_faces(t: Host) -> u64 { let n: u64 = 0; while true { let a = t.action(); if a.is_empty() { return n }; if a.contains("\"key\":\"face/") { n += 1 } }; n }
+fn Host.clock(mut t: Host, ms: i64) needs { ui.WindowHost } { assert t.world("{\"host\":{\"now\":${1_766_665_000_000i64 + ms}}}"); t.wait(20) }
+
+const REFUSED: str = "macOS refused access to Calendar. Allow it in System Settings > Privacy & Security, at x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+
+test "a widget that needs setup says what in a few words, with a button, and all of it goes where that is done" {
+    // What the server said, what it says would help, the words, the button, and the page.
+    let all = [
+        ("one/google:calendar", "Up next", "Connect a Google account in Settings first", "\"\"", "Connect Google", "Connect", "Accounts & Secrets")
+        ("one/google:unread", "Unread mail", "No token", "{\"kind\":\"connect\",\"action\":\"google\"}", "Connect Google", "Connect", "Accounts & Secrets")
+        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on Mac", "Open Settings", "Devices")
+        ("one/reminders:today", "Today", "Not allowed", "\"reminders\"", "Allow Reminders on Mac", "Open Settings", "Devices")
+    ]
+    provide { ui.WindowHost } {
+        for (id, name, why, fix, says, word, page) in all {
+            for on_button in [true, false] {
+                let t = Host.failed(id, name, why, fix)
+                assert t.says(says) && t.shows(word) && t.value(name) == says && t.place(word).3 >= TOUCH && !t.says("x-apple") && !t.says("macOS refused") && !t.says("Privacy")
+                assert std.text.join(t.in_card("setup"), " ").contains(says)
+                if on_button { t.tap(word) } else { let c = t.card_at(); t.press(c.0 + c.2 - 20.0, c.1 + 18.0) }
+                assert t.shows("Back") && t.says(page)
+            }
+        }
+    }
+}
+
+test "why something didn't work is short and plain, or isn't said" {
+    assert brief_trouble("The Mac is asleep. Wake it.") == "The Mac is asleep" && brief_trouble("") == NO_FACE
+    for why in ["open /srv/x: no such file", "thread `main` panicked", "{\"code\":5}", "a::b"] { assert brief_trouble(why) == NO_FACE }
+    // "Connect" in passing is nothing to set up.
+    assert setup_of("", "Couldn't connect to the server", header_of(Tile { is_widget: true, id: "one/tasks:today", name: "Today" })) is .None
+}
+
+test "a widget that failed is asked for again after 5, 15 and 60 seconds, and right away with a tap or a new connection" {
+    provide { ui.WindowHost } {
+        let t = Host.failed("one/tasks:today", "Today", "The Mac is asleep")
+        let key = "face/one/tasks:today/small"
+        let _ = t.asked_faces()
+        assert t.says("The Mac is asleep") && t.shows("Retry")
+        let at: i64 = 0
+        for wait in [5_000i64, 15_000, 60_000, 60_000] {
+            t.clock(at + wait - 500)
+            assert t.asked_faces() == 0
+            at += wait + 200
+            t.clock(at)
+            assert t.asked_faces() == 1
+            assert t.fails(key, "The Mac is asleep")
+        }
+        // A tap doesn't wait.
+        t.tap("Retry")
+        assert t.asked_faces() == 1 && t.says("Loading…")
+        assert t.fails(key, "The Mac is asleep")
+        let c = t.card_at()
+        t.press(c.0 + c.2 - 20.0, c.1 + 18.0)
+        assert t.asked_faces() == 1 && !t.shows("Back")
+        assert t.fails(key, "The Mac is asleep")
+        assert t.world("{\"host\":{\"link\":\"offline\"}}") && t.world("{\"host\":{\"link\":\"live\"}}")
+        assert t.asked_faces() == 1
+        // Once it works it holds as long as it always did.
+        t.answers(key, "{\"result\":${a_text("Nothing due today")}}")
+        assert std.text.join(t.in_card("fresh"), " ") == "Tasks Nothing due today"
+        t.clock(at + 30_000)
+        assert t.asked_faces() == 0
+        t.clock(at + 61_000)
+        assert t.asked_faces() == 1
+    }
+}
+
+test "a widget keeps what it showed when it can't be had again, and says how old that is" {
+    provide { ui.WindowHost } {
+        let t = Host.widget("one/tasks:today", "Today", "small", a_text("Nothing due today"))
+        assert !t.has_icon("exclamationmark.arrow.circlepath", "${EDGE}") && t.value("Today").is_empty()
+        t.clock(365_000)
+        let _ = t.asked_faces()
+        assert t.fails("face/one/tasks:today/small", "The Mac is asleep")
+        assert std.text.join(t.in_card("old"), " ") == "Tasks 6m ago Nothing due today" && t.has_icon("exclamationmark.arrow.circlepath", "${EDGE}") && t.value("Today") == "Couldn't refresh" && !t.shows("Retry")
+        for w in [320i32, 430] { t.sized(w, 760); assert std.text.join(t.in_card("old"), " ").contains("Nothing due today") }
+    }
+}
+
+test "a tap anywhere on a widget opens the app it is of" {
+    provide { ui.WindowHost } {
+        for (widget, app) in [("Claims to approve", "ptc/claims"), ("Today", "one/tasks")] {
+            let t = Host.ready()
+            t.answers("face/ptc/claims:claims/small", "{\"result\":${a_text("Nothing to approve")}}")
+            t.tap(widget)
+            assert t.shows("Back") && t.asked().contains("\"app\":\"$app\"")
+        }
+        // An app of the same Plugin about the same thing, and the page of the Plugin when it has none.
+        let t = Host.widget("one/google:unread", "Unread mail", "small", a_text("Nothing new"))
+        t.tap("Unread mail")
+        assert t.asked().contains("\"app\":\"one/google:mail\"")
+        let t = Host.widget("sam/x:y", "Hall", "small", a_text("Free"))
+        t.tap("Hall")
+        assert t.shows("Back") && t.is_quiet()
+        // What does something by itself still does only that.
+        let t = Host.widget("one/tasks:today", "Today", "medium", a_column([a_task("Pay rent", "")]))
+        t.tap("Done, Pay rent")
+        assert !t.shows("Back")
+    }
+}
+
+test "a small widget is a square, and widgets, icons and the Dock end at the same margins" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] {
+            let t = Host.widget("one/tasks:today", "Today", "small", a_text("Nothing due today"), w)
+            let c = t.card_at()
+            // On the narrowest phone two rows of icons with their names are a little higher than that.
+            assert std.f32.abs(c.0 - SIDE) < 0.6 && (w == 320 || std.f32.abs(c.2 - c.3) < 1.0)
+            let t = Host.widget("one/tasks:today", "Today", "medium", a_text("Nothing due today"), w)
+            let c = t.card_at()
+            assert std.f32.abs(c.0 - SIDE) < 0.6 && std.f32.abs(c.0 + c.2 - (w.to_f32() - SIDE)) < 0.6
+        }
     }
 }

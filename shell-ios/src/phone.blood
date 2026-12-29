@@ -153,6 +153,7 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
         if std.f32.abs(past) > 0.1 && p.stretches() { if coasts { p.knock(past, speed, ev.t_ns, still) } else { p.pulled(past) } }
     }
     if p.app.watch(ready) { p.surface.window.invalidate() }
+    p.app.tidy()
     p.app.ask_faces()
     p.app.step_screen()
     // The host first takes a picture of the page that goes, and then asks for the new one.
@@ -266,6 +267,8 @@ fn App.pulls(a: App) -> bool { a.at_home() && a.editing is .None }
 
 /// The finger let go of the list, which goes back to its place; see `Phone.pull_back`.
 fn Phone.let_go(mut p: Phone, t_ns: u64) {
+    // One that caught a page and didn't move it lets it go on.
+    if p.app.page_x != 0.0 && !p.app.page_goes { p.paging = false; p.page_ns = t_ns; p.app.page_goes = true }
     p.pull = 0.0
     p.pull_ns = t_ns
     p.app.pull_speed = 0.0
@@ -352,7 +355,7 @@ fn Phone.on_dock(p: Phone, x: f32, y: f32) -> bool { p.app.footed() && p.surface
 
 /// Moves the page, or the code or table under the finger.
 fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
-    if ev.b == 0 && p.on_pages(p.down_x, p.down_y) { p.paging = true }
+    if ev.b == 0 && p.on_pages() { p.paging = true }
     if p.paging { p.slide_page(ev, still); return }
     if ev.b == 2 { return }
     if ev.b != 0 { p.glide = ev.a.to_f32(); p.glide_ns = ev.t_ns; return }
@@ -362,18 +365,14 @@ fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
 
 // --- The pages of Home ---
 
-/// Whether a finger here can turn the pages: anywhere over the Dock, or on the dots.
-fn Phone.on_pages(p: Phone, x: f32, y: f32) -> bool {
-    if !p.app.at_home() || p.app.home_pages() < 2 { return false }
-    if p.surface.window.surface(PAGER_SLOT) is .Some(at) && inside(at.rect, x, y) { return true }
-    !p.on_dock(x, y)
-}
+/// Whether a finger can turn the pages of Home, which it can from anywhere on them, also from the edge of the screen and on the Dock.
+fn Phone.on_pages(p: Phone) -> bool { p.app.at_home() && p.app.home_pages() > 1 }
 
-/// A new finger finds the page in its place.
+/// A new finger holds a page that is still on its way right where it is, and goes on from there.
 fn Phone.page_down(mut p: Phone) {
-    p.paging = false
-    p.page_by = 0.0
-    if p.app.page_x != 0.0 { p.app.page_x = 0.0; p.app.page_goes = false; p.surface.window.invalidate() }
+    p.paging = p.app.page_goes && p.app.page_x != 0.0
+    p.page_by = p.app.page_x
+    p.app.page_goes = false
 }
 
 /// Moves the page under the finger, and turns to the next one when that went far or fast enough.
@@ -382,6 +381,8 @@ fn Phone.slide_page(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
     let count = p.app.home_pages()
     let now = p.app.page_of(count)
     if ev.b == 0 {
+        // It went on for a moment before the host knew that this finger turns it.
+        if p.app.page_goes { p.app.page_goes = false; p.page_by = p.app.page_x }
         p.page_by = std.num.clamp(p.page_by + ev.a.to_f32() / 16.0, -p.app.w, p.app.w)
         // There is nothing on that side.
         let last = if p.page_by > 0.0 { now == 0 } else { now + 1 >= count }
@@ -566,7 +567,7 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
         p.field_text = text.clone()
         p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => if p.app.sheet == .NewChannel { .MakeChannel } else { .Rename }, .Secret => .SecretSave, .Reply => .Reply, .Server | .Token | .JoinEmail => .SignIn, .JoinName => .Type { field: .JoinEmail }, _ => .Type { field: .Nothing } }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => if p.app.sheet == .NewChannel { .MakeChannel } else { .Rename }, .Secret => .SecretSave, .Value => .SaveValue, .Reply => .Reply, .Server | .Token | .JoinEmail => .SignIn, .JoinName => .Type { field: .JoinEmail }, .Search => p.app.top_found(), _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -628,7 +629,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => "#${p.app.channel}", .Secret => "?${p.app.secret_for}", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Input => match p.app.screen { .Some(x) => "input-${x.n}-${x.field}", .None => "" }, _ => "field-${p.app.typing}" }
+    let which = match p.app.typing { .Draft => "#${p.app.channel}", .Secret => "?${p.app.secret_for}", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Value => "value-${p.app.value_for}", .Input => match p.app.screen { .Some(x) => "input-${x.n}-${x.field}", .None => "" }, _ => "field-${p.app.typing}" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -678,6 +679,7 @@ pub fn phone_set_world(handle: u64, json: [u8]) -> bool {
     // What opens by itself moves in too, and so does a sheet that is done. A finger slid away what closes otherwise, or it is gone.
     let way = p.app.way_from(depth)
     if way != 0u32 && way != TURN_BACK && !held && !p.app.peek { p.turn = way }
+    p.app.tidy()
     p.app.ask_faces()
     p.app.step_screen()
     if taken { p.surface.window.invalidate() }
@@ -712,7 +714,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
         let (hint, dots) = p.app.input_now()
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Value => ("secret", VALUE.clone()), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (if dots { "secret" } else { "line" }, hint), .Server => ("url", ADDRESS.clone()), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
@@ -785,7 +787,7 @@ const THUMB: f32 = 36.0
 /// Whether the finger went down on something that slides sideways: code, a table, or the pages of Home.
 pub fn phone_slides(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
-    let slides = p.on_pages(p.down_x, p.down_y) || p.under_finger() is .Some(_)
+    let slides = p.on_pages() || p.under_finger() is .Some(_)
     std.hot.box_put<Phone>(handle, move p)
     slides
 }

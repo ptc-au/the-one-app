@@ -15,7 +15,7 @@ fn App.draft_most(a: App) -> f32 { std.num.min(DRAFT_MAX_H, a.h - bar_h(a.text_s
 fn one_line_h(v: ui.View<Msg>) -> f32 { 24.0 + 20.0 * std.num.max(zoom(v), 1.0) }
 
 /// Whether what is typed only shows as dots.
-fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token }
+fn Field.hides(f: Field) -> bool { f == .Secret || f == .Token || f == .Value }
 /// Whether it looks for something in a list, and stands still over it.
 fn Field.seeks(f: Field) -> bool { f == .Search || f == .Find }
 
@@ -31,8 +31,8 @@ fn field(a: App, mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, w
     // A search has its sign before the words.
     let glass = 18.0 * std.num.max(zoom(v), 1.0)
     let lead = if which.seeks() { glass + 6.0 } else { 0.0 }
-    // And a way to clear it at its end.
-    let tail = if which.seeks() && (on || !text.is_empty()) { TOUCH } else { 0.0 }
+    // And a way to clear it at its end, once there is something in it.
+    let tail = if which.seeks() && !text.is_empty() { TOUCH } else { 0.0 }
     // Only whole dots, so none is cut at the edge.
     let text = if which.hides() { dots_in(text, w - 26.0, v.measure_text("••••••••", f) / 8.0) } else { text.clone() }
     let start = text[0..text.floor_char_boundary(std.num.min(text.len(), 600))].clone()
@@ -157,17 +157,17 @@ fn App.runs(a: App, s: SetTo) -> Runs {
 fn after_model(effort: str) -> str { " · $effort" }
 
 /// The two settings that people change most, in `room`, or in `spare` more when nothing else helps: what it runs on, and what it
-/// may do by itself. An effort that was picked always shows. When there is no room, first the arrow goes, then what it may do gets a
+/// may do by itself. An effort that was picked always shows. When there is no room, first the arrows go, then what it may do gets a
 /// shorter word, then the agent's mark goes, and only then the name of the model is cut.
 fn pills(a: App, mut v: ui.View<Msg>, s: SetTo, room: f32, spare: f32) {
     let (mode, modes) = a.picks(.Mode)
     let note = match modes.find_index({ c => c.id == mode }) { .Some(i) => modes[i].note.clone(), .None => "" }
-    let access = Pill { slot: .Mode, name: "Access", word: mode_word(mode), said: if note.is_empty() { mode_label(mode) } else { "${mode_label(mode)}, $note" }, opens: false }
+    let access = Pill { slot: .Mode, name: "Access", word: mode_word(mode), said: if note.is_empty() { mode_label(mode) } else { "${mode_label(mode)}, $note" } }
     let runs = a.runs(s)
     let which = Pill { slot: .Model, name: "Model", word: runs.model.clone(), said: runs.said.clone(), mark: s.driver.clone(), effort: runs.effort.clone() }
     let left = room - pill_w(mut v, access) - PILL_GAP
     if s.effort.is_empty() && pill_w(mut v, which) > left { which.effort = "" }
-    if pill_w(mut v, which) > left { which.opens = false }
+    if pill_w(mut v, which) > left { which.opens = false; left += pill_w(mut v, access); access.opens = false; left -= pill_w(mut v, access) }
     if pill_w(mut v, which) > left { left += spare }
     if pill_w(mut v, which) > left { left += pill_w(mut v, access); access.word = mode_brief(mode); left -= pill_w(mut v, access) }
     if pill_w(mut v, which) > left { which.mark = "" }

@@ -7,8 +7,8 @@ namespace one.shell_ios
 /// `id` says which channel, app, Plugin or device.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Search, Find, Input, Value, Server, Token, JoinName, JoinEmail }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, Channels, Setup, NewChannel, Rename, Models, AddTile, Category, Networks, Server, Secret }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Channel }
 /// Something with a list of choices.
@@ -35,6 +35,8 @@ pub enum Msg {
     OpenCategory { name: str }
     /// Hands what was searched for to the agent.
     AskAgent { text: str }
+    /// Sends this in the open channel, whatever is typed there.
+    Say { text: str }
     /// Starts arranging the open page and the Dock, takes what was arranged, or leaves it.
     EditHome
     EditDone
@@ -119,6 +121,11 @@ pub enum Msg {
     MergeNow
     /// Opens Google's page to sign in, in Safari.
     ConnectGoogle
+    /// What can be done with the Google account that is connected.
+    GoogleMenu
+    /// Opens a secret, to give it a value or take it away, and sends the value that was typed.
+    OpenSecret { key: str }
+    SaveValue
     /// Takes back a saved secret or sign-in after a yes.
     Forget { key: str }
     ForgetNow { key: str }
@@ -128,6 +135,9 @@ pub enum Msg {
     RevokeNow { device: str }
     /// A button on a widget.
     Act { widget: str, action: str }
+    /// Opens the app that a widget is of, or asks for it again after it failed.
+    OpenWidget { t: Tile }
+    RetryFace { key: str }
     /// What someone did on the screen of an app.
     Press { id: str }
     Toggle { id: str, on: bool }
@@ -339,6 +349,9 @@ pub struct App {
     secret_for: str = ""
     /// The secret was sent. It stays until the server has it.
     saving: bool = false
+    /// The saved secret that is open in a sheet, and the value that is typed for it. That goes when the sheet does; see `App.tidy`.
+    value_for: str = ""
+    value: str = ""
     /// The number of the pull request that is picked on the page of a Plugin, and what came of looking at one.
     pull: str = ""
     look: Option<Look> = Option.None
@@ -517,7 +530,8 @@ pub fn App.receive(mut a: App, text: str) -> bool {
 }
 
 fn App.went_live(mut a: App) {
-    a.link = .Live
+    let was = std.mem.replace(mut a.link, Link.Live)
+    if was != .Live { a.retry_faces() }
     a.token = true
     if a.topic == .Link { a.notice = "" }
     // News from this network says nothing about the one that is being added.
@@ -677,6 +691,9 @@ fn App.forget(mut a: App) {
     a.asking = .None
     a.choices = []
     a.notice = ""
+    a.value = ""
+    a.value_for = ""
+    if a.sheet == .Secret { a.sheet = .Closed }
 }
 
 /// What came of something the server was asked.
@@ -686,7 +703,7 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
     let _ = a.acts.remove(key)
     let at = key.find("/") ?? key.len()
     let (what, rest): (str, str) = (key[0..at].clone(), if at < key.len() { key[at + 1..key.len()].clone() } else { "" })
-    if what == "face" { a.take_face(rest, ok, why, json); return }
+    if what == "face" { a.take_face(rest, ok, why, if ok { json } else { got.clone() }); return }
     if what == "screen" { a.take_drawn(rest, ok, why, json); return }
     if !ok {
         // Whether that message arrived is for the next read of the channel to say.
@@ -702,6 +719,12 @@ fn App.take_answer(mut a: App, got: std.json.Value) {
             if a.world.channel_ix(parts[0]) is .Some(i) { for m in mut a.world.channels[i].messages { if m.done.clone() is .Some(d) && d.id == parts[parts.len() - 1] { m.done = .Some(Done { id: d.id.clone(), can: d.can, undone: true }) } } }
         }
         "fresh" => a.flash("Started fresh")
+        "value" | "forget" => {
+            let there = what == "value"
+            for s in mut a.world.secrets { if s.key() == rest { s.there = there; s.updated_at = if there { a.now } else { 0 }; if !there { s.account = "" } } }
+            if a.sheet == .Secret && a.value_for == rest { a.back() }
+            a.flash(if there { "Saved" } else { "Removed" })
+        }
         "preview" => {
             let home = World {}
             let found = match json.get_first_view("home") { .Some(h) => (try { home.take_home(h)?; true } catch { Failure { .. } => false }), .None => false }
@@ -855,8 +878,9 @@ pub fn App.here(a: App) -> Place { if a.trail.is_empty() { .Root } else { a.trai
 
 pub fn App.here_id(a: App) -> str { if a.trail.is_empty() { "" } else { a.trail[a.trail.len() - 1].id.clone() } }
 
-/// Whether there is anything to go back from.
-pub fn App.deep(a: App) -> bool { a.sheet != .Closed || !a.trail.is_empty() }
+/// Whether there is anything to go back from: a sheet, a page over Home, or the search. The pages of Home itself, and the App Library,
+/// are turned with a finger instead; see `Phone.on_pages`.
+pub fn App.deep(a: App) -> bool { a.sheet != .Closed || !a.trail.is_empty() || a.searching }
 
 fn App.go(mut a: App, place: Place, id: str) {
     a.typing = .Nothing
@@ -1002,7 +1026,7 @@ pub fn App.watch(mut a: App, was_ready: bool) -> bool {
 }
 
 /// Whether something is about to change, so the host looks again soon.
-pub fn App.busy(a: App) -> bool { !a.pending.is_empty() || !a.opening.is_empty() || a.world.channels.any({ s => s.busy() }) }
+pub fn App.busy(a: App) -> bool { !a.pending.is_empty() || !a.opening.is_empty() || a.world.channels.any({ s => s.busy() }) || a.face_waits() }
 
 // --- Asking the server ---
 
@@ -1133,6 +1157,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.go(.Agent, "")
             if a.current() is .Some(_) { a.update(.Send) } else if a.has(CHANNELS) { a.open_sheet(.NewChannel) }
         }
+        .Say { text } => { let _ = a.say(text) }
         .EditHome => a.begin_edit()
         .EditDone => a.end_edit()
         .EditOff => a.editing = .None
@@ -1246,10 +1271,19 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let _ = a.act("merge/${p.key()}", "POST", "$PLUGINS/merge", "{\"owner\":${quoted(p.owner)},\"repo\":${quoted(p.repo)},\"branch\":${quoted(k.branch)},\"commit\":${quoted(k.commit)},\"title\":${quoted(pull.title)},\"number\":${quoted(pull.number)}}")
         }
         .ConnectGoogle => if !a.doing(GOOGLE_KEY) && a.reachable() { let _ = a.acts.insert(GOOGLE_KEY.clone()); a.urls.push(GOOGLE_URL.clone()) }
+        .GoogleMenu => {
+            let own = a.world.secrets.find_index({ s => s.kind == "oauth" && s.there && is_google(s.name) })
+            let items: Vec<Item> = [Item { label: "Use another account", symbol: "arrow.triangle.2.circlepath", msg: .ConnectGoogle }]
+            if own is .Some(i) { items.push(Item { label: "Disconnect", symbol: "minus.circle", msg: .Forget { key: a.world.secrets[i].key() }, danger: true }) }
+            a.menu("Google", .None, items)
+        }
+        .OpenSecret { key } => if a.world.secrets.any({ s => s.key() == key }) { a.open_sheet(.Secret); a.value_for = key; a.value = "" }
+        .SaveValue => a.save_value()
         .Forget { key } => if a.world.secrets.find_index({ s => s.key() == key }) is .Some(i) { a.ask("Remove '${secret_name(a.world.secrets[i])}'?", "What uses it has to ask again.", "Remove", .ForgetNow { key }) }
         .ForgetNow { key } => if a.world.secrets.find_index({ s => s.key() == key }) is .Some(i) {
             let s = a.world.secrets[i].clone()
-            let _ = a.act("forget/$key", "DELETE", "/api/vault/secret", "{\"group\":${quoted(s.group)},\"plugin\":${quoted(s.plugin)},\"name\":${quoted(s.name)}}")
+            // A login belongs to the person and goes by its site.
+            let _ = a.act("forget/$key", "DELETE", "/api/vault/secret", if s.kind == "session" { "{\"site\":${quoted(s.name)}}" } else { "{\"group\":${quoted(s.group)},\"plugin\":${quoted(s.plugin)},\"name\":${quoted(s.name)}}" })
         }
         .Approve { device } => { let _ = a.act_core("grant/$device", "grant.approve", device, "") }
         .Revoke { device } => {
@@ -1257,7 +1291,10 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.ask("Revoke '${a.world.device_name(device)}'?", "It will need to be set up again to connect.", "Revoke", .RevokeNow { device })
         }
         .RevokeNow { device } => { let _ = a.act_core("grant/$device", "grant.revoke", device, "") }
-        .Act { widget, action } => { let _ = a.act("tap/$widget//$action", "POST", call_path(widget), "{\"widget\":${quoted(widget)},\"method\":\"press\",\"input\":{\"action\":${quoted(action)}}}") }
+        .OpenWidget { t } => a.open_widget(t)
+        .RetryFace { key } => if a.reachable() { a.retry_face(key) }
+        // A web address on a widget opens in Safari, and the Plugin does everything else.
+        .Act { widget, action } => if action.starts_with("open:https://") { a.urls.push(action["open:".len()..action.len()].clone()) } else { let _ = a.act("tap/$widget//$action", "POST", call_path(widget), "{\"widget\":${quoted(widget)},\"method\":\"press\",\"input\":{\"action\":${quoted(action)}}}") }
         .Press { id } => a.screen_event("Press", id, "", false)
         .Toggle { id, on } => a.screen_event("Toggle", id, "", on)
         .TypeIn { id } => { a.on_screen { mut s => s.field = id.clone() }; a.typing = .Input }
@@ -1631,6 +1668,16 @@ fn App.save_secret(mut a: App) {
     a.typing = .Nothing
 }
 
+/// The same for a secret that is opened in Settings.
+fn App.save_value(mut a: App) {
+    let .Some(i) = a.world.secrets.find_index({ s => s.key() == a.value_for }) else { return }
+    let s = a.world.secrets[i].clone()
+    if a.value.trim().is_empty() { a.typing = .Value; return }
+    if a.act("value/${s.key()}", "POST", "/api/vault/secret", "{\"group\":${quoted(s.group)},\"plugin\":${quoted(s.plugin)},\"name\":${quoted(s.name)},\"kind\":${quoted(s.kind)},\"account_label\":${quoted(s.account)},\"value\":${quoted(a.value.trim())}}") { a.typing = .Nothing }
+}
+/// A value that was typed and not sent goes as soon as its sheet does, whatever closed that.
+fn App.tidy(mut a: App) { if a.sheet != .Secret { a.value = ""; a.value_for = "" } }
+
 /// Whether the token and secrets may go to `server`: over https, or plain http that never leaves this phone.
 pub fn safe_for_secrets(server: str) -> bool {
     if server.starts_with("https://") { return true }
@@ -1645,7 +1692,7 @@ pub fn safe_for_secrets(server: str) -> bool {
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
     match a.typing {
-        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+        .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Value => a.value.clone(), .Server => a.address.clone(), .Token => a.key.clone()
         .Input => match a.screen { .Some(s) => s.typed_in(s.field), .None => "" }
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => ""
@@ -1660,6 +1707,7 @@ pub fn App.type_text(mut a: App, text: str) {
         .Name => a.name = text.clone()
         .Search => a.search = text.clone()
         .Find => a.find = text.clone()
+        .Value => a.value = text.clone()
         .Input => a.type_in_screen(text)
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
         .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }

@@ -315,3 +315,15 @@ test "news is told once, for what needs a person, what failed and what is done" 
     assert each(std.json.Value.parse(alerts("", now))?, "news", |n| text_at(n, "channel")).is_empty()
     assert alerts(was, "<html>").is_empty()
 }
+
+test "a channel without messages has a few to start with, and a tap sends one" {
+    provide { ui.WindowHost } {
+        let t = Host.agent(channel(""))
+        assert t.says("What can I help with?")
+        for s in STARTERS { assert t.shows(s) && t.place(s).3 >= TOUCH }
+        t.tap(STARTERS[0])
+        assert text_at(t.asks().get_first_view("body") ?? std.json.Value.Null, "text") == STARTERS[0] && !t.shows(STARTERS[1])
+        let t = Host.agent()
+        assert !t.says("What can I help with?")
+    }
+}

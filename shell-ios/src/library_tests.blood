@@ -17,34 +17,34 @@ fn Host.library(home: str = AT_HOME) -> Host needs { ui.WindowHost } {
     t
 }
 
-test "apps are grouped by the Group they are from, and by kind when that has more than fit in a box" {
-    let few = World { groups: [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }], library: [an_app("Claims", "PTC", "receipt"), an_app("Tasks", "You", "checklist"), an_app("Mail", "You", "envelope")] }
-    assert [c.name.clone() for c in few.categories()] == ["You", "PTC"]
-    let many = World { groups: few.groups.clone(), library: [an_app("Tasks", "You", "checklist"), an_app("Calendar", "You", "calendar"), an_app("Mail", "You", "envelope"), an_app("Chat", "You", "bubble.left"), an_app("Cloudflare", "You", "cloud"), an_app("Budget", "You"), an_app("Claims", "PTC", "receipt")] }
-    let all = many.categories()
-    // Budget is the only one of its kind, so it is with the others.
-    assert [c.name.clone() for c in all] == ["Productivity", "Communication", "Utilities", "PTC"] && [t.name.clone() for t in all[2].apps] == ["Cloudflare", "Budget"]
+test "apps are grouped by what they are for and never by their Group, each of them once" {
+    let groups: Vec<Group> = [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }]
+    let few = World { groups: groups.clone(), library: [an_app("Claims", "PTC", "receipt"), an_app("Tasks", "You", "checklist"), an_app("Mail", "You", "envelope"), an_app("Budget", "You"), an_app("Cloudflare", "PTC", "cloud"), an_app("Calendar", "You", "calendar")] }
+    let all = few.categories()
+    assert [c.name.clone() for c in all] == ["Productivity", "Finance", "Communication", "Utilities"]
+    assert [t.name.clone() for t in all[0].apps] == ["Tasks", "Calendar"] && [t.name.clone() for t in all[1].apps] == ["Budget", "Claims"]
     // However many there are, every app is in one group, and no group is empty.
     for n in [0u64, 1, 4, 5, 40] {
         let kinds = ["checklist", "envelope", "receipt", "star", "cloud"]
-        let w = World { groups: few.groups.clone(), library: [an_app("App $i", if i % 3 == 0 { "PTC" } else { "You" }, kinds[i % 5]) for i in 0..n] }
+        let w = World { groups: groups.clone(), library: [an_app("App $i", if i % 3 == 0 { "PTC" } else { "You" }, kinds[i % 5]) for i in 0..n] }
         let sum: u64 = 0
-        for c in w.categories() { assert !c.apps.is_empty() && !c.name.is_empty(); sum += c.apps.len() }
+        for c in w.categories() { assert !c.apps.is_empty() && !["You", "PTC", ""].any({ x => x == c.name }); sum += c.apps.len() }
         assert sum == n
     }
-    assert World { library: [an_app("Loose", "")] }.categories()[0].name == "Other"
+    assert World { library: [an_app("Loose", "")] }.categories()[0].name == "Utilities"
 }
 
 test "the App Library has a search bar over two columns of boxes, and a box with more than four apps opens a sheet with all of them" {
     provide { ui.WindowHost } {
         let t = Host.library(many_apps())
         assert t.has_icon("magnifyingglass", "${T2}") && t.place("App Library").2 == 390.0 - SIDE * 2.0
-        for s in ["Productivity", "Communication", "Utilities", "PTC", "Family"] { assert t.says(s) }
+        for s in ["Productivity", "Finance", "Communication", "Utilities"] { assert t.says(s) }
+        assert !t.says("PTC") && !t.says("Family")
         // Three apps in full, and the rest in the last place.
         let (rest, first) = (t.place("All of Productivity"), t.place("Calendar"))
         assert t.value("All of Productivity") == "5 apps" && rest.2 == first.2 && rest.3 == first.3 && t.shows("Automations") && !t.shows("Notes")
         // Two boxes next to each other.
-        assert t.place("Mail").1 == t.first("Tasks").1 && t.place("Mail").0 > 195.0 && rest.0 < 195.0
+        assert t.place("Claims").1 == t.first("Tasks").1 && t.place("Claims").0 > 195.0 && rest.0 < 195.0
         t.tap("All of Productivity")
         for s in ["Calendar", "Automations", "Notes", "Reminders", "Done"] { assert t.shows(s) }
         assert t.place("Notes").1 > t.place("Automations").1 && t.place("Automations").1 == t.place("Calendar").1
@@ -106,7 +106,7 @@ test "an app attached to two Groups shows only once in App Library and Search" {
         library: [Tile { id: "one/tasks", name: "Tasks", from: "You" }, Tile { id: "one/tasks", name: "Tasks", from: "PTC" }, Tile { id: "ptc/claims", name: "Claims", from: "PTC" }],
     }
     let cats = w.categories()
-    assert [c.name.clone() for c in cats] == ["You", "PTC"] && [t.id.clone() for t in cats[0].apps] == ["one/tasks"] && [t.id.clone() for t in cats[1].apps] == ["ptc/claims"]
+    assert [c.name.clone() for c in cats] == ["Productivity", "Finance"] && [t.id.clone() for t in cats[0].apps] == ["one/tasks"] && [t.id.clone() for t in cats[1].apps] == ["ptc/claims"]
     let letters = w.by_letter("tasks")
     assert letters.len() == 1 && letters[0].1.len() == 1 && letters[0].1[0].from == "You"
     provide { ui.WindowHost } {
