@@ -115,16 +115,21 @@ pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, siz
     let st = v.style(ui.Style { color: .Some(shade(v, rgb)), font })
     let one = s.replace("\n", " ")
     let wide = v.measure_text(one, font)
-    if wide <= room { v.text_box(key, one, px(std.num.min(wide + 1.0, room)), .Hug, st); return }
+    if wide <= room { v.text_box(key, one, px(std.num.min(wide + 1.0, room)), .Hug, st) } else { v.text_box(key, cut(mut v, one, room, font), px(room), .Hug, st) }
+}
+
+/// `s` as it is when it fits in `room`, or else as much of it as does with an ellipsis.
+fn cut(mut v: ui.View<Msg>, s: str, room: f32, font: ui.Font) -> str {
+    if v.measure_text(s, font) <= room { return s.clone() }
     // Halve the range instead of dropping letters one by one: names can be long.
     let low: u64 = 0
-    let high = one.len()
+    let high = s.len()
     while low < high {
         let mid = (low + high + 1) / 2
-        let at = one.floor_char_boundary(mid)
-        if v.measure_text("${one[0..at]}…", font) <= room { low = mid } else { high = mid - 1 }
+        let at = s.floor_char_boundary(mid)
+        if v.measure_text("${s[0..at]}…", font) <= room { low = mid } else { high = mid - 1 }
     }
-    v.text_box(key, "${one[0..one.floor_char_boundary(low)]}…", px(room), .Hug, st)
+    "${s[0..s.floor_char_boundary(low)]}…"
 }
 
 /// Breaks text into lines no wider than `room`. Blood's own wrapping can reserve one line too few and drop
@@ -294,7 +299,7 @@ pub fn card_row(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u
 
 /// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
 /// `spoken` is what VoiceOver reads when the label alone isn't clear. `lit` is under 1 for one that can be pressed in a
-/// moment: it has its own colours by then, only dimmer, and takes no taps yet. A label wider than `room` gets smaller, unless that is 0.
+/// moment: it has its own colours by then, only dimmer, and takes no taps yet. A label wider than `room` is cut, unless that is 0.
 pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0, why: str = "", room: f32 = 0.0) {
     let (bg, over, fg) = colours(weight, on)
     let dim = on && lit < 1.0
@@ -305,14 +310,22 @@ pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Ms
         if !why.is_empty() { v.describe(0, why) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let size = up_to(v, BODY, BUTTON_MOST)
-            let wide = v.measure_text(label, font(v, size, ui.FACE_SEMIBOLD))
-            if room > 0.0 && wide > room { size *= room / wide }
-            let st = v.style(ui.Style { color: .Some(ink), font: font(v, size, ui.FACE_SEMIBOLD) })
-            v.text("t", label, st)
+            let face = button_font(v)
+            // Larger text gives way first, down to the usual size.
+            let wide = v.measure_text(label, face)
+            if room > 0.0 && wide > room { let size = up_to(v, BODY, BUTTON_MOST); face = font(v, std.num.max(size * room / wide, std.num.min(size, BODY)), ui.FACE_SEMIBOLD) }
+            let st = v.style(ui.Style { color: .Some(ink), font: face })
+            v.text("t", if room > 0.0 { cut(mut v, label, room, face) } else { label.clone() }, st)
         }
     }
 }
+fn button_font(v: ui.View<Msg>) -> ui.Font { font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD) }
+/// How wide a `wide_button` is by itself, with this much left and right of its label. A narrow row can take `BUTTON_GIVE` of that, and at
+/// least `BUTTON_LEAST` is left on each side.
+fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { v.measure_text(label, button_font(v)) + BUTTON_PAD * 2.0 }
+const BUTTON_PAD: f32 = 17.0
+const BUTTON_LEAST: f32 = 12.0
+const BUTTON_GIVE: f32 = 9.0
 
 /// "agent-board" as "Agent board".
 pub fn plain_words(id: str) -> str { capital(id.replace("-", " ").replace("_", " ").replace(".", " ").trim()) }

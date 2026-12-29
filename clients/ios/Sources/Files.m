@@ -6,6 +6,8 @@
 
 /// The longest side of a photo that is sent, in pixels. Small print on a receipt can still be read then.
 static const CGFloat kPhotoSide = 3000;
+/// The most bytes in a photo that is sent. Some apps take less than `kFileMost`: Claims stops at 10 MB.
+static const NSUInteger kPhotoMost = 4 * 1024 * 1024;
 /// The most bytes in a file; see `MAX_BLOB` in Core. This way a video isn't read into memory first.
 static const NSUInteger kFileMost = 15 * 1024 * 1024;
 static NSString *const kTooLarge = @"a file can be at most 15 MB", *const kUnreadable = @"this file can't be read";
@@ -21,14 +23,53 @@ static CGImageRef CF_RETURNS_RETAINED uprightImage(CGImageSourceRef source, CGFl
     return CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)how);
 }
 
-/// A photo as a JPEG, which everyone can open. Where it was taken is left out. Releases `source`.
+/// `photo` as an upright JPEG of at most `kPhotoSide` pixels and `kPhotoMost` bytes, on white where it is see-through. Where it was taken is
+/// left out.
+static NSData *jpegOf(UIImage *photo) {
+    CGFloat wide = photo.size.width * photo.scale, high = photo.size.height * photo.scale;
+    if (wide < 1 || high < 1) return nil;
+    CGFloat fit = MIN(1, kPhotoSide / MAX(wide, high));
+    CGRect box = CGRectMake(0, 0, MAX(1, round(wide * fit)), MAX(1, round(high * fit)));
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    format.opaque = YES;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIImage *upright = [[[UIGraphicsImageRenderer alloc] initWithSize:box.size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [UIColor.whiteColor setFill];
+        [context fillRect:box];
+        [photo drawInRect:box];
+    }];
+    NSData *jpeg = nil;
+    for (NSNumber *quality in @[@0.8, @0.6, @0.4, @0.2]) {
+        jpeg = UIImageJPEGRepresentation(upright, quality.doubleValue);
+        if (jpeg.length <= kPhotoMost) break;
+    }
+    return jpeg;
+}
+
+/// The same for a picture in a file. Releases `source`.
 static NSData *photoFrom(CGImageSourceRef CF_RELEASES_ARGUMENT source) {
     CGImageRef image = uprightImage(source, kPhotoSide);
     if (source) CFRelease(source);
     if (!image) return nil;
-    NSData *jpeg = UIImageJPEGRepresentation([UIImage imageWithCGImage:image], 0.8);
+    NSData *jpeg = jpegOf([UIImage imageWithCGImage:image]);
     CGImageRelease(image);
     return jpeg;
+}
+
+/// `name` for a photo that is a JPEG now: "IMG_1.HEIC" is "IMG_1.jpg". A dot that starts no kind of picture is part of the name.
+static NSString *jpegName(NSString *name) {
+    UTType *type = name.pathExtension.length ? [UTType typeWithFilenameExtension:name.pathExtension] : nil;
+    return [[type conformsToType:UTTypeImage] ? name.stringByDeletingPathExtension : name stringByAppendingPathExtension:@"jpg"];
+}
+
+/// What a photo is called that was taken at `when`, such as "Receipt-20261224-093015.jpg".
+static NSString *cameraName(NSDate *when) {
+    NSDateFormatter *format = [[NSDateFormatter alloc] init];
+    format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    format.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    format.dateFormat = @"yyyyMMdd-HHmmss";
+    return [NSString stringWithFormat:@"Receipt-%@.jpg", [format stringFromDate:when]];
 }
 
 NSData *pixelsOf(NSData *data, CGSize room, CGSize *size) {
@@ -123,7 +164,7 @@ static NSArray<UTType *> *typesIn(NSString *accept) {
     for (PHPickerResult *result in results) {
         NSItemProvider *photo = result.itemProvider;
         FileReader read = ^(void (^done)(NSString *, NSString *, NSData *, NSString *)) {
-            NSString *name = [photo.suggestedName ?: @"Photo" stringByAppendingPathExtension:@"jpg"];
+            NSString *name = jpegName(photo.suggestedName ?: @"Photo");
             // The file is gone once this block ends.
             [photo loadFileRepresentationForTypeIdentifier:UTTypeImage.identifier completionHandler:^(NSURL *url, NSError *error) {
                 (void)error;
@@ -161,11 +202,11 @@ static NSArray<UTType *> *typesIn(NSString *accept) {
     [camera dismissViewControllerAnimated:YES completion:nil];
     UIImage *photo = info[UIImagePickerControllerOriginalImage];
     if (!photo) return;
+    NSString *name = cameraName(NSDate.date);
     FileReader read = ^(void (^done)(NSString *, NSString *, NSData *, NSString *)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSData *full = UIImageJPEGRepresentation(photo, 0.95);
-            NSData *jpeg = full ? photoFrom(CGImageSourceCreateWithData((__bridge CFDataRef)full, NULL)) : nil;
-            done(@"Photo.jpg", @"image/jpeg", jpeg, jpeg ? nil : @"this photo can't be read");
+            NSData *jpeg = jpegOf(photo);
+            done(name, @"image/jpeg", jpeg, jpeg ? nil : @"this photo can't be read");
         });
     };
     [self give:@[read]];
@@ -182,6 +223,14 @@ static NSArray<UTType *> *typesIn(NSString *accept) {
     [page presentViewController:files animated:YES completion:nil];
 }
 
+/// Whether a JPEG is as good as `type` for whoever asked for the files.
+- (BOOL)takesJPEGFor:(UTType *)type {
+    // One that moves would stand still, and a drawing has no pixels.
+    if (![type conformsToType:UTTypeImage] || [type conformsToType:UTTypeGIF] || [type conformsToType:UTTypeSVG]) return NO;
+    for (UTType *allowed in _types) if ([UTTypeJPEG conformsToType:allowed]) return YES;
+    return NO;
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     (void)picker;
     NSMutableArray<FileReader> *files = [NSMutableArray array];
@@ -192,11 +241,12 @@ static NSArray<UTType *> *typesIn(NSString *accept) {
                 UTType *type = [UTType typeWithFilenameExtension:url.pathExtension];
                 NSNumber *size = nil;
                 [url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-                // Only Apple's own devices show these.
-                if ([type conformsToType:UTTypeHEIC] || [type conformsToType:UTTypeHEIF]) {
-                    NSData *jpeg = photoFrom(CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL));
-                    done([name.stringByDeletingPathExtension stringByAppendingPathExtension:@"jpg"], @"image/jpeg", jpeg, jpeg ? nil : kUnreadable);
-                } else if (size.unsignedIntegerValue > kFileMost) done(name, nil, nil, kTooLarge);
+                // Only Apple's own devices show the first two, and hardly any app takes the third.
+                BOOL own = [type conformsToType:UTTypeHEIC] || [type conformsToType:UTTypeHEIF];
+                BOOL turns = own || ([self takesJPEGFor:type] && ([type conformsToType:UTTypeTIFF] || size.unsignedIntegerValue > kPhotoMost));
+                NSData *jpeg = turns ? photoFrom(CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL)) : nil;
+                if (jpeg || own) done(jpegName(name), @"image/jpeg", jpeg, jpeg ? nil : kUnreadable);
+                else if (size.unsignedIntegerValue > kFileMost) done(name, nil, nil, kTooLarge);
                 else {
                     NSData *data = [NSData dataWithContentsOfURL:url];
                     done(name, type.preferredMIMEType ?: @"application/octet-stream", data, data ? nil : kUnreadable);

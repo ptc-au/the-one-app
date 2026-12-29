@@ -180,7 +180,7 @@ fn trouble_note(mut v: ui.View<Msg>, a: App, t: Tile, x: Trouble, room: f32, hig
     v.col("trouble", ui.Box { w: px(room), h: px(high), justify: .SpaceBetween }) { mut v =>
         words(mut v, "says", broken(mut v, x.says, room, 13.0, ui.FACE_MEDIUM, most), room, T1, 13.0, ui.FACE_MEDIUM)
         let opens = x.help is .Google && a.doing(GOOGLE_KEY)
-        if !x.word.is_empty() { small_button(mut v, "fix", if opens { "Opening Safari…" } else { x.word.clone() }, fix_msg(t, x), !opens, BLUE) }
+        if !x.word.is_empty() { small_button(mut v, "fix", if opens { "Opening Safari…" } else { x.word.clone() }, fix_msg(t, x), !opens, BLUE, true) }
     }
 }
 
@@ -445,12 +445,12 @@ fn act_button(mut v: ui.View<Msg>, a: App, of: Tile, node: std.json.Value) {
     small_button(mut v, "b", title_of(node), .Act { t: of.clone(), action: action.clone() }, on)
 }
 
-/// A pill in a widget. A finger can hit more of it than shows.
-fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, on: bool, rgb: u32 = T1) {
+/// A pill in a widget. A finger can hit more of it than shows, which is all over it when it is `low`, at the end of the card.
+fn small_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, on: bool, rgb: u32 = T1, low: bool = false) {
     let st = v.style(ui.Style { radius: 15.0, bg: .Some(tone(FILL2)) })
     v.stack(key, ui.Box { w: .Hug, h: px(TOUCH), min_w: TOUCH }) { mut v =>
         press(mut v, label, ui.Style {}, if on { 0u8 } else { ui.DISABLED }, move msg)
-        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        v.row("face", ui.Box { w: .Hug, h: .Fill, align: if low { .End } else { .Center } }) { mut v =>
             v.decorative()
             v.row("pill", ui.Box { style: st, w: .Hug, h: px(30.0), min_w: TOUCH, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => say(mut v, "t", label, if on { rgb } else { T2 }, text_size(v, 12.0), ui.FACE_SEMIBOLD) }
         }

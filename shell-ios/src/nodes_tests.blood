@@ -298,17 +298,22 @@ const AT_TABS: str = r#"{"Col":{"align":"Stretch","children":[{"type":"tabs","id
 
 test "tabs are one control with equal parts, of which the open one stands out, and a tap presses the one under it" {
     provide { ui.WindowHost } {
-        for w in [320i32, 390, 430] {
+        for w in [320i32, 390, 430, 600] {
             let t = Host.mail(AT_TABS)
             t.sized(w, 760)
             let (wide, names) = (w.to_f32() - SIDE * 2.0, ["Draft", "Sent", "To approve", "To pay"])
-            // They share the track evenly, and each takes taps over its whole height.
+            // They fill the track without a gap, evenly where every label fits that, and each takes taps over its whole height.
+            let part = (wide - TABS_PAD * 2.0) / 4.0
+            let even = !names.any({ x => t.words_in(x).2 + TAB_AIR + 1.0 > part })
+            assert even || w != 600
+            let end = SIDE + TABS_PAD
             for i in 0..names.len {
                 let (x, _, bw, bh) = t.place(names[i])
-                let part = (wide - TABS_PAD * 2.0) / 4.0
-                assert std.f32.abs(bw - part) < 0.6 && std.f32.abs(x - SIDE - TABS_PAD - part * i.to_f32()) < 0.6 && bh >= TOUCH && t.says(names[i])
+                assert (!even || std.f32.abs(bw - part) < 0.6) && std.f32.abs(x - end) < 0.6 && bw >= TOUCH && bh >= TOUCH && t.says(names[i])
+                end = x + bw
                 assert t.chosen(names[i]) == (names[i] == "Sent") && t.ink(names[i]) == if names[i] == "Sent" { 0xffffffu32 } else { TAB_OFF }
             }
+            assert std.f32.abs(end - SIDE - wide + TABS_PAD) < 0.6
             let (tracks, pills) = (t.filled(TABS_BG, 10.0), t.filled(TAB_ON, 8.0))
             assert tracks.len() == 1 && std.f32.abs(tracks[0].2 - wide) < 0.6 && tracks[0].3 == TABS_H
             assert pills.len() == 1 && std.f32.abs(pills[0].0 - t.place("Sent").0) < 0.6 && pills[0].3 == TABS_H - TABS_PAD * 2.0
@@ -760,5 +765,121 @@ test "every control that fills its column does, on any phone" {
             t.sized(w, 760)
             for name in ["Add Receipts", "Category", "See the form", "Policy"] { assert std.f32.abs(t.place(name).2 - (w.to_f32() - SIDE * 2.0)) < 1.0 && t.place(name).3 >= TOUCH }
         }
+    }
+}
+
+test "Return in a form puts the keyboard away and saves nothing" {
+    provide { ui.WindowHost } {
+        let t = Host.mail("{\"Col\":{\"children\":[{\"Input\":{\"id\":\"vendor\",\"value\":\"\",\"placeholder\":\"Provider\"}},{\"Input\":{\"id\":\"total\",\"value\":\"\",\"placeholder\":\"Total\",\"mode\":\"Decimal\"}}]}}")
+        for name in ["Provider", "Total"] {
+            t.tap(name)
+            assert !t.field().is_empty()
+            t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+            assert t.field().is_empty() && t.is_quiet() && t.shows(name)
+        }
+        // The Done over the keyboard of the host takes it away, which comes as Escape.
+        t.tap("Total")
+        t.write("42.50")
+        t.send(ui.engine.EV_KEY, KEY_ESCAPE, 0, "")
+        assert t.field().is_empty() && t.typed("Total") == "42.50" && t.called().2.contains("\"kind\":\"Input\"") && t.is_quiet()
+    }
+}
+
+test "a finger that pulls an app's screen down puts the keyboard away, and one that goes further down the page doesn't" {
+    provide { ui.WindowHost } {
+        let rows = std.text.join(["{\"Text\":{\"text\":\"Line $i\"}}" for i in 0..60], ",")
+        for mode in ["Text", "Multiline"] {
+            let t = Host.mail("{\"Col\":{\"children\":[{\"Text\":{\"text\":\"Top\"}},{\"Input\":{\"id\":\"to\",\"value\":\"\",\"placeholder\":\"To\",\"mode\":\"$mode\"}},$rows]}}")
+            t.tap("To")
+            let page = t.scrolls()[0]
+            let at = std.json.Value.parse(t.field()) ?? std.json.Value.Null
+            let seen = match at.get_first_view("page") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+            assert real(seen, "y") == page.y && real(seen, "h") == page.h && page.y >= bar_h(1.0) && real(at, "y") > page.y
+            t.drag(-150)
+            // The field is where its place went, behind the bar at the top, and the host cuts it off at the page.
+            let after = std.json.Value.parse(t.field()) ?? std.json.Value.Null
+            assert std.f32.abs(real(after, "y") - real(at, "y") + 150.0) < 0.6 && real(after, "y") < page.y && real(after, "h") == real(at, "h")
+            t.drag(40)
+            assert t.field().is_empty() && t.is_quiet()
+            t.rest()
+            assert t.field().is_empty()
+            // It opens again as before.
+            t.send(EV_TOP, 0, 0, "")
+            t.rest()
+            t.tap("To")
+            assert !t.field().is_empty()
+        }
+    }
+}
+fn real(v: std.json.Value, key: str) -> f32 { match v.get_first_view(key) { .Some(n) => (n.as_f64() ?? -1.0).to_f32(), .None => -1.0 } }
+
+/// Where the words of the button `label` are, which can be cut.
+fn Host.words_in(t: Host, label: str) -> (str, f32, f32) {
+    let (x, y, w, h) = t.place(label)
+    for (words, tx, ty, tw, _) in t.texts() { if ty >= y - 0.5 && ty < y + h && tx + tw / 2.0 > x && tx + tw / 2.0 < x + w && !words.is_empty() { return (words.clone(), tx, tw) } }
+    ("", 0.0, 0.0)
+}
+fn a_button(id: str, label: str) -> str { "{\"Button\":{\"id\":\"$id\",\"label\":\"$label\"}}" }
+fn a_line(parts: Vec<str>) -> str { "{\"Row\":{\"children\":[${std.text.join(parts, ",")}]}}" }
+
+test "the label of a button stays inside of it, next to others and on its own" {
+    provide { ui.WindowHost } {
+        let long = "Lunch with everyone from the ministry team and all of the partners who came along"
+        let rows: Vec<Vec<str>> = [
+            ["Lunch with a ministry partner", "Team meeting"], ["Flight to staff conference", "Flight for ministry trip"]
+            ["Mark as Sent", "Open Gmail Drafts"], ["Today", "Tomorrow", "No date", "Date"], [long.clone(), "Go"]
+        ]
+        for w in [320i32, 375, 390, 402, 430] { for scale in ["1.0", "1.45", "2.0"] { for labels in rows { for card in [false, true] {
+            let row = a_line([a_button("b", x) for x in labels])
+            let t = Host.mail(if card { "{\"Card\":{\"children\":[$row]}}" } else { row })
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            let end = w.to_f32() - SIDE - (if card { CARD } else { 0.0 })
+            for i in 0..labels.len() {
+                let at = t.place(labels[i])
+                let (words, x, wide) = t.words_in(labels[i])
+                if at.2 < TOUCH - 0.1 || at.0 + at.2 > end + 0.5 || x < at.0 + BUTTON_LEAST - 0.6 || x + wide > at.0 + at.2 - BUTTON_LEAST + 0.6 { dbg("$w $scale $card: '$words' at $x $wide in ${at.0} ${at.2}"); assert false }
+                // It is only cut when it is too long for a line of its own, and then it fills that.
+                if words != labels[i] { assert words.ends_with("…") && std.f32.abs(at.0 + at.2 - end) < 0.6 && at.2 - BUTTON_LEAST * 2.0 - wide < 24.0 }
+                for k in 0..i { assert apart(at, t.place(labels[k])) }
+            }
+        } } } }
+        // By itself it is as wide as its words and the room around them.
+        let t = Host.mail(a_line([a_button("b", "Open Gmail Drafts")]))
+        assert std.f32.abs(t.place("Open Gmail Drafts").2 - t.words_in("Open Gmail Drafts").2 - BUTTON_PAD * 2.0) < 1.1
+        // Those that fit stay next to each other.
+        let t = Host.mail(a_line([a_button("a", "Cancel"), a_button("b", "Save")]))
+        assert t.place("Cancel").1 == t.place("Save").1
+    }
+}
+
+test "what a Spacer puts at the end of a row is there too when the row breaks" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_line([a_button("a", "Remove receipt"), "\"Spacer\"", a_button("b", "Cancel"), a_button("c", "Save this receipt")]))
+        t.sized(320, 760)
+        let (first, last) = (t.place("Remove receipt"), t.place("Save this receipt"))
+        assert first.0 == SIDE && last.1 > first.1 && std.f32.abs(last.0 + last.2 - 320.0 + SIDE) < 0.6 && std.f32.abs(t.place("Cancel").0 + t.place("Cancel").2 - 320.0 + SIDE) < 0.6
+    }
+}
+
+test "four long tabs show whole on every iPhone, also with a count" {
+    provide { ui.WindowHost } {
+        for w in [375i32, 390, 393, 402, 430] { for count in ["(2)", "(12)"] {
+            let names = ["Draft", "To be sent $count", "History", "Your details"]
+            let items = std.text.join(["{\"id\":\"$name\",\"label\":\"$name\"}" for name in names], ",")
+            let t = Host.mail("{\"Tabs\":{\"id\":\"tab\",\"selected\":\"Draft\",\"items\":[$items]}}")
+            t.sized(w, 760)
+            for name in names { let at = t.place(name); let (words, x, wide) = t.words_in(name); assert words == name && x >= at.0 + 2.0 && x + wide <= at.0 + at.2 - 2.0 && at.2 >= TOUCH }
+        } }
+    }
+}
+
+test "the lines of a list stay clear of what is in it" {
+    provide { ui.WindowHost } {
+        let t = Host.mail("{\"List\":{\"children\":[${a_button("a", "First")},${a_button("b", "Second")},{\"Text\":{\"text\":\"Short\"}},{\"Toggle\":{\"id\":\"t\",\"label\":\"Pay rent\"}}]}}")
+        let (a, b, tick) = (t.place("First"), t.place("Second"), t.place("Pay rent"))
+        assert std.f32.abs(b.1 - a.1 - a.3 - LIST_AIR * 2.0 - 1.0) < 0.6
+        // A row with one line is as high as ever, and so is one to tick off.
+        assert std.f32.abs(tick.1 - b.1 - b.3 - LIST_AIR - 1.0 - TOUCH - 1.0) < 0.6 && tick.3 == TOUCH
     }
 }

@@ -602,3 +602,32 @@ test "icons have the symbols and colours of what they are for" {
     assert low == 0x5E3CF0
     assert app_tones("a/b", "").1 == app_tones("a/b", "").1
 }
+
+test "a tap on the dot of a page goes towards it, and the search next to the dots keeps its own place" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 402, 430] {
+            let t = Host.ready()
+            t.sized(w, 760)
+            let dots = t.rounds(PAGER_DOT)
+            let y = dots[0].1 + PAGER_DOT / 2.0
+            assert dots.len() == 3
+            // The search and the dots are one group in the middle.
+            let glass = t.place("Search")
+            let start = glass.0 + (glass.2 - PAGER_GLASS) / 2.0
+            assert std.f32.abs((start + dots[2].0 + PAGER_DOT) / 2.0 - w.to_f32() / 2.0) < 0.6 && glass.0 + glass.2 <= dots[0].0
+            let taps: Vec<(i32, u64, i32)> = [(1, 1, 2), (2, 0, 1), (1, 2, 2)]
+            for (from, dot, to) in taps {
+                assert t.value("Next page") == "Page $from of 3"
+                t.press(dots[dot].0 + PAGER_DOT / 2.0, y)
+                for _ in 0..40 { t.frame() }
+                assert t.value("Next page") == "Page $to of 3" && !t.shows("Cancel")
+            }
+            // Just before the dots goes back, and the search still opens from its own middle.
+            t.press(dots[0].0 - 6.0, y)
+            for _ in 0..40 { t.frame() }
+            assert t.value("Next page") == "Page 1 of 3"
+            t.tap("Search")
+            assert t.field().contains("\"kind\":\"search\"")
+        }
+    }
+}

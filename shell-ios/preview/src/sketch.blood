@@ -49,8 +49,8 @@ pub const FIELD: u32 = 236
 pub const MENU: u32 = 244
 fn on_top(band: u32) -> u32 { ui.engine.QUAD_OVERLAY | (band << ui.engine.QUAD_DRAW_BAND_SHIFT) }
 
-pub fn Sketch.fill(mut s: Sketch, at: ui.Rect, radius: f32, ink: ui.Color, band: u32, edge: ui.Color = ui.Color.clear(), edge_w: f32 = 0.0) {
-    s.quads.push(ui.engine.quad(at, ui.Rect.zero(), ui.engine.QUAD_RECT, on_top(band), radius, edge_w, ink, edge, 0.0, 0.0, 0.0, 1.0))
+pub fn Sketch.fill(mut s: Sketch, at: ui.Rect, radius: f32, ink: ui.Color, band: u32, edge: ui.Color = ui.Color.clear(), edge_w: f32 = 0.0, clip: ui.Rect = ui.Rect.zero()) {
+    s.quads.push(ui.engine.quad(at, clip, ui.engine.QUAD_RECT, on_top(band), radius, edge_w, ink, edge, 0.0, 0.0, 0.0, 1.0))
 }
 
 fn banded(band: u32) -> simd<f32, 4> { std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP), std.f32.from_bits(band), 0.0, 0.0]) }
@@ -62,15 +62,20 @@ fn Sketch.put(mut s: Sketch, text: str) -> (u32, u32) {
     (at, text.len().to_u32())
 }
 
-/// One line of text in the middle of the height of `at`.
-pub fn Sketch.say(mut s: Sketch, text: str, at: ui.Rect, size: f32, face: u8, align: u8, rgb: u32, band: u32, alpha: f32 = 1.0) {
+/// One line of text in the middle of the height of `at`, and only what is in `clip` of it when that has a height.
+pub fn Sketch.say(mut s: Sketch, text: str, at: ui.Rect, size: f32, face: u8, align: u8, rgb: u32, band: u32, alpha: f32 = 1.0, clip: ui.Rect = ui.Rect.zero()) {
     if text.is_empty() { return }
     let (off, len) = s.put(text)
     let c = ui.rgb_bytes(rgb)
     // In a box higher than two lines the text would start at the top.
     let tall = std.num.min(at.h, size * 1.3)
     let run = ui.engine.text_run(ui.Rect.new(at.x, at.y + (at.h - tall) * 0.5, at.w, tall), ui.Rect.zero(), off, len, size, face, align | TOP_RUN | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED, c[0], c[1], c[2], (alpha * 255.0).to_u8())
-    s.runs.push(ui.engine.TextRun { clip: banded(band), ..run })
+    let place = banded(band)
+    if clip.h > 0.0 {
+        place = std.simd.f32x4.from_array([std.f32.from_bits(s.clips.len().to_u32()), std.f32.from_bits(band), 0.0, 0.0])
+        s.clips.push(ui.engine.ClipRect { rect: std.simd.f32x4.from_array([clip.x, clip.y, clip.w, clip.h]), radii: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]) })
+    }
+    s.runs.push(ui.engine.TextRun { clip: place, ..run })
 }
 
 pub fn Sketch.symbol(mut s: Sketch, name: str, at: ui.Rect, size: f32, rgb: u32, band: u32) {

@@ -128,41 +128,47 @@ pub fn World.works(w: World) -> bool { w.channels.any({ s => s.works() }) }
 fn App.agent_dot(a: App) -> u32 { if a.world.channels.any({ s => s.waiting() > 0 }) { BLUE } else if a.world.works() { GOOD } else { 0 } }
 fn App.agent_word(a: App) -> str { match a.agent_dot() { BLUE => "Needs you", GOOD => "Working", _ => "" } }
 
-/// The search, and right after it a dot for each page of Home, as one group in the middle. Left of the middle dot goes back, and right of it on.
+/// The search, and right after it a dot for each page of Home, as one group in the middle. As on the iPhone, a tap before the dot of the open
+/// page goes back, and one after it goes on.
 fn pager(a: App, mut v: ui.View<Msg>) {
     let count = a.home_pages()
     let now = a.page_of(count)
     let dots = PAGER_DOT * count.to_f32() + PAGER_GAP * (count - std.num.min(count, 1)).to_f32()
-    let half = std.num.max(dots / 2.0, TOUCH)
-    let air = (TOUCH - PAGER_GLASS) / 2.0
     // While Home is arranged there is no search, and the dots have the middle for themselves.
     let seeks = a.editing is .None
-    v.row("pager", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
-        v.spacer("start", px(if seeks { (a.w - PAGER_GLASS - air - dots) / 2.0 - air } else { a.w / 2.0 - half }), px(1.0))
-        if seeks { icon_button(mut v, "search", "magnifyingglass", "Search", .Search, T2, PAGER_GLASS) }
-        v.stack("pages", ui.Box { w: px(half * 2.0), h: .Fill }) { mut v =>
-            v.row("halves", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                for on in [false, true] {
-                    let flags = if if on { now + 1 < count } else { now > 0 } { 0u8 } else { ui.DISABLED }
-                    v.stack(if on { "on" } else { "back" }, ui.Box { w: px(half), h: .Fill }) { mut v =>
-                        press(mut v, if on { "Next page" } else { "Previous page" }, ui.Style {}, flags, .TurnPage { on })
-                        v.describe(flags, "Page ${now + 1} of $count")
-                    }
-                }
-            }
-            v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: PAGER_GAP, align: .Center, justify: if seeks { .Start } else { .Center } }) { mut v =>
-                v.decorative()
-                for i in 0..count {
-                    let st = v.style(ui.Style { radius: PAGER_DOT / 2.0, bg: .Some(shade(v, if i == now { T1 } else { FILL3 })) })
-                    v.rect("dot-$i", ui.Box { style: st, w: px(PAGER_DOT), h: px(PAGER_DOT) })
+    let first = (a.w + (if seeks { PAGER_GLASS + PAGER_LEAD } else { 0.0 }) - dots) / 2.0
+    // Where a tap starts to count for the dots, and where it stops. The search ends right before that.
+    let (from, to) = (first - PAGER_NEAR, first + dots + TOUCH / 2.0)
+    let split = if now == 0 { from } else if now + 1 == count { to } else { first + (PAGER_DOT + PAGER_GAP) * now.to_f32() + PAGER_DOT / 2.0 }
+    let (back, next) = (std.num.max(split - from, TOUCH), std.num.max(to - split, TOUCH))
+    v.stack("pager", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+        v.row("halves", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("start", px(split - back), px(1.0))
+            for on in [false, true] {
+                let flags = if if on { now + 1 < count } else { now > 0 } { 0u8 } else { ui.DISABLED }
+                v.stack(if on { "on" } else { "back" }, ui.Box { w: px(if on { next } else { back }), h: .Fill }) { mut v =>
+                    press(mut v, if on { "Next page" } else { "Previous page" }, ui.Style {}, flags, .TurnPage { on })
+                    v.describe(flags, "Page ${now + 1} of $count")
                 }
             }
         }
+        v.row("dots", ui.Box { w: .Fill, h: .Fill, gap: PAGER_GAP, align: .Center, pad: ui.Insets { left: first, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            for i in 0..count {
+                let st = v.style(ui.Style { radius: PAGER_DOT / 2.0, bg: .Some(shade(v, if i == now { T1 } else { FILL3 })) })
+                v.rect("dot-$i", ui.Box { style: st, w: px(PAGER_DOT), h: px(PAGER_DOT) })
+            }
+        }
+        // It lies over what goes back, which is as wide as a finger needs also when there is little room for that before the dots.
+        if seeks { v.row("seek", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: from - TOUCH, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => icon_button(mut v, "search", "magnifyingglass", "Search", .Search, T2, PAGER_GLASS) } }
     }
 }
 const PAGER_GLASS: f32 = 16.0
 const PAGER_DOT: f32 = 6.0
 const PAGER_GAP: f32 = 7.0
+/// How far before the first dot a tap still counts for the dots, and how far that dot is from the search.
+const PAGER_NEAR: f32 = 10.0
+const PAGER_LEAD: f32 = PAGER_NEAR + (TOUCH - PAGER_GLASS) / 2.0
 
 // --- The networks ---
 

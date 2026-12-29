@@ -278,7 +278,7 @@ pub fn Host.down(mut h: Host, x: f32, y: f32, now: u64) needs { ui.WindowHost } 
         return
     }
     // The field is over the page, so a finger there doesn't reach the phone.
-    if h.typing is .Some(t) && holds(ui.Rect.new(t.at.x, t.at.y + h.ceiling(), t.at.w, t.at.h), x, y) { return }
+    if h.typing is .Some(t) && holds(t.seen(), x, y - h.ceiling()) { return }
     let f = Finger { x, y, at_x: x, at_y: y, since: now, trail: [(now, x, y)] }
     if y >= h.ceiling() {
         let (a, b) = (fine(x), fine(y - h.ceiling()))
@@ -395,8 +395,9 @@ fn Host.place_field(mut h: Host, now: u64) needs { ui.WindowHost } {
     let v = parsed(json)
     let id = (one.shell_ios.number_at(v, "id") ?? 0).to_i32()
     let (at, kind) = (rect_at(v), one.shell_ios.text_at(v, "kind"))
-    if h.typing is .Some(t) && t.id == id { if t.at != at { h.typing = .Some(Typing { at, ..t.clone() }); h.dirty = true }; return }
-    h.typing = .Some(Typing { id, kind, at, text: said({ mut out => one.shell_ios.phone_draft(phone, mut out) }) })
+    let page = match v.get_first_view("page") { .Some(p) => ui.Rect.new(0.0, real_at(p, "y"), h.args.w, real_at(p, "h")), .None => ui.Rect.zero() }
+    if h.typing is .Some(t) && t.id == id { if t.at != at || t.page != page { h.typing = .Some(Typing { at, page, ..t.clone() }); h.dirty = true }; return }
+    h.typing = .Some(Typing { id, kind, at, page, text: said({ mut out => one.shell_ios.phone_draft(phone, mut out) }) })
     h.write(now)
 }
 /// Sends all of the text and the height it wants.
