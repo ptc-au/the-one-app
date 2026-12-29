@@ -23,6 +23,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Server => { server_sheet(a, mut v); return }
                     .Secret => { secret_sheet(a, mut v); return }
                     .Allow => { allow_sheet(a, mut v); return }
+                    .Google => { google_sheet(a, mut v); return }
                     .Closed => ()
                 }
                 match on.place {

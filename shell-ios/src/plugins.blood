@@ -24,36 +24,41 @@ fn short(commit: str) -> str { commit[0..commit.floor_char_boundary(std.num.min(
 fn plugins(a: App, mut v: ui.View<Msg>) {
     nav_bar(a, mut v, "Plugins", "", !a.has(PLUGINS), TOUCH) { mut _v => () }
     let w = a.w - SIDE * 2.0
-    v.scroll("plugins", list_box(a)) { mut v =>
+    v.scroll("plugins", page(a)) { mut v =>
         if !a.has(PLUGINS) { waiting(a, mut v, PLUGINS); return }
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let room = w - CARD * 2.0
         for g in a.group_names() {
             let own = [p.clone() for p in a.world.plugins if p.group == g]
             if own.is_empty() { continue }
-            caption(mut v, "group-$g", g)
-            for p in own {
-                let (word, rgb) = a.plugin_news(p)
-                let face = a.plugin_face(p)
-                let says = std.text.join([x.clone() for x in [word.clone(), if p.read_only { "Read only" } else { "" }] if !x.is_empty()], ", ")
-                list_row(mut v, "plugin-${p.key()}", p.name, says, 56.0, .Go { place: .Plugin, id: p.key() }) { mut v =>
-                    plugin_lead(mut v, face)
-                    let end = 18.0 + v.measure_text(word, font(v, 13.0, ui.FACE_MEDIUM)) + (if word.is_empty() { 0.0 } else { 8.0 }) + (if p.read_only { 18.0 } else { 0.0 })
-                    line(mut v, "n", p.name, w - PLUGIN_LEAD - end, T1, BODY, ui.FACE_MEDIUM)
-                    if p.read_only { v.spacer("gap-l", px(6.0), px(1.0)); icon(mut v, "l", "lock.fill", 11.0, EDGE) }
-                    v.space()
-                    if !word.is_empty() { say(mut v, "s", word, rgb, 13.0, ui.FACE_MEDIUM) }
-                    v.spacer("gap", px(6.0), px(1.0))
-                    icon(mut v, "c", "chevron.right", 11.0, EDGE)
-                }
-            }
+            section(mut v, "group-$g", g, w)
+            v.col("of-$g", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..own.len() { if i > 0 { rule_in(mut v, "r$i", PLUGIN_LEAD) }; plugin_row(a, mut v, own[i], room) } }
         }
         if a.world.plugins.is_empty() { none_yet(mut v, "No Plugins yet") }
-        v.spacer("gap", px(1.0), px(16.0))
-        if !folder(a, mut v, CORE_KEY, "Core Plugins (${a.world.core.len()})", "cube") { return }
-        for c in a.world.core {
-            v.row("core-${c.id}", ui.Box { w: .Fill, h: .Hug, min_h: 52.0, align: .Center, pad: ui.Insets { left: SIDE + ROW_LEAD, top: 8.0, right: SIDE, bottom: 8.0 } }) { mut v =>
-                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", c.name, w - ROW_LEAD, T1, BODY, ui.FACE_MEDIUM); if !c.about.is_empty() { prose(mut v, "u", c.about, w - ROW_LEAD, T2, 14.0) } } }
+        v.spacer("gap", px(1.0), px(14.0))
+        if !folder(a, mut v, CORE_KEY, "Core Plugins (${a.world.core.len()})") || a.world.core.is_empty() { return }
+        v.col("of-core", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..a.world.core.len() {
+                let c = a.world.core[i]
+                if i > 0 { rule(mut v, "r$i", FILL) }
+                v.col("core-${c.id}", ui.Box { w: .Fill, h: .Hug, min_h: 54.0, gap: 2.0, justify: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v => { line(mut v, "n", c.name, room, T1, BODY, ui.FACE_MEDIUM); if !c.about.is_empty() { prose(mut v, "u", c.about, room, T2, 14.0) } } }
             }
         }
+    }
+}
+fn plugin_row(a: App, mut v: ui.View<Msg>, p: Plugin, w: f32) {
+    let (word, rgb) = a.plugin_news(p)
+    let face = a.plugin_face(p)
+    let says = std.text.join([x.clone() for x in [word.clone(), if p.read_only { "Read only" } else { "" }] if !x.is_empty()], ", ")
+    card_item(mut v, "plugin-${p.key()}", p.name, says, 56.0, .Go { place: .Plugin, id: p.key() }) { mut v =>
+        plugin_lead(mut v, face)
+        let end = 18.0 + v.measure_text(word, font(v, 13.0, ui.FACE_MEDIUM)) + (if word.is_empty() { 0.0 } else { 8.0 }) + (if p.read_only { 18.0 } else { 0.0 })
+        line(mut v, "n", p.name, w - PLUGIN_LEAD - end, T1, BODY, ui.FACE_MEDIUM)
+        if p.read_only { v.spacer("gap-l", px(6.0), px(1.0)); icon(mut v, "l", "lock.fill", 11.0, EDGE) }
+        v.space()
+        if !word.is_empty() { say(mut v, "s", word, rgb, 13.0, ui.FACE_MEDIUM) }
+        v.spacer("gap", px(6.0), px(1.0))
+        icon(mut v, "c", "chevron.right", 12.0, EDGE)
     }
 }
 const CORE_KEY: str = "core"

@@ -54,8 +54,8 @@ pub fn card(mut v: ui.View<Msg>, a: App, t: Tile, w: f32, h: f32) {
 // --- When it couldn't be had ---
 
 /// What helps a widget that shows nothing: asking again, allowing something on a Mac, connecting Google, or the page with the accounts.
-/// `Admin` is for what this person can do nothing about.
-pub enum Help { Retry, Allow { what: str, mac: str }, Google, Accounts, Admin }
+/// `SetUp` is for an owner whose network has no Google client yet, and `Admin` for what this person can do nothing about.
+pub enum Help { Retry, Allow { what: str, mac: str }, Google, SetUp, Accounts, Admin }
 /// Why a widget shows nothing, in a few words, and the button that helps. Nobody reads the text of a server or of macOS here.
 pub struct Trouble { says: str, word: str = "", help: Help }
 
@@ -63,12 +63,13 @@ pub struct Trouble { says: str, word: str = "", help: Help }
 /// widget is about, which says what the Mac should allow.
 pub fn setup_of(fix: str, why: str, head: Header) -> Option<Trouble> {
     let (fix, low) = (fix.lower(), why.lower())
-    if fix.contains("setup_google") || low.contains("google isn't set up") { return .Some(no_google()) }
+    if lacks_google(fix, why) { return .Some(no_google(false)) }
     let asks = says_any(low, "connect settings sign")
     if fix.contains("google") || (fix.is_empty() && low.contains("google") && asks) { return .Some(Trouble { says: if low.contains("again") { "Connect Google again" } else { "Connect Google" }, word: "Connect", help: .Google }) }
     let refused = low.contains("x-apple.systempreferences") || low.contains("system settings") || low.contains("macos")
     let named = low.starts_with("allow ") || says_any(low, "permission access")
-    let what = allowed_by(fix)
+    // Messages needs two things. An older helper gives both the same `fix`, and only its words say which.
+    let what = allowed_by(if low.contains("full disk") { low } else { fix })
     if what.is_empty() && (refused || named || says_any(fix, "mac privacy permission")) {
         what = if head.word == "Calendar" || head.word == "Reminders" { head.word.clone() } else { allowed_by(low) }
         if what.is_empty() && !named { what = "access" }
@@ -77,10 +78,26 @@ pub fn setup_of(fix: str, why: str, head: Header) -> Option<Trouble> {
     if says_any(fix, "setting connect account secret sign") || low.contains("in settings") { return .Some(Trouble { says: "Finish setup in Settings", word: "Open Settings", help: .Accounts }) }
     .None
 }
-fn no_google() -> Trouble { Trouble { says: "Ask your admin to set up Google", help: .Admin } }
+/// Whether the server says that the network has no Google client yet.
+fn lacks_google(fix: str, why: str) -> bool { let low = why.lower(); fix.lower().contains("setup_google") || (low.contains("google") && low.contains("isn't set up")) }
+const ASK_ADMIN: str = "Ask your admin to set up Google"
+const SET_UP_GOOGLE: str = "Set up Google"
+fn no_google(owner: bool) -> Trouble { if owner { Trouble { says: SET_UP_GOOGLE.clone(), word: "Set up", help: .SetUp } } else { Trouble { says: ASK_ADMIN.clone(), help: .Admin } } }
+/// Whether nobody can connect Google yet, as far as anything here says: the server's list, a widget that needs it, or a try to connect.
+fn App.google_unset(a: App) -> bool {
+    if a.world.google { return false }
+    let out = a.world.google_unset || a.google_refused
+    a.faces.for_each(|_, f| { if if f.trouble.is_empty() { lacks_google("", f.only_text()) } else { f.asked > 0 && lacks_google(f.fix, f.trouble) } { out = true } })
+    out
+}
 
-/// What a Mac can allow, how `says` calls it, the page of Privacy & Security that has it, and what is turned on there.
-const ALLOWS: [(str, str, str); 6] = [("calendar", "Calendar", "Calendars"), ("reminder", "Reminders", "Reminders"), ("contact", "Contacts", "Contacts"), ("full_disk", "Full Disk Access", "Full Disk Access"), ("full disk", "Full Disk Access", "Full Disk Access"), ("message", "Messages", "Automation")]
+/// What a Mac can allow, how `says` calls it, the page of Privacy & Security that has it, and what is turned on there. Reading messages
+/// takes Full Disk Access for the helper, and sending them takes Automation of the Messages app.
+const ALLOWS: [(str, str, str, str); 6] = [
+    ("calendar", "Calendar", "Calendars", "Calendar for the One App"), ("reminder", "Reminders", "Reminders", "Reminders for the One App"), ("contact", "Contacts", "Contacts", "Contacts for the One App")
+    ("full_disk", FULL_DISK, FULL_DISK, "iMessage for the One App"), ("full disk", FULL_DISK, FULL_DISK, "iMessage for the One App"), ("message", "Messages", "Automation", "Messages under iMessage for the One App")
+]
+const FULL_DISK: str = "Full Disk Access"
 fn allowed_by(says: str) -> str { for i in 0..ALLOWS.len { if says.contains(ALLOWS[i].0) { return ALLOWS[i].1.clone() } }; "" }
 /// The Mac that the server names, as in "Allow Calendar on MacBook Air".
 fn mac_in(why: str) -> str { let parts = why.trim().split(" on "); if why.starts_with("Allow ") && parts.len() > 1 { std.text.join([parts[i].clone() for i in 1..parts.len()], " on ") } else { "" } }
@@ -89,9 +106,9 @@ fn mac_in(why: str) -> str { let parts = why.trim().split(" on "); if why.starts
 pub struct MacAsk { what: str, mac: str, key: str }
 fn MacAsk.title(m: MacAsk) -> str { "Allow ${m.what} on ${m.mac}" }
 fn MacAsk.steps(m: MacAsk) -> Vec<str> {
-    let page = ""
-    for i in 0..ALLOWS.len { if ALLOWS[i].1 == m.what { page = " → ${ALLOWS[i].2}" } }
-    ["On your Mac, open System Settings → Privacy & Security$page", "Turn on ${m.what} for the One App"]
+    let (page, turn_on) = ("", "the One App")
+    for i in 0..ALLOWS.len { if ALLOWS[i].1 == m.what { page = " → ${ALLOWS[i].2}"; turn_on = ALLOWS[i].3.clone() } }
+    ["On your Mac, open System Settings → Privacy & Security$page", "Turn on $turn_on"]
 }
 /// The Mac to do it on when the server didn't name one: the one that is online, or else any.
 fn World.a_mac(w: World) -> str {
@@ -120,16 +137,22 @@ fn App.face_trouble(a: App, t: Tile) -> Option<Trouble> {
         return if f.tree is .Some(_) { .None } else { .Some(Trouble { says: brief_trouble(f.trouble), word: "Retry", help: .Retry }) }
     }
     // Some widgets say it in place of what they show.
+    let said = f.only_text()
+    if said.is_empty() { .None } else { a.setup_for("", said, head) }
+}
+/// What a widget says that has nothing but one text, or empty.
+fn Face.only_text(f: Face) -> str {
     let all: Vec<std.json.Value> = []
     if f.tree is .Some(tree) { flat(tree, 0, mut all) }
-    if all.len() == 1 && text_at(all[0], "type") == "text" { a.setup_for("", text_at(all[0], "text"), head) } else { .None }
+    if all.len() == 1 && text_at(all[0], "type") == "text" { text_at(all[0], "text") } else { "" }
 }
 /// The same as `setup_of`, with what is known here: which Mac it is, and whether anyone can connect Google at all.
 fn App.setup_for(a: App, fix: str, why: str, head: Header) -> Option<Trouble> {
     let x = setup_of(fix, why, head)?
     match x.help {
         .Allow { what, mac } => { let on = if mac.is_empty() { a.world.a_mac() } else { mac.clone() }; .Some(Trouble { says: "${x.says} on $on", word: x.word.clone(), help: .Allow { what: what.clone(), mac: on } }) }
-        .Google => .Some(if a.world.google_unset { no_google() } else { x })
+        .Google => .Some(if a.google_unset() { no_google(a.world.is_owner) } else { x })
+        .Admin => .Some(no_google(a.world.is_owner))
         _ => .Some(x)
     }
 }
@@ -143,7 +166,7 @@ fn App.stale_word(a: App, t: Tile) -> Option<str> {
 }
 
 fn fix_msg(t: Tile, x: Trouble) -> Msg {
-    match x.help { .Allow { what, mac } => .AllowOnMac { ask: MacAsk { what: what.clone(), mac: mac.clone(), key: face_key(t) } }, .Google => .ConnectGoogle, .Accounts => .Go { place: .Secrets, id: "" }, .Retry | .Admin => .RetryFace { key: face_key(t) } }
+    match x.help { .Allow { what, mac } => .AllowOnMac { ask: MacAsk { what: what.clone(), mac: mac.clone(), key: face_key(t) } }, .Google => .ConnectGoogle, .SetUp => .Open { sheet: .Google }, .Accounts => .Go { place: .Secrets, id: "" }, .Retry | .Admin => .RetryFace { key: face_key(t) } }
 }
 /// What a tap on a widget does, and what VoiceOver adds to its name.
 fn App.widget_tap(a: App, t: Tile) -> (Msg, str) {
@@ -167,23 +190,26 @@ fn allow_sheet(a: App, mut v: ui.View<Msg>) {
     let .Some(ask) = a.allowing else { return }
     let w = a.w - SIDE * 2.0
     v.scroll("allow", page(a)) { mut v =>
-        v.spacer("top", px(1.0), px(8.0))
-        prose(mut v, "title", ask.title(), w, T1, up_to(v, 24.0, BAR_MOST), ui.FACE_BOLD)
-        v.spacer("gap0", px(1.0), px(18.0))
+        prose(mut v, "title", ask.title(), w, T1, up_to(v, 20.0, BAR_MOST), ui.FACE_SEMIBOLD)
+        v.spacer("gap0", px(1.0), px(12.0))
         let steps = ask.steps()
         let size = STEP_DOT * std.num.clamp(zoom(v), 1.0, BAR_MOST)
-        for i in 0..steps.len() {
-            v.row_at("step", i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
-                let st = v.style(ui.Style { radius: size / 2.0, bg: .Some(tone(FILL2)) })
-                v.row("dot", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => say(mut v, "n", "${i + 1}", T1, up_to(v, 14.0, BAR_MOST), ui.FACE_SEMIBOLD) }
-                v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => prose(mut v, "t", steps[i], w - size - 12.0, T1, BODY) }
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(FILL)), pad: ui.Insets.xy(CARD, 0.0) })
+        v.col("steps", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..steps.len() {
+                if i > 0 { rule(mut v, "r$i", FILL3) }
+                v.row_at("step", i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                    let st = v.style(ui.Style { radius: size / 2.0, bg: .Some(tone(FILL3)) })
+                    v.row("dot", ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => say(mut v, "n", "${i + 1}", T1, up_to(v, 13.0, BAR_MOST), ui.FACE_SEMIBOLD) }
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 1.0) }) { mut v => prose(mut v, "t", steps[i], w - CARD * 2.0 - size - 12.0, T1, BODY) }
+                }
             }
         }
-        v.spacer("gap1", px(1.0), px(22.0))
-        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Try again", .Accent, .Allowed) }
+        v.spacer("gap1", px(1.0), px(16.0))
+        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Check again", .Accent, .Allowed) }
     }
 }
-const STEP_DOT: f32 = 26.0
+const STEP_DOT: f32 = 24.0
 
 /// Words that have the widget to themselves: that there is nothing, or why it couldn't be had. They break into as many lines as fit, and
 /// many words are a little smaller, so that they can be read to the end.

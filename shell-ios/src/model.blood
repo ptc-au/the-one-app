@@ -107,6 +107,8 @@ pub struct World {
     /// The network has no Google client yet, so nobody can connect an account before its admin sets that up.
     google_unset: bool = false
     google_as: str = ""
+    /// Where Google sends someone back to, which its client has to allow. Empty when the server doesn't say.
+    google_redirect: str = ""
 }
 /// The Group that is only this person. The Dock is on its Home.
 pub const YOU: str = "You"
@@ -174,9 +176,10 @@ pub fn World.take_snapshot(mut w: World, v: std.json.Value) fails { Failure } {
     w.is_owner = flag_or(user, "is_owner", true)
     w.connect_hint = text_at(v, "connect_hint")
     w.devices = read_devices(v, w.user)
-    let accounts = [x.clone() for x in each(v, "things", |r| match r.get_first_view("oauth") { .Some(o) => (true, flag_or(o, "configured", true), flag_at(o, "connected"), text_at(o, "email")), .None => (false, false, false, "") }) if x.0]
+    let accounts = [x.clone() for x in each(v, "things", |r| match r.get_first_view("oauth") { .Some(o) => (true, flag_or(o, "configured", true), flag_at(o, "connected"), text_at(o, "email"), text_at(o, "redirect_uri")), .None => (false, false, false, "", "") }) if x.0]
     let google = [x.3.clone() for x in accounts if x.2]
     w.google_unset = !accounts.is_empty() && !accounts.any({ x => x.1 })
+    w.google_redirect = if accounts.is_empty() { "" } else { accounts[0].4.clone() }
     w.google = !google.is_empty()
     w.google_as = if google.is_empty() { "" } else { google[0].clone() }
     w.catalog = each(v, "catalog", |r| Agent {

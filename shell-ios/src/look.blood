@@ -349,6 +349,15 @@ fn list_row(mut v: ui.View<Msg>, key: str, label: str, value: str, h: f32, move 
 
 fn list_box(a: App) -> ui.Box { a.stretched(ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 32.0 + a.home_room() }) }
 
+/// A row of a card that opens something, with whatever is `inside` it. `value` is what a screen reader adds to `label`.
+fn card_item(mut v: ui.View<Msg>, key: str, label: str, value: str, h: f32, move msg: Msg, inside: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: tall(v, h) }) { mut v =>
+        press(mut v, label, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, 0, move msg)
+        if !value.is_empty() { v.describe(0, value) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => { v.decorative(); inside(mut v) } }
+    }
+}
+
 /// The words over a group of rows.
 fn caption(mut v: ui.View<Msg>, key: str, name: str, rgb: u32 = T2) {
     v.row(key, ui.Box { w: .Fill, h: tall(v, 38.0), align: .End, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 6.0 } }) { mut v => say(mut v, "t", name, rgb, 13.0, ui.FACE_MEDIUM) }
@@ -397,10 +406,9 @@ fn blue_dot(mut v: ui.View<Msg>, rgb: u32 = BLUE) {
 const DOT: f32 = 7.0
 
 /// A quiet row that shows what is under it after a tap. Answers whether it does now.
-fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str, symbol: str = "") -> bool {
+fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str) -> bool {
     let open = a.unfolded.contains(key)
     list_row(mut v, key, name, if open { "Expanded" } else { "Collapsed" }, TOUCH, .Fold { key: key.clone() }) { mut v =>
-        if !symbol.is_empty() { lead(mut v) { mut v => icon(mut v, "i", symbol, ROW_ICON, EDGE) } }
         say(mut v, "n", name, T2, 13.0, ui.FACE_MEDIUM)
         v.space()
         icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 11.0, EDGE)
