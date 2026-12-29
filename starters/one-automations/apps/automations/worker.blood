@@ -43,15 +43,46 @@ struct Automation {
     last_status: str = "",
     /// Why it didn't work last time.
     last_error: str = "",
-    /// When it runs, in words. This one is from here.
+    /// When it runs, and the times of `next_at` and `last_at` for the person who asks, in words. These are from here.
     when: str = "",
+    next: str = "",
+    last: str = "",
 }
 
 fn automations(mut ctx: ThingCtx) -> Vec<Automation> needs { One } fails { ThingError } {
     let json = ctx.call("automations", "list")?
     let found = std.json.decode<Vec<Automation>>(json) catch { e => fail ThingError { message: "The automations can't be read: $e" } }
-    for a in mut found { a.when = if a.event.is_empty() { in_words(a.schedule) } else { "When ${a.event} happens" } }
+    let now = text_in(json_at(ctx.actor, "now"))
+    for a in mut found {
+        a.when = if a.event.is_empty() { in_words(a.schedule) } else { "When ${a.event} happens" }
+        a.next = time_in_words(a.next_at, now)
+        a.last = time_in_words(a.last_at, now)
+    }
     found
+}
+
+/// Unix seconds as `Today at 8:00` or `24 Dec at 8:00`, on the clocks of `now`, such as `2026-12-24T08:30:00+10:00`. Never is `""`.
+fn time_in_words(at: i64, now: str) -> str {
+    if at == 0 { return "" }
+    let here = std.time.parse_rfc3339(now) ?? std.time.Timestamp { ns: 0 }
+    let offset = offset_seconds(now)
+    // An RFC 3339 time in UTC, moved to the person's clocks.
+    let shown = std.time.format_rfc3339(std.time.Timestamp { ns: (at + offset) * 1_000_000_000 })
+    let day = (at + offset) / 86_400
+    let today = (here.ns / 1_000_000_000 + offset) / 86_400
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let (year, month, date) = (shown[0..4].clone(), std.text.parse_u64(shown[5..7]) ?? 1, std.text.parse_u64(shown[8..10]) ?? 1)
+    let which = if day == today { "Today" } else if day == today + 1 { "Tomorrow" } else if day == today - 1 { "Yesterday" }
+        else { "$date ${months[month - 1]}${if now.starts_with(year) { "" } else { " $year" }}" }
+    "$which at ${std.text.parse_u64(shown[11..13]) ?? 0}:${shown[14..16]}"
+}
+
+/// How far the clocks of a time such as `2026-12-24T08:30:00+10:00` are ahead of UTC.
+fn offset_seconds(time: str) -> i64 {
+    if time.len() < 25 { return 0 }
+    let end = time[time.len() - 6..time.len()]
+    let seconds = (std.text.parse_i64(end[1..3]) ?? 0) * 3600 + (std.text.parse_i64(end[4..6]) ?? 0) * 60
+    if end.starts_with("-") { -seconds } else { seconds }
 }
 
 /// The usual cron expressions in words, and any other as it is.

@@ -11,13 +11,13 @@ struct Tasks { tasks: Vec<Task>, today: str = "" }
 @derive(std.Json)
 struct Changed { undo: i64 = 0 }
 
-/// When a new task is due.
+/// When a task is due.
 @derive(std.Eq, Copy, std.Json)
 enum When { Never, Today, Tomorrow, OnDay }
 
 /// The task that's open, as the person types it. Without an `id` none is.
 @derive(std.Json)
-struct Form { id: str = "", title: str = "", due: str = "" }
+struct Form { id: str = "", title: str = "", when: When = .Never, day: str = "" }
 
 @derive(std.Json)
 pub struct State {
@@ -26,8 +26,9 @@ pub struct State {
     is_loaded: bool = false,
     shows_done: bool = false,
     draft: str = "",
+    /// When the new task is due.
     when: When = .Never,
-    /// The day that was typed, for `OnDay`.
+    /// The day that was typed for it, for `OnDay`.
     day: str = "",
     form: Form = Form {},
     /// The number that takes back the last change, or 0.
@@ -48,9 +49,8 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
             s.why = ""
             match event.id {
                 "draft" => s.draft = event.text.clone(),
-                "day" => s.day = event.text.clone(),
+                "day" => if s.form.id.is_empty() { s.day = event.text.clone() } else { s.form.day = event.text.clone() },
                 "title" => s.form.title = event.text.clone(),
-                "due" => s.form.due = event.text.clone(),
                 _ => (),
             }
         },
@@ -82,29 +82,39 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
     []
 }
 
-/// Return in a field comes as a press with the id of the field.
+/// Return in a field comes as a press with the id of the field. The days are for the task that's open, or else for the new one.
 fn pressed(mut s: State, id: str) -> Vec<UiCall> {
     s.why = ""
+    let is_editing = !s.form.id.is_empty()
     match id {
-        "add" | "draft" | "day" => {
+        "add" | "draft" | "day" if !is_editing => {
             if s.draft.trim().is_empty() { return [] }
-            let due = match s.when { .Never => "", .Today => "today", .Tomorrow => "tomorrow", .OnDay => s.day.trim() }
+            let .Some(due) = due_of(mut s, s.when, s.day) else { return [] }
             return [UiCall { method: "add", input: "{\"title\":${quoted(s.draft)},\"due\":${quoted(due)}}" }]
         },
         "today" => choose(mut s, .Today),
         "tomorrow" => choose(mut s, .Tomorrow),
+        "no_date" => choose(mut s, .Never),
         "on_day" => choose(mut s, .OnDay),
         "undo" => return [UiCall { method: "undo", input: "{\"change\":${s.undo}}" }],
         "close" => s.form = Form {},
         "remove" => return [UiCall { method: "remove", input: "{\"id\":${quoted(s.form.id)}}" }],
-        "save" | "title" | "due" => return [UiCall { method: "update", input: "{\"id\":${quoted(s.form.id)},\"title\":${quoted(s.form.title)},\"due\":${quoted(s.form.due.trim())}}" }],
-        _ => for t in s.tasks { if id == "edit:${t.id}" { s.form = Form { id: t.id.clone(), title: t.title.clone(), due: t.due.clone() } } },
+        "save" | "title" | "day" => {
+            let .Some(due) = due_of(mut s, s.form.when, s.form.day) else { return [] }
+            return [UiCall { method: "update", input: "{\"id\":${quoted(s.form.id)},\"title\":${quoted(s.form.title)},\"due\":${quoted(due)}}" }]
+        },
+        _ => for t in s.tasks { if id == "edit:${t.id}" { s.form = Form { id: t.id.clone(), title: t.title.clone(), when: if t.due.is_empty() { .Never } else if t.due == s.today { .Today } else { .OnDay }, day: t.due.clone() } } },
     }
     []
 }
 
-/// Pressing what's chosen takes it back.
-fn choose(mut s: State, when: When) { s.when = if s.when == when { .Never } else { when } }
+fn choose(mut s: State, when: When) { if s.form.id.is_empty() { s.when = when } else { s.form.when = when } }
+
+/// The `due` for the tools. Without a day for `OnDay` there is none, and the screen says so.
+fn due_of(mut s: State, when: When, day: str) -> Option<str> {
+    if when == .OnDay && day.trim().is_empty() { s.why = "Enter a date such as 2026-12-24"; return .None }
+    .Some(match when { .Never => "", .Today => "today", .Tomorrow => "tomorrow", .OnDay => day.trim() })
+}
 
 /// `2026-12-24` as `24 Dec`.
 fn short_day(date: str) -> str {
@@ -134,11 +144,18 @@ fn row(t: Task, today: str) -> UiNode {
     .Col { children: [.Toggle { id: t.id.clone(), label: t.title.clone(), on: t.status == "done" }, .Row { children: line }], gap: 2, align: .Stretch }
 }
 
-fn choice(s: State, when: When, id: str, label: str) -> UiNode { .Button { id: id.clone(), label: label.clone(), kind: if s.when == when { .Primary } else { .Secondary } } }
+/// The buttons to say when a task is due, and a field for any other day.
+fn due_buttons(chosen: When, day: str) -> Vec<UiNode> {
+    let choices = [(When.Today, "today", "Today"), (When.Tomorrow, "tomorrow", "Tomorrow"), (When.Never, "no_date", "No date"), (When.OnDay, "on_day", "Date")]
+    let buttons: Vec<UiNode> = [.Button { id: id.clone(), label: label.clone(), kind: if when == chosen { .Primary } else { .Secondary } } for (when, id, label) in choices]
+    let out: Vec<UiNode> = [.Row { children: buttons }]
+    if chosen == .OnDay { out.push(.Input { id: "day", value: day.clone(), placeholder: "2026-12-24" }) }
+    out
+}
 
 fn form(s: State) -> UiNode {
-    let fields = [("title", "Task", s.form.title.clone()), ("due", "Due, such as 2026-12-24", s.form.due.clone())]
-    let rows: Vec<UiNode> = [.Col { children: [.Text { text: label.clone(), size: .Caption, tone: .Muted }, .Input { id: id.clone(), value: value.clone() }], gap: 4, align: .Stretch } for (id, label, value) in fields]
+    let rows: Vec<UiNode> = [.Input { id: "title", value: s.form.title.clone(), placeholder: "Task" }]
+    for n in due_buttons(s.form.when, s.form.day) { rows.push(n.clone()) }
     if !s.why.is_empty() { rows.push(.Text { text: s.why.clone(), tone: .Bad }) }
     rows.push(.Row { children: [.Button { id: "remove", label: "Delete", kind: .Destructive }, .Spacer, .Button { id: "close", label: "Cancel" }, .Button { id: "save", label: "Save", kind: .Primary, disabled: s.form.title.trim().is_empty() }] })
     .Col { children: rows, gap: 12, align: .Stretch }
@@ -150,8 +167,7 @@ pub fn draw(s: State) -> UiNode {
         .Row { children: [.Input { id: "draft", value: s.draft.clone(), placeholder: "New task" }, .Button { id: "add", label: "Add", kind: .Primary, disabled: s.draft.trim().is_empty() }] },
     ]
     if !s.draft.trim().is_empty() {
-        page.push(.Row { children: [.Text { text: "Due", tone: .Muted }, choice(s, .Today, "today", "Today"), choice(s, .Tomorrow, "tomorrow", "Tomorrow"), choice(s, .OnDay, "on_day", "Date")] })
-        if s.when == .OnDay { page.push(.Input { id: "day", value: s.day.clone(), placeholder: "2026-12-24" }) }
+        for n in due_buttons(s.when, s.day) { page.push(n.clone()) }
     }
     if !s.why.is_empty() { page.push(.Text { text: s.why.clone(), tone: .Bad }) }
     if !s.tasks.is_empty() { page.push(.List { children: [row(t, s.today) for t in s.tasks] }) }

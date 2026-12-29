@@ -13,7 +13,8 @@ priv const OP_TIMEOUT_NS: u64 = 30_000_000_000
 priv const GOOGLE_AUTH_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
 priv const GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
 priv const GOOGLE_USER_URL: str = "https://www.googleapis.com/oauth2/v3/userinfo"
-priv const GOOGLE_SCOPES: str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.readonly openid email"
+/// What it always asks for: which account it is, for `GOOGLE_USER_URL`.
+priv const GOOGLE_ACCOUNT_SCOPES: [str; 2] = ["openid", "email"]
 priv const GOOGLE_HOSTS: [str; 3] = ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
 priv const GOOGLE_THING: str = "Google account"
 /// The name of a person's Google account in the vault, and the provider in `oauth("google")`.
@@ -33,7 +34,7 @@ priv struct GoogleTokens { client_id: str, client_secret: str, refresh_token: st
 ///
 /// `thing_id` is a Thing that uses the account from then on. Any other `redirect` is an address on this computer that the
 /// browser goes to at the end.
-priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs { Base, one.core.repos.Git } fails { Fault } {
     let redirect = query_value(req, "redirect") ?? ""
     let return_to = if redirect == "1" { "" } else { redirect.clone() }
     if !return_to.is_empty() && !is_on_this_computer(return_to) { fail bad_request("redirect must be 1 or an http address on 127.0.0.1") }
@@ -52,18 +53,34 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
         let kind: ChallengeKind = .Google { user_id: who.user_id.clone(), client: client.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), thing_id, return_to: return_to.clone() }
         (client, c.new_challenge(kind)?)
     })?
+    let scopes = google_scopes(app, app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?)
     let url: str = "${GOOGLE_AUTH_URL}?response_type=code"
     for pair in [
-        ("client_id", client.client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", GOOGLE_SCOPES.clone()), ("state", state),
+        ("client_id", client.client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", std.text.join(scopes, " ")), ("state", state),
         ("code_challenge_method", "S256"), ("code_challenge", std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
         // Google only gives a refresh token with these two.
-        ("access_type", "offline"), ("prompt", "consent"), ("include_granted_scopes", "true"),
+        ("access_type", "offline"), ("prompt", "consent"),
     ] {
         url.push("&${pair.0}=")
         std.url.encode_component(mut url, pair.1)
     }
     let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"ok\":true,\"url\":${quoted(url)}}") }
     (move res).with_header("Cache-Control", "no-store")
+}
+
+/// What to ask Google for: what the Plugins in the person's groups say they need, in the `connections` of their `plugin.blood`.
+priv fn google_scopes(app: AppServer, v: Viewer) -> Vec<str> needs { one.core.repos.Git } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let out: Vec<str> = []
+    for (pin, _) in v.found {
+        if !pin.signed { continue }
+        // A `plugin.blood` that can't be read is a fault on the Home Screen already.
+        let .Ok(info) = try engine.info(v.found, v.data_dir, pin) else { continue }
+        for c in info.connections { if c.provider == GOOGLE { for s in c.scopes { if !out.contains(s) { out.push(s.clone()) } } } }
+    }
+    for s in GOOGLE_ACCOUNT_SCOPES { if !out.contains(s) { out.push(s.clone()) } }
+    out
 }
 
 /// Whether a host name always means the computer that uses it.
@@ -166,7 +183,7 @@ priv fn read_from_1password(program: str, reference: str) -> str needs { std.sys
 pub fn Core.google_client(mut c: Core) -> GoogleClient needs { Base } fails { Fault } {
     if c.memory.google_client is .Some(g) { return g.clone() }
     let kept = c.own_secret(one.core.store.NETWORK, OAUTH_KEY, GOOGLE_CLIENT)?
-        ?? fail bad_request("Google isn't set up on this server. Make an OAuth client in the Google Cloud console, then run `one connect google --client-id ID --client-secret SECRET`, or start the server with GOOGLE_ACCOUNT_CLIENT_ID and GOOGLE_ACCOUNT_CLIENT_SECRET.")
+        ?? fail Fault { status: 400, message: "Google sign-in isn't set up on this server yet", fix: "setup_google" }
     std.json.decode<GoogleClient>(kept) ?? fail Fault { status: 500, message: "the Google client in the vault is damaged: give it again" }
 }
 
@@ -196,6 +213,12 @@ pub fn Core.put_oauth(mut c: Core, id: str, value: str, email: str, allow: Vec<o
 /// What someone reads who has to connect an account before something works.
 priv fn connect_first(provider: str, again: bool = false) -> Fault {
     Fault { status: 400, message: "Connect your ${capitalized(provider)} account${if again { " again" } else { "" }} in Settings", fix: "connect_${provider}" }
+}
+
+/// Why a person's account at a provider can't be used: they have to connect it, or nobody can yet because this server has no client.
+pub fn Core.not_connected(mut c: Core, provider: str, again: bool = false) -> Fault needs { Base } {
+    if provider == GOOGLE && (try c.google_client()) is .Err(f) { return f.clone() }
+    connect_first(provider, again)
 }
 
 /// The access token of the account that a person connected at a provider.
@@ -230,13 +253,13 @@ pub fn Core.typed_token(mut c: Core, thing_id: str) -> Option<one.core.store.Vau
 /// The access token of a person's Google account, asking Google for a new one when it's about to end. Never call this with Core's lock
 /// held.
 priv fn fresh_token(core: std.sync.Shared<std.sync.Mutex<Core>>, user_id: str) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
-    let value = with_lock(core, |mut c: Core| -> Option<str> { c.own_secret(user_id, OAUTH_KEY, GOOGLE)? })? ?? fail connect_first(GOOGLE)
-    let old = std.json.decode<GoogleTokens>(value) ?? fail connect_first(GOOGLE, true)
+    let value = with_lock(core, |mut c: Core| -> Option<str> { c.own_secret(user_id, OAUTH_KEY, GOOGLE)? })? ?? fail with_lock(core, |mut c: Core| -> Fault { c.not_connected(GOOGLE) })
+    let old = std.json.decode<GoogleTokens>(value) ?? fail with_lock(core, |mut c: Core| -> Fault { c.not_connected(GOOGLE, true) })
     if old.expires_at > now_ms() + 60_000 { return [b for b in std.bytes.of_str(old.access_token)] }
     let client = GoogleClient { client_id: old.client_id.clone(), client_secret: old.client_secret.clone() }
     let answer = ask_google_token(client, "refresh_token", [("refresh_token", old.refresh_token.clone())]) catch {
         // The person took the One App out of their account, or Google ended it.
-        Fault { code, .. } if code == "invalid_grant" => fail connect_first(GOOGLE, true),
+        Fault { code, .. } if code == "invalid_grant" => fail with_lock(core, |mut c: Core| -> Fault { c.not_connected(GOOGLE, true) }),
         f => fail f,
     }
     let new = old.clone()

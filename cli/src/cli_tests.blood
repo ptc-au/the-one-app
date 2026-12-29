@@ -556,6 +556,18 @@ test "the Google link is shown, and only a web page is" {
     }
 }
 
+/// A server without Google.
+layer NoGoogle: Api { fn send(_method: http.Method, _path: str, _body: str) -> Reply fails { Failure } { fail Failure { message: "Google sign-in isn't set up on this server yet", fix: "setup_google" } } }
+
+test "an admin who connects Google first reads how to set it up" {
+    provide { std.sys.Host, NoGoogle } {
+        match try connect_google(parse_command("connect", ["google"])?) {
+            .Ok(_) => assert false,
+            .Err(f) => assert f.fix == "setup_google" && f.message.contains("isn't set up on this server yet. Make an OAuth client") && f.message.contains("--client-secret SECRET"),
+        }
+    }
+}
+
 // --- Signing in ---
 
 test "one login keeps a sign-in for its own server only, and the other commands use it" {

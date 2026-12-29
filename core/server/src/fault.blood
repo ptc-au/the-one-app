@@ -6,8 +6,10 @@ priv struct Fault {
     message: str,
     /// What went wrong, for a client that handles it by itself, such as `stale_screen`, or `""`.
     code: str = "",
-    /// What the person can do about it, for a client that has a button for that: `connect_<provider>`, such as `connect_google`, or
-    /// `allow_<what>`, such as `allow_calendar`. Else `""`.
+    /// What the person can do about it, for a client that has a button for that, or `""`. The apps know these:
+    /// - `connect_google`: sign in to Google.
+    /// - `setup_google`: nobody can sign in to Google yet, because an admin has to set it up on this server.
+    /// - `allow_calendar`, `allow_reminders`, `allow_contacts` and `allow_messages`: allow it on the Mac.
     fix: str = "",
 }
 

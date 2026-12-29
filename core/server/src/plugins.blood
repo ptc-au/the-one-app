@@ -63,7 +63,7 @@ priv fn pass_on(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { s
     engine.with(|mut s: EngineState| { for e in sent { s.events.push(e.clone()) } })
 }
 
-/// Runs due jobs and automations, and passes on events. The server calls this every `TICK_MS`, next to answering requests.
+/// Runs due jobs, queues due automations, and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     app.with_core(|mut c: Core| { c.send_overdue(); c.notice_time(); c.sweep_ptys(); c.logins.drop_expired(now_ms()) })
     wake_channels(app)
@@ -83,8 +83,9 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     deliver_events(app)
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
-    if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
-    run_automations(app)
+    // A new commit waits until nobody is in the old one's code, which can be as long as an automation runs.
+    if engine.with(|mut s: EngineState| -> bool { s.is_stale && s.in_flight.is_empty() }) { refresh_plugins(app) }
+    queue_automations(app)
     // Drawing a widget or running a plugin leaves megabytes of free memory in the allocator. This takes about 0.1 ms.
     let _ = std.mem.trim_heap()
 }

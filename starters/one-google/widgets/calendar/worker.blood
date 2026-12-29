@@ -84,7 +84,7 @@ fn moment(json: str) -> str {
 
 fn create(input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     let title = text_in(json_at(input, "title")).trim()
-    if title.is_empty() { fail ThingError { message: "An event needs a `title`." } }
+    if title.is_empty() { fail ThingError { message: "Enter a name for the event." } }
     let start = text_in(json_at(input, "start"))
     let end = text_in(json_at(input, "end"))
     let key = if is_day(start) && is_day(end) { "date" } else if is_time(start) && is_time(end) { "dateTime" } else {

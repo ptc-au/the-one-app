@@ -12,7 +12,13 @@ pub struct PluginInfo {
     pub hosts: Vec<str>,
     /// The programs on a person's Mac that its workers may call.
     pub helpers: Vec<HelperInfo> = [],
+    /// What a person allows when they connect an account for it.
+    pub connections: Vec<ConnectionInfo> = [],
 }
+
+/// An account that the Plugin uses. `secret` is its name in `.env.schema`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct ConnectionInfo { pub secret: str, pub provider: str, pub scopes: Vec<str> }
 
 /// A program that the One App runs on a Mac. The other fields of a `Helper` are for whoever builds it.
 @derive(std.Eq, std.Show, std.Json)
@@ -22,7 +28,18 @@ pub fn parse_plugin(text: str) -> PluginInfo fails { ConfigError } {
     let r = root_record(text, "Plugin", ["id", "name", "icon", "helpers", "hosts", "connections", "deploy_targets"])?
     let hosts = r.texts("hosts")?
     for h in hosts { if h.contains("://") || !is_web_address("https://$h") { fail r.error("hosts", "each of `hosts` must be a host with an optional path, such as `api.example.com/v1`") } }
-    PluginInfo { id: r.text("id")?, name: r.text("name")?, icon: r.text_or("icon", "")?, hosts, helpers: helpers_of(r)? }
+    PluginInfo { id: r.text("id")?, name: r.text("name")?, icon: r.text_or("icon", "")?, hosts, helpers: helpers_of(r)?, connections: connections_of(r)? }
+}
+
+fn connections_of(r: Record) -> Vec<ConnectionInfo> fails { ConfigError } {
+    let out: Vec<ConnectionInfo> = []
+    for i in r.items("connections")? {
+        let c = record(i.value, i.line, "Connection", ["secret", "provider", "scopes"])?
+        let scopes = c.texts("scopes")?
+        for s in scopes { if s.is_empty() || std.bytes.of_str(s).any({ b => b <= ' ' || b == 0x7f }) { fail c.error("scopes", "each of `scopes` must be one scope, without spaces") } }
+        out.push(ConnectionInfo { secret: c.text("secret")?, provider: c.text("provider")?, scopes })
+    }
+    out
 }
 
 fn helpers_of(r: Record) -> Vec<HelperInfo> fails { ConfigError } {

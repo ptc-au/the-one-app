@@ -73,7 +73,8 @@ pub fn serve(cfg: ServerConfig) needs {
 }
 
 /// Answers requests until a signal comes or `srv`'s handle is shut down. One thread reads and answers the quick
-/// ones, workers do the rest, and plugins' jobs and events have a task of their own.
+/// ones, workers do the rest, and plugins' jobs and events have a task of their own. Automations have a few, so that a slow one holds
+/// up nothing else.
 pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: std.sys.SignalWatcher) needs {
     Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, one.core.wasm_host.Wasm,
 } fails { StartError } {
@@ -99,6 +100,11 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
                 defer AppServer.close(move own)
                 provide { Services(move own.core.share()) } { while !stop.wait_timeout(TICK_MS * 1_000_000) { tick(own) } }
             }
+            let automations = [fork {
+                let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
+                defer AppServer.close(move own)
+                provide { Services(move own.core.share()) } { while !stop.wait_timeout(TICK_MS * 1_000_000) { while !stop.is_set() && run_next_automation(own) {} } }
+            } for _ in 0..AUTOMATION_WORKERS]
             let ended: Result<(), StartError> = provide { http.WorkerLane.FromPool(pool), http.PipeLane.None, http.Ticker.None, Services(move app.core.share()) } {
                 provide { Routes(move app.core.share()) } {
                     provide { WaitingLane(polls), WaitingExchange(polls) } {
@@ -112,6 +118,7 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
             stop.notify_all()
             pool.close()
             std.tasks.Task.join_ok(move ticks)
+            for t in move automations { std.tasks.Task.join_ok(move t) }
             std.tasks.Task.join_ok(move work)
             ended
         }

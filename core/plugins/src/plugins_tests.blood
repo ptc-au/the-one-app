@@ -498,6 +498,11 @@ test "plugin.blood says what a Plugin is and which hosts it uses" {
     for wrong in ["Helper { name: \"a b\" }", "Helper { }", "Helper { name: \"h\", method: [] }", "Helper { name: \"h\" }, Helper { name: \"h\" }", "\"h\""] {
         assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", helpers: [${wrong}] }")) is .Err(_)
     }
+    let c = parse_plugin("Plugin { id: \"one/x\", name: \"X\", connections: [Connection { secret: \"KEY\", provider: \"google\", scopes: [\"https://a.example/b\"] }] }")?
+    assert c.connections == [ConnectionInfo { secret: "KEY", provider: "google", scopes: ["https://a.example/b"] }]
+    for wrong in ["Connection { secret: \"KEY\" }", "Connection { secret: \"KEY\", provider: \"google\", scopes: [\"a b\"] }", "Connection { secret: \"KEY\", provider: \"google\", scope: [] }"] {
+        assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", connections: [${wrong}] }")) is .Err(_)
+    }
     for host in ["https://api.example.com", "", "a b", "me@evil.example", "/v1"] { assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", hosts: [${std.json.encode<str>(host)}] }")) is .Err(_) }
     assert (try parse_plugin("Plugin { id: \"x\", name: \"X\", host: [] }")) is .Err(_)
 }

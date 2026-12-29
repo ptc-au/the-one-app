@@ -24,7 +24,7 @@ priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted }
         },
         "ping" => "{}",
         "tools/list" => {
-            let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}}" for t in catalog(app, who.caller)? if !is_unfinished(t)]
+            let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}${if t.needs_approval { ",\"annotations\":{\"destructiveHint\":true,\"openWorldHint\":true}" } else { "" }}}" for t in catalog(app, who.caller)? if !is_unfinished(t)]
             if app.with_core(|mut c: Core| -> bool { c.is_channel_agent(who)? })? { for t in CHANNEL_TOOLS { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${core_schema(t)}}") } }
             "{\"tools\":${json_list(tools)}}"
         },

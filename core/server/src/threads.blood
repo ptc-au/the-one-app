@@ -422,6 +422,8 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
         out.is_open = true
         out.started_at = woke.at
     }
+    // These wait here and not on the device, so they are still open after the turn that asked is over.
+    for h in c.held_calls(id)? { out.approvals.push(WaitingRequest { id: h.id.clone(), json: HeldCall.approval_json(h) }) }
     out
 }
 

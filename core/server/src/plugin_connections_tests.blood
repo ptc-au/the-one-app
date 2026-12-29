@@ -114,7 +114,7 @@ test "a widget reads the calendar of the Mac of whoever looks" {
                 // A Mac that has a file shares what is in it, and nothing else.
                 let file = "Device { name: \"Laptop\", signing_key: ${quoted(mac.key.public_hex())}, encryption_key: ${quoted(mac.box_key.public_hex())}, role: .None, capabilities: [SHARES], allowed_paths: [] }"
                 assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"terminal\""))], linux)? && calendar_of(owner).contains("Laptop doesn't share Apple Calendar")
-                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"one-apple-calendar\""))], linux)?
+                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"one-apple-calendar\", \"one-apple-reminders\", \"one-apple-contacts\", \"one-imessage\""))], linux)?
                 mac
             }
         }
@@ -130,6 +130,9 @@ test "a widget reads the calendar of the Mac of whoever looks" {
                 let seen = [
                     look_at_calendar(port, owner, mac, "\"ok\":true,\"result\":[{\"title\":\"Dentist\",\"start\":\"2099-01-01T09:00:00Z\",\"end\":\"2099-01-01T10:00:00Z\",\"location\":\"Main St\"}]"),
                     look_at_calendar(port, owner, mac, "\"ok\":false,\"error\":\"Allow Calendar\",\"fix\":\"allow_calendar\""),
+                    told(with_device(port, owner, mac, owner, "POST", "/api/plugins/one/apple/call", "{\"widget\":\"one/apple:reminders\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}", "\"ok\":false,\"error\":\"Allow Reminders\",\"fix\":\"allow_reminders\"")),
+                    told(with_device(port, owner, mac, owner, "POST", "/api/rpc", "{\"tool\":\"one_apple__contacts_search\",\"input\":{\"query\":\"Sam\"}}", "\"ok\":false,\"error\":\"Allow Contacts\",\"fix\":\"allow_contacts\"")),
+                    told(with_device(port, owner, mac, owner, "POST", "/api/rpc", "{\"tool\":\"one_apple__imessage_chats\",\"input\":{}}", "\"ok\":false,\"error\":\"Allow Messages\",\"fix\":\"allow_messages\"")),
                 ].to_vec()
                 stop.shutdown()
                 seen
@@ -139,10 +142,16 @@ test "a widget reads the calendar of the Mac of whoever looks" {
             if ran is .Err(e) { seen.push(e.message) }
             seen
         }
-        assert seen.len() == 2
+        assert seen.len() == 5
         assert seen[0].contains("Dentist") && seen[0].contains("Main St") && seen[0].starts_with("200 ")
         assert seen[0].ends_with("< device.native.call {\"device\":${quoted(mac.id)},\"helper\":\"one-apple-calendar\",\"method\":\"events\",\"params\":{\"days\":1}}")
         assert seen[1].starts_with("400 ") && seen[1].contains("{\"ok\":false,\"error\":\"Allow Calendar on Laptop\",\"fix\":\"allow_calendar\"}")
+        // What the Mac says is missing gets to the app as it is.
+        let fixes = ["allow_reminders", "allow_contacts", "allow_messages"].to_vec()
+        for i in 0..fixes.len() {
+            let got = seen[i + 2].clone()
+            assert !got.starts_with("200 ") && got.contains(" on Laptop") && got.contains("\"fix\":${quoted(fixes[i])}}")
+        }
     }
 }
 

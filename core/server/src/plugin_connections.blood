@@ -12,6 +12,8 @@ priv fn answer_connection(app: AppServer, call: WorkerCall, connection: str, too
     for h in call.helpers {
         if h.name != connection { continue }
         if !h.methods.contains(tool) { fail not_found("${PLUGIN_FILE_NAME} doesn't name '${tool}' in the methods of '${connection}'") }
+        // A tool with another name could do the same, so what leaves the Mac is checked here too.
+        if v.who.caller is .Agent && !call.terms.is_approved && sends_out(tool) { fail Fault { status: 403, message: "this sends something to other people, so ${call.key} has to mark its tool with \"needs_approval\": true", code: NEEDS_APPROVAL } }
         return call_mac_helper(app, call, v, connection, h.title, tool, input)?
     }
     fail not_found("${call.key} has no connection '${connection}'. ${PLUGIN_FILE_NAME} has to name it")
@@ -30,7 +32,7 @@ priv fn call_mac_helper(app: AppServer, call: WorkerCall, v: Viewer, helper: str
         c.need_own_chat(v.who.caller, "your Mac")?
         let mac = c.mac_for(v.user.id, helper, title, in_groups)?
         let scope = one.core.plugin_host.Scope { plugin_id: call.key.clone(), thing_id: "", actor: v.user.id.clone(), caller: caller_info(v.who.caller) }
-        c.post_request(mac, scope, "device.native.call", object_of("{\"device\":${quoted(mac.id)},\"helper\":${quoted(helper)},\"method\":${quoted(method)},\"params\":${params.encode()}}"), DEVICE_WAIT_MS)?
+        c.post_request(mac, scope, "device.native.call", object_of("{\"device\":${quoted(mac.id)},\"helper\":${quoted(helper)},\"method\":${quoted(method)},\"params\":${params.encode()}}"), CallTerms.wait_ms(call.terms))?
     })?
     let replies = replies_of(app.core)
     defer std.sync.Shared.release_mutex(move replies)
@@ -121,7 +123,7 @@ priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: st
             "true"
         },
         "run" | "run_now" => {
-            if call.is_automation { fail conflict("an automation can't run another automation") }
+            if call.terms.is_automation { fail conflict("an automation can't run another automation") }
             // It would wait for itself when a new commit of it is put in.
             if a.item.action.starts_with("${call.key}:") { fail conflict("${call.key} can't run its own tools as an automation") }
             run_automation(app, v, a, empty_object())?
@@ -143,7 +145,7 @@ priv fn run_automation(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.
 
 priv fn call_action(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let at = std.text.split_once(a.item.action, ":") catch { _ => fail bad_request("the action of '${a.item.name}' must be a Plugin and one of its tools, written `<owner>/<repo>:<tool>`") }
-    call_running(app, v, PluginCall { key: at.before.clone(), group: a.source.group.clone(), app_id: at.before.clone(), method: at.after.clone(), input: input.clone(), is_automation: true })?
+    call_running(app, v, PluginCall { key: at.before.clone(), group: a.source.group.clone(), app_id: at.before.clone(), method: at.after.clone(), input: input.clone(), terms: CallTerms { is_automation: true, ends_at: now_ms() + AUTOMATION_MS, ..CallTerms {} } })?
 }
 
 pub fn Core.keep_automation_run(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, wrong: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
@@ -154,25 +156,76 @@ pub fn Core.keep_automation_run(mut c: Core, a: one.core.plugins.Owned<one.core.
     c.keep_automation_state(a, s)?
 }
 
-/// Runs the automations whose time has come or whose event happened, each as whoever turned it on. `tick` calls this. One that was
-/// due while the server was off runs once.
-priv fn run_automations(app: AppServer) needs { Hosted, std.sys.Stdio } {
+/// How long an automation gets. One that takes longer fails, and its worker goes on with the next.
+priv const AUTOMATION_MS: i64 = 60_000
+/// How many automations run at once.
+priv const AUTOMATION_WORKERS: u64 = 4
+/// The most that wait for a worker. Those that come on top fail right away, and say so.
+priv const MAX_QUEUED_RUNS: u64 = 100
+priv const TOOK_TOO_LONG: str = "This took too long"
+
+/// How long to wait for a device: the usual time, or what is left when the call has to be done earlier.
+pub fn CallTerms.wait_ms(t: CallTerms) -> i64 needs { std.sys.Clock } { if t.ends_at == 0 { DEVICE_WAIT_MS } else { std.num.clamp(t.ends_at - now_ms(), 1_000, DEVICE_WAIT_MS) } }
+
+/// A run of an automation that is due, for `run_next_automation`.
+priv struct QueuedRun { automation: one.core.plugins.Owned<one.core.plugins.Automation>, due: DueAutomation }
+
+/// Runs the automation that has waited longest, and says whether there was one. Every worker calls this over and over. Two runs of the
+/// same automation never overlap.
+priv fn run_next_automation(app: AppServer) -> bool needs { Hosted, std.sys.Stdio } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let next = engine.with(|mut s: EngineState| -> Option<QueuedRun> {
+        for i in 0..s.queued.len() {
+            let key = state_key(s.queued[i].automation)
+            if s.in_flight.contains(key) { continue }
+            s.in_flight.push(key)
+            return try s.queued.remove(i)
+        }
+        .None
+    })
+    let .Some(run) = next else { return false }
+    let key = state_key(run.automation)
+    defer engine.end_run(key)
+    // How it went is kept with the automation, where people see it.
+    if (try run_automation(app, run.due.viewer, run.automation, run.due.input)) is .Err(f) { std.sys.Stdio.eprintln("automation ${key}: ${f.message}") }
+    true
+}
+
+pub fn PluginEngine.end_run(e: PluginEngine, key: str) { e.with(|mut s: EngineState| { s.in_flight = [k.clone() for k in s.in_flight if k != key] }) }
+
+/// Queues the automations whose time has come or whose event happened, each to run as whoever turned it on. `tick` calls this. One
+/// that was due while the server was off runs once.
+priv fn queue_automations(app: AppServer) needs { Hosted, std.sys.Stdio } {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     let minute = now_ms() / 60_000
-    let (events, all) = engine.with(|mut s: EngineState| -> (Vec<one.core.plugin_host.Event>, Vec<(str, Revision)>) {
+    let (events, busy, all) = engine.with(|mut s: EngineState| -> (Vec<one.core.plugin_host.Event>, Vec<str>, Vec<(str, Revision)>) {
         let events = std.mem.replace(mut s.events, [])
         // A schedule has no parts smaller than a minute.
-        if events.is_empty() && s.scheduled_at == minute { return ([], []) }
+        if events.is_empty() && s.scheduled_at == minute { return ([], [], []) }
         s.scheduled_at = minute
-        (events, [(p.group_id.clone(), r.clone()) for p in s.running.values_view() if p.now is .Some(r) && !r.automations.is_empty()])
+        let busy = s.in_flight.clone()
+        for q in s.queued { busy.push(state_key(q.automation)) }
+        (events, busy, [(p.group_id.clone(), r.clone()) for p in s.running.values_view() if p.now is .Some(r) && !r.automations.is_empty()])
     })
     let offset = app.utc_offset_minutes()
     for (group_id, now) in all {
         for a in now.automations {
+            // One that still runs stays due, and is looked at again the next minute.
+            if a.item.event.is_empty() && busy.contains(state_key(a)) { continue }
             let due = try app.with_core(|mut c: Core| -> Vec<DueAutomation> { c.take_due_automation(a, group_id, now.pin.signer, events, offset)? })
             match due {
-                .Ok(runs) => for r in runs { let _ = try run_automation(app, r.viewer, a, r.input) },
+                .Ok(runs) => for r in runs {
+                    let has_room = engine.with(|mut s: EngineState| -> bool {
+                        if s.queued.len() >= MAX_QUEUED_RUNS { return false }
+                        s.queued.push(QueuedRun { automation: a.clone(), due: r.clone() })
+                        true
+                    })
+                    if has_room { continue }
+                    let kept = try app.with_core(|mut c: Core| { c.keep_automation_run(a, "Too many automations were waiting to run")?; c.changed() })
+                    if kept is .Err(f) { std.sys.Stdio.eprintln("automation ${a.id} of ${now.pin.group}: ${f.message}") }
+                },
                 .Err(f) => std.sys.Stdio.eprintln("automation ${a.id} of ${now.pin.group}: ${f.message}"),
             }
         }

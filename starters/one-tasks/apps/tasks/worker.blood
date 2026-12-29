@@ -162,7 +162,7 @@ fn list(q: List, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { Thin
 
 fn add(a: Add, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     let title = a.title.trim()
-    if title.is_empty() { fail ThingError { message: "A task needs a `title`." } }
+    if title.is_empty() { fail ThingError { message: "Enter a task name." } }
     let due = due_day(a.due, me, mut ctx)?
     for id in a.needs { let _ = task(mut ctx, id)? }
     let id = text_in(json_at(first(ctx.db_query("SELECT lower(hex(randomblob(6))) AS id")?), "id"))
@@ -174,7 +174,7 @@ fn add(a: Add, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingE
 fn update(u: Update, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     let t = task(mut ctx, u.id)?
     let title = (u.title ?? t.title).trim()
-    if title.is_empty() { fail ThingError { message: "Enter what to do" } }
+    if title.is_empty() { fail ThingError { message: "Enter a task name." } }
     let due = if u.due is .Some(d) { due_day(d, me, mut ctx)? } else { t.due.clone() }
     let _ = ctx.db_exec("UPDATE tasks SET title = ?2, notes = ?3, due = ?4, changed_by = ?5, changed_at = unixepoch() WHERE id = ?1 AND removed = 0",
         "[${json_text(u.id)},${json_text(title)},${json_text((u.notes ?? t.notes).trim())},${json_text(due)},${json_text(me.id)}]")?
@@ -206,7 +206,7 @@ fn not_free(t: Task) -> ThingError {
 }
 
 fn finish(f: Finish, status: str, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
-    if status != "done" && f.note.trim().is_empty() { fail ThingError { message: "Say why in `note`." } }
+    if status != "done" && f.note.trim().is_empty() { fail ThingError { message: "Add a note that says why." } }
     let _ = task(mut ctx, f.id)?
     let done = ctx.db_exec("UPDATE tasks SET status = ?2, note = ?3, holder = '', holder_name = '', claimed_until = 0, changed_by = ?4, changed_at = unixepoch()
         WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('ready', 'blocked', 'failed') OR holder = ?4)",

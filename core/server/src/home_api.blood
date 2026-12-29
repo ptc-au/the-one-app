@@ -394,7 +394,7 @@ priv fn merge_plugin(app: AppServer, req: http.Request) -> http.Response needs {
 
 /// `POST /api/plugins/<owner>/<repo>/call` with `{ group, app, method, input }` or `{ group, widget, method, input }`: runs a tool of an
 /// app, or `widget` or `press` of a widget. `app` and `widget` are ids. `group` is the name of the group whose data it's about, as in the
-/// `from_group` of a tile. Without one it's `You`, or else the caller's first group that has the Plugin. A widget gets the time from
+/// `from_group` of a tile. It can be left out when only one of the caller's groups has the Plugin. A widget gets the time from
 /// here. `ui_open`, `ui_draw` and `ui_on` are for the screen of an app; see `run_screen`.
 priv fn call_plugin(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     let body = body_object(req)?
@@ -412,22 +412,33 @@ priv fn call_plugin(app: AppServer, req: http.Request) -> http.Response needs { 
 priv struct PluginCall {
     /// `<owner>/<repo>`.
     key: str,
-    /// The name of the group whose copy of the Plugin it's for, or `""` for `You` or else the first that has it.
+    /// The name of the group whose copy of the Plugin it's for, or `""` when only one of the caller's groups has it.
     group: str = "",
     app_id: str = "",
     widget_id: str = "",
     worker: str = "",
     method: str,
     input: std.json.Value,
-    /// Whether an automation makes it.
-    is_automation: bool = false,
+    terms: CallTerms = CallTerms {},
 }
 
-/// The signed pin of a Plugin in one of the groups of `v`.
+/// How a call came to be, which says what its code may do.
+@derive(Copy)
+priv struct CallTerms {
+    /// Whether an automation makes it. Such a call can't run another automation.
+    is_automation: bool = false,
+    /// Whether a person said yes to exactly this call of their agent.
+    is_approved: bool = false,
+    /// When it has to be done, in milliseconds since 1970, or 0. The code gets nothing more from Core after that.
+    ends_at: i64 = 0,
+}
+
+/// The signed pin of a Plugin in one of the groups of `v`. Each group has its own data, so without a `group` this fails when more
+/// than one of them has the Plugin.
 priv fn pin_in(v: Viewer, key: str, group: str) -> one.core.federation.PluginPin fails { Fault } {
     let mine = [p.clone() for (p, _) in v.found if p.signed && plugin_key_of(p) == key && (group.is_empty() || p.group == group)]
     if mine.is_empty() { fail not_found(if group.is_empty() { "none of your groups has the Plugin ${key}" } else { "you have no group '${group}' with the Plugin ${key}" }) }
-    for p in mine { if p.group == one.core.federation.YOU { return p.clone() } }
+    if mine.len() > 1 { fail bad_request("specify 'group' because this Plugin is in more than one Group") }
     mine[0].clone()
 }
 
@@ -454,7 +465,7 @@ priv fn view_of(v: Viewer, now: Revision) -> one.core.federation.FederatedView {
 /// The same as `call_in_plugin`, with the commit that runs now. An automation can be run from inside another Plugin's call, where
 /// waiting for a new commit of that Plugin would never end.
 priv fn call_running(app: AppServer, v: Viewer, call: PluginCall) -> str needs { Hosted } fails { Fault } {
-    let PluginCall { key, app_id, widget_id, method, is_automation, .. } = call.clone()
+    let PluginCall { key, app_id, widget_id, method, terms, .. } = call.clone()
     let pin = pin_in(v, key, call.group)?
     let run_key = run_key_of(pin)
     let engine = engine_of(app.core)
@@ -483,11 +494,11 @@ priv fn call_running(app: AppServer, v: Viewer, call: PluginCall) -> str needs {
         }
     }
     let tools = module_in(scope, path)
-    if !app_id.is_empty() && (method == "ui_open" || method == "ui_draw" || method == "ui_on") {
+    if !app_id.is_empty() && is_screen_event(method) {
         let .Some(drawn) = screen_in(scope, screen) else { fail not_found("the app '${app_id}' has no screen that can be shown here") }
-        return run_screen(drawn, method, input, { why => engine.log(run_key, "${screen}: ${why}") }, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, is_automation) })?
+        return run_screen(drawn, method, input, { why => engine.log(run_key, "${screen}: ${why}") }, { (tool: str, given_json: str) -> Result<str, Fault> => try app.run_tool(tools, v, group_id, now, tool, given_json, terms) })?
     }
-    app.run_tool(tools, v, group_id, now, method, input.encode(), is_automation)?
+    app.run_tool(tools, v, group_id, now, method, input.encode(), terms)?
 }
 
 /// Whether the code at `path` belongs to an app or a widget that this person can use.
@@ -501,14 +512,18 @@ priv fn who_may_use(app: one.core.plugins.App, group: str) -> str {
     }
 }
 
+/// Whether a call goes to the screen of an app, which can call any tool of it.
+priv fn is_screen_event(method: str) -> bool { method == "ui_open" || method == "ui_draw" || method == "ui_on" }
+
 /// Runs `method` of the code of an app or a widget, for `v`.
-priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, is_automation: bool) -> str needs { Hosted } fails { Fault } {
+priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
+    if v.who.caller is .Agent && !terms.is_approved && Revision.needs_approval(now, method) { fail Fault { status: 403, message: "'${method}' of ${plugin_key_of(now.pin)} needs a person's yes for each call, and this one has none", code: NEEDS_APPROVAL } }
     let .Some(module) = tools else { fail not_found("nothing runs for '${method}' in ${plugin_key_of(now.pin)}") }
     // Members can change what's in a Plugin, and what only admins may do is up to its code.
     // An agent has the id of its thread, so that what it does isn't taken for what its person did.
     let (id, kind, thread_id) = match v.who.caller { .Agent { thread_id, .. } => (thread_id.clone(), "agent", thread_id.clone()), _ => (v.user.id.clone(), "user", "") }
     let actor = "{\"id\":${quoted(id)},\"kind\":${quoted(kind)},\"user\":${quoted(v.user.id)},\"name\":${quoted(v.user.name)},\"role\":${quoted(if v.is_owner { "admin" } else { "editor" })},\"thread_id\":${quoted(thread_id)},\"now\":${quoted(local_time(app.utc_offset_minutes()))}}"
-    app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), is_automation)?
+    app.run_worker(module, group_id, now, "call", "{\"method\":${quoted(method)},\"input\":${input_json},\"actor\":${actor}}", .Some(v.clone()), terms)?
 }
 
 /// The most tools that a screen gets for one event before its client hears of it.
@@ -565,8 +580,8 @@ priv fn screen_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> O
 priv fn module_in(scope: Option<one.core.wasm_host.PluginScope>, path: str) -> Option<one.core.wasm_host.Module> { match scope { .Some(s) => s.worker(path), .None => .None } }
 
 /// Runs one function of a Plugin's code, which can reach what `now` lets it.
-priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, is_automation: bool) -> str needs { Hosted } fails { Fault } {
-    let call = WorkerCall { viewer: viewer.clone(), is_automation, ..Revision.worker_call(now, group_id) }
+priv fn AppServer.run_worker(app: AppServer, module: one.core.wasm_host.Module, group_id: str, now: Revision, function: str, input: str, viewer: Option<Viewer>, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
+    let call = WorkerCall { viewer: viewer.clone(), terms, ..Revision.worker_call(now, group_id) }
     provide { PluginHost(app, call) } {
         try { module.call(function, input)? } catch { e => fail wasm_fault(e) }
     }
@@ -627,7 +642,7 @@ priv fn public_app(app: AppServer, req: http.Request) -> http.Response needs { H
     let query = [("${quoted(p.0)}:${quoted(p.1)}") for p in query_pairs(req)]
     let headers = ["${quoted(h.0)}:${quoted(h.1)}" for h in page_request_headers(req)]
     let ask = "{\"method\":\"GET\",\"path\":${quoted(path)},\"query\":{${std.text.join(query, ",")}},\"headers\":{${std.text.join(headers, ",")}},\"body\":\"\",\"actor\":{\"id\":\"\",\"kind\":\"public\",\"user\":\"\",\"name\":\"\",\"role\":\"viewer\",\"thread_id\":\"\"}}"
-    let answer = object_of(app.run_worker(module, group_id, now, "http", ask, .None, false)?)
+    let answer = object_of(app.run_worker(module, group_id, now, "http", ask, .None, CallTerms {})?)
     let status = int_at(answer, "status") ?? 200
     if status < 200 || status > 599 { fail Fault { status: 502, message: "the page answered with a status that doesn't exist" } }
     // Sandboxed like a Thing's page, so it can't act as this site.

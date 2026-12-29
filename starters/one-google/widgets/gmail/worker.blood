@@ -9,7 +9,7 @@ pub fn tools() -> str {
         {"name": "read", "description": "Read one message as text.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
         {"name": "draft", "description": "Save a message in the person's drafts. This never sends anything.", "input_schema": {"type": "object", "required": ["to", "subject", "body"], "properties": {
             "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}}},
-        {"name": "send", "description": "Send a real email from the person's own address. Only after they saw it word for word and said yes.", "input_schema": {"type": "object", "required": ["to", "subject", "body"], "properties": {
+        {"name": "send", "title": "Send an email", "needs_approval": true, "description": "Send a real email from the person's own address. They see it word for word and have to allow it before it goes out.", "input_schema": {"type": "object", "required": ["to", "subject", "body"], "properties": {
             "to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}}}
     ]"#
 }
@@ -118,7 +118,7 @@ fn message(input: str) -> str fails { ThingError } {
     let to = text_in(json_at(input, "to")).trim()
     let subject = text_in(json_at(input, "subject")).trim()
     let body = text_in(json_at(input, "body"))
-    if to.is_empty() || body.trim().is_empty() { fail ThingError { message: "A message needs `to`, `subject` and `body`." } }
+    if to.is_empty() || body.trim().is_empty() { fail ThingError { message: "A message needs someone to send it to, a subject and some text." } }
     // A line break would let the text add headers of its own, such as a hidden Bcc.
     if "$to$subject".contains("\n") || "$to$subject".contains("\r") { fail ThingError { message: "`to` and `subject` have to be on one line." } }
     let raw = "To: $to\r\nSubject: =?UTF-8?B?${std.enc.base64_str(std.bytes.of_str(subject), .Standard)}?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${std.enc.base64_str(std.bytes.of_str(body), .Standard)}"
