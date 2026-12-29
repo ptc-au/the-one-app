@@ -266,8 +266,10 @@ test "OAuth's tokens and client are only in the vault, sealed, and Safari and Ch
                     http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"access-token-1\",\"refresh_token\":\"refresh-token-1\",\"expires_in\":3600}")
                     http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
                     // The browser that comes back isn't signed in to this server.
-                    let done = http.call(.Get, "/api/oauth/google/callback?code=x&state=${url.split("&state=")[1].split("&")[0]}", "Host: ${host}\r\n")
-                    assert done.status == 200 && body_text(done).contains("Google account connected")
+                    let cookie = start.header("set-cookie") ?? ""
+                    assert cookie.starts_with("one_oauth_nonce=") && cookie.contains("; Path=/api/oauth/google/callback;") && cookie.contains("; HttpOnly; SameSite=Lax") && cookie.ends_with("; Secure") == (host == "one.example.com")
+                    let done = back_from_google(state_in(url), cookie.split(";")[0], host)
+                    assert done.status == 200 && done.text.contains("Google account connected")
                 }
                 let me = id_of(get("/api/auth/me", owner).json)
                 assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("access-token-1")

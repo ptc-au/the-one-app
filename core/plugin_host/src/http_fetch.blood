@@ -48,7 +48,7 @@ priv enum Quoting { Raw, Url, Form, Json }
 /// every secret in the request. Handles become real values here, and any value that comes back in the
 /// response or an error is taken out again.
 ///
-/// `http.Client` must not follow redirects itself.
+/// `http.Client` must not follow redirects itself. It also has to refuse a name that leads to a private address, as `http.ClientFetch` does.
 pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { SecretLookup, http.Client, std.sys.Clock } fails { HostError } {
     let req = try { std.json.decode<FetchRequest>(req_json)? } catch {
         std.json.Bad { .. } => fail HostError.invalid("http.fetch got a malformed request"),
@@ -60,6 +60,7 @@ pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { Secr
     check_authority(req.url)?
     // Refuse a request that could never go before opening any secret.
     let first = target_of(req.url)?
+    need_outside(first)?
     if !allows(cap.allow, first) { fail HostError.denied("http.fetch may not reach ${first.host}${first.path}") }
 
     let used: Vec<UsedSecret> = []
@@ -96,6 +97,7 @@ pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { Secr
         if left_ms == 0 { fail HostError.failed("http.fetch took over ${FETCH_TIMEOUT_MS / 1000} seconds") }
         cur = (move cur).with_timeout(http.ClientTimeout { connect_ms: std.num.min(left_ms, 10_000), headers_ms: left_ms, total_ms: left_ms, idle_ms: left_ms })
         let t = target_of(cur.url)?
+        need_outside(t)?
         let place = redact_text("${t.host}${t.path}", used)
         if !allows(cap.allow, t) { fail HostError.denied("http.fetch may not reach ${place}") }
         for s in used {
@@ -121,6 +123,11 @@ pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { Secr
         cur = n
         hops += 1
     }
+}
+
+/// Anyone who can write code could otherwise look around on the server's own computer and network.
+priv fn need_outside(t: Target) fails { HostError } {
+    if is_inside(t.host) { fail HostError.denied("http.fetch may not reach ${t.host}, because it's inside the server's own network") }
 }
 
 /// Refuses a secret handle in the host, however it is spelled. The host is the one part of a request

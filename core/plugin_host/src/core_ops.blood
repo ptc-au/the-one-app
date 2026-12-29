@@ -262,6 +262,8 @@ priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: E
     inner.caller.role = PluginStore.role_on(scope, thing_id)?
     let only_lists = text_arg(call, "method")? == LIST_TOOLS
     let caps: Vec<PluginCap> = if only_lists { [] } else if PluginStore.thing_grant(inner)? is .Some(g) { g.caps.clone() } else { [] }
+    // A plugin may try new code before it saves it, as a widget does. What an agent wrote there can't reach out.
+    if scope.actor != "" && scope.caller.kind == .Agent && !is_saved_code(call, scope, thing_id)? { caps = [cap.clone() for cap in caps if cap.kind != "http.fetch" && cap.kind != "device.native"] }
     let grant = Grant { owner: thing_id.clone(), caps, only_lists }
     let logs: Vec<str> = []
     host.depth += 1
@@ -287,6 +289,12 @@ priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: E
             },
         },
     }
+}
+
+/// Whether what's about to run is the code that the Thing has now.
+priv fn is_saved_code(call: PendingCall, scope: Scope, thing_id: str) -> bool needs { PluginStore } fails { HostError } {
+    let .Some(thing) = PluginStore.thing(scope, thing_id)? else { return false }
+    text_part(part(thing, "config"), "code") == text_arg(call, "source")?
 }
 
 priv fn code_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {

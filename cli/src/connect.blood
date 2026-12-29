@@ -13,7 +13,7 @@ fn connect_google(a: Args) needs { Api, std.sys.Process, std.sys.Stdio } fails {
     }
     let url = text_at(page, "url")
     // `--open` hands this to another program, so it must be a web page and nothing else.
-    if !url.starts_with("https://") { fail Failure { message: "the server gave no Google sign-in link" } }
+    if !url.starts_with("https://") && !url.starts_with("http://") { fail Failure { message: "the server gave no Google sign-in link" } }
     say("Sign in to Google here:\n\n${url}\n")
     if a.has("open") { open_page(url)? }
 }

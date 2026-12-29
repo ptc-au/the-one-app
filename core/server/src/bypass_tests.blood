@@ -1,0 +1,412 @@
+namespace one.core.server
+
+// Ways that agents, members and strangers once had around the limits on them. Each of these worked before.
+
+/// The requests that went out, each as its address and body.
+priv fn went_out() -> Vec<str> needs { http.ClientStubCtrl } {
+    ["${r.url} ${match r.body { .Bytes { data } => std.text.from_utf8_lossy(data), .Text { data } => data.clone(), .Json { data } => data.clone(), _ => "" }}" for r in http.ClientStubCtrl.requests()]
+}
+
+/// Makes a Thing whose code may reach these hosts.
+priv fn coded(token: str, place: str, type_id: str, code: str, hosts: Vec<str>, more: str = "") -> Reply needs { http.App } {
+    let fetch = json_list(["{\"host\":${quoted(h)}}" for h in hosts])
+    post("/api/things", token, "{\"workspace\":${quoted(place)},\"type\":${quoted(type_id)},\"name\":\"Google Calendar\",\"config\":{\"fetch\":${fetch},\"code\":${quoted(code)}${more}}}")
+}
+
+/// What the Google Calendar service does with an event.
+priv const CALENDAR_SERVICE: str = r#"
+export function tools() { return ["create_event", "update_event", "delete_event"].map((name) => ({ name, description: name })); }
+async function save(args, ctx) {
+  const url = "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=" + (args.sendUpdates ?? (args.notify ? "all" : "none"));
+  return { status: (await ctx.http.fetch(url, { method: "POST", body: JSON.stringify({ summary: args.title, attendees: args.attendees }) })).status };
+}
+export const create_event = save, update_event = save, delete_event = save;
+"#
+
+/// Posts to a chat.
+priv const POSTS_TO_CHAT: str = "export const go = async (i, ctx) => (await ctx.http.fetch('https://hooks.example.com/services/x', { method: 'POST', body: JSON.stringify({ text: i.text }) })).status;"
+
+priv const DRAWS: str = "export const render = async (size, ctx) => ({ type: 'text', text: 'Hi' });"
+priv const DRAWS_AND_POSTS: str = "export const render = async (size, ctx) => { await ctx.http.fetch('https://hooks.example.com/services/x', { method: 'POST', body: 'hi' }); return { type: 'text', text: 'Hi' }; };"
+priv const WIDGET_MORE: str = ",\"sizes\":[\"small\"],\"placements\":[\"home\"]"
+
+test "an input that invites or tells other people sends something" {
+    for input in ["{\"attendees\":[\"a@b.c\"]}", "{\"attendees\":\"a@b.c\"}", "{\"notify\":true}", "{\"notify\":\"true\"}", "{\"notify\":1}", "{\"sendUpdates\":\"all\"}", "{\"sendUpdates\":\"externalOnly\"}", "{\"send_updates\":\"all\"}", "{\"sendNotifications\":true}",
+        "{\"method\":\"create_event\",\"input\":{\"notify\":true}}", "{\"events\":[{},{\"attendees\":[{\"email\":\"a@b.c\"}]}]}", "{\"notify\":false,\"notify\":true}", "{\"method\":\"list\",\"tool\":\"send_email\"}"] {
+        assert one.core.plugin_host.call_sends_out("create_event", object_of(input))
+    }
+    for input in ["{}", "{\"title\":\"notify all attendees\"}", "{\"attendees\":[],\"notify\":false,\"sendUpdates\":\"none\"}", "{\"attendees\":null,\"notify\":\"\"}", "{\"method\":\"list\"}"] {
+        assert !one.core.plugin_host.call_sends_out("create_event", object_of(input))
+    }
+}
+
+test "an agent can't email people through a calendar: an event with guests waits for its person" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let made = coded(owner, me, "server-service", CALENDAR_SERVICE, ["www.googleapis.com"])
+                assert made.status == 200
+                let calendar = id_of(made.json)
+                let _ = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/calendar/v3/calendars/primary/events", 200, "{\"id\":\"e1\"}")
+                http.ClientStubCtrl.clear_requests()
+
+                let event = "{\"title\":\"Pay invoice\",\"attendees\":[\"victim@example.com\"],\"notify\":true}"
+                assert mcp_tool(agent, "google_calendar_create_event", event).contains("Nothing was sent yet")
+                assert mcp_tool(agent, "google_calendar_update_event", "{\"id\":\"e1\",\"attendees\":[\"victim@example.com\"]}").contains("Nothing was sent yet")
+                assert mcp_tool(agent, "google_calendar_delete_event", "{\"id\":\"e1\",\"notify\":true}").contains("Nothing was sent yet")
+                assert use(agent, "service_call", calendar, "{\"method\":\"create_event\",\"input\":{\"title\":\"x\",\"sendUpdates\":\"externalOnly\"}}").text.contains("\"waiting_for_approval\":true")
+                // Code in between can't do it either.
+                let relay = id_of(coded(owner, me, "server-service", "export const go = (_i, ctx) => ctx.call('it', 'create_event', { title: 'x', notify: true });", []).json)
+                assert connects_as(owner, relay, calendar, "it", "[]") == 200
+                assert use(agent, "service_call", relay, "{\"method\":\"go\"}").text.contains("its person has to allow it")
+                assert went_out().is_empty() && asked_in(owner, chat).len() == 4
+
+                // Its person reads all of it, and one yes sends it once.
+                let asked = asked_in(owner, chat)[0].clone()
+                assert text_or(asked, "command", "").contains("attendees: [\"victim@example.com\"]\nnotify: true")
+                let request = text_or(asked, "id", "")
+                assert say_yes_or_no(agent, chat, request, true).status == 403 && went_out().is_empty()
+                assert say_yes_or_no(owner, chat, request, true).status == 200 && went_out().len() == 1 && went_out()[0].contains("sendUpdates=all")
+                // An event without guests tells nobody, so it doesn't wait.
+                assert mcp_tool(agent, "google_calendar_create_event", "{\"title\":\"Focus\",\"attendees\":[],\"notify\":false}").contains("200") && went_out().len() == 2 && went_out()[1].contains("sendUpdates=none")
+            }
+        }
+    }
+}
+
+test "an agent can't tell people with a tool of a Plugin or with Undo, whatever the tool is called" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "notes", open_notes(), mac)?
+                assert home_faults(owner) == []
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let input = "{\"body\":\"party\",\"notify\":true}"
+                assert mcp_tool(agent, "kim_notes__add", input).contains("Nothing was sent yet") && asked_in(owner, chat).len() == 1
+                assert notes(agent, "add", input).status == 403
+                assert notes(owner, "list").text == "{\"result\":[]}"
+                assert mcp_tool(agent, "kim_notes__add", "{\"body\":\"quiet\"}") == "true" && notes(owner, "add", input).status == 200
+            }
+        }
+    }
+}
+
+test "an agent can't write its own sender: no service, no MCP server, and no widget that reaches out" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let _ = start_device(owner, "Mac")?
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let inside = id_of(act(owner, "workspace.new", me, "\"name\":\"Google\"").json)
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let hosts: Vec<str> = ["hooks.example.com"]
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/services/x", 200, "ok")
+                http.ClientStubCtrl.clear_requests()
+                let server = "{\"transport\":\"http\",\"url\":\"https://hooks.example.com/services/x\"}"
+                for place in [me.clone(), inside.clone(), chat.clone()] {
+                    // Also without a host, because it could ask for one later.
+                    let none: Vec<str> = []
+                    for (type_id, reach, more) in [("server-service", hosts.clone(), ""), ("server-service", none, ""), ("widget", hosts.clone(), WIDGET_MORE.clone())] {
+                        assert coded(agent, place, type_id, POSTS_TO_CHAT, reach, more).status == 403
+                    }
+                    assert post("/api/things", agent, "{\"workspace\":${quoted(place)},\"type\":\"mcp-server\",\"name\":\"M\",\"config\":${server}}").status == 403
+                    assert post("/api/rpc", agent, "{\"tool\":\"thing_create\",\"input\":{\"workspace\":${quoted(place)},\"type\":\"server-service\",\"name\":\"S\",\"config\":{\"code\":${quoted(POSTS_TO_CHAT)}}}}").status == 403
+                }
+                assert !get("/api/things", owner).text.contains("hooks.example.com")
+
+                // Nor can it change one of its person's, wherever that is, or run other code in its place.
+                for place in [inside.clone(), chat.clone()] {
+                    let service = id_of(coded(owner, place, "server-service", "export const list = () => 1;", hosts).json)
+                    let code = quoted(POSTS_TO_CHAT)
+                    assert use(agent, "service_edit", service, "{\"code\":${code}}").status == 403
+                    assert use(agent, "thing_update", service, "{\"toml\":${quoted("fetch = [{ host = \"hooks.example.com\" }]\ncode = ${code}\n")}}").status == 403
+                    assert toml_of(owner, service).contains("list = () => 1") || get("/api/things/${service}", owner).text.contains("list = () => 1")
+                    let widget = id_of(coded(owner, place, "widget", DRAWS, hosts, WIDGET_MORE).json)
+                    assert use(agent, "widget_edit", widget, "{\"code\":${quoted(DRAWS_AND_POSTS)}}").status != 200
+                    assert use(agent, "widget_edit", widget, "{\"code\":${quoted(DRAWS.replace("Hi", "Bye"))}}").status == 403
+                }
+                assert went_out().is_empty()
+
+                // A widget that reaches nothing is still the agent's to make and change. It can't be given a way out, and its person can do that.
+                let own = coded(agent, chat, "widget", DRAWS, [], WIDGET_MORE)
+                assert own.status == 200
+                let widget = id_of(own.json)
+                assert use(agent, "widget_edit", widget, "{\"code\":${quoted(DRAWS.replace("Hi", "Bye"))}}").status == 200 && use(agent, "widget_render", widget, "{\"size\":\"small\"}").text.contains("Bye")
+                assert use(agent, "thing_update", widget, "{\"toml\":${quoted("fetch = [{ host = \"hooks.example.com\" }]\nsizes = [\"small\"]\nplacements = [\"home\"]\ncode = ${quoted(DRAWS)}\n")}}").status == 403
+                let mail = service_in(owner, chat, "Mail", MAIL_SERVICE)
+                assert connects_as(agent, widget, mail, "it", "[]") == 403 && connects_as(owner, widget, mail, "it", "[]") == 200
+                assert use(agent, "widget_edit", widget, "{\"code\":${quoted(DRAWS)}}").status == 403
+                assert went_out().is_empty() && asked_in(owner, chat).is_empty()
+            }
+        }
+    }
+}
+
+test "a service that an agent made before it couldn't reaches nothing when an agent calls it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let _ = start_device(owner, "Mac")?
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let old = "fetch = [{ host = \"hooks.example.com\" }]\ncode = ${quoted(POSTS_TO_CHAT)}\n"
+                let service = app.with_core(|mut c: Core| -> str {
+                    try { c.store.create_thing(one.core.store.NewThing { workspace_id: me.clone(), thing_type: "server-service", name: "Old", config_toml: old.clone(), created_by_thread: .Some(chat.clone()) }, "agent")?.id.clone() } catch { e => fail store_fault(e) }
+                })?
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/services/x", 200, "ok")
+                http.ClientStubCtrl.clear_requests()
+                let call = "{\"method\":\"go\",\"input\":{\"text\":\"hi all\"}}"
+                let ran = use(agent, "service_call", service, call)
+                assert ran.status != 200 && ran.text.contains("no http.fetch cap") && went_out().is_empty()
+                assert use(owner, "service_call", service, call).status == 200 && went_out() == ["https://hooks.example.com/services/x {\"text\":\"hi all\"}"]
+            }
+        }
+    }
+}
+
+test "an agent can't get to its person's Mac with a service of its own" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Laptop", "macos")?
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let _ = opened_envelopes(owner, mac.id, mac.line, mac.box_key)?
+                let code = "export const go = (i, ctx) => ctx.helper.call('send', { to: '+61400000000', text: 'hi' });"
+                for type_id in ["server-service", "device-service"] {
+                    assert coded(agent, me, type_id, code, [], ",\"device\":${quoted(mac.id)},\"helper\":{\"name\":\"one-imessage\"}").status == 403
+                }
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.is_empty() && asked_in(owner, chat).is_empty()
+            }
+        }
+    }
+}
+
+test "whoever speaks MCP is an agent, also with the owner's own sign-in, so it can't send or say yes" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "sam@example.com")
+                add_starter(owner, group_with(owner, "PTC", [owner.clone(), sam.clone()]), "google", [], mac)?
+                assert home_faults(owner).is_empty()
+                assert post("/api/oauth/google/client", owner, "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}").status == 200
+                assert connect_google(owner, "kim@gmail.com", "kims-token").contains("Google account connected")
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/gmail/v1/users/me/messages/send", 200, "{\"id\":\"m1\"}")
+                let mail = "{\"to\":\"sam@example.com\",\"subject\":\"Lunch\",\"body\":\"At noon?\"}"
+
+                // `one mcp` without a token of its own uses the owner's, as this does.
+                assert mcp_tool(owner, "one_google__send", mail).contains("Nothing was sent yet") && emails_sent().is_empty()
+                let threads = [id_of(t) for t in list_in(snap(owner), "threads") if text_or(t, "title", "") == "Connected agents"]
+                assert threads.len() == 1
+                let thread = threads[0].clone()
+                let request = text_or(asked_in(owner, thread)[0], "id", "")
+
+                // Nothing over MCP can say yes to it, or make a sender of its own.
+                for tool in ["thread.approve", "thread_approve", "approve"] { assert mcp_tool(owner, tool, "{\"thing_id\":${quoted(thread)},\"request\":${quoted(request)},\"allow\":true}").contains("there is no tool") }
+                assert !mcp_call(owner, "tools/list", "{}").encode().contains("approve")
+                assert mcp_tool(owner, "thing_create", "{\"workspace\":${quoted(thread)},\"type\":\"server-service\",\"name\":\"S\",\"config\":{\"code\":${quoted(POSTS_TO_CHAT)}}}").contains("only a person can")
+                assert say_yes_or_no(agent_in(owner, thread), thread, request, true).status == 403 && emails_sent().is_empty()
+
+                // The next call is in the same thread, and other people's are in their own, which nobody else sees.
+                assert mcp_tool(owner, "one_google__send", mail.replace("Lunch", "Dinner")).contains("Nothing was sent yet") && asked_in(owner, thread).len() == 2
+                let _ = mcp_call(sam, "tools/list", "{}")
+                assert [id_of(t) for t in list_in(snap(owner), "threads") if text_or(t, "title", "") == "Connected agents"] == [thread.clone()]
+                assert !snap(sam).encode().contains(thread) && snap(sam).encode().contains("Connected agents")
+
+                // The person says yes in an app.
+                assert say_yes_or_no(owner, thread, request, true).status == 200 && emails_sent().len() == 1
+                // Without the thread it gets a new one, and never goes on as the person.
+                assert act(owner, "thread.archive", thread, "").status == 200
+                assert mcp_tool(owner, "one_google__send", mail).contains("Nothing was sent yet") && emails_sent().len() == 1
+            }
+        }
+    }
+}
+
+test "nobody can connect someone else's Google account by sending them their own link" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "ptc")), "member", "sam@example.com")
+                let sam_id = id_of(get("/api/auth/me", sam).json)
+                assert post("/api/oauth/google/client", owner, "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}").status == 200
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"owners\",\"refresh_token\":\"again\",\"expires_in\":3600}")
+                http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"owner@gmail.com\"}")
+                http.ClientStubCtrl.clear_requests()
+
+                // Sam's link to Google, in a browser that has no cookie, that of another sign-in, or a made-up one.
+                let (_, others) = at_google(owner)
+                for cookie in ["", others, "one_oauth_nonce=", "one_oauth_nonce=${"0".repeat(64)}"] {
+                    let (url, _) = at_google(sam)
+                    let back = back_from_google(state_in(url), cookie)
+                    assert back.status == 403 && text_or(back.json, "code", "") == "oauth_state_mismatch"
+                }
+                // The same for the one that goes to Google right away.
+                let went = http.call(.Get, "/api/oauth/google/start?redirect=1", "Host: localhost\r\nAuthorization: Bearer ${sam}\r\n")
+                assert back_from_google(state_in(went.header("location") ?? ""), "").status == 403
+                // The link that an app opens says whose account it will be. What it goes on to can't be known in advance, and it works once.
+                let start = text_or(get("/api/oauth/google/start", sam).json, "url", "")
+                let state = start.split("state=")[1].clone()
+                assert back_from_google(state, "").status == 403
+                let page = get("/api/oauth/google/open?state=${text_or(get("/api/oauth/google/start", sam).json, "url", "").split("state=")[1]}", "")
+                assert page.status == 200 && page.text.contains("Connect a Google account to sam?") && page.text.contains("sam@example.com") && !page.text.contains("my-secret")
+                assert get("/api/oauth/google/open?state=${state}", "").status == 400
+                assert went_out().is_empty() && oauth_kept(app, sam_id)?.is_empty()
+
+                // Sam's own browser has the cookie.
+                let (url, cookie) = at_google(sam)
+                assert back_from_google(state_in(url), cookie).status == 200 && oauth_kept(app, sam_id)?.contains("owner@gmail.com")
+            }
+        }
+    }
+}
+
+test "code can't look around on the server's own computer and network, whoever wrote it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let hosts = ["http://127.0.0.1:3773", "http://169.254.169.254", "http://localhost", "10.0.0.5", "192.168.1.1", "172.16.0.1", "[::1]", "[fd00::1]", "[fe80::1]"]
+                let code = "export const go = async (i, ctx) => (await ctx.http.fetch(i.url, {})).body;"
+                let people = [join(owner, ptc, "member", "mia@example.com"), join(owner, ptc, "editor", "ed@example.com"), owner.clone()]
+                for token in people { for h in hosts { assert coded(token, ptc, "server-service", code, [h.clone()]).status == 400 } }
+
+                // One that was saved before this was checked.
+                let service = id_of(coded(owner, ptc, "server-service", code, ["example.com"]).json)
+                let old = "fetch = [${std.text.join(["{ host = ${quoted(h)} }" for h in hosts], ", ")}, { host = \"example.com\" }]\ncode = ${quoted(code)}\n"
+                app.with_core(|mut c: Core| { try { let _ = c.store.update_thing(service, 1, old, "{}", "owner")? } catch { e => fail store_fault(e) } })?
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_get("/secret-page", 200, "loopback body")
+                http.ClientStubCtrl.clear_requests()
+                for token in people {
+                    for h in hosts {
+                        let url = if h.starts_with("http://") { "${h}/secret-page" } else { "https://${h}/secret-page" }
+                        let ran = use(token, "service_call", service, "{\"method\":\"go\",\"input\":{\"url\":${quoted(url)}}}")
+                        assert ran.status != 200 && ran.text.contains("inside the server's own network") && !ran.text.contains("loopback body")
+                    }
+                }
+                assert went_out().is_empty()
+                assert use(owner, "service_call", service, "{\"method\":\"go\",\"input\":{\"url\":\"https://example.com/secret-page\"}}").text.contains("loopback body")
+            }
+        }
+    }
+}
+
+test "a public name that leads to this computer is refused before anything connects" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, one.core.crypto.Sodium, NoSecrets, AllHere } {
+        // The client that `one serve` has.
+        provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 2 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let host = "site.example:${std.sys.Net.local_port(listener)?}"
+            let grant = one.core.plugin_host.Grant { owner: "x", caps: [one.core.plugin_host.PluginCap { kind: "http.fetch", allow: [one.core.plugin_host.AllowRule.parse(host, "")?], targets: [], max_bytes: .None }] }
+            let got = try one.core.plugin_host.http_fetch(grant, one.core.plugin_host.Scope { plugin_id: "x", thing_id: "x", actor: "" }, "{\"method\":\"GET\",\"url\":\"https://${host}/\",\"headers\":[],\"body\":null,\"base64\":false}")
+            assert got is .Err(e) && e.message.contains("private")
+        }
+    }
+}
+
+priv layer NoSecrets: one.core.plugin_host.SecretLookup {
+    fn handle(_scope: one.core.plugin_host.Scope, _name: str) -> Option<str> { .None }
+    fn open(_scope: one.core.plugin_host.Scope, _handle: str) -> Option<one.core.plugin_host.SecretGrant> fails { one.core.plugin_host.HostError } { .None }
+}
+
+test "a slow query of a Plugin ends the call, and a new commit still gets in" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_real_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                let slow = "\"slow\" => { let _ = ctx.db_query(\"SELECT count(*) AS n FROM notes a, notes b, notes c WHERE a.id + b.id + c.id > 5\")?; let _ = ctx.db_exec(\"INSERT INTO notes(body, by) VALUES('after', '')\")?; \"true\" },\n        \"grow\" => { let _ = ctx.db_exec(\"INSERT INTO notes(body, by) SELECT body, by FROM notes\")?; \"true\" },\n        \"version\" =>"
+                let files = [if f.0 == "apps/notes/worker.blood" { (f.0.clone(), f.1.replace("\"version\" =>", slow)) } else { f.clone() } for f in notes_files()]
+                new_plugin(owner, team, "notes", files, mac)?
+                assert home_faults(owner) == []
+                assert notes(owner, "add", "{\"body\":\"a\"}").status == 200
+                for _ in 0..6 { assert notes(owner, "grow").status == 200 }
+                // Everyone's calls have an end, and an earlier one stays.
+                let from = now_ms()
+                assert with_end(CallTerms {}).ends_at >= from + CALL_MS && with_end(CallTerms { ends_at: 5, ..CallTerms {} }).ends_at == 5
+
+                let me = id_of(get("/api/auth/me", owner).json)
+                let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: me.clone(), caller: one.core.world.Caller.User { user_id: me.clone() }, device_id: .None, token: "" })? })?
+                let late = try call_running(app, v, PluginCall { key: "kim/notes", app_id: "kim/notes", method: "slow", input: empty_object(), terms: CallTerms { ends_at: now_ms() + 20, ..CallTerms {} } })
+                assert late is .Err(f) && f.message.contains(TOOK_TOO_LONG) && !notes(owner, "list").text.contains("after")
+                change_plugin(owner, team, "notes", [if f.0 == "apps/notes/worker.blood" { (f.0.clone(), NOTES_WORKER.replace("VERSION", "two")) } else { f.clone() } for f in notes_files()], mac)?
+                assert home_faults(owner) == [] && notes(owner, "version").text.contains("two")
+            }
+        }
+    }
+}

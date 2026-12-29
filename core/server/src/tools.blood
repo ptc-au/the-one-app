@@ -33,7 +33,7 @@ priv struct CoreTool { name: str, description: str, properties: str, needed: str
 priv const CORE_TOOLS: [CoreTool; 10] = [
     CoreTool { name: "workspace_list", description: "List the workspaces you can see.", properties: "", needed: "" },
     CoreTool {
-        name: "workspace_create", description: "Make a workspace inside `parent`. A person can leave that out to make a Space at the top, which is theirs alone unless `private` is false.",
+        name: "workspace_create", description: "Make a workspace inside `parent`. A person can leave that out to make a Group at the top, which is theirs alone unless `private` is false.",
         properties: "\"parent\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"private\":{\"type\":\"boolean\"}", needed: "\"name\"",
     },
     CoreTool {
@@ -180,7 +180,7 @@ priv fn call_plugin_tool(app: AppServer, caller: one.core.world.Caller, t: Catal
     let has_groups = !t.group_field.is_empty()
     let group = if has_groups { maybe_text_at(input, t.group_field)? ?? fail bad_request("specify '${t.group_field}' because this Plugin is in more than one Group") } else { "" }
     let call = PluginCall { key: t.plugin.clone(), group, worker: t.worker.clone(), method: t.own_name.clone(), input: if has_groups { without(input, t.group_field) } else { input.clone() } }
-    if t.needs_approval && caller is .Agent { thread_id, .. } { return hold_plugin_call(app, v, thread_id, t.title, call)? }
+    if (t.needs_approval || one.core.plugin_host.call_sends_out(t.own_name, call.input)) && caller is .Agent { thread_id, .. } { return hold_plugin_call(app, v, thread_id, t.title, call)? }
     let json = call_in_plugin(app, v, call)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${t.own_name}", t.plugin)? })?
     json

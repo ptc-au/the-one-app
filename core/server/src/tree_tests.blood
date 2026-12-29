@@ -299,7 +299,8 @@ test "the host sends a secret exactly where url_allowed says it may go" {
                     for path in paths {
                         let url = "${scheme}://${host}${path}"
                         let got = try one.core.plugin_host.http_fetch(grant, scope, "{\"method\":\"GET\",\"url\":${quoted(url)},\"headers\":[{\"name\":\"x-key\",\"value\":\"__secret_0123456789abcdef_1__\"}],\"body\":null,\"base64\":false}")
-                        assert got is .Ok(_) == one.core.crypto.url_allowed(url, rules)
+                        // Nothing goes into the server's own network, whatever a rule says.
+                        assert got is .Ok(_) == (one.core.crypto.url_allowed(url, rules) && !one.core.plugin_host.is_inside(host))
                         if got is .Ok(_) { sent += 1 } else { kept += 1 }
                     }
                 }
@@ -431,7 +432,7 @@ test "a Space at the top can be deleted, but not the last one" {
             provide { Routes(move app.core.share()) } {
                 for name in ["ptc", "family"] { assert act(owner, "workspace.delete", workspace_named(owner, name), "").status == 200 }
                 let last = act(owner, "workspace.delete", workspace_named(owner, "Kim"), "")
-                assert last.status == 400 && last.text.contains("you can't delete your last Space")
+                assert last.status == 400 && last.text.contains("you can't delete your last Group")
 
                 let trips = new_space(owner, "", "Trips", false)
                 let japan = new_space(owner, trips, "Japan", false)

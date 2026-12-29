@@ -138,7 +138,7 @@ test "only the agent of a channel's session has its tools, and only for its own 
                 // An agent that no channel started has none of them, also in the channel's thread.
                 let plain = agent_in(owner, ch.id)
                 assert !tools_seen(plain).contains("channel_post") && over_mcp(plain, "channel_post", "{\"text\":\"x\"}").contains("a newer session took over")
-                assert over_mcp(owner, "channel_post", "{\"channel_id\":${quoted(ch.id)},\"text\":\"x\"}").contains("only the agent of a channel")
+                assert over_mcp(owner, "channel_post", "{\"channel_id\":${quoted(ch.id)},\"text\":\"x\"}").contains("\"isError\":true") && !timeline(owner, ch.id).contains("post: x")
                 assert over_mcp(ch.agent, "channel_post", "{\"channel_id\":${quoted(other.id)},\"text\":\"x\"}").contains("another agent's channel")
                 for (tool, input, why) in [
                     ("channel_post", "{\"text\":\" \"}", "nothing to post"), ("channel_status", "{}", "must be a list"), ("channel_signin", "{\"site\":\"javascript:alert(1)\",\"reason\":\"x\"}", "https:// address"),

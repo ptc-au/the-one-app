@@ -654,6 +654,7 @@ priv fn undo_with_plugin(app: AppServer, who: Who, payload: std.json.Value) -> s
     }
     // An agent picks what Undo runs, and whoever presses it only reads the agent's summary.
     if is_screen_event(tool) { fail forbidden("Undo can only run a tool, not press something on a screen") }
-    if one.core.plugin_host.sends_out(tool) || (now is .Some(r) && Revision.needs_approval(r, tool)) { fail forbidden("Undo can't send anything to other people") }
-    call_in_plugin(app, v, PluginCall { key, group, app_id: text_or(payload, "app", key), method: tool, input: object_of(raw_at(payload, "input", "{}")) })?
+    let input = object_of(raw_at(payload, "input", "{}"))
+    if one.core.plugin_host.call_sends_out(tool, input) || (now is .Some(r) && Revision.needs_approval(r, tool, input)) { fail forbidden("Undo can't send anything to other people") }
+    call_in_plugin(app, v, PluginCall { key, group, app_id: text_or(payload, "app", key), method: tool, input })?
 }

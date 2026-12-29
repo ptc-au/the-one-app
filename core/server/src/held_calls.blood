@@ -5,7 +5,7 @@ namespace one.core.server
 // The call of an agent to such a tool doesn't run. Core keeps it as it was written, and the person gets it among the other questions of
 // that thread, with everything that it would send. Their yes runs exactly what they read, once. Nobody else can answer, and least of
 // all the agent. `call_running` refuses any other way for an agent to get to such a tool of a Plugin, and `call_thing_as` in the plugin
-// host does so for a Thing. Which tools those are is up to `one.core.plugin_host.sends_out`.
+// host does so for a Thing. Which tools those are is up to `one.core.plugin_host.call_sends_out`.
 
 /// The `code` when an agent calls something that needs a person's yes.
 priv const NEEDS_APPROVAL: str = "needs_approval"
@@ -31,8 +31,8 @@ priv struct HeldCall {
     at: i64 = 0,
 }
 
-/// Whether an agent needs a person's yes for each call of a tool.
-pub fn Revision.needs_approval(r: Revision, tool: str) -> bool { one.core.plugin_host.sends_out(tool) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
+/// Whether an agent needs a person's yes for this call of a tool.
+pub fn Revision.needs_approval(r: Revision, tool: str, input: std.json.Value) -> bool { one.core.plugin_host.call_sends_out(tool, input) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
 
 priv fn is_held(request: str) -> bool { request.starts_with(HELD) }
 priv fn held_owner(thread_id: str) -> str { "held:${thread_id}" }

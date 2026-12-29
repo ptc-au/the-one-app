@@ -81,8 +81,9 @@ test "each group has its own data of the same Plugin, and an agent gets the tool
                 // What isn't in `tools()` isn't a tool.
                 assert mcp_tool(agent, "kim_notes__do", "{\"sql\":\"DELETE FROM notes\"}").contains("there is no tool")
                 // Someone outside the groups gets none of it, also when they know the name.
-                assert !post("/mcp", zoe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").text.contains("kim_notes__") && mcp_tool(zoe, "kim_notes__list").contains("there is no tool")
-                assert !mcp_call(sam, "tools/list", "{}").encode().contains("\"enum\":[\"PTC\"") && mcp_tool(sam, "kim_notes__list").contains("budget") && !mcp_tool(sam, "kim_notes__list").contains("eggs")
+                let (zoes, sams) = (own_agent(zoe).0, own_agent(sam).0)
+                assert !post("/mcp", zoes, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").text.contains("kim_notes__") && mcp_tool(zoes, "kim_notes__list").contains("there is no tool")
+                assert !mcp_call(sams, "tools/list", "{}").encode().contains("\"enum\":[\"PTC\"") && mcp_tool(sams, "kim_notes__list").contains("budget") && !mcp_tool(sams, "kim_notes__list").contains("eggs")
             }
         }
     }
@@ -128,13 +129,31 @@ test "data from before each group had its own goes to the group whose it was" {
     }
 }
 
-/// Connects a Google account the way a browser does, and gives the page that it ends on.
+/// Starts connecting a Google account the way an app does, and opens the page for it in a browser. Gives the address at Google that the
+/// page goes to, and the cookie that this browser has from then on.
+priv fn at_google(token: str, more: str = "", host: str = "localhost") -> (str, str) needs { http.App } {
+    let start = http.call(.Get, "/api/oauth/google/start${more}", "Host: ${host}\r\nAuthorization: Bearer ${token}\r\n")
+    let page = http.call(.Get, "/api/oauth/${text_or(object_of(body_text(start)), "url", "").split("/api/oauth/")[1]}", "Host: ${host}\r\n")
+    assert page.status == 200
+    (body_text(page).split("href=\"")[1].split("\"")[0].replace("&amp;", "&"), (page.header("set-cookie") ?? "").split(";")[0].clone())
+}
+
+priv fn state_in(url: str) -> str { url.split("&state=")[1].split("&")[0].clone() }
+
+/// The browser with `cookie` coming back from Google.
+priv fn back_from_google(state: str, cookie: str, host: str = "localhost") -> Reply needs { http.App } {
+    let res = http.call(.Get, "/api/oauth/google/callback?code=x&state=${state}", "Host: ${host}\r\n${if cookie.is_empty() { "" } else { "Cookie: ${cookie}\r\n" }}")
+    let said = body_text(res)
+    Reply { status: res.status, json: object_of(said), text: said }
+}
+
+/// Connects a Google account the way an app and a browser do, and gives the page that it ends on.
 priv fn connect_google(token: str, email: str, access_token: str) -> str needs { http.App, http.ClientStubCtrl } {
-    let state = text_or(get("/api/oauth/google/start", token).json, "url", "").split("&state=")[1].split("&")[0].clone()
+    let (url, cookie) = at_google(token)
     http.ClientStubCtrl.clear_routes()
     http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":${quoted(access_token)},\"refresh_token\":\"again-${access_token}\",\"expires_in\":3600}")
     http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":${quoted(email)}}")
-    get("/api/oauth/google/callback?code=x&state=${state}", "").text
+    back_from_google(state_in(url), cookie).text
 }
 
 priv fn gmail_widget(token: str) -> Reply needs { http.App, http.ClientStubCtrl } {
@@ -179,7 +198,7 @@ test "each person's Google account is only theirs, from connecting it to the Gma
 
                 // Before anyone connects, it says what to do.
                 // It asks for what the Plugin declares, and to know which account it is.
-                let asked = text_or(get("/api/oauth/google/start", owner).json, "url", "").split("&scope=")[1].split("&")[0].clone()
+                let asked = at_google(owner).0.split("&scope=")[1].split("&")[0].clone()
                 assert asked == "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events%20openid%20email"
                 let first = gmail_widget(owner)
                 assert first.status == 400 && text_or(first.json, "fix", "") == "connect_google" && text_or(first.json, "error", "") == "Connect your Google account in Settings"

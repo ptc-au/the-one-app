@@ -429,9 +429,15 @@ priv struct CallTerms {
     is_automation: bool = false,
     /// Whether a person said yes to exactly this call of their agent.
     is_approved: bool = false,
-    /// When it has to be done, in milliseconds since 1970, or 0. The code gets nothing more from Core after that.
+    /// When it has to be done, in milliseconds since 1970, or 0 for `CALL_MS` from now. The code gets nothing more from Core after that.
     ends_at: i64 = 0,
 }
+
+/// How long the code of a Plugin gets for a person or an agent. It's longer than one `http.fetch` may take, so there's time left to save
+/// what that did. A new commit waits for the calls of the old one, so none of them can go on for ever.
+priv const CALL_MS: i64 = 30_000
+
+priv fn with_end(t: CallTerms) -> CallTerms needs { std.sys.Clock } { if t.ends_at == 0 { CallTerms { ends_at: now_ms() + CALL_MS, ..t.clone() } } else { t.clone() } }
 
 /// The signed pin of a Plugin in one of the groups of `v`. Each group has its own data, so without a `group` this fails when more
 /// than one of them has the Plugin.
@@ -466,6 +472,7 @@ priv fn view_of(v: Viewer, now: Revision) -> one.core.federation.FederatedView {
 /// waiting for a new commit of that Plugin would never end.
 priv fn call_running(app: AppServer, v: Viewer, call: PluginCall) -> str needs { Hosted } fails { Fault } {
     let PluginCall { key, app_id, widget_id, method, terms, .. } = call.clone()
+    terms = with_end(terms)
     let pin = pin_in(v, key, call.group)?
     let run_key = run_key_of(pin)
     let engine = engine_of(app.core)
@@ -517,7 +524,7 @@ priv fn is_screen_event(method: str) -> bool { method == "ui_open" || method == 
 
 /// Runs `method` of the code of an app or a widget, for `v`.
 priv fn AppServer.run_tool(app: AppServer, tools: Option<one.core.wasm_host.Module>, v: Viewer, group_id: str, now: Revision, method: str, input_json: str, terms: CallTerms) -> str needs { Hosted } fails { Fault } {
-    if v.who.caller is .Agent && !terms.is_approved && Revision.needs_approval(now, method) { fail Fault { status: 403, message: "'${method}' of ${plugin_key_of(now.pin)} needs a person's yes for each call, and this one has none", code: NEEDS_APPROVAL } }
+    if v.who.caller is .Agent && !terms.is_approved && Revision.needs_approval(now, method, object_of(input_json)) { fail Fault { status: 403, message: "'${method}' of ${plugin_key_of(now.pin)} needs a person's yes for each call, and this one has none", code: NEEDS_APPROVAL } }
     let .Some(module) = tools else { fail not_found("nothing runs for '${method}' in ${plugin_key_of(now.pin)}") }
     // Members can change what's in a Plugin, and what only admins may do is up to its code.
     // An agent has the id of its thread, so that what it does isn't taken for what its person did.
@@ -643,7 +650,7 @@ priv fn public_app(app: AppServer, req: http.Request) -> http.Response needs { H
     let query = [("${quoted(p.0)}:${quoted(p.1)}") for p in query_pairs(req)]
     let headers = ["${quoted(h.0)}:${quoted(h.1)}" for h in page_request_headers(req)]
     let ask = "{\"method\":\"GET\",\"path\":${quoted(path)},\"query\":{${std.text.join(query, ",")}},\"headers\":{${std.text.join(headers, ",")}},\"body\":\"\",\"actor\":{\"id\":\"\",\"kind\":\"public\",\"user\":\"\",\"name\":\"\",\"role\":\"viewer\",\"thread_id\":\"\"}}"
-    let answer = object_of(app.run_worker(module, group_id, now, "http", ask, .None, CallTerms {})?)
+    let answer = object_of(app.run_worker(module, group_id, now, "http", ask, .None, with_end(CallTerms {}))?)
     let status = int_at(answer, "status") ?? 200
     if status < 200 || status > 599 { fail Fault { status: 502, message: "the page answered with a status that doesn't exist" } }
     // Sandboxed like a Thing's page, so it can't act as this site.

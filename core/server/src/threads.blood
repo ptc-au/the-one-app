@@ -90,9 +90,12 @@ priv const DEVICE_SETTINGS: [str; 12] = ["device", "helper", "lists", "command",
 priv const REACH_SETTINGS: [str; 2] = ["url", "auth"]
 
 /// Whether Things with this `config_schema` belong to a device.
-priv fn has_device(config_schema_json: str) -> bool {
+priv fn has_device(config_schema_json: str) -> bool { has_setting(config_schema_json, "device") }
+
+/// Whether a `config_schema` has a field called `key`.
+priv fn has_setting(config_schema_json: str, key: str) -> bool {
     let .Some(fields) = object_of(config_schema_json).get_first_view("properties") else { return false }
-    fields.get_first_view("device").is_some()
+    fields.get_first_view(key).is_some()
 }
 
 /// One of `DEVICE_SETTINGS` as JSON, where all ways to leave it out are `null`. A `transport` only runs something as `stdio`.

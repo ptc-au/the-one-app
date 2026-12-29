@@ -115,6 +115,8 @@ test "a widget reads the calendar of the Mac of whoever looks" {
                 let file = "Device { name: \"Laptop\", signing_key: ${quoted(mac.key.public_hex())}, encryption_key: ${quoted(mac.box_key.public_hex())}, role: .None, capabilities: [SHARES], allowed_paths: [] }"
                 assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"terminal\""))], linux)? && calendar_of(owner).contains("Laptop doesn't share Apple Calendar")
                 assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"one-apple-calendar\", \"one-apple-reminders\", \"one-apple-contacts\", \"one-imessage\""))], linux)?
+                // Its thread is there from the first time on.
+                assert tools_seen(owner).contains("one_apple__imessage_chats")
                 mac
             }
         }

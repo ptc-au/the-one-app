@@ -13,7 +13,7 @@ priv fn answer_connection(app: AppServer, call: WorkerCall, connection: str, too
         if h.name != connection { continue }
         if !h.methods.contains(tool) { fail not_found("${PLUGIN_FILE_NAME} doesn't name '${tool}' in the methods of '${connection}'") }
         // A tool with another name could do the same, so what leaves the Mac is checked here too.
-        if v.who.caller is .Agent && !call.terms.is_approved && one.core.plugin_host.sends_out(tool) { fail Fault { status: 403, message: "this sends something to other people, so ${call.key} has to mark its tool with \"needs_approval\": true", code: NEEDS_APPROVAL } }
+        if v.who.caller is .Agent && !call.terms.is_approved && one.core.plugin_host.call_sends_out(tool, input) { fail Fault { status: 403, message: "this sends something to other people, so ${call.key} has to mark its tool with \"needs_approval\": true", code: NEEDS_APPROVAL } }
         return call_mac_helper(app, call, v, connection, h.title, tool, input)?
     }
     fail not_found("${call.key} has no connection '${connection}'. ${PLUGIN_FILE_NAME} has to name it")
@@ -126,15 +126,15 @@ priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: st
             if call.terms.is_automation { fail conflict("an automation can't run another automation") }
             // It would wait for itself when a new commit of it is put in.
             if a.item.action.starts_with("${call.key}:") { fail conflict("${call.key} can't run its own tools as an automation") }
-            run_automation(app, v, a, empty_object())?
+            run_automation(app, v, a, empty_object(), call.terms.ends_at)?
         },
         _ => fail not_found("'${AUTOMATIONS}' has list, pause, resume and run_now, not '${tool}'"),
     }
 }
 
-/// Runs the tool that an automation names, as `v`, and keeps how it went.
-priv fn run_automation(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
-    let done = try call_action(app, v, a, input)
+/// Runs the tool that an automation names, as `v` and until `ends_at`, and keeps how it went.
+priv fn run_automation(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value, ends_at: i64) -> str needs { Hosted } fails { Fault } {
+    let done = try call_action(app, v, a, input, ends_at)
     app.with_core(|mut c: Core| {
         c.keep_automation_run(a, match done { .Ok(_) => "", .Err(f) => f.message.clone() })?
         c.audit(v.who.caller, "automation.run", a.id)?
@@ -143,9 +143,9 @@ priv fn run_automation(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.
     done?
 }
 
-priv fn call_action(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+priv fn call_action(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value, ends_at: i64) -> str needs { Hosted } fails { Fault } {
     let at = std.text.split_once(a.item.action, ":") catch { _ => fail bad_request("the action of '${a.item.name}' must be a Plugin and one of its tools, written `<owner>/<repo>:<tool>`") }
-    call_running(app, v, PluginCall { key: at.before.clone(), group: a.source.group.clone(), app_id: at.before.clone(), method: at.after.clone(), input: input.clone(), terms: CallTerms { is_automation: true, ends_at: now_ms() + AUTOMATION_MS, ..CallTerms {} } })?
+    call_running(app, v, PluginCall { key: at.before.clone(), group: a.source.group.clone(), app_id: at.before.clone(), method: at.after.clone(), input: input.clone(), terms: CallTerms { is_automation: true, ends_at, ..CallTerms {} } })?
 }
 
 pub fn Core.keep_automation_run(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, wrong: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
@@ -156,7 +156,7 @@ pub fn Core.keep_automation_run(mut c: Core, a: one.core.plugins.Owned<one.core.
     c.keep_automation_state(a, s)?
 }
 
-/// How long an automation gets. One that takes longer fails, and its worker goes on with the next.
+/// How long an automation gets when nobody waits for it. One that takes longer fails, and its worker goes on with the next.
 priv const AUTOMATION_MS: i64 = 60_000
 /// How many automations run at once.
 priv const AUTOMATION_WORKERS: u64 = 4
@@ -188,7 +188,7 @@ priv fn run_next_automation(app: AppServer) -> bool needs { Hosted, std.sys.Stdi
     let key = state_key(run.automation)
     defer engine.end_run(key)
     // How it went is kept with the automation, where people see it.
-    if (try run_automation(app, run.due.viewer, run.automation, run.due.input)) is .Err(f) { std.sys.Stdio.eprintln("automation ${key}: ${f.message}") }
+    if (try run_automation(app, run.due.viewer, run.automation, run.due.input, now_ms() + AUTOMATION_MS)) is .Err(f) { std.sys.Stdio.eprintln("automation ${key}: ${f.message}") }
     true
 }
 

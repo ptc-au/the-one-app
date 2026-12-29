@@ -278,7 +278,7 @@ test "no tool's schema can make Claude refuse the list" {
                 app.with_core(|mut c: Core| {
                     c.sync_tools(.Server, object_of("{\"thing_id\":${quoted(note)},\"method\":\"render\",\"tools\":[{\"name\":\"odd\",\"permission\":\"viewer\",\"input_schema\":{\"properties\":${nested},${choices}}}]}"))?
                 })?
-                let tools = object_of(raw_at(post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").json, "result", "{}"))
+                let tools = object_of(raw_at(post("/mcp", own_agent(owner).0, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").json, "result", "{}"))
                 let odd = object_of(raw_at(find(tools, "tools", "name", "welcome_odd"), "inputSchema", "{}"))
                 // What's inside a field stays.
                 assert raw_at(odd, "properties", "") == nested
