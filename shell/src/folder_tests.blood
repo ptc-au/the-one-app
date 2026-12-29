@@ -8,7 +8,7 @@ fn at_y(a: App, id: ui.Id) -> f32 { (place_of(a, id) ?? ui.Rect { x: 0.0, y: -1.
 test "the page of a computer lets it in, right under its fingerprint" {
     let a = live_app()
     send(mut a, .OpenThing { id: "mac-studio" })
-    let ask = device_in(a).child("ask")
+    let ask = device_in(a).child("ask").child("in")
     let r = places(a, [ask.child("f"), ask.child("go").child("yes"), device_in(a).child("ends").child("revoke")], draw_main)
     assert r[0].y > 0.0 && r[1].y > r[0].y && r[1].y - r[0].y < 60.0 && r[2].h < 0.0
     provide { ui.WindowHost } { host_press(mut a, ask.child("go").child("yes")) }
@@ -22,13 +22,13 @@ test "revoking a computer asks first, says that it is for good, and has no undo"
     for (id, button) in [("mac-studio", "Decline"), ("linux-box", "Revoke")] {
         let a = live_app()
         send(mut a, .OpenThing { id: id.clone() })
-        provide { ui.WindowHost } { host_press(mut a, if button == "Decline" { device_in(a).child("ask").child("go").child("no") } else { device_in(a).child("ends").child("revoke") }) }
+        provide { ui.WindowHost } { host_press(mut a, if button == "Decline" { device_in(a).child("ask").child("in").child("go").child("no") } else { device_in(a).child("ends").child("revoke") }) }
         assert sent(a).is_empty() && a.question is .Some(q) && q.yes == button && q.body.contains("can't be undone")
         send(mut a, .Confirm)
         assert sent(a) == "{\"action\":\"grant.revoke\",\"id\":\"$id\"}\n" && a.undo is .None
         a.world.pretend(node("{\"action\":\"grant.revoke\",\"id\":\"$id\"}"), NOW)
         a.settle()
-        assert a.world.thing_ix(id) is .None && a.areas[a.at].owner != id
+        assert a.world.thing_ix(id) is .None && a.areas[a.at].current() == .Some(ViewRef.Settings) && outline_of(a).contains("Devices")
     }
     // Archiving is another word for it here.
     let a = live_app()
@@ -50,7 +50,7 @@ test "a folder of a computer is added on its page, and only taken away on that c
     a.answered("device.allow_folder", "linux-box", "", "")
     assert a.new_folder.path.is_empty() && a.new_folder.problem.is_empty()
     let first = (a.world.things[a.world.thing_ix("linux-box") ?? 0].machine ?? machine()).folders[0].clone()
-    let x = device_in(a).child("folder-$first").child("x")
+    let x = device_in(a).child("all-folders").child("folder-$first").child("x")
     assert place_of(a, x) is .Some(_)
     a.todo = []
     provide { ui.WindowHost } { host_press(mut a, x) }
@@ -74,7 +74,7 @@ test "a computer is connected with a command, and its page opens once it asks" {
     assert a.connecting
     a.world.things.push(Thing { machine: .Some(Machine { status: "pending", ..machine() }), ..computer("new-box", "New Box") })
     a.settle()
-    assert !a.connecting && a.areas[a.at].owner == "new-box"
+    assert !a.connecting && a.is_on_device("new-box")
 }
 
 test "while the only computer waits, an empty chat goes to it" {
@@ -87,7 +87,7 @@ test "while the only computer waits, an empty chat goes to it" {
     a.settle()
     assert !a.world.has_computer() && a.to_connect() is .Some((label, _)) && label == "Approve device"
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["mid", "welcome", "connect"])) }
-    assert a.areas[a.at].owner == "mac-studio"
+    assert a.is_on_device("mac-studio")
     no_computers(mut a)
     assert a.to_connect() is .Some((label, _)) && label == "Connect a computer"
 }

@@ -69,9 +69,10 @@ fn is_menu_click(ev: ui.InputEvent, is_mac: bool = on_mac()) -> bool {
 /// One of the few things to do with a pane, as a word, or as an icon where there is no room for one.
 fn head_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, keys: str, words: bool, on: bool, move msg: Msg) {
     if !words { icon_button(mut v, a, key, mark, label, on, move msg, 28.0, 16.0, .None, keys); return }
-    let tip = if keys.is_empty() { label.clone() } else { "$label  ${a.keys(keys)}" }
+    // Its label is there to be read, so a tooltip only says which keys do the same.
+    let tip: Option<(str, bool)> = if keys.is_empty() { .None } else { let named = a.keys(keys); let shown = a.tip == named; .Some((named, shown)) }
     let w = text_w(mut v, label, 12.0, SANS_MEDIUM) + 18.0
-    press(mut v, key, label, ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(26.0), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => say(mut v, "t", label, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+    press(mut v, key, label, ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(26.0), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => say(mut v, "t", label, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }, .None, .None, tip)
 }
 
 /// Over a single pane: what it is, and what can go beside it. In a split each pane has a slim one, and the pane that is used
@@ -154,6 +155,24 @@ fn put(mut v: ui.View<Msg>, key: str, r: Rect, style: ui.StyleId, body: |mut ui.
     }
 }
 
+/// Under the panes, beside the Dock: the columns at the sides go on to the foot of the window, as the channels do.
+fn draw_feet(a: App, mut v: ui.View<Msg>) {
+    let top = a.stage().h
+    let line = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    if a.areas[a.at].owner == "settings" && a.areas[a.at].panes().len() == 1 && a.w >= NAV_FROM {
+        put(mut v, "parts-line", Rect { x: NAV_W, y: top, w: 1.0, h: DOCK_SPACE }, line) { mut _v => () }
+        if a.part == .Plugins && a.w - NAV_W - 1.0 >= PICKS_FROM { put(mut v, "picks-line", Rect { x: NAV_W + 1.0 + PICKS_W, y: top, w: 1.0, h: DOCK_SPACE }, line) { mut _v => () } }
+    }
+    for (group, r) in a.rects() {
+        let steps = a.steps_w(group)
+        if steps == 0.0 || r.y + r.h < top - 1.0 { continue }
+        let st = v.style(ui.Style { bg: .Some(tone(DOCK)) })
+        let foot = Rect { x: r.x + r.w - steps, y: top, w: steps, h: DOCK_SPACE }
+        put(mut v, "activity-foot", foot, st) { mut _v => () }
+        put(mut v, "activity-foot-line", Rect { w: 1.0, ..foot }, line) { mut _v => () }
+    }
+}
+
 fn draw_panes(a: App, mut v: ui.View<Msg>) {
     let area = a.areas[a.at]
     let bounds = a.stage()
@@ -187,8 +206,12 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             // Whatever is pressed in here focuses the pane as well.
             v.scope("in", |move msg: Msg| -> Msg { if is_passing(msg) { move msg } else { .In { group: p.id, msg: move msg } } }) { mut v =>
                 v.stack("lay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_view(a, mut v, p, r) }
-                    draw_find(a, mut v, p, r)
+                    // Activity is a column of its own beside the chat, so nothing of the chat is ever under it.
+                    let steps = a.steps_w(p.id)
+                    let seen = a.chat_rect(p.id)
+                    if steps < r.w { v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: r.w - seen.w, bottom: 0.0 } }) { mut v => draw_view(a, mut v, p, seen) } }
+                    if steps > 0.0 { draw_activity(a, mut v, a.feeds.activity, Rect { x: r.w - steps, y: 0.0, w: steps, h: std.num.max(r.h - a.band(), 0.0) }) }
+                    if steps < r.w { draw_find(a, mut v, p, seen) }
                 }
             }
         }
@@ -284,7 +307,7 @@ fn draw_find(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     // Whatever stands over the text, such as a warning, is over the search as well.
     if (view is .Diff { .. } || view is .Unit { .. }) && a.scroll_id(p.id) is .Some(id) && a.scroll_at(id) is .Some(x) && x.y > 0.0 { down = std.num.max(down, x.y - r.y - a.band()) }
     let w = std.num.min(FIND_W, r.w - FIND_GAP * 2.0)
-    v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: down + 8.0, right: FIND_GAP, bottom: 0.0 } }) { mut v => match view {
+    v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: down + 8.0, right: FIND_GAP + a.steps_w(p.id), bottom: 0.0 } }) { mut v => match view {
         .Chat { thread } => if a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(text) { chat_find(a, mut v, thread, text, a.chats[c].find_at, w) }
         .Unit { thing } => if a.unit_ix(thing) is .Some(u) && a.units[u].find is .Some(x) { look_bar(a, mut v, "Find", view, x, a.places_in(u, r.w).len(), w) }
         .Diff { repo } => if a.shown_ix(repo) is .Some(n) && a.repos[n].find is .Some(x) { look_bar(a, mut v, if a.repos[n].files_on { "Find in file" } else { "Find in changes" }, view, x, if a.repos[n].files_on { a.code_places(a.repos[n], r.w).len() } else { x.hits.len() }, w) }
@@ -552,7 +575,7 @@ fn App.toast_lift(a: App) -> f32 {
     let lift = DOCK_SPACE + 4.0
     let foot_of = a.stage().h
     for (group, view) in a.areas[a.at].visible() {
-        let r = a.rect_of(group)
+        let r = a.chat_rect(group)
         if !(view is .Chat { .. }) || r.x + r.w <= a.w - TOAST_ROOM || r.y + r.h < foot_of - 1.0 { continue }
         // Where the messages end is where the box and its card begin.
         let foot = if a.scroll_id(group) is .Some(id) && a.scroll_at(id) is .Some(x) && x.view > 0.0 { a.h - x.y - x.view } else { DOCK_SPACE + 104.0 }
@@ -728,14 +751,14 @@ fn put_away_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
     for x in a.put_away(workspace) { v.stack("gone-${x.id}", ui.Box { w: .Fill, h: px(36.0) }) { mut v =>
         let menu = Menu { kind: .Archived, group: a.areas[a.at].focused, about: x.id.clone() }
         let when = ago(a.now, x.at)
-        press(mut v, "open", "${x.title}, archived", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: .Fill, gap: MARK_GAP, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: end + MARK_GAP, bottom: 0.0 } }, false, .Some(.OpenArchived { id: x.id.clone() }), { mut v =>
+        press(mut v, "open", "${x.title}, archived", ui.Style { hover_bg: .Some(tone(SHEET_HOT)) }, ui.Box { w: .Fill, h: .Fill, gap: MARK_GAP, align: .Center, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: end + MARK_GAP, bottom: 0.0 } }, false, .Some(.OpenArchived { id: x.id.clone() }), { mut v =>
             let when_w = text_w(mut v, when, 12.0)
             draw_mark(mut v, a, "mark", x.mark())
-            line(mut v, "n", x.title, w - 10.0 - end - when_w - MARK_W - MARK_GAP * 4.0, T2)
+            line(mut v, "n", x.title, w - 18.0 - end - when_w - MARK_W - MARK_GAP * 4.0, T2)
             v.space()
             line(mut v, "w", when, when_w, EDGE, 12.0)
         }, .None, .Some(menu))
-        if can { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => quiet(mut v, "back", "Restore", .Unarchive { id: x.id.clone(), open: false }) } }
+        if can { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => quiet(mut v, "back", "Restore", .Unarchive { id: x.id.clone(), open: false }) } }
     } }
 }
 
@@ -797,10 +820,6 @@ pub const GONE_TEXT: str = "Archived. Restore to save."
 fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let .Some(n) = a.unit_ix(thing) else { return }
     let w = r.w
-    if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].machine is .Some(m) {
-        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { device_page(a, mut v, a.world.things[i], m, group, w); bar_of(mut v, a, "device") } }
-        return
-    }
     let u = a.units[n]
     if u.gone {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
@@ -1028,63 +1047,55 @@ pub fn App.to_connect(a: App) -> Option<(str, Msg)> {
     .Some(("Connect a computer", .Connect { on: true }))
 }
 
-/// How far in everything on the page of a computer starts.
-const DEVICE_PAD: f32 = 8.0
 /// What the page of a computer says in place of its fingerprint, when its key is the one that is kept on this computer.
 pub const OWN_KEY: str = "Started on this computer. Fingerprint verified locally."
 
-/// One computer: how it is doing, whether it gets in, what can work on it and where, and the way out.
-fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, group: u64, room: f32) {
-    let w = page_w(room)
-    let inner = w - DEVICE_PAD * 2.0
+/// How a computer is doing, in a word and its colour.
+fn Machine.state(m: Machine) -> (str, u32) { match m.status { "pending" => ("Waiting for approval", BLUE), "revoked" => ("Revoked", EDGE), _ => if m.online { ("Online", GOOD) } else { ("Offline", EDGE) } } }
+
+/// One computer in Settings: how it is doing, whether it gets in, what can work on it and where, and the way out.
+fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, w: f32) {
+    let inner = w - SHEET_PAD * 2.0
     let can = a.world.has_say(t.id)
-    let asks = t.asks()
-    v.scroll("device", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
-        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: px(30.0), gap: MARK_GAP + 2.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => { draw_mark(mut v, a, "mark", t.mark()); line(mut v, "name", t.name, inner - MARK_W - MARK_GAP - 2.0, T1, 20.0, DISPLAY) } }
-            let (word, rgb) = match m.status { "pending" => ("Waiting for approval", BLUE), "revoked" => ("Revoked", EDGE), _ => if m.online { ("Online", ONLINE) } else { ("Offline", EDGE) } }
-            v.row("status", ui.Box { w: .Fill, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v =>
-                say(mut v, "word", word, rgb, 13.0, SANS_MEDIUM)
-                let about = std.text.join([x.clone() for x in [system_name(m.os), m.arch.clone(), if a.here == t.id { "This computer" } else { "" }] if !x.is_empty()], " · ")
-                if !about.is_empty() { line(mut v, "about", "· $about", inner - 150.0, T2) }
-            }
-            // The key only matters while someone decides, so it is right above what they decide.
-            if asks {
-                let card = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
-                v.spacer("above-ask", px(1.0), px(10.0))
-                v.col("ask", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    let own = a.has_this_key(m)
-                    if own { prose(mut v, "t", OWN_KEY, w - 28.0, 13.0, SANS_MEDIUM) } else {
-                        prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", w - 28.0, 13.0, SANS, T2)
-                        prose(mut v, "f", m.fingerprint, w - 28.0, 13.0, MONO)
-                    }
-                    if a.world.is_owner { dialog_end(mut v) { mut v =>
-                        button(mut v, "no", "Decline", .Plain, .Revoke { id: t.id.clone() })
-                        button(mut v, "yes", if own { "Approve this computer" } else { "Approve" }, .Main, .Grant { id: t.id.clone(), allow: true })
-                    } } else { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) }
-                }
-            }
-            if m.status == "active" {
-                heading(mut v, "agents", "Agents")
-                let offers = [o.clone() for o in a.world.catalog if o.device == t.id]
-                for d in m.drivers { if !offers.any({ o => o.driver == d }) { offers.push(Offer { device: t.id.clone(), driver: d.clone(), title: "", ready: true, problem: "", modes: [], models: [] }) } }
-                if offers.is_empty() { v.row("no-agents", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "None found on it", T2) } }
-                for o in offers { v.row("agent-${o.driver}", ui.Box { w: .Fill, h: px(32.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v =>
-                    draw_mark(mut v, a, "mark", driver_mark(o.driver))
-                    say(mut v, "n", if o.title.is_empty() { driver_label(o.driver) } else { o.title }, if o.ready { T1 } else { T2 })
-                    v.space()
-                    if !o.ready { let why = o.reason(); line(mut v, "why", why, std.num.min(text_w(mut v, why, 12.0), inner * 0.6), EDGE, 12.0) }
-                } }
-                // Core only tells them to who has a say over the computer.
-                if can { device_folders(a, mut v, t, m, w) }
-            }
-            if can {
-                v.row("ends", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 24.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
-                    if m.status == "active" { button(mut v, "revoke", "Revoke", .Danger, .Revoke { id: t.id.clone() }) }
-                }
-            }
-        }
+    sheet_head(a, mut v, t.name, .Devices, w) { mut v => draw_mark(mut v, a, "mark", t.mark()) }
+    let (word, rgb) = m.state()
+    v.row("status", ui.Box { w: .Fill, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(SHEET_PAD, 0.0) }) { mut v =>
+        say(mut v, "word", word, rgb, 13.0, SANS_MEDIUM)
+        let about = std.text.join([x.clone() for x in [system_name(m.os), m.arch.clone(), if a.here == t.id { "This computer" } else { "" }] if !x.is_empty()], " · ")
+        if !about.is_empty() { line(mut v, "about", "· $about", inner - 150.0, T2) }
     }
+    // The key only matters while someone decides, so it is right above what they decide.
+    if t.asks() {
+        v.spacer("above-ask", px(1.0), px(10.0))
+        sheet(mut v, "ask") { mut v => v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(SHEET_PAD) }) { mut v =>
+            let own = a.has_this_key(m)
+            if own { prose(mut v, "t", OWN_KEY, inner, 13.0, SANS_MEDIUM) } else {
+                prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", inner, 13.0, SANS, T2)
+                prose(mut v, "f", m.fingerprint, inner, 13.0, MONO)
+            }
+            if a.world.is_owner { dialog_end(mut v) { mut v =>
+                button(mut v, "no", "Decline", .Plain, .Revoke { id: t.id.clone() })
+                button(mut v, "yes", if own { "Approve this computer" } else { "Approve" }, .Main, .Grant { id: t.id.clone(), allow: true })
+            } } else { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) }
+        } }
+    }
+    if m.status == "active" {
+        heading(mut v, "agents", "Agents")
+        let offers = [o.clone() for o in a.world.catalog if o.device == t.id]
+        for d in m.drivers { if !offers.any({ o => o.driver == d }) { offers.push(Offer { device: t.id.clone(), driver: d.clone(), title: "", ready: true, problem: "", modes: [], models: [] }) } }
+        sheet(mut v, "all-agents") { mut v =>
+            if offers.is_empty() { sheet_note(mut v, "no-agents", "None found on it") }
+            for i in 0..offers.len() { let o = offers[i]; sheet_line(mut v, i); v.row("agent-${o.driver}", ui.Box { w: .Fill, h: px(SHEET_ROW), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(SHEET_PAD, 0.0) }) { mut v =>
+                draw_mark(mut v, a, "mark", driver_mark(o.driver))
+                say(mut v, "n", if o.title.is_empty() { driver_label(o.driver) } else { o.title }, if o.ready { T1 } else { T2 })
+                v.space()
+                if !o.ready { let why = o.reason(); line(mut v, "why", why, std.num.min(text_w(mut v, why, 12.0), inner * 0.6), EDGE, 12.0) }
+            } }
+        }
+        // Core only tells them to who has a say over the computer.
+        if can { device_folders(a, mut v, t, m, w) }
+    }
+    if can && m.status == "active" { v.row("ends", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v => button(mut v, "revoke", "Revoke", .Danger, .Revoke { id: t.id.clone() }) } }
 }
 
 /// Where agents may work on a computer.
@@ -1092,39 +1103,44 @@ fn device_folders(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, w: f32) {
     // Only that computer itself can close a folder again.
     let here = a.here == t.id || a.link == .Demo
     heading(mut v, "folders", "Allowed folders")
-    for path in m.folders { v.row("folder-$path", ui.Box { w: .Fill, h: px(32.0), gap: MARK_GAP, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-        draw_mark(mut v, a, "mark", thing_mark("folder", ""))
-        line(mut v, "p", if path == "~" { "~ (home folder)" } else { a.short_path(path) }, w - DEVICE_PAD - MARK_W - MARK_GAP * 2.0 - 34.0, T1, 12.5, MONO)
-        v.space()
-        if here { icon_button(mut v, a, "x", "x", "Remove $path", false, .FolderRemove { id: t.id.clone(), path: path.clone() }, 26.0, 12.0) }
-    } }
-    if m.folders.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "None yet", T2) } }
-    let typed = if a.new_folder.device == t.id { a.new_folder.path.clone() } else { "" }
-    let adding = a.allowing.contains((t.id.clone(), ""))
-    if m.online { v.row("add", ui.Box { w: .Fill, h: px(40.0), gap: 8.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
-        let id = t.id.clone()
-        v.stack("which", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
-            entry(mut v, "field", "Folder, such as ~/project", typed, 32.0, 13.0, FILL, 8.0) { move text => Msg.FolderType { id: id.clone(), text } }
-            v.on_key(.Enter, ui.Mods {}, .FolderAdd { id: t.id.clone() })
-        }
-        if adding || typed.trim().is_empty() { dim_button(mut v, "go", if adding { "Adding" } else { "Add" }) } else { button(mut v, "go", "Add", .Plain, .FolderAdd { id: t.id.clone() }) }
-    } }
-    if !a.new_folder.problem.is_empty() && a.new_folder.device == t.id { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v => prose(mut v, "t", a.new_folder.problem, w - DEVICE_PAD * 2.0, 12.5, SANS, BAD) } }
-    if !here && !m.folders.is_empty() { v.col("how", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v => prose(mut v, "t", "To remove one, open this page on ${t.name}.", w - DEVICE_PAD * 2.0, 12.0, SANS, EDGE) } }
+    sheet(mut v, "all-folders") { mut v =>
+        for i in 0..m.folders.len() { let path = m.folders[i]; sheet_line(mut v, i); v.row("folder-$path", ui.Box { w: .Fill, h: px(SHEET_ROW), gap: MARK_GAP, align: .Center, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            draw_mark(mut v, a, "mark", thing_mark("folder", ""))
+            line(mut v, "p", if path == "~" { "~ (home folder)" } else { a.short_path(path) }, w - SHEET_PAD - MARK_W - MARK_GAP * 2.0 - 40.0, T1, 12.5, MONO)
+            v.space()
+            if here { icon_button(mut v, a, "x", "x", "Remove $path", false, .FolderRemove { id: t.id.clone(), path: path.clone() }, 26.0, 12.0) }
+        } }
+        if m.folders.is_empty() { sheet_note(mut v, "none", "None yet") }
+        let typed = if a.new_folder.device == t.id { a.new_folder.path.clone() } else { "" }
+        let adding = a.allowing.contains((t.id.clone(), ""))
+        if m.online { sheet_line(mut v, std.num.max(m.folders.len(), 1)); v.row("add", ui.Box { w: .Fill, h: px(52.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            let id = t.id.clone()
+            v.stack("which", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+                entry(mut v, "field", "Folder, such as ~/project", typed, 32.0, 13.0, FILL, 8.0) { move text => Msg.FolderType { id: id.clone(), text } }
+                v.on_key(.Enter, ui.Mods {}, .FolderAdd { id: t.id.clone() })
+            }
+            if adding || typed.trim().is_empty() { dim_button(mut v, "go", if adding { "Adding" } else { "Add" }) } else { button(mut v, "go", "Add", .Plain, .FolderAdd { id: t.id.clone() }) }
+        } }
+    }
+    let below = ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SHEET_PAD, top: 8.0, right: SHEET_PAD, bottom: 0.0 } }
+    if !a.new_folder.problem.is_empty() && a.new_folder.device == t.id { v.col("problem", below) { mut v => prose(mut v, "t", a.new_folder.problem, w - SHEET_PAD * 2.0, 12.5, SANS, BAD) } }
+    if !here && !m.folders.is_empty() { v.col("how", below) { mut v => prose(mut v, "t", "To remove one, open this page on ${t.name}.", w - SHEET_PAD * 2.0, 12.0, SANS, EDGE) } }
 }
 
 /// How to connect a computer: the command to run on it, with a code that works once.
 fn draw_connect(a: App, mut v: ui.View<Msg>) {
     dialog(mut v, a, "connect", 480.0, .Connect { on: false }, .Connect { on: false }) { mut v, w =>
         prose(mut v, "t", "Connect a computer", w, 15.0, SANS_SEMIBOLD)
-        v.col("here", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-            if a.world.devices.any({ d => d.online && a.is_here(d) }) {
-                dim_button(mut v, "go", "Use this computer")
-                prose(mut v, "t", "This computer is connected already.", w, 12.5, SANS, T2)
-            } else if a.starting_at > 0 { dim_button(mut v, "go", "Starting on this computer…") } else { button(mut v, "go", "Use this computer", .Main, .UseThisComputer) }
-            if !a.start_problem.is_empty() { prose(mut v, "problem", a.start_problem, w, 12.5, SANS, BAD) }
+        // When this computer is connected already, only the command for another one is left.
+        let mine = a.world.devices.any({ d => d.online && a.is_here(d) })
+        if !mine || !a.start_problem.is_empty() {
+            v.col("here", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                if mine { () } else if a.starting_at > 0 { dim_button(mut v, "go", "Starting on this computer…") } else { button(mut v, "go", "Use this computer", .Main, .UseThisComputer) }
+                if !a.start_problem.is_empty() { prose(mut v, "problem", a.start_problem, w, 12.5, SANS, BAD) }
+            }
         }
-        prose(mut v, "what", if a.world.is_owner { "For another computer, run this on it and leave it running. Then approve it here." } else { "For another computer, run this on it and leave it running. Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
+        let run = if mine { "Run this on the other computer and leave it running." } else { "For another computer, run this on it and leave it running." }
+        prose(mut v, "what", if a.world.is_owner { "$run Then approve it here." } else { "$run Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
         command_row(mut v, a, "run", a.connect_command(), w)
         dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
     }
@@ -1217,9 +1233,9 @@ fn sign_out(mut v: ui.View<Msg>) {
 }
 
 /// One line of Settings: a name, and what it is set to. A button has room of its own around its words, so with `button` it
-/// goes to the edge and all the words still end in one line.
+/// goes nearer to the edge.
 fn setting(mut v: ui.View<Msg>, key: str, name: str, button: bool, value: |mut ui.View<Msg>| -> ()) {
-    let row = v.open_row(key, ui.Box { w: .Fill, h: px(36.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: if button { 0.0 } else { 8.0 }, bottom: 0.0 } })
+    let row = v.open_row(key, ui.Box { w: .Fill, h: px(SHEET_ROW), gap: 4.0, align: .Center, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: if button { 12.0 } else { SHEET_PAD }, bottom: 0.0 } })
     say(mut v, "n", name)
     v.space()
     value(mut v)
@@ -1236,11 +1252,11 @@ fn choose(mut v: ui.View<Msg>, a: App, key: str, name: str, shown: str, rgb: u32
     }, .None, .None, .Some((name.clone(), a.tip == name)))
 }
 
-const GROUP_GAP: f32 = 24.0
+const GROUP_GAP: f32 = 22.0
 /// `App.copied` after a link to sign in with was copied in Settings.
 const ANOTHER: str = "signin-link"
-/// The first one is as tall as the name of a workspace, so that every page starts at the same height.
-fn heading(mut v: ui.View<Msg>, key: str, name: str, first: bool = false) { v.row(key, ui.Box { w: .Fill, h: px(if first { 30.0 } else { GROUP_GAP + 26.0 }), align: if first { .Center } else { .End }, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: if first { 0.0 } else { 4.0 } } }) { mut v => say(mut v, "t", name, T1, 15.0, SANS_SEMIBOLD) } }
+/// What stands over a card of Settings.
+fn heading(mut v: ui.View<Msg>, key: str, name: str, first: bool = false) { v.row(key, ui.Box { w: .Fill, h: px(if first { 28.0 } else { GROUP_GAP + 28.0 }), align: .End, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: SHEET_PAD, bottom: 8.0 } }) { mut v => say(mut v, "t", name, T1, 13.0, SANS_SEMIBOLD) } }
 
 /// Core's own Share screen, drawn over everything so nothing on a page can pretend to be it.
 pub fn draw_share(a: App, mut v: ui.View<Msg>) {
@@ -1407,15 +1423,27 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         }
         if a.shows_channels() { draw_channels(a, mut v) }
         draw_panes(a, mut v)
+        draw_feet(a, mut v)
         draw_dock(a, mut v)
         shortcuts(a, mut v)
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
         draw_mentions(a, mut v)
         draw_slashes(a, mut v)
+        // Always at the bottom right, over the message box and the card there, so it covers no button. A dialog dims it with the rest.
+        if a.undo is .Some(_) || !a.toast.is_empty() { v.col("undo", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: a.toast_lift() } }) { mut v =>
+            let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 }
+            if !a.toast.is_empty() { v.row("done", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(14.0, 9.0), ..look }), w: .Hug, h: .Hug }) { mut v => prose(mut v, "t", a.toast, std.num.min(text_w(mut v, a.toast) + 2.0, std.num.min(a.w - 60.0, 420.0))) } }
+            if a.undo is .Some(u) { v.row("card", ui.Box { style: v.style(look), w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                let text = "${u.word()} ${u.title}"
+                line(mut v, "t", text, std.num.min(text_w(mut v, text), 260.0))
+                quiet(mut v, "go", "Undo", .UndoLast)
+            } }
+        } }
         if a.menu is .Some(m) { draw_menu(a, mut v, m) }
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
+        if a.to_set is .Some(x) { draw_set_secret(a, mut v, x) }
         if a.connecting { draw_connect(a, mut v) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.history is .Some(h) { draw_history(a, mut v, h) }
@@ -1429,16 +1457,6 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
                 prose(mut v, "t", a.notice, std.num.clamp(pane.w - NOTICE_GAP * 2.0 - NOTICE_ENDS, 40.0, 440.0))
                 icon_button(mut v, a, "x", "x", "Dismiss", false, .Hush)
             }
-        } }
-        // Always at the bottom right, over the message box and the card there, so it covers no button.
-        if a.undo is .Some(_) || !a.toast.is_empty() { v.col("undo", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: a.toast_lift() } }) { mut v =>
-            let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 }
-            if !a.toast.is_empty() { v.row("done", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(14.0, 9.0), ..look }), w: .Hug, h: .Hug }) { mut v => prose(mut v, "t", a.toast, std.num.min(text_w(mut v, a.toast) + 2.0, std.num.min(a.w - 60.0, 420.0))) } }
-            if a.undo is .Some(u) { v.row("card", ui.Box { style: v.style(look), w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                let text = "${u.word()} ${u.title}"
-                line(mut v, "t", text, std.num.min(text_w(mut v, text), 260.0))
-                quiet(mut v, "go", "Undo", .UndoLast)
-            } }
         } }
         if a.tip_on && !a.tip.is_empty() && a.menu is .None { draw_tip(a, mut v) }
     }

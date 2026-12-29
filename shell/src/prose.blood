@@ -72,6 +72,8 @@ pub enum Kind {
     Fold { open: bool, leaf: bool, title: str, note: str, status: str, failed: u64, added: u64, removed: u64, mono: bool, verb: str }
     /// A small label over what follows.
     Label { text: str, mono: bool, added: u64, removed: u64 }
+    /// A line across the chat with words in the middle.
+    Divider { text: str }
     /// What the person said to something an agent asked, and whether that was yes.
     Settled { ok: bool, text: str }
     /// The name of the person who wrote the message under it.

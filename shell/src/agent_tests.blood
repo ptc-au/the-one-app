@@ -69,7 +69,7 @@ test "Start fresh asks first while the agent works, and gives back what it hadn'
     send(mut a, .Confirm)
     assert asked_core(a) == ["/api/channels/c-one-app/fresh {}"]
     a.heard("${FRESH}c-one-app", 200, "{\"ok\":true,\"dropped\":[\"Also check the size\"]}")
-    assert chat_of(a, "c-one-app").draft.text == "Also check the size" && a.toast.contains("#one-app")
+    assert chat_of(a, "c-one-app").draft.text == "Also check the size" && kinds(a, "c-one-app") == ["user", "text", "action", "text", "fresh"] && outline_of(a).contains("Started fresh")
     // One that rests needs no question.
     send(mut a, .PickThread { id: "c-general" })
     a.todo = []
@@ -136,7 +136,7 @@ test "nobody can rewind a channel, and its menu says what to do" {
 
 test "the dot of a channel says that it works, needs you or has news" {
     let a = channel_app()
-    assert a.channel_light("c-one-app") == .Some(WORKING) && a.channel_light("c-general") is .None
+    assert a.channel_light("c-one-app") == .Some(GOOD) && a.channel_light("c-general") is .None
     a.world.threads[thread_at(a, "c-general")].status = "needs-approval"
     assert a.channel_light("c-general") == .Some(BLUE)
 }
@@ -148,4 +148,53 @@ test "the Agent waits for its channels when it was asked for before they were he
     send(mut a, .GoAgent)
     a.demo_feed()
     assert a.is_channel(a.here_thread())
+}
+
+test "Activity stands beside the chat and covers none of it, however wide the window is" {
+    for w in [1440.0f32, 1280.0, 900.0] {
+        let a = channel_app()
+        a.w = w
+        send(mut a, .Activity { thread: "c-one-app", on: true })
+        a.demo_feed()
+        a.tend()
+        let group = a.areas[a.at].focused
+        let (pane, chat) = (a.rect_of(group), a.chat_rect(group))
+        let steps = a.areas[a.at].lay_id(group) ?? ui.Id.none()
+        let r = places(a, [steps.child("activity").child("at"), in_chat(a, []), in_chat(a, ["foot", "composer"])], draw_main)
+        // They share the pane without a gap, and the chat keeps enough to read and write in.
+        assert (r[0].x + r[0].w - pane.x - pane.w).abs() < 1.0 && r[0].x >= chat.x + chat.w - 0.5 && r[0].w >= STEPS_LEAST && chat.w >= BESIDE_STEPS
+        assert r[1].x + r[1].w <= r[0].x + 0.5 && r[2].w > 200.0 && r[2].x + r[2].w <= r[0].x
+        // What is in the chat was laid out for the room that is left: bubbles, cards and their buttons.
+        for page in a.pages { if page.thread == "c-one-app" { assert page.w == chat_w(chat.w); for b in page.blocks { assert b.x + b.w <= page.w + 0.5 } } }
+        send(mut a, .Activity { thread: "c-one-app", on: false })
+        assert a.chat_rect(group).w == a.rect_of(group).w
+    }
+}
+
+test "a pane with no room for both shows Activity in place of the chat, with a way back" {
+    let a = channel_app()
+    a.w = 560.0
+    send(mut a, .Activity { thread: "c-one-app", on: true })
+    a.tend()
+    let group = a.areas[a.at].focused
+    assert a.steps_w(group) == a.rect_of(group).w && outline_of(a).contains("Activity")
+}
+
+test "the line of a fresh start stays where it was, also after a restart" {
+    let a = channel_app()
+    a.heard("${FRESH}c-one-app", 200, "{\"ok\":true,\"dropped\":[]}")
+    // Twice in the same place is one line, and what is said next comes after it.
+    a.heard("${FRESH}c-one-app", 200, "{\"ok\":true,\"dropped\":[]}")
+    let kept = a.keep()
+    let i = thread_at(a, "c-one-app")
+    let more = [t.clone() for t in a.feeds.logs[a.log_ix("c-one-app") ?? 0].turns]
+    more.push(Turn { id: "next", role: "user", text: "And now?" })
+    a.feeds.logs[a.log_ix("c-one-app") ?? 0].turns = more
+    a.settle()
+    let all = [if t.kind == "fresh" { "fresh" } else { t.id.clone() } for t in a.world.threads[i].turns]
+    assert all.len() == 6 && all[4] == "fresh" && all[5] == "next"
+    let b = channel_app()
+    b.restore(kept)
+    b.settle()
+    assert b.world.threads[thread_at(b, "c-one-app")].turns.any({ t => t.kind == "fresh" })
 }

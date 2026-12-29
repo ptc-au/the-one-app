@@ -375,9 +375,9 @@ test "only the owner is told to approve a device" {
     assert World.is_owned(node("{}")) && World.is_owned(node("{\"user\":{\"name\":\"Sam\"}}")) && !World.is_owned(node("{\"user\":{\"is_owner\":false}}"))
     let a = live_app()
     send(mut a, .OpenThing { id: "mac-studio" })
-    let row = device_in(a).child("ask").child("go")
+    let row = device_in(a).child("ask").child("in").child("go")
     assert places(a, [row.child("yes")], draw_main)[0].w > 0.0
     a.world.is_owner = false
-    let r = places(a, [row.child("yes"), row.child("no"), device_in(a).child("ask").child("wait")], draw_main)
+    let r = places(a, [row.child("yes"), row.child("no"), device_in(a).child("ask").child("in").child("wait")], draw_main)
     assert r[0].w < 0.0 && r[1].w < 0.0 && r[2].w > 0.0
 }

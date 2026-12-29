@@ -1,6 +1,6 @@
-/// Draws the screens that only say what is on them, as `core/blood_runtime/ui_host/protocol.blood` has it. Their program runs beside the
-/// Shell and sends a tree of nodes, and the Shell draws those with its own fonts, colours and controls. What the person does goes
-/// back as events.
+/// Draws the screens that only say what is on them, as `core/blood_runtime/ui_host/protocol.blood` has it. Their code runs on the server
+/// or in a program beside the Shell and gives a tree of nodes, and the Shell draws those with its own fonts, colours and controls. What
+/// the person does goes back as events.
 namespace one.shell
 
 const TREE_DEPTH: u64 = 24
@@ -102,7 +102,14 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         }
         "Input" => {
             let shown = match a.blood_ix(key) { .Some(i) => match a.blood[i].typed.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => text_at(f, "value") }, .None => "" }
-            v.stack("f", ui.Box { w: px(if fills { std.num.min(room, TREE_FIELD_W * 1.5) } else { std.num.min(room, TREE_FIELD_W) }), h: px(32.0) }) { mut v =>
+            let wide = if fills { std.num.min(room, TREE_FIELD_W * 1.5) } else { std.num.min(room, TREE_FIELD_W) }
+            v.stack("f", ui.Box { w: px(wide), h: px(32.0) }) { mut v =>
+                if flag_at(f, "secret") {
+                    let hint = text_at(f, "placeholder")
+                    let text = match a.blood_ix(key) { .Some(i) => match a.blood[i].hidden.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => Edit.of(shown, false) }, .None => Edit.of("", false) }
+                    secret_box(mut v, "field", if hint.is_empty() { "Secret" } else { hint.clone() }, hint, text, wide, a.keys == v.scope_id().child("field"), .Hidden { key, id: id.clone() }, FILL)
+                    return
+                }
                 entry(mut v, "field", text_at(f, "placeholder"), shown, 32.0, 13.0, FILL, 8.0) { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }
             }
         }
@@ -154,7 +161,18 @@ fn tree_icon(name: str) -> str {
     if icon_pairs().contains((name.clone(), T2)) { name.clone() } else { "squares-four" }
 }
 
-/// Sends what the person did to the program of the screen.
+/// What the tree has in the field `id`.
+fn input_value(tree: std.json.Value, id: str) -> str {
+    let (name, f) = node_of(tree)
+    if name == "Input" && text_at(f, "id") == id { return text_at(f, "value") }
+    for x in kids_of(f) { let found = input_value(x, id); if !found.is_empty() { return found } }
+    ""
+}
+
+fn event_json(kind: str, id: str = "", text: str = "", on: bool = false) -> str { "{\"kind\":${quoted(kind)},\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":$on}" }
+fn input_lead(id: str) -> str { "{\"kind\":\"Input\",\"id\":${quoted(id)}," }
+
+/// Sends what the person did to the code of the screen.
 fn App.tree_event(mut a: App, key: u64, kind: str, id: str, text: str, on: bool) {
     let .Some(i) = a.blood_ix(key) else { return }
     if kind == "Input" {
@@ -162,6 +180,13 @@ fn App.tree_event(mut a: App, key: u64, kind: str, id: str, text: str, on: bool)
         a.blood[i].typed.push((id.clone(), text.clone()))
     }
     if a.link == .Demo { return }
+    if a.blood[i].thing.starts_with(APP) {
+        // Of what is typed in one field, only the last goes to an app that is still busy.
+        if kind == "Input" { a.blood[i].queue.retain({ q => !q.starts_with(input_lead(id)) }) }
+        a.blood[i].queue.push(event_json(kind, id, text, on))
+        a.step_screen(key)
+        return
+    }
     a.blood[i].sent += 1
-    a.blood_send(key, "event", "{\"kind\":${quoted(kind)},\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":$on}")
+    a.blood_send(key, "event", event_json(kind, id, text, on))
 }

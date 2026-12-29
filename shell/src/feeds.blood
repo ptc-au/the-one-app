@@ -11,11 +11,11 @@ pub const HOME_FEED: str = "home"
 pub const CHANNELS: str = "channels"
 pub const PLUGINS: str = "plugins"
 pub const VAULT: str = "vault"
-/// The files of all Plugins, which have the code of apps.
-pub const FILES: str = "files"
 const CHANNEL_FEED: str = "channel:"
 const WIDGET_FEED: str = "widget:"
 const PRESS: str = "press:"
+/// Goes on with the tab, its `run` and the method.
+const SCREEN: str = "screen:"
 const EDIT_HOME: str = "edit-home"
 const UNDO_DEED: str = "undo:"
 const FRESH: str = "fresh:"
@@ -24,6 +24,7 @@ const PREVIEW: str = "preview"
 const MERGE: str = "merge"
 const PIN: str = "pin:"
 const FORGET: str = "forget"
+const SET: str = "set-secret"
 
 /// When something was last asked, and how that went. `news` is that it has to be asked again.
 pub struct Asked { key: str, at: u64 = 0, every: u64 = 0, out: bool = false, news: bool = true, had: bool = false, problem: str = "" }
@@ -35,7 +36,6 @@ pub struct Feeds {
     before: Option<one.core.plugins.HomePayload> = .None
     edits: u64 = 0
     widgets: Vec<HomeCard> = []
-    files: Vec<one.core.federation.MatchedFile> = []
     channels: Vec<Channel> = []
     /// The Agent was asked for before its channels were here.
     to_agent: bool = false
@@ -122,7 +122,7 @@ pub fn App.feeds_due(mut a: App) {
                 .Accounts => a.get_feed(VAULT, "/api/vault/status", 15_000)
                 _ => ()
             }
-            .BloodUi { .. } => if a.thing_of(view).starts_with(APP) { a.get_feed(FILES, "/api/federation", 60_000) }
+            .BloodUi { key } => a.step_screen(key)
             _ => ()
         }
     }
@@ -141,14 +141,15 @@ pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
         k if k == CHANNELS => if ok { a.feeds.channels = read_channels(v); a.settle(); if std.mem.replace(mut a.feeds.to_agent, false) { a.go_agent() } }
         k if k == PLUGINS => if ok { a.feeds.plugins = read_plugins(v); a.feeds.core = read_core_plugins(v) }
         k if k == VAULT => if ok { a.feeds.secrets = read_secrets(v) }
-        k if k == FILES => if ok { a.took_files(text) }
         k if k == PREVIEW => a.previewed(ok, problem, v, text)
         k if k == MERGE => a.merged(ok, problem, v)
+        k if k == SET => a.secret_set(problem)
         k if k == FORGET => { a.feeds.stale(VAULT); if ok { a.say_done("Forgotten") } else { a.notice = problem } }
         _ => {
             if key.starts_with(CHANNEL_FEED) { if ok { a.took_channel(rest_of(key, CHANNEL_FEED), v) } }
             else if key.starts_with(PULLS) { if ok && rest_of(key, PULLS) == a.feeds.plug.id { a.feeds.pulls = each(v, "prs", |r| Pull { number: text_at(r, "number"), branch: text_at(r, "branch"), title: text_at(r, "title") }) } }
-            else if key.starts_with(WIDGET_FEED) { a.took_widget(rest_of(key, WIDGET_FEED), problem, v) }
+            else if key.starts_with(WIDGET_FEED) { a.took_widget(rest_of(key, WIDGET_FEED), problem, if ok { "" } else { fix_in(text) }, v) }
+            else if key.starts_with(SCREEN) { a.screen_said(rest_of(key, SCREEN), problem, v) }
             else if key.starts_with(PRESS) { a.widget_pressed(rest_of(key, PRESS), problem, v) }
             else if key.starts_with(UNDO_DEED) { a.deed_undone(rest_of(key, UNDO_DEED), problem) }
             else if key.starts_with(FRESH) { a.is_fresh(rest_of(key, FRESH), problem, v) }
@@ -156,6 +157,12 @@ pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
         }
     }
     a.tend()
+}
+/// What an error says would put it right, beside its words or in them.
+fn fix_in(text: str) -> str {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let fix = text_at(v, "fix")
+    if fix.is_empty() { text_at(node_at(v, "error"), "fix") } else { fix }
 }
 fn rest_of(key: str, lead: str) -> str { key[lead.len()..key.len()].clone() }
 

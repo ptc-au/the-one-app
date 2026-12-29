@@ -64,6 +64,8 @@ fn App.is_there(a: App, x: Area) -> bool {
 /// Goes to an item as it was left, with everything that is split beside it. Pressed while it is on screen, its pane gets
 /// the focus.
 fn App.enter(mut a: App, owner: str) {
+    // A computer is a page of Settings, and has no place of its own.
+    if a.is_machine(owner) { a.part = .Devices; a.part_at = owner.clone(); a.own(.Settings); return }
     let id = owner.clone()
     if a.spot_of(id) is .Some((n, g)) {
         if n == a.at || a.areas[n].owner != id { a.areas[n].focus(g) }
@@ -113,6 +115,7 @@ fn App.visit(mut a: App, id: str) { if a.outside_url(id) is .Some(url) { a.open_
 
 /// What a Thing shows in a pane.
 fn App.thing_view(mut a: App, t: Thing) -> ViewRef {
+    if t.kind == DEVICE { a.part = .Devices; a.part_at = t.id.clone(); return .Settings }
     if t.kind == "repo" { return .Diff { repo: repo_of(a, t) } }
     if t.kind == "terminal" { return .Terminal { id: t.id.clone() } }
     if a.outside_url(t.id) is .None && t.has_page() { return .BloodUi { key: a.make_blood(t.id) } }
@@ -243,7 +246,8 @@ fn App.close_here(mut a: App, mut cmds: ui.Cmds<Msg>) {
 // --- What was said before Stop ---
 
 /// What an agent had written when it was stopped, after which message. Core may forget it, and people read it.
-pub struct Cut { thread: str, after: str, text: str }
+/// With `fresh` it is no message, but the place where the agent started over.
+pub struct Cut { thread: str, after: str, text: str, fresh: bool = false }
 const CUT_MAX: u64 = 40
 
 fn App.keep_cut(mut a: App, thread: str) {
@@ -251,9 +255,18 @@ fn App.keep_cut(mut a: App, thread: str) {
     let s = a.world.threads[i]
     if s.live_text.trim().is_empty() { return }
     let after = if s.turns.is_empty() { "" } else { s.turns[s.turns.len() - 1].id.clone() }
-    a.cuts.retain({ x => x.thread != thread || x.after != after })
+    a.add_cut(Cut { thread: thread.clone(), after, text: s.live_text.clone() })
+}
+fn App.add_cut(mut a: App, cut: Cut) {
+    a.cuts.retain({ x => x.thread != cut.thread || x.after != cut.after || x.fresh != cut.fresh })
     if a.cuts.len() >= CUT_MAX { let _ = a.cuts.try_remove(0) }
-    a.cuts.push(Cut { thread: thread.clone(), after, text: s.live_text.clone() })
+    a.cuts.push(cut.clone())
+}
+/// Marks where the agent of a channel forgot what came before.
+fn App.mark_fresh(mut a: App, thread: str) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let all = [t.id.clone() for t in a.world.threads[i].turns if !t.id.starts_with("cut:") && !t.id.starts_with(FRESH)]
+    if !all.is_empty() { a.add_cut(Cut { thread: thread.clone(), after: all[all.len() - 1].clone(), text: "", fresh: true }) }
 }
 
 /// Puts what was cut short back in its place, unless Core has it.
@@ -261,9 +274,19 @@ fn App.follow_cuts(mut a: App) {
     for x in a.cuts.clone() {
         let .Some(i) = a.world.thread_ix(x.thread) else { continue }
         // It still shows as what is being written.
-        if !a.world.threads[i].live_text.is_empty() || a.world.threads[i].turns.any({ t => t.id == "cut:${x.after}" }) { continue }
+        if !a.world.threads[i].live_text.is_empty() || a.world.threads[i].turns.any({ t => t.id == "${if x.fresh { FRESH } else { "cut:" }}${x.after}" }) { continue }
         let turns = std.mem.take(mut a.world.threads[i].turns)
         let at = match turns.find_index({ t => t.id == x.after }) { .Some(n) => n + 1, .None => if x.after.is_empty() { 0u64 } else { a.world.threads[i].turns = move turns; continue } }
+        if x.fresh {
+            // What the agent was still writing then came first.
+            if at < turns.len() && turns[at].id == "cut:${x.after}" { at += 1 }
+            let all = [turns[n].clone() for n in 0..at]
+            all.push(Turn { id: "$FRESH${x.after}", role: "assistant", kind: "fresh", text: "", at: if at > 0 { turns[at - 1].at } else { a.now } })
+            for n in at..turns.len() { all.push(turns[n].clone()) }
+            a.world.threads[i].turns = move all
+            a.rev += 1
+            continue
+        }
         let start = x.text.trim()
         let has = false
         for n in at..turns.len() { if turns[n].role == "user" { break }; if turns[n].role == "assistant" && turns[n].kind == "text" && turns[n].text.trim().starts_with(start) { has = true } }

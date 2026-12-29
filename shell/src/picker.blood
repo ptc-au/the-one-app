@@ -38,7 +38,7 @@ pub fn App.has_efforts(a: App, thread: str) -> bool { a.world.thread_ix(thread) 
 fn App.picker_menu(a: App, thread: str, kind: MenuKind) -> Option<Menu> {
     let group = a.group_of_chat(thread)?
     let c = a.chat_ix(thread)?
-    let (x, y, _) = over_composer(a, a.chats[c], a.rect_of(group))
+    let (x, y, _) = over_composer(a, a.chats[c], a.chat_rect(group))
     .Some(Menu { kind, group, x: x + 7.0 + ATTACH_W, y: .Some(y), up: true, thread: thread.clone() })
 }
 /// The pane on screen that has the chat of a thread. The focused one comes first.

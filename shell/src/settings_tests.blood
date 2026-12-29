@@ -43,10 +43,10 @@ test "Settings has five parts, and each opens" {
     for (_, name, _, _) in PARTS { assert outline_of(a).contains(name) }
 }
 
-test "the Plugins are listed with their Group and branch, and the Core plugins fold open" {
+test "the Plugins are listed with their Group and branch, and the Core Plugins fold open" {
     let a = plugins_app()
     let said = outline_of(a)
-    for word in ["andre/personal", "ptc/claims", "ptc/home", "one/tasks", "one/automations", "Core plugins (10)", "Update ready"] { assert said.contains(word) }
+    for word in ["andre/personal", "ptc/claims", "ptc/home", "one/tasks", "one/automations", "Core Plugins (10)", "Update ready"] { assert said.contains(word) }
     assert a.feeds.core.len() == 10 && !said.contains("Opens the apps of every Plugin")
     a.h = 1600.0
     send(mut a, .ShowCore { on: true })
@@ -197,4 +197,105 @@ test "Devices, the Agent and Groups say what is there" {
         let said = outline_of(a)
         for word in all { assert said.contains(word) }
     }
+}
+
+test "a computer opens inside Settings, with the way back and its icon in the Dock still lit" {
+    let a = plugins_app()
+    send(mut a, .Section { part: .Devices })
+    let row = part_in(a).child("devices").child("device-linux-box")
+    provide { ui.WindowHost } { host_press(mut a, row) }
+    assert a.is_on_device("linux-box") && a.areas[a.at].owner == "settings" && outline_of(a).contains("Allowed folders")
+    provide { ui.WindowHost } { host_press(mut a, part_in(a).child("head").child("back")) }
+    assert a.part == .Devices && a.part_at.is_empty() && is_shown(a, row)
+}
+
+test "a secret that isn't set has a button that sets it, and what is typed only shows as dots" {
+    let a = plugins_app()
+    a.world.is_owner = true
+    send(mut a, .Section { part: .Accounts })
+    a.demo_feed()
+    a.todo = []
+    let .Some(s) = a.feeds.secrets.find({ s => s.kind == "secret" && !s.on && !s.is_google_client() }) else { assert false; return }
+    let (group, plugin, name) = (s.group.clone(), s.plugin.clone(), s.name.clone())
+    provide { ui.WindowHost } { host_press(mut a, part_in(a).child("secrets").child("secret-$group-$plugin-$name").child("set")) }
+    assert a.to_set is .Some(_) && a.covered() && a.keys == vault_field()
+    send(mut a, .Vault { ev: on_page(.Text { text: "hunter2" }, 0.0) })
+    let said = outline_of(a)
+    assert said.contains("Set $name") && said.contains("•••••••") && !said.contains("hunter2") && !a.keep().contains("hunter2")
+    for _ in 0..2u64 { send(mut a, .SetSecretDone) }
+    let out = asked_core(a)
+    assert out.len() == 1 && out[0].starts_with("/api/vault/secret ") && out[0].contains("\"value\":\"hunter2\"") && out[0].contains(quoted(name))
+    a.heard(SET, 400, "{\"error\":\"That isn't a token.\"}")
+    assert outline_of(a).contains("That isn't a token.") && a.to_set is .Some(_)
+    a.heard(SET, 200, "{\"ok\":true}")
+    assert a.to_set is .None
+    // Whoever doesn't own the network can't set one.
+    a.world.is_owner = false
+    assert !is_shown(a, part_in(a).child("secrets").child("secret-$group-$plugin-$name").child("set"))
+}
+
+test "Google is one account, and what it needs to sign people in is under Advanced" {
+    let a = plugins_app()
+    a.world.is_owner = true
+    send(mut a, .Section { part: .Accounts })
+    a.heard(VAULT, 200, "{\"secrets\":[{\"group\":\"You\",\"plugin\":\"one/google\",\"name\":\"google\",\"kind\":\"oauth\",\"configured\":true,\"account_label\":\"a@example.com\"},{\"group\":\"PTC\",\"plugin\":\"ptc/home\",\"name\":\"google\",\"kind\":\"oauth\",\"configured\":true,\"account_label\":\"a@example.com\"},{\"group\":\"You\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_CLIENT_SECRET\",\"kind\":\"secret\",\"configured\":false,\"account_label\":\"\"}]}")
+    for t in mut a.world.things { t.oauth = .None }
+    let said = outline_of(a)
+    assert said.split("a@example.com").len() == 2 && said.contains("Advanced") && !said.contains("GOOGLE_CLIENT_SECRET")
+    send(mut a, .Unfold { key: "advanced" })
+    assert outline_of(a).contains("GOOGLE_CLIENT_SECRET")
+}
+
+test "there is one list of Groups, and only the owner deletes one, never one that is read only" {
+    let a = owner_app()
+    send(mut a, .GoHome)
+    a.demo_feed()
+    a.world.groups = [Group { id: "g1", name: "Family", members: ["u1"] }, Group { id: "g2", name: "PTC", members: ["u1", "u2"] }]
+    a.tend()
+    send(mut a, .Section { part: .Groups })
+    let list = part_in(a).child("groups")
+    let rows = places(a, [list.child("group-You"), list.child("group-Family"), list.child("group-PTC")], draw_main)
+    assert rows.all({ r => r.w > 0.0 }) && !outline_of(a).contains("Delete")
+    let end = part_in(a).child("ends").child("delete")
+    send(mut a, .OpenGroup { name: "PTC" })
+    assert !is_shown(a, end) && outline_of(a).contains("Read only")
+    send(mut a, .OpenGroup { name: "Family" })
+    provide { ui.WindowHost } { host_press(mut a, end) }
+    assert a.question is .Some(_) && sent(a).is_empty()
+}
+
+test "a Plugin that two Groups have is under each of them" {
+    let a = plugins_app()
+    let two = a.feeds.plugins[0].clone()
+    a.feeds.plugins.push(Plugin { id: "PTC:${two.path()}", group: "PTC", ..two.clone() })
+    let list = view_of(a).child("settings").child("plugins").child("picks").child("roll").child("list")
+    let r = places(a, [list.child("in-${two.group}"), list.child("plugin-${two.id}"), list.child("in-PTC"), list.child("plugin-PTC:${two.path()}")], draw_main)
+    assert r[0].w > 0.0 && r[1].y > r[0].y && r[2].y > r[1].y && r[3].y > r[2].y
+}
+
+test "Merge PR says what comes first while it can't be pressed" {
+    let a = claims_app()
+    send(mut a, .Hover { text: PREVIEW_FIRST, rect: ui.Rect { x: 900.0, y: 200.0, w: 80.0, h: 30.0 } })
+    send(mut a, .ShowTip { text: PREVIEW_FIRST })
+    assert outline_of(a).contains("Preview it first")
+}
+
+test "the columns at the sides go on to the foot of the window" {
+    let root = ui.key("root")
+    let a = plugins_app()
+    let r = places(a, [root.child("parts-line").child("at"), root.child("picks-line").child("at")], draw_main)
+    for x in r { assert x.w == 1.0 && x.y == a.stage().h && x.y + x.h == a.h }
+    let b = channel_app()
+    send(mut b, .Activity { thread: "c-one-app", on: true })
+    let foot = places(b, [root.child("activity-foot").child("at")], draw_main)[0]
+    assert foot.w == b.steps_w(b.areas[b.at].focused) && foot.x + foot.w == b.w && foot.y + foot.h == b.h
+}
+
+test "Connect offers this computer only while it isn't connected" {
+    let a = plugins_app()
+    send(mut a, .Connect { on: true })
+    let here = a.world.devices.any({ d => d.online && a.is_here(d) })
+    assert outline_of(a).contains("Use this computer") == !here
+    a.world.devices.clear()
+    assert outline_of(a).contains("Use this computer")
 }

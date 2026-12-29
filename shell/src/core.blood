@@ -207,11 +207,6 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
     let req = match job {
         .Token { .. } => return .None
         .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
-        // An app of a Plugin, by its id, which starts with the owner and the repo.
-        .BloodCall { thing, body, .. } if thing.starts_with(APP) => {
-            let id = rest_of(thing, APP)
-            http.ClientRequest.post("$server${plugin_path(id)}").with_json_body("{\"app\":${quoted(id)},${body[1..body.len()]}")
-        }
         .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
         .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .Repo { ask } => {

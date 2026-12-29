@@ -134,9 +134,10 @@ pub fn lay_again(mut prose: Prose, s: Thread, w: f32, rev: u64, r: Reading) -> P
             if i < s.turns.len() && is_said(s.turns[i]) { sheet.stopped(s, i, r) }
             continue
         }
+        if s.turns[i].kind == "fresh" { sheet.add(s.turns[i].id, .Divider { text: "Started fresh" }, 0.0, w, 20.0, [], 18.0); sheet.gap = 18.0; i += 1; continue }
         // Everything up to the next message is one turn of the agent.
         let to = i
-        while to < s.turns.len() && !is_said(s.turns[to]) { to += 1 }
+        while to < s.turns.len() && !is_said(s.turns[to]) && s.turns[to].kind != "fresh" { to += 1 }
         let last = if to < s.turns.len() || !s.is_running() { answer_at(s, i, to) } else { i }
         // It is over, so what it did between two things it said is one row. What it said always stays in sight.
         while i < last {
@@ -159,7 +160,7 @@ pub fn lay_again(mut prose: Prose, s: Thread, w: f32, rev: u64, r: Reading) -> P
     if !s.live_thinking.is_empty() { sheet.thought(r, "live", s.live_thinking, s.live_text.is_empty()) }
     if !s.live_text.is_empty() { sheet.answer(r.widths, "live", s.live_text, false) }
     // Below what the agent got to say.
-    sheet.stopped(s, s.turns.len(), r)
+    if !(!s.turns.is_empty() && s.turns[s.turns.len() - 1].kind == "fresh") { sheet.stopped(s, s.turns.len(), r) }
     for h in 0..s.helpers.len() { sheet.add("helper-$h", .Helper { i: h }, 0.0, w, 38.0, [], if h == 0 { 14.0 } else { 6.0 }) }
     // One failure is one card: the last message is already it.
     if !s.error.is_empty() && !(!s.turns.is_empty() && s.turns[s.turns.len() - 1].kind == "error") { sheet.alert(r.widths, "error", s.error, !s.is_running(), r.can_allow && !s.closed_folder.is_empty()) }

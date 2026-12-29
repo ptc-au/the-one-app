@@ -379,7 +379,7 @@ test "a folder on another computer shows through Core" {
 test "signing out asks first, and only shows with a token" {
     let a = live_app()
     send(mut a, .Section { part: .Agent })
-    let row = part_in(a).child("who").child("out")
+    let row = part_in(a).child("networks").child("who").child("out")
     assert place_of(a, row) is .None
     a.has_token = true
     assert place_of(a, row) is .Some(_)

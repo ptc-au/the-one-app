@@ -102,7 +102,10 @@ test "a menu is never taller than its room" {
     assert menu_place(900.0, 0.0, false, 600.0) == (8.0, 584.0)
     for (all, start, up) in [(900.0f32, 400.0f32, true), (900.0, 10.0, true), (420.0, 300.0, true), (420.0, 500.0, false), (900.0, 590.0, false)] {
         let (y, tall) = menu_place(all, start, up, 600.0)
-        assert y >= 8.0 && y + tall <= 592.0 && tall == std.num.min(all, 584.0)
+        assert y >= 8.0 && y + tall <= 592.0
+        // One that opens upward keeps to the room over its button, down to a few rows.
+        let room = if up { std.num.max(start - 8.0, 60.0) } else { 584.0 }
+        assert tall == std.num.min(all, room) && (!up || y + tall <= std.num.max(start, 68.0))
     }
 }
 

@@ -128,6 +128,27 @@ fn App.pinned(mut a: App, group: str, problem: str) {
     if !problem.is_empty() { a.feeds.plug.problem = "It is merged and runs, signed by Core. This computer couldn't sign it for $group: $problem" }
 }
 
+/// What the person fills in for a secret. The value is only here until Core has it.
+pub struct SecretForm { group: str, plugin: str, name: str, value: Edit = Edit {}, busy: bool = false, problem: str = "" }
+
+/// Gives Core the secret that was typed.
+fn App.set_secret(mut a: App) {
+    let .Some(x) = a.to_set.clone() else { return }
+    let value: str = x.value.text.trim().clone()
+    if x.busy || value.is_empty() { return }
+    let why = if a.link == .Demo { "The demo keeps no secrets." } else if a.link != .Live { NO_SERVER } else if !safe_for_secrets(a.server) { "Not sent: secrets need an https connection." } else { "" }
+    a.to_set = .Some(SecretForm { problem: why.clone(), busy: why.is_empty(), ..x.clone() })
+    if why.is_empty() { a.send_feed(SET, "/api/vault/secret", "{\"group\":${quoted(x.group)},\"plugin\":${quoted(x.plugin)},\"name\":${quoted(x.name)},\"value\":${quoted(value)},\"kind\":\"secret\"}") }
+}
+fn App.secret_set(mut a: App, problem: str) {
+    a.feeds.stale(VAULT)
+    let .Some(x) = a.to_set.clone() else { return }
+    if !problem.is_empty() { a.to_set = .Some(SecretForm { problem: problem.clone(), busy: false, ..x }); return }
+    a.to_set = .None
+    a.wants_keys = true
+    a.say_done("${x.name} is set")
+}
+
 /// Forgets a secret, or a login that was saved from Chrome.
 fn App.forget(mut a: App, group: str, plugin: str, name: str) {
     let is_login = a.feeds.secrets.any({ s => s.group == group && s.plugin == plugin && s.name == name && s.kind == "session" })

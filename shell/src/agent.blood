@@ -7,7 +7,10 @@ namespace one.shell
 /// How wide the list of channels is, and the narrowest window that has room for it.
 pub const CHANNELS_W: f32 = 232.0
 const LIST_FROM: f32 = 640.0
-const DRAWER_W: f32 = 360.0
+/// How wide Activity is, and how much of a pane has to be left for the chat beside it.
+const STEPS_LEAST: f32 = 260.0
+const STEPS_MOST: f32 = 360.0
+const BESIDE_STEPS: f32 = 360.0
 
 /// `items` are what its agent says about its work: what it is, who does it, and how that goes.
 pub struct Channel { id: str, name: str, provider: str = "", model: str = "", status: str = "idle", items: Vec<(str, str, str)> = [] }
@@ -160,13 +163,15 @@ fn App.is_fresh(mut a: App, thread: str, problem: str, v: std.json.Value) {
     a.feeds.stale("$CHANNEL_FEED$thread")
     // What still waited for the agent goes back to the person.
     if a.chat_ix(thread) is .Some(c) { a.give_back(c, words_at(v, "dropped")) }
-    a.say_done("Started fresh in ${a.thread_name(thread)}")
+    a.mark_fresh(thread)
+    a.settle()
 }
 
 fn App.show_activity(mut a: App, thread: str, on: bool) {
     a.menu = .None
     a.feeds.activity = if on { thread.clone() } else { "" }
     a.feeds.stale("$CHANNEL_FEED$thread")
+    a.settle()
 }
 
 // --- The list ---
@@ -177,17 +182,17 @@ fn App.channel_light(a: App, id: str) -> Option<u32> {
     let s = a.world.threads[i]
     if needs_you(s) { return .Some(BLUE) }
     if s.status == "failed" { return .Some(BAD) }
-    if s.is_running() || a.feeds.channels.any({ c => c.id == id && c.is_working() }) || (a.log_ix(id) is .Some(n) && a.feeds.logs[n].watches.any({ w => w.status == "working" })) { return .Some(WORKING) }
+    if s.is_running() || a.feeds.channels.any({ c => c.id == id && c.is_working() }) || (a.log_ix(id) is .Some(n) && a.feeds.logs[n].watches.any({ w => w.status == "working" })) { return .Some(GOOD) }
     if a.finished.contains(id) { .Some(T1) } else { .None }
 }
-fn light_word(rgb: u32) -> str { match rgb { BLUE => "needs you", BAD => "failed", WORKING => "working", _ => "new" } }
+fn light_word(rgb: u32) -> str { match rgb { BLUE => "needs you", BAD => "failed", GOOD => "working", _ => "new" } }
 
 pub fn channel_rows() -> ui.Id { ui.key("root").child("channels").child("at").child("roll").child("rows") }
 fn draw_channels(a: App, mut v: ui.View<Msg>) {
     let here = a.here_thread()
     let group = a.areas[a.at].focused
     let line_st = v.style(ui.Style { bg: .Some(tone(LINE)) })
-    put(mut v, "channels-line", Rect { x: CHANNELS_W, y: 0.0, w: 1.0, h: a.h - DOCK_SPACE }, line_st) { mut _v => () }
+    put(mut v, "channels-line", Rect { x: CHANNELS_W, y: 0.0, w: 1.0, h: a.h }, line_st) { mut _v => () }
     put(mut v, "channels", Rect { x: 0.0, y: 0.0, w: CHANNELS_W, h: a.h - DOCK_SPACE }, ui.StyleId.none()) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: a.lights_w(6.0), top: 0.0, right: 8.0, bottom: 0.0 }, gap: 6.0 }) { mut v =>
             icon_button(mut v, a, "home", "home", "Home", false, .GoHome, 28.0, 16.0, .None, "1")
@@ -235,7 +240,7 @@ fn watch_row(a: App, mut v: ui.View<Msg>, w: Watched, on: bool) {
 // --- Over the messages ---
 
 fn watch_word(status: str) -> str { match status { "working" => "working", "completed" => "done", "failed" => "failed", "question" | "asked" => "needs you", _ => status.clone() } }
-fn watch_ink(status: str) -> u32 { let s = lower(status); if is_busy(s) { WORKING } else { match s { "completed" | "done" => EDGE, "failed" => BAD, "question" | "asked" | "needs you" => BLUE, _ => EDGE } } }
+fn watch_ink(status: str) -> u32 { let s = lower(status); if is_busy(s) { GOOD } else { match s { "completed" | "done" => EDGE, "failed" => BAD, "question" | "asked" | "needs you" => BLUE, _ => EDGE } } }
 
 const LIVE_H: f32 = 36.0
 /// Who works in a channel right now: its agent, and all that it started or watches. Something that has a thread here opens it.
@@ -243,7 +248,7 @@ fn channel_strip(a: App, mut v: ui.View<Msg>, s: Thread, room: f32) {
     let .Some(c) = a.feeds.channels.find({ x => x.id == s.id }) else { return }
     let chips: Vec<(str, str, u32, str)> = []
     let watches: Vec<Watched> = match a.log_ix(s.id) { .Some(n) => a.feeds.logs[n].watches.clone(), .None => [] }
-    if s.is_working() { chips.push((s.driver.clone(), a.model_label(s), WORKING, "")) }
+    if s.is_working() { chips.push((s.driver.clone(), a.model_label(s), GOOD, "")) }
     for (label, provider, state) in c.items { if !watches.any({ w => w.label == label }) { chips.push((provider.clone(), if provider.is_empty() { label.clone() } else { "${worker(provider)} · $label" }, watch_ink(state), "")) } }
     for w in watches { chips.push((w.provider.clone(), if w.provider.is_empty() { w.label.clone() } else { "${a.worker_of(w)} · ${w.label}" }, watch_ink(w.status), if a.world.thread_ix(w.child) is .Some(_) { w.child.clone() } else { "" })) }
     if chips.is_empty() { return }
@@ -274,34 +279,35 @@ fn is_driver(name: str) -> bool { DRIVERS.to_vec().contains(name) }
 fn App.worker_of(a: App, w: Watched) -> str { match a.world.thread_ix(w.child) { .Some(i) => a.model_label(a.world.threads[i]), .None => worker(w.provider) } }
 fn worker(name: str) -> str { if is_driver(name) { driver_label(name) } else { name.clone() } }
 
-/// Every step of a channel's agent, over the right side of its messages.
-fn activity_drawer(a: App, mut v: ui.View<Msg>, thread: str, room: f32, h: f32) {
-    let w = std.num.min(DRAWER_W, room)
+/// Every step of a channel's agent.
+fn draw_activity(a: App, mut v: ui.View<Msg>, thread: str, r: Rect) {
+    let w = r.w
     let st = v.style(ui.Style { bg: .Some(tone(DOCK)) })
     let none = Log { channel: thread.clone() }
     let log = match a.log_ix(thread) { .Some(n) => a.feeds.logs[n].clone(), .None => none }
-    put(mut v, "activity", Rect { x: room - w, y: 0.0, w, h }, st) { mut v =>
+    put(mut v, "activity", r, st) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             say(mut v, "t", "Activity", T1, 13.0, SANS_SEMIBOLD)
             v.space()
             icon_button(mut v, a, "x", "x", "Close Activity", false, .Activity { thread: thread.clone(), on: false }, 28.0, 12.0)
         }
-        v.scroll("steps", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets { left: 14.0, top: 2.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+        rolls(mut v, a, "steps", ui.Insets { left: 14.0, top: 2.0, right: 14.0, bottom: 14.0 }, 10.0, { mut v =>
             hear(mut v) { move _ => ui.Reply.Pass }
             let inner = w - 28.0
             if log.steps.is_empty() && log.thinking.is_empty() && log.saying.is_empty() { prose(mut v, "none", "Nothing since the last fresh start", inner, 12.5, SANS, T2) }
             for i in 0..log.steps.len() {
                 let x = log.steps[i]
                 v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                    line(mut v, "k", if !x.name.is_empty() { x.name.clone() } else if x.kind.is_empty() { "Step" } else { capital(x.kind.replace("_", " ")) }, inner, T2, 11.5, SANS_MEDIUM)
+                    line(mut v, "k", if !x.name.is_empty() { capital(x.name.replace("_", " ")) } else if x.kind.is_empty() { "Step" } else { capital(x.kind.replace("_", " ")) }, inner, T2, 11.5, SANS_MEDIUM)
                     if !x.text.trim().is_empty() { prose(mut v, "t", cut_to(x.text.trim(), STEP_MOST), inner, 12.0, if x.kind.starts_with("tool") { MONO } else { SANS }, T1) }
                 }
             }
             if !log.thinking.is_empty() { prose(mut v, "thinking", cut_to(log.thinking, STEP_MOST), inner, 12.0, SANS, T2) }
             if !log.saying.is_empty() { prose(mut v, "saying", cut_to(log.saying, STEP_MOST), inner, 12.0) }
-        }
-        bar_of(mut v, a, "steps")
+        }, DOCK)
     }
+    let line_st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    put(mut v, "activity-line", Rect { w: 1.0, ..r }, line_st) { mut _v => () }
 }
 const STEP_MOST: u64 = 600
 fn cut_to(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[0..s.floor_char_boundary(most)]}…" } }

@@ -143,7 +143,6 @@ pub fn App.demo_answer(a: App, ask: Fetch) -> (u64, str) {
         }
         k if k == PLUGINS => (200, DEMO_PLUGINS)
         k if k == VAULT => (200, since(DEMO_SECRETS, a.now))
-        k if k == FILES => (200, "{\"user_id\":\"\",\"groups\":[],\"files\":[],\"faults\":[],\"revision\":\"demo\"}")
         k if k.starts_with(PULLS) => (200, if k.ends_with("ptc/claims") { "{\"prs\":[{\"number\":\"12\",\"branch\":${quoted(DEMO_BRANCH)},\"base\":\"main\",\"title\":\"Snap receipts with the camera\",\"head_sha\":${quoted(DEMO_COMMIT)},\"status\":\"open\"}]}" } else { "{\"prs\":[]}" })
         k if k == PREVIEW => { let v = std.json.Value.parse(ask.body) ?? std.json.Value.Null; if text_at(v, "repo") == "claims" && text_at(v, "branch") == DEMO_BRANCH { (200, demo_look()) } else { (400, "{\"error\":${quoted("${text_at(v, "owner")}/${text_at(v, "repo")} has no branch ${text_at(v, "branch")}")}}") } }
         k if k == MERGE => (200, "{\"ok\":true,\"owner\":\"ptc\",\"name\":\"claims\",\"branch\":\"main\",\"commit\":\"b20f6cc918\",\"tree\":\"1f\",\"groups\":[\"PTC\"]}")
