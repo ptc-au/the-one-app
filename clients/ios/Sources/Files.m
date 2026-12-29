@@ -181,13 +181,19 @@ static NSData *pdfOf(VNDocumentCameraScan *scan, NSString **why) {
     UIAlertController *ways = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     __weak UIViewController *weak = page;
 #if !TARGET_OS_MACCATALYST
-    if (scans) [ways addAction:[UIAlertAction actionWithTitle:@"Scan document" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; [self openScannerOver:weak]; }]];
+    if (scans) [ways addAction:[UIAlertAction actionWithTitle:@"Scan Document" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; [self openScannerOver:weak]; }]];
 #endif
     if (photos) [ways addAction:[UIAlertAction actionWithTitle:@"Choose Photos" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; [self openPhotosOver:weak]; }]];
     if (photos && [UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera])
         [ways addAction:[UIAlertAction actionWithTitle:@"Take Photo" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; [self openCameraOver:weak]; }]];
     [ways addAction:[UIAlertAction actionWithTitle:@"Attach Files" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; [self openFilesOver:weak]; }]];
     [ways addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *popover = ways.popoverPresentationController;
+    if (popover) {
+        popover.sourceView = page.view;
+        popover.sourceRect = CGRectMake(CGRectGetMidX(page.view.bounds), CGRectGetMidY(page.view.bounds), 1, 1);
+        popover.permittedArrowDirections = 0;
+    }
     [page presentViewController:ways animated:YES completion:nil];
 }
 

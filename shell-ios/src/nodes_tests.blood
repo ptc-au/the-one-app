@@ -490,14 +490,14 @@ test "a file picker asks the phone for files, says while they upload, and the ap
         // Nothing changes until something was picked.
         assert t.is_quiet() && t.says("Add Receipts") && !t.disabled("Add Receipts")
         t.uploads(n, "\"count\":2")
-        assert t.says("Uploading...") && t.disabled("Uploading...") && !t.says("Add Receipts")
-        t.tap("Uploading...")
+        assert t.says("Uploading…") && t.disabled("Uploading…") && !t.says("Add Receipts")
+        t.tap("Uploading…")
         assert t.told(PICK_URL) is .Null
         t.uploads(n, "\"name\":\"a \\\"b\\\".jpg\",\"blob\":{\"id\":\"b1\",\"name\":\"a.jpg\",\"content_type\":\"image/jpeg\",\"size\":9,\"url\":\"/api/x\"}")
-        assert t.says("Uploading...")
+        assert t.says("Uploading…")
         assert t.hears(AT_CLAIM) == "{\"state\":{\"n\":1},\"msg\":{\"kind\":\"File\",\"id\":\"add_receipt\",\"text\":\"a \\\"b\\\".jpg\",\"on\":false,\"result\":{\"id\":\"b1\",\"name\":\"a.jpg\",\"content_type\":\"image/jpeg\",\"size\":9,\"url\":\"/api/x\"}}}"
         t.uploads(n, "\"name\":\"c.pdf\",\"blob\":{\"id\":\"b2\"}")
-        assert t.says("Add Receipts") && !t.disabled("Add Receipts") && !t.says("Uploading...")
+        assert t.says("Add Receipts") && !t.disabled("Add Receipts") && !t.says("Uploading…")
         let heard = t.hears(AT_CLAIM)
         assert heard.contains("\"kind\":\"File\"") && heard.contains("\"text\":\"c.pdf\"") && heard.contains("\"result\":{\"id\":\"b2\"}") && t.is_quiet()
     }
@@ -526,7 +526,7 @@ test "an upload that failed says why under its picker until the next try" {
             t.uploads(n, "\"count\":2")
             t.uploads(n, "\"name\":\"scan.pdf\",\"error\":\"a file can be at most 15 MB\"")
             // The other one is still on its way.
-            assert t.says("scan.pdf: a file can be at most 15 MB") && t.disabled("Uploading...")
+            assert t.says("scan.pdf: a file can be at most 15 MB") && t.disabled("Uploading…")
             t.uploads(n, "\"name\":\"b.pdf\",\"blob\":{\"id\":\"b\"}")
             assert t.hears(AT_CLAIM).contains("\"text\":\"b.pdf\"") && t.says("scan.pdf: a file can be at most 15 MB") && !t.disabled("Add Receipts")
             t.tap("Add Receipts")
@@ -541,7 +541,7 @@ test "files for a screen that has closed go nowhere, and none are picked while t
         t.tap("Add Receipts")
         let n = number_at(t.told(PICK_URL), "screen") ?? -1
         t.uploads(n + 1, "\"count\":1")
-        assert !t.says("Uploading...")
+        assert !t.says("Uploading…")
         t.uploads(n + 1, "\"name\":\"x\",\"blob\":{\"id\":\"x\"}")
         assert t.is_quiet()
         t.tap("Back")
@@ -565,7 +565,7 @@ test "a picker for files only has a paperclip, and one of another Group uploads 
         let asked = t.told(PICK_URL)
         assert text_at(asked, "accept") == ".xlsx" && !flag_at(asked, "multiple")
         t.uploads(number_at(asked, "screen") ?? -1, "\"count\":1")
-        assert t.place("Uploading...").2 == wide
+        assert t.place("Uploading…").2 == wide
         let t = Host.ready()
         t.update(.OpenApp { id: "ptc/claims", group: "PTC" })
         let p = std.hot.box_take<Phone>(t.h)
@@ -626,7 +626,7 @@ test "a choice without a value says so, only the last pick goes to a busy app, a
     provide { ui.WindowHost } {
         let of = r#"{"Select":{"id":"s","label":"Fund","value":"","options":[{"value":"a","label":"Alpha"},{"value":"b","label":"Beta"}]}}"#
         let t = Host.mail(of)
-        assert t.says("Choose...") && t.value("Fund") == "Choose..."
+        assert t.says("Choose…") && t.value("Fund") == "Choose…"
         t.tap("Fund")
         t.tap("Alpha")
         let (key, _, input) = t.called()
@@ -661,8 +661,8 @@ test "a link opens a file of the server on the phone and a web page in Safari, a
         t.tap("See the form")
         let asked = t.told(FILE_URL)
         assert text_at(asked, "url") == "/api/plugins/ptc/claims/blobs/123?group=PTC" && text_at(asked, "name") == "See the form"
-        assert t.disabled("Opening...") && t.is_quiet()
-        assert t.world("{\"host\":{\"opened\":\"/api/other\"}}") && t.says("Opening...")
+        assert t.disabled("Opening…") && t.is_quiet()
+        assert t.world("{\"host\":{\"opened\":\"/api/other\"}}") && t.says("Opening…")
         assert t.world("{\"host\":{\"opened\":\"/api/plugins/ptc/claims/blobs/123?group=PTC\",\"notice\":\"there is no such file\"}}")
         assert !t.disabled("See the form") && t.says("there is no such file")
         t.tap("Policy")
@@ -718,13 +718,13 @@ test "a picture goes with its app, and with its network" {
 test "a file that is no picture is a card to open, and one that didn't load can be tried again" {
     provide { ui.WindowHost } {
         let t = Host.mail(a_picture(RECEIPT, ""))
-        assert t.says("Loading image...")
+        assert t.says("Loading image…")
         let n = number_at(t.told(PICTURE_URL), "n") ?? -1
         assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"document\":true,\"name\":\"invoice.pdf\"}}}")
         assert t.says("invoice.pdf") && t.says("Tap to open") && t.pictures().is_empty()
         t.tap("invoice.pdf")
         let asked = t.told(FILE_URL)
-        assert text_at(asked, "url") == RECEIPT && text_at(asked, "name") == "invoice.pdf" && t.says("Opening...")
+        assert text_at(asked, "url") == RECEIPT && text_at(asked, "name") == "invoice.pdf" && t.says("Opening…")
         let t = Host.mail(a_picture())
         let n = number_at(t.told(PICTURE_URL), "n") ?? -1
         assert t.world("{\"host\":{\"picture\":{\"n\":$n}}}")
@@ -1389,7 +1389,7 @@ test "an empty place for files is a card that picks them, and one with files is 
         let n = number_at(asked, "screen") ?? -1
         assert text_at(asked, "id") == "add_receipt" && text_at(asked, "accept") == "image/*,application/pdf" && flag_at(asked, "multiple") && t.is_quiet()
         t.uploads(n, "\"count\":2")
-        assert t.disabled("Uploading...") && !t.shows("Add receipts")
+        assert t.disabled("Uploading…") && !t.shows("Add receipts")
         t.uploads(n, "\"name\":\"a.jpg\",\"error\":\"too large\"")
         assert t.says("a.jpg: too large")
         t.uploads(n, "\"name\":\"b.jpg\",\"blob\":{\"id\":\"b\"}")
@@ -1497,5 +1497,132 @@ test "a poll that didn't get through changes nothing on the screen, and the next
         assert t.says("Reading") && !t.says("No network") && !t.shows("Retry") && t.url() == "${WAKE_URL}1000"
         t.wait(1100)
         assert t.called().2.contains("\"id\":\"__poll\"")
+    }
+}
+
+// --- Round 8 iOS polish regressions ---
+
+test "portrait receipt thumbnails top-align inside their bordered tile while landscape ones stay centered" {
+    provide { ui.WindowHost } {
+        let more = ",\"thumb_url\":\"$RECEIPT\""
+        // Portrait receipt (60x120): scaled to 40x80 and anchored to the top of the 40x40 tile.
+        let t = Host.mail(a_screen(press_of("Officeworks", more)))
+        let n = number_at(t.told(PICTURE_URL), "n") ?? -1
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":3,\"w\":60,\"h\":120,\"name\":\"r.jpg\"}}}")
+        let tiles = t.filled(FILL, 6.0)
+        let shown = t.pictures()
+        assert tiles.len() == 1 && shown.len() == 1
+        assert std.f32.abs(shown[0].1 - tiles[0].0) < 0.6 && std.f32.abs(shown[0].2 - tiles[0].1) < 0.6
+        assert std.f32.abs(shown[0].3 - 40.0) < 0.6 && std.f32.abs(shown[0].4 - 80.0) < 0.6
+        // Verify the 0.5pt RIM border on the thumbnail tile.
+        let bordered = false
+        let p = std.hot.box_take<Phone>(t.h)
+        for q in p.surface.shell.core.fb.quads {
+            let at = std.simd.f32x4.to_array(q.rect)
+            let bw = std.simd.f16x4.to_array(q.border)[0].to_f32()
+            let ink = std.simd.f16x4.to_array(q.second_ink)
+            if std.f32.abs(at[2] - THUMB_SIDE) < 0.1 && std.f32.abs(at[3] - THUMB_SIDE) < 0.1 && std.simd.f16x4.to_array(q.radii)[0].to_f32() == 6.0 && std.f32.abs(bw - 0.5) < 0.05 && std.f32.abs(ink[0].to_f32() - tone(RIM).r) < 0.002 { bordered = true }
+        }
+        std.hot.box_put<Phone>(t.h, move p)
+        assert bordered
+        // Landscape photo (120x60): scaled to 80x40 and centered horizontally inside the 40x40 tile.
+        let t = Host.mail(a_screen(press_of("Officeworks", more)))
+        let n = number_at(t.told(PICTURE_URL), "n") ?? -1
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":4,\"w\":120,\"h\":60,\"name\":\"wide.jpg\"}}}")
+        let tiles = t.filled(FILL, 6.0)
+        let shown = t.pictures()
+        assert tiles.len() == 1 && shown.len() == 1
+        assert std.f32.abs(shown[0].1 - (tiles[0].0 - 20.0)) < 0.6 && std.f32.abs(shown[0].2 - tiles[0].1) < 0.6
+        assert std.f32.abs(shown[0].3 - 80.0) < 0.6 && std.f32.abs(shown[0].4 - 40.0) < 0.6
+    }
+}
+
+test "toggles in a horizontal row are compact non-truncating check-ring chips across text scales" {
+    provide { ui.WindowHost } {
+        let row = "{\"Row\":{\"children\":[{\"Toggle\":{\"id\":\"mfb\",\"label\":\"MFB\",\"on\":true}},{\"Toggle\":{\"id\":\"mmr\",\"label\":\"MMR\",\"on\":false}},{\"Toggle\":{\"id\":\"strategy\",\"label\":\"Strategy\",\"on\":true}}]}}"
+        let labels = ["MFB", "MMR", "Strategy"]
+        for w in [320i32, 375, 390, 402, 430] { for scale in ["1.0", "1.5", "2.0"] {
+            let t = Host.mail(a_screen(row))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            // 20pt check rings (one per toggle), 2 checked.
+            assert t.rounds(TOGGLE_RING).len() == 3 && t.filled(SWITCH, TOGGLE_RING / 2.0).len() == 2
+            assert t.checked("MFB") && !t.checked("MMR") && t.checked("Strategy")
+            for i in 0..labels.len() {
+                let at = t.place(labels[i])
+                let (words, tx, tw) = t.words_in(labels[i])
+                assert words == labels[i] && !words.ends_with("…")
+                assert at.2 >= TOUCH && at.3 >= TOUCH && at.0 >= SIDE - 0.5 && at.0 + at.2 <= w.to_f32() - SIDE + 0.5
+                assert tx >= at.0 + TOGGLE_PAD_L + TOGGLE_RING && tx + tw <= at.0 + at.2 - TOGGLE_PAD_R + 1.0
+                for k in 0..i { assert apart(at, t.place(labels[k])) }
+            }
+            // At 1.0x on standard iPhone widths all 3 fit on one line.
+            if scale == "1.0" && w >= 375 { assert t.place("MFB").1 == t.place("Strategy").1 }
+            // At 2.0x they wrap cleanly onto multiple lines instead of squeezing or truncating.
+            if scale == "2.0" && w <= 390 { assert t.place("Strategy").1 > t.place("MFB").1 }
+        } }
+        // Tapping toggles it cleanly, and standalone vertical toggles stay native switches.
+        let t = Host.mail(a_screen(row))
+        t.tap("Strategy")
+        assert t.called().2.contains("\"kind\":\"Toggle\",\"id\":\"strategy\",\"text\":\"\",\"on\":false")
+        let v = Host.mail("{\"Col\":{\"children\":[{\"Toggle\":{\"id\":\"s\",\"label\":\"Strategy\",\"on\":true}}]}}")
+        assert v.rounds(TOGGLE_RING).is_empty() && std.f32.abs(v.place("Strategy").2 - (390.0 - SIDE * 2.0)) < 1.0
+    }
+}
+
+test "a header cancel button is hidden beside Back and still fires on Back" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_screen(plain_text("Receipt 7"), "", a_button("cancel", "Back")))
+        assert !t.shows("All receipts") && t.shows("Back")
+        // Only the nav bar Back button is shown, no duplicate chip in header_actions.
+        assert [x.0.clone() for x in t.taps() if x.0 == "Back"].len() == 1
+        t.tap("Back")
+        assert t.hears(a_screen(plain_text("The list"))).contains("\"id\":\"cancel\"") && t.says("The list")
+        // A disabled cancel button is not treated as the back button.
+        let t = Host.mail(a_screen(plain_text("Receipt 7"), "", "{\"Button\":{\"id\":\"cancel\",\"label\":\"Cancel\",\"disabled\":true}}"))
+        assert t.shows("Cancel") && t.disabled("Cancel")
+    }
+}
+
+test "a column inside a row uses the max intrinsic width of its children so footer actions stay on one line" {
+    provide { ui.WindowHost } {
+        let col = "{\"Col\":{\"gap\":2,\"children\":[{\"Text\":{\"text\":\"$$525.92\",\"size\":\"Heading\"}},{\"Text\":{\"text\":\"GST $$44.83\",\"size\":\"Caption\",\"tone\":\"Muted\"}}]}}"
+        let foot = "{\"Row\":{\"children\":[$col,\"Spacer\",{\"FilePicker\":{\"id\":\"add\",\"label\":\"+ Add\",\"accept\":\"image/*\",\"multiple\":true,\"kind\":\"Secondary\"}},{\"Button\":{\"id\":\"prepare\",\"label\":\"Prepare →\",\"kind\":\"Primary\"}}]}}"
+        for w in [402i32, 430] {
+            let t = Host.mail(a_screen(plain_text("Body"), foot))
+            t.sized(w, 760)
+            let (total, gst, add, prep) = (t.text_box("$$525.92"), t.text_box("GST $$44.83"), t.place("+ Add"), t.place("Prepare →"))
+            // Total + GST stacked on the left, while + Add and Prepare → stay on the same line to the right.
+            assert total.0 == SIDE && gst.0 == SIDE && gst.1 > total.1
+            assert std.f32.abs(add.1 - prep.1) < 1.0
+            assert total.0 + total.2 < add.0 && gst.0 + gst.2 < add.0 && add.0 + add.2 < prep.0
+            assert std.f32.abs(prep.0 + prep.2 - (w.to_f32() - SIDE)) < 1.0
+            assert total.1 >= add.1 - 2.0 && gst.1 + gst.3 <= add.1 + add.3 + 2.0
+        }
+        // On narrower phones, Col still takes only its children's max width rather than forcing a full-width row.
+        let compact = "{\"Row\":{\"children\":[$col,\"Spacer\",{\"Button\":{\"id\":\"add\",\"label\":\"+ Add\"}},{\"Button\":{\"id\":\"prepare\",\"label\":\"Prepare →\",\"kind\":\"Primary\"}}]}}"
+        for w in [320i32, 375, 390] {
+            let t = Host.mail(a_screen(plain_text("Body"), compact))
+            t.sized(w, 760)
+            let (total, gst, add, prep) = (t.text_box("$$525.92"), t.text_box("GST $$44.83"), t.place("+ Add"), t.place("Prepare →"))
+            assert total.0 == SIDE && gst.0 == SIDE && gst.1 > total.1 && std.f32.abs(add.1 - prep.1) < 1.0
+            assert total.0 + total.2 < add.0 && gst.0 + gst.2 < add.0 && add.0 + add.2 < prep.0
+            assert std.f32.abs(prep.0 + prep.2 - (w.to_f32() - SIDE)) < 1.0
+        }
+    }
+}
+
+test "an unlabeled select left-aligns its value in T1 while a labeled select keeps label left and value right" {
+    provide { ui.WindowHost } {
+        let unlabeled = "{\"Select\":{\"id\":\"pay\",\"value\":\"bank\",\"options\":[{\"value\":\"bank\",\"label\":\"Personal Bank\"}]}}"
+        let empty = "{\"Select\":{\"id\":\"empty\",\"value\":\"\",\"options\":[{\"value\":\"a\",\"label\":\"Alpha\"}]}}"
+        let labeled = "{\"Select\":{\"id\":\"cat\",\"label\":\"Category\",\"value\":\"travel\",\"options\":[{\"value\":\"travel\",\"label\":\"Travel\"}]}}"
+        let t = Host.mail("{\"Col\":{\"children\":[${plain_text("Payment Destination")},$unlabeled,$empty,$labeled]}}")
+        let (box, val) = (t.place("Payment Destination"), t.text_box("Personal Bank"))
+        assert std.f32.abs(val.0 - (box.0 + 12.0)) < 1.0 && t.ink("Personal Bank") == T1
+        let (ebox, eval) = (t.place("Choose"), t.text_box("Choose…"))
+        assert std.f32.abs(eval.0 - (ebox.0 + 12.0)) < 1.0 && t.ink("Choose…") == EDGE
+        let (lbox, lname, lval) = (t.place("Category"), t.text_box("Category"), t.text_box("Travel"))
+        assert std.f32.abs(lname.0 - (lbox.0 + 12.0)) < 1.0 && lval.0 > lbox.0 + lbox.2 / 2.0 && t.ink("Travel") == T2
     }
 }
