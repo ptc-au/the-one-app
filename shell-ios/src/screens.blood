@@ -72,7 +72,7 @@ pub fn App.home_room(a: App) -> f32 { std.num.clamp(a.home_h - (a.full_h - a.h),
 /// side keeps as much room, so the name stays in the middle, unless the name needs some of it. Every page says here when the server is away. `told` is for `banners`.
 fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends: f32, end: |mut ui.View<Msg>| -> ()) {
     v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        let wide = std.num.max(v.measure_text(name, font(v, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)), v.measure_text(under, font(v, up_to(v, 12.0, BAR_MOST)))) + 1.0
+        let wide = bar_name_w(mut v, name, under)
         let start = std.num.clamp(a.w - 8.0 - ends - wide, TOUCH, ends)
         v.row("start", ui.Box { w: px(start), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back, BLUE) }
         let room = a.w - 8.0 - start - ends
@@ -86,6 +86,9 @@ fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends:
     rule(mut v, "under")
     banners(a, mut v, told)
 }
+
+/// How wide the name in such a bar is, with what is under it.
+fn bar_name_w(mut v: ui.View<Msg>, name: str, under: str) -> f32 { std.num.max(v.measure_text(name, font(v, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)), v.measure_text(under, font(v, up_to(v, 12.0, BAR_MOST)))) + 1.0 }
 
 /// What is wrong, under the top of a page. `told` is when the page itself says how the connection is, which once is
 /// enough for.
