@@ -14,8 +14,10 @@ const TRAY_H: f32 = 64.0
 const DOCK_SIDE: f32 = 44.0
 /// From the left side of one icon to that of the next.
 pub const SLOT: f32 = 54.0
-/// The same on every side, and between two icons.
+/// At the left and the right, and between two icons.
 const TRAY_PAD: f32 = 10.0
+/// What is over an icon. There is more under it, for the dot of the one that is on screen.
+const TRAY_TOP: f32 = 8.0
 
 /// The list with one of its items at another place.
 pub fn moved(all: Vec<str>, from: u64, to: u64) -> Vec<str> {
@@ -83,7 +85,7 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
             if a.agents_work() {
                 let ring = v.style(ui.Style { radius: 7.0, bg: .Some(tone(DOCK)) })
                 let light = v.style(ui.Style { radius: 5.0, bg: .Some(tone(GOOD)) })
-                put(mut v, "ring", Rect { x: TRAY_PAD + DOCK_SIDE - 11.0, y: 5.0, w: 14.0, h: 14.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("light", ui.Box { style: light, w: px(10.0), h: px(10.0) }) } }
+                put(mut v, "ring", Rect { x: TRAY_PAD + DOCK_SIDE - 11.0, y: TRAY_TOP - 5.0, w: 14.0, h: 14.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("light", ui.Box { style: light, w: px(10.0), h: px(10.0) }) } }
             }
             let ids = dock_ids(apps)
             let drag = a.dock_drag.clone()
@@ -108,7 +110,7 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
 @inline
 fn dock_slot(a: App, mut v: ui.View<Msg>, key: str, x: f32, name: str, on: bool, move msg: Msg, menu: Option<Menu>, move_id: str = "", draw: |mut ui.View<Msg>| -> ()) {
     put(mut v, key, Rect { x: TRAY_PAD + x, y: 0.0, w: DOCK_SIDE, h: TRAY_H }, ui.StyleId.none()) { mut v =>
-        v.spacer("top", px(1.0), px(TRAY_PAD))
+        v.spacer("top", px(1.0), px(TRAY_TOP))
         press(mut v, "b", name, ui.Style { radius: DOCK_SIDE * TILE_ROUND }, ui.Box { w: px(DOCK_SIDE), h: px(DOCK_SIDE), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => draw(mut v) }, .None, menu, .Some((name.clone(), a.tip == name)), move_id)
         // What is on screen.
         if on { v.row("on", ui.Box { w: .Fill, h: px(TRAY_PAD), align: .Center, justify: .Center }) { mut v => { let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(WHITE)) }); v.rect("d", ui.Box { style: st, w: px(4.0), h: px(4.0) }) } } }

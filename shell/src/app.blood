@@ -628,7 +628,10 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// `Select` has the options of the `Select` called `about`, in the screen with the key `tab`, and `TreeRow` what to do with the `PressRow` there.
 @derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select, TreeRow }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
-@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = "" }
+@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = ""
+    /// How wide the button is that it opens from.
+    w: f32 = 0.0
+}
 
 /// Something that gets a name: `kind` is one of the names in `palette.blood`, and `parent` what it is about.
 pub struct Naming { kind: str, parent: str, name: str = "", problem: str = "", asked: bool = false }
@@ -2294,7 +2297,7 @@ pub fn Field.is_secret(f: Field) -> bool { f is .Secret { .. } || f is .Token ||
 
 /// Types text into the box it is for, if that is still open.
 pub fn App.insert(mut a: App, into: Field, text: str) {
-    let _ = a.with_edit(into) { mut e => e.insert(text); .Nothing }
+    let _ = a.with_edit(into) { mut e => e.insert(text); e.top = .None; .Nothing }
     if into is .Token { let link = a.token.text.clone(); if !a.take_link(link) { a.token_problem = if is_link(link) { NOT_INVITE.clone() } else { "" } } }
 }
 
@@ -2306,11 +2309,18 @@ fn App.show_place(mut a: App, into: Field, wide: f32, room: f32 = 0.0) {
         .Toml { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].edit.spot(a.units[u].edit.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
         .Source { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].note.spot(a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
         .Note { thing } => if a.unit_ix(thing) is .Some(u) { let row = row_of(wrap(a.widths, a.units[u].note.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE, h: PROSE_LINE } }) }
+        // It scrolls by itself, and only as far as the caret needs.
+        .Lines { key, id } => {
+            let e = a.edit_of(key, id, Edit {})
+            let (row, top) = (row_of(a.lines_rows(e, wide), e.at), a.first_line(e, wide))
+            let _ = a.with_edit(into) { mut e => e.top = .Some(std.num.clamp(top, std.u64.saturating_sub(row + 1, LINES_MOST), row).to_f32()); .Nothing }
+        }
         _ => ()
     }
 }
 
 fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
+    if into is .Lines { key, id } && ev.kind is .Wheel { dy, precise, .. } { a.roll_lines(key, id, a.paced(dy, precise), ev.rect.w); return }
     // A pointer that only passes over the text picks nothing.
     if ev.kind is .Down { .. } || ev.kind is .Up { .. } || ev.kind is .Cancel { let on = ev.kind is .Down { .. }; let _ = a.with_edit(into) { mut e => e.held = on; .Nothing } }
     if ev.kind is .Up { .. } || ev.kind is .Cancel { return }
@@ -2325,9 +2335,10 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
         .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
-        .Lines { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w, LINES_MOST); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
+        .Lines { key, id } => { let first = a.first_line(a.edit_of(key, id, Edit {}), wide); a.with_edit(into) { mut e => e.top = .Some(first.to_f32()); type_wrapped(mut e, ev, widths, DRAFT_PAD, first, LINES_TEXT, LINES_LINE) } }
     }
-    if typed { a.show_place(into, wide) }
+    // What is picked with the pointer goes on past the lines that show.
+    if typed || (into is .Lines { .. } && ev.kind is .Move) { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
         .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { key, id } | .Lines { key, id } => a.tree_event(key, "Press", id, "", false) }
@@ -2343,23 +2354,23 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
 }
 
 /// Typing in a box that wraps its lines. `first` is the first line it shows.
-fn type_wrapped(mut e: Edit, ev: ui.InputEvent, widths: Widths, pad: f32, first: u64) -> EditAsk {
+fn type_wrapped(mut e: Edit, ev: ui.InputEvent, widths: Widths, pad: f32, first: u64, size: f32 = PROSE, high: f32 = PROSE_LINE) -> EditAsk {
     let w = ev.rect.w - pad * 2.0
     match ev.kind {
         .Key { key, .. } => {
             let up = key is .Up
             if !(up || key is .Down) { return e.press(key, ev.mods) }
-            let rows = wrap(widths, e.text, w, PROSE, SANS)
+            let rows = wrap(widths, e.text, w, size, SANS)
             let row = row_of(rows, e.at)
-            let x = widths.of(e.text[rows[row].0..e.at], PROSE, SANS)
-            e.at = if up { if row == 0 { 0u64 } else { spot_in(widths, e.text, rows[row - 1], x, PROSE, SANS) } } else if row + 1 == rows.len() { e.text.len() } else { spot_in(widths, e.text, rows[row + 1], x, PROSE, SANS) }
+            let x = widths.of(e.text[rows[row].0..e.at], size, SANS)
+            e.at = if up { if row == 0 { 0u64 } else { spot_in(widths, e.text, rows[row - 1], x, size, SANS) } } else if row + 1 == rows.len() { e.text.len() } else { spot_in(widths, e.text, rows[row + 1], x, size, SANS) }
             if !ev.mods.shift { e.mark = e.at }
         }
         .Text { text } => e.insert(text)
         .Down { .. } | .Move => {
-            let rows = wrap(widths, e.text, w, PROSE, SANS)
-            let row = std.num.min(first + std.num.max((ev.y - pad) / PROSE_LINE, 0.0).to_u64(), rows.len() - 1)
-            e.at = spot_in(widths, e.text, rows[row], ev.x - pad, PROSE, SANS)
+            let rows = wrap(widths, e.text, w, size, SANS)
+            let row = std.num.min(first + std.num.max((ev.y - pad) / high, 0.0).to_u64(), rows.len() - 1)
+            e.at = spot_in(widths, e.text, rows[row], ev.x - pad, size, SANS)
             if ev.kind is .Down { clicks, .. } {
                 if !ev.mods.shift { e.mark = e.at }
                 if clicks == 2 { let (a, b) = word_at(e.text, e.at); e.mark = a; e.at = b }

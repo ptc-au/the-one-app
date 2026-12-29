@@ -126,6 +126,7 @@ fn run(args: Args) -> u8
     let far_jobs = std.sync.Channel.new<Job>(64)
     // And neither does anything wait for a website that is slow to give its icon, or for a widget.
     let icon_jobs = std.sync.Channel.new<Job>(64)
+    let picture_jobs = std.sync.Channel.new<Job>(64)
     // What is new at Core, which it may take 20 seconds to say.
     let news = std.sync.Channel.new<Job>(8)
     let repos = std.sync.Channel.new<RepoAsk>(64)
@@ -148,6 +149,7 @@ fn run(args: Args) -> u8
         let worker = fork { core_loop(server, token, jobs, answers, bell) }
         let far_worker = fork { core_loop(server, token, far_jobs, answers, bell) }
         let icon_worker = fork { core_loop(server, token, icon_jobs, answers, bell) }
+        let painter = fork { picture_loop(server, token, picture_jobs, answers, bell) }
         let watcher = fork { watch_loop(server, token, news, answers, bell) }
         let reader = fork { repo_loop(repos, changes, bell) }
         let fetcher = fork { repo_loop(fetches, changes, bell) }
@@ -155,10 +157,11 @@ fn run(args: Args) -> u8
         let shrinker = fork { thumb_loop(big, small, bell) }
         let typist = fork { pty_loop(server, token, pty_asks, pty_starts, jobs, pty_said, bell) }
         let listeners = fork { pty_readers(pty_starts, pty_said, bell) }
-        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, big, small, pty_asks, pty_said)
+        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, picture_jobs, news, answers, repos, fetches, changes, picks, picked, big, small, pty_asks, pty_said)
         jobs.close()
         far_jobs.close()
         icon_jobs.close()
+        picture_jobs.close()
         news.close()
         repos.close()
         fetches.close()
@@ -172,6 +175,7 @@ fn run(args: Args) -> u8
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move far_worker)
         std.tasks.Task.join_ok(move icon_worker)
+        std.tasks.Task.join_ok(move painter)
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move fetcher)
@@ -181,6 +185,7 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move far_jobs)
     std.sync.Channel.release(move icon_jobs)
+    std.sync.Channel.release(move picture_jobs)
     std.sync.Channel.release(move news)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
@@ -208,7 +213,7 @@ const HOST_NAP_MS: u64 = 1_900
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>, pty_asks: std.sync.Channel<PtyAsk>, pty_said: std.sync.Channel<PtySaid>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, picture_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>, pty_asks: std.sync.Channel<PtyAsk>, pty_said: std.sync.Channel<PtySaid>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -344,6 +349,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         if ans.status == 200 {
                             match far_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
                             match icon_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
+                            match picture_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
                             match news.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
                             watch.restart()
                             let is_other = server != app.server
@@ -429,9 +435,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         }
 
         if win == .Main && !app.signed_out { app.feeds_due() }
-        if win == .Main && app.link == .Live && app.picture_due() is .Some((url, tall)) {
-            match icon_jobs.try_send(.Picture { url: url.clone(), wide: (TREE_MAX * app.scale).round().to_u64(), tall }) { .Ok(_) => app.picture_asked(url, tall), .Err(_) => () }
-        }
+        if win == .Main && app.link == .Live { for _ in 0..PICTURE_TASKS {
+            let .Some((url, tall)) = app.picture_due() else { break }
+            match picture_jobs.try_send(.Picture { url: url.clone(), wide: (TREE_MAX * app.scale).round().to_u64(), tall }) { .Ok(_) => app.picture_asked(url, tall), .Err(_) => break }
+        } }
 
         let hops: Vec<Hop> = []
         let row: Option<(f32, f32)> = .None

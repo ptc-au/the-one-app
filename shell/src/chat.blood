@@ -690,31 +690,31 @@ pub fn hit_mark(mut v: ui.View<Msg>, n: u64, x: f32, w: f32) {
 }
 
 /// The text of an editor that wraps, `w` wide, from line `first`. `caret` is whether it has the keyboard.
-pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, most: u64, caret: bool, rgb: u32 = T1, hits: Vec<(u64, u64)> = []) {
-    let rows = wrap(a.widths, e.text, w, PROSE, SANS)
+pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, most: u64, caret: bool, rgb: u32 = T1, hits: Vec<(u64, u64)> = [], size: f32 = PROSE, high: f32 = PROSE_LINE) {
+    let rows = wrap(a.widths, e.text, w, size, SANS)
     let (from, to) = e.picked()
     let at = row_of(rows, e.at)
     for i in first..std.num.min(first + most, rows.len()) {
         let (a0, b0) = rows[i]
-        v.stack_ix(i, ui.Box { w: .Fill, h: px(PROSE_LINE) }) { mut v =>
+        v.stack_ix(i, ui.Box { w: .Fill, h: px(high) }) { mut v =>
             for n in 0..hits.len() {
                 let (h0, h1) = hits[n]
                 if h0 >= b0 || h1 <= a0 || (h0 == from && h1 == to) { continue }
-                let x0 = wide_of(mut v, e.text[a0..std.num.max(h0, a0)], PROSE, SANS)
-                hit_mark(mut v, n, x0, wide_of(mut v, e.text[a0..std.num.min(h1, b0)], PROSE, SANS) - x0)
+                let x0 = wide_of(mut v, e.text[a0..std.num.max(h0, a0)], size, SANS)
+                hit_mark(mut v, n, x0, wide_of(mut v, e.text[a0..std.num.min(h1, b0)], size, SANS) - x0)
             }
             if from != to && from <= b0 && to >= a0 {
-                let x0 = wide_of(mut v, e.text[a0..std.num.max(from, a0)], PROSE, SANS)
-                let x1 = wide_of(mut v, e.text[a0..std.num.min(to, b0)], PROSE, SANS) + (if to > b0 { 4.0 } else { 0.0 })
+                let x0 = wide_of(mut v, e.text[a0..std.num.max(from, a0)], size, SANS)
+                let x1 = wide_of(mut v, e.text[a0..std.num.min(to, b0)], size, SANS) + (if to > b0 { 4.0 } else { 0.0 })
                 let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if hits.is_empty() { 0.3 } else { HIT_NOW })) })
                 if x1 > x0 { v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(x1 - x0), h: .Fill }) } } }
             }
             // The space that a line wraps at hangs over the edge. Text wider than its box would lose its last letters to dots.
             let words = e.text[a0..b0].trim_end()
-            let wide = wide_of(mut v, words, PROSE, SANS).ceil() + 1.0
-            v.row("t", ui.Box { w: px(wide), h: .Fill, align: .Center }) { mut v => text_line(mut v, "t", words, px(wide), rgb, PROSE, SANS) }
+            let wide = wide_of(mut v, words, size, SANS).ceil() + 1.0
+            v.row("t", ui.Box { w: px(wide), h: .Fill, align: .Center }) { mut v => text_line(mut v, "t", words, px(wide), rgb, size, SANS) }
             if caret && i == at {
-                draw_caret(mut v, wide_of(mut v, e.text[a0..e.at], PROSE, SANS))
+                draw_caret(mut v, wide_of(mut v, e.text[a0..e.at], size, SANS))
             }
         }
     }
@@ -956,24 +956,26 @@ fn thumb(top: f32, most: f32, view: f32) -> (f32, f32) {
     ((std.num.clamp(top / most, 0.0, 1.0) * (view - tall - 4.0) + 2.0).round(), tall.round())
 }
 
-/// How far down a chat is. Only something to look at.
-fn draw_scrollbar(mut v: ui.View<Msg>, x: Scrolled, right: f32 = 3.0) {
-    if x.most < 1.0 || x.view < 60.0 { return }
-    let (y, tall) = thumb(x.top, x.most, x.view)
+/// How far the thumb of a scrollbar is from the right side.
+const BAR_RIGHT: f32 = 3.0
+/// How far down a chat is. Only something to look at. `step` is how high one is of what `x` counts in.
+fn draw_scrollbar(mut v: ui.View<Msg>, x: Scrolled, right: f32 = BAR_RIGHT, step: f32 = 1.0) {
+    if x.most * step < 1.0 || x.view < 60.0 { return }
+    let (y, tall) = thumb(x.top * step, x.most * step, x.view)
     let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL2)) })
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: y, right, bottom: 0.0 } }) { mut v => v.rect("thumb", ui.Box { style: st, w: px(4.0), h: px(tall) }) }
 }
 
 
 /// The thumb of what scrolls in this stack under the name `key`.
-pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str) { if a.scroll_at(v.scope_id().child(key)) is .Some(x) { draw_scrollbar(mut v, x) } }
+pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str, right: f32 = BAR_RIGHT) { if a.scroll_at(v.scope_id().child(key)) is .Some(x) { draw_scrollbar(mut v, x, right) } }
 
 /// How far up what scrolls fades out over the Dock, instead of being cut through its letters.
 const FADE_H: f32 = 24.0
 /// A part that scrolls and has a thumb. What scrolls is `key` in `roll`, over `back`. `foot` of it is behind the Dock, which its last line
 /// scrolls clear of, and there nothing has to fade out.
 @inline
-fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> (), back: u32 = BG, foot: f32 = 0.0) {
+fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> (), back: u32 = BG, foot: f32 = 0.0, bar: f32 = BAR_RIGHT) {
     v.stack("roll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad: ui.Insets { bottom: pad.bottom + foot, ..pad } }) { mut v => body(mut v) }
         if foot == 0.0 && a.scroll_at(v.scope_id().child(key)) is .Some(x) && x.most - x.top > 1.0 {
@@ -983,7 +985,7 @@ fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: 
                 v.decorative()
             }
         }
-        bar_of(mut v, a, key)
+        bar_of(mut v, a, key, bar)
     }
 }
 
