@@ -170,7 +170,7 @@ test "Done saves a page as one request, and nothing when it is as it was" {
         t.frame()
         assert t.is_quiet()
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:calendar\"}},{\"Widget\":{\"id\":\"ptc/claims:claims\",\"size\":\"Medium\"}},{\"App\":{\"id\":\"ptc/site\"}},{\"App\":{\"id\":\"sam/old\"}},{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Medium\"}}]}}}]}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:calendar\"}},{\"Widget\":{\"id\":\"ptc/claims:claims\",\"size\":\"Medium\"}},{\"App\":{\"id\":\"ptc/site\"}},{\"App\":{\"id\":\"sam/old\"}},{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Medium\"}}]}}}],\"revision\":\"r1\"}"
         assert t.is_quiet()
         // It shows at once, also when an older read comes in between, and it can't be arranged again until the server has it.
         assert !t.edits() && !t.shows("Mail")
@@ -179,6 +179,73 @@ test "Done saves a page as one request, and nothing when it is as it was" {
         assert !t.edits()
         t.answers(HOME_KEY, AT_HOME.replace("\"name\":\"Calendar\"", "\"name\":\"My calendar\""))
         assert t.shows("My calendar") && t.long_press("My calendar")
+    }
+}
+
+test "an edit of a Home that was changed elsewhere meanwhile saves nothing, and shows the newer one" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.long_press("Mail")
+        t.tap("Mail")
+        t.menu_pick("Remove from Home")
+        // A newer Home that is read during the edit doesn't make the edit one of that Home.
+        let newer = AT_HOME.replace("\"name\":\"Calendar\"", "\"name\":\"Diary\"").replace("\"revision\":\"r1\"", "\"revision\":\"r2\"")
+        assert t.reads(HOME, newer)
+        t.tap("Done")
+        assert t.asked().ends_with(",\"revision\":\"r1\"}")
+        assert t.world("{\"host\":{\"answer\":{\"key\":\"home\",\"error\":\"Your Home changed since you opened it. Try again.\",\"code\":\"stale_home\",\"home\":${newer.replace("\"name\":\"Diary\"", "\"name\":\"Agenda\"").replace("\"r2\"", "\"r3\"")}}}}")
+        assert !t.edits() && t.shows("Mail") && t.shows("Agenda") && !t.shows("Calendar") && t.says("Your Home changed since you opened it") && t.is_quiet()
+        // The next edit is one of that Home.
+        assert t.long_press("Mail")
+        t.tap("Mail")
+        t.menu_pick("Remove from Home")
+        t.tap("Done")
+        assert t.asked().ends_with(",\"revision\":\"r3\"}")
+        // The answer to a save is the Home from then on.
+        t.answers(HOME_KEY, newer.replace("\"r2\"", "\"r4\""))
+        assert t.long_press("Mail")
+        t.tap("Mail")
+        t.menu_pick("Remove from Home")
+        t.tap("Done")
+        assert t.asked().ends_with(",\"revision\":\"r4\"}")
+    }
+}
+
+/// Whether the menu that opened last hangs from what is called `label`.
+fn Host.hangs_from(mut t: Host, label: str) -> bool needs { ui.WindowHost } {
+    let url = t.url()
+    while url == BUMP_URL { url = t.url() }
+    assert url.starts_with(MENU_URL)
+    let from = (std.json.Value.parse(url.replace(MENU_URL, "")) ?? std.json.Value.Null).get_first_view("from") ?? std.json.Value.Null
+    let (x, y, w, h) = t.place(label)
+    let same = [("x", x), ("y", y), ("w", w), ("h", h)].all({ k => std.f32.abs((number_at(from, k.0) ?? -999).to_f32() - k.1) < 1.1 })
+    if !same { dbg("$label is at $x $y $w $h and the menu at ${from.encode()}") }
+    same
+}
+
+test "the menu of an app, a widget or one in the Dock opens right at it" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.long_press("Mail")
+        for s in ["Mail", "Calendar", "Claims to approve", "Claims", "Tasks"] { t.tap(s); assert t.hangs_from(s) }
+    }
+}
+
+test "the four icons of the Dock stand right under the four columns of Home" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 375, 390, 430] { for scale in ["1.0", "2.0"] {
+            let row = std.text.join(["{\"kind\":\"app\",\"id\":\"x/a$i\",\"group\":\"You\",\"from_group\":\"You\",\"name\":\"App $i\",\"icon\":\"\",\"size\":\"\",\"url\":\"\",\"available\":true}" for i in 0..4], ",")
+            let (at, end) = (AT_HOME.find("\"pages\":[") ?? 0, AT_HOME.find("],\n\"app_library\"") ?? 0)
+            let t = Host.ready("", "${AT_HOME[0..at]}\"pages\":[{\"group\":\"You\",\"index\":0,\"title\":\"\",\"items\":[$row]}${AT_HOME[end..AT_HOME.len()]}")
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            t.sized(w, 760)
+            let dock = t.dock_at()
+            for i in 0..4u64 {
+                let app = t.place("App $i")
+                let off = app.0 + app.2 / 2.0 - dock[i].0 - dock[i].2 / 2.0
+                if std.f32.abs(off) > 0.6 { dbg("App $i at $w, $scale: $off"); assert false }
+            }
+        } }
     }
 }
 
@@ -216,7 +283,7 @@ test "the Dock is saved as its own commit, for this person, from any Group that 
         t.menu_pick("Remove from Home")
         assert t.shows("Meals") && t.says("Tap Done before you change the page")
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/google:calendar\",\"one/tasks\"]}}]}" && t.is_quiet()
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/google:calendar\",\"one/tasks\"]}}],\"revision\":\"r1\"}" && t.is_quiet()
         assert t.place("Calendar").0 < t.place("Tasks").0
     }
 }
@@ -230,7 +297,7 @@ test "the Dock holds four apps at the most, and an app only once" {
         t.frame()
         assert !t.shows("Add to Dock")
         t.update(.EditDone)
-        assert t.asked().ends_with("{\"SetDock\":{\"ids\":[\"ptc/claims\",\"one/tasks\",\"one/google:mail\",\"one/google:calendar\"]}}]}")
+        assert t.asked().ends_with("{\"SetDock\":{\"ids\":[\"ptc/claims\",\"one/tasks\",\"one/google:mail\",\"one/google:calendar\"]}}],\"revision\":\"r1\"}")
     }
 }
 
@@ -245,14 +312,14 @@ test "a new page is added from an empty one, and one that is emptied goes" {
         t.tap("Today")
         t.frame()
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"AddPage\":{\"index\":2,\"page\":{\"title\":\"\",\"items\":[{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Large\"}}]}}}]}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"AddPage\":{\"index\":2,\"page\":{\"title\":\"\",\"items\":[{\"Widget\":{\"id\":\"one/tasks:today\",\"size\":\"Large\"}}]}}}],\"revision\":\"r1\"}"
         let t = Host.ready()
         t.tap("Next page")
         assert t.long_press("Cloudflare")
         t.tap("Cloudflare")
         t.menu_pick("Remove from Home")
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"RemovePage\":{\"index\":1}}]}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"RemovePage\":{\"index\":1}}],\"revision\":\"r1\"}"
     }
 }
 
@@ -274,7 +341,7 @@ test "changes of more than one page and the Dock are saved with one Done" {
         assert t.shows("Mail") && !t.shows("Calendar") && t.is_quiet()
         t.tap("Done")
         let page = "\"page\":{\"title\":"
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/tasks\"]}},{\"SetPage\":{\"index\":0,$page\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:mail\"}}]}}},{\"AddPage\":{\"index\":2,$page\"\",\"items\":[{\"App\":{\"id\":\"sam/meals\"}}]}}},{\"RemovePage\":{\"index\":1}}]}" && t.is_quiet()
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"You\",\"edits\":[{\"SetDock\":{\"ids\":[\"one/tasks\"]}},{\"SetPage\":{\"index\":0,$page\"Today\",\"items\":[{\"App\":{\"id\":\"one/google:mail\"}}]}}},{\"AddPage\":{\"index\":2,$page\"\",\"items\":[{\"App\":{\"id\":\"sam/meals\"}}]}}},{\"RemovePage\":{\"index\":1}}],\"revision\":\"r1\"}" && t.is_quiet()
         assert t.value("Next page") == "Page 1 of 3" && !t.shows("Claims")
         t.tap("Next page")
         assert t.shows("Meals") && !t.shows("Cloudflare")
@@ -293,7 +360,7 @@ test "the last page that is left stays when it is emptied" {
         assert t.long_press("Meals")
         t.update(.DropTile { at: 0 })
         t.tap("Done")
-        assert t.asked() == "home POST /api/home/edit {\"group\":\"Family\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"\",\"items\":[]}}}]}"
+        assert t.asked() == "home POST /api/home/edit {\"group\":\"Family\",\"edits\":[{\"SetPage\":{\"index\":0,\"page\":{\"title\":\"\",\"items\":[]}}}],\"revision\":\"r1\"}"
     }
 }
 
@@ -302,23 +369,23 @@ test "widgets show what their Plugin gives, are asked again when that is old, an
         let t = Host.open()
         assert t.world("{\"host\":{\"server\":\"$SERVER\",\"signed_in\":true,\"now\":1766665000000,\"zone\":36000}}") && t.reads("$SNAPSHOT?active=", AT_SNAPSHOT) && t.reads(HOME, AT_HOME)
         t.frame()
-        assert t.action() == "{\"key\":\"face/ptc/claims:claims/small\",\"method\":\"POST\",\"path\":\"/api/plugins/ptc/claims/call\",\"body\":{\"widget\":\"ptc/claims:claims\",\"method\":\"widget\",\"input\":{\"size\":\"small\",\"now\":\"2025-12-25T22:16:40+10:00\"}},\"apart\":true}"
+        assert t.action() == "{\"key\":\"face/PTC/ptc/claims:claims/small\",\"method\":\"POST\",\"path\":\"/api/plugins/ptc/claims/call\",\"body\":{\"group\":\"PTC\",\"widget\":\"ptc/claims:claims\",\"method\":\"widget\",\"input\":{\"size\":\"small\",\"now\":\"2025-12-25T22:16:40+10:00\"}},\"apart\":true}"
         assert t.action().contains("\"path\":\"/api/plugins/one/tasks/call\"") && t.action().is_empty()
-        t.answers("face/ptc/claims:claims/small", "{\"result\":{\"type\":\"column\",\"children\":[{\"type\":\"row_item\",\"title\":\"$40.00\",\"subtitle\":\"Draft\",\"action\":\"open:4\"}]}}")
-        t.refuses("face/one/tasks:today/medium", "Tasks isn't running")
+        t.answers("face/PTC/ptc/claims:claims/small", "{\"result\":{\"type\":\"column\",\"children\":[{\"type\":\"row_item\",\"title\":\"$40.00\",\"subtitle\":\"Draft\",\"action\":\"open:4\"}]}}")
+        t.refuses("face/You/one/tasks:today/medium", "Tasks isn't running")
         assert t.says("Tasks isn't running") && t.shows("$40.00, Draft")
         t.tap("$40.00, Draft")
-        assert t.action() == "{\"key\":\"tap/ptc/claims:claims//open:4\",\"method\":\"POST\",\"path\":\"/api/plugins/ptc/claims/call\",\"body\":{\"widget\":\"ptc/claims:claims\",\"method\":\"press\",\"input\":{\"action\":\"open:4\"}}}"
+        assert t.action() == "{\"key\":\"tap/PTC/ptc/claims:claims//open:4\",\"method\":\"POST\",\"path\":\"/api/plugins/ptc/claims/call\",\"body\":{\"group\":\"PTC\",\"widget\":\"ptc/claims:claims\",\"method\":\"press\",\"input\":{\"action\":\"open:4\"}}}"
         assert t.disabled("$40.00, Draft")
-        t.answers("tap/ptc/claims:claims//open:4")
+        t.answers("tap/PTC/ptc/claims:claims//open:4")
         // What it shows is old now, and stays until the new one is here.
-        assert t.action().contains("face/ptc/claims:claims/small") && t.shows("$40.00, Draft")
-        t.answers("face/ptc/claims:claims/small", "{\"result\":{\"type\":\"text\",\"text\":\"No open claims\"}}")
+        assert t.action().contains("face/PTC/ptc/claims:claims/small") && t.shows("$40.00, Draft")
+        t.answers("face/PTC/ptc/claims:claims/small", "{\"result\":{\"type\":\"text\",\"text\":\"No open claims\"}}")
         assert t.says("No open claims") && t.action().is_empty()
         t.wait(61_000)
-        assert t.action().contains("face/one/tasks:today/medium") && t.action().is_empty()
+        assert t.action().contains("face/You/one/tasks:today/medium") && t.action().is_empty()
         t.wait(240_000)
-        assert t.action().contains("face/ptc/claims:claims/small")
+        assert t.action().contains("face/PTC/ptc/claims:claims/small")
     }
 }
 
@@ -333,7 +400,7 @@ test "an app opens its own screen here, or its website, and one that is gone ope
         assert t.url() == "$PAGE_URL{\"url\":\"https://staff.example.com/\",\"name\":\"Staff site\",\"group\":\"PTC\"}" && t.is_quiet()
         assert t.disabled("Not available")
         t.tap("Mail")
-        assert t.asked() == "screen/1/open POST /api/plugins/one/google/call {\"app\":\"one/google:mail\",\"method\":\"ui_open\",\"input\":{}}" && t.shows("Back") && t.url().is_empty()
+        assert t.asked() == "screen/1/open POST /api/plugins/one/google/call {\"group\":\"You\",\"app\":\"one/google:mail\",\"method\":\"ui_open\",\"input\":{}}" && t.shows("Back") && t.url().is_empty()
     }
 }
 
@@ -344,6 +411,14 @@ test "pulling Home down opens the search, and so does its button" {
         assert !t.shows("Cancel")
         t.drags(195.0, 300.0, 120.0)
         assert t.shows("Cancel") && t.field().contains("\"kind\":\"search\",\"label\":\"Search\"") && !t.shows("Next page")
+        // The keyboard stays while the finger that pulled goes on, and goes with the next one that pulls.
+        t.tap("Cancel")
+        t.drags(195.0, 300.0, 300.0, false)
+        assert t.shows("Cancel") && t.field().contains("\"label\":\"Search\"")
+        t.lifts()
+        assert t.field().contains("\"label\":\"Search\"")
+        t.drags(195.0, 400.0, 60.0)
+        assert t.shows("Cancel") && t.field().is_empty()
         t.tap("Cancel")
         assert t.shows("Settings") && t.field().is_empty()
         t.tap("Search")
@@ -474,7 +549,7 @@ test "the last row of a full page goes up until it is clear of the Dock" {
 
 test "a search finds the pages of the One App itself, and Return opens the first thing it found" {
     provide { ui.WindowHost } {
-        for (want, name, there) in [("agent", "Agent", "Channel settings"), ("sett", "Settings", "Sign out"), ("plug", "Plugins", "Core plugins (10)"), ("devi", "Devices", "Connect a computer"), ("secret", "Accounts & Secrets", "Google"), ("google", "Accounts & Secrets", "Google"), ("groups", "Groups", "Back")] {
+        for (want, name, there) in [("agent", "Agent", "Channel settings"), ("sett", "Settings", "Sign out"), ("plug", "Plugins", "Core Plugins (10)"), ("devi", "Devices", "Connect a computer"), ("secret", "Accounts & Secrets", "Google"), ("google", "Accounts & Secrets", "Google"), ("groups", "Groups", "Back")] {
             for enter in [false, true] {
                 let t = Host.ready()
                 assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS) && t.reads(GROUPS, AT_GROUPS)

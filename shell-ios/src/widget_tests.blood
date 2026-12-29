@@ -17,7 +17,7 @@ fn Host.widget(id: str, name: str, size: str, tree: str, w: i32 = 390, scale: st
     let t = Host.ready("", home_with(id, name, size))
     assert t.world("{\"host\":{\"text_scale\":$scale,\"full_h\":760,\"home_h\":34}}")
     t.sized(w, 760)
-    t.answers("face/$id/$size", "{\"result\":$tree}")
+    t.answers("face/You/$id/$size", "{\"result\":$tree}")
     t.frame()
     t
 }
@@ -113,7 +113,7 @@ test "a circle ticks a task off, and shows that it is on its way" {
 fn Host.failed(id: str, name: str, why: str, fix: str = "\"\"") -> Host needs { ui.WindowHost } {
     let t = Host.ready("", home_with(id, name, "small"))
     assert t.reads(PLUGINS, AT_PLUGINS) && t.reads(SECRETS, AT_SECRETS)
-    assert t.fails("face/$id/small", why, fix)
+    assert t.fails("face/You/$id/small", why, fix)
     t
 }
 fn Host.fails(mut t: Host, key: str, why: str, fix: str = "\"\"") -> bool needs { ui.WindowHost } { t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":${quoted(why)},\"fix\":$fix}}}") }
@@ -123,24 +123,91 @@ fn Host.clock(mut t: Host, ms: i64) needs { ui.WindowHost } { assert t.world("{\
 
 const REFUSED: str = "macOS refused access to Calendar. Allow it in System Settings > Privacy & Security, at x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
 
-test "a widget that needs setup says what in a few words, with a button, and all of it goes where that is done" {
-    // What the server said, what it says would help, the words, the button, and the page.
+/// How the server says that a Mac doesn't let the One App in.
+const NOT_ON_MAC: str = "Allow Calendar on Studio Mac"
+/// A tap on the button `word` of the only widget, or anywhere else on its card.
+fn Host.taps_card(mut t: Host, word: str, on_button: bool) needs { ui.WindowHost } { if on_button { t.tap(word) } else { let c = t.card_at(); t.press(c.0 + c.2 - 20.0, c.1 + 18.0) } }
+
+test "a widget that a Mac doesn't let in shows how to allow that, and Try again asks for it at once" {
+    // What the server said, what it says would help, what the sheet has at its top, the page of System Settings and what is turned on there.
     let all = [
-        ("one/google:calendar", "Up next", "Connect a Google account in Settings first", "\"\"", "Connect Google", "Connect", "Accounts & Secrets")
-        ("one/google:unread", "Unread mail", "No token", "{\"kind\":\"connect\",\"action\":\"google\"}", "Connect Google", "Connect", "Accounts & Secrets")
-        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on Mac", "Open Settings", "Devices")
-        ("one/reminders:today", "Today", "Not allowed", "\"reminders\"", "Allow Reminders on Mac", "Open Settings", "Devices")
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"allow_calendar\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar")
+        ("one/reminders:today", "Today", "Allow Reminders on Studio Mac", "\"allow_reminders\"", "Allow Reminders on Studio Mac", " → Reminders", "Reminders")
+        ("one/people:recent", "People", "Allow Contacts on Mac on the desk", "\"allow_contacts\"", "Allow Contacts on Mac on the desk", " → Contacts", "Contacts")
+        ("one/imessage:recent", "Recent", "Allow Messages on Studio Mac", "\"allow_messages\"", "Allow Messages on Studio Mac", " → Automation", "Messages")
+        ("one/imessage:recent", "Recent", "Allow Full Disk Access on Studio Mac", "\"allow_full_disk_access\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "Full Disk Access")
+        // Without a `fix`, and one that doesn't say which Mac.
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar")
+        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on MacBook Air", " → Calendars", "Calendar")
+        ("one/reminders:today", "Today", "Not allowed", "\"allow_reminders\"", "Allow Reminders on MacBook Air", " → Reminders", "Reminders")
     ]
     provide { ui.WindowHost } {
-        for (id, name, why, fix, says, word, page) in all {
+        for (id, name, why, fix, title, page, what) in all {
             for on_button in [true, false] {
                 let t = Host.failed(id, name, why, fix)
-                assert t.says(says) && t.shows(word) && t.value(name) == says && t.place(word).3 >= TOUCH && !t.says("x-apple") && !t.says("macOS refused") && !t.says("Privacy")
-                assert std.text.join(t.in_card("setup"), " ").contains(says)
-                if on_button { t.tap(word) } else { let c = t.card_at(); t.press(c.0 + c.2 - 20.0, c.1 + 18.0) }
-                assert t.shows("Back") && t.says(page)
+                assert t.says(title) && !t.shows("Open Settings") && !t.says("x-apple") && !t.says("macOS refused") && !t.says("Privacy")
+                assert t.place("Show how").3 >= TOUCH && t.in_card("setup").len() > 1
+                let _ = t.asked_faces()
+                t.taps_card("Show how", on_button)
+                assert t.says(title) && t.says("On your Mac, open System Settings → Privacy & Security$page") && t.says("Turn on $what for the One App") && !t.shows("Agent")
+                assert t.asked_faces() == 0
+                t.tap("Try again")
+                assert !t.shows("Try again") && t.shows("Agent") && t.says("Loading…")
+                let ask = t.action()
+                assert ask.contains("\"key\":\"face/You/$id/small\"") && t.action().is_empty()
+                t.answers("face/You/$id/small", "{\"result\":${a_text("All clear")}}")
+                assert t.says("All clear") && !t.shows("Show how")
             }
         }
+        // Closing it asks for nothing.
+        let t = Host.failed("one/google:calendar", "Up next", NOT_ON_MAC, "\"allow_calendar\"")
+        let _ = t.asked_faces()
+        t.tap("Show how")
+        t.tap("Done")
+        assert t.shows("Show how") && t.asked_faces() == 0
+    }
+}
+
+test "Connect on a widget goes straight to Google, and the widgets come back once the account is there" {
+    provide { ui.WindowHost } {
+        for (why, fix) in [("Connect a Google account in Settings first", "\"\""), ("No token", "{\"kind\":\"connect\",\"action\":\"google\"}"), ("Connect Google", "\"connect_google\"")] {
+            for on_button in [true, false] {
+                let t = Host.failed("one/google:unread", "Unread mail", why, fix)
+                assert t.says("Connect Google") && t.place("Connect").3 >= TOUCH
+                t.taps_card("Connect", on_button)
+                assert t.url() == GOOGLE_URL && t.disabled("Opening Safari…") && !t.shows("Back")
+                assert t.world("{\"host\":{\"google\":true}}") && !t.disabled("Connect")
+                // Until the server has the account, nothing is asked for again, and then at once.
+                let _ = t.asked_faces()
+                assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT) && t.asked_faces() == 0
+                assert t.reads("$SNAPSHOT?active=", with_google(true, true)) && t.asked_faces() == 1
+            }
+        }
+    }
+}
+/// The snapshot with Google in it.
+fn with_google(configured: bool, connected: bool) -> str { AT_SNAPSHOT.replace("\"things\":[", "\"things\":[{\"id\":\"g\",\"type\":\"plugin\",\"name\":\"Google\",\"oauth\":{\"subtype\":\"oauth2\",\"configured\":$configured,\"connected\":$connected,\"email\":\"\"}},") }
+
+test "where nobody set up Google yet, a widget says who can, and has no button" {
+    provide { ui.WindowHost } {
+        for (why, fix, configured) in [("Google isn't set up on this server. Ask its owner.", "\"\"", true), ("Not configured", "\"setup_google\"", true), ("Connect Google", "\"connect_google\"", false)] {
+            let t = Host.failed("one/google:unread", "Unread mail", why, fix)
+            assert t.reads("$SNAPSHOT?active=", with_google(configured, false))
+            assert std.text.join(t.in_card("setup"), " ") == "Mail Ask your admin to set up Google" && !t.shows("Connect") && !t.shows("Retry")
+            let c = t.card_at()
+            t.press(c.0 + c.2 - 20.0, c.1 + 18.0)
+            assert t.url().is_empty() && !t.shows("Back")
+        }
+    }
+}
+
+test "the words under a widget don't say again what is at its top" {
+    let says = [("Claims to approve", "ptc/claims:claims", "To approve"), ("Unread mail", "one/google:unread", "Unread"), ("Today", "one/tasks:today", "Today"), ("Tasks", "one/tasks:all", ""), ("Hall", "sam/x:y", "")]
+    for (name, id, want) in says { assert widget_caption(Tile { is_widget: true, id: id.clone(), name: name.clone(), available: true }) == want }
+    provide { ui.WindowHost } {
+        let t = Host.widget("sam/x:hall", "Hall", "small", a_text("Free"))
+        let words = [x.0.clone() for x in t.texts()]
+        assert [w.clone() for w in words if w == "Hall"].len() == 1
     }
 }
 
@@ -154,7 +221,7 @@ test "why something didn't work is short and plain, or isn't said" {
 test "a widget that failed is asked for again after 5, 15 and 60 seconds, and right away with a tap or a new connection" {
     provide { ui.WindowHost } {
         let t = Host.failed("one/tasks:today", "Today", "The Mac is asleep")
-        let key = "face/one/tasks:today/small"
+        let key = "face/You/one/tasks:today/small"
         let _ = t.asked_faces()
         assert t.says("The Mac is asleep") && t.shows("Retry")
         let at: i64 = 0
@@ -192,7 +259,7 @@ test "a widget keeps what it showed when it can't be had again, and says how old
         assert !t.has_icon("exclamationmark.arrow.circlepath", "${EDGE}") && t.value("Today").is_empty()
         t.clock(365_000)
         let _ = t.asked_faces()
-        assert t.fails("face/one/tasks:today/small", "The Mac is asleep")
+        assert t.fails("face/You/one/tasks:today/small", "The Mac is asleep")
         assert std.text.join(t.in_card("old"), " ") == "Tasks 6m ago Nothing due today" && t.has_icon("exclamationmark.arrow.circlepath", "${EDGE}") && t.value("Today") == "Couldn't refresh" && !t.shows("Retry")
         for w in [320i32, 430] { t.sized(w, 760); assert std.text.join(t.in_card("old"), " ").contains("Nothing due today") }
     }
@@ -202,7 +269,7 @@ test "a tap anywhere on a widget opens the app it is of" {
     provide { ui.WindowHost } {
         for (widget, app) in [("Claims to approve", "ptc/claims"), ("Today", "one/tasks")] {
             let t = Host.ready()
-            t.answers("face/ptc/claims:claims/small", "{\"result\":${a_text("Nothing to approve")}}")
+            t.answers("face/PTC/ptc/claims:claims/small", "{\"result\":${a_text("Nothing to approve")}}")
             t.tap(widget)
             assert t.shows("Back") && t.asked().contains("\"app\":\"$app\"")
         }
@@ -225,11 +292,11 @@ test "a small widget is a square, and widgets, icons and the Dock end at the sam
         for w in [320i32, 375, 390, 430] {
             let t = Host.widget("one/tasks:today", "Today", "small", a_text("Nothing due today"), w)
             let c = t.card_at()
-            // On the narrowest phone two rows of icons with their names are a little higher than that.
-            assert std.f32.abs(c.0 - SIDE) < 0.6 && (w == 320 || std.f32.abs(c.2 - c.3) < 1.0)
+            // On a narrow phone two rows of icons with their names are a little higher than that.
+            assert std.f32.abs(c.0 - HOME_SIDE) < 0.6 && (w < 390 || std.f32.abs(c.2 - c.3) < 1.0)
             let t = Host.widget("one/tasks:today", "Today", "medium", a_text("Nothing due today"), w)
             let c = t.card_at()
-            assert std.f32.abs(c.0 - SIDE) < 0.6 && std.f32.abs(c.0 + c.2 - (w.to_f32() - SIDE)) < 0.6
+            assert std.f32.abs(c.0 - HOME_SIDE) < 0.6 && std.f32.abs(c.0 + c.2 - (w.to_f32() - HOME_SIDE)) < 0.6
         }
     }
 }

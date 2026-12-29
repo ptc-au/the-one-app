@@ -83,7 +83,7 @@ fn agent(a: App, mut v: ui.View<Msg>, id: str) {
 /// The top of a channel. Its name opens the others.
 fn channel_bar(a: App, mut v: ui.View<Msg>, s: Channel) {
     v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        icon_button(mut v, "back", "chevron.left", "Back", .Back)
+        icon_button(mut v, "back", "chevron.left", "Back", .Back, BLUE)
         v.stack("name", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
             press(mut v, shown_name(s.name), ui.Style { radius: 10.0, pressed_bg: .Some(tone(SEL)) }, 0, .Open { sheet: .Channels })
             v.describe(0, "Channel${if a.link == .Offline { ", ${link_name(.Offline)}" } else { "" }}")
@@ -232,12 +232,17 @@ fn transcript(a: App, mut v: ui.View<Msg>, s: Channel, w: f32) {
 
 /// A channel without messages has a few to start with.
 fn first_words(mut v: ui.View<Msg>, w: f32) {
-    v.col("first", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+    v.col("first", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
         pinned_icon(mut v, AGENT_ICON, 0x5555E8, 56.0, 0)
-        v.spacer("gap", px(1.0), px(8.0))
+        v.spacer("gap", px(1.0), px(4.0))
         line(mut v, "t", "What can I help with?", w, T1, 20.0, ui.FACE_SEMIBOLD)
-        v.spacer("gap1", px(1.0), px(12.0))
-        for i in 0..STARTERS.len() { v.row_at("start", i, ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => button(mut v, "b", STARTERS[i], .Plain, .Say { text: STARTERS[i].clone() }) } }
+        v.spacer("gap1", px(1.0), px(8.0))
+        // All as wide as the longest one.
+        let f = font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD)
+        let wide: f32 = 0.0
+        for i in 0..STARTERS.len { wide = std.num.max(wide, v.measure_text(STARTERS[i], f)) }
+        wide = std.num.min(wide + 40.0, w)
+        for i in 0..STARTERS.len { v.row_at("start", i, ui.Box { w: px(wide), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, STARTERS[i], .Plain, .Say { text: STARTERS[i].clone() }, true, "", 1.0, "", wide - 16.0) } }
     }
 }
 const STARTERS: [str; 3] = ["What needs me today?", "What can you do here?", "Help me arrange my Home"]

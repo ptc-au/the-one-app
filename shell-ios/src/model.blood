@@ -67,15 +67,16 @@ pub struct CorePlugin { id: str, name: str, about: str, paths: Vec<str> }
 pub struct Saved { group: str, plugin: str, name: str, kind: str, there: bool, account: str, updated_at: i64 }
 pub fn Saved.key(s: Saved) -> str { "${s.group}/${s.plugin}/${s.name}" }
 /// Someone in a Group. `role` is "admin" or "member".
-pub struct Member { name: str, role: str }
-/// Any Group this person can see, with or without a Home, and who is in it.
-pub struct FullGroup { id: str, name: str, read_only: bool, members: Vec<Member> }
+pub struct Member { id: str, name: str, role: str }
+/// Any Group this person can see, with or without a Home, who is in it and how many Plugins it has.
+pub struct FullGroup { id: str, name: str, read_only: bool, has_home: bool, plugins: u64, members: Vec<Member> }
 /// An open pull request of a Plugin. `number` is the one of its Git host, or the name of the branch where there are no numbers.
 pub struct Pull { number: str, branch: str, title: str }
 pub fn Pull.label(p: Pull) -> str { if p.number == p.branch { p.branch.clone() } else { "#${p.number} ${p.title}" } }
 
 pub struct World {
     user: str = ""
+    user_id: str = ""
     /// Whether this person owns the network, and so approves its devices. A server that doesn't say so decides itself.
     is_owner: bool = true
     /// The command that connects a computer, for its terminal.
@@ -90,6 +91,8 @@ pub struct World {
     pages: Vec<HomePage> = []
     library: Vec<Tile> = []
     widgets: Vec<WidgetKind> = []
+    /// Which Home this is, which goes with every change of it, so that the server can tell when there is a newer one.
+    revision: str = ""
     /// What is wrong with a Group's Home, each with the name of the Group.
     faults: Vec<(str, str)> = []
     /// What `/api/groups` gave. `groups` has only those with a Home.
@@ -101,6 +104,8 @@ pub struct World {
     secrets: Vec<Saved> = []
     /// Whether this person's Google account is connected, and its address. The list of secrets doesn't say so.
     google: bool = false
+    /// The network has no Google client yet, so nobody can connect an account before its admin sets that up.
+    google_unset: bool = false
     google_as: str = ""
 }
 /// The Group that is only this person. The Dock is on its Home.
@@ -165,10 +170,13 @@ fn first_text(v: std.json.Value, keys: [str]) -> str {
 pub fn World.take_snapshot(mut w: World, v: std.json.Value) fails { Failure } {
     let .Some(user) = v.get_first_view("user") else { fail Failure { message: "The server sent no user" } }
     w.user = text_at(user, "name")
+    w.user_id = text_at(user, "id")
     w.is_owner = flag_or(user, "is_owner", true)
     w.connect_hint = text_at(v, "connect_hint")
     w.devices = read_devices(v, w.user)
-    let google = [x.1.clone() for x in each(v, "things", |r| match r.get_first_view("oauth") { .Some(o) => (flag_at(o, "connected"), text_at(o, "email")), .None => (false, "") }) if x.0]
+    let accounts = [x.clone() for x in each(v, "things", |r| match r.get_first_view("oauth") { .Some(o) => (true, flag_or(o, "configured", true), flag_at(o, "connected"), text_at(o, "email")), .None => (false, false, false, "") }) if x.0]
+    let google = [x.3.clone() for x in accounts if x.2]
+    w.google_unset = !accounts.is_empty() && !accounts.any({ x => x.1 })
     w.google = !google.is_empty()
     w.google_as = if google.is_empty() { "" } else { google[0].clone() }
     w.catalog = each(v, "catalog", |r| Agent {
@@ -213,28 +221,18 @@ pub fn World.take_home(mut w: World, v: std.json.Value) fails { Failure } {
     w.groups = each(v, "groups", |g| Group { name: text_at(g, "name"), read_only: flag_at(g, "read_only") })
     w.dock = [t.1.clone() for t in each(v, "dock", |t| (text_at(t, "group"), read_tile(t))) if t.0 == YOU]
     w.pages = each(v, "pages", |p| HomePage { group: text_at(p, "group"), index: count_at(p, "index"), title: text_at(p, "title"), items: each(p, "items", |t| read_tile(t)) })
-    w.library = dedup_tiles(w.groups, each(v, "app_library", |t| read_tile(t)))
-    w.widgets = dedup_widgets(w.groups, each(v, "widgets", |x| WidgetKind { id: text_at(x, "id"), from: text_at(x, "group"), name: text_at(x, "name"), sizes: texts_at(x, "sizes"), every: number_at(x, "refresh_seconds") ?? 0 }))
+    w.library = by_group(w.groups, each(v, "app_library", |t| read_tile(t)), |t| (t.from.clone(), t.id.clone()))
+    w.widgets = by_group(w.groups, each(v, "widgets", |x| WidgetKind { id: text_at(x, "id"), from: text_at(x, "group"), name: text_at(x, "name"), sizes: texts_at(x, "sizes"), every: number_at(x, "refresh_seconds") ?? 0 }), |k| (k.from.clone(), k.id.clone()))
+    w.revision = text_at(v, "revision")
     w.faults = each(v, "faults", |f| (text_at(f, "group"), "${text_at(f, "path")}: ${text_at(f, "error")}"))
 }
-fn dedup_tiles(groups: Vec<Group>, raw: Vec<Tile>) -> Vec<Tile> {
+/// Every `x` once for each Group that has it, those of the first Groups first. The same app in two Groups is two apps: each has its own data.
+fn by_group<T: std.Clone>(groups: Vec<Group>, raw: Vec<T>, of: |T| -> (str, str)) -> Vec<T> {
     let names = [g.name.clone() for g in groups]
-    for t in raw { if !names.contains(t.from) { names.push(t.from.clone()) } }
-    let seen: Vec<str> = []
-    let out: Vec<Tile> = []
-    for name in names {
-        for t in raw { if t.from == name && !seen.contains(t.id) { seen.push(t.id.clone()); out.push(t.clone()) } }
-    }
-    out
-}
-fn dedup_widgets(groups: Vec<Group>, raw: Vec<WidgetKind>) -> Vec<WidgetKind> {
-    let names = [g.name.clone() for g in groups]
-    for w in raw { if !names.contains(w.from) { names.push(w.from.clone()) } }
-    let seen: Vec<str> = []
-    let out: Vec<WidgetKind> = []
-    for name in names {
-        for w in raw { if w.from == name && !seen.contains(w.id) { seen.push(w.id.clone()); out.push(w.clone()) } }
-    }
+    for x in raw { let (from, _) = of(x); if !names.contains(from) { names.push(from) } }
+    let seen: Set<str> = Set.new<str>()
+    let out: Vec<T> = []
+    for name in names { for x in raw { let (from, id) = of(x); if from == name && seen.insert("$from/$id") { out.push(x.clone()) } } }
     out
 }
 fn read_tile(t: std.json.Value) -> Tile {
@@ -277,8 +275,8 @@ fn read_faults(v: std.json.Value) -> Vec<str> { each(v, "faults", |f| { let path
 
 pub fn World.take_groups(mut w: World, v: std.json.Value) {
     w.all_groups = each(v, "groups", |g| FullGroup {
-        id: text_at(g, "id"), name: text_at(g, "name"), read_only: flag_at(g, "read_only")
-        members: each(g, "members", |m| Member { name: first_text(m, ["name", "email"]), role: text_at(m, "role") })
+        id: text_at(g, "id"), name: text_at(g, "name"), read_only: flag_at(g, "read_only"), has_home: flag_at(g, "has_home"), plugins: each(g, "plugins", |_| 0u8).len()
+        members: each(g, "members", |m| Member { id: text_at(m, "user_id"), name: first_text(m, ["name", "email"]), role: text_at(m, "role") })
     })
 }
 
@@ -556,13 +554,25 @@ pub fn World.agent(w: World, driver: str, device: str) -> Option<u64> {
 pub fn World.channel_ix(w: World, id: str) -> Option<u64> { w.channels.find_index({ x => x.id == id }) }
 pub fn World.device_ix(w: World, id: str) -> Option<u64> { w.devices.find_index({ x => x.id == id }) }
 pub fn World.device_name(w: World, id: str) -> str { match w.device_ix(id) { .Some(i) => w.devices[i].name.clone(), .None => id.clone() } }
-/// An app that this person can open.
-pub fn World.app(w: World, id: str) -> Option<Tile> {
-    for t in w.library { if t.id == id { return .Some(t.clone()) } }
-    for t in w.dock { if t.id == id && t.available { return .Some(t.clone()) } }
-    for p in w.pages { for t in p.items { if t.id == id && !t.is_widget && t.available { return .Some(t.clone()) } } }
+/// An app that this person can open, as `group` has it. Every Group has its own data, so another one's never stands in for it. Without a
+/// `group` it is the first one that has the app.
+pub fn World.app(w: World, id: str, group: str) -> Option<Tile> {
+    for t in w.library { if t.is_app(id, group) { return .Some(t.clone()) } }
+    for t in w.dock { if t.is_app(id, group) { return .Some(t.clone()) } }
+    for p in w.pages { for t in p.items { if t.is_app(id, group) { return .Some(t.clone()) } } }
     .None
 }
+fn Tile.is_app(t: Tile, id: str, group: str) -> bool { t.id == id && !t.is_widget && t.available && (group.is_empty() || t.from == group) }
+/// The one that a page of `group` shows: its own, or else the first of another Group.
+fn World.app_on(w: World, id: str, group: str) -> Option<Tile> { match w.app(id, group) { .Some(t) => .Some(t), .None => w.app(id, "") } }
+fn World.widget_on(w: World, id: str, group: str) -> Option<WidgetKind> {
+    let found = match w.widgets.find_index({ k => k.id == id && k.from == group }) { .Some(i) => i, .None => w.widgets.find_index({ k => k.id == id })? }
+    .Some(w.widgets[found].clone())
+}
+/// Whether a Group before the one of `t` has the same app.
+pub fn World.is_copy(w: World, t: Tile) -> bool { match w.app(t.id, "") { .Some(first) => first.from != t.from, .None => false } }
+/// `t` as a list of apps names it: one that another Group has too says whose it is.
+pub fn World.labelled(w: World, t: Tile) -> Tile { if w.is_copy(t) { Tile { name: "${tile_name(t)} · ${t.from}", ..t.clone() } } else { t.clone() } }
 
 /// Whether this person may shut a device out: it is their own, or they own the network.
 pub fn World.has_say(w: World, d: Device) -> bool { d.is_owner || w.is_owner }

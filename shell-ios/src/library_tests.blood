@@ -19,7 +19,7 @@ fn Host.library(home: str = AT_HOME) -> Host needs { ui.WindowHost } {
 
 test "apps are grouped by what they are for and never by their Group, each of them once" {
     let groups: Vec<Group> = [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }]
-    let few = World { groups: groups.clone(), library: [an_app("Claims", "PTC", "receipt"), an_app("Tasks", "You", "checklist"), an_app("Mail", "You", "envelope"), an_app("Budget", "You"), an_app("Cloudflare", "PTC", "cloud"), an_app("Calendar", "You", "calendar")] }
+    let few = World { groups: groups.clone(), library: [an_app("Budget", "You"), an_app("Claims", "PTC", "receipt"), an_app("Tasks", "You", "checklist"), an_app("Mail", "You", "envelope"), an_app("Cloudflare", "PTC", "cloud"), an_app("Calendar", "You", "calendar")] }
     let all = few.categories()
     assert [c.name.clone() for c in all] == ["Productivity", "Finance", "Communication", "Utilities"]
     assert [t.name.clone() for t in all[0].apps] == ["Tasks", "Calendar"] && [t.name.clone() for t in all[1].apps] == ["Budget", "Claims"]
@@ -100,30 +100,104 @@ test "the list is by letter, whatever the case, with digits at the end" {
     assert [x.0.clone() for x in w.by_letter("fam")] == ["M"] && w.by_letter("nope").is_empty()
 }
 
-test "an app attached to two Groups shows only once in App Library and Search" {
-    let w = World {
-        groups: [Group { name: "You", read_only: false }, Group { name: "PTC", read_only: true }],
-        library: [Tile { id: "one/tasks", name: "Tasks", from: "You" }, Tile { id: "one/tasks", name: "Tasks", from: "PTC" }, Tile { id: "ptc/claims", name: "Claims", from: "PTC" }],
-    }
-    let cats = w.categories()
-    assert [c.name.clone() for c in cats] == ["Productivity", "Finance"] && [t.id.clone() for t in cats[0].apps] == ["one/tasks"] && [t.id.clone() for t in cats[1].apps] == ["ptc/claims"]
-    let letters = w.by_letter("tasks")
-    assert letters.len() == 1 && letters[0].1.len() == 1 && letters[0].1[0].from == "You"
+/// Tasks is in PTC too, on Home as an app and as a widget.
+fn two_tasks() -> str {
+    let app = "{\"kind\":\"app\",\"id\":\"one/tasks\",\"group\":\"\",\"from_group\":\"PTC\",\"name\":\"Tasks\",\"icon\":\"checklist\",\"size\":\"\",\"url\":\"\",\"available\":true}"
+    let widget = "{\"kind\":\"widget\",\"id\":\"one/tasks:today\",\"group\":\"PTC\",\"from_group\":\"PTC\",\"name\":\"Today\",\"icon\":\"\",\"size\":\"medium\",\"url\":\"\",\"available\":true}"
+    AT_HOME.replace("\"app_library\":[", "\"app_library\":[$app,$app,").replace("{\"group\":\"PTC\",\"index\":0,\"title\":\"\",\"items\":[", "{\"group\":\"PTC\",\"index\":0,\"title\":\"\",\"items\":[$app,$widget,")
+        .replace("\"widgets\":[", "\"widgets\":[{\"id\":\"one/tasks:today\",\"group\":\"PTC\",\"name\":\"Today\",\"sizes\":[\"small\",\"medium\"],\"refresh_seconds\":60},")
+}
+/// The Group whose data the app that is being opened asks for.
+fn Host.opens_in(t: Host) -> str { let v = t.asks(); let b = v.get_first_view("body") ?? std.json.Value.Null; assert text_at(b, "app") == "one/tasks" && text_at(b, "method") == "ui_open"; text_at(b, "group") }
+
+test "an app of two Groups is there for each, says whose the second one is, and each opens its own data" {
     provide { ui.WindowHost } {
-        let dup = AT_HOME.replace("],\n\"widgets\"", ",{\"kind\":\"app\",\"id\":\"one/tasks\",\"group\":\"PTC\",\"from_group\":\"PTC\",\"name\":\"Tasks\",\"icon\":\"checklist\",\"size\":\"\",\"url\":\"\",\"available\":true}],\n\"widgets\"")
-        let t = Host.ready("", dup)
+        let t = Host.ready("", two_tasks())
+        // In the App Library, where icons have no names of their own.
+        t.tap("Next page")
+        t.tap("Next page")
+        assert t.count("Tasks") == 1 && t.count("Tasks · PTC") == 1 && t.count("Claims") == 1
+        t.tap("Tasks")
+        assert t.opens_in() == "You"
+        t.tap("Back")
+        t.tap("Tasks · PTC")
+        assert t.opens_in() == "PTC" && t.says("PTC")
+        // It is still PTC's after a restart.
+        let again = Host.ready(t.saved(), two_tasks())
+        assert again.opens_in() == "PTC"
+        t.tap("Back")
+        // By letter, each with its Group under it.
+        t.tap("App Library")
+        assert t.count("Tasks") == 2 && t.value("Tasks") == "PTC"
+        t.tap("Cancel")
+        // In the search, before and after something is typed.
+        t.update(.TurnPage { on: false })
+        t.frame()
         t.tap("Search")
-        assert t.count("Tasks") == 1
+        assert t.count("Tasks") == 1 && t.count("Tasks · PTC") == 1
         t.write("tasks")
         t.frame()
-        assert t.count("Tasks") == 1
-        t.tap("Cancel")
-        // Sliding up on Home never lifts the page off the top.
+        assert t.count("Tasks") == 2
+        t.tap("Tasks")
+        assert t.opens_in() == "PTC"
+        // The page of a Group and the Dock open the one they are of.
+        let t = Host.ready("", two_tasks())
+        t.tap("Tasks")
+        assert t.opens_in() == "You"
+        t.tap("Back")
+        t.to("PTC")
+        let on_page = t.first("Tasks")
+        t.press(on_page.0 + on_page.2 / 2.0, on_page.1 + 30.0)
+        assert t.opens_in() == "PTC"
+    }
+}
+
+test "a widget of two Groups asks, shows and presses for its own Group only" {
+    provide { ui.WindowHost } {
+        let t = Host.ready("", two_tasks())
+        let (mine, theirs) = ("face/You/one/tasks:today/medium", "face/PTC/one/tasks:today/medium")
+        let asks: Vec<str> = []
+        while true { let a = t.action(); if a.is_empty() { break }; asks.push(a) }
+        assert asks.any({ a => a.contains("\"key\":\"$mine\"") && a.contains("\"body\":{\"group\":\"You\",\"widget\":\"one/tasks:today\"") }) && !asks.any({ a => a.contains(theirs) })
+        t.answers(mine, "{\"result\":${a_column([a_task("Pay rent", "")])}}")
+        t.to("PTC")
+        assert !t.says("Pay rent")
+        let ask = t.action()
+        assert ask.contains("\"key\":\"$theirs\"") && ask.contains("\"body\":{\"group\":\"PTC\",\"widget\":\"one/tasks:today\"")
+        t.answers(theirs, "{\"result\":${a_column([a_task("Book the hall", "")])}}")
+        assert t.says("Book the hall") && !t.says("Pay rent")
+        t.tap("Done, Book the hall")
+        let press = t.action()
+        assert press.contains("\"key\":\"tap/PTC/one/tasks:today//complete:Book the hall\"") && press.contains("\"body\":{\"group\":\"PTC\",\"widget\":\"one/tasks:today\",\"method\":\"press\"")
+        // Only the one of that Group is old now.
+        t.answers("tap/PTC/one/tasks:today//complete:Book the hall")
+        assert t.action().contains("\"key\":\"$theirs\"") && t.action().is_empty()
+        t.to("You")
+        assert t.says("Pay rent") && t.action().is_empty()
+    }
+}
+
+test "sliding up on Home never lifts the page off the top" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
         let top_before = t.first("Mail").1
         t.send(ui.engine.EV_DOWN, 195 * 16, 400 * 16, "")
         t.send(ui.engine.EV_SCROLL, 0, -140 * 16, "")
         t.send(ui.engine.EV_UP, 195 * 16, 260 * 16, "")
         t.frame()
         assert std.f32.abs(t.first("Mail").1 - top_before) < 1.0
+    }
+}
+
+test "the search bar of the App Library is at the top, and stays there when it is tapped" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] {
+            let t = Host.library()
+            t.sized(w, 760)
+            let was = t.place("App Library")
+            t.tap("App Library")
+            let now = t.place("App Library")
+            if was.1 > 12.0 || std.f32.abs(was.1 - now.1) > 0.6 || std.f32.abs(was.3 - now.3) > 0.6 { dbg("$w: ${was.1} ${was.3}, ${now.1} ${now.3}"); assert false }
+        }
     }
 }

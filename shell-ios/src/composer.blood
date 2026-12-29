@@ -140,7 +140,7 @@ fn pill_extra(mut v: ui.View<Msg>, x: Pill) -> f32 {
 }
 fn pill_w(mut v: ui.View<Msg>, x: Pill) -> f32 { std.num.max(v.measure_text(x.word, font(v, pill_font(v), ui.FACE_MEDIUM)) + 2.0 + pill_extra(mut v, x), TOUCH) }
 
-/// What a channel runs on, in the same words wherever it shows. `effort` is empty when there is none to pick.
+/// What a channel runs on, in the same words wherever it shows. `effort` is only what someone picked: the usual one goes without saying.
 struct Runs { model: str, effort: str, said: str }
 fn App.runs(a: App, s: SetTo) -> Runs {
     let choices = model_choices(a, s.driver, s.device)
@@ -150,7 +150,7 @@ fn App.runs(a: App, s: SetTo) -> Runs {
     let thinks = !a.efforts(s.driver, s.device, s.model).is_empty() || (!s.effort.is_empty() && a.models(s.driver, s.device).is_empty())
     Runs {
         model: if word.is_empty() { driver_label(s.driver) } else { brief_model(s.driver, word) }
-        effort: if thinks { effort_word(s.effort) } else { "" }
+        effort: if thinks && !s.effort.is_empty() { effort_word(s.effort) } else { "" }
         said: "$full, ${driver_label(s.driver)}${if thinks { ", ${effort_label(s.effort)} effort" } else { "" }}"
     }
 }
@@ -166,7 +166,6 @@ fn pills(a: App, mut v: ui.View<Msg>, s: SetTo, room: f32, spare: f32) {
     let runs = a.runs(s)
     let which = Pill { slot: .Model, name: "Model", word: runs.model.clone(), said: runs.said.clone(), mark: s.driver.clone(), effort: runs.effort.clone() }
     let left = room - pill_w(mut v, access) - PILL_GAP
-    if s.effort.is_empty() && pill_w(mut v, which) > left { which.effort = "" }
     if pill_w(mut v, which) > left { which.opens = false; left += pill_w(mut v, access); access.opens = false; left -= pill_w(mut v, access) }
     if pill_w(mut v, which) > left { left += spare }
     if pill_w(mut v, which) > left { left += pill_w(mut v, access); access.word = mode_brief(mode); left -= pill_w(mut v, access) }

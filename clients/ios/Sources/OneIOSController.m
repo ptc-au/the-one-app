@@ -263,6 +263,8 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     BOOL _enrolling, _enrolled;
     /// Someone typed a token since. Only then does a phone that was revoked ask to be let in again.
     BOOL _newcomer;
+    /// Someone asked to be let in again, and hears it when that doesn't work.
+    BOOL _requested;
     NSURLSession *_session;
     NSTimer *_timer;
     CFRunLoopObserverRef _observer;
@@ -666,6 +668,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
             else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
             else if ([url hasPrefix:kNetwork]) [self network:jsonAfter(url, kNetwork)];
             else if ([url isEqual:@"one-ios:google"]) [self signInAtGoogle];
+            else if ([url isEqual:@"one-ios:renew"]) [self requestAccess];
             else if ([url isEqual:@"one-ios:reread"]) [self readAnew];
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
@@ -1409,7 +1412,10 @@ static void (^moreTime(void))(void) {
     NSString *key = textIn(asked, @"key") ?: @"";
     if (!wrong && [self news:@{@"answer": @{@"key": key, @"ok": @YES, @"json": json ?: @{}}}]) return;
     if (![self isCall:asked]) [_buzz notificationOccurred:UINotificationFeedbackTypeError];
-    [self news:@{@"answer": @{@"key": key, @"ok": @NO, @"error": wrong ?: @"Couldn't read the server's answer", @"fix": wrong && [json isKindOfClass:NSDictionary.class] ? json[@"fix"] ?: @"" : @"", @"unknown": @(unknown)}}];
+    NSMutableDictionary *said = [@{@"key": key, @"ok": @NO, @"error": wrong ?: @"Couldn't read the server's answer", @"unknown": @(unknown)} mutableCopy];
+    // What is wrong by its code, what would help, and the Home that is there now when an edit was of an older one.
+    if (wrong && [json isKindOfClass:NSDictionary.class]) for (NSString *more in @[@"code", @"fix", @"home"]) said[more] = json[more];
+    [self news:@{@"answer": said}];
 }
 
 #pragma mark Pages and settings
@@ -1667,7 +1673,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     }
     _server = server;
     _keys = nil;
-    _enrolling = _enrolled = NO;
+    _enrolling = _enrolled = _requested = NO;
     _newcomer = token.length > 0;
     [Alerts.shared follow:server];
     NSMutableDictionary *news = [@{@"server": server, @"link": [self hasToken] ? @"connecting" : @"sign_in", @"signed_in": @([self hasToken]), @"networks": [self networks]} mutableCopy];
@@ -1738,13 +1744,30 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         OneIOSController *me = weak;
         if (!me || me->_keys != keys) return;
         NSString *made = textIn(answer, @"id");
-        if (made.length) { me->_newcomer = NO; [me became:made status:textIn(answer, @"status") ?: @"pending"]; [me readAnew]; return; }
+        if (made.length) { me->_newcomer = me->_requested = NO; [me became:made status:textIn(answer, @"status") ?: @"pending"]; [me readAnew]; return; }
         NSLog(@"Cannot enroll this phone: %ld %@", (long)status, wrong);
-        if (status != 409 || !again) return;
+        if (status != 409 || !again) {
+            if (!me->_requested) return;
+            // Someone waits for this, and can ask again.
+            me->_requested = NO;
+            [me became:@"" status:@"revoked"];
+            [me news:@{@"notice": wrong ?: @"Couldn't reach the server"}];
+            return;
+        }
         // iOS calls most phones just "iPhone". Or these keys are of someone who used this phone before, whose device it stays.
         [me renewKeys];
         [me enrollAs:[NSString stringWithFormat:@"%@ %@", name, [[me keys].fingerprint substringToIndex:4].uppercaseString ?: @""] again:NO];
     }];
+}
+
+/// This phone was revoked and asks to be let in again. The server never takes a revoked key again, so it does that with new ones. What an
+/// older look for this phone finds is of the old keys and counts for nothing.
+- (void)requestAccess {
+    [self renewKeys];
+    _enrolling = _enrolled = NO;
+    _requested = YES;
+    [self news:[self device]];
+    [self enroll];
 }
 
 - (void)renewKeys {
@@ -1826,7 +1849,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [Alerts.shared forget];
     _server = @"";
     _keys = nil;
-    _enrolling = _enrolled = NO;
+    _enrolling = _enrolled = _requested = NO;
     _untried = NO;
     [self news:@{@"server": @"", @"signed_out": @YES, @"networks": [self networks]}];
 }
@@ -1874,7 +1897,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         // Whoever signs in next may be someone else, so this phone is a new device then.
         [DeviceKeys forget:me->_server];
         me->_keys = nil;
-        me->_enrolling = me->_enrolled = NO;
+        me->_enrolling = me->_enrolled = me->_requested = NO;
         [me dropRequests];
         [me dropActions];
         [me forgetKept];

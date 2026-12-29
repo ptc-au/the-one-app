@@ -22,6 +22,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Networks => { networks_sheet(a, mut v); return }
                     .Server => { server_sheet(a, mut v); return }
                     .Secret => { secret_sheet(a, mut v); return }
+                    .Allow => { allow_sheet(a, mut v); return }
                     .Closed => ()
                 }
                 match on.place {
@@ -42,14 +43,11 @@ fn root(a: App, mut v: ui.View<Msg>) {
     if a.searching && !a.peek { spotlight(a, mut v); return }
     if a.outside() { welcome(a, mut v); return }
     if a.group_ix() is .None { banners(a, mut v, true); waiting(a, mut v, HOME); return }
-    if a.editing is .Some(_) { edit_bar(a, mut v) } else if a.in_library() {
-        // It has the apps of every Group, so it is not under the name of one. The room stays, so nothing jumps when the page turns.
-        v.spacer("top", px(1.0), px(a.pill_h()))
-    } else { group_pill(a, mut v) }
+    if a.editing is .Some(_) { edit_bar(a, mut v) }
     banners(a, mut v, false)
     // Without the network Home still opens, from what it showed last.
     if a.link == .Offline { v.row("away", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center }) { mut v => { say(mut v, "t", link_name(.Offline), BAD, 14.0); text_button(mut v, "again", "Try again", .Reconnect, T2) } } }
-    home(a, mut v)
+    v.stack("home", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.col("pages", ui.Box { w: .Fill, h: .Fill }) { mut v => home(a, mut v) }; if a.editing is .None { moving_pill(a, mut v) } } }
 }
 
 /// What floats over the end of a page for a moment and moves nothing, such as "Copied". `under` is what the home indicator and the Dock

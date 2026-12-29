@@ -2,7 +2,8 @@
 /// person's own and the same for every Group.
 namespace one.shell_ios
 
-/// Left and right inside of the Dock, and how high it is. It is as wide as the page, from `SIDE` to `SIDE`.
+/// Left and right of the Dock and inside of it, and how high it is.
+const DOCK_SIDE: f32 = 10.0
 const DOCK_PAD: f32 = 8.0
 const DOCK_H: f32 = 82.0
 const DOCK_ROUND: f32 = 28.0
@@ -31,9 +32,12 @@ fn App.dock_room(a: App) -> f32 { if a.footed() { TOUCH + DOCK_H + std.num.max(D
 
 fn App.dock_apps(a: App) -> Vec<Tile> { match a.editing { .Some(e) => e.dock.clone(), .None => a.world.dock.clone() } }
 
+/// How much of the App Library shows at the right, while a finger turns to it or away from it.
+fn App.library_shows(a: App) -> f32 { if a.in_library() { a.w - std.num.max(a.page_x, 0.0) } else if a.page_x < 0.0 && a.is_library(a.page_of(a.home_pages()) + 1) { -a.page_x } else { 0.0 } }
+
 /// The Dock belongs to the pages before the App Library, and leaves with the last of them.
 fn moving_dock(a: App, mut v: ui.View<Msg>) {
-    let off = if a.in_library() { a.w - a.page_x } else if a.page_x < 0.0 && a.is_library(a.page_of(a.home_pages()) + 1) { -a.page_x } else { 0.0 }
+    let off = a.library_shows()
     if off <= 0.0 { dock(a, mut v); return }
     let clip = v.style(ui.Style { clip_children: true })
     v.row("moves", ui.Box { style: clip, w: px(std.num.max(a.w - off, 0.0)), h: .Fill, justify: .End }) { mut v => v.col("in", ui.Box { w: px(a.w), h: .Fill }) { mut v => dock(a, mut v) } }
@@ -54,11 +58,11 @@ fn dock(a: App, mut v: ui.View<Msg>) {
             v.surface("at", DOCK_SLOT, .Fill, .Fill)
             v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 pager(a, mut v)
-                v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
-                    let tray = v.style(ui.Style { overlay: true, radius: DOCK_ROUND, squircle: true, bg: .Some(tone(TRAY, if is_sharp(v) { 1.0 } else { DOCK_CLEAR })), frost: 1.0, border_w: 1.0, border: .Some(rim(v, 0.10, TRAY)), pad: ui.Insets.xy(DOCK_PAD, 0.0) })
-                    v.row("tray", ui.Box { style: tray, w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                        let slots = shown + (if adds { 3 } else { 2 })
-                        let w = (a.w - SIDE * 2.0 - DOCK_PAD * 2.0) / slots.to_f32()
+                v.row("place", ui.Box { w: .Fill, h: px(DOCK_H), pad: ui.Insets.xy(DOCK_SIDE, 0.0) }) { mut v =>
+                    let tray = v.style(ui.Style { overlay: true, radius: DOCK_ROUND, squircle: true, bg: .Some(tone(TRAY, if is_sharp(v) { 1.0 } else { DOCK_CLEAR })), frost: 1.0, border_w: 1.0, border: .Some(rim(v, 0.10, TRAY)) })
+                    let slots = shown + (if adds { 3 } else { 2 })
+                    let (w, gap, pad) = a.dock_places(slots)
+                    v.row("tray", ui.Box { style: tray, w: .Fill, h: .Fill, gap, align: .Center, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
                         let size = std.num.min(APP_ICON, w - 8.0)
                         dock_item(mut v, "agent", "Agent", w, .OpenChannel { id: "" }, edits, a.agent_word()) { mut v =>
                             pinned_icon(mut v, AGENT_ICON, 0x5555E8, size, a.agent_dot())
@@ -66,7 +70,7 @@ fn dock(a: App, mut v: ui.View<Msg>) {
                         for k in 0..shown {
                             v.stack("slot-$k", ui.Box { w: px(w), h: .Fill }) { mut v =>
                                 v.surface("at", dock_slot(k), .Fill, .Fill)
-                                dock_item(mut v, "app", tile_name(apps[k]), w, if edits { .DockMenu { at: k } } else { .OpenApp { id: apps[k].id.clone() } }, !apps[k].available && !edits, "") { mut v => app_icon(mut v, "i", apps[k], size) }
+                                dock_item(mut v, "app", tile_name(apps[k]), w, if edits { .DockMenu { at: k } } else { .OpenApp { id: apps[k].id.clone(), group: apps[k].from.clone() } }, !apps[k].available && !edits, "") { mut v => app_icon(mut v, "i", apps[k], size) }
                                 if edits { minus(mut v) }
                             }
                         }
@@ -77,6 +81,15 @@ fn dock(a: App, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+/// How wide each of `n` places in the Dock is, what is between them, and what is before the first one. As many as Home has columns are
+/// each right under one, and any other number has the same room each.
+fn App.dock_places(a: App, n: u64) -> (f32, f32, f32) {
+    if n != COLUMNS { return ((a.w - DOCK_SIDE * 2.0 - DOCK_PAD * 2.0) / n.to_f32(), 0.0, DOCK_PAD) }
+    let (step, first) = (a.cell().0, HOME_SIDE + APP_ICON / 2.0 - DOCK_SIDE)
+    let w = std.num.min(step, first * 2.0)
+    (w, step - w, first - w / 2.0)
 }
 
 fn dock_item(mut v: ui.View<Msg>, key: str, name: str, w: f32, move msg: Msg, off: bool, word: str, face: |mut ui.View<Msg>| -> ()) {

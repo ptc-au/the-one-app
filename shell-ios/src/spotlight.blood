@@ -20,7 +20,7 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
     v.scroll("found", list_box(a)) { mut v =>
         let want = a.search.trim()
         if want.is_empty() {
-            let some = [a.world.library[i].clone() for i in 0..std.num.min(a.world.library.len(), COLUMNS * 2)]
+            let some = [a.world.labelled(a.world.library[i]) for i in 0..std.num.min(a.world.library.len(), COLUMNS * 2)]
             if !some.is_empty() { caption(mut v, "some", "Apps"); v.spacer("up", px(1.0), px(4.0)); grid(a, mut v, some, false) }
             caption(mut v, "own", "Settings")
             for x in own_pages() { mark_row(mut v, x, w) }
@@ -68,7 +68,7 @@ fn App.found(a: App) -> Vec<Found> {
     let want = a.search.trim()
     if want.is_empty() { return [] }
     let out: Vec<Found> = []
-    for t in best([(match_of(want, t.name, t.from), t.clone()) for t in a.world.library]) { out.push(Found { head: "Apps", key: "app-${t.id}", name: t.name.clone(), kind: t.from.clone(), msg: .OpenApp { id: t.id.clone() }, mark: .App { t: t.clone() } }) }
+    for t in best([(match_of(want, t.name, t.from), t.clone()) for t in a.world.library]) { out.push(Found { head: "Apps", key: "app-${t.from}-${t.id}", name: t.name.clone(), kind: t.from.clone(), msg: .OpenApp { id: t.id.clone(), group: t.from.clone() }, mark: .App { t: t.clone() } }) }
     for x in best([(match_of(want, x.name, also(x.name)), x.clone()) for x in own_pages()]) { out.push(x.clone()) }
     for s in best([(match_of(want, s.name, ""), s.clone()) for s in a.world.channels]) { out.push(Found { head: "Channels", key: "channel-${s.id}", name: shown_name(s.name), kind: channel_word(s).0, mark: .Driver { id: s.driver.clone() }, msg: .OpenChannel { id: s.id.clone() } }) }
     for p in best([(match_of(want, p.name, "${p.owner}/${p.repo}"), p.clone()) for p in a.world.plugins]) { out.push(Found { head: "Plugins", key: "plugin-${p.key()}", name: p.name.clone(), kind: p.group.clone(), mark: .App { t: a.plugin_face(p) }, msg: .Go { place: .Plugin, id: p.key() } }) }

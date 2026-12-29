@@ -42,10 +42,10 @@ test "Plugins are under their Groups with where they are, how they stand and wha
         // Each with the icon of its app, and nothing about where it comes from.
         assert t.has_icon("house.fill", "16777215") && t.has_icon("doc.text.fill", "16777215") && !t.says("Artifacts") && !t.says("Signed")
         assert t.reads(PULLS, AT_PULLS) && t.value("Personal") == "2 open PRs"
-        assert t.shows("Core plugins (10)") && !t.says("Reads and writes files")
-        t.tap("Core plugins (10)")
+        assert t.shows("Core Plugins (10)") && !t.says("Reads and writes files")
+        t.tap("Core Plugins (10)")
         assert t.says("Files") && t.says("Reads and writes files")
-        t.tap("Core plugins (10)")
+        t.tap("Core Plugins (10)")
         assert !t.says("Reads and writes files")
         t.tap("Claims")
         assert t.says("plugin.toml: no name") && t.says("1 problem") && !t.says("3333333")
@@ -127,7 +127,20 @@ test "Devices has this iPhone with its fingerprint, and one that waits is approv
         // This phone waits for someone else to approve it.
         t.tap("Back")
         assert t.world("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"AAAA\",\"device_status\":\"pending\"}}") && t.says("Waiting for approval")
+        assert !t.shows("Request access again")
+        // Once it was revoked, it can ask again with new keys, which the host makes.
+        assert t.world("{\"host\":{\"device_id\":\"phone\",\"fingerprint\":\"AAAA\",\"device_status\":\"revoked\"}}") && t.says("Revoked") && t.place("Request access again").3 >= TOUCH
+        while !t.url().is_empty() {}
+        t.tap("Request access again")
+        assert t.url() == RENEW_URL && t.is_quiet()
+        assert t.world("{\"host\":{\"device_id\":\"phone2\",\"fingerprint\":\"BBBB\",\"device_status\":\"pending\"}}") && t.says("Waiting for approval") && t.says("BBBB") && !t.shows("Request access again")
+        // Nothing can be asked of a server that is away.
+        assert t.world("{\"host\":{\"device_id\":\"phone2\",\"device_status\":\"revoked\",\"link\":\"offline\"}}") && t.disabled("Request access again")
     }
+}
+
+test "the server goes by its name, without how to reach it" {
+    for (at, name) in [("https://one.example.com", "one.example.com"), ("http://studio:8780", "studio"), ("https://one.example.com:8443/app", "one.example.com"), ("http://[fd7a::1]:8780", "[fd7a::1]:8780")] { assert host_name(at) == name }
 }
 
 test "a computer is connected with one command, to copy or to share" {
@@ -235,6 +248,8 @@ test "Google signs in with Safari, once at a time, and says whether it is connec
         assert t.reads("$SNAPSHOT?active=", AT_SNAPSHOT.replace("\"things\":[", "\"things\":[{\"id\":\"g\",\"type\":\"plugin\",\"name\":\"Google\",\"oauth\":{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":true,\"email\":\"sam@example.com\"}},"))
         assert t.value("Google") == "Connected, sam@example.com"
         t.tap("Google")
+        assert t.hangs_from("Google")
+        t.tap("Google")
         t.menu_pick("Use another account")
         assert t.url() == GOOGLE_URL
     }
@@ -273,9 +288,20 @@ test "Groups say who is in them and which can't be changed, also those without a
         let t = Host.settings("Groups")
         assert t.wants().contains(GROUPS) && !t.wants().contains(PLUGINS) && t.says("Loading…")
         assert t.reads(GROUPS, AT_GROUPS)
-        assert t.says("You") && t.says("PTC") && t.says("Staff") && t.written("Read only") == 1 && t.says("Priya") && t.written("Admin") == 2 && t.written("Member") == 2
+        // How many are in it, what it has and what this person is there, and nobody by name.
+        for s in ["You", "PTC", "Staff", "1 member · 0 Plugins · Home Screen", "2 members · 2 Plugins · Home Screen", "1 member · 1 Plugin · No Home Screen"] { if !t.says(s) { dbg(s.clone()); assert false } }
+        assert !t.says("Sam") && !t.says("Priya") && !t.says("lee@example.com") && t.has_icon("lock.fill", "${EDGE}")
+        assert t.value("PTC") == "Admin, Read only, 2 members · 2 Plugins · Home Screen, Collapsed"
+        // A tap says who is in it, where that is anyone else.
+        t.tap("You")
+        assert !t.says("Sam")
+        t.tap("PTC")
+        assert t.says("Priya") && t.says("Sam") && t.value("PTC").ends_with("Expanded")
+        t.tap("PTC")
+        assert !t.says("Priya")
         // Someone without a name goes by their email address.
-        assert t.says("lee@example.com") && t.has_icon("lock.fill", "${T2}")
+        t.tap("Staff")
+        assert t.says("lee@example.com")
     }
 }
 

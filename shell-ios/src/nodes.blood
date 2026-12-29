@@ -7,6 +7,8 @@ namespace one.shell_ios
 
 pub struct Screen {
     id: str
+    /// Whose data it shows.
+    group: str = ""
     /// Tells the answers for this screen from those for one that was open before.
     n: i64
     step: Step = .Open
@@ -20,13 +22,15 @@ pub struct Screen {
     field: str = ""
     values: Map<str, str> = Map.new<str, str>()
     trouble: str = ""
+    /// The app was updated while it was open, so it starts again. That happens once, until it has heard all there is to hear.
+    renewed: bool = false
 }
 
 fn event_json(kind: str, id: str, text: str, on: bool, result: str) -> str { "{\"kind\":\"$kind\",\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":$on,\"result\":$result}" }
 
-fn App.open_screen(mut a: App, id: str) {
+fn App.open_screen(mut a: App, id: str, group: str) {
     a.sends += 1
-    a.screen = .Some(Screen { id: id.clone(), n: a.sends.to_i64() })
+    a.screen = .Some(Screen { id: id.clone(), group: group.clone(), n: a.sends.to_i64() })
     a.step_screen()
 }
 
@@ -53,36 +57,67 @@ fn Screen.next(mut s: Screen) -> Option<(str, str, str)> {
 fn App.step_screen(mut a: App) {
     if a.link != .Live { return }
     let next: Option<(str, str, str)> = .None
-    let (id, n): (str, i64) = ("", 0)
-    a.on_screen { mut s => { next = s.next(); id = s.id.clone(); n = s.n } }
-    if next is .Some((what, method, input)) { a.call_app(id, "screen/$n/$what", method, input) }
+    let n: i64 = 0
+    a.on_screen { mut s => { next = s.next(); n = s.n } }
+    if next is .Some((what, method, input)) { a.call_app("screen/$n/$what", method, input) }
 }
-fn App.call_app(mut a: App, id: str, key: str, method: str, input: str) { a.request(key, "POST", call_path(id), "{\"app\":${quoted(id)},\"method\":${quoted(method)},\"input\":$input}", true) }
+/// Calls a method of the app that is open.
+fn App.call_app(mut a: App, key: str, method: str, input: str) {
+    let (id, group) = match a.screen { .Some(s) => (s.id.clone(), s.group.clone()), .None => return }
+    a.request(key, "POST", call_path(id), call_body(group, "app", id, method, input), true)
+}
 
 /// What came of one of those, where `rest` is what is behind "screen/" in its key.
-fn App.take_drawn(mut a: App, rest: str, ok: bool, why: str, json: std.json.Value) {
+fn App.take_drawn(mut a: App, rest: str, ok: bool, why: str, code: str, json: std.json.Value) {
     let result = match json.get_first_view("result") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
     let calls: Vec<(str, str)> = []
-    let (id, n): (str, i64) = ("", 0)
+    let n: i64 = 0
+    let gone = false
     a.on_screen { mut s =>
         if !rest.starts_with("${s.n}/") { return }
-        id = s.id.clone()
         n = s.n
-        calls = s.take(rest.split("/")[1], if rest.contains("/call/") { rest.split("/call/")[1].clone() } else { "" }, ok, why, result)
+        let what = rest.split("/")[1].clone()
+        if code == STALE && what != "call" && !s.renewed { s.renew() } else { calls = s.take(what, if rest.contains("/call/") { rest.split("/call/")[1].clone() } else { "" }, ok, why, result) }
+        gone = what == "draw" && ok && s.node is .Some(tree) && input_in(tree, s.field) is .None
     }
-    for (method, input) in calls { a.call_app(id, "screen/$n/call/$method", method, input) }
+    // The field went, such as the one of a form that was saved, and the keyboard with it.
+    if gone && a.typing == .Input { a.typing = .Nothing }
+    for (method, input) in calls { a.call_app("screen/$n/call/$method", method, input) }
     a.step_screen()
+}
+/// What the server says when an update of the Plugin can't read the state that the screen had.
+const STALE: str = "stale_screen"
+/// Starts the screen again while the old one still shows. What is in its fields goes to the new one, as if it was typed there.
+fn Screen.renew(mut s: Screen) {
+    let typed: Vec<(str, str)> = []
+    if s.node is .Some(tree) { fields_in(tree, mut typed) }
+    for (id, text) in typed { if s.values.get_view(id) is .None && !text.is_empty() { s.values.insert(id.clone(), text.clone()) } }
+    s.asked = false
+    s.step = .Open
+    s.state = "{}"
+    s.queue = []
+    s.renewed = true
 }
 /// The same for the screen itself, by what it asked for. Answers with the calls that the app wants made.
 fn Screen.take(mut s: Screen, what: str, method: str, ok: bool, why: str, result: std.json.Value) -> Vec<(str, str)> {
     if what == "call" { s.queue.push(if ok { event_json("Result", method, "", false, result.encode()) } else { event_json("Failed", method, why, false, "null") }); return [] }
     s.asked = false
     if !ok { s.trouble = if why.is_empty() { "Couldn't reach the server" } else { why.clone() }; return [] }
-    if what == "open" { s.state = result.encode(); s.step = .Draw; s.queue = [event_json("Open", "", "", false, "null")]; return [] }
+    if what == "open" {
+        s.state = result.encode()
+        s.step = .Draw
+        let queue: Vec<str> = [event_json("Open", "", "", false, "null")]
+        s.values.for_each(|id, text| { queue.push(event_json("Input", id, text, false, "null")) })
+        // What was typed meanwhile is in `values` as well.
+        for q in s.queue { if !q.starts_with(TYPED) { queue.push(q.clone()) } }
+        s.queue = queue
+        return []
+    }
     if what == "draw" {
         s.step = .Rest
         // What the app says is in a field counts, unless more was typed that it hasn't heard of.
-        if !s.queue.any({ q => q.starts_with("{\"kind\":\"Input\"") }) { s.values = Map.new<str, str>() }
+        if !s.queue.any({ q => q.starts_with(TYPED) }) { s.values = Map.new<str, str>() }
+        if s.queue.is_empty() { s.renewed = false }
         s.node = .Some(result.clone())
         return []
     }
@@ -96,6 +131,15 @@ fn App.screen_event(mut a: App, kind: str, id: str, text: str, on: bool) {
     if a.typing == .Input && kind != "Input" { a.typing = .Nothing }
     a.on_screen { mut s => s.queue.push(event_json(kind, id, text, on, "null")) }
     a.step_screen()
+}
+
+const TYPED: str = "{\"kind\":\"Input\""
+
+/// Return in a field, which an app hears as a press of that field. The keyboard stays for the next thing, until the field goes.
+fn App.submit_field(mut a: App) {
+    let id = match a.screen { .Some(s) => s.field.clone(), .None => return }
+    a.screen_event("Press", id, "", false)
+    a.typing = .Input
 }
 
 /// Of what is typed in one field, only the last goes to an app that is still busy.
@@ -121,6 +165,15 @@ pub fn input_in(node: std.json.Value, id: str) -> Option<std.json.Value> {
     }
     .None
 }
+/// Every `Input` in a tree, with what is in it.
+fn fields_in(node: std.json.Value, mut out: Vec<(str, str)>) {
+    if node.get_first_view("Input") is .Some(x) { out.push((text_at(x, "id"), text_at(x, "value"))); return }
+    for kind in ["Col", "Row", "Card", "List"] {
+        let .Some(x) = node.get_first_view(kind) else { continue }
+        let .Some(rows) = x.get_first_view("children") else { continue }
+        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { fields_in(child, mut out) } }
+    }
+}
 /// The hint of the field that is typed in, and whether it only shows dots.
 pub fn App.input_now(a: App) -> (str, bool) {
     if a.screen is .Some(s) && s.node is .Some(n) && input_in(n, s.field) is .Some(x) { return (text_at(x, "placeholder"), flag_at(x, "secret")) }
@@ -131,11 +184,15 @@ pub fn App.input_now(a: App) -> (str, bool) {
 
 /// The page of an app that draws its own screen.
 fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
-    let name = match a.world.app(id) { .Some(t) => t.name.clone(), .None => "" }
-    nav_bar(a, mut v, name, "", false, TOUCH) { mut _v => () }
+    let group = a.shown().group
+    let tile = a.world.app(id, group)
+    let name = match tile { .Some(t) => t.name.clone(), .None => "" }
+    // The same app of another Group looks just like it.
+    let whose = match tile { .Some(t) => if a.world.library.any({ x => x.id == id && x.from != t.from }) { t.from.clone() } else { "" }, .None => "" }
+    nav_bar(a, mut v, name, whose, false, TOUCH) { mut _v => () }
     let .Some(s) = a.screen else { return }
     let w = a.w - SIDE * 2.0
-    v.scroll("app-$id", page(a)) { mut v =>
+    v.scroll("app-$group-$id", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(10.0))
         if !s.trouble.is_empty() {
             v.col("trouble", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v =>
@@ -147,7 +204,7 @@ fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
         }
         let .Some(node) = s.node else { v.row("wait", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v => say(mut v, "t", if a.link == .Live || a.link == .Connecting { "Loading…" } else { link_name(a.link) }, T2) }; return }
         let left = NODES_MAX
-        ui_node(a, mut v, s, node, w, 0, mut left)
+        ui_node(a, mut v, s, node, w, 0, mut left, false)
     }
 }
 /// A screen comes from someone's code, so how much of it is drawn has an end.
@@ -180,22 +237,23 @@ fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
     }, room)
 }
 
-fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64) {
+/// `listed` is for what is in a list, where a `Toggle` is a circle to tick off and not a switch.
+fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool) {
     if depth > NODES_DEEP || left == 0 || room < 1.0 { return }
     left -= 1
     let (kind, x) = opened(node)
     match kind {
         "Col" => {
             let pad = points(x, "pad", 0.0)
-            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, false, text_at(x, "align") == "Stretch") }
+            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, listed, false, text_at(x, "align") == "Stretch") }
         }
         "Card" => {
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, false, false) }
+            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false) }
         }
         "List" => {
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 4.0) })
-            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true, false) }
+            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true, true, false) }
         }
         "Row" => {
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
@@ -206,7 +264,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
                 for i in 0..rows.len() {
                     let .Some(child) = rows.at_view(i) else { continue }
                     if opened(child).0 == "Spacer" { v.space(); continue }
-                    v.col_ix(i, ui.Box { w: px(widths[i]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[i], depth + 1, mut left) }
+                    v.col_ix(i, ui.Box { w: px(widths[i]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[i], depth + 1, mut left, listed) }
                 }
             }
         }
@@ -218,13 +276,31 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
         }
         "Button" => button_node(mut v, x, std.num.max(node_w(mut v, node, room), TOUCH))
         "Input" => input_node(a, mut v, s, x, room)
-        "Toggle" => { let on = flag_at(x, "on"); switch_row(mut v, text_at(x, "label"), text_at(x, "label"), "", on, true, room, 0.0, .Toggle { id: text_at(x, "id"), on: !on }) }
+        "Toggle" => { let on = flag_at(x, "on"); if listed { tick_row(mut v, text_at(x, "label"), on, room, .Toggle { id: text_at(x, "id"), on: !on }) } else { switch_row(mut v, text_at(x, "label"), text_at(x, "label"), "", on, true, room, 0.0, .Toggle { id: text_at(x, "id"), on: !on }) } }
         "Icon" => icon(mut v, "icon", app_symbol(text_at(x, "name")), 20.0, tone_of(text_at(x, "tone")))
         "Divider" => rule(mut v, "rule", FILL)
         "Spacer" => v.spacer("space", px(1.0), px(8.0))
         _ => ()
     }
 }
+
+/// Something to tick off, as in Reminders: a ring before its name, filled and with a check once it is done.
+fn tick_row(mut v: ui.View<Msg>, name: str, on: bool, w: f32, move msg: Msg) {
+    v.stack("tick", ui.Box { w: .Fill, h: tall(v, TOUCH) }) { mut v =>
+        press(mut v, name, ui.Style {}, 0, move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let ring = v.style(if on { ui.Style { radius: RING / 2.0, bg: .Some(tone(SWITCH)) } } else { ui.Style { radius: RING / 2.0, border_w: 1.5, border: .Some(shade(v, EDGE)) } })
+            v.row("ring", ui.Box { style: ring, w: px(RING), h: px(RING), align: .Center, justify: .Center }) { mut v => if on { v.system_symbol("check", "checkmark", RING * 0.6, RING * 0.5, ui.FACE_BOLD, .Color { color: tone(0xffffff) }) } }
+            v.spacer("gap", px(RING_LEAD - RING), px(1.0))
+            line(mut v, "n", name, w - RING_LEAD, if on { T2 } else { T1 }, BODY)
+        }
+    }
+}
+const RING: f32 = 24.0
+/// How far the words after the ring stand in, and what is under them.
+const RING_LEAD: f32 = 36.0
 
 fn button_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let weight: Weight = match text_at(x, "kind") { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain }
@@ -235,13 +311,17 @@ fn button_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
 fn is_wide(kind: str) -> bool { ["Toggle", "Input", "List", "Card", "Row", "Col", "Divider"].any({ k => k == kind }) }
 
 /// The nodes under each other. `wide` stretches also the ones that aren't as wide as what they are in by themselves, such as a button.
-fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, lines: bool, wide: bool) {
+fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, lines: bool, wide: bool) {
     let .Some(rows) = x.get_first_view("children") else { return }
+    // What is under something to tick off starts where its words do.
+    let ticks = listed && !lines && rows.at_view(0) is .Some(first) && opened(first).0 == "Toggle"
     for i in 0..rows.len() {
         let .Some(child) = rows.at_view(i) else { continue }
+        let in_ = if ticks && i > 0 { RING_LEAD } else { 0.0 }
+        let room = room - in_
         if lines && i > 0 { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
         let (kind, inner) = opened(child)
-        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center }) { mut v => if wide && kind == "Button" { button_node(mut v, inner, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left) } }
+        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => if wide && kind == "Button" { button_node(mut v, inner, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
     }
 }
 
