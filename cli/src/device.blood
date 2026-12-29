@@ -21,7 +21,7 @@ struct TrustFile {
 struct PolicyFile {
     /// The folders agents and commands may work in. Never put the data folder itself here: it has the keys.
     roots: Vec<str>,
-    /// More programs that may run, on top of the known ones found on PATH.
+    /// More programs that may run, on top of the known ones; see `find_program`.
     programs: Vec<one.core.device_link.AllowedProgram>,
     /// More folders that a thread may work in. Plugins and commands get nothing from these. `~` is the home folder, where
     /// the folders in `SECRET_FOLDERS` still stay closed.
@@ -63,7 +63,17 @@ struct Device {
     policy_at: i64 = 0
 }
 
-/// policy.json, with the known programs on PATH added to its own.
+/// Where a program is: on PATH, or else in a folder where installers put them. A device that systemd or launchd starts has a short PATH
+/// without those.
+priv fn find_program(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(name, .BinaryOnly) is .Some(path) { return .Some(path) }
+    for dir in [home_path(".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"] {
+        if std.sys.which(std.path.join(dir, name), .BinaryOnly) is .Some(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// policy.json, with the known programs on this computer added to its own.
 priv fn read_policy(dir: str) -> Option<PolicyFile> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? return .None
     for root in policy.roots {
@@ -72,7 +82,7 @@ priv fn read_policy(dir: str) -> Option<PolicyFile> needs { std.sys.Env, std.sys
         if root != std.path.join(dir, "work") && is_server_data(root) { fail Failure { message: "policy.json lets agents into ${root}, which has the keys of a server: take it out" } }
     }
     for name in KNOWN_PROGRAMS {
-        if std.sys.which(name, .BinaryOnly) is .Some(path) { policy.programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
+        if find_program(name) is .Some(path) { policy.programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
     }
     .Some(policy)
 }

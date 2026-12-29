@@ -1,0 +1,74 @@
+namespace one.core.server
+
+/// A spreadsheet that LibreOffice made, with Camp, Fuel and Books & pens in it.
+priv const BUDGET: str = "core/server/testdata/budget.xlsx"
+priv const STRINGS: str = "xl/sharedStrings.xml"
+
+/// Fails unless Python's own `zipfile` reads all of it and finds no wrong checksum.
+priv fn check_with_python(zip: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let tmp = std.r#test.TempDir.with_prefix("one-zip")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let path = "${tmp.path()}/made.zip"
+    std.sys.Fs.write(path, zip)?
+    let args: Vec<str> = ["-I", "-c", "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None and all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in z.infolist())", path]
+    let _ = std.sys.Process.run(std.sys.Command { program: "python3", args, cwd: "", stdout: .Null, stderr: .Inherit, timeout_ns: 30_000_000_000 })?
+}
+
+priv fn same_files(a: Vec<ZipFile>, b: Vec<ZipFile>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].name != b[i].name || a[i].data != b[i].data || a[i].store != b[i].store { return false } }
+    true
+}
+
+priv fn refused_zip(zip: Vec<u8>) -> str { match try unzip(zip) { .Ok(_) => "", .Err(f) => "${f.status} ${f.message}" } }
+
+test "a spreadsheet with one part changed keeps every other part byte for byte" {
+    provide { std.sys.Host } {
+        let files = unzip(std.sys.Fs.read(BUDGET)?)?
+        assert files.len() == 10 && files.any({ f => f.name == "[Content_Types].xml" })
+        for i in 0..files.len() {
+            if files[i].name != STRINGS { continue }
+            let text = std.text.from_utf8_lossy(files[i].data)
+            assert text.contains(">Camp<") && text.contains("Books &amp; pens")
+            files[i].data = std.bytes.of_str(text.replace(">Camp<", ">Retreat ⛺<"))
+        }
+        let made = zip_of(files)?
+        assert same_files(unzip(made)?, files) && zip_of(files)? == made
+        check_with_python(made)?
+    }
+}
+
+test "a ZIP keeps what is stored as it is, squeezes the rest, and takes any name that stays inside" {
+    provide { std.sys.Host } {
+        let long = std.bytes.of_str("claim ".repeat(5000))
+        let files: Vec<ZipFile> = [
+            ZipFile { name: "receipts/", data: [], store: true }, ZipFile { name: "receipts/café.jpg", data: long.clone(), store: true },
+            ZipFile { name: "form.txt", data: long.clone() }, ZipFile { name: "empty.txt", data: [] },
+        ]
+        let made = zip_of(files)?
+        assert same_files(unzip(made)?, files) && made.len() > long.len() && made.len() < long.len() + 1500
+        check_with_python(made)?
+        assert unzip(zip_of([])?)?.is_empty()
+        for name in ["", "/etc/passwd", "../up.txt", "a/../../b", "a\\b"] { assert (try zip_of([ZipFile { name: name.clone(), data: [] }])) is .Err(Fault { status, .. }) && status == 400 }
+        assert (try zip_of([ZipFile { name: "a", data: [] }, ZipFile { name: "a", data: [] }])) is .Err(Fault { status, .. }) && status == 400
+    }
+}
+
+test "a ZIP that is damaged, lies about its size or is too large is refused" {
+    let good = zip_of([ZipFile { name: "a.txt", data: std.bytes.of_str("a".repeat(100_000)) }])?
+    // The directory starts where the last record says.
+    let at = std.bytes.load_u32_le(good, good.len() - 6).to_u64()
+    assert refused_zip([]) == "400 this isn't a ZIP file" && refused_zip(std.bytes.of_str("PK\u{3}\u{4} but nothing else is here")) == "400 this isn't a ZIP file"
+    for (field, value, why) in [
+        (at + 16, 7u32, "400 this ZIP file is damaged"), (at + 20, 0x7fff_ffffu32, "400 this ZIP file is damaged"), (at + 24, 10u32, "400 this ZIP file is damaged"), (at + 24, 200_000u32, "400 this ZIP file is damaged"),
+        (at + 24, 60_000_000u32, "413 this ZIP file is too large: it has more than 50 MB in it"), (at + 42, 0xffff_fff0u32, "400 this ZIP file is damaged"), (at + 8, 0x0008_0001u32, "400 'a.txt' in this ZIP file has a password"),
+        (at + 8, 0x000c_0000u32, "400 'a.txt' in this ZIP file is compressed in a way that isn't supported"), (good.len() - 12, 0x03e9_03e9u32, "413 this ZIP file is too large: it has more than 1000 files"),
+        (good.len() - 6, 0xffff_ffffu32, "400 ZIP64 files aren't supported"), (good.len() - 6, 0xffff_fff0u32, "400 this ZIP file is damaged"),
+    ] {
+        let bad = good.clone()
+        bad.put_u32_le(field, value)
+        if refused_zip(bad) != why { assert refused_zip(bad) == "${field - at}: ${why}" }
+    }
+    let many = [ZipFile { name: "f${i}", data: [] } for i in 0..1001]
+    assert (try zip_of(many)) is .Err(Fault { status, .. }) && status == 413
+}

@@ -235,6 +235,13 @@ test "each person's Google account is only theirs, from connecting it to the Gma
                 assert send(.Delete, "/api/vault/secret", zoe, "{\"group\":\"PTC\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_OAUTH\"}").status == 404
                 assert send(.Delete, "/api/vault/secret", sam, "{\"group\":\"PTC\",\"plugin\":\"one/google\",\"name\":\"GOOGLE_OAUTH\"}").status == 200
                 assert gmail_widget(sam).status == 400 && gmail_widget(owner).status == 200
+
+                // Any Plugin can ask for scopes of its own, and nobody has to list them anywhere else.
+                let scopes: Vec<str> = ["gmail.compose", "gmail.readonly", "drive.file"]
+                let listed = std.text.join([quoted("https://www.googleapis.com/auth/${s}") for s in scopes], ", ")
+                new_plugin(owner, team, "forms", [("plugin.blood", "Plugin { id: \"kim/forms\", name: \"Forms\", connections: [Connection { secret: \"GOOGLE_OAUTH\", provider: \"google\", scopes: [${listed}] }] }")], mac)?
+                let now = at_google(owner).0.split("&scope=")[1].split("&")[0].clone()
+                for s in scopes { assert now.contains("https%3A%2F%2Fwww.googleapis.com%2Fauth%2F${s}%20") }
             }
         }
     }

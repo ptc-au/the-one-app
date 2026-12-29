@@ -32,6 +32,8 @@ case "$kind" in
     ui)
         cp "$here/../ui_host/package.blood" "$dir/"
         cp "$here/../ui_host/protocol.blood" "$here/../ui_host/host.blood" "$dir/src/"
+        # A `match` needs an arm for every kind of event, and a screen without files has none for this one.
+        grep -q '\.File' "$in" || grep -v '^    File,$' "$here/../ui_host/protocol.blood" > "$dir/src/protocol.blood"
         ;;
     *) echo "build.sh: 'server' or 'ui', not '$kind'" >&2; exit 2 ;;
 esac

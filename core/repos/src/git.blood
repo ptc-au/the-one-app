@@ -198,8 +198,16 @@ pub fn read_tree(repo: RepoSpec, cache_dir: str, commit_sha: str) -> Vec<TreeEnt
     out
 }
 
-/// The text of a file at a commit or tree. A link is followed inside the tree, and refused when it leads out.
+/// The text of a file at a commit or tree; see `read_bytes`.
 pub fn read_file(repo: RepoSpec, cache_dir: str, commit_sha: str, path: str) -> str needs { Git } fails { RepoError } {
+    let bytes = read_bytes(repo, cache_dir, commit_sha, path)?
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail .NotText { path: path.clone() } }
+    if text.contains("\0") { fail .NotText { path: path.clone() } }
+    text
+}
+
+/// A file at a commit or tree, whatever is in it. A link is followed inside the tree, and refused when it leads out.
+pub fn read_bytes(repo: RepoSpec, cache_dir: str, commit_sha: str, path: str) -> Vec<u8> needs { Git } fails { RepoError } {
     check_sha(commit_sha)?
     check_path(path)?
     let got = git_with_input(cache_dir, [], ["cat-file", "--batch", "--follow-symlinks"], std.bytes.of_str("${commit_sha}:${path}\n"), MAX_FILE + 200)?
@@ -211,9 +219,7 @@ pub fn read_file(repo: RepoSpec, cache_dir: str, commit_sha: str, path: str) -> 
     let size = std.text.parse_u64(head[2]) ?? 0
     if size > MAX_FILE { fail .TooLarge { path: path.clone() } }
     if got.len() < end + 1 + size { fail .Git { message: "can't read all of ${path}" } }
-    let text = std.text.from_utf8_slice(got.view_of()[end + 1..end + 1 + size]) catch { _ => fail .NotText { path: path.clone() } }
-    if text.contains("\0") { fail .NotText { path: path.clone() } }
-    text
+    got.view_of()[end + 1..end + 1 + size].to_vec()
 }
 
 /// Writes a commit into the cache, with `changes` on top of `parent`, and gives its id. No branch has it yet.

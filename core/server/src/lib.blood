@@ -29,7 +29,7 @@ pub struct ServerConfig {
     pub allow_public: bool = false
 }
 
-/// The largest request the server takes.
+/// The largest request the server takes, except for an upload; see `MAX_BLOB_BODY`.
 priv const MAX_BODY: u64 = 8_388_608
 priv const TICK_MS: u64 = 1000
 
@@ -62,7 +62,7 @@ pub fn serve(cfg: ServerConfig) needs {
     try {
         let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
         defer { std.sys.Signals.close(move signals) ?? () }
-        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { addr, port: cfg.port, config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(WAIT_STEP_MS) })?
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig { addr, port: cfg.port, config: http.Config { max_body: MAX_BLOB_BODY }, tick_ms: .Some(WAIT_STEP_MS) })?
         defer handle.release()
         std.sys.Stdio.write_out(std.bytes.of_str("the One App is at http://${cfg.host}:${srv.port()}\nThe owner's token is in ${std.path.join(cfg.data_dir, OWNER_TOKEN_FILE)}\n")) ?? ()
         app.answer_on(move srv, signals)?
