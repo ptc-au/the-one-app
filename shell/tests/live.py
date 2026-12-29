@@ -64,6 +64,7 @@ def claims_screen(method, given):
     node = {"Col": {"gap": 16, "pad": 24, "children": [{"Text": {"text": state["said"], "size": "Title"}}, {"Input": {"id": "pin", "value": state["pin"], "placeholder": "PIN", "secret": True}},
         {"Input": {"id": "note", "value": state["note"], "placeholder": "Note"}}, {"Button": {"id": "send", "label": "Send claim", "kind": "Primary"}}]}}
     return node if method == "ui_draw" else {"state": state, "calls": [], "node": node}
+updated = threading.Event()  # Claims has other code now, until it is opened again
 sends = []  # the claims that were sent from it
 icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
@@ -186,7 +187,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if deny.is_set() and how != "GET": return self.tell({"ok": False, "error": "Viewers can't do that here."}, 403)
         if path == "/api/home": return self.tell(home)
         if path == "/api/home/edit":
+            # A change of a Home that is older than Core's isn't made, and the answer has the newer one.
+            if body["revision"] != home["revision"]: return self.tell({"ok": False, "error": "Your Home changed since you opened it. Try again.", "code": "stale_home", "home": home}, 409)
             edit_home(body["group"], body["edit"])
+            home["revision"] = f"r{int(home['revision'][1:]) + 1}"
             return self.tell(home)
         if path == "/api/plugins": return self.tell(plugins)
         if at[-1] == "prs": return self.tell({"prs": [{"number": "12", "branch": "receipt-camera", "base": "main", "title": "Snap receipts with the camera", "head_sha": "9c1e40d7ab", "status": "open"}] if at[2] == "claims" and not merged else []})
@@ -199,12 +203,15 @@ class Core(http.server.BaseHTTPRequestHandler):
             merged.append(body)
             home["app_library"].append({**tile("PTC", "ptc/claims"), "id": "ptc/claims:camera", "name": "Snap receipt"})
             next(p for p in home["pages"] if p["group"] == "PTC")["items"].append(home["app_library"][-1])
-            next(p for p in plugins["git"] if (p["owner"], p["repo"]) == (body["owner"], body["repo"])).update(commit="b20f6cc918", running_commit="b20f6cc918", pin="unsigned")
+            next(p for p in plugins["git"] if (p["owner"], p["repo"]) == (body["owner"], body["repo"])).update(commit="b20f6cc918", running_commit="b20f6cc918", pin="signed", signed_by="core")
             return self.tell({"ok": True, "owner": body["owner"], "name": body["repo"], "branch": "main", "commit": "b20f6cc918", "tree": "1f", "groups": ["PTC"]})
         if at[0] == "plugins" and at[-1] == "call":
             if body["method"] == "widget": return self.tell({"result": json.loads(raw(f'"{body["widget"]}" =>') if f'"{body["widget"]}" =>' in feeds else raw('        _ => r#"{"type"'))})
             if body["method"].startswith("ui_"):
                 if body["app"] != "ptc/claims": return self.tell({"error": f"none of your groups has the Plugin {body['app']}"}, 404)
+                if body["group"] != "PTC": return self.tell({"error": f"{body['group']} doesn't have the Plugin {body['app']}"}, 404)
+                if body["method"] == "ui_open": updated.clear()
+                if updated.is_set(): return self.tell({"ok": False, "error": "This app was updated. Open it again.", "code": "stale_screen"}, 409)
                 return self.tell({"result": claims_screen(body["method"], body["input"])})
             return self.tell({"result": {"ok": True}})
         if path == "/api/vault/status": return self.tell(secrets)
@@ -1467,7 +1474,7 @@ try:
         away()
         shot("home-you")
         check("two pages stand side by side, with their widgets", is_card(600, 200) and is_card(1100, 100) and like(pixel(715, 300), (0, 0, 0)), (pixel(600, 200), pixel(1100, 100), pixel(715, 300)))
-        check("each widget is asked for once, in its size", sorted((a[2]["widget"], a[2]["input"]["size"]) for a in asks if a[1].endswith("/call")) == [("one/google:day", "medium"), ("one/google:inbox", "large"), ("one/tasks:today", "small"), ("ptc/claims:claims", "medium")], asks)
+        check("each widget is asked for once, in its size", sorted((a[2]["group"], a[2]["widget"], a[2]["input"]["size"]) for a in asks if a[1].endswith("/call")) == [("PTC", "ptc/claims:claims", "medium"), ("You", "one/google:day", "medium"), ("You", "one/google:inbox", "large"), ("You", "one/tasks:today", "small")], asks)
         check("the button of the widget of Claims goes to its Plugin", not click(808, 208) and until(lambda: any(a[2].get("method") == "press" and a[1] == "/api/plugins/ptc/claims/call" for a in asks), 4), asks[-3:])
 
         # The Dock is the same whatever Group is on screen, and wherever the person is.
@@ -1540,7 +1547,7 @@ try:
         look_for("Family")
         check("the search goes to a Group", until(lambda: remembered().get("group") == "Family", 3), remembered().get("group"))
         look_for("Finance")
-        check("and to an app", is_open("app:ptc/finance"), remembered().get("open"))
+        check("and to an app", is_open("app:PTC/ptc/finance"), remembered().get("open"))
 
     if PART == "bar":
         # Five widgets of Things, which Core also sends as copies in the top workspace.
@@ -1693,7 +1700,7 @@ try:
         click(1424, STRIP // 2)  # the cross of the changes
         time.sleep(1)
         look_for("Snap receipt")
-        check("its new app is there right away", is_open("app:ptc/claims:camera"), remembered().get("open"))
+        check("its new app is there right away", is_open("app:PTC/ptc/claims:camera"), remembered().get("open"))
 
         # Devices.
         section(1)
@@ -1741,7 +1748,7 @@ try:
         # The screen of an app is run by the server, and the Shell draws what it says.
         calls_of = lambda: [a[2]["method"] for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]]
         dock("ptc/claims")
-        check("an app opens from the Dock", is_open("app:ptc/claims"), remembered().get("open"))
+        check("an app opens from the Dock", is_open("app:PTC/ptc/claims"), remembered().get("open"))
         WHITE_BUTTON = (237, 237, 237)
         drawn = lambda: find(WHITE_BUTTON, 0, 150, 700, 200, 3)
         check("it is drawn at once, with nothing to build", until(drawn, 5) and calls_of()[:3] == ["ui_open", "ui_draw", "ui_on"], calls_of())
@@ -1759,9 +1766,28 @@ try:
         time.sleep(1)
         away()
         shot("app-sent")
+        # Return in a field goes to the code of the app with the field's name, and the keyboard stays there.
+        pressed = lambda: [a[2]["input"]["msg"]["id"] for a in asks if a[1] == "/api/plugins/ptc/claims/call" and a[2]["method"] == "ui_on" and a[2]["input"]["msg"].get("kind") == "Press"]
+        click(at[0] + 60, at[1] - 55)
+        key("End")
+        type_text(" and the bus", enter=True)
+        check("Return in a field sends it", until(lambda: pressed() == ["send", "note"] and sends[-1]["note"] == "For the taxi and the bus", 5), (pressed(), sends))
+        type_text(" home", enter=True)
+        check("and typing goes on right there", until(lambda: sends[-1]["note"] == "For the taxi and the bus home", 5), sends)
+        # After an update it opens again by itself, with what was typed.
+        was = calls_of().count("ui_open")
+        updated.set()
+        type_text(" again")
+        check("an app that was updated opens again by itself", until(lambda: calls_of().count("ui_open") == was + 1, 5), calls_of()[-6:])
+        time.sleep(1)
+        away()
+        shot("app-updated")
+        key("Return")
+        check("and still has what was typed", until(lambda: sends[-1]["note"] == "For the taxi and the bus home again", 5), sends)
+        check("each call says which Group the app is of", {a[2]["group"] for a in asks if a[1] == "/api/plugins/ptc/claims/call" and "app" in a[2]} == {"PTC"}, asks[-3:])
         # A page that is somewhere else opens in the browser.
         dock("ptc/wiki")
-        check("a page of someone else opens in the browser of the person", until(lambda: opened() == ["https://wiki.example.com/"], 4) and is_open("app:ptc/claims"), opened())
+        check("a page of someone else opens in the browser of the person", until(lambda: opened() == ["https://wiki.example.com/"], 4) and is_open("app:PTC/ptc/claims"), opened())
         # An app that is in no Plugin any more says so.
         dock("one/tasks")
         time.sleep(1)

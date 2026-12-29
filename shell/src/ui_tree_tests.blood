@@ -84,7 +84,7 @@ test "an app is opened, drawn and run by the server, with nothing to build here"
     let (a, key) = hosted_app()
     let asks = screen_asks(mut a)
     assert asks.len() == 1 && asks[0].0 == "ui_open" && asks[0].1.path == "/api/plugins/ptc/claims/call" && asks[0].1.slow
-    assert asks[0].1.body == "{\"app\":\"ptc/claims\",\"method\":\"ui_open\",\"input\":{}}"
+    assert asks[0].1.body == "{\"group\":\"PTC\",\"app\":\"ptc/claims\",\"method\":\"ui_open\",\"input\":{}}"
     // It is asked once, however often the Shell looks.
     a.feeds_due()
     assert screen_asks(mut a).is_empty() && outline_of(a).contains("Loading")
@@ -176,4 +176,114 @@ test "an app whose Plugin went can leave the Dock right there" {
     assert said.contains("Claims isn't in any of your Plugins any more.") && said.contains("Remove from Dock") && !said.contains("Try again")
     provide { ui.WindowHost } { host_press(mut a, view_of(a).child("page").child("wait").child("forget")) }
     assert a.dock_tiles().is_empty() && !outline_of(a).contains("Remove from Dock")
+}
+
+/// A screen like that of Tasks: a field, a list to tick off, and a switch under it.
+const TASK_SCREEN: str = "{\"Col\":{\"align\":\"Stretch\",\"children\":[{\"Input\":{\"id\":\"draft\",\"placeholder\":\"New task\"}},{\"List\":{\"children\":[{\"Col\":{\"align\":\"Stretch\",\"gap\":2,\"children\":[{\"Toggle\":{\"id\":\"t1\",\"label\":\"Book the van\",\"on\":true}},{\"Text\":{\"text\":\"Today\"}}]}},{\"Toggle\":{\"id\":\"t2\",\"label\":\"Call Sam\"}}]}},{\"Toggle\":{\"id\":\"all\",\"label\":\"Show done\"}}]}}"
+fn task_app() -> (App, u64) {
+    let (a, key) = screen_app()
+    try { a.blood[0].tree = .Some(std.json.Value.parse(TASK_SCREEN)?) } catch { std.json.Bad { .. } => { assert false } }
+    a.tend()
+    (move a, key)
+}
+fn tree_id(a: App) -> ui.Id { view_of(a).child("page").child("roll").child("tree") }
+fn task_id(a: App, at: Vec<u64>) -> ui.Id { let out = tree_id(a).child("col"); for i in at { out = out.index(i) }; out }
+
+test "a wide screen is a column of at most 720 points in the middle, and a narrow one takes all there is" {
+    let (a, _) = task_app()
+    for (w, wide) in [(1440.0f32, 720.0f32), (2000.0, 720.0), (700.0, 660.0)] {
+        a.w = w
+        a.tend()
+        let .Some(r) = place_of(a, task_id(a, [])) else { assert false; return }
+        assert r.w == wide && (r.x + r.w / 2.0 - w / 2.0).abs() <= 1.0
+    }
+}
+
+test "in a list a Toggle is a circle at the left to tick off, and a switch anywhere else" {
+    let (a, _) = task_app()
+    let row = task_id(a, [1]).child("list").index(0).child("in").child("col")
+    let tick = row.index(0).child("t").child("face").child("tick")
+    let (.Some(t), .Some(list), .Some(under)) = (place_of(a, tick), place_of(a, task_id(a, [1])), place_of(a, row.index(1).child("t"))) else { assert false; return }
+    // What is under it starts where its words do.
+    assert t.w == 20.0 && t.h == 20.0 && (t.x - list.x).abs() < 0.5 && under.x == t.x + TICK_W
+    assert !is_shown(a, row.index(0).child("t").child("face").child("switch")) && is_shown(a, task_id(a, [2]).child("t").child("face").child("switch"))
+    let said = outline_of(a)
+    assert said.contains("Book the van, done") && said.contains("Call Sam, not done") && said.contains("Show done, off")
+    // A press on the row turns it around.
+    a.link = .Live
+    a.blood[0].thing = "b"
+    provide { ui.WindowHost } { host_press(mut a, row.index(0).child("t")) }
+    assert told(a).contains("\"kind\":\"Toggle\",\"id\":\"t1\",\"text\":\"\",\"on\":false")
+}
+
+/// Types in a field of the drawn window, and then presses Return.
+fn write_and_return(mut a: App, field: ui.Id, text: str) needs { ui.WindowHost } {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Focus { id: field }, draw_main, scene_on)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Commit { text: text.clone() }, draw_main, scene_on)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, draw_main, scene_on)
+}
+
+test "Return in a field is a press with the id of that field, also in one that shows dots" {
+    let (a, key) = drawn_app()
+    let field = tree_id(a).child("col").index(1).child("f").child("field")
+    provide { ui.WindowHost } { write_and_return(mut a, field, "Taxi") }
+    assert a.blood[0].queue.any({ q => q == event_json("Press", "note") })
+    let (b, k) = drawn_app()
+    send(mut b, .TreeType { key: k, id: "pin", ev: on_page(.Text { text: "4" }, 0.0) })
+    send(mut b, .TreeType { key: k, id: "pin", ev: on_page(.Key { key: .Enter, repeat: false }, 0.0) })
+    assert b.blood[0].queue == [event_json("Press", "pin")] && key > 0
+}
+
+const UPDATED: str = "{\"ok\":false,\"error\":\"This app was updated. Open it again.\",\"code\":\"stale_screen\"}"
+
+test "an app that was updated opens again by itself, with what was typed still in it" {
+    let (a, key) = drawn_app()
+    send(mut a, .TreeEvent { key, kind: "Input", id: "note", text: "Taxi" })
+    let typed = screen_asks(mut a)
+    a.heard(typed[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":${NOTE_SCREEN.replace("\"value\":\"\"", "\"value\":\"Taxi\"")}}}")
+    send(mut a, .TreeType { key, id: "pin", ev: on_page(.Text { text: "4711" }, 0.0) })
+    let pin = screen_asks(mut a)
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    a.heard(pin[0].1.key, 409, UPDATED)
+    // The old screen stays until the new one is there.
+    assert a.notice.is_empty() && a.blood[0].stage != .Stopped && outline_of(a).contains("Draft claim") && outline_of(a).contains("••••")
+    let open = screen_asks(mut a)
+    assert open.len() == 1 && open[0].0 == "ui_open" && open[0].1.key != pin[0].1.key
+    a.heard(open[0].1.key, 200, "{\"result\":{\"v\":2}}")
+    a.heard(screen_asks(mut a)[0].1.key, 200, "{\"result\":$NOTE_SCREEN}")
+    assert a.blood[0].typed == [("note", "Taxi"), ("pin", "4711")] && outline_of(a).contains("Taxi") && outline_of(a).contains("••••")
+    // Its new code hears of all that.
+    for (kind, text) in [("Open", ""), ("Input", "Taxi"), ("Input", "4711")] {
+        let next = screen_asks(mut a)
+        assert next.len() == 1 && next[0].0 == "ui_on" && next[0].1.body.contains("\"kind\":\"$kind\"") && next[0].1.body.contains("\"text\":\"$text\"") && next[0].1.body.contains("\"v\":2")
+        a.heard(next[0].1.key, 200, "{\"result\":{\"state\":{\"v\":2},\"calls\":[],\"node\":$NOTE_SCREEN}}")
+    }
+    assert a.blood[0].queue.is_empty() && a.blood[0].typed.is_empty()
+}
+
+test "a press that an update got in the way of says so, and a screen that never works isn't opened forever" {
+    let (a, key) = drawn_app()
+    send(mut a, .TreeEvent { key, kind: "Press", id: "send" })
+    a.heard(screen_asks(mut a)[0].1.key, 409, UPDATED)
+    assert a.toast.contains("Claims was just updated")
+    for _ in 0..2u64 { let next = screen_asks(mut a); a.heard(next[0].1.key, 200, "{\"result\":${if next[0].0 == "ui_open" { "{\"v\":2}" } else { NOTE_SCREEN.clone() }}}") }
+    // Its first event fails the same way.
+    a.heard(screen_asks(mut a)[0].1.key, 409, UPDATED)
+    assert screen_asks(mut a).is_empty() && a.notice.contains("was updated") && outline_of(a).contains("Draft claim")
+}
+
+test "an icon has the colour of its tone, and is loaded once" {
+    let (a, _) = drawn_app()
+    let tree = std.json.Value.parse("{\"Row\":{\"children\":[{\"Icon\":{\"name\":\"receipt\",\"tone\":\"Bad\"}},{\"Icon\":{\"name\":\"receipt\",\"tone\":\"Good\"}},{\"Icon\":{\"name\":\"receipt\"}}]}}")?
+    a.todo = []
+    for _ in 0..2u64 { a.show_screen(0, tree) }
+    assert a.toned == [("receipt-fill", BAD), ("receipt-fill", GOOD)]
+    assert [job is .LoadIcons for job in a.todo] == [true]
+    // Each is one that the atlas has.
+    for (name, _) in a.toned { assert ICON_NAMES.to_vec().contains(name) }
 }

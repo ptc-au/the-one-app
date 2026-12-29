@@ -472,6 +472,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 .LookInvite { server, code } => match jobs.try_send(.LookInvite { server, code }) { _ => () }
                 .Exchange { server, code } => match jobs.try_send(.Exchange { server: server.clone(), code }) { .Ok(_) => (), .Err(_) => app.exchanged(server, 0, "") }
                 .Join { server, body } => match jobs.try_send(.Join { server, body }) { .Ok(_) => (), .Err(_) => app.joined(0, "") }
+                .LoadIcons => load_icons(mut app, mut r, win)
                 .DropImage { image } => { let _ = r.with_window(win) { mut w => w.release_image(image) } }
                 .Term { id, input } => if app.term_ix(id) is .Some(t) {
                     let actions: Vec<ui.terminal.PaneAction> = []
@@ -728,6 +729,7 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
     }
     let side = (MARK_W * a.scale).round().to_u64()
     for (name, png) in MARK_PICTURES {
+        if a.icons.contains("$name:0:16") { continue }
         let px = try { icon_of(std.enc.base64_decode_vec(std.bytes.of_str(png).view_of(), .Standard)?.view_of(), side) } catch { _ => [] }
         if px.is_empty() { std.sys.Stdio.eprintln("one-shell: the icon of $name could not be read"); continue }
         let id = ui.ImageId.none()
@@ -736,6 +738,7 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
     }
     let all = icon_pairs()
     for x in mark_pairs() { all.push(x.clone()) }
+    for x in a.toned { all.push(x.clone()) }
     for (name, rgb) in all {
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
@@ -755,6 +758,7 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         _ => { std.sys.Stdio.eprintln("one-shell: the icons of apps could not be read"); return }
     }
     for x in all_art() {
+        if a.icons.contains(x.key()) { continue }
         let dots = (x.side.to_f32() * a.scale).round().to_u64()
         let id = ui.ImageId.none()
         let px = art_pixels(glyphs, x, dots)

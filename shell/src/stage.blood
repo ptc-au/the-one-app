@@ -45,7 +45,7 @@ fn App.is_dirty(a: App, view: ViewRef) -> bool { (view is .Unit { thing } && a.u
 fn view_mark(mut v: ui.View<Msg>, a: App, view: ViewRef) {
     let id = a.thing_of(view)
     if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }
-    if id.starts_with(APP) { draw_glyph(mut v, a, "mark", id[APP.len()..id.len()].clone(), MARK_W); return }
+    if id.starts_with(APP) { let (group, app) = app_of(id); draw_glyph(mut v, a, "mark", app, MARK_W, group); return }
     draw_mark(mut v, a, "mark", mark_of(a, view))
 }
 /// The Thing that a tab shows, if it shows one.
@@ -155,17 +155,33 @@ fn put(mut v: ui.View<Msg>, key: str, r: Rect, style: ui.StyleId, body: |mut ui.
     }
 }
 
+/// Where the lines are between the columns of a pane, from its left side.
+fn App.side_lines(a: App, group: u64, r: Rect) -> Vec<f32> {
+    let .Some(p) = a.areas[a.at].pane(group) else { return [] }
+    match p.shown() {
+        .Some(.Settings) => if r.w < NAV_FROM { [] } else if a.part == .Plugins && r.w - NAV_W - 1.0 >= PICKS_FROM { [NAV_W, NAV_W + 1.0 + PICKS_W] } else { [NAV_W] }
+        .Some(.Diff { repo }) => {
+            let .Some(n) = a.repo_ix(repo) else { return [] }
+            if a.repos[n].files_on { return if r.w >= FILES_FROM { [TREE_W] } else { [] } }
+            // Those of a commit too. Changes that aren't in one have the bar to commit them under both columns.
+            if a.repos[n].log_on && a.repos[n].past is .Some(_) && a.repo_ix(past_of(repo)) is .Some(m) && a.repos[m].has_side(r.w) { [FILES_W] } else { [] }
+        }
+        _ => []
+    }
+}
 /// Under the panes, beside the Dock: the columns at the sides go on to the foot of the window, as the channels do.
 fn draw_feet(a: App, mut v: ui.View<Msg>) {
     let top = a.stage().h
     let line = v.style(ui.Style { bg: .Some(tone(LINE)) })
-    if a.areas[a.at].owner == "settings" && a.areas[a.at].panes().len() == 1 && a.w >= NAV_FROM {
-        put(mut v, "parts-line", Rect { x: NAV_W, y: top, w: 1.0, h: DOCK_SPACE }, line) { mut _v => () }
-        if a.part == .Plugins && a.w - NAV_W - 1.0 >= PICKS_FROM { put(mut v, "picks-line", Rect { x: NAV_W + 1.0 + PICKS_W, y: top, w: 1.0, h: DOCK_SPACE }, line) { mut _v => () } }
+    // So does the line between two panes side by side.
+    for d in a.areas[a.at].dividers(a.stage()) {
+        if d.axis == .Horizontal && d.rect.y + d.rect.h >= top - 1.0 { put(mut v, "line-foot-${d.split}-${d.at}", Rect { y: top, h: DOCK_SPACE, ..d.rect }, line) { mut _v => () } }
     }
     for (group, r) in a.rects() {
+        if r.y + r.h < top - 1.0 { continue }
+        for x in a.side_lines(group, r) { put(mut v, "side-foot-$group-${x.to_u64()}", Rect { x: r.x + x, y: top, w: 1.0, h: DOCK_SPACE }, line) { mut _v => () } }
         let steps = a.steps_w(group)
-        if steps == 0.0 || r.y + r.h < top - 1.0 { continue }
+        if steps == 0.0 { continue }
         let st = v.style(ui.Style { bg: .Some(tone(DOCK)) })
         let foot = Rect { x: r.x + r.w - steps, y: top, w: steps, h: DOCK_SPACE }
         put(mut v, "activity-foot", foot, st) { mut _v => () }
@@ -1444,6 +1460,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
         if a.to_set is .Some(x) { draw_set_secret(a, mut v, x) }
+        if a.mac_ask is .Some(x) { draw_allow(a, mut v, x) }
         if a.connecting { draw_connect(a, mut v) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.history is .Some(h) { draw_history(a, mut v, h) }

@@ -21,16 +21,21 @@ pub enum Msg {
     LibraryText { text: str }
     /// Opens the Agent: the channel that was used last, or the first one.
     GoAgent
-    /// Opens an app of a Plugin, here or beside what is on screen.
-    OpenTile { id: str, beside: bool = false }
+    /// Opens an app of a Plugin with the data of `group`, here or beside what is on screen. Without a `group` it is the first that has it.
+    OpenTile { id: str, group: str = "", beside: bool = false }
     /// One change of a Group's Home, as `POST /api/home/edit` takes it.
     EditHome { group: str, edit: one.core.plugins.HomeEdit }
     /// An app of the Dock on its way to another place in it.
     DragDock { id: str, ev: ui.DragEvent }
     /// Something pressed in a widget.
-    PressWidget { id: str, size: str, action: str, input: str }
+    PressWidget { group: str, id: str, size: str, action: str, input: str }
     /// Asks for a widget again after it didn't answer.
-    AskWidget { id: str, size: str }
+    AskWidget { group: str, id: str, size: str }
+    /// Shows how a Mac allows something, opens the page of its System Settings for that, and then tries again.
+    HowToAllow { fix: str, mac: str }
+    AllowOpen
+    AllowAgain
+    AllowStop
     /// Takes back what an agent did.
     UndoDeed { thread: str, id: str }
     /// Opens a site in the person's own Chrome, to sign in there.
@@ -414,6 +419,8 @@ pub enum Do {
     Retry
     /// Reads the revisions of a file.
     History { thing: str }
+    /// Loads the icons that a screen just asked for in a colour of its own.
+    LoadIcons
     /// Opens a page in the person's own browser.
     OpenOutside { url: str }
     Upload { key: str, path: str, name: str, folder: str }
@@ -598,12 +605,13 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Row` that of a channel, `Archived` that of something in the archive,
 /// and `Role` what one person in Share may do, all for what `about` names. `Files` has the changed files of the checkout `about`,
-/// `Views` the ways to look at it, and `Branch` its branches. `App` is for an app of the Home Screen, `DockApp` for one in the Dock, and `Widget` for a widget, with its Group in `workspace`.
+/// `Views` the ways to look at it, and `Branch` its branches. `App` is for an app of the Home Screen, `DockApp` for one in the Dock, and `Widget` for a widget, with the Group of the Home that it is on in `workspace`, and the one
+/// that it is from in `from`.
 /// `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
 @derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
-@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
+@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = "" }
 
 /// Something that gets a name: `kind` is one of the names in `palette.blood`, and `parent` what it is about.
 pub struct Naming { kind: str, parent: str, name: str = "", problem: str = "", asked: bool = false }
@@ -650,6 +658,8 @@ pub struct App {
     part_at: str = ""
     /// The secret that is being set.
     to_set: Option<SecretForm> = .None
+    /// What a Mac has to allow, while the window says how.
+    mac_ask: Option<Allowing> = .None
     /// When Escape was last pressed while an agent worked.
     esc_at: u64 = 0
     /// What agents had written when they were stopped.
@@ -831,6 +841,8 @@ pub struct App {
     /// Which pane has the search bar of something that shows in more than one: the owner of the panes, the pane, and what it shows.
     finds: Vec<(str, u64, ViewRef)> = []
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    /// The icons beside `icon_pairs` that screens have asked for, each with its colour.
+    toned: Vec<(str, u32)> = []
     /// The icons of websites, and a count that says which was used last.
     favicons: Vec<Favicon> = []
     favicon_turn: u64 = 0
@@ -1173,7 +1185,7 @@ fn App.close_tab(mut a: App, group: u64, tab: u64) {
 }
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.to_set is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.to_set is .Some(_) || a.mac_ask is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// How tall the header over a pane is.
 pub fn App.band(a: App) -> f32 { if a.areas[a.at].panes().len() > 1 { STRIP_H } else { HEAD_H } }
@@ -1292,7 +1304,7 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 /// not the focused one before, and it keeps it.
 fn is_field_text(msg: Msg) -> bool {
     match msg {
-        .LibraryText { .. } | .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .Vault { .. } | .TreeType { .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
+        .LibraryText { .. } | .CommitText { .. } | .ChatFind { .. } | .LookFor { .. } | .GoogleClient { .. } | .GoogleSecret { .. } | .Vault { .. } | .TreeType { .. } | .TreeEvent { kind: "Input", .. } | .ShareName { .. } | .NameText { .. } | .FolderText { .. } | .FolderType { .. } => true
         _ => false
     }
 }
@@ -1322,11 +1334,15 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Library { on } => { a.menu = .None; a.library = on; a.library_text = ""; a.go_way(.Home); a.wants_find = on }
         .LibraryText { text } => a.library_text = move text
         .GoAgent => { a.go_agent(); a.focus_box(mut cmds) }
-        .OpenTile { id, beside } => { a.menu = .None; a.open_tile(id, beside); a.focus_box(mut cmds) }
+        .OpenTile { id, group, beside } => { a.menu = .None; a.open_tile(id, group, beside); a.focus_box(mut cmds) }
         .EditHome { group, edit } => { a.menu = .None; a.edit_home(group, edit) }
         .DragDock { id, ev } => a.drag_dock(id, ev)
-        .PressWidget { id, size, action, input } => a.press_widget(id, size, action, input)
-        .AskWidget { id, size } => a.ask_widget(id, size)
+        .PressWidget { group, id, size, action, input } => a.press_widget(group, id, size, action, input)
+        .AskWidget { group, id, size } => a.ask_widget(group, id, size)
+        .HowToAllow { fix, mac } => a.mac_ask = .Some(Allowing { fix, mac })
+        .AllowOpen => if a.mac_ask is .Some(x) && mac_right(x.fix) is .Some(right) { a.todo.push(.OpenOutside { url: right.address() }) }
+        .AllowAgain => a.allowed()
+        .AllowStop => { a.mac_ask = .None; a.wants_keys = true }
         .UndoDeed { thread, id } => a.undo_deed(thread, id)
         .SignInAt { url } => if a.link == .Demo { a.notice = "This page is only in the real app." } else { a.todo.push(.Chrome { url }) }
         .StartFresh { thread } => a.start_fresh(thread)
@@ -2279,7 +2295,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     if typed { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { .. } => () }
+        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .GoogleSecret { thing } => a.google_client(thing), .Vault => a.set_secret(), .Code { repo } => a.save_code(repo), .Hidden { key, id } => a.tree_event(key, "Press", id, "", false) }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {
