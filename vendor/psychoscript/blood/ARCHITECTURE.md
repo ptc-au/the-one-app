@@ -13,7 +13,7 @@ The `blood/` workspace is split along real capability and FFI boundaries. Use `b
 
 Internal splits inside `psychoscript/src/` are plain subfolders sharing the flat `namespace ps` (no nested `package.blood` for internal organization).
 
-## Blood `0.0.22` Conventions
+## Blood `0.0.26` Conventions
 
 1. **Zero `unsafe`**, **zero `.copy()`** (use `.clone()` for heap owners; use `@derive(Copy)` for bitwise-copy value types), and **zero `let mut`** (locals are mutable by default until borrowed).
 2. **Explicit visibility (pre-Option 1B):** write `pub` on exported items and exported `pub struct` fields, and `priv` on hidden items and fields. Do not leave new internal helpers bare. `priv` top-level functions are visible across sibling files in the same package/namespace (each qualified name is unique per package), whereas a `priv` companion method (`priv fn Type.helper`) is visible only in its declaring file.

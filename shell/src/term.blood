@@ -9,8 +9,8 @@ pub struct SpareCell { row: u64, col: u64, cols: u64, text: str, face: u8, ink: 
 pub fn spare_cells(p: ui.terminal.PaneState, is_mac: bool = on_mac()) -> Vec<SpareCell> {
     let out: Vec<SpareCell> = []
     if is_mac || !(p.overlay is .None) { return out }
-    let fore = term_rgb(p.snap_palette.get(if p.snap_reverse_video { .Background } else { .Foreground }))
-    let back = term_rgb(p.snap_palette.get(if p.snap_reverse_video { .Foreground } else { .Background }))
+    let fore = p.snap_palette.get(if p.snap_reverse_video { .Background } else { .Foreground })
+    let back = p.snap_palette.get(if p.snap_reverse_video { .Foreground } else { .Background })
     for r in 0..p.snap.rows.len() {
         let row = p.snap.rows[r]
         if !(row.line_size is .Single) || !row.runs.any({ x => x.pinned && has_wide_letter(x.text) }) { continue }
@@ -39,7 +39,7 @@ pub fn spare_cells(p: ui.terminal.PaneState, is_mac: bool = on_mac()) -> Vec<Spa
             let fill = ui.terminal.srgb_to_ui(under, 1.0)
             if p.selection is .Some(sel) && is_marked(p, sel, r, col) { fill = ui.Color.over_srgb(fill, ui.terminal.srgb_to_ui(p.snap_theme.selection_bg, 1.0), p.snap_theme.selection_alpha) }
             if p.focused && p.cursor_blink_on && p.snap.cursor is .Visible { row: y, col: x, shape, .. } && shape is .Block && y == r && x >= col && x < col + cols {
-                fill = ui.terminal.srgb_to_ui(term_rgb(p.snap_palette.get(.Cursor)), 1.0)
+                fill = ui.terminal.srgb_to_ui(p.snap_palette.get(.Cursor), 1.0)
                 ink = p.snap_theme.cursor_text
             }
             out.push(SpareCell { row: r, col, cols, text: part, face, ink: ui.terminal.srgb_to_ui(ink, 1.0), back: fill })
@@ -48,9 +48,8 @@ pub fn spare_cells(p: ui.terminal.PaneState, is_mac: bool = on_mac()) -> Vec<Spa
     out
 }
 fn has_wide_letter(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 0xe1 { return true } }; false }
-fn term_rgb(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }
-fn term_color(p: ui.terminal.PaneState, c: vt.Color, usual: ui.terminal.Srgb) -> ui.terminal.Srgb {
-    match c { .Default => usual, .Indexed(i) => term_rgb(p.snap_palette.get(.Palette(i))), .Rgb { r, g, b } => ui.terminal.Srgb { r, g, b } }
+fn term_color(p: ui.terminal.PaneState, c: vt.Color, usual: vt.Rgb) -> vt.Rgb {
+    match c { .Default => usual, .Indexed(i) => p.snap_palette.get(.Palette(i)), .Rgb { r, g, b } => vt.Rgb { r, g, b } }
 }
 /// Whether a cell is in the text that was marked.
 fn is_marked(p: ui.terminal.PaneState, sel: vt.Selection, row: u64, col: u64) -> bool {

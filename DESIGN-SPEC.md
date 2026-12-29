@@ -1,6 +1,6 @@
 # the One App (v2) — Direction & Architecture
 
-An open-source, self-hosted personal & org OS (`one`) built in **Blood `0.0.22`** + **Blood PsychoScript**, uniting:
+An open-source, self-hosted personal & org OS (`one`) built in **Blood `0.0.26`** + **Blood PsychoScript**, uniting:
 - **Native Blood `pkg/ui` Shell**; web pages open in the person's own browser (`WKWebView` on iOS)
 - **Workspaces & Things** (Pi Roam's permission/inheritance spine, used as a context graph of pointers/connections + native Things)
 - **Uniform Plugin System** (OpenCode V2 `plugin.toml` + PsychoScript `setup(ctx)` + Thing Registry + transform/runtime hooks — starting plugins are NOT special)

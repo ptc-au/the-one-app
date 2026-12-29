@@ -151,7 +151,7 @@ pub fn Sketch.set_icons(mut s: Sketch, knows: |str| -> bool) {
         let (off, len) = s.put(if knows(word) { word } else { "question_square" })
         let (top, band, slot) = s.icon_place(x)
         let r = std.simd.f32x4.to_array(x.rect)
-        let size = if x.size_milli == 0 { std.num.min(r[2], r[3]) * 0.8 } else { x.size_milli.to_f32() / 16.0 }
+        let size = if x.size_milli == 0 { std.num.min(r[2], r[3]) * 0.8 } else { x.size_milli.to_f32() / 64.0 }
         // A glyph that is wider than its place goes past both sides, as a symbol does.
         let wide = std.num.max(r[2], size * ICON_SCALE + 2.0)
         let run = ui.engine.text_run(ui.Rect.new(r[0] + (r[2] - wide) * 0.5, r[1], wide, r[3]), ui.Rect.zero(), off, len, size * ICON_SCALE, ICONS, 1u8 | ui.engine.RUN_TRIM_CAP | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED | (if top { TOP_RUN } else { 0u8 }), x.rgba[0], x.rgba[1], x.rgba[2], x.rgba[3])

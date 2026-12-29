@@ -1138,8 +1138,8 @@ fn App.make_term(mut a: App, id: str, dir: str, device: str = "") {
 /// Terminal colours that sit on the Shell's own background.
 fn terminal_theme() -> ui.terminal.Theme {
     let t = ui.terminal.Theme.dark()
-    t.bg = ui.terminal.Srgb { r: 0, g: 0, b: 0 }
-    t.fg = ui.terminal.Srgb { r: 0xf1, g: 0xf1, b: 0xf0 }
+    t.bg = vt.Rgb { r: 0, g: 0, b: 0 }
+    t.fg = vt.Rgb { r: 0xf1, g: 0xf1, b: 0xf0 }
     t
 }
 
@@ -2431,7 +2431,7 @@ pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics, os: ui.terminal
             // Copy and paste are Cmd+C/V on a Mac and Ctrl+Shift+C/V elsewhere; plain Ctrl+C must reach the program.
             let clip = (is_mac && mods.super_key) || (mods.ctrl && mods.shift)
             let k: vt.Key = match key {
-                .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Delete => .Delete
+                .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Insert => .Insert, .Delete => .Delete
                 .Home => .Home, .End => .End, .PageUp => .PageUp, .PageDown => .PageDown
                 .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down
                 .Space => .Char(32), .F { n } => .F(n)

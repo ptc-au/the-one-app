@@ -21,7 +21,7 @@ else
     mkdir -p "$build/src" "$build/screen/src"
     rm -rf "$build/pkg"
     mkdir "$build/pkg"
-    cp -R "$root/pkg/abi" "$root/pkg/ui" "$root/pkg/verify" "$build/pkg/"
+    for name in abi color gpu motion ui verify; do cp -R "$root/pkg/$name" "$build/pkg/"; done
     cp "$from/workspace.blood" "$from/package.blood" "$build/"
     cp "$from/main.blood" "$build/src/"
     cp "$from/screen/package.blood" "$build/screen/"

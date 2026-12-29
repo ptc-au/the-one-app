@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Stages Blood v0.0.22 first-party packages into pkg/ (gitignored, replaced whole) from anomalyco/blood.
+# Stages the Blood v0.0.26 packages that workspace.blood names into pkg/ (gitignored, replaced whole) from anomalyco/blood.
+# Run it again after either changes.
 set -euo pipefail
-tag=v0.0.22
+tag=v0.0.26
 repo=${XDG_CACHE_HOME:-$HOME/.cache}/psychoscript/blood.git
 if [ ! -d "$repo" ]; then
     mkdir -p "$(dirname "$repo")"
@@ -13,11 +14,12 @@ fi
 cd "$(dirname "$0")/.."
 stage=$(mktemp -d .pkg-stage.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
-git -C "$repo" archive "$tag" \
-  pkg/abi pkg/ansi pkg/bsqlite pkg/cache pkg/color pkg/diff pkg/git pkg/gpu pkg/http \
-  pkg/image pkg/jsonrpc pkg/log pkg/math pkg/md pkg/motion pkg/objc pkg/pool pkg/pty \
-  pkg/regex pkg/schedule pkg/shader pkg/svg pkg/terminal pkg/time pkg/tls pkg/toml \
-  pkg/ui pkg/verify pkg/vt pkg/walk | tar xf - -C "$stage"
+# A package such as `ui` brings the ones in its folder along.
+packages=$(grep -o '"pkg/[^/"]*' workspace.blood | tr -d '"' | sort -u)
+git -C "$repo" archive "$tag" $packages | tar xf - -C "$stage"
+for fix in scripts/pkg-*.patch; do patch -s -d "$stage" -p1 < "$fix"; done
+# A sample from Blood's guide, which `blood check` refuses in any workspace where something uses `ui.app`.
+rm "$stage/pkg/ui/app/guide_tests.blood"
 rm -rf pkg
 mv "$stage/pkg" pkg
 echo "Staged Blood $tag packages into pkg/"

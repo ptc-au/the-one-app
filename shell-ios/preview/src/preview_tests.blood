@@ -240,4 +240,7 @@ test "every symbol of the screens has a word in the icon font" {
     s.symbol("no.such", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, BAR)
     s.set_icons({ word => word == "gear_alt" })
     assert s.icons.is_empty() && [s.word(r.byte_off, r.byte_len) for r in s.runs] == ["gear_alt", "question_square"] && s.runs[0].face == ICONS
+    // The word is as large as the symbol was.
+    let sized = ui.engine.text_run(ui.Rect.zero(), ui.Rect.zero(), 0, 0, 16.0 * ICON_SCALE, ICONS, 0, 0, 0, 0, 0)
+    assert s.runs[0].size_milli == sized.size_milli
 }

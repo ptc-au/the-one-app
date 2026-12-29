@@ -226,7 +226,7 @@ fn App.reopen_screen(mut a: App, i: u64) {
     for q in was.queue { if is_file_event(q) { queue.push(q.clone()) } }
     let (touched, edits, uploads) = (was.touched.clone(), was.edits.clone(), was.uploads.clone())
     a.blood_reload(was.key)
-    a.blood[i] = BloodTab { typed, touched, edits, uploads, queue, old: .Some(tree), is_retry: true, ..a.blood[i] }
+    a.blood[i] = BloodTab { typed, touched, edits, uploads, queue, old: .Some(tree), is_retry: true, ..a.blood[i].clone() }
 }
 
 fn App.blood_send(mut a: App, key: u64, method: str, params: str) { a.todo.push(.BloodSend { key, method: method.clone(), params: params.clone() }) }
@@ -263,7 +263,7 @@ fn button_bits(b: ui.Button) -> u32 { (match b { .Right => 1u32, .Middle => 2u32
 pub fn key_code(k: ui.KeyIn) -> i32 {
     match k {
         .Tab => 9, .Enter => 13, .Escape => 27, .Space => 32, .Backspace => 127, .Up => 63232, .Down => 63233, .Left => 63234, .Right => 63235
-        .Delete => 63272, .Home => 63273, .End => 63275, .PageUp => 63276, .PageDown => 63277, .F { n } => 63235 + n.to_i32(), .Char { ch } => ch.to_i32(), .Hotkey { .. } => 0
+        .Insert => 63271, .Delete => 63272, .Home => 63273, .End => 63275, .PageUp => 63276, .PageDown => 63277, .F { n } => 63235 + n.to_i32(), .Char { ch } => ch.to_i32(), .Hotkey { .. } => 0
     }
 }
 

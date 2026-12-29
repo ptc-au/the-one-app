@@ -1,0 +1,12 @@
+`v.system_symbol` draws only SF Symbols on iOS. The iPhone app also names its own images there, such as `one-agent`.
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -5153,6 +5153,8 @@
+             cfg = [cfg configurationByApplyingConfiguration:UIImageSymbolConfiguration.configurationPreferringMulticolor];
+         }
+         UIImage *img = [UIImage systemImageNamed:str withConfiguration:cfg];
++        // Not an SF Symbol: an image in the app's own assets.
++        if (!img) img = [UIImage imageNamed:str];
+ #else
+         NSImage *img = nil;
+         if (@available(macOS 11.0, *)) {
