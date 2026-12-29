@@ -1,0 +1,281 @@
+namespace one.core.server
+
+// The files of a Plugin, over HTTP and from its own code.
+
+priv const FORMS_WORKER: str = r#"
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        "put" => std.json.encode<ThingBlob>(ctx.blob_put(text_in(json_at(input, "name")), text_in(json_at(input, "type")), text_in(json_at(input, "data")))?),
+        "get" => std.json.encode<ThingBlobData>(ctx.blob_get(text_in(json_at(input, "id")))?),
+        "delete" => { ctx.blob_delete(text_in(json_at(input, "id")))?; "true" },
+        "asset" => json_text(ctx.asset_get(text_in(json_at(input, "path")))?),
+        "fill" => {
+            let parts = ctx.zip_unzip(ctx.asset_get("forms/budget.xlsx")?)?
+            for i in 0..parts.len() {
+                if parts[i].name != "xl/sharedStrings.xml" { continue }
+                let xml = std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(parts[i].data_b64), .Standard) ?? [])
+                parts[i].data_b64 = std.enc.base64_str(std.bytes.of_str(xml.replace(">Camp<", ">Retreat<")), .Standard)
+            }
+            std.json.encode<ThingBlob>(ctx.blob_put("Budget.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ctx.zip_zip(parts)?)?)
+        },
+        _ => fail ThingError { message: "Forms has no tool '$method'." },
+    }
+}
+"#
+
+/// A screen with each part that files and forms need.
+priv const FORMS_SCREEN: str = r#"
+@derive(std.Json)
+pub struct State { files: Vec<Upload> = [], budget: str = "" }
+
+@derive(std.Json)
+pub struct Upload { id: str, name: str, content_type: str, size: i64, url: str }
+
+pub fn open(_init: str) -> State { State {} }
+
+pub fn draw(s: State) -> UiNode {
+    let page: Vec<UiNode> = [
+        .FilePicker { id: "receipt", label: "Add a receipt", accept: "image/*,application/pdf", multiple: true },
+        .Select { id: "budget", value: s.budget.clone(), options: [UiOption { value: "24", label: "Camp", group: "Events" }, UiOption { value: "30", label: "Travel" }] },
+        .Input { id: "amount", mode: .Decimal },
+    ]
+    for f in s.files {
+        page.push(.Image { url: f.url.clone(), alt: f.name.clone() })
+        page.push(.Link { label: "${f.name}, ${f.size} bytes", url: f.url.clone() })
+    }
+    .Col { children: page }
+}
+
+pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
+    match event.kind {
+        .File => if (try std.json.decode<Upload>(event.result)) is .Ok(f) { s.files.push(f) },
+        .Input => if event.id == "budget" { s.budget = event.text.clone() },
+        .Open | .Press | .Toggle | .Result | .Failed => (),
+    }
+    []
+}
+"#
+
+priv fn forms_files() -> Vec<(str, str)> {
+    [
+        ("plugin.blood", "Plugin { id: \"kim/forms\", name: \"Forms\", icon: \"note\" }"),
+        ("apps/forms/app.blood", "App { id: \"kim/forms\", name: \"Forms\", entry: \"apps/forms/screen.blood\", worker: \"apps/forms/worker.blood\" }"),
+        ("apps/forms/screen.blood", FORMS_SCREEN), ("apps/forms/worker.blood", FORMS_WORKER),
+    ]
+}
+
+priv fn forms(token: str, group: str, method: str, input: str) -> Reply needs { http.App } {
+    post("/api/plugins/kim/forms/call", token, "{\"group\":${quoted(group)},\"app\":\"kim/forms\",\"method\":${quoted(method)},\"input\":${input}}")
+}
+
+priv fn run_git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let all: Vec<str> = ["-c", "user.name=Kim", "-c", "user.email=kim@example.com"]
+    for a in args { all.push(a.clone()) }
+    std.sys.Process.run(std.sys.Command { program: "git", args: all, cwd: cwd.clone(), stdout: .Capture, stderr: .Null, timeout_ns: 30_000_000_000 })?.stdout.trim()
+}
+
+/// A Plugin with a spreadsheet in its repo, which only git itself can put there. What it gives can be signed like a push.
+priv fn push_forms(owner: str, root: str) -> std.json.Value needs { http.App, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    assert post("/api/repos", owner, "{\"owner\":\"kim\",\"name\":\"forms\"}").status == 200 && push_files(owner, "forms", forms_files()).status == 200
+    let _ = run_git(root, ["clone", "data/repos/kim/forms.git", "forms-work"])?
+    let work = "${root}/forms-work"
+    std.sys.Fs.make_dir_all("${work}/forms")?
+    std.sys.Fs.write("${work}/forms/budget.xlsx", std.sys.Fs.read(BUDGET)?)?
+    let _ = run_git(work, ["add", "."])?
+    let _ = run_git(work, ["commit", "-m", "Add the form"])?
+    let _ = run_git(work, ["push", "origin", "HEAD:main"])?
+    object_of("{\"owner\":\"kim\",\"name\":\"forms\",\"branch\":\"main\",\"commit\":${quoted(run_git(work, ["rev-parse", "HEAD"])?)},\"tree\":${quoted(run_git(work, ["rev-parse", "HEAD^{tree}"])?)}}")
+}
+
+priv fn put_file(token: str, query: str, name: str, content_type: str, bytes: Vec<u8>) -> Reply needs { http.App } {
+    post("/api/plugins/kim/forms/blobs${query}", token, "{\"name\":${quoted(name)},\"content_type\":${quoted(content_type)},\"data_b64\":\"${to_base64(bytes)}\"}")
+}
+
+priv fn as_person(token: str) -> str { "Authorization: Bearer ${token}\r\n" }
+
+test "a file that someone uploads is only for the people of that group" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (sam, zoe) = (join(owner, family, "viewer", "sam@example.com"), join(owner, family, "viewer", "zoe@example.com"))
+                let team = group_with(owner, "PTC Staff", [owner.clone(), sam.clone()])
+                let you = group_with(owner, "You", [owner.clone()])
+                let blobs = "/api/plugins/kim/forms/blobs"
+                // Nobody has it before a group does.
+                assert put_file(owner, "", "a.jpg", "image/jpeg", [1]).status == 404
+                let pushed = push_forms(owner, root)?
+                assert put_file(owner, "", "a.jpg", "image/jpeg", [1]).status == 404
+                for (id, name) in [team.clone(), you.clone()] { assert post("/api/groups/${id}/plugins", owner, signed_pin(name, pushed, mac)?).status == 200 }
+
+                let photo: Vec<u8> = [0xff, 0xd8, 0, 0xff, 10, 13]
+                let made = put_file(sam, "", "C:\\pics\\receipt.jpg", "Image/JPEG; q=1", photo)
+                let id = id_of(made.json)
+                assert made.text == "{\"id\":${quoted(id)},\"name\":\"receipt.jpg\",\"content_type\":\"image/jpeg\",\"size\":6,\"url\":\"${blobs}/${id}?group=PTC%20Staff\"}"
+                assert id.len() == 32 && std.sys.Fs.read("${root}/data/plugin-data/${team.0}/kim/forms/blobs/${id}")? == photo
+                for token in [sam.clone(), owner.clone()] {
+                    let got = http.call(.Get, text_or(made.json, "url", ""), as_person(token))
+                    assert got.status == 200 && got.body.as_bytes().to_vec() == photo && got.header("content-type") == .Some("image/jpeg")
+                    assert got.header("content-disposition") == .Some("inline; filename=\"receipt.jpg\"") && got.header("x-content-type-options") == .Some("nosniff")
+                }
+
+                // Someone in both groups says which one, in the query or in the JSON.
+                assert put_file(owner, "", "a.jpg", "image/jpeg", photo).status == 400 && get("${blobs}/${id}", owner).status == 400
+                assert put_file(owner, "?group=You", "a.jpg", "image/jpeg", photo).status == 200
+                let in_json = post(blobs, owner, "{\"group\":\"You\",\"name\":\"a.jpg\",\"content_type\":\"image/jpeg\",\"data_b64\":\"AQI=\"}")
+                assert text_or(in_json.json, "url", "").ends_with("?group=You")
+                // The other group has nothing of it, and neither has anyone else.
+                assert get("${blobs}/${id}?group=You", owner).status == 404 && get("${blobs}/${id_of(in_json.json)}?group=PTC%20Staff", owner).status == 404
+                assert get("${blobs}/${id_of(in_json.json)}?group=You", sam).status == 404 && get("${blobs}/${id_of(in_json.json)}", sam).status == 404
+                assert get("${blobs}/${id}?group=PTC%20Staff", zoe).status == 404 && put_file(zoe, "?group=PTC%20Staff", "a.jpg", "image/jpeg", photo).status == 404
+                assert get("${blobs}/${id}?group=PTC%20Staff", "").status == 401 && put_file("", "?group=PTC%20Staff", "a.jpg", "image/jpeg", photo).status == 401
+                let agent = agent_in(owner, id_of(act(owner, "thing.new", family, "\"type\":\"chat\",\"name\":\"Mine\"").json))
+                assert get("${blobs}/${id}?group=PTC%20Staff", agent).status == 403
+                // Nothing but an id that was made here is looked for.
+                for wrong in ["${id}.json", "..", "%2e%2e", "..%2f..%2fscope.json", "%2e%2e%2fscope.json", std.text.ascii_upper_str(id), "0".repeat(32)] {
+                    let answer = get("${blobs}/${wrong}?group=PTC%20Staff", sam)
+                    assert answer.status == 404 && !answer.text.contains("commit")
+                }
+                assert post("/api/groups/${team.0}/members", owner, "{}").status != 200
+                assert send(.Delete, "/api/groups/${team.0}/members/${id_of(get("/api/auth/me", sam).json)}", owner, "").status == 200
+                assert get("${blobs}/${id}?group=PTC%20Staff", sam).status == 404
+            }
+        }
+    }
+}
+
+test "an upload can be the file itself, and only pictures and PDFs open in the browser" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let team = group_with(owner, "PTC", [owner.clone()])
+                assert post("/api/groups/${team.0}/plugins", owner, signed_pin("PTC", push_forms(owner, root)?, mac)?).status == 200
+                let blobs = "/api/plugins/kim/forms/blobs"
+                let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                for (name, content_type, kept, shown) in [
+                    ("bill.pdf", "application/pdf", "application/pdf", "inline; filename=\"bill.pdf\""), ("a.png", "image/png", "image/png", "inline; filename=\"a.png\""),
+                    ("Form.xlsx", xlsx.clone(), xlsx, "attachment; filename=\"Form.xlsx\""), ("all.zip", "application/zip", "application/zip", "attachment; filename=\"all.zip\""),
+                    ("x.html", "text/html; charset=utf-8", "text/html", "attachment; filename=\"x.html\""), ("x.svg", "image/svg+xml", "image/svg+xml", "attachment; filename=\"x.svg\""),
+                    ("caf%C3%A9 %22a%22.gif", "image/gif", "image/gif", "inline; filename=\"caf__ _a_.gif\"; filename*=UTF-8''caf%C3%A9%20%22a%22.gif"),
+                    ("%0D%0ASet-Cookie: a=b", "nonsense", "application/octet-stream", "attachment; filename=\"Set-Cookie: a=b\""), ("..%2f..", "a/b/c", "application/octet-stream", "attachment; filename=\"file\""),
+                ] {
+                    let res = http.call(.Post, blobs, "${as_person(owner)}Content-Type: ${content_type}\r\nX-File-Name: ${name}\r\n", "some bytes")
+                    assert res.status == 200
+                    let got = http.call(.Get, text_or(object_of(body_text(res)), "url", ""), as_person(owner))
+                    assert got.status == 200 && body_text(got) == "some bytes" && got.header("set-cookie") is .None
+                    assert got.header("content-type") == .Some(kept.clone())
+                    assert got.header("content-disposition") == .Some(shown.clone())
+                }
+                // In JSON a type could have a line break in it.
+                assert text_or(post(blobs, owner, "{\"name\":\"a\",\"content_type\":\"text/html\\r\\nX-A: b\",\"data_b64\":\"AQI=\"}").json, "content_type", "") == "application/octet-stream"
+                for (body, status) in [("{\"name\":\"a\"}", 400u16), ("{\"data_b64\":\"no!\"}", 400), ("[]", 400), ("{", 400)] {
+                    assert http.call(.Post, blobs, "${as_person(owner)}Content-Type: application/json\r\n", body).status == status
+                }
+                assert http.call(.Post, blobs, "${as_person(owner)}Content-Type: image/png\r\n", "").status == 400
+
+                let most = Vec<u8>.filled(MAX_BLOB, 65)
+                assert int_at(put_file(owner, "", "big.bin", "", most).json, "size") == .Some(MAX_BLOB.to_i64())
+                most.push(65)
+                assert put_file(owner, "", "big.bin", "", most).status == 413 && http.call(.Post, blobs, "${as_person(owner)}Content-Type: image/png\r\n", std.text.from_utf8_lossy(most)).status == 413
+            }
+        }
+    }
+}
+
+test "the code of a Plugin fills in a spreadsheet from its repo, and gets only the files of its own group" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let (team, you) = (group_with(owner, "PTC", [owner.clone()]), group_with(owner, "You", [owner.clone()]))
+                let pushed = push_forms(owner, root)?
+                for (id, name) in [team.clone(), you.clone()] { assert post("/api/groups/${id}/plugins", owner, signed_pin(name, pushed, mac)?).status == 200 }
+                assert home_faults(owner) == []
+
+                // What a person uploads, the code reads, and the other way round.
+                let photo: Vec<u8> = [0xff, 0xd8, 0, 0xff]
+                let id = id_of(put_file(owner, "?group=PTC", "receipt.jpg", "image/jpeg", photo).json)
+                assert forms(owner, "PTC", "get", "{\"id\":${quoted(id)}}").text == "{\"result\":{\"id\":${quoted(id)},\"name\":\"receipt.jpg\",\"content_type\":\"image/jpeg\",\"size\":4,\"data_b64\":\"/9gA/w==\"}}"
+                let put = object_of(raw_at(forms(owner, "PTC", "put", "{\"name\":\"b.png\",\"type\":\"image/png\",\"data\":\"/9gA/w==\"}").json, "result", ""))
+                assert http.call(.Get, text_or(put, "url", ""), as_person(owner)).body.as_bytes().to_vec() == photo
+                // The copy of the other group has none of these.
+                for (group, method, status) in [("You", "get", 400u16), ("You", "delete", 400), ("PTC", "delete", 200), ("PTC", "get", 400), ("PTC", "delete", 400)] {
+                    let said = forms(owner, group, method, "{\"id\":${quoted(id)}}")
+                    assert said.status == status && (status == 200 || text_or(said.json, "error", "") == "there is no such file")
+                }
+                assert get("/api/plugins/kim/forms/blobs/${id}?group=PTC", owner).status == 404
+                assert text_or(forms(owner, "PTC", "get", "{\"id\":\"../scope\"}").json, "error", "") == "there is no such file"
+
+                assert text_or(forms(owner, "PTC", "asset", "{\"path\":\"forms/budget.xlsx\"}").json, "result", "") == to_base64(std.sys.Fs.read(BUDGET)?)
+                for path in ["../forms/budget.xlsx", "/etc/passwd", "forms/../plugin.blood", ""] {
+                    assert text_or(forms(owner, "PTC", "asset", "{\"path\":${quoted(path)}}").json, "error", "") == "'${path}' isn't a path inside the repo"
+                }
+                assert text_or(forms(owner, "PTC", "asset", "{\"path\":\"forms/none.xlsx\"}").json, "error", "").starts_with("there is no file 'forms/none.xlsx' in kim/forms")
+
+                let filled = forms(owner, "PTC", "fill", "{}")
+                assert filled.status == 200
+                let form = http.call(.Get, text_or(object_of(raw_at(filled.json, "result", "")), "url", ""), as_person(owner)).body.as_bytes().to_vec()
+                check_with_python(form)?
+                let (before, after) = (unzip(std.sys.Fs.read(BUDGET)?)?, unzip(form)?)
+                for i in 0..before.len() { if before[i].name == STRINGS { before[i].data = std.bytes.of_str(std.text.from_utf8_lossy(before[i].data).replace(">Camp<", ">Retreat<")) } }
+                assert same_files(before, after)
+            }
+        }
+    }
+}
+
+test "a screen has a file picker, and hears of each file that was uploaded" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        can_compile(app)
+        let owner = owner_token(root)?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                new_plugin(owner, group_with(owner, "PTC", [owner.clone()]), "forms", forms_files(), mac)?
+                assert home_faults(owner) == []
+
+                let opened = open_screen(owner, "kim/forms")
+                let node = raw_at(opened, "node", "")
+                assert node.contains("{\"FilePicker\":{\"id\":\"receipt\",\"label\":\"Add a receipt\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\"}}")
+                assert node.contains("{\"Select\":{\"id\":\"budget\",\"label\":\"\",\"value\":\"\",\"options\":[{\"value\":\"24\",\"label\":\"Camp\",\"group\":\"Events\"},{\"value\":\"30\",\"label\":\"Travel\",\"group\":\"\"}]}}")
+                assert node.contains("\"mode\":\"Decimal\"")
+
+                let blob = put_file(owner, "", "taxi.jpg", "image/jpeg", [1, 2, 3])
+                let url = text_or(blob.json, "url", "")
+                let added = screen_event(owner, "kim/forms", raw_at(opened, "state", ""), "{\"kind\":\"File\",\"id\":\"receipt\",\"text\":\"taxi.jpg\",\"on\":false,\"result\":${blob.text}}")
+                assert raw_at(added, "node", "").contains("{\"Image\":{\"url\":${quoted(url)},\"alt\":\"taxi.jpg\",\"height\":220}},{\"Link\":{\"label\":\"taxi.jpg, 3 bytes\",\"url\":${quoted(url)},\"kind\":\"Secondary\"}}")
+                assert raw_at(screen_after(owner, "kim/forms", added, "Input", "budget", "24"), "node", "").contains("\"value\":\"24\",\"options\"")
+            }
+        }
+    }
+}

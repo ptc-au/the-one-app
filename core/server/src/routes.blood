@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 108] = [
+priv const ROUTES: [str; 110] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -70,6 +70,8 @@ priv const ROUTES: [str; 108] = [
     "POST /api/plugins/merge",
     "GET /api/plugins/{owner}/{repo}/prs",
     "POST /api/plugins/{owner}/{repo}/call",
+    "POST /api/plugins/{owner}/{repo}/blobs",
+    "GET /api/plugins/{owner}/{repo}/blobs/{id}",
     "GET /api/home",
     "POST /api/home/edit",
     "GET /api/vault/status",
@@ -112,6 +114,9 @@ priv const ROUTES: [str; 108] = [
     "POST /things/{thing}/blood-ui/*rest",
 ]
 
+/// The only route that takes more than `MAX_BODY`.
+priv const UPLOAD_ROUTE: str = "POST /api/plugins/{owner}/{repo}/blobs"
+
 /// The server's HTTP side, with its own handle to an `AppServer`'s `Core`. Provide `Services`
 /// for the same server around this.
 ///
@@ -124,7 +129,8 @@ pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() {
             let at = ROUTES[i].split(" ")
-            let plan: http.BodyPlan = if is_quick(ROUTES[i]) && ROUTES[i] != POLL_ROUTE { .Buffer {} } else { .Worker {} }
+            let most: Option<u64> = .Some(if ROUTES[i] == UPLOAD_ROUTE { MAX_BLOB_BODY } else { MAX_BODY })
+            let plan: http.BodyPlan = if is_quick(ROUTES[i]) && ROUTES[i] != POLL_ROUTE { .Buffer { max_bytes: most } } else { .Worker { max_bytes: most } }
             b.add_with_plan(method_named(at[0]), at[1], i.to_u32(), plan)?
         }
     }
@@ -253,6 +259,8 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         },
         "GET /api/plugins/{owner}/{repo}/prs" => list_pull_requests(app, req)?,
         "POST /api/plugins/{owner}/{repo}/call" => call_plugin(app, req)?,
+        "POST /api/plugins/{owner}/{repo}/blobs" => upload_blob(app, req)?,
+        "GET /api/plugins/{owner}/{repo}/blobs/{id}" => open_blob(app, req)?,
         "GET /api/vault/status" => vault_status(app, req)?,
         "POST /api/vault/secret" => set_secret(app, req)?,
         "DELETE /api/vault/secret" => revoke_secret(app, req)?,

@@ -445,6 +445,8 @@ priv struct WorkerCall {
     key: str,
     /// Which running Plugin it is; see `run_key_of`.
     run_key: str,
+    /// The commit that the code is from.
+    pin: one.core.federation.PluginPin,
     group: str,
     group_id: str,
     hosts: Vec<str>,
@@ -459,7 +461,7 @@ priv struct WorkerCall {
 /// What the code of this revision may reach, for a call that nobody makes.
 pub fn Revision.worker_call(r: Revision, group_id: str) -> WorkerCall {
     WorkerCall {
-        key: plugin_key_of(r.pin), run_key: run_key_of(r.pin), group: r.pin.group.clone(), group_id: group_id.clone(), hosts: r.hosts.clone(), helpers: r.helpers.clone(), accounts: r.accounts.clone(), db: r.db.clone(),
+        key: plugin_key_of(r.pin), run_key: run_key_of(r.pin), pin: r.pin.clone(), group: r.pin.group.clone(), group_id: group_id.clone(), hosts: r.hosts.clone(), helpers: r.helpers.clone(), accounts: r.accounts.clone(), db: r.db.clone(),
     }
 }
 
@@ -517,6 +519,12 @@ priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: s
             json_list(rows)
         },
         "call" => try { answer_connection(app, call, text_or(input, "connection", ""), text_or(input, "tool", ""), object_of(raw_at(input, "input", "{}")))? } catch { f => fail host_error(f) },
+        "blob.put" | "blob.get" | "blob.delete" | "asset.get" | "zip.unzip" | "zip.zip" => {
+            let done = try { answer_files(core, call, name, input)? } catch { f => fail host_error(f) }
+            // These can take a while, and only their size limits them.
+            need_time(call.terms)?
+            done
+        },
         "log" => {
             let engine = engine_of(core)
             defer PluginEngine.release(move engine)

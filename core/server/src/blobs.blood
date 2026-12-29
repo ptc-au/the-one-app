@@ -1,0 +1,177 @@
+namespace one.core.server
+
+// Files for Plugins: the blobs that a Plugin keeps for one group, such as a receipt, the files in its own repo, and ZIP files.
+//
+// People upload and open blobs over HTTP, and the code of the Plugin uses them with `ctx.blob_put` and `ctx.blob_get`. They are in the
+// folder of the group's copy of the Plugin: `blobs/<id>` has the bytes, and `blobs/<id>.json` says what they are.
+
+/// The most bytes in a blob.
+priv const MAX_BLOB: u64 = 15_728_640
+/// The largest request with a blob: `MAX_BLOB` as base64 in JSON, with room for its other fields.
+priv const MAX_BLOB_BODY: u64 = 22_020_096
+priv const MAX_BLOB_NAME: u64 = 200
+
+/// What a browser may show by itself. Anything else is downloaded: HTML and SVG could run code as this site.
+priv const SHOWN_TYPES: [str; 5] = ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"]
+
+@derive(std.Json)
+priv struct Blob { id: str, name: str, content_type: str, size: u64 }
+
+/// The blobs of one Plugin in one group.
+priv struct BlobStore { folder: str, key: str, group: str }
+
+priv fn blob_store(data_dir: str, group_id: str, pin: one.core.federation.PluginPin) -> BlobStore {
+    BlobStore { folder: std.path.join(plugin_folder(data_dir, group_id, pin), "blobs"), key: plugin_key_of(pin), group: pin.group.clone() }
+}
+
+pub fn BlobStore.put(s: BlobStore, name: str, content_type: str, bytes: [u8]) -> Blob needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    if bytes.len() > MAX_BLOB { fail too_large_blob() }
+    let b = Blob { id: one.core.crypto.random_hex(16), name: blob_name(name), content_type: blob_type(content_type), size: bytes.len() }
+    let path = std.path.join(s.folder, b.id)
+    try {
+        std.sys.Fs.make_dir_all(s.folder)?
+        // Without its `.json` a blob isn't there, so that goes last.
+        std.sys.Fs.write_atomic(path, bytes)?
+        std.sys.Fs.write_atomic("${path}.json", std.bytes.of_str(std.json.encode<Blob>(b)))?
+    } catch { std.sys.IoError { .. } => {
+        let _ = try std.sys.Fs.remove(path)
+        fail Fault { status: 500, message: "the server can't keep this file" }
+    } }
+    b
+}
+
+pub fn BlobStore.get(s: BlobStore, id: str) -> (Blob, Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+    let path = s.path_of(id)?
+    try { (std.json.decode<Blob>(std.sys.Fs.read_text("${path}.json")?)?, std.sys.Fs.read(path)?) } catch { _ => fail no_blob() }
+}
+
+pub fn BlobStore.delete(s: BlobStore, id: str) needs { std.sys.Fs } fails { Fault } {
+    let path = s.path_of(id)?
+    try { std.sys.Fs.remove("${path}.json")?; std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => fail if kind == .NotFound { no_blob() } else { Fault { status: 500, message: "the server can't delete this file" } },
+    }
+}
+
+/// Only an id that `put` can have made is part of a path.
+priv fn BlobStore.path_of(s: BlobStore, id: str) -> str fails { Fault } {
+    if id.len() != 32 || !std.bytes.of_str(id).all({ b => std.enc.is_lower_hex_byte(b) }) { fail no_blob() }
+    std.path.join(s.folder, id)
+}
+
+/// What an upload answers. `url` is where `open_blob` has it.
+pub fn BlobStore.json(s: BlobStore, b: Blob) -> str {
+    let url: str = "/api/plugins/${s.key}/blobs/${b.id}?group="
+    std.url.encode_component(mut url, s.group)
+    "{\"id\":${quoted(b.id)},\"name\":${quoted(b.name)},\"content_type\":${quoted(b.content_type)},\"size\":${b.size},\"url\":${quoted(url)}}"
+}
+
+priv fn no_blob() -> Fault { not_found("there is no such file") }
+
+priv fn too_large_blob() -> Fault { Fault { status: 413, message: "a file can be at most ${MAX_BLOB / 1_048_576} MB" } }
+
+/// `given` without a path in front and without control characters.
+priv fn blob_name(given: str) -> str {
+    let parts = given.replace("\\", "/").split("/")
+    let kept = [b for b in std.bytes.of_str(parts[parts.len() - 1]) if b >= ' ' && b != 0x7f]
+    let name = std.text.from_utf8_lossy(kept).trim()
+    let short = name[0..name.floor_char_boundary(std.num.min(name.len(), MAX_BLOB_NAME))].clone()
+    if short.is_empty() || short == "." || short == ".." { "file" } else { short }
+}
+
+/// `given` as `type/subtype`, or the type for any bytes when it isn't one. It ends up in a header.
+priv fn blob_type(given: str) -> str {
+    let kind = media_type(given)
+    let parts = kind.split("/")
+    if kind.len() <= 100 && parts.len() == 2 && is_type_word(parts[0]) && is_type_word(parts[1]) { kind } else { "application/octet-stream" }
+}
+
+priv fn is_type_word(word: str) -> bool { !word.is_empty() && std.bytes.of_str(word).all({ b => std.text.is_ascii_alnum(b) || b == '.' || b == '+' || b == '-' || b == '_' }) }
+
+/// A `Content-Type` without its parameters.
+priv fn media_type(header: str) -> str { std.text.ascii_lower_str(header.split(";")[0].trim()) }
+
+priv fn from_base64(text: str) -> Vec<u8> fails { Fault } { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => fail bad_request("'data_b64' isn't base64") } }
+
+priv fn to_base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+// --- Over HTTP ---
+
+/// The blobs of the Plugin in the address, for someone in the group. It has the same checks as `call_plugin`.
+priv fn blobs_for(app: AppServer, req: http.Request, v: Viewer, group: str) -> BlobStore needs { Hosted } fails { Fault } {
+    let pin = pin_in(v, "${req.param(0) ?? ""}/${req.param(1) ?? ""}", group)?
+    let run_key = run_key_of(pin)
+    catch_up(app, run_key)
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let group_id = engine.with(|mut s: EngineState| -> str { if s.running.get_view(run_key) is .Some(p) { p.group_id.clone() } else { "" } })
+    if group_id.is_empty() { fail Fault { status: 503, message: "${plugin_key_of(pin)} isn't running yet. Try again in a moment" } }
+    blob_store(v.data_dir, group_id, pin)
+}
+
+/// `POST /api/plugins/<owner>/<repo>/blobs`: keeps a file for a group, and gives `{ id, name, content_type, size, url }`. The body is JSON:
+/// `{ name, content_type, data_b64, group }`. With any other `Content-Type` than that of JSON it's the file itself, and its name is in
+/// `X-File-Name`, percent-encoded when it isn't plain ASCII. `group` can also be in the query, and is only needed when more than one of the caller's groups has the Plugin.
+priv fn upload_blob(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
+    let given = req.header("Content-Type") ?? ""
+    if !given.is_empty() && media_type(given) != "application/json" {
+        let blobs = blobs_for(app, req, v, query_value(req, "group") ?? "")?
+        if req.body_bytes().is_empty() { fail bad_request("the body must be the file") }
+        let name: str = ""
+        std.enc.push_percent_decode_lossy(mut name, req.header("X-File-Name") ?? "")
+        return json_ok(blobs.json(blobs.put(name, given, req.body_bytes())?))
+    }
+    let body = body_object(req)?
+    let blobs = blobs_for(app, req, v, query_value(req, "group") ?? maybe_text_at(body, "group")? ?? "")?
+    json_ok(blobs.json(blobs.put(text_or(body, "name", ""), text_or(body, "content_type", ""), from_base64(need_text(body, "data_b64")?)?)?))
+}
+
+/// `GET /api/plugins/<owner>/<repo>/blobs/<id>?group=<group>`: the bytes of a blob, for anyone in the group.
+priv fn open_blob(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
+    let (b, bytes) = blobs_for(app, req, v, query_value(req, "group") ?? "")?.get(req.param(2) ?? "")?
+    let shown = if SHOWN_TYPES.any({ t => t == b.content_type }) { "inline" } else { "attachment" }
+    http.Response.bytes(200, bytes).with_content_type(b.content_type)
+        .with_header("Content-Disposition", "${shown}; ${file_name_field(b.name)}")
+        .with_header("X-Content-Type-Options", "nosniff")
+        // The bytes of an id never change, but whoever left the group shouldn't have them for long.
+        .with_header("Cache-Control", "private, max-age=3600")
+}
+
+/// The name of a download in its header. Only `filename*` can have more than ASCII: https://www.rfc-editor.org/rfc/rfc6266
+priv fn file_name_field(name: str) -> str {
+    let plain = std.text.from_utf8_lossy([if b < ' ' || b >= 0x7f || b == '"' || b == '\\' || b == '%' { '_' } else { b } for b in std.bytes.of_str(name)])
+    if plain == name { return "filename=\"${plain}\"" }
+    let full: str = ""
+    std.url.encode_component(mut full, name)
+    "filename=\"${plain}\"; filename*=UTF-8''${full}"
+}
+
+// --- For the code of a Plugin ---
+
+/// Answers `blob.*`, `asset.get` and `zip.*` for the code of a Plugin. It gets only what its group's copy keeps, and what is in its repo.
+priv fn answer_files(core: std.sync.Shared<std.sync.Mutex<Core>>, call: WorkerCall, name: str, input: std.json.Value) -> str needs { Base, one.core.repos.Git } fails { Fault } {
+    let data_dir = with_lock(core, |mut c: Core| -> str { c.cfg.data_dir.clone() })
+    let blobs = blob_store(data_dir, call.group_id, call.pin)
+    match name {
+        "blob.put" => blobs.json(blobs.put(text_or(input, "name", ""), text_or(input, "content_type", ""), from_base64(need_text(input, "data_b64")?)?)?),
+        "blob.get" => {
+            let (b, bytes) = blobs.get(need_text(input, "id")?)?
+            "{\"id\":${quoted(b.id)},\"name\":${quoted(b.name)},\"content_type\":${quoted(b.content_type)},\"size\":${b.size},\"data_b64\":\"${to_base64(bytes)}\"}"
+        },
+        "blob.delete" => { blobs.delete(need_text(input, "id")?)?; "{\"ok\":true}" },
+        "asset.get" => {
+            let repo = with_lock(core, |mut c: Core| -> one.core.store.Repo { c.known_repo(call.pin.owner, call.pin.repo)? })?
+            let (spec, path) = (spec_of(repo)?, need_text(input, "path")?)
+            let bytes = one.core.repos.read_bytes(spec, repo_cache(data_dir, repo.owner, repo.name), call.pin.tree_sha, path) catch { e => fail repo_fault(e) }
+            "{\"data_b64\":\"${to_base64(bytes)}\"}"
+        },
+        "zip.unzip" => json_list(["{\"name\":${quoted(f.name)},\"data_b64\":\"${to_base64(f.data)}\"}" for f in unzip(from_base64(need_text(input, "data_b64")?)?)?]),
+        "zip.zip" => {
+            let files: Vec<ZipFile> = []
+            for e in items(input, "entries")? { files.push(ZipFile { name: need_text(e, "name")?, data: from_base64(need_text(e, "data_b64")?)?, store: maybe_bool_at(e, "store")? ?? false }) }
+            "{\"data_b64\":\"${to_base64(zip_of(files)?)}\"}"
+        },
+        _ => fail not_found("Core has no '${name}'"),
+    }
+}

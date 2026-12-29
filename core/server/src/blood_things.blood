@@ -226,6 +226,11 @@ priv fn build(
         std.sys.Fs.write_atomic(std.path.join(dir, "package.blood"), std.sys.Fs.read(std.path.join(from, "package.blood"))?)?
         for (name, to) in files { std.sys.Fs.write_atomic(std.path.join(dir, "src/${to}"), std.sys.Fs.read(std.path.join(from, name))?)? }
         if is_screen { copy_packages(tools, dir)? }
+        if is_node_screen && !source.contains(".File") {
+            // A `match` needs an arm for every kind of event, and a screen without files has none for this one.
+            let protocol = std.path.join(dir, "src/protocol.blood")
+            std.sys.Fs.write_atomic(protocol, std.bytes.of_str(std.text.from_utf8_lossy(std.sys.Fs.read(protocol)?).replace("\n    File,\n", "\n")))?
+        }
         std.sys.Fs.write_atomic(std.path.join(dir, "src/app.blood"), std.bytes.of_str(in_namespace(source)))?
     } catch { std.sys.IoError { path, .. } => fail Fault { status: 500, message: "can't write ${path}" } }
     // Only what a compiler needs, so nothing secret from this server's own environment gets near the code.

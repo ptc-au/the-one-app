@@ -22,6 +22,7 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
 - `handle` answers every tool and every call from the screen. `input` and the answer are JSON.
 - `pub fn http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError }` is optional and answers the Thing's pages.
 - `ctx` has `db_query`, `db_exec`, `http_fetch`, `secret`, `connected`, `call` and `log`. Core answers these with the same checks that PsychoScript code gets.
+- The code of a Plugin also has `blob_put`, `blob_get` and `blob_delete` for files that it keeps for its group, `asset_get` for a file in its own repo, and `zip_unzip` and `zip_zip`, which also work for `.xlsx`. Files are base64.
 - It runs as a program on the server, so only code that an owner of the network wrote is compiled. Anyone else gets a 403.
 - The program stays running for the next call, and stops after 5 minutes without one or when its code changes. It can serve many calls in a row, so keep nothing in it that has to last.
 

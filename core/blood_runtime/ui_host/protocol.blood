@@ -19,7 +19,17 @@ pub enum UiNode {
     Row { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Center },
     Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },
     Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false },
-    Input { id: str, value: str = "", placeholder: str = "", secret: bool = false },
+    /// `mode` says which keyboard or picker suits it. `value` is always text, and a `Date` is `2026-12-24`.
+    Input { id: str, value: str = "", placeholder: str = "", secret: bool = false, mode: UiInputMode = .Text },
+    /// Picks one of `options`. A choice is an `Input` event with its `value` as the `text`.
+    Select { id: str, label: str = "", value: str = "", options: Vec<UiOption> },
+    /// A button that picks files. The app uploads each one to the Plugin's blobs and then sends a `File` event for it. `accept` is a list
+    /// of types as in HTML, such as `image/*,application/pdf`.
+    FilePicker { id: str, label: str, accept: str = "*/*", multiple: bool = false, kind: UiButton = .Primary },
+    /// A picture. `url` can be the `url` of a blob, which the app gets with the person's sign-in. `height` is in points.
+    Image { url: str, alt: str = "", height: u32 = 220 },
+    /// Opens a web page, or a blob by its `url`.
+    Link { label: str, url: str, kind: UiButton = .Secondary },
     /// Something that's on or off. In a `List` it's a row to tick off.
     Toggle { id: str, label: str, on: bool = false },
     /// One of a few views to pick from. Pressing one is a `Press` with the `id` of its item, so `selected` only changes when the screen
@@ -40,6 +50,13 @@ pub enum UiNode {
 @derive(std.Eq, std.Json)
 pub struct UiTab { pub id: str, pub label: str }
 
+/// A choice of a `Select`. Those next to each other with the same `group` are shown under it.
+@derive(std.Eq, std.Json)
+pub struct UiOption { pub value: str, pub label: str, pub group: str = "" }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiInputMode { Text, Number, Decimal, Date, Multiline }
+
 /// Where children are across the direction of a `Col` or `Row`.
 @derive(std.Eq, Copy, std.Json)
 pub enum UiAlign { Start, Center, End, Stretch }
@@ -59,11 +76,11 @@ pub struct UiEvent {
     pub kind: UiEventKind
     /// The `id` of the part, or the method of the `UiCall` that this answers.
     pub id: str = ""
-    /// All of the text in an `Input`, or why a `UiCall` failed.
+    /// All of the text in an `Input`, the `value` picked in a `Select`, the name of a `File`, or why a `UiCall` failed.
     pub text: str = ""
     /// Whether a `Toggle` is on now.
     pub on: bool = false
-    /// What a `UiCall` gave, as JSON.
+    /// What a `UiCall` gave, as JSON. For a `File` it's the blob: `{ "id", "name", "content_type", "size", "url" }`.
     @std.Json(raw) pub result: str = "null"
 }
 
@@ -75,6 +92,9 @@ pub enum UiEventKind {
     Press,
     Input,
     Toggle,
+    /// A file picked in a `FilePicker` was uploaded. Each file is an event of its own. Whatever builds a screen leaves this line out when
+    /// its code has no `.File`, so a screen without files needs no arm for it.
+    File,
     /// A `UiCall` worked.
     Result,
     /// A `UiCall` didn't work.

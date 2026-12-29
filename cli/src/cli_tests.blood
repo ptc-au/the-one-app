@@ -481,6 +481,22 @@ test "a thread goes on from the server's transcript when it moves between device
     }
 }
 
+// --- Programs ---
+
+test "a device with a short PATH still finds what an installer put in the home folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bin = "${tmp.path()}/.local/bin"
+        sh(tmp.path(), "mkdir -p .local/bin; touch .local/bin/one-test-agent .local/bin/one-test-notes; chmod 755 .local/bin/one-test-agent")?
+        let set: Vec<(str, str)> = [("HOME", tmp.path().clone()), ("PATH", "/usr/bin:/bin")]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?) } {
+            assert find_program("one-test-agent") == .Some("${bin}/one-test-agent") && find_program("sh").is_some()
+            assert find_program("one-test-notes") is .None && find_program("one-test-nothing") is .None
+        }
+    }
+}
+
 // --- Safer defaults ---
 
 test "a device with its own folder never joins the live server by accident" {

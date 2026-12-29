@@ -14,7 +14,7 @@ pub shareable extern service Wasm {
 /// Thing and person the call is for, and says no to what they may not do.
 ///
 /// `name` and `input_json` are those of `core/blood_runtime/worker/host.blood`: `db.query`, `db.exec`, `http.fetch`,
-/// `secret.get`, `connected.list`, `call` and `log`.
+/// `secret.get`, `connected.list`, `call`, `blob.put`, `blob.get`, `blob.delete`, `asset.get`, `zip.unzip`, `zip.zip` and `log`.
 pub service WasmHost {
     fn ask(name: str, input_json: str) -> str fails { Refused }
 }

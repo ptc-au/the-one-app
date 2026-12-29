@@ -1,0 +1,141 @@
+namespace one.core.server
+
+// Reads and writes ZIP files, for the `zip.unzip` and `zip.zip` that the code of a Plugin has. An `.xlsx` is one too.
+// https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
+
+/// The most files in a ZIP, and the most bytes in all of them together. They keep a small ZIP from filling the memory.
+priv const MAX_ZIP_ENTRIES: u64 = 1000
+priv const MAX_ZIP_BYTES: u64 = 52_428_800
+
+priv const ZIP_LOCAL: u32 = 0x04034b50
+priv const ZIP_CENTRAL: u32 = 0x02014b50
+priv const ZIP_END: u32 = 0x06054b50
+priv const ZIP_STORED: u16 = 0
+priv const ZIP_DEFLATED: u16 = 8
+/// 1980-01-01 in the format of MS-DOS, the earliest that it has.
+priv const ZIP_DATE: u16 = 33
+/// The bit in the flags of a file that says its name is UTF-8.
+priv const ZIP_UTF8: u16 = 0x0800
+
+priv struct ZipFile { name: str, data: Vec<u8>, store: bool = false }
+
+/// The files in a ZIP, in the order of its directory. A folder is a file without bytes whose name ends in `/`.
+priv fn unzip(zip: [u8]) -> Vec<ZipFile> fails { Fault } {
+    let damaged = bad_request("this ZIP file is damaged")
+    let end = zip_end(zip) ?? fail bad_request("this isn't a ZIP file")
+    let (count, at) = (zip_u16(zip, end + 10)?.to_u64(), zip_u32(zip, end + 16)?.to_u64())
+    if count == 0xffff || at == 0xffff_ffff { fail bad_request("ZIP64 files aren't supported") }
+    if count > MAX_ZIP_ENTRIES { fail too_large_zip("more than ${MAX_ZIP_ENTRIES} files") }
+    let out: Vec<ZipFile> = []
+    let total: u64 = 0
+    for _ in 0..count {
+        if zip_u32(zip, at)? != ZIP_CENTRAL { fail damaged }
+        let (flags, method, crc) = (zip_u16(zip, at + 8)?, zip_u16(zip, at + 10)?, zip_u32(zip, at + 16)?)
+        let (packed, size) = (zip_u32(zip, at + 20)?.to_u64(), zip_u32(zip, at + 24)?.to_u64())
+        let (name_len, more) = (zip_u16(zip, at + 28)?.to_u64(), zip_u16(zip, at + 30)?.to_u64() + zip_u16(zip, at + 32)?.to_u64())
+        let local = zip_u32(zip, at + 42)?.to_u64()
+        let name = std.text.from_utf8_lossy(zip_part(zip, at + 46, name_len)?)
+        at += 46 + name_len + more
+        if flags & 1 != 0 { fail bad_request("'${name}' in this ZIP file has a password") }
+        total += size
+        if total > MAX_ZIP_BYTES { fail too_large_zip("more than ${MAX_ZIP_BYTES / 1_048_576} MB in it") }
+        if zip_u32(zip, local)? != ZIP_LOCAL { fail damaged }
+        // The header in front of the data can have another length than the one in the directory.
+        let from = local + 30 + zip_u16(zip, local + 26)?.to_u64() + zip_u16(zip, local + 28)?.to_u64()
+        let raw = zip_part(zip, from, packed)?
+        let data: Vec<u8> = match method {
+            ZIP_STORED => raw.to_vec(),
+            // One byte more than it says would show that it's lying.
+            ZIP_DEFLATED => std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: size, max_blocks: MAX_ZIP_BYTES }) catch { _ => fail damaged },
+            _ => fail bad_request("'${name}' in this ZIP file is compressed in a way that isn't supported"),
+        }
+        if data.len() != size || std.hash.crc32(data) != crc { fail damaged }
+        out.push(ZipFile { name, data, store: method == ZIP_STORED })
+    }
+    out
+}
+
+/// Makes a ZIP that Excel, Finder and Windows Explorer open. The same files always give the same bytes.
+priv fn zip_of(files: Vec<ZipFile>) -> Vec<u8> fails { Fault } {
+    if files.len() > MAX_ZIP_ENTRIES { fail too_large_zip("more than ${MAX_ZIP_ENTRIES} files") }
+    let (out, directory) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let names: Set<str> = Set.new()
+    let total: u64 = 0
+    for f in files {
+        check_zip_name(f.name)?
+        if names.contains(f.name) { fail bad_request("a ZIP file can't have '${f.name}' twice") }
+        names.insert(f.name.clone())
+        total += f.data.len()
+        if total > MAX_ZIP_BYTES { fail too_large_zip("more than ${MAX_ZIP_BYTES / 1_048_576} MB in it") }
+        let is_stored = f.store || f.name.ends_with("/")
+        let packed = if is_stored { f.data.clone() } else { std.compress.deflate.deflate(f.data) }
+        let local = out.len()
+        // What both headers of a file have.
+        let about = std.bytes.Bytes.new()
+        about.push_u16_le(20)
+        about.push_u16_le(if std.bytes.of_str(f.name).any({ b => b >= 0x80 }) { ZIP_UTF8 } else { 0 })
+        about.push_u16_le(if is_stored { ZIP_STORED } else { ZIP_DEFLATED })
+        about.push_u16_le(0)
+        about.push_u16_le(ZIP_DATE)
+        about.push_u32_le(std.hash.crc32(f.data))
+        about.push_u32_le(packed.len().to_u32())
+        about.push_u32_le(f.data.len().to_u32())
+        about.push_u16_le(f.name.len().to_u16())
+        about.push_u16_le(0)
+
+        out.push_u32_le(ZIP_LOCAL)
+        out.push_bytes(about.view_of())
+        out.push_str(f.name)
+        out.push_bytes(packed)
+
+        directory.push_u32_le(ZIP_CENTRAL)
+        directory.push_u16_le(20)
+        directory.push_bytes(about.view_of())
+        // No comment, on the first disk, and no attributes.
+        for _ in 0..3 { directory.push_u16_le(0) }
+        directory.push_u32_le(0)
+        directory.push_u32_le(local.to_u32())
+        directory.push_str(f.name)
+    }
+    let at = out.len()
+    out.push_bytes(directory.view_of())
+    out.push_u32_le(ZIP_END)
+    out.push_u32_le(0)
+    for _ in 0..2 { out.push_u16_le(files.len().to_u16()) }
+    out.push_u32_le(directory.len().to_u32())
+    out.push_u32_le(at.to_u32())
+    out.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn too_large_zip(why: str) -> Fault { Fault { status: 413, message: "this ZIP file is too large: it has ${why}" } }
+
+/// A name that leads out of the folder that someone unpacks to is refused.
+priv fn check_zip_name(name: str) fails { Fault } {
+    let is_ok = !name.is_empty() && name.len() <= 1000 && !name.starts_with("/") && !name.contains("\\") && !name.contains("\0") && !name.split("/").any({ p => p == ".." })
+    if !is_ok { fail bad_request("'${name}' can't be the name of a file in a ZIP file") }
+}
+
+/// Where the last record of a ZIP starts. Only a comment can come after it.
+priv fn zip_end(zip: [u8]) -> Option<u64> {
+    if zip.len() < 22 { return .None }
+    let at = zip.len() - 22
+    let first = at.saturating_sub(0xffff)
+    loop {
+        if std.bytes.load_u32_le(zip, at) == ZIP_END { return .Some(at) }
+        if at == first { return .None }
+        at -= 1
+    }
+}
+
+priv fn zip_part(zip: [u8], from: u64, len: u64) -> [u8] from { zip } fails { Fault } {
+    if from + len > zip.len() { fail bad_request("this ZIP file is damaged") }
+    zip[from..from + len]
+}
+
+priv fn zip_u16(zip: [u8], at: u64) -> u16 fails { Fault } {
+    let b = zip_part(zip, at, 2)?
+    b[0].to_u16() | (b[1].to_u16() << 8)
+}
+
+priv fn zip_u32(zip: [u8], at: u64) -> u32 fails { Fault } { std.bytes.load_u32_le(zip_part(zip, at, 4)?, 0) }

@@ -58,6 +58,47 @@ pub fn ThingCtx.call(mut c: ThingCtx, connection: str, tool: str, input: str = "
     One.ask("call", "{\"connection\":${json_text(connection)},\"tool\":${json_text(tool)},\"input\":$input}")?
 }
 
+/// A file that a Plugin keeps for its group. `url` is its address for the `Image` and `Link` of a screen.
+@derive(std.Json)
+pub struct ThingBlob { pub id: str, pub name: str, pub content_type: str, pub size: u64, pub url: str }
+
+@derive(std.Json)
+pub struct ThingBlobData { pub id: str, pub name: str, pub content_type: str, pub size: u64, pub data_b64: str }
+
+/// A file in a ZIP. `store` keeps it uncompressed, for what is compressed already, such as a photo.
+@derive(std.Json)
+pub struct ThingZipEntry { pub name: str, pub data_b64: str, pub store: bool = false }
+
+// Files are base64 here, so that code can pass one on without decoding it. `std.enc.base64_decode_vec` gives the bytes.
+
+/// Keeps a file for the group that the call is for. Only for a Plugin.
+pub fn ThingCtx.blob_put(mut c: ThingCtx, name: str, content_type: str, data_b64: str) -> ThingBlob needs { One } fails { ThingError } {
+    std.json.decode<ThingBlob>(One.ask("blob.put", "{\"name\":${json_text(name)},\"content_type\":${json_text(content_type)},\"data_b64\":${json_text(data_b64)}}")?)
+        ?? fail ThingError { message: "Core gave a malformed answer to blob.put" }
+}
+
+/// A file that this Plugin keeps for the group, whether its code or a person put it there.
+pub fn ThingCtx.blob_get(mut c: ThingCtx, id: str) -> ThingBlobData needs { One } fails { ThingError } {
+    std.json.decode<ThingBlobData>(One.ask("blob.get", "{\"id\":${json_text(id)}}")?) ?? fail ThingError { message: "Core gave a malformed answer to blob.get" }
+}
+
+pub fn ThingCtx.blob_delete(mut c: ThingCtx, id: str) needs { One } fails { ThingError } { let _ = One.ask("blob.delete", "{\"id\":${json_text(id)}}")? }
+
+/// A file in the Plugin's own repo as base64, at the commit that runs. `path` is from the top of the repo.
+pub fn ThingCtx.asset_get(mut c: ThingCtx, path: str) -> str needs { One } fails { ThingError } {
+    text_in(json_at(One.ask("asset.get", "{\"path\":${json_text(path)}}")?, "data_b64"))
+}
+
+/// The files in a ZIP, which can also be an `.xlsx` or `.docx`, in their order.
+pub fn ThingCtx.zip_unzip(mut c: ThingCtx, data_b64: str) -> Vec<ThingZipEntry> needs { One } fails { ThingError } {
+    std.json.decode<Vec<ThingZipEntry>>(One.ask("zip.unzip", "{\"data_b64\":${json_text(data_b64)}}")?) ?? fail ThingError { message: "Core gave a malformed answer to zip.unzip" }
+}
+
+/// Makes a ZIP of these files as base64. The same files always give the same ZIP.
+pub fn ThingCtx.zip_zip(mut c: ThingCtx, entries: Vec<ThingZipEntry>) -> str needs { One } fails { ThingError } {
+    text_in(json_at(One.ask("zip.zip", "{\"entries\":${std.json.encode<Vec<ThingZipEntry>>(entries)}}")?, "data_b64"))
+}
+
 /// Adds a line to the Thing's logs.
 pub fn ThingCtx.log(mut c: ThingCtx, line: str) needs { One } {
     let _ = try One.ask("log", "{\"line\":${json_text(line)}}")

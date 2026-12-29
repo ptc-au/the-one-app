@@ -450,13 +450,15 @@ priv fn pin_in(v: Viewer, key: str, group: str) -> one.core.federation.PluginPin
 
 /// Makes a call, and gives what the code says as JSON.
 priv fn call_in_plugin(app: AppServer, v: Viewer, call: PluginCall) -> str needs { Hosted } fails { Fault } {
-    let run_key = run_key_of(pin_in(v, call.key, call.group)?)
-    {
-        let engine = engine_of(app.core)
-        defer PluginEngine.release(move engine)
-        if engine.with(|mut s: EngineState| -> bool { s.is_stale || s.running.get_view(run_key) is .None }) { refresh_plugins(app) }
-    }
+    catch_up(app, run_key_of(pin_in(v, call.key, call.group)?))
     call_running(app, v, call)?
+}
+
+/// Puts in new commits first when there may be any, or when this Plugin doesn't run yet.
+priv fn catch_up(app: AppServer, run_key: str) needs { Hosted } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    if engine.with(|mut s: EngineState| -> bool { s.is_stale || s.running.get_view(run_key) is .None }) { refresh_plugins(app) }
 }
 
 /// What `v` can use of the commit that runs, which can be older than the newest one when that doesn't work.
