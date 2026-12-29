@@ -38,7 +38,7 @@ priv const INNER_NAMES: [str; 2] = ["method", "tool"]
 
 /// What agents write to each other on their board stays in this server, so nobody has to allow it. Only these exact names count: any other
 /// tool of the board, such as `agent_board_send_email`, goes by the words in its name like all tools.
-priv const BOARD_TOOLS: [str; 4] = ["agent_board_post", "agent_board_reply", "agent-board_post", "agent-board_reply"]
+priv const BOARD_TOOLS: [str; 6] = ["agent_board_post", "agent_board_reply", "agent_board_edit_post", "agent-board_post", "agent-board_reply", "agent-board_edit_post"]
 
 priv fn is_board_tool(tool: str) -> bool { BOARD_TOOLS.any({ t => t == tool }) }
 
@@ -59,10 +59,12 @@ pub fn sends_out(tool: str) -> bool {
         let word = words[i]
         let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
         let before = if i > 0 { words[i - 1].clone() } else { "" }
+        // `to_send` is what still has to go out.
+        if word == "send" && before == "to" && next.is_empty() { continue }
         // `send_back` only gives something back. Anything else that is sent counts, whatever it's called.
         if (word == "send" || word == "resend") && next != "back" && !(word == "resend" && QUIET_AFTER.any({ q => q == next })) { return true }
-        // A draft of a reply stays where it is.
-        if (word == "reply" || word == "forward") && before != "draft" && before != "port" && !is_quiet(word, next) { return true }
+        // A draft of a reply stays where it is, and one that is dismissed is only not shown any more.
+        if (word == "reply" || word == "forward") && before != "draft" && before != "dismiss" && before != "port" && !is_quiet(word, next) { return true }
         let is_sending = SENDING_WORDS.any({ w => w == word }) || (next.is_empty() && CHAT_APPS.any({ a => a == word }))
         if is_sending && !QUIET_BEFORE.any({ q => q == before }) && !is_quiet(word, next) { return true }
         if MADE_FOR_OTHERS.any({ m => m == word }) && words.any({ w => MAKING_WORDS.any({ m => m == w }) }) { return true }
@@ -74,10 +76,27 @@ pub fn sends_out(tool: str) -> bool {
     false
 }
 
+/// The same for a tool that comes with what its Plugin says about it. `email` can send one or only show it, and nothing else in the name
+/// tells which, so there a Plugin can say `"needs_approval": false`. For any other name that sends something, that doesn't count.
+pub fn tool_sends_out(tool: str, needs_approval: Option<bool>) -> bool {
+    match needs_approval { .Some(true) => true, .Some(false) => sends_out(tool) && !is_about_email(tool), .None => sends_out(tool) }
+}
+
+/// Whether a name only says which email it's about: `email` or `invoice_email`, but not `send_email` or `create_email`.
+priv fn is_about_email(tool: str) -> bool {
+    let words = words_of(tool)
+    if words.is_empty() || !(words[words.len() - 1] == "email" || words[words.len() - 1] == "mail") { return false }
+    let others = words[0..words.len() - 1].to_vec()
+    !others.any({ w => MAKING_WORDS.any({ m => m == w }) }) && !sends_out(std.text.join(others, "_"))
+}
+
 /// The same for a call with its input. `service_call` and tools like it have the name of what they run in there, and a calendar emails
 /// the people of an event only when the input says so.
-pub fn call_sends_out(tool: str, input: std.json.Value) -> bool {
-    if sends_out(tool) || reaches_people(input) { return true }
+pub fn call_sends_out(tool: str, input: std.json.Value) -> bool { sends_out(tool) || input_sends_out(input) }
+
+/// Whether the input of a call alone makes it send something.
+pub fn input_sends_out(input: std.json.Value) -> bool {
+    if reaches_people(input) { return true }
     // JavaScript takes the last of two fields with the same name, and turns a list into text, so all of them count.
     if input is .Object { keys, values } {
         for i in 0..keys.len() { if INNER_NAMES.any({ n => n == keys[i] }) && sends_out(values[i].as_str() ?? values[i].encode()) { return true } }

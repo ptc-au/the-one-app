@@ -75,8 +75,8 @@ running() {
 # Whether the server answers within 10 seconds, from commit $1 if that's given, and both services then stay up. One that
 # keeps crashing is up for a moment each time, but as another process.
 is_healthy() {
-    local end=$((SECONDS + 10)) before
-    until curl -fsS --max-time 2 "$health" 2> /dev/null | grep -F "${1:+\"commit\":\"$1\"}" > /dev/null; do
+    local end=$((SECONDS + 10)) before said
+    until said=$(curl -fsS --max-time 2 "$health" 2> /dev/null) && grep -q '"ok":true' <<< "$said" && { [ -z "${1:-}" ] || grep -qF "\"commit\":\"$1\"" <<< "$said"; }; do
         [ "$SECONDS" -lt "$end" ] || return 1
         sleep 0.25
     done
@@ -96,12 +96,19 @@ prune() {
     done
 }
 
+# Removes all backups that deploys made but the five newest, going by the time at the end of their names.
+prune_backups() {
+    local name
+    ls -1 "$backups" | sed -nE 's/^pre-[0-9a-f]{7,40}-([0-9]{8}-[0-9]{6})$/\1 &/p' | sort -r | tail -n +6 | while read -r _ name; do rm -rf "${backups:?}/$name"; done
+}
+
 restart() { systemctl --user restart "${services[@]}"; }
 
 point_to "$REL"
 if restart && is_healthy "$sha"; then
     say "$sha is running"
     prune || say "couldn't remove all old releases"
+    [ ! -d "$backups" ] || prune_backups || say "couldn't remove all old backups"
     exit 0
 fi
 
@@ -109,11 +116,14 @@ say "$sha didn't get healthy"
 if [ -z "$old" ]; then say "there is no release to go back to${backup:+. The data from before is in $backup}"; exit 1; fi
 point_to "$old"
 if [ -n "$backup" ]; then
+    # The release that ran before is known to work, and this one isn't. Only a release from before there was a `restore` can't do it.
+    good="$old/bin/one-v2"
+    grep -qw restore <<< "$("$good" --help 2> /dev/null)" || good="$REL/bin/one-v2"
     # The restore moves what's there now to a folder in the data's `backups`.
-    if systemctl --user stop "${services[@]}" && "$REL/bin/one-v2" restore --from "$backup" --data-dir "$data" --force >&2; then
+    if systemctl --user stop "${services[@]}" && "$good" restore --from "$backup" --data-dir "$data" --force >&2; then
         say "the data is as it was before the deploy"
     else
-        say "THE DATA DIDN'T GO BACK: stop ${services[*]}, then run: $REL/bin/one-v2 restore --from $backup --data-dir $data --force"
+        say "THE DATA DIDN'T GO BACK: stop ${services[*]}, then run: $good restore --from $backup --data-dir $data --force"
     fi
 fi
 # After too many failed starts systemd refuses another one, until this.

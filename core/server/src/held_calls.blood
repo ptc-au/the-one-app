@@ -32,7 +32,11 @@ priv struct HeldCall {
 }
 
 /// Whether an agent needs a person's yes for this call of a tool.
-pub fn Revision.needs_approval(r: Revision, tool: str, input: std.json.Value) -> bool { one.core.plugin_host.call_sends_out(tool, input) || r.tools.any({ (t: WorkerTool) -> bool => t.name == tool && t.needs_approval }) }
+pub fn Revision.needs_approval(r: Revision, tool: str, input: std.json.Value) -> bool {
+    let known = [t.needs_approval for t in r.tools if t.name == tool]
+    // A method that isn't one of its tools has only its name to go by.
+    if known.is_empty() { one.core.plugin_host.call_sends_out(tool, input) } else { known.contains(true) || one.core.plugin_host.input_sends_out(input) }
+}
 
 priv fn is_held(request: str) -> bool { request.starts_with(HELD) }
 priv fn held_owner(thread_id: str) -> str { "held:${thread_id}" }
