@@ -38,12 +38,12 @@ test "the Shell sees how far connecting a Google account is, and none of its sec
                 // The address shown is the one Google is given.
                 let start = get("/api/oauth/google/start?thing_id=${id}", owner)
                 assert start.status == 200 && bool_at(start.json, "ok") == .Some(true)
-                let url = text_or(start.json, "url", "")
+                let (url, cookie) = at_google(owner, "?thing_id=${id}")
                 assert url.starts_with("https://accounts.google.com/") && url.contains("redirect_uri=http%3A%2F%2Flocalhost%2Fapi%2Foauth%2Fgoogle%2Fcallback&")
 
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"my-access\",\"refresh_token\":\"my-refresh\",\"expires_in\":3600}")
                 http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
-                assert get("/api/oauth/google/callback?code=x&state=${url.split("&state=")[1].split("&")[0]}", "").status == 200
+                assert back_from_google(state_in(url), cookie).status == 200
                 let connected = "{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":true,\"email\":\"kim@gmail.com\",\"redirect_uri\":${quoted(here)}}"
                 // Each person has their own account.
                 assert oauth_of(owner, id) == connected && oauth_of(sam, id) == "{\"subtype\":\"oauth2\",\"configured\":true,\"connected\":false,\"email\":\"\",\"redirect_uri\":${quoted(here)}}"

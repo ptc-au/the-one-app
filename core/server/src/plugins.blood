@@ -10,13 +10,15 @@ priv fn load_plugins(app: AppServer) needs { Hosted } fails { Fault } {
 
 /// Keeps what the plugins registered where Core can read it while a plugin is calling.
 priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
+    let grants: Map<str, one.core.plugin_host.Grant> = Map.new()
     let loaded = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Loaded {
         let names: Map<str, str> = Map.new()
-        for p in host.plugins { names.insert(p.manifest.id.clone(), p.manifest.name.clone()) }
+        for p in host.plugins { names.insert(p.manifest.id.clone(), p.manifest.name.clone()); grants.insert(p.manifest.id.clone(), p.manifest.grant()) }
         Loaded { registry: host.registry.clone(), names, plugins_json: plugins_json(host) }
     })
     let types: Map<str, TypeShape> = Map.new()
     for t in loaded.registry.things {
+        let kinds = match grants.get_view(t.plugin_id) { .Some(g) => [c.kind.clone() for c in g.caps], .None => [] }
         types.insert(t.type_id.clone(), TypeShape {
             is_workspace: t.is_workspace_type, leaf: t.leaf, plugin_id: t.plugin_id.clone(), permissions: t.permissions.clone(),
             calls: [m.name.clone() for m in t.methods],
@@ -24,6 +26,8 @@ priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
             pages: loaded.registry.page(t.type_id).is_some(),
             is_signed: wants_signature(t.config_schema_json),
             on_device: has_device(t.config_schema_json),
+            runs_code: kinds.contains("code.run"),
+            is_for_people: (kinds.contains("http.fetch") && has_setting(t.config_schema_json, "url")) || (kinds.contains("code.run") && kinds.contains("jobs")),
         })
     }
     app.with_core(|mut c: Core| { c.memory.types = types.clone(); c.memory.loaded = loaded.clone(); c.changed() })

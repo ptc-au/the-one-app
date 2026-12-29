@@ -213,9 +213,9 @@ test "the screens of the three starters open, draw and work through their tools"
 
                 let claims = "ptc/claims"
                 let empty = open_screen(zoe, claims)
-                assert screen_shows(empty, "Tap New claim to add a receipt") && screen_shows(empty, "New claim")
-                // The tab that shows doesn't look like the button.
-                assert raw_at(empty, "node", "").contains("{\"Badge\":{\"text\":\"Draft\"") && std.text.count(raw_at(empty, "node", ""), "\"Primary\"") == 1
+                assert screen_shows(empty, "Choose New claim to add a receipt") && screen_shows(empty, "New claim")
+                // Only an admin has the tabs for what others sent.
+                assert raw_at(empty, "node", "").contains("{\"Tabs\":{\"id\":\"status_tabs\",\"selected\":\"tab_draft\",\"items\":[{\"id\":\"tab_draft\",\"label\":\"Draft\"},{\"id\":\"tab_sent\",\"label\":\"Sent\"}]}}") && std.text.count(raw_at(empty, "node", ""), "\"Primary\"") == 1
                 assert screen_call(zoe, claims, "widget", "{}").text.contains("Open Claims to add a receipt")
                 // One that's typed in still needs its photo, so it can't be submitted yet.
                 let typed = screen_after(zoe, claims, empty, "Press", "new")
@@ -246,8 +246,9 @@ test "the screens of the three starters open, draw and work through their tools"
                 c = screen_after(zoe, claims, screen_after(zoe, claims, c, "Press", screen_button(c, "edit:")), "Input", "amount", "12.50")
                 c = screen_after(zoe, claims, c, "Press", "amount")
                 c = screen_after(zoe, claims, c, "Press", screen_button(c, "submit:"))
-                assert screen_shows(screen_after(zoe, claims, c, "Press", "sent"), "Waits to be approved")
-                let boss = screen_after(owner, claims, open_screen(owner, claims), "Press", "to_approve")
+                assert screen_shows(screen_after(zoe, claims, c, "Press", "tab_sent"), "Waits to be approved")
+                let boss = screen_after(owner, claims, open_screen(owner, claims), "Press", "tab_approve")
+                assert raw_at(boss, "node", "").contains("\"selected\":\"tab_approve\"") && screen_shows(boss, "To pay")
                 assert screen_shows(boss, "Officeworks")
                 boss = screen_after(owner, claims, boss, "Press", screen_button(boss, "ask_back:"))
                 boss = screen_after(owner, claims, screen_after(owner, claims, boss, "Input", "reason", "Which team?"), "Press", "send_back")

@@ -18,6 +18,10 @@ priv struct TypeShape {
     is_signed: bool = false
     /// Whether its Things belong to a device. `check_device_settings` guards what they do there.
     on_device: bool = false
+    /// Whether its Things run code that someone wrote.
+    runs_code: bool = false
+    /// Whether the config of its Things says where requests go, or their code runs by itself. Only a person says what those do.
+    is_for_people: bool = false
 }
 
 /// Answers `op` with JSON. What `waits_for_device` never gets here, because `ask_device` does that, and neither

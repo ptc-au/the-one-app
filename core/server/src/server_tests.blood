@@ -463,28 +463,31 @@ test "MCP has the same tools and Things as rpc" {
                 let welcome = id_of(find(snap, "things", "name", "Welcome"))
                 let family = id_of(find(snap, "workspaces", "name", "family"))
                 assert post("/mcp", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}").status == 401
-                let hello = post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}")
+                let (agent, chat) = own_agent(owner)
+                let memo = make(owner, chat, "note", "Memo", "text = \"hello\"\n")
+                let hello = post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}")
                 assert text_at(hello.json, "id") == .Some("a")
                 assert hello.text.contains("\"protocolVersion\":\"2025-06-18\"")
-                assert post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202
+                assert post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202
 
-                let tools = object_of(raw_at(post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").json, "result", "{}"))
+                let tools = object_of(raw_at(post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").json, "result", "{}"))
                 let write = find(tools, "tools", "name", "note_write")
                 assert text_list(object_of(raw_at(write, "inputSchema", "{}")), "required") == ["text", "thing_id"]
                 assert text_at(find(tools, "tools", "name", "thing_list"), "name").is_some()
 
-                let call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"note_write\",\"arguments\":{\"thing_id\":${quoted(welcome)},\"text\":\"from mcp\"}}}"
-                assert post("/mcp", owner, call).text.contains("\"isError\":false")
-                let read = post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"thing://${welcome}\"}}")
+                let call = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"note_write\",\"arguments\":{\"thing_id\":${quoted(memo)},\"text\":\"from mcp\"}}}"
+                assert post("/mcp", agent, call).text.contains("\"isError\":false")
+                let read = post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"thing://${memo}\"}}")
                 assert read.text.contains("from mcp")
-                assert post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\"}").text.contains("thing://${welcome}")
+                assert post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\"}").text.contains("thing://${memo}")
 
-                // Someone from outside gets neither the tool nor the Thing.
+                // The agent of someone from outside gets neither the tool nor the Thing.
                 let sam = join(owner, family, "admin", "sam@example.com")
-                assert !post("/mcp", sam, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}").text.contains("note_write")
-                assert post("/mcp", sam, call).text.contains("\"isError\":true")
-                assert post("/mcp", sam, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"thing://${welcome}\"}}").text.contains("-32002")
-                assert post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"nope\"}").text.contains("-32601")
+                let (sams, _) = own_agent(sam)
+                assert !post("/mcp", sams, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}").text.contains("note_write")
+                assert post("/mcp", sams, call).text.contains("\"isError\":true")
+                assert post("/mcp", sams, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"thing://${memo}\"}}").text.contains("-32002")
+                assert post("/mcp", agent, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"nope\"}").text.contains("-32601")
             }
         }
     }
@@ -508,6 +511,7 @@ test "a Thing's pages need a role, a page address or a public route, and never s
                 assert post("/s/${welcome}/hook", "", "x").text == "POST /hook no token Welcome"
                 assert get("/s/${welcome}/hook", "").status == 401
                 let sam = join(owner, family, "admin", "sam@example.com")
+                let (sams, _) = own_agent(sam)
                 assert get("/s/${welcome}/", sam).status == 404
 
                 let url = text_or(post("/api/auth/page", owner, "{\"thing_id\":${quoted(welcome)}}").json, "url", "")
@@ -1456,13 +1460,13 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 assert files_with("${tmp.path()}/data", "my-secret")?.is_empty()
                 assert get("/api/oauth/google/start?redirect=https://evil.example/", owner).status == 400
 
-                let url = text_or(get("/api/oauth/google/start", owner).json, "url", "")
+                let (url, cookie) = at_google(owner)
                 assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=my-id&")
                 assert url.contains("code_challenge_method=S256") && url.contains("access_type=offline")
                 // No Plugin here uses Google, so it only asks who they are.
                 assert url.contains("&scope=openid%20email&")
                 assert !url.contains("my-secret")
-                let other = text_or(get("/api/oauth/google/start", owner).json, "url", "")
+                let (other, _) = at_google(owner)
                 for part in ["state=", "code_challenge="] {
                     let value = url.split(part)[1].split("&")[0].clone()
                     assert value.len() == 43 && value != other.split(part)[1].split("&")[0]
@@ -1475,15 +1479,15 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                     assert http.call(.Get, "/api/oauth/google/start", "Host: ${host}\r\nAuthorization: Bearer ${owner}\r\n").status == (if ok { 200 } else { 400 })
                 }
                 app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com/" })
-                assert body_text(http.call(.Get, "/api/oauth/google/start", "Host: one.example.com\r\nAuthorization: Bearer ${owner}\r\n")).contains("redirect_uri=https%3A%2F%2Fone.example.com%2Fapi")
+                assert at_google(owner, "", "one.example.com").0.contains("redirect_uri=https%3A%2F%2Fone.example.com%2Fapi")
 
-                let state = url.split("&state=")[1].split("&")[0].clone()
+                let state = state_in(url)
                 assert get("/api/oauth/google/callback?code=x&state=made-up", "").status == 400
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"first\",\"refresh_token\":\"again\",\"expires_in\":3600}")
                 http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim<b>@gmail.com\"}")
-                let back = get("/api/oauth/google/callback?code=x&state=${state}", "")
+                let back = back_from_google(state, cookie)
                 assert back.status == 200 && back.text.contains("Google account connected") && back.text.contains("kim&lt;b>@gmail.com")
-                assert get("/api/oauth/google/callback?code=x&state=${state}", "").status == 400
+                assert back_from_google(state, cookie).status == 400
                 let asked = http.ClientStubCtrl.requests()
                 let form = match asked[0].body { .Text { data } => data.clone(), _ => "" }
                 assert form.contains("grant_type=authorization_code") && form.contains("code_verifier=") && form.contains("client_secret=my-secret")
@@ -1509,11 +1513,11 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 assert text_at(object_of(now), "access_token") == .Some("second") && text_at(object_of(now), "refresh_token") == .Some("again")
 
                 // Connecting again replaces the account.
-                let again = text_or(get("/api/oauth/google/start", owner).json, "url", "").split("&state=")[1].split("&")[0].clone()
+                let (again, next_cookie) = at_google(owner)
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"third\",\"refresh_token\":\"more\",\"expires_in\":3600}")
                 http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
-                assert get("/api/oauth/google/callback?code=x&state=${again}", "").status == 200
+                assert back_from_google(state_in(again), next_cookie).status == 200
                 assert account_token(app.core, me, GOOGLE)? == std.bytes.of_str("third")
 
                 // Whoever can edit a Thing writes its code, so in one that others can see too it gets nobody's account.
@@ -2592,6 +2596,13 @@ priv fn secret_in(app: AppServer, id: str) -> Vec<u8> needs { Base } fails { Fau
 /// A token for an agent of `token`'s person that works in `thread`.
 priv fn agent_in(token: str, thread: str) -> str needs { http.App } { text_or(post("/api/auth/agent", token, "{\"thread_id\":${quoted(thread)}}").json, "token", "") }
 
+/// An agent of whoever `token` belongs to, in a thread that only they see, and the id of that thread.
+priv fn own_agent(token: str) -> (str, str) needs { http.App } {
+    let home = id_of(act(token, "workspace.new", "", "\"name\":\"Mine\",\"private\":true").json)
+    let chat = id_of(act(token, "thing.new", home, "\"type\":\"chat\",\"name\":\"Mine\",\"config\":{\"driver\":\"d\"}").json)
+    (agent_in(token, chat), chat)
+}
+
 /// Everything beside a thread's transcript, as text to compare.
 priv fn rows_kept(app: AppServer, thread: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     app.with_core(|mut c: Core| -> str {
@@ -2657,10 +2668,10 @@ test "making a workspace takes the editor role in every way there is, and only p
                 let sam = join(owner, ptc, "member", "sam@example.com")
                 let lee = join(owner, ptc, "editor", "lee@example.com")
                 let input = "{\"parent\":${quoted(ptc)},\"name\":\"Sneaky\"}"
-                for token in [sam.clone(), agent.clone()] {
+                for (token, bridge) in [(sam.clone(), own_agent(sam).0), (agent.clone(), agent.clone())] {
                     assert post("/api/workspaces", token, input).status == 403
                     assert post("/api/rpc", token, "{\"tool\":\"workspace_create\",\"input\":${input}}").status == 403
-                    assert post("/mcp", token, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace_create\",\"arguments\":${input}}}").text.contains("needs the editor role")
+                    assert post("/mcp", bridge, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace_create\",\"arguments\":${input}}}").text.contains("needs the editor role")
                     assert act(token, "workspace.new", ptc, "\"name\":\"Sneaky\"").status == 403
                 }
                 assert find(snap(owner), "workspaces", "name", "Sneaky").get_first_view("id") is .None
@@ -2675,12 +2686,12 @@ test "making a workspace takes the editor role in every way there is, and only p
 
                 // Someone who's in no shared workspace still has their own, and can make another.
                 assert post("/api/shell/action", owner, share_action(ptc, "sam", "none")).status == 200
-                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Sam"]
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces") if text_or(w, "name", "") != "Mine"] == ["Sam"]
                 assert act(sam, "workspace.new", "", "\"name\":\" \"").status == 400
                 let made = act(sam, "workspace.new", "", "\"name\":\"Studio\"")
                 assert made.status == 200
                 let home = id_of(made.json)
-                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces")] == ["Sam", "Studio"] && member_role(sam, home, "sam") == "admin"
+                assert [text_or(w, "name", "") for w in list_in(snap(sam), "workspaces") if text_or(w, "name", "") != "Mine"] == ["Sam", "Studio"] && member_role(sam, home, "sam") == "admin"
                 let own = id_of(act(sam, "thing.new", home, "\"type\":\"chat\",\"name\":\"Mine\",\"config\":{\"driver\":\"d\"}").json)
                 assert seen_in(sam, "threads", own) && !seen_in(lee, "workspaces", home)
                 let before = app.with_core(|mut c: Core| -> u64 { c.store.list_workspaces()?.len() })?

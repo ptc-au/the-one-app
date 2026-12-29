@@ -19,11 +19,11 @@ priv fn person_at(owner: str, email: str) -> std.json.Value needs { http.App } {
 
 priv fn user_id_of(id: str) -> str { "{\"user_id\":${quoted(id)}}" }
 
-/// The settings of a service that answers with `said`.
-priv fn service_code(said: str) -> str { "code = ${quoted("export default { fetch() { return new Response('${said}') } }")}" }
+/// The settings of a link to a page called `name`.
+priv fn link_toml(name: str) -> str { "url = \"https://example.com/${name}\"" }
 
-/// What `thing_update` takes to give the service `id` other code.
-priv fn new_code(id: str) -> str { "{\"id\":${quoted(id)},\"toml\":${quoted(service_code("two"))}}" }
+/// What `thing_update` takes to let the link `id` go elsewhere.
+priv fn new_link(id: str) -> str { "{\"id\":${quoted(id)},\"toml\":${quoted(link_toml("two"))}}" }
 
 /// Has an agent ask for a secret, and gives the id of its Thing.
 priv fn secret_asked(agent: str, label: str) -> str needs { http.App } {
@@ -190,27 +190,27 @@ test "an agent changes and deletes what it made in its thread, and nothing else"
                 let sam = join(owner, team, "editor", "sam@example.com")
                 let chat = new_chat(owner, team)
                 let (agent, other) = (agent_in(owner, chat), agent_in(owner, new_chat(owner, team)))
-                let made = use(agent, "thing_create", "", "{\"workspace\":${quoted(team)},\"type\":\"server-service\",\"name\":\"Counter\",\"toml\":${quoted(service_code("one"))}}")
+                let made = use(agent, "thing_create", "", "{\"workspace\":${quoted(team)},\"type\":\"link\",\"name\":\"Docs\",\"toml\":${quoted(link_toml("one"))}}")
                 assert made.status == 200
                 let mine = id_of(object_of(raw_at(made.json, "result", "{}")))
-                assert use(agent, "thing_update", "", new_code(mine)).status == 200 && toml_of(owner, mine).contains("two")
+                assert use(agent, "thing_update", "", new_link(mine)).status == 200 && toml_of(owner, mine).contains("two")
 
-                let theirs = make(sam, team, "server-service", "Theirs", service_code("one"))
-                let owners = make(owner, team, "server-service", "Owners", service_code("one"))
+                let theirs = make(sam, team, "link", "Theirs", link_toml("one"))
+                let owners = make(owner, team, "link", "Owners", link_toml("one"))
                 for id in [theirs.clone(), owners.clone()] {
-                    assert use(agent, "thing_update", "", new_code(id)).status == 403 && use(agent, "thing_delete", "", "{\"id\":${quoted(id)}}").status == 403
+                    assert use(agent, "thing_update", "", new_link(id)).status == 403 && use(agent, "thing_delete", "", "{\"id\":${quoted(id)}}").status == 403
                     assert toml_of(owner, id).contains("one")
                 }
                 // Another thread's agent didn't make it, also when it works for the same person.
-                assert use(other, "thing_update", "", new_code(mine)).status == 403 && use(other, "thing_delete", "", "{\"id\":${quoted(mine)}}").status == 403
+                assert use(other, "thing_update", "", new_link(mine)).status == 403 && use(other, "thing_delete", "", "{\"id\":${quoted(mine)}}").status == 403
                 assert use(agent, "thing_delete", "", "{\"id\":${quoted(mine)}}").status == 200 && get("/api/things/${mine}", owner).status == 404
 
                 // Its person has to be an editor there still.
                 let sams = agent_in(sam, new_chat(sam, team))
-                let last = id_of(object_of(raw_at(use(sams, "thing_create", "", "{\"workspace\":${quoted(team)},\"type\":\"server-service\",\"name\":\"Last\",\"toml\":${quoted(service_code("one"))}}").json, "result", "{}")))
-                assert use(sams, "thing_update", "", new_code(last)).status == 200
+                let last = id_of(object_of(raw_at(use(sams, "thing_create", "", "{\"workspace\":${quoted(team)},\"type\":\"link\",\"name\":\"Last\",\"toml\":${quoted(link_toml("one"))}}").json, "result", "{}")))
+                assert use(sams, "thing_update", "", new_link(last)).status == 200
                 assert act(owner, "share.set", team, "\"name\":\"sam\",\"role\":\"viewer\"").status == 200
-                assert use(sams, "thing_update", "", new_code(last)).status == 403 && use(sams, "thing_delete", "", "{\"id\":${quoted(last)}}").status == 403
+                assert use(sams, "thing_update", "", new_link(last)).status == 403 && use(sams, "thing_delete", "", "{\"id\":${quoted(last)}}").status == 403
             }
         }
     }

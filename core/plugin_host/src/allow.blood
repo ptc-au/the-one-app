@@ -5,7 +5,7 @@ namespace one.core.plugin_host
 ///
 /// `host` is `api.example.com`, `api.example.com:8443`, `*.example.com` (subdomains only) or `*`.
 /// Rules mean HTTPS unless the host is written `http://localhost:8080`. A wildcard never matches an
-/// IP address or `localhost`.
+/// IP address or `localhost`, and `is_inside` keeps requests away from those whatever a rule says.
 @derive(std.Eq, std.Show)
 pub struct AllowRule {
     pub host: str
@@ -96,6 +96,25 @@ priv fn is_domain(host: str) -> bool {
     let at = last
     while at > 0 && bs[at - 1] != '.' { at -= 1 }
     at < last && (bs[at] < '0' || bs[at] > '9') && bs[0] != '['
+}
+
+/// Whether `host`, as a rule or a URL has it, is this computer or something in its own network, such as `localhost`, `10.0.0.1`, `[::1]` or
+/// the address where clouds hand out credentials. A name can still lead to one of those, which `http.ClientFetch` checks when it
+/// connects.
+pub fn is_inside(host: str) -> bool {
+    let bare = after_scheme(host)
+    let is_v6 = bare.starts_with("[")
+    let end = bare.find(if is_v6 { "]" } else { ":" }) ?? bare.len()
+    let name: str = if is_v6 { bare[1..end].clone() } else { bare[0..end].clone() }
+    name = name.trim_matches(".").clone()
+    if name == "localhost" || name.ends_with(".localhost") || http.is_private(name) { return true }
+    // Another spelling of an address, such as `127.1` or `0x7f000001`.
+    !is_v6 && http.parse_ip(name) is .None && name != "*" && !is_domain("a.${name}")
+}
+
+priv fn after_scheme(host: str) -> str {
+    let low = std.text.ascii_lower_str(host)
+    low.strip_prefix("http://") ?? low.strip_prefix("https://") ?? low
 }
 
 priv fn AllowRule.matches(rule: AllowRule, t: Target) -> bool {

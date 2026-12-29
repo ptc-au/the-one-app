@@ -354,6 +354,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         },
     }
     c.check_device_settings(caller, new.parent_id ?? "", new.type_id, title, empty_object(), config)?
+    c.check_code(caller, "", new.type_id, config)?
     if c.runs_agents(new.type_id) { c.refuse_agent_home_folder(text_or(config, "cwd", ""))? }
     if is_signed && !members(config).is_empty() {
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
@@ -438,11 +439,36 @@ pub fn Core.save_config(
     let next = c.with_device_id(caller, n.type_id, n.config(), StoredConfig { config_toml: config_toml.clone(), data_json: data_json.clone() })?
     let config = config_of(next.config_toml, next.data_json)
     check_url(config)?
+    c.check_code(caller, n.id, n.type_id, config)?
     c.check_run_settings(caller, n, config)?
     if !c.runs_agents(n.type_id) { c.check_device_settings(caller, n.id, n.type_id, n.title, n.config(), config)? }
     c.check_context(n.id, n.type_id, config, true)?
     c.check_not_older(n, config)?
     c.store_config(caller, n, next.config_toml, next.data_json, revision, changed)?
+}
+
+/// An agent that writes code which reaches other places could send anything to anyone without its person's yes. So it never makes or
+/// changes a service or an MCP server. Other code, such as a widget's, it may only write while that reaches nothing outside this server,
+/// because that code also runs for the people who look at it.
+///
+/// Nobody can let code reach the server's own network.
+priv fn Core.check_code(mut c: Core, caller: one.core.world.Caller, id: str, type_id: str, config: std.json.Value) needs { std.sys.Fs } fails { Fault } {
+    let shape = c.shape_of(type_id)
+    if shape.runs_code { for r in allow_rules_in(config, "fetch")? { if one.core.plugin_host.is_inside(r.host) { fail bad_request("code can't reach '${r.host}', because it's inside the server's own network") } } }
+    if !(caller is .Agent { .. }) { return }
+    if shape.is_for_people { fail forbidden("only a person can make or change this, because its code can send things to other people") }
+    if !shape.runs_code { return }
+    if ["fetch", "helper"].any({ k => raw_at(config, k, "null").len() > 2 && raw_at(config, k, "null") != "null" }) { fail forbidden(CODE_IS_FOR_PEOPLE) }
+    if id.is_empty() { return }
+    for conn in c.connections(id)? { if c.node(conn.to_thing)? is .Some(to) && c.reaches_out(to) { fail forbidden(CODE_IS_FOR_PEOPLE) } }
+}
+
+priv const CODE_IS_FOR_PEOPLE: str = "only a person can let code reach something outside this server, or change code that does"
+
+/// Whether code that is connected to `n` can get outside this server with it.
+priv fn Core.reaches_out(c: Core, n: Node) -> bool {
+    let shape = c.shape_of(n.type_id)
+    n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED || shape.is_for_people || shape.runs_code || shape.on_device || !c.knows_type(n.type_id)
 }
 
 /// Saves a config that was checked, or that Core made itself.
@@ -532,7 +558,7 @@ pub fn Core.set_home(mut c: Core, n: Node, body: std.json.Value) needs { Base } 
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.type_id == one.core.store.DEVICE { let _ = c.need_folder(caller, to, c.role_to_add(n.type_id, to)?)?; return }
-    let .Some(from) = n.parent_id else { fail bad_request("'${n.title}' is a Space, and a Space can't go inside another one") }
+    let .Some(from) = n.parent_id else { fail bad_request("'${n.title}' is a Group, and a Group can't go inside another one") }
     let around: one.core.world.Role = if c.shape_of(n.type_id).is_signed { .Admin } else { .Editor }
     let _ = c.need(caller, from, around)?
     let into = c.need(caller, to, around)?
@@ -617,7 +643,7 @@ priv fn Core.check_delete_workspace(mut c: Core, caller: one.core.world.Caller, 
         if role < .Admin { fail conflict("this folder contains a private folder you can't remove") }
         inside.insert(w.id.clone(), true)
     }
-    if n.parent_id is .None && !has_other { fail bad_request("you can't delete your last Space") }
+    if n.parent_id is .None && !has_other { fail bad_request("you can't delete your last Group") }
 }
 
 /// Archives what `caller` was found to be allowed to.
@@ -694,6 +720,7 @@ pub fn Core.connect(
     if a.config_thing == "" || b.config_thing == "" { fail bad_request("a plain workspace can't be connected") }
     let device = if b.type_id == one.core.store.DEVICE { b.id.clone() } else { text_or(b.config(), "device", "") }
     if !device.is_empty() && !c.decides_for(caller, to, device)? { fail forbidden("only the person whose device runs '${b.title}' can connect something to it") }
+    if caller is .Agent { .. } && c.shape_of(a.type_id).runs_code && c.reaches_out(b) { fail forbidden(CODE_IS_FOR_PEOPLE) }
     if b.type_id == one.core.store.SERVER_ENCRYPTED { check_secret_rules(allow)? }
     try {
         let _ = c.store.create_connection(one.core.store.NewConnection { from_thing: a.config_thing.clone(), to_thing: b.config_thing.clone(), label: label.clone(), allow_rules: allow.clone(), created_by: person_of(caller) })?

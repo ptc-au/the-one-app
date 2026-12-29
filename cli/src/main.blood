@@ -42,7 +42,8 @@ Every day
   one thread approve ID REQUEST     Let its agent do what it asked, or --deny it
   one thread answer ID REQUEST JSON
                                     Answer what its agent asks: each question's text and its answer, or null
-  one mcp                           Connect an agent's MCP on stdin and stdout to the server
+  one mcp                           Connect an agent's MCP on stdin and stdout to the server. What it would
+                                    send to other people waits for your yes in the app
 
 Accounts
   one login                         Sign this computer in to --server, with a token it asks for

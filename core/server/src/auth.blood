@@ -46,7 +46,7 @@ priv enum ChallengeKind {
     AddPasskey { user_id: str, rp_id: str },
     ConnectDevice { device_id: str },
     /// Someone who is signed in, connecting a Google account.
-    Google { user_id: str, client: GoogleClient, verifier: str, redirect_uri: str, thing_id: str, return_to: str },
+    Google { sign_in: GoogleSignIn },
     /// A finished sign-in, on its way to the app that started it.
     SignedIn { user_id: str, method: str },
 }
@@ -83,7 +83,8 @@ priv fn need_person(who: Who) fails { Fault } {
 priv fn ChallengeKind.holder(k: ChallengeKind) -> str {
     match k {
         .ConnectDevice { device_id } => "device/${device_id}",
-        .AddPasskey { user_id, .. } | .Google { user_id, .. } | .SignedIn { user_id, .. } => "user/${user_id}",
+        .AddPasskey { user_id, .. } | .SignedIn { user_id, .. } => "user/${user_id}",
+        .Google { sign_in } => "user/${sign_in.user_id}",
     }
 }
 

@@ -470,15 +470,22 @@ priv layer PluginHost(app: AppServer, call: WorkerCall): one.core.wasm_host.Wasm
     }
 }
 
+priv fn need_time(t: CallTerms) needs { std.sys.Clock } fails { one.core.plugin_host.HostError } {
+    if t.ends_at > 0 && now_ms() >= t.ends_at { fail one.core.plugin_host.HostError.failed(TOOK_TOO_LONG) }
+}
+
 priv fn answer_worker(app: AppServer, call: WorkerCall, name: str, input_json: str) -> str needs { Hosted } fails { one.core.plugin_host.HostError } {
     let core = app.core
     let input = object_of(input_json)
-    if call.terms.ends_at > 0 && now_ms() >= call.terms.ends_at { fail one.core.plugin_host.HostError.failed(TOOK_TOO_LONG) }
+    need_time(call.terms)?
     match name {
         "db.query" => {
             let sql = text_or(input, "sql", "")
             one.core.plugin_host.need_read_only(sql)?
-            try { query_file(call.need_db()?, sql, raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }
+            let rows = try { query_file(call.need_db()?, sql, raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }
+            // Nothing can stop a query while it runs, except the limit on how much it may read.
+            need_time(call.terms)?
+            rows
         },
         "db.exec" => {
             let changed = try { exec_file(call.need_db()?, text_or(input, "sql", ""), raw_at(input, "params", "[]"))? } catch { f => fail host_error(f) }

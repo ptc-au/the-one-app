@@ -130,7 +130,7 @@ priv fn plugin_synced_tool(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: o
 }
 
 priv fn plugin_thing_grant(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> needs { Base } fails { one.core.plugin_host.HostError } {
-    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.Grant> { c.grant_for_code(scope.plugin_id)? })? } catch { f => fail host_error(f) }
+    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.Grant> { c.grant_for_code(scope)? })? } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
@@ -232,8 +232,16 @@ pub fn Core.rules_through(mut c: Core, conn: one.core.store.Connection) -> Vec<o
 
 /// What a Thing's code may do: its own storage, and requests to the places its connections and its
 /// config's `fetch` list name.
-pub fn Core.grant_for_code(mut c: Core, thing_id: str) -> Option<one.core.plugin_host.Grant> needs { std.sys.Fs } fails { Fault } {
+///
+/// An agent may only use what a person lets code reach. Code that an agent made, back when it could, reaches nothing outside this server
+/// when an agent runs it.
+pub fn Core.grant_for_code(mut c: Core, scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> needs { std.sys.Fs } fails { Fault } {
+    let thing_id = scope.plugin_id.clone()
     let .Some(n) = c.node(thing_id)? else { return .None }
+    let is_by_agent = try { c.store.get_thing(n.config_thing)?.created_by_thread.is_some() } catch { e => fail store_fault(e) }
+    if is_by_agent && !scope.caller.is_approved && caller_in(scope) is .Agent { .. } {
+        return .Some(one.core.plugin_host.Grant { owner: thing_id, caps: [plain_cap("db"), plain_cap("blobs"), plain_cap("jobs")] })
+    }
     let config = n.config()
     let reach: Vec<one.core.plugin_host.AllowRule> = []
     for r in allow_rules_in(config, "fetch")? { reach.push(host_rule(r)?) }

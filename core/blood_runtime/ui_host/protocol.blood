@@ -22,6 +22,9 @@ pub enum UiNode {
     Input { id: str, value: str = "", placeholder: str = "", secret: bool = false },
     /// Something that's on or off. In a `List` it's a row to tick off.
     Toggle { id: str, label: str, on: bool = false },
+    /// One of a few views to pick from. Pressing one is a `Press` with the `id` of its item, so `selected` only changes when the screen
+    /// says so.
+    Tabs { id: str, selected: str, items: Vec<UiTab> },
     /// A box around things that belong together.
     Card { children: Vec<UiNode> = [] },
     Badge { text: str, tone: UiTone = .Normal },
@@ -33,6 +36,9 @@ pub enum UiNode {
     Spacer,
     Divider,
 }
+
+@derive(std.Eq, std.Json)
+pub struct UiTab { pub id: str, pub label: str }
 
 /// Where children are across the direction of a `Col` or `Row`.
 @derive(std.Eq, Copy, std.Json)
@@ -65,7 +71,7 @@ pub struct UiEvent {
 pub enum UiEventKind {
     /// The screen just opened. It's when to ask for what it shows.
     Open,
-    /// Someone pressed a `Button`, or Return in an `Input`. Then `id` is that of the `Input`.
+    /// Someone pressed a `Button` or an item of `Tabs`, or Return in an `Input`. Then `id` is that of the `Input`.
     Press,
     Input,
     Toggle,

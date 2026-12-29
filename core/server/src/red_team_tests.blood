@@ -270,7 +270,7 @@ test "a Thing's tools are replaced all together or not at all, and none has a na
 
                 // One that an older version let in is left out.
                 app.with_core(|mut c: Core| { let _ = c.write("INSERT INTO thing_tools(thing_id, name, description, permission, input_schema_json, method) VALUES(?, 'a.b/c d', '', 'viewer', '{}', 'render')", [text(note)])? })?
-                let shown = [text_or(t, "name", "") for t in list_in(object_of(raw_at(object_of(tools_seen(owner)), "result", "{}")), "tools")]
+                let shown = [text_or(t, "name", "") for t in list_in(object_of(raw_at(object_of(tools_seen(own_agent(owner).0)), "result", "{}")), "tools")]
                 assert shown.all({ n => one.core.plugin_host.is_tool_name(n) })
                 assert !shown.contains(most) && shown.any({ n => n.ends_with("mmm") }) && shown.all({ n => n.len() <= MAX_MADE_NAME })
                 assert shown.any({ n => n.starts_with("weather_weather_") && n.ends_with("_one") })

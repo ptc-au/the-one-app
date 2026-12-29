@@ -2,54 +2,120 @@ namespace one.core.plugin_host
 
 // Which calls send something to other people, such as an email or a message. An agent needs its person's yes for each of those.
 //
-// Tools come from Plugins, Things and MCP servers, so the name is all there is to go by.
+// Tools come from Plugins, Things and MCP servers, so the name and the input are all there is to go by.
 
-/// What comes after `send`, `resend` or `post` in the name of a tool that sends to other people. `send_back` is something else.
-priv const SENT_THINGS: [str; 24] = [
+/// What comes after `resend`, `post`, `reply` or `forward` in the name of a tool that sends to other people.
+priv const SENT_THINGS: [str; 30] = [
     "email", "emails", "mail", "message", "messages", "imessage", "sms", "text", "texts", "reply", "draft", "dm", "chat", "invite",
     "invites", "all", "file", "photo", "image", "media", "document", "audio", "video", "attachment",
+    "comment", "channel", "notification", "notifications", "invoice", "letter",
 ]
+
+/// The words that send something by themselves, as in `publish`, `share_file` or `slack_post`.
+priv const SENDING_WORDS: [str; 13] = [
+    "email", "mail", "mailto", "sms", "dm", "post", "publish", "share", "invite", "notify", "broadcast", "tweet", "deliver",
+]
+/// Apps that people write to each other in. In front, as in `imessage_chats`, one only says whose tool it is.
+priv const CHAT_APPS: [str; 2] = ["whatsapp", "imessage"]
+/// Right before a sending word, these make it something that's looked at or kept: `get_post`, `draft_email`.
+priv const QUIET_BEFORE: [str; 19] = [
+    "get", "list", "read", "find", "search", "count", "view", "show", "fetch", "open", "draft", "delete", "remove", "archive", "label", "mark", "move", "save", "port",
+]
+/// Right after one, these do: `email_search`, `reply_count`, `forward_port`.
+priv const QUIET_AFTER: [str; 20] = [
+    "get", "list", "read", "find", "search", "count", "counts", "view", "show", "fetch", "open", "delete", "remove", "archive", "label", "labels", "port", "ports", "id", "status",
+]
+
+/// And these make a draft: `email_draft`, but not `publish_draft`.
+priv const DRAFTED: [str; 4] = ["email", "mail", "reply", "forward"]
+
+/// What `create_message` and `comments_add` make goes to whoever reads it.
+priv const MAKING_WORDS: [str; 3] = ["create", "add", "insert"]
+priv const MADE_FOR_OTHERS: [str; 7] = ["message", "messages", "comment", "comments", "email", "dm", "invite"]
 
 /// The fields that name the function a tool like `service_call` runs.
 priv const INNER_NAMES: [str; 2] = ["method", "tool"]
 
 /// Whether a tool sends something to other people, going by its name: `send`, `imessage_send`, `sendEmail`, `gmail_send_draft`, `reply`,
-/// `forward_email` or `chat.postMessage`.
+/// `forward_email`, `post_to_slack`, `create_comment` or `chat.postMessage`.
 pub fn sends_out(tool: str) -> bool {
     let words = words_of(tool)
+    // What agents write to each other on their board stays in this server.
+    if words.len() > 2 && words[0] == "agent" && words[1] == "board" { return false }
     for i in 0..words.len() {
         let word = words[i]
         let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        let before = if i > 0 { words[i - 1].clone() } else { "" }
+        // `send_back` only gives something back. Anything else that is sent counts, whatever it's called.
+        if (word == "send" || word == "resend") && next != "back" && !(word == "resend" && QUIET_AFTER.any({ q => q == next })) { return true }
         // A draft of a reply stays where it is.
-        if (word == "reply" || word == "forward") && !(i > 0 && words[i - 1] == "draft") { return true }
-        for verb in ["reply", "forward"] {
-            if word.starts_with(verb) && (["to", "all"].any({ t => t == after_verb(word, verb) }) || is_sent_thing(after_verb(word, verb), next)) { return true }
-        }
-        if (word == "send" || word == "resend") && next.is_empty() { return true }
-        for verb in ["send", "resend", "post"] {
-            if word == verb { for later in words[i + 1..words.len()] { if is_sent_thing(later, "") { return true } } }
-            else if word.starts_with(verb) && is_sent_thing(after_verb(word, verb), next) { return true }
+        if (word == "reply" || word == "forward") && before != "draft" && before != "port" && !is_quiet(word, next) { return true }
+        let is_sending = SENDING_WORDS.any({ w => w == word }) || (next.is_empty() && CHAT_APPS.any({ a => a == word }))
+        if is_sending && !QUIET_BEFORE.any({ q => q == before }) && !is_quiet(word, next) { return true }
+        if MADE_FOR_OTHERS.any({ m => m == word }) && words.any({ w => MAKING_WORDS.any({ m => m == w }) }) { return true }
+        for verb in ["send", "resend", "post", "reply", "forward"] {
+            if word == verb { continue }
+            if word.starts_with(verb) && (after_verb(word, verb) == "to" || is_sent_thing(after_verb(word, verb), next)) { return true }
         }
     }
     false
 }
 
-/// The same for a call of a Thing. `service_call` and tools like it have the name of what they run in their input.
-pub fn Registry.call_sends_out(r: Registry, type_id: str, name: str, input_json: str) -> bool {
-    // A plugin's own tool that takes something signed is safe, because only a person's device can sign it.
-    if r.tools.any({ (t: ToolSpec) -> bool => t.name == name && t.thing_type == type_id && takes_signed(t.input_schema_json) }) { return false }
-    if sends_out(name) { return true }
+/// The same for a call with its input. `service_call` and tools like it have the name of what they run in there, and a calendar emails
+/// the people of an event only when the input says so.
+pub fn call_sends_out(tool: str, input: std.json.Value) -> bool {
+    if sends_out(tool) || reaches_people(input) { return true }
     // JavaScript takes the last of two fields with the same name, and turns a list into text, so all of them count.
-    if (std.json.Value.parse(input_json) ?? .Null) is .Object { keys, values } {
+    if input is .Object { keys, values } {
         for i in 0..keys.len() { if INNER_NAMES.any({ n => n == keys[i] }) && sends_out(values[i].as_str() ?? values[i].encode()) { return true } }
     }
     false
+}
+
+/// The same for a call of a Thing.
+pub fn Registry.call_sends_out(r: Registry, type_id: str, name: str, input_json: str) -> bool {
+    // A plugin's own tool that takes something signed is safe, because only a person's device can sign it.
+    if r.tools.any({ (t: ToolSpec) -> bool => t.name == name && t.thing_type == type_id && takes_signed(t.input_schema_json) }) { return false }
+    call_sends_out(name, std.json.Value.parse(input_json) ?? .Null)
+}
+
+/// Whether an input, or anything inside it, asks to invite or to tell other people: `attendees`, `notify` or Google's `sendUpdates`.
+priv fn reaches_people(input: std.json.Value) -> bool {
+    match input {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let is_asked = match std.text.lower(keys[i]).replace("_", "") {
+                    "attendees" | "notify" | "notifyattendees" | "sendupdates" | "sendnotifications" => !says_no(values[i]),
+                    _ => reaches_people(values[i]),
+                }
+                if is_asked { return true }
+            }
+            false
+        },
+        .List { items } => {
+            for i in 0..items.len() { if reaches_people(items[i]) { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+priv fn says_no(v: std.json.Value) -> bool {
+    match v {
+        .Null => true,
+        .List { items } => items.len() == 0,
+        .Object { keys, .. } => keys.len() == 0,
+        _ => ["", "false", "0", "none", "no"].any({ n => n == std.text.lower(v.as_str() ?? v.encode()).trim() }),
+    }
 }
 
 priv fn takes_signed(schema_json: str) -> bool {
     let schema = std.json.Value.parse(schema_json) ?? .Null
     match schema.get_first_view("properties") { .Some(p) => p.get_first_view("signed").is_some(), .None => false }
 }
+
+/// Whether the word after `word` says that nothing is sent.
+priv fn is_quiet(word: str, next: str) -> bool { QUIET_AFTER.any({ q => q == next }) || (next == "draft" && DRAFTED.any({ d => d == word })) }
 
 priv fn after_verb(word: str, verb: str) -> str { word[verb.len()..word.len()].clone() }
 

@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 107] = [
+priv const ROUTES: [str; 108] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -19,6 +19,7 @@ priv const ROUTES: [str; 107] = [
     "GET /api/auth/oidc/start",
     "GET /api/auth/oidc/callback",
     "GET /api/oauth/google/start",
+    "GET /api/oauth/google/open",
     "GET /api/oauth/google/callback",
     "POST /api/oauth/google/client",
     "GET /api/devices",
@@ -198,6 +199,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "GET /api/auth/oidc/start" => oidc_start(app, req)?,
         "GET /api/auth/oidc/callback" => oidc_callback(app, req)?,
         "GET /api/oauth/google/start" => google_start(app, req)?,
+        "GET /api/oauth/google/open" => app.with_core(|mut c: Core| -> http.Response { c.google_open(req)? })?,
         "GET /api/oauth/google/callback" => google_callback(app, req)?,
         "POST /relay/reply" => relay_reply(app, req)?,
         "POST /api/shell/pty/open" => open_pty(app, req)?,

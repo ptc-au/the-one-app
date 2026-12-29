@@ -30,7 +30,27 @@ priv struct GoogleClient { client_id: str, client_secret: str }
 @derive(std.Json)
 priv struct GoogleTokens { client_id: str, client_secret: str, refresh_token: str, access_token: str, expires_at: i64, email: str }
 
-/// `GET /api/oauth/google/start`: answers with the `url` to open, or goes there when `redirect=1`.
+/// A sign-in at Google that somebody started.
+priv struct GoogleSignIn {
+    /// Whose account it will be.
+    user_id: str,
+    client: GoogleClient,
+    scopes: Vec<str>,
+    verifier: str,
+    redirect_uri: str,
+    thing_id: str,
+    return_to: str,
+    /// The hash of the cookie in the browser that has to finish it, or `""` while no browser has it.
+    nonce_hash: str = "",
+}
+
+/// Ties a sign-in to one browser. Without it anyone could send their own link to somebody else, and get that person's account.
+priv const GOOGLE_COOKIE: str = "one_oauth_nonce"
+
+/// `GET /api/oauth/google/start`: answers with the `url` to open, or goes to Google when `redirect=1`.
+///
+/// An app opens that `url` in a browser, which doesn't have the cookies of the app. So it's `google_open`, and that gives the browser its
+/// own.
 ///
 /// `thing_id` is a Thing that uses the account from then on. Any other `redirect` is an address on this computer that the
 /// browser goes to at the end.
@@ -42,30 +62,57 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
     let origin = origin_of(req)?
     let redirect_uri = google_redirect_uri(origin.text, public_url)
         ?? fail bad_request("this server doesn't know the address '${origin.rp_id}'. Set ONE_PUBLIC_URL to the address people open it at.")
-    let verifier = one.core.crypto.random_hex(32)
-    let (client, state) = app.with_core(|mut c: Core| -> (GoogleClient, str) {
+    let (user_id, client, thing_id) = app.with_core(|mut c: Core| -> (str, GoogleClient, str) {
         let who = c.signed_in(req)?
         need_person(who)?
         let client = c.google_client()?
         let thing_id = query_value(req, "thing_id") ?? ""
         // Better to find out now than after signing in at Google.
         let _ = c.google_thing(who.caller, thing_id)?
-        let kind: ChallengeKind = .Google { user_id: who.user_id.clone(), client: client.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), thing_id, return_to: return_to.clone() }
-        (client, c.new_challenge(kind)?)
+        (who.user_id.clone(), client, thing_id)
     })?
     let scopes = google_scopes(app, app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?)
+    let sign_in = GoogleSignIn { user_id, client, scopes, verifier: one.core.crypto.random_hex(32), redirect_uri: redirect_uri.clone(), thing_id, return_to }
+    if redirect == "1" {
+        let (url, cookie) = app.with_core(|mut c: Core| -> (str, str) { c.google_url(sign_in)? })?
+        return http.Response.empty(302).with_header("Location", url).with_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
+    }
+    let state = app.with_core(|mut c: Core| -> str { c.new_challenge(.Google { sign_in: sign_in.clone() })? })?
+    let page = "${redirect_uri.strip_suffix("callback") ?? redirect_uri}open?state=${state}"
+    json_ok("{\"ok\":true,\"url\":${quoted(page)}}").with_header("Cache-Control", "no-store")
+}
+
+/// `GET /api/oauth/google/open`: the page that an app opens in the browser. It says whose account it will be, since anyone can send
+/// their link to somebody else.
+///
+/// The link to Google on it has a new `state`, which only this browser has the cookie for. Whoever started this doesn't know it, so
+/// they can't send anybody past this page.
+pub fn Core.google_open(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let kind = c.take_challenge(query_value(req, "state") ?? fail bad_request("this link isn't complete"))?
+    let .Google { sign_in } = kind else { fail bad_request("this link is for something else") }
+    if !sign_in.nonce_hash.is_empty() { fail bad_request("this link is for something else") }
+    let user = try { c.store.get_user(sign_in.user_id)? } catch { e => fail store_fault(e) }
+    let (url, cookie) = c.google_url(sign_in)?
+    invite_html(200, "Connect a Google account to ${user.name}?", "<p>${html_text(user.email)} can then use the Google account that you pick next. Only go on if that's you.</p><a class=\"button\" href=\"${html_text(url)}\">Continue to Google</a>")
+        .with_header("Set-Cookie", cookie)
+}
+
+/// The address at Google for one browser, and the `Set-Cookie` that it needs to come back.
+priv fn Core.google_url(mut c: Core, sign_in: GoogleSignIn) -> (str, str) needs { Base } fails { Fault } {
+    let nonce = one.core.crypto.random_hex(32)
+    let state = c.new_challenge(.Google { sign_in: GoogleSignIn { nonce_hash: one.core.crypto.sha256_hex(std.bytes.of_str(nonce)), ..sign_in.clone() } })?
     let url: str = "${GOOGLE_AUTH_URL}?response_type=code"
     for pair in [
-        ("client_id", client.client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", std.text.join(scopes, " ")), ("state", state),
-        ("code_challenge_method", "S256"), ("code_challenge", std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
+        ("client_id", sign_in.client.client_id.clone()), ("redirect_uri", sign_in.redirect_uri.clone()), ("scope", std.text.join(sign_in.scopes, " ")), ("state", state),
+        ("code_challenge_method", "S256"), ("code_challenge", std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(sign_in.verifier)), .UrlNoPad)),
         // Google only gives a refresh token with these two.
         ("access_type", "offline"), ("prompt", "consent"),
     ] {
         url.push("&${pair.0}=")
         std.url.encode_component(mut url, pair.1)
     }
-    let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"ok\":true,\"url\":${quoted(url)}}") }
-    (move res).with_header("Cache-Control", "no-store")
+    let secure = if sign_in.redirect_uri.starts_with("https:") { "; Secure" } else { "" }
+    (url, "${GOOGLE_COOKIE}=${nonce}; Path=/api/oauth/google/callback; Max-Age=300; HttpOnly; SameSite=Lax${secure}")
 }
 
 /// What to ask Google for: what the Plugins in the person's groups say they need, in the `connections` of their `plugin.blood`.
@@ -111,11 +158,18 @@ pub fn Core.oauth_json(mut c: Core, who: Who, n: Node, asked_at: str) -> str nee
     "{\"subtype\":${quoted(OAUTH_SECRET)},\"configured\":${is_configured},\"connected\":${account is .Some(_)},\"email\":${quoted(email)},\"redirect_uri\":${quoted(redirect_uri)}}"
 }
 
-/// `GET /api/oauth/google/callback`: where Google sends the browser back. `state` says who started this.
+/// `GET /api/oauth/google/callback`: where Google sends the browser back. `state` says who started this, and the cookie that it was in
+/// this browser.
 priv fn google_callback(app: AppServer, req: http.Request) -> http.Response needs { Base, http.Client } fails { Fault } {
     let state = query_value(req, "state") ?? fail bad_request("Google sent no state")
     let kind = app.with_core(|mut c: Core| -> ChallengeKind { c.take_challenge(state)? })?
-    let .Google { user_id, client, verifier, redirect_uri, thing_id, return_to } = kind else { fail bad_request("this sign-in is for something else") }
+    let .Google { sign_in } = kind else { fail bad_request("this sign-in is for something else") }
+    let nonce = http.cookie_str_opt(req.wire(), req.rx.view_of(), GOOGLE_COOKIE) ?? ""
+    let nonce_hash = one.core.crypto.sha256_hex(std.bytes.of_str(nonce))
+    if nonce.is_empty() || !one.core.crypto.ct_eq(std.bytes.of_str(nonce_hash), std.bytes.of_str(sign_in.nonce_hash)) {
+        fail Fault { status: 403, message: "this sign-in was started in another browser, so no account was connected. Start again and finish it in the same browser", code: "oauth_state_mismatch" }
+    }
+    let GoogleSignIn { user_id, client, verifier, redirect_uri, thing_id, return_to, .. } = sign_in
     if query_value(req, "error") is .Some(why) { fail bad_request("Google didn't connect the account: ${why}") }
     let code = query_value(req, "code") ?? fail bad_request("Google sent no code")
 
