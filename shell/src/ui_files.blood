@@ -70,7 +70,7 @@ fn App.pick_uploads(mut a: App, key: u64, id: str) {
 /// The person picked these files, or none. `none` is when this computer has no window to pick a file in.
 pub fn App.picked_uploads(mut a: App, key: u64, id: str, paths: Vec<str>, none: bool = false) {
     let .Some(i) = a.blood_ix(key) else { return }
-    let x = Uploads { paths: [p.clone() for p in paths if !p.is_empty()], problem: if none { "This computer can't show a file picker. Install zenity or kdialog." } else { "" }, id: id.clone() }
+    let x = Uploads { paths: [p.clone() for p in paths if !p.is_empty()], problem: if none { "Could not open the file picker on this computer." } else { "" }, id: id.clone() }
     a.keep_uploads(i, move x)
     a.next_upload(i, id)
 }
@@ -110,15 +110,17 @@ fn tree_files(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f3
     let id = text_at(f, "id")
     let x = a.uploads_of(key, id)
     v.col("files", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-        if !x.paths.is_empty() { dim_button(mut v, "b", UPLOADING) } else if x.picking { dim_button(mut v, "b", text_at(f, "label")) } else { button(mut v, "b", text_at(f, "label"), weight_of(f, .Main), .TreeFiles { key, id }) }
+        if !x.paths.is_empty() { dim_button(mut v, "b", UPLOADING) } else if x.picking { dim_button(mut v, "b", text_at(f, "label")) } else if a.is_waiting(key, "File", id) { dim_button(mut v, "b", WORKING) } else { button(mut v, "b", text_at(f, "label"), weight_of(f, .Main), .TreeFiles { key, id }) }
         if !x.problem.is_empty() { prose(mut v, "problem", x.problem, room, 12.0, SANS, BAD) }
     }
 }
 fn files_w(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value) -> f32 {
     let x = a.uploads_of(key, text_at(f, "id"))
-    std.num.max(button_w(mut v, if x.paths.is_empty() { text_at(f, "label") } else { UPLOADING }), if x.problem.is_empty() { 0.0 } else { TREE_FIELD_W })
+    std.num.max(button_w(mut v, if !x.paths.is_empty() { UPLOADING } else if !x.picking && a.is_waiting(key, "File", x.id) { WORKING } else { text_at(f, "label") }), if x.problem.is_empty() { 0.0 } else { TREE_FIELD_W })
 }
 const UPLOADING: str = "Uploading..."
+/// While the app reads the uploaded files.
+const WORKING: str = "Working…"
 fn weight_of(f: std.json.Value, usual: Weight) -> Weight { match text_at(f, "kind") { "Primary" => .Main, "Destructive" => .Danger, "Secondary" => .Plain, _ => usual } }
 
 // --- Image ---
@@ -347,7 +349,8 @@ fn clean_name(given: str) -> str {
 }
 const NAME_MOST: u64 = 120
 
-/// Writes a download in the person's Downloads folder, next to what is there already. Gives its path, or nothing when that doesn't work.
+/// Writes a download to the person's Downloads folder without replacing anything. If the same file is there already, it is used again.
+/// Gives the path, or nothing when that doesn't work.
 pub fn save_download(home: str, name: str, bytes: [u8]) -> Option<str> needs { std.sys.Fs } {
     if home.is_empty() { return .None }
     let dir = "$home/Downloads"
@@ -356,10 +359,17 @@ pub fn save_download(home: str, name: str, bytes: [u8]) -> Option<str> needs { s
         std.sys.Fs.make_dir_all(dir)?
         for n in 0..1000u64 {
             let path = if n == 0 { "$dir/$name" } else { "$dir/${name[0..end]} ($n)${name[end..name.len()]}" }
-            if try { let _ = std.sys.Fs.lstat(path)?; true } catch { _ => false } { continue }
+            if try { let _ = std.sys.Fs.lstat(path)?; true } catch { _ => false } {
+                if has_bytes(path, bytes) { return .Some(path) }
+                continue
+            }
             std.sys.Fs.write_atomic(path, bytes)?
             return .Some(path)
         }
         .None
     } catch { std.sys.IoError { .. } => .None }
+}
+/// Whether the file at `path` has exactly these bytes. A bigger one isn't read to its end.
+fn has_bytes(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.read_regular_bounded(path, bytes.len())?.view_of() == bytes } catch { std.sys.IoError { .. } => false }
 }

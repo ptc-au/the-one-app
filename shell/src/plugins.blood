@@ -148,14 +148,14 @@ fn App.secret_set(mut a: App, problem: str) {
     if !problem.is_empty() { a.to_set = .Some(SecretForm { problem: problem.clone(), busy: false, ..x }); return }
     a.to_set = .None
     a.wants_keys = true
-    a.say_done("${x.name} is set")
+    a.say_done("${secret_title(x.name)} is set")
 }
 
 /// Forgets a secret, or a login that was saved from Chrome.
 fn App.forget(mut a: App, group: str, plugin: str, name: str) {
     let is_login = a.feeds.secrets.any({ s => s.group == group && s.plugin == plugin && s.name == name && s.kind == "session" })
     if !a.sure {
-        a.question = .Some(Question { title: "Revoke $name?", body: if is_login { "Agents can't use this login any more until you sign in again." } else { "${plugin} can't use it any more until it is set again." }, yes: "Revoke", msg: .Forget { group: group.clone(), plugin: plugin.clone(), name: name.clone() } })
+        a.question = .Some(Question { title: "Revoke ${secret_title(name)}?", body: if is_login { "Agents can't use this login any more until you sign in again." } else { "${plugin} can't use it any more until it is set again." }, yes: "Revoke", msg: .Forget { group: group.clone(), plugin: plugin.clone(), name: name.clone() } })
         return
     }
     a.send_feed(FORGET, "/api/vault/secret", if is_login { "{\"site\":${quoted(name)}}" } else { "{\"group\":${quoted(group)},\"plugin\":${quoted(plugin)},\"name\":${quoted(name)}}" }, .Delete)

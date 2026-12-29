@@ -344,6 +344,14 @@ fn device_part(a: App, mut v: ui.View<Msg>, w: f32) {
 
 // --- Accounts and secrets ---
 
+/// A stored name as people would write it: "GEMINI_API_KEY" is "Gemini API key". A website keeps its address.
+pub fn secret_title(name: str) -> str {
+    if name.contains(".") { return name.clone() }
+    let low = if name == name.upper() { lower(name) } else { name.clone() }
+    let words = [match x { "id" => "ID", "api" => "API", "url" => "URL", "ai" => "AI", "github" => "GitHub", "openai" => "OpenAI", "oauth" => "account", _ => x.clone() } for x in low.replace("-", "_").replace(" ", "_").split("_") if !x.is_empty()]
+    capital(std.text.join(words, " "))
+}
+
 /// What Google gave the network to sign people in with. It is kept with the secrets, but only matters to who sets that up.
 fn Secret.is_google_client(s: Secret) -> bool { s.name.starts_with("GOOGLE_CLIENT_") }
 
@@ -401,7 +409,7 @@ fn secret_row(a: App, mut v: ui.View<Msg>, s: Secret, w: f32) {
     let can_revoke = s.on && (is_login || a.world.is_owner)
     let again = if s.on { "Reconnect" } else { IN_CHROME }
     let end = (if is_login { button_w(mut v, again) + 6.0 } else { 0.0 }) + (if can_set { button_w(mut v, "Set") } else { 0.0 }) + (if can_revoke { button_w(mut v, "Revoke") } else { 0.0 })
-    account_row(mut v, a, "secret-${s.group}-${s.plugin}-${s.name}", s.name, about, s.on, end, w) { mut v =>
+    account_row(mut v, a, "secret-${s.group}-${s.plugin}-${s.name}", secret_title(s.name), about, s.on, end, w) { mut v =>
         if is_login { button(mut v, "go", again, .Plain, .SignInAt { url: "https://${s.name}" }) }
         if can_set { button(mut v, "set", "Set", .Plain, .SetSecret { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
         if can_revoke { quiet(mut v, "revoke", "Revoke", .Forget { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
@@ -425,9 +433,9 @@ fn account_row(mut v: ui.View<Msg>, a: App, key: str, name: str, about: str, on:
 /// The dialog that takes a secret. What is typed goes to Core and nowhere else.
 fn draw_set_secret(a: App, mut v: ui.View<Msg>, x: SecretForm) {
     dialog(mut v, a, "set-secret", 420.0, .SetSecretStop, .SetSecretDone) { mut v, w =>
-        prose(mut v, "t", "Set ${x.name}", w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "t", "Set ${secret_title(x.name)}", w, 15.0, SANS_SEMIBOLD)
         prose(mut v, "for", "For ${x.plugin} in ${x.group}", w, 13.0, SANS, T2)
-        secret_box(mut v, "field", x.name, "Paste it here", x.value, w, a.keys == vault_field(), .Vault)
+        secret_box(mut v, "field", secret_title(x.name), "Paste it here", x.value, w, a.keys == vault_field(), .Vault)
         if !x.problem.is_empty() { prose(mut v, "p", x.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .SetSecretStop)

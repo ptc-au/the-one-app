@@ -10,7 +10,7 @@ const TREE_FIELD_W: f32 = 320.0
 /// The margin around a screen, which its program leaves to the Shell.
 const TREE_EDGE: f32 = 20.0
 /// A screen is a column in the middle of its pane, at most this wide.
-const TREE_MAX: f32 = 720.0
+const TREE_MAX: f32 = 880.0
 /// The circle at the left of a row to tick off, with the room after it.
 const TICK: f32 = 20.0
 const TICK_W: f32 = 30.0
@@ -130,7 +130,7 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         }
         "Button" => {
             let label = text_at(f, "label")
-            if flag_at(f, "disabled") { dim_button(mut v, "b", label) } else {
+            if flag_at(f, "disabled") || a.is_waiting(key, "Press", id) { dim_button(mut v, "b", label) } else {
                 button(mut v, "b", label, weight_of(f, .Plain), .TreeEvent { key, kind: "Press", id: id.clone() })
             }
         }
@@ -188,7 +188,7 @@ fn tree_input(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f3
             secret_box(mut v, "field", if hint.is_empty() { "Secret" } else { hint.clone() }, hint, a.edit_of(key, id, Edit.of(shown, false)), wide, a.keys == v.scope_id().child("field"), .Hidden { key, id: id.clone() }, FILL)
             return
         }
-        entry(mut v, "field", hint, shown, 32.0, 13.0, FILL, 8.0, { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }, mode == "Number" || mode == "Decimal")
+        entry(mut v, "field", hint, shown, 32.0, 13.0, FILL, 8.0, { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }, mode == "Decimal")
         v.on_key(.Enter, ui.Mods {}, .TreeEvent { key, kind: "Press", id: id.clone() })
     }
 }
@@ -263,12 +263,12 @@ fn tree_tabs(mut v: ui.View<Msg>, key: u64, items: Vec<(str, str)>, selected: st
     }
 }
 
-/// A row of a list to tick off: a circle at the left, and words that dim once it is done.
+/// A row of a list with a check circle at the left. The label looks the same either way, because a tick can also mean "included".
 fn tick_row(a: App, mut v: ui.View<Msg>, label: str, on: bool, room: f32, fills: bool, move msg: Msg) {
-    press(mut v, "t", "$label, ${if on { "done" } else { "not done" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(28.0), gap: TICK_W - TICK, align: .Center }, on, .Some(move msg)) { mut v =>
+    press(mut v, "t", "$label, ${if on { "ticked" } else { "not ticked" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(28.0), gap: TICK_W - TICK, align: .Center }, on, .Some(move msg)) { mut v =>
         let st = v.style(ui.Style { radius: TICK / 2.0, bg: if on { .Some(tone(GOOD)) } else { .None }, border_w: if on { 0.0 } else { 1.5 }, border: if on { .None } else { .Some(tone(EDGE)) } })
         v.row("tick", ui.Box { style: st, w: px(TICK), h: px(TICK), align: .Center, justify: .Center }) { mut v => if on { icon(mut v, a, "i", "check", 12.0, BG) } }
-        line(mut v, "l", label, std.num.min(text_w(mut v, label), std.num.max(room - TICK_W, 20.0)), if on { T2 } else { T1 })
+        line(mut v, "l", label, std.num.min(text_w(mut v, label), std.num.max(room - TICK_W, 20.0)), T1)
     }
 }
 
@@ -328,11 +328,25 @@ fn input_value(tree: std.json.Value, id: str) -> str {
 }
 
 fn event_json(kind: str, id: str = "", text: str = "", on: bool = false) -> str { "{\"kind\":${quoted(kind)},\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":$on}" }
-fn input_lead(id: str) -> str { "{\"kind\":\"Input\",\"id\":${quoted(id)}," }
+/// How the JSON of an event with this kind and id starts.
+fn event_lead(kind: str, id: str) -> str { "{\"kind\":${quoted(kind)},\"id\":${quoted(id)}," }
+fn input_lead(id: str) -> str { event_lead("Input", id) }
+
+/// Whether an event of this kind is still running or queued for this id. A press that was followed by typing in the same field doesn't
+/// count, so that Return can submit the new text too.
+fn App.is_waiting(a: App, key: u64, kind: str, id: str) -> bool {
+    let .Some(i) = a.blood_ix(key) else { return false }
+    let (event, input) = (event_lead(kind, id), input_lead(id))
+    let waits = a.blood[i].asked && a.blood[i].doing.starts_with(event)
+    for q in a.blood[i].queue { if q.starts_with(event) { waits = true } else if q.starts_with(input) { waits = false } }
+    waits
+}
 
 /// Sends what the person did to the code of the screen.
 fn App.tree_event(mut a: App, key: u64, kind: str, id: str, text: str, on: bool) {
     let .Some(i) = a.blood_ix(key) else { return }
+    // A second click on a button that is still working would delete or send twice.
+    if kind == "Press" && a.is_waiting(key, kind, id) { return }
     if kind == "Input" {
         a.blood[i].typed.retain({ x => x.0 != id })
         a.blood[i].typed.push((id.clone(), text.clone()))
