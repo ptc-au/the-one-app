@@ -30,6 +30,14 @@ pub struct Screen {
     uploads: Map<str, Uploads> = Map.new<str, Uploads>()
     /// The app was updated while it was open, so it starts again. That happens once, until it has heard all there is to hear.
     renewed: bool = false
+    /// How long after an answer the app wants to hear of `POLL`, in ms, or 0. `poll_at` is when that is, on the clock of `App.ms`, or 0 while
+    /// nothing is due.
+    poll_ms: i64 = 0
+    poll_at: i64 = 0
+    /// What the server is at came from a poll and not from a person.
+    polling: bool = false
+    /// How often a `Split` opened, so that each detail starts at its top.
+    opens: u64 = 0
 }
 
 fn event_json(kind: str, id: str, text: str, on: bool, result: str) -> str { "{\"kind\":\"$kind\",\"id\":${quoted(id)},\"text\":${quoted(text)},\"on\":$on,\"result\":$result}" }
@@ -53,10 +61,11 @@ fn Screen.next(mut s: Screen) -> Option<(str, str, str)> {
     if s.asked || !s.trouble.is_empty() { return .None }
     if s.step == .Rest && s.queue.is_empty() { return .None }
     s.asked = true
-    if s.step == .Open { return .Some(("open", "ui_open", "{}")) }
+    if s.step == .Open { s.polling = false; return .Some(("open", "ui_open", "{}")) }
     if s.step == .Draw { return .Some(("draw", "ui_draw", s.state.clone())) }
     let event = s.queue[0].clone()
     s.queue = [s.queue[i].clone() for i in 1..s.queue.len()]
+    s.polling = event == event_json("Press", POLL, "", false, "null")
     .Some(("on", "ui_on", "{\"state\":${s.state},\"msg\":$event}"))
 }
 /// Asks the server for that. It waits while the server isn't there.
@@ -79,12 +88,13 @@ fn App.take_drawn(mut a: App, rest: str, ok: bool, why: str, code: str, json: st
     let calls: Vec<(str, str)> = []
     let n: i64 = 0
     let gone = false
+    let one = a.one_side()
     a.on_screen { mut s =>
         if !rest.starts_with("${s.n}/") { return }
         n = s.n
         let what = rest.split("/")[1].clone()
-        if code == STALE && what != "call" && !s.renewed { s.renew() } else { calls = s.take(what, if rest.contains("/call/") { rest.split("/call/")[1].clone() } else { "" }, ok, why, result) }
-        gone = what == "draw" && ok && s.node is .Some(tree) && input_in(tree, s.field) is .None
+        if code == STALE && what != "call" && !s.renewed { s.renew() } else if s.polling && !ok && code.is_empty() && what != "call" { s.skip_poll() } else { calls = s.take(what, if rest.contains("/call/") { rest.split("/call/")[1].clone() } else { "" }, ok, why, result) }
+        gone = what == "draw" && ok && s.node is .Some(tree) && input_in(tree, s.field, one) is .None
     }
     // The field went, such as the one of a form that was saved, and the keyboard with it.
     let failed = match a.screen { .Some(s) => !s.trouble.is_empty(), .None => false }
@@ -107,7 +117,38 @@ fn Screen.renew(mut s: Screen) {
     s.state = "{}"
     s.queue = []
     s.renewed = true
+    s.poll_ms = 0
+    s.poll_at = 0
 }
+/// A poll that didn't get through leaves the screen as it is, and the next one tries again. Only what a person did says that it failed.
+fn Screen.skip_poll(mut s: Screen) {
+    s.asked = false
+    s.polling = false
+    s.step = .Rest
+    s.poll_at = 0
+}
+/// Has the open app hear of `POLL` when it is time for that. Before that the host has to come back by itself; see `WAKE_URL`.
+fn App.poll_screen(mut a: App) {
+    let ms = a.ms
+    if a.link != .Live { return }
+    let wait: i64 = 0
+    a.on_screen { mut s =>
+        if s.poll_ms == 0 || s.asked || s.step != .Rest || !s.queue.is_empty() || !s.trouble.is_empty() { return }
+        if s.poll_at == 0 { s.poll_at = ms + s.poll_ms; wait = s.poll_ms; return }
+        if ms < s.poll_at { return }
+        s.poll_at = 0
+        s.queue.push(event_json("Press", POLL, "", false, "null"))
+    }
+    if wait > 0 { a.urls.push("$WAKE_URL$wait") }
+}
+/// Whether that is so close that frames must keep coming: the host's timer can go off just before it.
+fn App.polls_soon(a: App) -> bool { a.link == .Live && a.screen is .Some(s) && s.poll_at != 0 && s.poll_at - a.ms <= POLL_SOON }
+/// The `id` of the press that an app gets for its `poll_ms`.
+const POLL: str = "__poll"
+const POLL_SOON: i64 = 50
+/// An app can't ask more often than this.
+const POLL_LEAST: i64 = 250
+fn Screen.take_poll(mut s: Screen, ms: i64) { s.poll_ms = if ms > 0 { std.num.max(ms, POLL_LEAST) } else { 0 }; s.poll_at = 0 }
 /// The same for the screen itself, by what it asked for. Answers with the calls that the app wants made.
 fn Screen.take(mut s: Screen, what: str, method: str, ok: bool, why: str, result: std.json.Value) -> Vec<(str, str)> {
     if what == "call" { s.queue.push(if ok { event_json("Result", method, "", false, result.encode()) } else { event_json("Failed", method, why, false, "null") }); return [] }
@@ -129,13 +170,18 @@ fn Screen.take(mut s: Screen, what: str, method: str, ok: bool, why: str, result
         let heard = !s.queue.any({ q => q.starts_with(TYPED) })
         if heard { s.values = Map.new<str, str>() }
         if s.queue.is_empty() { s.renewed = false }
+        s.polling = false
+        if number_at(result, "poll_ms") is .Some(ms) { s.take_poll(ms) }
+        let was = s.node is .Some(old) && is_split_open(old)
+        if !was && is_split_open(result) { s.opens += 1 }
         s.node = .Some(result.clone())
         if heard { s.typed = [id.clone() for id in s.typed if !s.typed_in(id).is_empty()] }
-        if way_out(result) != .Some(s.closing.clone()) { s.closing = "" }
+        if way_out(result, false) != .Some(s.closing.clone()) { s.closing = "" }
         return []
     }
     match result.get_first_view("state") { .Some(x) => s.state = x.encode(), .None => s.trouble = "The app gave no answer that this version can show" }
     s.step = .Draw
+    s.take_poll(number_at(result, "poll_ms") ?? 0)
     each(result, "calls", |c| (text_at(c, "method"), match c.get_first_view("input") { .Some(x) => x.encode(), .None => "{}" }))
 }
 
@@ -154,7 +200,7 @@ const TYPED: str = "{\"kind\":\"Input\""
 fn App.submit_field(mut a: App) {
     let fields: Vec<(str, str)> = []
     let (id, more) = match a.screen {
-        .Some(s) => { if s.node is .Some(tree) { fields_in(tree, mut fields) }; (s.field.clone(), !s.typed_in(s.field).trim().is_empty()) }
+        .Some(s) => { if s.node is .Some(tree) { fields_in(tree, mut fields, a.one_side()) }; (s.field.clone(), !s.typed_in(s.field).trim().is_empty()) }
         .None => return
     }
     if fields.len() > 1 { a.typing = .Nothing; return }
@@ -178,16 +224,12 @@ fn App.put_in_screen(mut a: App, id: str, text: str) {
 // --- Leaving it ---
 
 /// The button that closes what is open on a screen, such as a form. Only these ids count, because "Cancel" on a booking does something else.
-fn way_out(node: std.json.Value) -> Option<str> {
+fn way_out(node: std.json.Value, one: bool) -> Option<str> {
     if node.get_first_view("Button") is .Some(x) {
         let id = text_at(x, "id")
         return if !flag_at(x, "disabled") && (id == "cancel" || id == "back" || (id == "close" && text_at(x, "label") == "Cancel")) { .Some(id) } else { .None }
     }
-    for kind in ["Col", "Row", "Card", "List"] {
-        let .Some(x) = node.get_first_view(kind) else { continue }
-        let .Some(rows) = x.get_first_view("children") else { continue }
-        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) && way_out(child) is .Some(id) { return .Some(id) } }
-    }
+    for (child, inner) in children_in(node, one) { if way_out(child, inner) is .Some(id) { return .Some(id) } }
     .None
 }
 /// Whether something was typed that would be lost. What someone searched for doesn't count.
@@ -200,7 +242,7 @@ fn App.form_end(a: App) -> Option<str> {
     if a.link != .Live { return .None }
     let .Some(s) = a.screen else { return .None }
     let .Some(tree) = s.node else { return .None }
-    let id = way_out(tree)?
+    let id = way_out(tree, a.one_side())?
     if !s.trouble.is_empty() || s.closing == id { .None } else { .Some(id) }
 }
 /// Whether an app is open that Back doesn't leave right away.
@@ -220,15 +262,11 @@ pub fn Screen.typed_in(s: Screen, id: str) -> str {
     match select_in(n, id) { .Some(x) => text_at(x, "value"), .None => "" }
 }
 /// The `Input` with this id.
-pub fn input_in(node: std.json.Value, id: str) -> Option<std.json.Value> { node_where(node, "Input", |x| text_at(x, "id") == id) }
+pub fn input_in(node: std.json.Value, id: str, one: bool = false) -> Option<std.json.Value> { node_where(node, "Input", .Some(id.clone()), one) }
 /// Every `Input` and `Select` in a tree, with what is in it.
-fn fields_in(node: std.json.Value, mut out: Vec<(str, str)>) {
+fn fields_in(node: std.json.Value, mut out: Vec<(str, str)>, one: bool = false) {
     for kind in ["Input", "Select"] { if node.get_first_view(kind) is .Some(x) { out.push((text_at(x, "id"), text_at(x, "value"))); return } }
-    for kind in ["Col", "Row", "Card", "List"] {
-        let .Some(x) = node.get_first_view(kind) else { continue }
-        let .Some(rows) = x.get_first_view("children") else { continue }
-        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { fields_in(child, mut out) } }
-    }
+    for (child, inner) in children_in(node, one) { fields_in(child, mut out, inner) }
 }
 /// The kind of the field that is typed in, for `phone_field`, and its hint.
 pub fn App.input_now(a: App) -> (str, str) {
@@ -237,7 +275,7 @@ pub fn App.input_now(a: App) -> (str, str) {
 }
 fn input_kind(x: std.json.Value) -> str {
     if flag_at(x, "secret") { return "secret" }
-    match text_at(x, "mode") { "Number" => "number", "Decimal" => "decimal", "Date" => "date", "Multiline" => "text", _ => "line" }
+    match text_at(x, "mode") { "Number" => "number", "Decimal" => "decimal", "Date" => "date", "Email" => "email", "Multiline" => "text", _ => "line" }
 }
 
 // --- Drawing it ---
@@ -249,12 +287,15 @@ fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
     let name = match tile { .Some(t) => t.name.clone(), .None => "" }
     // The same app of another Group looks just like it.
     let whose = match tile { .Some(t) => if a.world.library.any({ x => x.id == id && x.from != t.from }) { t.from.clone() } else { "" }, .None => "" }
-    nav_bar(a, mut v, name, whose, false, TOUCH) { mut _v => () }
+    let frame: Option<std.json.Value> = match a.screen { .Some(s) => s.frame(), .None => .None }
+    top_bar(a, mut v, frame, name, whose)
     let .Some(s) = a.screen else { return }
     let w = a.w - SIDE * 2.0
+    let one = a.one_side()
     // Each page of the app has its own scroll position, so that one which opens starts at its top.
-    let page_name = match s.node { .Some(tree) => text_at(opened(tree).1, "page"), .None => "" }
-    v.scroll("app-$group-$id-$page_name", page(a)) { mut v =>
+    let page_name = match s.node { .Some(tree) => s.page_name(tree, one), .None => "" }
+    let has_footer = a.shows_footer(frame)
+    v.scroll("app-$group-$id-$page_name", if has_footer { a.stretched(ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 }) } else { page(a) }) { mut v =>
         v.spacer("top", px(1.0), px(10.0))
         if !s.trouble.is_empty() {
             v.col("trouble", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v =>
@@ -267,9 +308,13 @@ fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
         }
         let .Some(node) = s.node else { v.row("wait", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v => say(mut v, "t", if a.link == .Live || a.link == .Connecting { "Loading…" } else { link_name(a.link) }, T2) }; return }
         let left = NODES_MAX
-        ui_node(a, mut v, s, node, w, 0, mut left, false)
+        if frame is .Some(x) { v.col("body", ui.Box { w: px(w), h: .Hug, gap: BODY_GAP }) { mut v => nodes_in(a, mut v, s, x, w, 0, mut left, false, false, false, one, "body") }; return }
+        ui_node(a, mut v, s, node, w, 0, mut left, false, one)
     }
+    if has_footer && frame is .Some(x) { footer_bar(a, mut v, s, x) }
 }
+/// Between the parts of the body of a `Screen`.
+const BODY_GAP: f32 = 12.0
 /// A screen comes from someone's code, so how much of it is drawn has an end.
 const NODES_MAX: u64 = 1500
 const NODES_DEEP: u64 = 24
@@ -279,7 +324,7 @@ fn size_of(s: str) -> (f32, u8) { match s { "Caption" => (13.0, ui.FACE_REGULAR)
 fn align_of(s: str, usual: ui.Align) -> ui.Align { match s { "Start" => .Start, "Center" => .Center, "End" => .End, _ => usual } }
 fn points(x: std.json.Value, key: str, usual: f32) -> f32 { match number_at(x, key) { .Some(n) => std.num.clamp(n.to_f32(), 0.0, 64.0), .None => usual } }
 
-const NODES: [str; 15] = ["Col", "Row", "Text", "Button", "Input", "Toggle", "Card", "Badge", "List", "Icon", "Tabs", "Select", "FilePicker", "Image", "Link"]
+const NODES: [str; 22] = ["Screen", "Split", "Section", "PressRow", "SplitBar", "DropZone", "Banner", "Col", "Row", "Text", "Button", "Input", "Toggle", "Card", "Badge", "List", "Icon", "Tabs", "Select", "FilePicker", "Image", "Link"]
 /// The name of a node and its fields. Tabs can also have their name in `type`, beside their fields.
 fn opened(node: std.json.Value) -> (str, std.json.Value) {
     if text_at(node, "type") == "tabs" { return ("Tabs", node.clone()) }
@@ -303,23 +348,25 @@ fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
     }, room)
 }
 
-/// `listed` is for what is in a list, where a `Toggle` is a circle to tick off and not a switch.
-fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool) {
+/// `listed` is for what is in a list, where a `Toggle` is a circle to tick off and not a switch. With `one` a `Split` has room for one of its
+/// sides only; see `children_in`.
+fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, one: bool) {
     if depth > NODES_DEEP || left == 0 || room < 1.0 { return }
     left -= 1
     let (kind, x) = opened(node)
     match kind {
         "Col" => {
             let pad = points(x, "pad", 0.0)
-            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, listed, false, text_at(x, "align") == "Stretch") }
+            v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, listed, false, text_at(x, "align") == "Stretch", one) }
         }
         "Card" => {
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false) }
+            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false, one) }
         }
         "List" => {
+            if x.get_first_view("children") is .Some(rows) && rows.len() > 0 && run_of(rows, 0) == rows.len() { row_group(a, mut v, rows, 0, rows.len(), room, mut left); return }
             let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 4.0) })
-            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true, true, false) }
+            v.col("list", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, true, true, false, one) }
         }
         "Row" => {
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
@@ -339,7 +386,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
                         for k in 0..line.len() {
                             let .Some(child) = rows.at_view(line[k]) else { continue }
                             if opened(child).0 == "Spacer" { v.space(); spaced = true; continue }
-                            v.col_ix(line[k], ui.Box { w: px(widths[k]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[k], depth + 1, mut left, listed) }
+                            v.col_ix(line[k], ui.Box { w: px(widths[k]), h: .Hug }) { mut v => ui_node(a, mut v, s, child, widths[k], depth + 1, mut left, listed, one) }
                         }
                     }
                 }
@@ -360,6 +407,13 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
         "Icon" => icon(mut v, "icon", app_symbol(text_at(x, "name")), 20.0, tone_of(text_at(x, "tone")))
         "Divider" => rule(mut v, "rule", FILL)
         "Spacer" => v.spacer("space", px(1.0), px(8.0))
+        "Screen" => for list in SCREEN_PARTS { nodes_at(a, mut v, s, x, list, room, depth, mut left, one) }
+        "Split" => split_node(a, mut v, s, x, room, depth, mut left, one)
+        "Section" => section_node(a, mut v, s, x, room, depth, mut left, one)
+        "PressRow" => press_row(a, mut v, x, room, if listed { 0.0 } else { CARD }, !listed)
+        "SplitBar" => split_bar(mut v, x, room)
+        "DropZone" => drop_node(a, mut v, s, x, room, depth, mut left, one)
+        "Banner" => banner_node(mut v, x, room)
         _ => ()
     }
 }
@@ -449,22 +503,26 @@ fn button_node(a: App, mut v: ui.View<Msg>, s: Screen, kind: str, x: std.json.Va
 }
 
 /// Whether a node takes all the width there is, whatever is in it. A switch has its name at the start and the switch itself at the end.
-fn is_wide(kind: str) -> bool { ["Toggle", "Input", "Select", "Image", "Tabs", "List", "Card", "Row", "Col", "Divider"].any({ k => k == kind }) }
+fn is_wide(kind: str) -> bool { ["Toggle", "Input", "Select", "Image", "Tabs", "List", "Card", "Row", "Col", "Divider", "Screen", "Split", "Section", "PressRow", "SplitBar", "DropZone", "Banner"].any({ k => k == kind }) }
 
-/// The nodes under each other. `wide` stretches also the ones that aren't as wide as what they are in by themselves, such as a button.
-fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, lines: bool, wide: bool) {
-    let .Some(rows) = x.get_first_view("children") else { return }
+/// The nodes of one `list` under each other. Rows to press that follow each other are one card. `wide` stretches also the ones that aren't as wide as what they are in by themselves, such as a button.
+fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, lines: bool, wide: bool, one: bool, list: str = "children") {
+    let .Some(rows) = x.get_first_view(list) else { return }
     // What is under something to tick off starts where its words do.
     let ticks = listed && !lines && rows.at_view(0) is .Some(first) && opened(first).0 == "Toggle"
+    let next: u64 = 0
     for i in 0..rows.len() {
+        if i < next { continue }
         let .Some(child) = rows.at_view(i) else { continue }
+        let run = if listed { 0 } else { run_of(rows, i) }
+        if run > 0 { next = i + run; v.col_ix(i, ui.Box { w: px(room), h: .Hug }) { mut v => row_group(a, mut v, rows, i, next, room, mut left) }; continue }
         let in_ = if ticks && i > 0 { RING_LEAD } else { 0.0 }
         let room = room - in_
         if lines && i > 0 { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
         let (kind, inner) = opened(child)
         // The lines of a list stay clear of what is in it. Something to tick off has that room already.
-        let air = if lines && kind != "Toggle" { LIST_AIR } else { 0.0 }
-        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: air, right: 0.0, bottom: air } }) { mut v => if wide && is_button(kind) { button_node(a, mut v, s, kind, inner, room, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
+        let air = if lines && kind != "Toggle" && kind != "PressRow" { LIST_AIR } else { 0.0 }
+        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: air, right: 0.0, bottom: air } }) { mut v => if wide && is_button(kind) { button_node(a, mut v, s, kind, inner, room, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed, one) } }
     }
 }
 

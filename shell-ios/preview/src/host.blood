@@ -39,6 +39,8 @@ pub struct Host {
 
     wants: u32 = 1
     wake: bool = true
+    /// When the phone wants a frame although nothing happened; see `WAKE_URL`.
+    wakes: Vec<u64> = []
     drawn: u64 = 0
     dirty: bool = true
     /// Until when nothing counts as settled, because something just happened.
@@ -194,6 +196,7 @@ fn Host.asked(mut h: Host, move ask: Ask, now: u64) needs { ui.WindowHost, std.s
         .Reread => { h.forget(); h.read(now) }
         .Halt => h.speed = 0.0
         .Bump => ()
+        .Wake { ms } => h.wakes.push(now + ms * 1_000_000)
         .Never { why } => { let _ = h.news("\"notice\":${one.shell_ios.quoted(why)}") }
     }
 }
@@ -439,7 +442,7 @@ pub fn Host.key(mut h: Host, key: i32, strong: bool, now: u64) needs { ui.Window
 /// Moves everything on that goes by the clock.
 pub fn Host.step(mut h: Host, now: u64) needs { ui.WindowHost } {
     h.coast(now)
-    if h.finger is .Some(f) && f.drag == .Press && !f.stopped && f.y >= h.ceiling() && now - f.since >= HOLD_NS {
+    if h.finger is .Some(f) && f.drag == .Press && !f.stopped && f.y >= h.ceiling() && now >= f.since + HOLD_NS {
         let (a, b) = (fine(f.at_x), fine(f.at_y - h.ceiling()))
         let holds = one.shell_ios.phone_holds(h.phone, a, b)
         // Nothing asks twice about the same finger.
@@ -449,6 +452,7 @@ pub fn Host.step(mut h: Host, now: u64) needs { ui.WindowHost } {
     if h.thumb_until != 0 && now >= h.thumb_until { h.thumb_until = 0; h.dirty = true }
     if h.more_reads.any({ t => now >= t }) { h.more_reads = [t for t in h.more_reads if now < t]; h.forget(); h.read(now) }
     if now >= h.next_read { h.read(now) }
+    if h.wakes.any({ t => now >= t }) { h.wakes = [t for t in h.wakes if now < t]; h.wake = true }
     if h.wake || (h.wants & ui.ios.REQ_WANTS_FRAME) != 0 { h.wake = false; h.send(ui.engine.EV_TICK, 0, 0, 0, "", now) }
 }
 

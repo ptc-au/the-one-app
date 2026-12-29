@@ -230,6 +230,8 @@ pub const UNLOAD_URL: str = "one-ios:unload:"
 /// Followed by `{"url":"/api/..","name":".."}`: gets a file from the server and shows it. `{"host":{"opened":".."}}` comes back with the
 /// address once it shows or failed.
 pub const FILE_URL: str = "one-ios:file:"
+/// Followed by how many ms to wait before the next frame, for something that is due then.
+pub const WAKE_URL: str = "one-ios:wake:"
 /// A light tap under the finger.
 pub const BUMP_URL: str = "one-ios:bump"
 pub const DEFAULT_MODE: str = "full-access"

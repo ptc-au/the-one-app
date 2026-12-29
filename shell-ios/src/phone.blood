@@ -104,6 +104,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     if ev.kind == ui.engine.EV_RESIZE {
         p.app.w = ev.a.to_f32() / 16.0
         p.app.h = ev.b.to_f32() / 16.0
+        // On its side a phone also shows the other half of a `Split`.
+        p.app.sync_pictures()
         p.surface.window.invalidate()
     }
     let ready = p.app.ready()
@@ -157,6 +159,7 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     if p.app.watch(ready) { p.surface.window.invalidate() }
     p.app.tidy()
     p.app.ask_faces()
+    p.app.poll_screen()
     p.app.step_screen()
     // The host first takes a picture of the page that goes, and then asks for the new one.
     let way = p.app.way_from(depth)
@@ -214,6 +217,7 @@ fn Phone.let_up(mut p: Phone, host: u64, typing: Field) needs { ui.WindowHost } 
 /// Scrolls a page until the field that is typed in shows. A search stands over its list, and so does a composer under its conversation.
 fn Phone.show_field(mut p: Phone) -> bool {
     if p.app.typing.seeks() || (p.app.sheet == .Closed && p.app.here() == .Agent) { return false }
+    if p.app.types_in_footer() { return false }
     let .Some(at) = p.surface.window.surface(FIELD_SLOT) else { return false }
     let .Some(i) = p.talk() else { return false }
     let (top, end) = (at.rect.y, at.rect.y + at.rect.h)
@@ -301,8 +305,9 @@ fn seconds(from: u64, to: u64) -> f32 { std.num.min((to - std.num.min(from, to))
 /// How much of the way something goes in `s` seconds that slows down as it gets there. Two half steps come to one whole.
 fn eased(rate: f32, s: f32) -> f32 { 1.0 - std.f32.exp(-rate * s) }
 
-/// What a finger that stays down does something with: Home, which it starts to arrange, or a message, by its text and where it is.
-enum Held { Home, Message { text: str, manner: Manner, at: ui.Rect } }
+/// What a finger that stays down does something with: Home, which it starts to arrange, a message, by its text and where it is, or a row of an
+/// app that can be removed.
+enum Held { Home, Message { text: str, manner: Manner, at: ui.Rect }, Row { row: HeldRow, at: ui.Rect } }
 
 /// The part of `r` that is on the page.
 fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
@@ -318,7 +323,13 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
         if p.on_dock(x, y) { return if p.dock_app_at(x, y) { .Some(.Home) } else { .None } }
         return if p.on_page(x, y) { .Some(.Home) } else { .None }
     }
-    if !p.app.chatting() || !p.on_page(x, y) { return .None }
+    if !p.on_page(x, y) { return .None }
+    if p.app.here() == .App && p.app.sheet == .Closed && !p.app.peek {
+        let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[p.talk()?].node.to_u64()]
+        for row in p.app.held_rows() { if p.surface.window.surface(row_slot(row.id)) is .Some(at) && inside(at.rect, x, y) { return .Some(.Row { row: row.clone(), at: seen_of(at.rect, page) }) } }
+        return .None
+    }
+    if !p.app.chatting() { return .None }
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[p.talk()?].node.to_u64()]
     let keys = [m.id.clone() for m in p.app.world.channels[p.app.current()?].messages]
     for k in 0..p.app.on_way(p.app.channel).len() { keys.push("pending-$k") }
@@ -343,7 +354,7 @@ fn Phone.on_page(p: Phone, x: f32, y: f32) -> bool {
 /// Does that for what is under a finger that stays down, and says whether there was anything.
 fn Phone.hold(mut p: Phone, x: f32, y: f32) -> bool {
     let .Some(found) = p.held(x, y) else { return false }
-    match move found { .Home => { p.app.bump(); p.app.update(.EditHome) }, .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at) }
+    match move found { .Home => { p.app.bump(); p.app.update(.EditHome) }, .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { row, at } => p.app.row_menu(row, (x, y), at) }
     p.surface.window.invalidate()
     true
 }
@@ -625,7 +636,7 @@ fn Phone.scroll_talk(mut p: Phone, left: f32) -> bool {
 fn Phone.requests(mut p: Phone) -> u32 {
     p.place_field()
     // The host's own text view takes all typing, so Blood's hidden field never opens.
-    p.surface.requests(0u32, p.app.saved() != p.kept) | (if p.app.turning() || p.glide != 0.0 || p.rising || p.app.page_goes || p.pulls_back() { ui.ios.REQ_WANTS_FRAME } else { 0u32 })
+    p.surface.requests(0u32, p.app.saved() != p.kept) | (if p.app.turning() || p.glide != 0.0 || p.rising || p.app.page_goes || p.pulls_back() || p.app.polls_soon() { ui.ios.REQ_WANTS_FRAME } else { 0u32 })
 }
 
 /// Notices when the host's text view holds something else than the open field should.
@@ -710,7 +721,7 @@ pub fn phone_take_url(handle: u64, mut out: [u8]) -> u64 {
 
 /// Where the host's text view goes while something is typed: `{"id":1,"kind":"text","label":"..","x":..,"y":..,"w":..,"h":..}`
 /// in points, or 0. `kind` is "text" for many lines, "line", "person" and "email" for your own, "url", "search", "secret", "number", "decimal" or "date", which is typed as 2026-12-24. With a new `id` it takes its text
-/// from `phone_draft`. A field of an app's screen also has `"page":{"y":..,"h":..}`, the part of the page that it scrolls in: it must not show
+/// from `phone_draft`. A field of an app's screen also has `"page":{"y":..,"h":..}`, the part of the page that it scrolls in, or all of it for one that stands still: it must not show
 /// outside of that, and needs a way to put the keyboard away. The host sends all of its text back in EV_COMMIT, with the `id` in `a` and the height it wants, in
 /// sixteenths of a point, in `b`.
 pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
@@ -719,7 +730,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     if p.field_open && p.calm == 0 {
         let (input, hint) = p.app.input_now()
         let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Value => ("secret", VALUE.clone()), .ClientId => ("url", CLIENT_ID.clone()), .ClientSecret => ("secret", CLIENT_SECRET.clone()), .Name => ("line", "Channel name"), .Search => ("search", if p.app.listing { LIBRARY.clone() } else { "Search" }), .Find => ("search", if p.app.sheet == .Models { "Search models" } else if p.app.sheet == .Select { "Search" } else if p.app.to_dock { "Search apps" } else { "Search apps and widgets" }), .Reply => ("line", "Your own answer"), .Input => (input, hint), .Server => ("url", ADDRESS.clone()), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), _ => ("text", "Message") }
-        let page = if p.app.typing == .Input && p.talk() is .Some(i) { let r = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]; ",\"page\":{\"y\":${r.y},\"h\":${r.h}}" } else { "" }
+        let page = if p.app.types_in_footer() { ",\"page\":{\"y\":0,\"h\":${p.app.h}}" } else if p.app.typing == .Input && p.talk() is .Some(i) { let r = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]; ",\"page\":{\"y\":${r.y},\"h\":${r.h}}" } else { "" }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":${quoted(label)},\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}$page}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

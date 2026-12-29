@@ -55,6 +55,7 @@ test "everything the phone asks of the computer is understood" {
     let .Confirm { alert } = ask_of("${one.shell_ios.CONFIRM_URL}{\"n\":9,\"title\":\"Remove it?\",\"message\":\"\",\"button\":\"Remove\",\"danger\":true}") else { assert false; return }
     assert alert.n == 9 && alert.title == "Remove it?" && alert.button == "Remove" && alert.danger
     assert ask_of("${one.shell_ios.UNLOAD_URL}12") is .Unload { image: 12 } && ask_of(one.shell_ios.HALT_URL) is .Halt && ask_of(one.shell_ios.REREAD_URL) is .Reread
+    assert ask_of("${one.shell_ios.WAKE_URL}1500") is .Wake { ms: 1500 }
     assert ask_of("${one.shell_ios.COPY_URL}some words") is .Copy { text } && text == "some words"
     assert ask_of("https://example.com/a") is .Web { url } && url == "https://example.com/a"
     // Another kind of address is never given to the computer to open.
@@ -144,6 +145,8 @@ fn Desk.words(d: Desk) -> Vec<(str, f32, f32)> needs { ui.WindowHost } {
     [(s.word(r.byte_off, r.byte_len), std.simd.f32x4.to_array(r.rect)[0], std.simd.f32x4.to_array(r.rect)[1]) for r in s.runs]
 }
 fn Desk.says(d: Desk, text: str) -> bool needs { ui.WindowHost } { d.words().any({ w => w.0 == text }) }
+/// Where the first of these words are.
+fn Desk.at(d: Desk, text: str) -> (f32, f32) needs { ui.WindowHost } { for w in d.words() { if w.0 == text { return (w.1, w.2) } }; dbg(text.clone()); assert false; (0.0, 0.0) }
 
 test "the made-up network loads, and its Home is under the status bar" {
     provide { ui.WindowHost, std.sys.SystemProcess } {
@@ -170,10 +173,27 @@ test "a menu opens where it was asked for, and a choice in it reaches the phone"
     }
 }
 
+test "a finger that stays on a receipt opens its menu, and one that stays on nothing does nothing" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        d.tap(152.0, 799.0)
+        let (x, y) = d.at("Officeworks")
+        d.host.down(300.0, d.at("READY").1 + 4.0, d.now)
+        d.run()
+        assert d.host.menu is .None
+        d.host.up(d.now)
+        d.host.down(x + 4.0, y + 4.0, d.now)
+        d.run()
+        assert d.host.menu is .Some(_) && d.says("Open") && d.says("Remove")
+    }
+}
+
 test "typing reaches the field of an app, and what is chosen and picked stays" {
     provide { ui.WindowHost, std.sys.SystemProcess } {
         let d = Desk.open()
         d.tap(152.0, 799.0)
+        assert d.says("Officeworks") && d.says("Submit claim")
+        d.tap(365.0, 84.0)
         assert d.says("New claim") && d.host.typing is .None
         // Nothing listens before a field is open.
         d.host.type_text("lost", d.now)
@@ -211,6 +231,7 @@ test "a finger turns pages, goes back from the edge, scrolls, and lowers a sheet
         d.drag(5.0, 400.0, 300.0, 0.0)
         assert !d.says("Sign out") && d.says("Team standup")
         d.tap(152.0, 799.0)
+        d.tap(365.0, 84.0)
         d.tap(300.0, 255.0)
         assert d.host.sheets == 1 && d.says("Office")
         d.drag(200.0, 95.0, 0.0, 500.0)

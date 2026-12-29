@@ -68,6 +68,8 @@ static const CGFloat kEdge = 24;
 static NSString *const kCopy = @"one-ios:copy:";
 /// The same for a question, with JSON behind it.
 static NSString *const kConfirm = @"one-ios:confirm:";
+/// Followed by how many ms to wait before the next frame; see `WAKE_URL` there.
+static NSString *const kWake = @"one-ios:wake:";
 /// The same for a menu and for text to hand to another app; see `MENU_URL` and `SHARE_URL` there.
 static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share:";
 /// The same for the page of an app, with what `openApp:` reads. A web address without any of these opens in Safari.
@@ -774,6 +776,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
             else if ([url hasPrefix:kUnload]) ui_metal_release_image(self->_surface.renderer, (uint32_t)[url substringFromIndex:kUnload.length].integerValue);
             else if ([url hasPrefix:kFile]) [self openFile:jsonAfter(url, kFile)];
             else if ([url isEqual:@"one-ios:halt"]) [self stopCoasting];
+            else if ([url hasPrefix:kWake]) [self performSelector:@selector(wake) withObject:nil afterDelay:[url substringFromIndex:kWake.length].doubleValue / 1000];
             else if ([url hasPrefix:kPage]) [self openApp:jsonAfter(url, kPage)];
             else if ([url isEqual:@"one-ios:bump"]) [self->_bump impactOccurred];
             else if ([url hasPrefix:kCopy]) { UIPasteboard.generalPasteboard.string = [url substringFromIndex:kCopy.length]; [self->_bump impactOccurred]; UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied"); }
