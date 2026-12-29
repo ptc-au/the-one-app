@@ -104,6 +104,7 @@ pub fn Core.account_name(mut c: Core, user_id: str, provider: str) -> str needs 
 /// Keeps `call` for the person `user`. The same call again is still one question.
 priv fn hold_call(app: AppServer, user: one.core.store.User, thread_id: str, call: HeldCall) -> str needs { Hosted } fails { Fault } {
     if call.input_json.len() > MAX_HELD_INPUT { fail bad_request("this is too long for ${user.name} to check. It can have at most ${MAX_HELD_INPUT} bytes") }
+    let thread_id = app.with_core(|mut c: Core| -> str { c.thread_to_ask_in(thread_id, user.id)? })?
     let what = std.json.encode<Vec<str>>([thread_id.clone(), user.id.clone(), call.thing.clone(), call.plugin.clone(), call.group.clone(), call.worker.clone(), call.tool.clone(), call.input_json.clone()])
     let held = HeldCall { id: "${HELD}${one.core.crypto.sha256_hex(std.bytes.of_str(what))[0..24]}", at: now_ms(), ..call.clone() }
     app.with_core(|mut c: Core| {

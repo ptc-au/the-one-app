@@ -1,0 +1,119 @@
+namespace one.core.server
+
+// Code that is stuck or slow holds up only whoever called it. These use real sockets and workers.
+
+/// How soon everything else has to answer meanwhile.
+priv const SOON_NS: u64 = 250_000_000
+
+/// Runs a server with real workers for as long as `slow` takes. See `fastest_meanwhile`.
+priv fn ask_meanwhile(app: AppServer, token: str, slow: Vec<str>, others: Vec<str>, device: Option<TestDevice>) -> (Vec<Option<u64>>, Vec<Reply>) needs {
+    Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, one.core.wasm_host.Wasm,
+} fails { std.sys.IoError, StartError } {
+    let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+    defer handle.release()
+    let port = srv.port()
+    let stop = handle.share()
+    defer stop.release()
+    let (seen, ran) = scope {
+        let work = fork {
+            let seen = fastest_meanwhile(port, token, slow, others, device)
+            stop.shutdown()
+            seen
+        }
+        let ran = try app.answer_on(move srv, signals)
+        (std.tasks.Task.join_ok(move work), ran)
+    }
+    ran?
+    seen
+}
+
+/// Asks for `/api/home` and makes the calls `others` over and over while the calls `slow` run. Gives the fastest answer of each that came
+/// before any of `slow` was done, because a busy test computer makes some of them late, and what `slow` said.
+priv fn fastest_meanwhile(port: u16, token: str, slow: Vec<str>, others: Vec<str>, device: Option<TestDevice>) -> (Vec<Option<u64>>, Vec<Reply>) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    scope {
+        let waiting = [fork { (call_over_socket(port, "POST", "/api/rpc", token, body), std.sys.Clock.now()) } for body in slow]
+        test_sleep(300)
+        let took: Vec<(u64, u64, u64)> = []
+        for _ in 0..4 {
+            for i in 0..others.len() + 1 {
+                let began = std.sys.Clock.now()
+                let r = if i == 0 { call_over_socket(port, "GET", "/api/home", token, "") } else { call_over_socket(port, "POST", "/api/rpc", token, others[i - 1]) }
+                if r.status == 200 { took.push((i, began, std.sys.Clock.now())) }
+            }
+        }
+        if device is .Some(d) { answer_all(port, token, d, slow.len()) }
+        let said: Vec<Reply> = []
+        let first_done: u64 = 18_446_744_073_709_551_615
+        for t in move waiting {
+            let (r, at) = std.tasks.Task.join_ok(move t)
+            said.push(move r)
+            first_done = std.num.min(first_done, at)
+        }
+        let best: Vec<Option<u64>> = [.None for _ in 0..others.len() + 1]
+        for (i, began, done) in took {
+            if done < first_done { best[i] = .Some(std.num.min(best[i] ?? done - began, done - began)) }
+        }
+        (best, said)
+    }
+}
+
+/// Answers for the device until it was asked `count` times.
+priv fn answer_all(port: u16, token: str, device: TestDevice, count: u64) needs { std.sys.Net, one.core.crypto.Sodium } {
+    let answered: u64 = 0
+    for _ in 0..500 {
+        if answered >= count { return }
+        for ask in open_all(call_over_socket(port, "GET", "/relay/poll/${device.id}?connection=${device.line}", token, "").json, device.box_key) ?? [] {
+            let _ = call_over_socket(port, "POST", "/relay/reply", token, "{\"device_id\":${quoted(device.id)},\"request_id\":${quoted(text_or(ask, "request_id", ""))},\"ok\":true,\"result\":[]}")
+            answered += 1
+        }
+        test_sleep(10)
+    }
+}
+
+priv fn service_call(id: str, method: str) -> str { "{\"tool\":\"service_call\",\"thing_id\":${quoted(id)},\"input\":{\"method\":${quoted(method)}}}" }
+
+test "a service that keeps the computer busy holds up neither Home, nor another service, nor its own other calls" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (stuck, fine) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let space = id_of(find(snap(owner), "workspaces", "name", "Kim"))
+                let spins = "export const spin = () => { const end = Date.now() + 2000; while (Date.now() < end) {} return 'spun'; }; export const hello = () => 'hi';"
+                (service_in(owner, space, "Stuck", spins), service_in(owner, space, "Fine", "export const hello = () => 'hi';"))
+            }
+        }
+        let (best, said) = ask_meanwhile(app, owner, [service_call(stuck, "spin")], [service_call(fine, "hello"), service_call(stuck, "hello")], .None)?
+        assert best.len() == 3 && !best.any({ t => (t ?? SOON_NS) >= SOON_NS })
+        assert said[0].status == 200 && said[0].text.contains("spun")
+    }
+}
+
+test "more calls that wait than there are workers leave Home alone" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (device, note) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } { (start_device(owner, "Linux Box")?, id_of(find(snap(owner), "things", "name", "Welcome"))) }
+        }
+        let count = CALL_WORKERS + 2
+        let slow = ["{\"tool\":\"note_files\",\"thing_id\":${quoted(note)},\"input\":{\"device\":\"Linux Box\"}}" for _ in 0..count]
+        let (best, said) = ask_meanwhile(app, owner, slow, [], .Some(device))?
+        assert (best[0] ?? SOON_NS) < SOON_NS
+        assert said.len() == count && !said.any({ r => r.status != 200 })
+    }
+}

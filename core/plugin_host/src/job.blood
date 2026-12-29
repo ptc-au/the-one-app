@@ -89,9 +89,9 @@ priv fn resume_vm(
     let out = match answer {
         .Ok(json) => {
             if !is_one_json(json) { fail HostError.invalid("the answer must be JSON") }
-            vm_settle(mut vm, call.id, false, "", json)
+            vm_run(mut vm, grant, mut host, |mut vm: PluginVm| -> ps.OutcomeData { vm_settle(mut vm, call.id, false, "", json) })
         },
-        .Err(e) => vm_settle(mut vm, call.id, true, error_name(e.kind), e.message),
+        .Err(e) => vm_run(mut vm, grant, mut host, |mut vm: PluginVm| -> ps.OutcomeData { vm_settle(mut vm, call.id, true, error_name(e.kind), e.message) }),
     }
     let ended = vm_drive(mut vm, move out, grant, scope, true, mut fx, mut logs, mut host)?
     job_step(vm, move ended)?

@@ -37,6 +37,8 @@ pub struct PsHost {
     priv depth: u64
     /// The refusal that ended the Thing's code that ran last, until the plugin that ran it goes on.
     priv refused: Option<HostError>
+    /// The Things whose own code runs now, once for each call.
+    priv busy: Vec<str>
 }
 
 /// An action hooks get to judge.
@@ -106,7 +108,7 @@ pub struct ToolResult {
 }
 
 pub fn PsHost.new() -> PsHost {
-    PsHost { registry: Registry.new(), plugins: [], problems: [], effects: Effects.new(), depth: 0, refused: .None }
+    PsHost { registry: Registry.new(), plugins: [], problems: [], effects: Effects.new(), depth: 0, refused: .None, busy: [] }
 }
 
 /// Loads and starts the plugins that `manifest.toml` in `root` lists, or every plugin in the folders of
@@ -318,10 +320,10 @@ pub fn PsHost.call_thing(mut host: PsHost, call: ThingCall) -> ToolResult needs 
 /// `asker` is the scope of whatever makes the call: Core, a plugin, or a connected Thing's code.
 priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, input_json: str) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !is_one_json(input_json) { fail HostError.invalid("the input of '${name}' must be JSON") }
-    let type_id = thing_type_of(asker, thing_id)?
+    let ThingHead { type_id, title } = thing_head(asker, thing_id)?
     let .Some(kind) = host.registry.thing(type_id) else { fail HostError.not_found("nothing here handles '${type_id}' Things") }
     // Every way to a Thing comes through here, also from the code of another Thing that an agent wrote.
-    if asker.caller.kind == .Agent && !asker.caller.is_approved && host.registry.call_sends_out(type_id, name, input_json) {
+    if asker.caller.kind == .Agent && !asker.caller.is_approved && host.registry.call_sends_out(type_id, title, name, input_json) {
         fail HostError.denied("'${name}' sends something to other people, so an agent has to call it as a tool of its own, and its person has to allow it")
     }
     let role = PluginStore.role_on(asker, thing_id)?

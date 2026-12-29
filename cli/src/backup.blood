@@ -1,31 +1,187 @@
 namespace one.cli
 
-/// Copies the databases in a server's data folder, which a server may be using. It doesn't open them as a store: that would
-/// migrate them, and a running server may need the version they have.
-fn back_up(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium, FileModes } fails { Failure } {
-    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
-    let names = [name.clone() for name in [one.core.store.DB_FILE, one.core.server.SERVER_DB_FILE] if is_there(std.path.join(data_dir, name))?]
-    if !has_word(names, one.core.store.DB_FILE) { fail Failure { message: "there is no ${one.core.store.DB_FILE} in ${data_dir}" } }
-    let usual = std.path.join(std.path.join(data_dir, one.core.store.BACKUPS_DIR), one.core.store.backup_stamp())
-    let out = full_path(a.get("out") ?? usual)?
-    // An older backup stays, and so does the server's own database when `--out` is its data folder.
-    for name in names { if is_there(std.path.join(out, name))? { fail Failure { message: "${out} already has a ${name}: choose another folder" } } }
-    // Only this user can read the copies, whatever folder they are in.
-    let _ = FileModes.umask(0o077)
-    make_private_dir(out)?
-    for name in names {
-        try { one.core.store.snapshot_file(std.path.join(data_dir, name), std.path.join(out, name))? } catch {
-            one.core.store.StoreError.Busy => fail Failure { message: "${name} is busy: try again" },
-            one.core.store.StoreError.Corrupt => fail Failure { message: "${name} is damaged, so it has no backup" },
-            e => fail Failure { message: "can't back up ${name} to ${out}: ${e}" },
-        }
-        // A copy has the mode of its source.
-        set_mode(std.path.join(out, name), 0o600)?
-    }
-    say("Backed up to ${out}")
-    for name in names { say("  ${name}: verified, integrity_check ok") }
+// `one backup` copies all of a server's data folder, and `one restore` in `restore.blood` puts such a copy back.
+
+/// What says that a folder is a backup, and what has to be in it. It's written last, so a backup that was cut off has none.
+priv const MANIFEST: str = "manifest.json"
+priv const BACKUP_FORMAT: u64 = 1
+/// A running server holds a lock on this file in its data folder.
+priv const SERVER_LOCK: str = "server.lock"
+
+/// What isn't in a backup, right inside the data folder: what the server makes again when it's gone, the profiles of test browsers, and
+/// older backups. A restore leaves these as they are.
+priv const LEFT_OUT: [str; 5] = ["blood-cache", "repo-cache", "browser-profiles", one.core.store.BACKUPS_DIR, SERVER_LOCK]
+
+@derive(std.Json)
+struct BackupFile {
+    /// From the data folder.
+    path: str,
+    bytes: u64,
+    sha256: str,
+    /// Whether it's a program or script.
+    is_executable: bool = false,
+    /// Whether it's a database, whose copy passed `PRAGMA integrity_check`.
+    is_database: bool = false,
 }
 
-priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+@derive(std.Json)
+struct Manifest {
+    format: u64,
+    created_at: str,
+    /// The One App that made it.
+    version: str,
+    commit: str,
+    /// Whether every copy was checked: databases with `PRAGMA integrity_check`, and all files by their SHA-256.
+    verified: bool,
+    database_count: u64,
+    file_count: u64,
+    total_bytes: u64,
+    /// Every folder, because git needs its empty ones too.
+    folders: Vec<str>,
+    files: Vec<BackupFile>,
+    left_out: Vec<str>,
+}
+
+/// The folders and files inside a folder, by their path from there, with parents before what's in them.
+struct Tree { folders: Vec<str>, files: Vec<str>, others: Vec<str> }
+
+/// Copies the data folder of a server, which may be running. It doesn't open the databases as a store: that would migrate them, and a
+/// running server may need the version they have.
+fn back_up(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
+    if !is_there(std.path.join(data_dir, one.core.store.DB_FILE))? { fail Failure { message: "there is no ${one.core.store.DB_FILE} in ${data_dir}" } }
+    let backups = std.path.join(data_dir, one.core.store.BACKUPS_DIR)
+    let out = full_path(a.get("out") ?? std.path.join(backups, one.core.store.backup_stamp()))?
+    if is_there(out)? && !(std.sys.Fs.list(out) ?? fail Failure { message: "${out} isn't a folder" }).is_empty() { fail Failure { message: "${out} already has something in it: choose another folder" } }
+    if is_inside(out, data_dir) && !is_inside(out, backups) { fail Failure { message: "${out} is inside the data folder, so the backup would hold itself: choose another folder" } }
+    // Only this user can read the copies, whatever folder they are in.
+    let _ = FileModes.umask(0o077)
+    // It gets its name once it's whole.
+    let unfinished = "${out}.${one.core.crypto.random_hex(4)}.unfinished"
+    make_private_dir(unfinished)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(unfinished) }
+    let m = copy_data(data_dir, unfinished)?
+    try {
+        std.sys.Fs.write_durable(std.path.join(unfinished, MANIFEST), std.bytes.of_str(std.json.encode<Manifest>(m)), .Stable)?
+        // This also replaces an empty folder.
+        std.sys.Fs.rename(unfinished, out)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(out) ?? "/"))?
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't write ${out}" } }
+    say("Backed up to ${out}")
+    say("  ${m.database_count} databases: verified, integrity_check ok")
+    say("  ${m.file_count - m.database_count} other files, ${m.total_bytes / 1024} KB in all")
+    if !m.left_out.is_empty() { say("  Left out: ${std.text.join(m.left_out, ", ")}") }
+    say("It holds the server's keys, so keep it as private as the server.")
+}
+
+/// Copies everything but `LEFT_OUT` from `data_dir` to `to`, and checks the copies.
+priv fn copy_data(data_dir: str, to: str) -> Manifest needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let left_out = [name.clone() for name in LEFT_OUT if name != SERVER_LOCK && name != one.core.store.BACKUPS_DIR && is_there(std.path.join(data_dir, name))?]
+    let tree = read_tree(data_dir, LEFT_OUT.to_vec())?
+    for path in tree.others { left_out.push(path.clone()) }
+    for dir in tree.folders { make_private_dir(std.path.join(to, dir))? }
+    let databases = [path.clone() for path in tree.files if is_database(std.path.join(data_dir, path))?]
+    let files: Vec<BackupFile> = []
+    // Databases first, so that no row in them names a file that was only made after the files were copied.
+    for path in databases {
+        let (from, copy) = (std.path.join(data_dir, path), std.path.join(to, path))
+        try { one.core.store.snapshot_file(from, copy)? } catch {
+            // Gone since the list was made, as when a Plugin is taken out.
+            one.core.store.StoreError.NotFound if path != one.core.store.DB_FILE => continue,
+            one.core.store.StoreError.Busy => fail Failure { message: "${path} is busy: try again" },
+            one.core.store.StoreError.Corrupt | one.core.store.StoreError.Database { cause: bsqlite.Error.Truncated } => fail Failure { message: "${path} is damaged, so there is no backup" },
+            e => fail Failure { message: "can't back up ${path}: ${e}" },
+        }
+        files.push(BackupFile { is_database: true, ..look_at(to, path)? })
+    }
+    let known: Map<str, bool> = Map.new()
+    for path in databases { known.insert(path.clone(), true) }
+    for path in tree.files {
+        // What a database's log and journal hold is in its copy already.
+        if known.contains(path) || ["-wal", "-shm", "-journal"].any({ end => path.ends_with(end) && known.contains(path[0..path.len() - end.len()]) }) { continue }
+        try { let _ = std.sys.Fs.copy_file(std.path.join(data_dir, path), std.path.join(to, path))? } catch {
+            std.sys.IoError { kind, .. } => { if kind == .NotFound { continue }; fail Failure { message: "can't copy ${path}: ${kind.message()}" } },
+        }
+        files.push(look_at(to, path)?)
+    }
+    let total: u64 = 0
+    for f in files { total += f.bytes }
+    Manifest {
+        format: BACKUP_FORMAT, created_at: one.core.store.backup_stamp(), version: one.core.server.VERSION, commit: one.core.server.own_commit(), verified: true,
+        database_count: [true for f in files if f.is_database].len(), file_count: files.len(), total_bytes: total, folders: tree.folders.clone(), files, left_out,
+    }
+}
+
+/// A copy in a backup as its manifest has it. This makes it private too, because a copy has the mode of its source.
+priv fn look_at(dir: str, path: str) -> BackupFile needs { std.sys.Fs, FileModes } fails { Failure } {
+    let full = std.path.join(dir, path)
+    let st = std.sys.Fs.stat(full) ?? fail Failure { message: "can't read ${full}" }
+    let is_executable = st.mode & 0o100 != 0
+    set_mode(full, if is_executable { 0o700 } else { 0o600 })?
+    BackupFile { path: path.clone(), bytes: st.len, sha256: hash_file(full)?, is_executable }
+}
+
+/// Everything inside `dir` but what's right inside it and called one of `skipped`. In a git repo the branches come before the commits, so
+/// that no copied branch names a commit that isn't in the copy.
+fn read_tree(dir: str, skipped: Vec<str>) -> Tree needs { std.sys.Fs } fails { Failure } {
+    let out = Tree { folders: [], files: [], others: [] }
+    read_into(dir, "", skipped, mut out)?
+    out
+}
+
+priv fn read_into(dir: str, at: str, skipped: Vec<str>, mut out: Tree) needs { std.sys.Fs } fails { Failure } {
+    let entries = std.sys.Fs.list(std.path.join(dir, at)) catch { std.sys.IoError { kind, .. } =>
+        // A folder can go while a server runs, but not the first one.
+        if kind == .NotFound && !at.is_empty() { return } else { fail Failure { message: "can't read ${std.path.join(dir, at)}" } }
+    }
+    let in_order: Vec<std.sys.DirEntry> = [e.clone() for e in entries if e.name == "refs"]
+    for e in entries { if !["refs", "objects", "pack"].any({ n => n == e.name }) { in_order.push(e.clone()) } }
+    for e in entries { if e.name == "objects" || e.name == "pack" { in_order.push(e.clone()) } }
+    for e in in_order {
+        if at.is_empty() && has_word(skipped, e.name) { continue }
+        let path = if at.is_empty() { e.name.clone() } else { "${at}/${e.name}" }
+        match e.kind {
+            .Dir => { out.folders.push(path.clone()); read_into(dir, path, skipped, mut out)? },
+            .File => out.files.push(path),
+            // A link or a socket.
+            _ => out.others.push(path),
+        }
+    }
+}
+
+/// Whether a file is an SQLite database, or is called one. An empty one has nothing to check.
+priv fn is_database(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    let start = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 16, mut start)?
+    } catch { std.sys.IoError { kind, .. } => if kind == .NotFound { return false } else { fail Failure { message: "can't read ${path}" } } }
+    std.text.from_utf8_lossy(start.view_of()) == "SQLite format 3\0" || (path.ends_with(".sqlite") && !start.is_empty())
+}
+
+/// The SHA-256 of a file, as hex.
+fn hash_file(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let hash = std.crypto.Sha256.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let part = std.bytes.Bytes.new()
+        let at: u64 = 0
+        loop {
+            part.clear()
+            let n = std.sys.Fs.read_at(fd, at, 1_048_576, mut part)?
+            if n == 0 { break }
+            hash.update(part.view_of())
+            at += n
+        }
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't read ${path}" } }
+    one.core.crypto.to_hex(hash.finish())
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } fails { Failure } {
     std.sys.Fs.exists(path) ?? fail Failure { message: "can't read ${path}" }
 }
+
+/// Whether `path` is `dir` or inside it. Both are whole paths.
+fn is_inside(path: str, dir: str) -> bool { path == dir || path.starts_with("${dir}/") }

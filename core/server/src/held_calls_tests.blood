@@ -13,9 +13,10 @@ priv fn say_yes_or_no(token: str, thread: str, request: str, allow: bool) -> Rep
 test "the names of tools that send something to other people" {
     for name in ["send", "gmail_send", "imessage_send", "send_email", "send_message", "gmail_send_message", "Send-Email", "sendEmail", "send_draft", "whatsapp_send_text", "send_slack_message", "gmailSend", "sendiMessage", "SEND_SMS", "mail.send", "reply", "reply_all", "gmail_reply", "replyToThread", "forward", "forward_email", "post_message", "chat.postMessage",
         "email", "email_team", "post", "post_to_slack", "slack_post", "create_post", "create_message", "create_comment", "comments_add", "messages_create", "conversations_add_message", "publish", "publish_draft", "share", "share_file", "invite", "invite_user", "notify", "notify_team", "sms", "broadcast", "tweet", "whatsapp", "deliver", "mailto",
-        "send_to_channel", "send_notification", "send_invoice", "send_letter", "send_email_v2", "send_to_xero", "sendPayslip2", "search_and_share", "send_claim", "send_strategy_form", "send_fix"] { assert one.core.plugin_host.sends_out(name) }
+        "send_to_channel", "send_notification", "send_invoice", "send_letter", "send_email_v2", "send_to_xero", "sendPayslip2", "search_and_share", "send_claim", "send_strategy_form", "send_fix",
+        "agent_board_send_email", "agent_board_email", "agent_board_post_to_slack", "agent_board_share", "agent_boards_post", "my_agent_board_post", "agent_board_reply_all"] { assert one.core.plugin_host.sends_out(name) }
     for name in ["send_back", "sender", "draft", "list", "resend_count", "unsend", "", "replies", "draft_reply", "list_posts", "forwarded_count", "read_messages",
-        "reply_count", "port_forward", "forward_port", "agent_board_reply", "agent_board_post", "get_post", "read_email", "email_search", "draft_email", "email_draft", "sms_list", "whatsapp_read", "imessage_chats", "imessage_messages", "imessage_search", "contacts_create", "calendar_events", "create_event", "add_task", "update_receipt", "calendar_create", "shares", "postcode", "submit", "draft_in_gmail", "draft_strategy_form"] { assert !one.core.plugin_host.sends_out(name) }
+        "reply_count", "port_forward", "forward_port", "agent_board_reply", "agent_board_post", "agent-board_reply", "agent-board_post", "agent_board_react", "agent-board_read", "get_post", "read_email", "email_search", "draft_email", "email_draft", "sms_list", "whatsapp_read", "imessage_chats", "imessage_messages", "imessage_search", "contacts_create", "calendar_events", "create_event", "add_task", "update_receipt", "calendar_create", "shares", "postcode", "submit", "draft_in_gmail", "draft_strategy_form"] { assert !one.core.plugin_host.sends_out(name) }
 }
 
 test "what a person reads of a held call has all of it, and no text passes for a field" {
@@ -302,4 +303,85 @@ priv fn mail_of(port: u16, owner: str, d: TestDevice) -> Vec<std.json.Value> nee
 /// What waits for the person in a thread, from a running server.
 priv fn asked_over(port: u16, owner: str, thread: str) -> Vec<std.json.Value> needs { std.sys.Net } {
     list_in(find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", thread), "approvals")
+}
+
+/// A board with `post`, `reply` and a tool that sends email.
+priv const BOARD_SERVICE: str = "export function tools() { return ['post', 'reply', 'send_email'].map((name) => ({ name, description: 'x' })); }\nexport function post(input) { return { posted: input.text }; }\nexport function reply(input) { return { replied: input.text }; }\nexport function send_email() { return { sent: true }; }\n"
+
+test "agents post and reply on their board without asking, and anything else that sends still waits" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let me = id_of(act(owner, "workspace.new", "", "\"name\":\"Me\",\"private\":true").json)
+                let chat = id_of(act(owner, "thread.new", me, "\"title\":\"Mine\"").json)
+                let agent = agent_in(owner, chat)
+                let _ = service_in(owner, me, "Agent Board", BOARD_SERVICE)
+                let slack = service_in(owner, chat, "Slack", BOARD_SERVICE)
+
+                let listed = list_in(mcp_call(agent, "tools/list", "{}"), "tools")
+                assert [text_or(t, "name", "") for t in listed if text_or(t, "name", "").starts_with("agent_board_") && raw_at(t, "annotations", "").contains("destructiveHint")] == ["agent_board_send_email"]
+                assert mcp_tool(agent, "agent_board_post", "{\"text\":\"done\"}").contains("\"posted\":\"done\"")
+                assert mcp_tool(agent, "agent_board_reply", "{\"text\":\"ok\"}").contains("\"replied\":\"ok\"")
+                assert asked_in(owner, chat).is_empty()
+
+                assert mcp_tool(agent, "agent_board_send_email", "{}").contains("Nothing was sent yet")
+                // It isn't only about the board when the input says who else to tell.
+                assert mcp_tool(agent, "agent_board_post", "{\"text\":\"done\",\"notify\":[\"sam@example.com\"]}").contains("Nothing was sent yet")
+                for tool in ["slack_post", "slack_reply"] { assert mcp_tool(agent, tool, "{\"text\":\"hi\"}").contains("Nothing was sent yet") }
+                assert asked_in(owner, chat).len() == 4
+
+                // Nor can the agent make another service pass for the board, not even one in its own thread.
+                assert mcp_tool(agent, "thing_update", "{\"id\":${quoted(slack)},\"name\":\"Agent Board\"}").contains("only a person can rename this")
+                assert act(agent, "thing.rename", slack, "\"title\":\"Agent Board\"").status != 200
+                assert find(snap(owner), "things", "id", slack).encode().contains("Slack")
+            }
+        }
+    }
+}
+
+test "the thread for a person's own agents is only made once one of them has to ask something" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let home = id_of(find(snap(owner), "workspaces", "name", "Kim"))
+                let gmail = service_in(owner, home, "Gmail", MAIL_SERVICE)
+                let before = snap(owner)
+                let threads = list_in(before, "threads").len()
+
+                assert !mcp_call(owner, "initialize", "{\"protocolVersion\":\"2025-06-18\"}").encode().contains("error")
+                assert post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202
+                let first = [text_or(t, "name", "") for t in list_in(mcp_call(owner, "tools/list", "{}"), "tools")]
+                assert first.contains("gmail_send") && first.contains("file_write")
+                let _ = mcp_call(owner, "resources/list", "{}")
+                assert raw_at(snap(owner), "rev", "") == raw_at(before, "rev", "")
+
+                // Calls that send nothing don't need it either. It can do as much as from a thread there, and no more.
+                assert mcp_tool(owner, "thing_get", "{\"id\":${quoted(gmail)}}").contains("Gmail")
+                assert mcp_tool(owner, "gmail_list", "{}").contains("\"ran\":\"list\"")
+                for id in [home.clone(), gmail.clone()] { assert mcp_call(owner, "tools/call", "{\"name\":\"thing_update\",\"arguments\":{\"id\":${quoted(id)},\"name\":\"Mine now\"}}").encode().contains("\"isError\":true") }
+                assert !snap(owner).encode().contains("Mine now")
+                assert list_in(snap(owner), "threads").len() == threads
+
+                assert mcp_tool(owner, "gmail_send", "{\"to\":\"sam@example.com\"}").contains("Nothing was sent yet")
+                let made = [id_of(t) for t in list_in(snap(owner), "threads") if text_or(t, "title", "") == "Connected agents"]
+                assert made.len() == 1 && asked_in(owner, made[0]).len() == 1 && sent_by(owner, gmail) == 0
+                assert mcp_call(owner, "tools/call", "{\"name\":\"secret_request\",\"arguments\":{\"label\":\"Token\",\"allow\":[{\"host\":\"api.example.com\"}]}}").encode().contains("\"isError\":false")
+                assert list_in(snap(owner), "threads").len() == threads + 1
+                let later = [text_or(t, "name", "") for t in list_in(mcp_call(owner, "tools/list", "{}"), "tools")]
+                // A client reads the list only once, so it's the same without the thread.
+                assert first == later
+                assert say_yes_or_no(owner, made[0], text_or(asked_in(owner, made[0])[0], "id", ""), true).status == 200 && sent_by(owner, gmail) == 1
+            }
+        }
+    }
 }

@@ -161,6 +161,7 @@ pub fn Core.home_permissions(mut c: Core, caller: one.core.world.Caller, shape: 
 /// The workspace an agent's thread is in, or `""`.
 priv fn Core.home_of_agent(mut c: Core, caller: one.core.world.Caller) -> str needs { std.sys.Fs } fails { Fault } {
     let .Agent { thread_id, .. } = caller else { return "" }
+    if (try thread_id.strip_prefix(one.core.world.NEW_THREAD_IN)) is .Ok(home) { return home.clone() }
     match c.node(thread_id)? { .Some(thread) => thread.parent_id.clone() ?? "", .None => "" }
 }
 
@@ -493,6 +494,8 @@ pub fn Core.store_config(
 
 pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: str) needs { Base } fails { Fault } {
     let name = clean_name(title)?
+    // What a service's tools may do goes by its name too; see `one.core.plugin_host.full_name`.
+    if caller is .Agent { .. } && c.shape_of(n.type_id).is_for_people { fail forbidden("only a person can rename this, because its code can send things to other people") }
     if n.type_id == one.core.store.DEVICE { c.need_free_name(name, n.id)? }
     try {
         if n.is_workspace {

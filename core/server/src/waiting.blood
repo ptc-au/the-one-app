@@ -151,6 +151,36 @@ priv layer WaitingLane(polls: LongPolls): http.WorkerLane needs { Base, http.Wor
     }
 }
 
+/// Sends the requests that `runs_code` to the pool `calls`, and leaves the others to the lane around this one.
+priv layer CallsLane(calls: http.WorkerPool): http.WorkerLane needs { http.WorkerLane, http.SseHub } {
+    fn is_active() -> bool { http.WorkerLane.is_active() }
+    fn is_closed() -> bool { http.WorkerLane.is_closed() }
+    fn max_response_bytes() -> u64 { http.WorkerLane.max_response_bytes() }
+    fn in_flight() -> u64 { http.WorkerLane.in_flight() + calls.in_flight() }
+
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        let is_claimed = provide { http.WorkerLane.FromPool(calls) } { http.WorkerLane.claim_reactor(reactor_id, wake.share()) }
+        http.WorkerLane.claim_reactor(reactor_id, move wake) && is_claimed
+    }
+
+    fn release_reactor(reactor_id: u64) {
+        provide { http.WorkerLane.FromPool(calls) } { http.WorkerLane.release_reactor(reactor_id) }
+        http.WorkerLane.release_reactor(reactor_id)
+    }
+
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        if runs_code(ROUTES[meta.route_id.to_u64()]) {
+            return provide { http.WorkerLane.FromPool(calls) } { http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) }
+        }
+        http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+    }
+
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let called = provide { http.WorkerLane.FromPool(calls) } { http.WorkerLane.drain_into(reactor_id, mut out) }
+        called + http.WorkerLane.drain_into(reactor_id, mut out)
+    }
+}
+
 /// Forgets the waiting request of someone who hung up, or a device's envelopes would go to nobody.
 priv layer WaitingExchange(polls: LongPolls): http.Exchange needs { http.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }

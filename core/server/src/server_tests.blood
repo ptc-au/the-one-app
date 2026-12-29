@@ -20,7 +20,7 @@ test "the first start makes the key, the owner's token, the workspaces and the T
             provide { Routes(move app.core.share()) } {
                 let health = get("/health", "")
                 assert health.status == 200
-                assert health.text == "{\"ok\":true,\"version\":\"2.0.0\"}"
+                assert health.text == "{\"ok\":true,\"version\":\"2.0.0\",\"commit\":\"unknown\"}"
                 let snap = get("/api/shell/snapshot", token)
                 assert snap.status == 200
                 let names = [text_or(w, "name", "") for w in list_in(snap.json, "workspaces")]
@@ -3180,6 +3180,32 @@ test "signed skills and instructions kept in data_json show their text in the sh
                 let mv = toml.parse(md_toml)?
                 let m_text = if mv.get("signed") is .Some(s) && s.get("payload") is .Some(p) { p.get_str("text") ?? "" } else { "" }
                 assert m_text == "Always verify."
+            }
+        }
+    }
+}
+
+test "the commit comes from ONE_COMMIT or a file by the program, and /health says it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium, one.core.wasm_host.Wasm } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        std.sys.Fs.make_dir_all("${root}/release/bin")?
+        let program = "${root}/release/bin/one-v2"
+        assert built_from("", program) == "unknown" && built_from("", "") == "unknown"
+        std.sys.Fs.write("${root}/release/COMMIT", std.bytes.of_str("\n0846718261\n"))?
+        assert built_from("", program) == "0846718261" && built_from(" abc \n", program) == "abc"
+        std.sys.Fs.write("${root}/release/bin/VERSION", std.bytes.of_str("2.0.1 def\nmore"))?
+        assert built_from("", program) == "2.0.1 def"
+
+        let app = start_test_server(root)?
+        defer AppServer.close(move app)
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                assert text_or(get("/health", "").json, "commit", "") == "unknown"
+                app.with_core(|mut c: Core| { c.memory.commit = "0846718261" })
+                let health = get("/health", "")
+                assert health.status == 200 && health.text == "{\"ok\":true,\"version\":\"2.0.0\",\"commit\":\"0846718261\"}"
             }
         }
     }

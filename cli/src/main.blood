@@ -55,9 +55,13 @@ Accounts
   one chrome-host                   What Chrome runs for the extension, on stdin and stdout
 
 Backups
-  one backup                        Copy a server's databases, also while it runs, and check the copies
+  one backup                        Copy all of a server's data, also while it runs, and check the copies: databases,
+                                    keys, files, Plugin data and repos
       --data-dir DIR                The server's data folder
       --out DIR                     Where to, instead of backups/<time> in the data folder
+  one restore --from DIR            Check a backup, then put it in place of a server's data. Stop the server first
+      --data-dir DIR                The server's data folder
+      --force                       Also when there is data already. That is moved to backups/pre-restore-<time>
 
 Moving
   one move-to-repos                 Put your AGENTS.md, skills, links, services and widgets in a git repo of your own, and add the
@@ -137,6 +141,7 @@ priv fn commands() -> Vec<Command> {
         Command { name: "thread answer", most: 3, values: "device-dir" },
         Command { name: "mcp" },
         Command { name: "backup", values: "data-dir out" },
+        Command { name: "restore", values: "from data-dir", switches: "force" },
         Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
         Command { name: "chrome-install", values: "data-dir extension-id" },
@@ -185,6 +190,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
         },
         "device sign-helpers" => return sign_own_helpers(a)?,
         "backup" => return back_up(a)?,
+        "restore" => return restore(a)?,
         "chrome-install" => return chrome_install(a)?,
         _ => if name == "device" { a.check_device_server()? },
     }
@@ -269,7 +275,7 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
     let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
     keep_server_private(data_dir)?
     let cfg = one.core.server.ServerConfig {
-        host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir
+        host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir: data_dir.clone()
         plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: if a.get("things") is .Some(dir) { full_path(dir)? } else { "" }
         oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? "", allow_public: a.has("allow-public")
     }
@@ -278,7 +284,7 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
         provide { http.Client.Reactor(one.core.server.PUBLIC_ICONS) } { provide { one.core.server.IconSite.Live } {
             // Plugins' own requests go out through this one, which only takes https to public addresses.
             provide { http.ClientFetch(http.ClientFetchConfig {}) } {
-                try { one.core.server.serve(cfg)? } catch { one.core.server.StartError { message } => fail Failure { message } }
+                with_server_lock<()>(data_dir, || { try { one.core.server.serve(cfg)? } catch { one.core.server.StartError { message } => fail Failure { message } } })?
             }
         } }
     } }

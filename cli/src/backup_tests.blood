@@ -25,7 +25,7 @@ test "a backup of a running server opens cleanly, keeps its version and never re
         let usual = std.sys.Fs.list("${data}/backups")?
         assert usual.len() == 1
         for dir in ["${root}/copy", "${data}/backups/${usual[0].name}"] {
-            assert std.sys.Fs.list(dir)?.len() == 2 && mode_of(dir)? == 0o700
+            assert mode_of(dir)? == 0o700 && check_backup(dir)?.database_count == 2
             for name in ["one.sqlite", "server.sqlite"] {
                 assert mode_of("${dir}/${name}")? == 0o600
                 let copy = bsqlite.Database.open("${dir}/${name}")?
@@ -40,10 +40,210 @@ test "a backup of a running server opens cleanly, keeps its version and never re
         // Neither an older backup nor the server's own database.
         for out in ["${root}/copy", data.clone()] {
             let again = try back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", out.clone()])?)
-            assert again is .Err(Failure { message }) && message.contains("already has")
+            assert again is .Err(Failure { message }) && message.contains("already has something in it")
         }
         let none = try back_up(parse_command("backup", ["--data-dir", "${root}/things"])?)
         assert none is .Err(Failure { message }) && message.contains("no one.sqlite")
         assert !std.sys.Fs.exists("${root}/things/backups")?
+    }
+}
+
+/// What a server keeps outside its two databases: a Plugin's database with rows still in its log, its files, blobs, keys, and a git repo.
+priv const FILL: str = "set -e
+cd data
+mkdir -p plugin-data/notes/files plugin-data/notes/empty blobs/ab things repos/ptc
+printf 'a picture\\0\\377' > plugin-data/notes/files/a.png
+printf 'blob one' > blobs/ab/abc123
+printf '#!/bin/sh\\n' > things/run.sh
+chmod 755 things/run.sh
+chmod 644 pin.key
+git init -q --bare -b main repos/ptc/app.git
+git init -q -b main ../work
+cd ../work
+echo hello > a.txt
+git add a.txt
+git -c user.name=Kim -c user.email=kim@example.com commit -qm First
+git push -q ../data/repos/ptc/app.git main
+"
+
+/// Every file but databases, with its hash and mode.
+priv fn shape_of(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let run = std.sys.Process.run(std.sys.Command {
+        program: "/bin/sh", args: ["-c", "find . -mindepth 1 \\( -path ./backups -o -path ./server.lock -o -path './blood-cache' -o -path './repo-cache' \\) -prune -o -type d -printf '%p/\\n' -o -type f ! -name '*.sqlite*' ! -name manifest.json -printf '%p %m ' -exec sha256sum '{}' ';' | sort"],
+        cwd: dir.clone(), stdout: .Capture, stderr: .Null, timeout_ns: 30_000_000_000,
+    })?
+    run.stdout.clone()
+}
+
+/// The one text a query gives, from the database at `path`.
+priv fn text_in(path: str, sql: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    first_text(mut db, sql)?
+}
+
+priv fn change(path: str, sql: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec(sql)?
+}
+
+priv fn restore_from(from: str, data: str, is_forced: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let line: Vec<str> = ["--from", from.clone(), "--data-dir", data.clone()]
+    if is_forced { line.push("--force") }
+    restore(parse_command("restore", line)?)?
+}
+
+/// What `restore` refuses with, or `""`.
+priv fn why_not(from: str, data: str, is_forced: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium, FileModes } {
+    match try restore_from(from, data, is_forced) { .Ok(_) => "", .Err(Failure { message }) => message.clone() }
+}
+
+test "a backup of a running server restores all of it, over changed data and after a wipe" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let before = FileModes.umask(0o022)
+        defer { let _ = FileModes.umask(before) }
+        let (root, data, copy) = (tmp.path(), "${tmp.path()}/data", "${tmp.path()}/copy")
+        let notes = "${data}/plugin-data/notes/data.sqlite"
+        let (users, passkeys) = ("", "")
+        {
+            let app = start_server(root)?
+            defer one.core.server.AppServer.close(move app)
+            sh(root, FILL)?
+            let live = bsqlite.Database.open_rw(notes)?
+            defer bsqlite.Database.close(move live)
+            let _ = live.query("PRAGMA journal_mode = WAL")?
+            let _ = live.exec("CREATE TABLE notes(text TEXT)")?
+            let _ = live.exec("INSERT INTO notes VALUES('first')")?
+            users = text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")?
+            passkeys = text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")?
+            assert !users.is_empty() && std.sys.Fs.exists("${notes}-wal")?
+
+            // Both while the server and the Plugin have their databases open.
+            back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", copy.clone()])?)?
+            let m = check_backup(copy)?
+            assert m.verified && m.version == one.core.server.VERSION && !m.commit.is_empty() && m.database_count == 3 && m.file_count == m.files.len()
+            for name in ["pin.key", "vault.key", "server.key", "owner.token", "blobs/ab/abc123", "plugin-data/notes/files/a.png", "plugin-data/notes/data.sqlite", "repos/ptc/app.git/HEAD"] {
+                assert m.files.any({ f => f.path == name }) && mode_of("${copy}/${name}")? == 0o600
+            }
+            assert !m.files.any({ f => f.path.ends_with("-wal") || f.path.ends_with("-shm") || f.path == SERVER_LOCK })
+            // Nothing half-made stays, and nothing changed in the data.
+            assert !std.sys.Fs.list(root)?.any({ e => e.name.contains(".unfinished") }) && text_in(notes, "SELECT text FROM notes")? == "first"
+
+            // Not while the server has its database open, not even with `--force`.
+            assert why_not(copy, data, true).contains("stop it first")
+        }
+        sh(root, "chmod -R u+w,go= data")?
+        let files = shape_of(data)?
+        assert files.contains("empty/") && files.contains("run.sh 700")
+
+        // Everything changes, and then there is a newer note that only the old data has.
+        change("${data}/one.sqlite", "DELETE FROM users")?
+        change("${data}/server.sqlite", "DROP TABLE passkeys")?
+        change(notes, "INSERT INTO notes VALUES('second')")?
+        sh(root, "cd data; echo other > pin.key; rm -r vault.key blobs repos/ptc/app.git/refs; echo x > plugin-data/notes/files/new.txt; mkdir -p backups/older repo-cache; echo kept > backups/older/a")?
+        assert why_not(copy, data, false).contains("--force") && std.sys.Fs.read_text("${data}/pin.key")? == "other\n"
+
+        restore_from(copy, data, true)?
+        assert shape_of(data)? == files
+        assert text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users && text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")? == passkeys
+        assert text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
+        for name in ["pin.key", "vault.key", "server.key", "owner.token", "one.sqlite", "server.sqlite"] { assert mode_of("${data}/${name}")? == 0o600 }
+        sh(root, "git -C data/repos/ptc/app.git fsck --strict && test \"$(git -C data/repos/ptc/app.git show main:a.txt)\" = hello")?
+        // The old data is still there, and so are older backups.
+        let kept = [e.name.clone() for e in std.sys.Fs.list("${data}/backups")? if e.name.starts_with("pre-restore-")]
+        assert kept.len() == 1 && std.sys.Fs.read_text("${data}/backups/${kept[0]}/pin.key")? == "other\n" && std.sys.Fs.read_text("${data}/backups/older/a")? == "kept\n"
+        assert text_in("${data}/backups/${kept[0]}/plugin-data/notes/data.sqlite", "SELECT group_concat(text) FROM notes")? == "first,second"
+        assert !std.sys.Fs.list("${data}/backups")?.any({ e => e.name.starts_with("restoring-") })
+
+        // Everything is gone. Then a server starts on what came back, for the same people.
+        sh(root, "rm -rf data")?
+        restore_from(copy, data, false)?
+        assert shape_of(data)? == files && mode_of(data)? == 0o700 && text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
+        sh(root, "rm -r plugins things")?
+        let again = start_server(root)?
+        defer one.core.server.AppServer.close(move again)
+        assert text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users
+    }
+}
+
+test "a restore changes nothing when the backup isn't right or a server runs" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let before = FileModes.umask(0o022)
+        defer { let _ = FileModes.umask(before) }
+        let (root, data, copy) = (tmp.path(), "${tmp.path()}/data", "${tmp.path()}/copy")
+        make_private_dir(data)?
+        for name in ["one.sqlite", "server.sqlite"] {
+            let db = bsqlite.Database.open_rw("${data}/${name}")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE t(x TEXT)")?
+            let _ = db.exec("INSERT INTO t VALUES('${name}')")?
+        }
+        sh(root, "echo pin > data/pin.key")?
+        back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", copy.clone()])?)?
+
+        // Each of these is done to a fresh copy of the backup.
+        for (harm, why) in [
+            ("rm manifest.json", "isn't a whole backup"),
+            ("echo '{' > manifest.json", "is damaged"),
+            ("sed -i 's/\"format\":1/\"format\":9/' manifest.json", "format 9"),
+            ("rm pin.key", "is missing"),
+            ("echo PIN > pin.key", "isn't what was saved"),
+            ("rm pin.key; ln -s /etc/hostname pin.key", "pin.key"),
+            ("sed -i 's/\"pin.key\"/\"..\\/pin.key\"/' manifest.json", "can't be right"),
+            ("sed -i 's/\"pin.key\"/\"backups\\/pin.key\"/' manifest.json", "can't be right"),
+            ("old=$(sha256sum server.sqlite | cut -c1-64); printf garbage | dd of=server.sqlite conv=notrunc status=none; new=$(sha256sum server.sqlite | cut -c1-64); sed -i \"s/$$old/$$new/\" manifest.json", "server.sqlite in the backup is damaged"),
+        ] {
+            sh(root, "rm -rf bad; cp -a copy bad; cd bad; ${harm}")?
+            for (target, is_forced) in [(data.clone(), true), ("${root}/new", false)] {
+                let said = why_not("${root}/bad", target, is_forced)
+                assert said.contains(why)
+            }
+            assert !std.sys.Fs.exists("${root}/new")? && !std.sys.Fs.exists("${data}/backups")? && std.sys.Fs.read_text("${data}/pin.key")? == "pin\n"
+        }
+        assert why_not("${root}/nowhere", data, false).contains("isn't a whole backup")
+
+        // A server that runs has the lock, and one can't start during a restore.
+        let refused = with_server_lock<str>(data, || -> str { why_not(copy, data, true) })?
+        assert refused.contains("stop it first")
+        assert (try with_server_lock<str>(data, || -> str { "free" })) is .Ok("free")
+        // One from before the lock only has its database open.
+        {
+            let db = bsqlite.Database.open_rw("${data}/one.sqlite")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.query("SELECT x FROM t")?
+            assert !std.os.linux() || why_not(copy, data, true).contains("stop it first")
+        }
+        restore_from(copy, data, true)?
+    }
+}
+
+test "a backup that can't be whole leaves nothing behind" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, one.core.wasm_host.Wasm, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let before = FileModes.umask(0o022)
+        defer { let _ = FileModes.umask(before) }
+        let (root, data) = (tmp.path(), "${tmp.path()}/data")
+        make_private_dir(data)?
+        change("${data}/one.sqlite", "CREATE TABLE t(x TEXT)")?
+        let inside = try back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", "${data}/blobs/copy"])?)
+        assert inside is .Err(Failure { message }) && message.contains("inside the data folder")
+        sh(root, "mkdir -p data/plugin-data/notes; printf garbage > data/plugin-data/notes/data.sqlite; ln -s /etc/hostname data/link")?
+        let damaged = try back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", "${root}/copy"])?)
+        assert damaged is .Err(Failure { message }) && message.contains("plugin-data/notes/data.sqlite is damaged")
+        assert std.sys.Fs.list(root)?.len() == 1 && !std.sys.Fs.exists("${data}/blobs")?
+
+        // A link isn't followed, and the manifest says that it's left out.
+        sh(root, "rm data/plugin-data/notes/data.sqlite")?
+        back_up(parse_command("backup", ["--data-dir", data.clone(), "--out", "${root}/copy"])?)?
+        assert check_backup("${root}/copy")?.left_out == ["link"] && !std.sys.Fs.exists("${root}/copy/link")?
     }
 }

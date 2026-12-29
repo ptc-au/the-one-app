@@ -82,6 +82,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
     let added: Vec<CatalogTool> = []
     // What an agent may do beyond its role, as `<type>/<permission>`.
     let let_in: Vec<str> = []
+    let has_no_thread = if caller is .Agent { thread_id, .. } { thread_id.starts_with(one.core.world.NEW_THREAD_IN) } else { false }
     let registry = app.with_core(|mut c: Core| -> one.core.plugin_host.Registry {
         for n in c.visible(caller)? {
             let role = c.role(caller, n.id)?
@@ -94,7 +95,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
                 let schema = match try std.json.Value.parse(cell(r, 2)) { .Ok(v) if one.core.plugin_host.schema_problem(v) is .None => cell(r, 2), _ => "{\"type\":\"object\"}" }
                 added.push(CatalogTool {
                     name: tool_name(slug(n.title.strip_suffix(SERVICE_ENDING) ?? n.title).replace("-", "_"), cell(r, 0), ""), description: cell(r, 1), input_schema_json: schema, thing_id: n.id.clone(), own_name: cell(r, 0),
-                    needs_approval: one.core.plugin_host.sends_out(cell(r, 0)),
+                    needs_approval: one.core.plugin_host.sends_out(one.core.plugin_host.full_name(n.title, cell(r, 0))),
                 })
             }
         }
@@ -103,6 +104,8 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
         let may_add = best.lookup(PLAIN_WORKSPACE) ?? .None
         for t in c.memory.loaded.registry.things {
             let shape = c.shape_of(t.type_id)
+            // An agent whose thread isn't made yet can do in it what an editor can, as soon as it's there.
+            if has_no_thread && c.runs_agents(t.type_id) && (best.lookup(t.type_id) ?? .None) < .Editor { best.insert(t.type_id.clone(), .Editor) }
             if shape.is_workspace || !is_for_agents(shape) { continue }
             if may_add > (best.lookup(t.type_id) ?? .None) { best.insert(t.type_id.clone(), may_add) }
             for p in c.home_permissions(caller, shape)? { if !let_in.contains("${t.type_id}/${p}") { let_in.push("${t.type_id}/${p}") } }
@@ -115,7 +118,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
         if role == .None || !may { continue }
         out.push(CatalogTool {
             name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
-            needs_approval: !t.thing_type.is_empty() && registry.call_sends_out(t.thing_type, t.name, "{}"),
+            needs_approval: !t.thing_type.is_empty() && registry.call_sends_out(t.thing_type, "", t.name, "{}"),
         })
     }
     for t in plugin_tools(app, caller)? { added.push(t.clone()) }
@@ -233,7 +236,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     for t in CORE_TOOLS {
         if t.name == name { return app.with_core(|mut c: Core| -> str { c.answer_core_tool(caller, name, thing_id, input)? })? }
     }
-    let on = if thing_id == "" && caller is .Agent { thread_id, .. } { thread_id.clone() } else { thing_id.clone() }
+    let on = if thing_id == "" && caller is .Agent { thread_id, .. } { (thread_id.strip_prefix(one.core.world.NEW_THREAD_IN) ?? thread_id).clone() } else { thing_id.clone() }
     let spec = app.with_core(|mut c: Core| -> Option<one.core.plugin_host.ToolSpec> { c.memory.loaded.registry.tool(name) })
     let .Some(tool) = spec else {
         for t in catalog(app, caller)? {
@@ -266,7 +269,7 @@ priv fn call_or_hold(app: AppServer, caller: one.core.world.Caller, id: str, nam
         let sends = app.with_core(|mut c: Core| -> bool {
             let n = c.need(caller, id, .Viewer)?
             let registry = c.memory.loaded.registry
-            if !registry.call_sends_out(n.type_id, name, input.encode()) { return false }
+            if !registry.call_sends_out(n.type_id, n.title, name, input.encode()) { return false }
             // Its person isn't asked about something that would be refused after their yes.
             if registry.tool(name) is .Some(t) && !c.may(n.type_id, c.role(caller, id)?, t.permission_required) && !c.agent_permissions(caller, n)?.contains(t.permission_required) {
                 fail forbidden("'${name}' needs '${t.permission_required}'")
@@ -374,8 +377,11 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             "{\"ok\":true}"
         },
         "secret_request" => {
-            let thread = if caller is .Agent { thread_id, .. } { thread_id.clone() } else { text_or(input, "thread_id", thing_id) }
-            c.request_secret(caller, thread, need_text(input, "label")?, allow_rules_in(input, "allow")?)?
+            let (label, allow) = (need_text(input, "label")?, allow_rules_in(input, "allow")?)
+            let .Agent { thread_id, user_id } = caller else { return c.request_secret(caller, text_or(input, "thread_id", thing_id), label, allow)? }
+            check_secret_ask(allow)?
+            let thread = c.thread_to_ask_in(thread_id, user_id)?
+            c.request_secret(.Agent { thread_id: thread.clone(), user_id: user_id.clone() }, thread, label, allow)?
         },
         _ => fail not_found("there is no tool '${name}'"),
     }

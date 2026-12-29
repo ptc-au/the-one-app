@@ -262,7 +262,7 @@ test "whoever speaks MCP is an agent, also with the owner's own sign-in, so it c
 
                 // The next call is in the same thread, and other people's are in their own, which nobody else sees.
                 assert mcp_tool(owner, "one_google__send", mail.replace("Lunch", "Dinner")).contains("Nothing was sent yet") && asked_in(owner, thread).len() == 2
-                let _ = mcp_call(sam, "tools/list", "{}")
+                assert mcp_tool(sam, "one_google__send", mail).contains("Nothing was sent yet")
                 assert [id_of(t) for t in list_in(snap(owner), "threads") if text_or(t, "title", "") == "Connected agents"] == [thread.clone()]
                 assert !snap(sam).encode().contains(thread) && snap(sam).encode().contains("Connected agents")
 
