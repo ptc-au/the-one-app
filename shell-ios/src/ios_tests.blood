@@ -51,8 +51,8 @@ const AT_GENERAL: str = r#"{"id":"general","name":"general","provider":"claude-c
 /// No workspace has the name of Staff, and Staff has no Home.
 const AT_GROUPS: str = r#"{"groups":[
  {"id":"g1","name":"You","read_only":false,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"}],"plugins":[]},
- {"id":"g2","name":"PTC","read_only":true,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"},{"user_id":"u2","name":"Priya","email":"priya@example.com","role":"member"}],"plugins":["ptc/home","ptc/claims"]},
- {"id":"g3","name":"Staff","read_only":false,"has_home":false,"members":[{"user_id":"u3","name":"","email":"lee@example.com","role":"member"}],"plugins":["ptc/rota"]}]}"#
+ {"id":"g2","name":"PTC","read_only":true,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"},{"user_id":"u2","name":"Priya","email":"priya@example.com","role":"member"}],"plugins":[{"group":"PTC","owner":"ptc","repo":"home","name":"PTC Home","icon":"house","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"2222222bbbb","pin":"signed","signed_by":"device","read_only":true,"has_home":true,"faults":[],"logs":[]},{"group":"PTC","owner":"ptc","repo":"claims","name":"Claims","icon":"receipt","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"3333333cccc","pin":"update_ready","signed_by":"","read_only":true,"has_home":false,"faults":[],"logs":[]}]},
+ {"id":"g3","name":"Staff","read_only":false,"has_home":false,"members":[{"user_id":"u3","name":"","email":"lee@example.com","role":"member"}],"plugins":[{"group":"Staff","owner":"ptc","repo":"rota","name":"Rota","icon":"","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"2222222bbbb","pin":"signed","signed_by":"device","read_only":false,"has_home":false,"faults":[],"logs":[]}]}]}"#
 
 /// One from GitHub, which has a number, and a branch of a repo without pull requests of its own.
 const AT_PULLS: str = r#"{"prs":[{"number":"12","branch":"new-home","base":"main","title":"Add Mail to Home","head_sha":"4444444dddd","status":"open"},

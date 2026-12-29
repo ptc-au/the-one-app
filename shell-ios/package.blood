@@ -1,4 +1,4 @@
-/// The One App's iPhone screens: Blood draws them, and `clients/ios` hosts them in UIKit.
+/// The iPhone screens of the One App: Blood draws them, and `clients/ios` hosts them in UIKit.
 Package {
     name: "one.shell_ios"
     src: "src"

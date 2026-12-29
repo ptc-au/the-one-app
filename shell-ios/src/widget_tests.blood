@@ -131,17 +131,17 @@ fn Host.taps_card(mut t: Host, word: str, on_button: bool) needs { ui.WindowHost
 test "a widget that a Mac doesn't let in shows how to allow that, and Check again asks for it at once" {
     // What the server said, what it says would help, what the sheet has at its top, the page of System Settings and what is turned on there.
     let all = [
-        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"allow_calendar\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar for the One App")
-        ("one/reminders:today", "Today", "Allow Reminders on Studio Mac", "\"allow_reminders\"", "Allow Reminders on Studio Mac", " → Reminders", "Reminders for the One App")
-        ("one/people:recent", "People", "Allow Contacts on Mac on the desk", "\"allow_contacts\"", "Allow Contacts on Mac on the desk", " → Contacts", "Contacts for the One App")
-        ("one/imessage:recent", "Recent", "Allow Messages on Studio Mac", "\"allow_messages\"", "Allow Messages on Studio Mac", " → Automation", "Messages under iMessage for the One App")
-        ("one/imessage:recent", "Recent", "Allow Full Disk Access on Studio Mac", "\"allow_full_disk_access\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "iMessage for the One App")
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"allow_calendar\"", "Allow Calendar on Studio Mac", " → Calendars", "\"Calendar for the One App\"")
+        ("one/reminders:today", "Today", "Allow Reminders on Studio Mac", "\"allow_reminders\"", "Allow Reminders on Studio Mac", " → Reminders", "\"Reminders for the One App\"")
+        ("one/people:recent", "People", "Allow Contacts on Mac on the desk", "\"allow_contacts\"", "Allow Contacts on Mac on the desk", " → Contacts", "\"Contacts for the One App\"")
+        ("one/imessage:recent", "Recent", "Allow Messages on Studio Mac", "\"allow_messages\"", "Allow Messages on Studio Mac", " → Automation", "\"Messages\" under \"iMessage for the One App\"")
+        ("one/imessage:recent", "Recent", "Allow Full Disk Access on Studio Mac", "\"allow_full_disk_access\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "\"iMessage for the One App\"")
         // An older helper has the same `fix` for both things that Messages needs.
-        ("one/imessage:recent", "Recent", "Allow Full Disk Access for iMessage on Studio Mac", "\"allow_messages\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "iMessage for the One App")
+        ("one/imessage:recent", "Recent", "Allow Full Disk Access for iMessage on Studio Mac", "\"allow_messages\"", "Allow Full Disk Access on Studio Mac", " → Full Disk Access", "\"iMessage for the One App\"")
         // Without a `fix`, and one that doesn't say which Mac.
-        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"\"", "Allow Calendar on Studio Mac", " → Calendars", "Calendar for the One App")
-        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on MacBook Air", " → Calendars", "Calendar for the One App")
-        ("one/reminders:today", "Today", "Not allowed", "\"allow_reminders\"", "Allow Reminders on MacBook Air", " → Reminders", "Reminders for the One App")
+        ("one/google:calendar", "Up next", NOT_ON_MAC.clone(), "\"\"", "Allow Calendar on Studio Mac", " → Calendars", "\"Calendar for the One App\"")
+        ("one/google:calendar", "Up next", REFUSED.clone(), "\"\"", "Allow Calendar on MacBook Air", " → Calendars", "\"Calendar for the One App\"")
+        ("one/reminders:today", "Today", "Not allowed", "\"allow_reminders\"", "Allow Reminders on MacBook Air", " → Reminders", "\"Reminders for the One App\"")
     ]
     provide { ui.WindowHost } {
         for (id, name, why, fix, title, page, what) in all {

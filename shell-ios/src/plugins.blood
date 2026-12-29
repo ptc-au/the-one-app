@@ -35,13 +35,16 @@ fn plugins(a: App, mut v: ui.View<Msg>) {
             v.col("of-$g", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => for i in 0..own.len() { if i > 0 { rule_in(mut v, "r$i", PLUGIN_LEAD) }; plugin_row(a, mut v, own[i], room) } }
         }
         if a.world.plugins.is_empty() { none_yet(mut v, "No Plugins yet") }
-        v.spacer("gap", px(1.0), px(14.0))
-        if !folder(a, mut v, CORE_KEY, "Core Plugins (${a.world.core.len()})") || a.world.core.is_empty() { return }
+        v.spacer("gap", px(1.0), px(24.0))
         v.col("of-core", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            let (name, open) = ("Core Plugins (${a.world.core.len()})", a.unfolded.contains(CORE_KEY))
+            let room = room - PLUGIN_LEAD
+            fold_row(mut v, CORE_KEY, name, open, 56.0) { mut v => { tile_icon(mut v, "lead", "shippingbox.fill", 0x6E6E78, 34.0, PLUGIN_LEAD); line(mut v, "n", name, room - 18.0, T1, BODY, ui.FACE_MEDIUM) } }
+            if !open { return }
             for i in 0..a.world.core.len() {
                 let c = a.world.core[i]
-                if i > 0 { rule(mut v, "r$i", FILL) }
-                v.col("core-${c.id}", ui.Box { w: .Fill, h: .Hug, min_h: 54.0, gap: 2.0, justify: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v => { line(mut v, "n", c.name, room, T1, BODY, ui.FACE_MEDIUM); if !c.about.is_empty() { prose(mut v, "u", c.about, room, T2, 14.0) } } }
+                rule_in(mut v, "r$i", PLUGIN_LEAD)
+                v.col("core-${c.id}", ui.Box { w: .Fill, h: .Hug, min_h: 54.0, gap: 2.0, justify: .Center, pad: ui.Insets { left: PLUGIN_LEAD, top: 10.0, right: 0.0, bottom: 10.0 } }) { mut v => { line(mut v, "n", c.name, room, T1, BODY, ui.FACE_MEDIUM); if !c.about.is_empty() { prose(mut v, "u", c.about, room, T2, 14.0) } } }
             }
         }
     }

@@ -163,7 +163,7 @@ fn Host.ink(t: Host, label: str) -> u32 {
 
 test "Plugins and Devices have their rows on cards, as the rest of Settings does" {
     provide { ui.WindowHost } {
-        for w in [320i32, 390, 430] { for (part, names) in [("Plugins", ["Personal", "Claims"].to_vec()), ("Devices", ["MacBook Air", "Linux Box", "Connect a computer"].to_vec()), ("Accounts & Secrets", ["Google"].to_vec())] {
+        for w in [320i32, 390, 430] { for (part, names) in [("Plugins", ["Personal", "Claims", "Core Plugins (10)"].to_vec()), ("Devices", ["MacBook Air", "Linux Box", "Connect a computer"].to_vec()), ("Accounts & Secrets", ["Google"].to_vec())] {
             let t = Host.settings(part)
             assert t.reads(SECRETS, AT_SECRETS)
             t.sized(w, 760)
@@ -307,7 +307,7 @@ test "an owner sets up Google in Accounts & Secrets before anyone can connect" {
     provide { ui.WindowHost } {
         let t = Host.settings("Accounts & Secrets")
         assert t.reads(SECRETS, "{\"secrets\":[]}") && t.reads("$SNAPSHOT?active=", with_google(false, false))
-        assert t.value("Google") == "Set up Google, Gmail and Calendar" && !t.says("Connect")
+        assert t.value("Google") == "Set up, Not set up" && !t.says(SET_UP_GOOGLE) && !t.says("Connect")
         t.tap("Google")
         // It never goes to Google, which would only refuse.
         assert t.url().is_empty() && t.disabled("Save") && t.drawn().replace("\n", "").contains("https://one.example.com/api/oauth/google/callback")
@@ -366,14 +366,14 @@ test "Accounts & Secrets knows from a widget, or from a try to connect, that Goo
         // The server lists no account at all here, and only the widget says so.
         let t = Host.failed("one/google:unread", "Unread mail", "Google sign-in isn't set up on this server yet", "\"setup_google\"")
         t.update(.Go { place: .Secrets, id: "" })
-        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with(SET_UP_GOOGLE)
+        assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with("Set up,")
         // An account that is connected still says so.
         assert t.reads("$SNAPSHOT?active=", with_google(true, true)) && t.value("Google").starts_with("Connected")
         let t = Host.settings("Accounts & Secrets")
         assert t.reads(SECRETS, "{\"secrets\":[]}") && t.value("Google").starts_with("Connect,")
         t.tap("Google")
         assert t.url() == GOOGLE_URL && t.world("{\"host\":{\"google\":true,\"notice\":\"Google sign-in isn't set up on this server yet\"}}")
-        assert t.value("Google").starts_with(SET_UP_GOOGLE)
+        assert t.value("Google").starts_with("Set up,")
         // Someone else may have set it up by the time the page opens again.
         t.tap("Back")
         t.tap("Accounts & Secrets")
@@ -417,17 +417,41 @@ test "Groups say who is in them and which can't be changed, also those without a
         // How many are in it, what it has and what this person is there, and nobody by name.
         for s in ["You", "PTC", "Staff", "1 member · 0 Plugins · Home", "2 members · 2 Plugins · Home", "1 member · 1 Plugin · No Home"] { if !t.says(s) { dbg(s.clone()); assert false } }
         assert !t.says("Sam") && !t.says("Priya") && !t.says("lee@example.com") && t.has_icon("lock.fill", "${EDGE}")
-        assert t.value("PTC") == "Admin, Read only, 2 members · 2 Plugins · Home, Collapsed"
-        // A tap says who is in it, where that is anyone else.
+        assert t.value("PTC") == "Admin, Read only, 2 members · 2 Plugins · Home"
+        // Every one of them opens, with an arrow that says so and what this person is there right before it.
+        assert [x.0.clone() for x in t.icons() if x.0 == "chevron.right"].len() == 3
+        let ends = [x.1 + x.3 for x in t.texts() if x.0 == "Admin"]
+        assert ends.len() == 2 && std.f32.abs(ends[0] - ends[1]) < 0.6
+        t.tap("PTC")
+        assert t.says("Your role") && t.says("Admin") && t.says("Read only") && t.says("2 members") && t.says("Sam") && t.says("Priya") && t.says("Member") && t.shows("PTC Home") && t.value("Claims") == "Update available, Read only"
+        // Its Plugins open too, and Back leads here again.
+        assert t.reads(PLUGINS, AT_PLUGINS)
+        t.tap("Claims")
+        assert t.says("Update available") || t.says("1 problem")
+        t.tap("Back")
+        assert t.shows("PTC Home") && t.wants().contains(GROUPS)
+        t.tap("Back")
+        // So does one that nobody else is in.
         t.tap("You")
-        assert !t.says("Sam")
-        t.tap("PTC")
-        assert t.says("Priya") && t.says("Sam") && t.value("PTC").ends_with("Expanded")
-        t.tap("PTC")
-        assert !t.says("Priya")
-        // Someone without a name goes by their email address.
+        assert t.says("Sam") && t.says("1 member") && t.says("Your role") && t.says("No Plugins yet") && !t.says("Priya")
+        t.tap("Back")
+        // Someone without a name goes by their email address, and who isn't in it has no role there.
         t.tap("Staff")
-        assert t.says("lee@example.com")
+        assert t.says("lee@example.com") && t.shows("Rota") && !t.says("Your role")
+    }
+}
+
+/// Where the words `label` start on the page, which has them once.
+fn Host.start_of(t: Host, label: str) -> f32 { let all = [x.1 for x in t.texts() if x.0 == label]; assert all.len() == 1; all[0] }
+
+test "the arrow of Core Plugins says whether they show, and its name starts where those of the Plugins do" {
+    provide { ui.WindowHost } {
+        let t = Host.settings("Plugins")
+        assert std.f32.abs(t.start_of("Core Plugins (10)") - t.start_of("Personal")) < 0.6 && !t.icons().any({ x => x.0 == "chevron.down" }) && t.value("Core Plugins (10)") == "Collapsed"
+        t.tap("Core Plugins (10)")
+        assert t.icons().any({ x => x.0 == "chevron.down" }) && t.value("Core Plugins (10)") == "Expanded"
+        let t = Host.settings("Devices")
+        assert std.f32.abs(t.start_of("Connect a computer") - t.start_of("Linux Box")) < 0.6 && t.has_icon("plus", "${T2}")
     }
 }
 

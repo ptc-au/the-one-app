@@ -262,3 +262,152 @@ test "a switch goes from edge to edge, and so does a button in a column that str
         }
     }
 }
+
+/// A screen with tabs, as an app sends them.
+const AT_TABS: str = r#"{"Col":{"align":"Stretch","children":[{"type":"tabs","id":"tab","selected":"sent","items":[{"id":"draft","label":"Draft"},{"id":"sent","label":"Sent"},{"id":"to_approve","label":"To approve"},{"id":"to_pay","label":"To pay"}]},{"Text":{"text":"Nothing sent yet"}}]}}"#
+
+test "tabs are one control with equal parts, of which the open one stands out, and a tap presses the one under it" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] {
+            let t = Host.mail(AT_TABS)
+            t.sized(w, 760)
+            let (wide, names) = (w.to_f32() - SIDE * 2.0, ["Draft", "Sent", "To approve", "To pay"])
+            // They share the track evenly, and each takes taps over its whole height.
+            for i in 0..names.len {
+                let (x, _, bw, bh) = t.place(names[i])
+                let part = (wide - TABS_PAD * 2.0) / 4.0
+                assert std.f32.abs(bw - part) < 0.6 && std.f32.abs(x - SIDE - TABS_PAD - part * i.to_f32()) < 0.6 && bh >= TOUCH && t.says(names[i])
+                assert t.chosen(names[i]) == (names[i] == "Sent") && t.ink(names[i]) == if names[i] == "Sent" { 0xffffffu32 } else { TAB_OFF }
+            }
+            let (tracks, pills) = (t.filled(TABS_BG, 10.0), t.filled(TAB_ON, 8.0))
+            assert tracks.len() == 1 && std.f32.abs(tracks[0].2 - wide) < 0.6 && tracks[0].3 == TABS_H
+            assert pills.len() == 1 && std.f32.abs(pills[0].0 - t.place("Sent").0) < 0.6 && pills[0].3 == TABS_H - TABS_PAD * 2.0
+        }
+        for name in [("To approve", "to_approve"), ("Sent", "sent")] {
+            let t = Host.mail(AT_TABS)
+            t.tap(name.0)
+            let (_, method, input) = t.called()
+            assert method == "ui_on" && input.contains("\"msg\":{\"kind\":\"Press\",\"id\":\"${name.1}\",\"text\":\"\",\"on\":false,\"result\":null}") && t.is_quiet()
+        }
+        // The same when it is named as every other node is.
+        let t = Host.mail(r#"{"Tabs":{"id":"tab","selected":"a","items":[{"id":"a","label":"One"},{"id":"b","label":"Two"}]}}"#)
+        assert t.chosen("One") && !t.chosen("Two")
+        t.tap("Two")
+        assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"b\"")
+        // One without anything in it is nothing.
+        assert Host.mail(r#"{"Col":{"children":[{"type":"tabs","id":"tab","selected":"","items":[]},{"Text":{"text":"Empty"}}]}}"#).says("Empty")
+    }
+}
+/// Where each box with this colour and round is.
+fn Host.filled(t: Host, rgb: u32, radius: f32) -> Vec<(f32, f32, f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let out: Vec<(f32, f32, f32, f32)> = []
+    let want = tone(rgb).r
+    for q in p.surface.shell.core.fb.quads {
+        let (at, fill) = (std.simd.f32x4.to_array(q.rect), std.simd.f16x4.to_array(q.fill))
+        if std.simd.f16x4.to_array(q.radii)[0].to_f32() == radius && fill[3].to_f32() > 0.5 && std.f32.abs(fill[0].to_f32() - want) < 0.002 { out.push((at[0], at[1], at[2], at[3])) }
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+
+/// A list, and the form that an app draws in its place. The button that closes it has the id that Tasks and Claims give theirs.
+const AT_LIST: str = r#"{"Col":{"children":[{"Text":{"text":"Your claims"}},{"Button":{"id":"new","label":"New claim","kind":"Primary"}}]}}"#
+fn a_form(merchant: str = "", id: str = "close") -> str { "{\"Col\":{\"children\":[{\"Input\":{\"id\":\"merchant\",\"value\":${quoted(merchant)},\"placeholder\":\"Merchant\"}},{\"Row\":{\"children\":[{\"Button\":{\"id\":\"$id\",\"label\":\"Cancel\"}},{\"Button\":{\"id\":\"save\",\"label\":\"Save\",\"kind\":\"Primary\"}}]}}]}}" }
+/// The app hears of what was done, and draws `tree` after that. Answers with what it heard.
+fn Host.hears(mut t: Host, tree: str) -> str needs { ui.WindowHost } {
+    let (key, method, input) = t.called()
+    assert method == "ui_on"
+    t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[]}}")
+    t.answers(t.called().0, "{\"result\":$tree}")
+    input
+}
+
+test "Back closes the form that is open in an app before it closes the app" {
+    provide { ui.WindowHost } {
+        for id in ["close", "cancel", "back"] {
+            let t = Host.mail(AT_LIST)
+            t.tap("New claim")
+            assert t.hears(a_form("", id)).contains("\"id\":\"new\"") && t.shows("Save")
+            t.tap("Back")
+            assert t.hears(AT_LIST).contains("\"msg\":{\"kind\":\"Press\",\"id\":\"$id\"") && t.url().is_empty()
+            assert t.says("Your claims") && t.shows("New claim") && !t.shows("Save") && t.is_quiet()
+            t.tap("Back")
+            assert t.shows("Calendar") && !t.says("Your claims") && t.is_quiet()
+        }
+        // A swipe does the same, and shows nothing of Home under the form.
+        let t = Host.mail(a_form())
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Save") && t.world("{\"host\":{\"back\":true}}")
+        assert t.hears(AT_LIST).contains("\"id\":\"close\"") && t.says("Your claims")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Calendar") && t.world("{\"host\":{\"back\":true}}") && t.shows("Calendar")
+        // A button that cancels or closes something else is left alone.
+        for button in ["{\"id\":\"cancel:7\",\"label\":\"Cancel\"}", "{\"id\":\"close\",\"label\":\"Close account\"}", "{\"id\":\"cancel\",\"label\":\"Cancel\",\"disabled\":true}"] {
+            let t = Host.mail("{\"Button\":$button}")
+            t.tap("Back")
+            assert t.shows("Calendar") && t.is_quiet()
+        }
+    }
+}
+
+test "Back asks before what was typed in a form goes" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_form("Bunnings"))
+        // What the app had put there itself isn't lost.
+        t.tap("Merchant")
+        t.write("Officeworks")
+        let _ = t.hears(a_form("Officeworks"))
+        t.tap("Back")
+        assert t.is_quiet() && t.shows("Save") && t.typed("Merchant") == "Officeworks"
+        // Without a yes it all stays, and it asks again.
+        while !t.url().is_empty() {}
+        t.tap("Back")
+        t.yes("Discard what you typed?", "Discard")
+        assert t.hears(AT_LIST).contains("\"kind\":\"Press\",\"id\":\"close\"") && t.says("Your claims")
+        // The next form starts without any of that.
+        t.tap("New claim")
+        let _ = t.hears(a_form("Bunnings"))
+        t.tap("Back")
+        assert t.url().is_empty() && t.hears(AT_LIST).contains("\"id\":\"close\"")
+        // A screen without such a button closes as a whole, once that is fine.
+        let t = Host.mail("{\"Input\":{\"id\":\"note\",\"placeholder\":\"Note\"}}")
+        t.tap("Note")
+        t.write("Milk")
+        let _ = t.hears("{\"Input\":{\"id\":\"note\",\"value\":\"Milk\",\"placeholder\":\"Note\"}}")
+        t.tap("Back")
+        assert !t.shows("Calendar")
+        t.yes("Discard what you typed?", "Discard")
+        assert t.shows("Calendar") && t.is_quiet()
+        // Nothing is lost with what was searched for, or once the app took what was typed.
+        let t = Host.mail()
+        t.tap("Search mail")
+        t.write("lunch")
+        let _ = t.hears(AT_MAIL.replace("\"value\":\"\"", "\"value\":\"lunch\""))
+        t.tap("Back")
+        assert t.url().is_empty() && t.shows("Calendar")
+        let t = Host.mail("{\"Input\":{\"id\":\"note\",\"placeholder\":\"Note\"}}")
+        t.tap("Note")
+        t.write("Milk")
+        let _ = t.hears("{\"Input\":{\"id\":\"note\",\"placeholder\":\"Note\"}}")
+        t.tap("Back")
+        assert t.url().is_empty() && t.shows("Calendar")
+    }
+}
+
+test "Back always leaves an app that doesn't close its form" {
+    provide { ui.WindowHost } {
+        // The server is away, so the app can't hear of it.
+        let t = Host.mail(a_form())
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.tap("Back")
+        assert t.shows("Calendar") && t.is_quiet()
+        // It doesn't answer, or draws the same again.
+        for answers in [false, true] {
+            let t = Host.mail(a_form())
+            t.tap("Back")
+            if answers { let _ = t.hears(a_form()) }
+            assert t.shows("Save")
+            t.tap("Back")
+            assert t.shows("Calendar")
+        }
+    }
+}

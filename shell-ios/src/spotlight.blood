@@ -22,7 +22,7 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
         if want.is_empty() {
             let some = [a.world.labelled(a.world.library[i]) for i in 0..std.num.min(a.world.library.len(), COLUMNS * 2)]
             if !some.is_empty() { caption(mut v, "some", "Apps"); v.spacer("up", px(1.0), px(4.0)); grid(a, mut v, some, false) }
-            caption(mut v, "own", "Settings")
+            caption(mut v, "own", OWN)
             for x in own_pages() { mark_row(mut v, x, w) }
             return
         }
@@ -34,8 +34,8 @@ fn spotlight(a: App, mut v: ui.View<Msg>) {
         v.row("line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 8.0) }) { mut v => rule(mut v, "l", FILL) }
         let ask = "Ask Agent \"$want\""
         list_row(mut v, "ask", ask, "", 52.0, .AskAgent { text: want.clone() }) { mut v =>
-            lead_icon(mut v, "arrow.up.circle", BLUE)
-            line(mut v, "n", ask, w - ROW_LEAD, T1, BODY, ui.FACE_MEDIUM)
+            v.row("lead", ui.Box { w: px(FOUND_LEAD), h: .Hug }) { mut v => icon(mut v, "i", "arrow.up.circle", ROW_ICON, BLUE) }
+            line(mut v, "n", ask, w - FOUND_LEAD, T1, BODY, ui.FACE_MEDIUM)
         }
     }
 }
@@ -56,9 +56,10 @@ fn mark_row(mut v: ui.View<Msg>, x: Found, w: f32) {
     }
 }
 
-/// The pages of the One App itself.
+/// What the pages of the One App itself are under. "Settings" is the name of one of them.
+const OWN: str = "Go to"
 fn own_pages() -> Vec<Found> {
-    [Found { head: "Settings", key: "own-$name", name: name.clone(), kind: if place == .Agent || place == .Settings { "" } else { "Settings" }, mark: .Page { place }, msg: if place == .Agent { .OpenChannel { id: "" } } else { .Go { place, id: "" } } } for (name, place) in [("Agent", Place.Agent), ("Settings", Place.Settings), ("Plugins", Place.Plugins), ("Devices", Place.Devices), ("Accounts & Secrets", Place.Secrets), ("Groups", Place.Groups)]]
+    [Found { head: OWN.clone(), key: "own-$name", name: name.clone(), mark: .Page { place }, msg: if place == .Agent { .OpenChannel { id: "" } } else { .Go { place, id: "" } } } for (name, place) in [("Agent", Place.Agent), ("Settings", Place.Settings), ("Plugins", Place.Plugins), ("Devices", Place.Devices), ("Accounts & Secrets", Place.Secrets), ("Groups", Place.Groups)]]
 }
 /// What else someone may call one of those pages.
 fn also(name: str) -> str { match name { "Agent" => "chat ask channels ai", "Settings" => "sign out notifications network preferences", "Plugins" => "updates pull requests", "Devices" => "iphone computer mac approve", "Accounts & Secrets" => "google login password key token connect", _ => "people members admin" } }
