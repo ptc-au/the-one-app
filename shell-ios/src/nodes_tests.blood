@@ -730,7 +730,7 @@ test "a file that is no picture is a card to open, and one that didn't load can 
 
 test "a field brings the keyboard for what goes in it" {
     provide { ui.WindowHost } {
-        for (mode, kind) in [("", "line"), (",\"mode\":\"Text\"", "line"), (",\"mode\":\"Number\"", "number"), (",\"mode\":\"Decimal\"", "decimal"), (",\"mode\":\"Date\"", "date"), (",\"mode\":\"Multiline\"", "text"), (",\"mode\":\"Later\"", "line"), (",\"mode\":\"Number\",\"secret\":true", "secret")] {
+        for (mode, kind) in [("", "line"), (",\"mode\":\"Text\"", "line"), (",\"mode\":\"Number\"", "number"), (",\"mode\":\"Decimal\"", "decimal"), (",\"mode\":\"Date\"", "date"), (",\"mode\":\"Email\"", "email"), (",\"mode\":\"Multiline\"", "text"), (",\"mode\":\"Later\"", "line"), (",\"mode\":\"Number\",\"secret\":true", "secret")] {
             let t = Host.mail("{\"Input\":{\"id\":\"total\",\"value\":\"\",\"placeholder\":\"Total\"$mode}}")
             t.tap("Total")
             assert t.field().contains("\"kind\":\"$kind\"") && t.field().contains("\"label\":\"Total\"")
@@ -881,5 +881,405 @@ test "the lines of a list stay clear of what is in it" {
         assert std.f32.abs(b.1 - a.1 - a.3 - LIST_AIR * 2.0 - 1.0) < 0.6
         // A row with one line is as high as ever, and so is one to tick off.
         assert std.f32.abs(tick.1 - b.1 - b.3 - LIST_AIR - 1.0 - TOUCH - 1.0) < 0.6 && tick.3 == TOUCH
+    }
+}
+
+// --- Bars, panes, sections and rows to press ---
+
+fn plain_text(text: str) -> str { "{\"Text\":{\"text\":${quoted(text)}}}" }
+fn a_screen(body: str, footer: str = "", header: str = "") -> str { "{\"Screen\":{\"title\":\"Claims\",\"header_actions\":[$header],\"body\":[$body],\"footer\":[$footer]}}" }
+fn a_split(open: bool, master: str, detail: str) -> str { "{\"Split\":{\"open\":$open,\"ratio\":38,\"empty_text\":\"Pick a receipt\",\"master\":[$master],\"detail\":[$detail]}}" }
+/// A row for the receipt `name`, with `more` in front of its other fields.
+fn press_of(name: str, more: str = "") -> str { "{\"PressRow\":{\"id\":\"open:$name\",\"title\":\"$name\",\"subtitle\":\"Thu, 19 Nov\",\"trailing\":\"$$64.90\",\"trailing_sub\":\"GST $$5.90\"$more}}" }
+/// Where some words are: left, top, width and height.
+fn Host.text_box(t: Host, words: str) -> (f32, f32, f32, f32) {
+    for (s, x, y, w, h) in t.texts() { if s == words { return (x, y, w, h) } }
+    dbg(words.clone())
+    assert false
+    (0.0, 0.0, 0.0, 0.0)
+}
+
+test "the header of a screen has its title and small buttons, and its footer stays while the body scrolls" {
+    provide { ui.WindowHost } {
+        let lines = std.text.join([a_button("n$i", "Line $i") for i in 1..60], ",")
+        let t = Host.mail(a_screen(lines, "{\"Button\":{\"id\":\"submit\",\"label\":\"Submit claim\",\"kind\":\"Primary\"}}", "{\"Badge\":{\"text\":\"1 to fix\",\"tone\":\"Warning\"}},${a_button("new", "New")}"))
+        t.rest()
+        let (back, new, send) = (t.place("Back"), t.place("New"), t.place("Submit claim"))
+        assert t.says("Claims") && t.says("1 to fix")
+        assert new.2 >= TOUCH && new.3 >= TOUCH && new.0 + new.2 <= 390.0 && std.f32.abs(new.1 + new.3 / 2.0 - back.1 - back.3 / 2.0) < 1.0
+        // The button in the footer is as wide as the phone, above the bar of the phone.
+        assert send.0 == SIDE && send.2 == 358.0 && send.1 + send.3 <= 760.0 - 10.0
+        let line = t.high("Line 3")
+        t.drag(-300)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        assert t.high("Line 12") < line + 9.0 * 60.0 - 200.0 && t.place("Submit claim") == send && t.place("New") == new
+        t.tap("Submit claim")
+        assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"submit\"")
+        let t = Host.mail(a_screen(plain_text("Hi"), "", a_button("new", "New")))
+        t.tap("New")
+        assert t.called().2.contains("\"id\":\"new\"")
+    }
+}
+
+test "the last thing of a long body can be scrolled clear of the footer" {
+    provide { ui.WindowHost } {
+        let lines = std.text.join([a_button("n$i", "Line $i") for i in 1..30], ",")
+        let t = Host.mail(a_screen(lines, a_button("submit", "Submit claim")))
+        for _ in 0..6 { t.drag(-500); t.moving(EV_LIFT, 0, 0); t.rest() }
+        let (last, foot) = (t.place("Line 29"), t.place("Submit claim"))
+        assert last.1 + last.3 <= foot.1
+    }
+}
+
+test "header buttons that leave no room for the title stand under the bar" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] { for scale in ["1.0", "2.0"] {
+            let t = Host.mail(a_screen(plain_text("Hi"), "", "${a_button("a", "Remove receipt")},${a_button("b", "Previous")},${a_button("c", "Next receipt")}"))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}") && t.says("Claims")
+            let bar = t.place("Back")
+            let names = ["Remove receipt", "Previous", "Next receipt"]
+            for i in 0..3 {
+                let at = t.place(names[i])
+                assert at.1 >= bar.1 + bar.3 - 0.6 && at.0 >= SIDE - 0.1 && at.0 + at.2 <= w.to_f32() - SIDE + 0.6 && at.3 >= TOUCH && at.2 >= TOUCH
+                for k in 0..i { assert apart(at, t.place(names[k])) }
+            }
+            t.tap("Previous")
+            assert t.called().2.contains("\"id\":\"b\"")
+        } }
+    }
+}
+
+test "a screen has one Back, which presses the one of the app" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_screen(plain_text("Receipt 7"), "", a_button("back", "All receipts")))
+        assert !t.shows("All receipts") && t.shows("Back")
+        t.tap("Back")
+        assert t.hears(a_screen(plain_text("The list"))).contains("\"id\":\"back\"") && t.says("The list")
+        t.tap("Back")
+        assert t.shows("Calendar") && t.is_quiet()
+    }
+}
+
+test "a field in a footer is typed in where it stands" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_screen(plain_text("Hi"), "{\"Input\":{\"id\":\"say\",\"value\":\"\",\"placeholder\":\"Message\"}}"))
+        let at = t.place("Message")
+        t.tap("Message")
+        assert t.field().contains("\"label\":\"Message\"") && t.place("Message") == at
+        t.write("Hello")
+        assert t.called().2.contains("\"kind\":\"Input\",\"id\":\"say\",\"text\":\"Hello\"")
+    }
+}
+
+test "upright a split shows its list or what is open, and side by side it shows both" {
+    provide { ui.WindowHost } {
+        let (list, one) = (a_button("open", "Officeworks"), a_button("save", "Save receipt"))
+        let t = Host.mail(a_split(false, list, one))
+        assert t.shows("Officeworks") && !t.shows("Save receipt") && !t.says("Pick a receipt")
+        t.tap("Officeworks")
+        let _ = t.hears(a_split(true, list, one))
+        assert !t.shows("Officeworks") && t.shows("Save receipt")
+        t.sized(844, 390)
+        let (a, b) = (t.place("Officeworks"), t.place("Save receipt"))
+        // 38 of 100 for the list, and the gap after that.
+        let first = (844.0 - SIDE * 2.0 - PANE_GAP) * 0.38
+        assert std.f32.abs(a.1 - b.1) < 0.6 && std.f32.abs(b.0 - SIDE - first - PANE_GAP) < 0.6
+        let t = Host.mail(a_split(false, list, ""))
+        t.sized(844, 390)
+        assert t.shows("Officeworks") && t.says("Pick a receipt")
+        // `open` only matters where one of them has room.
+        let t = Host.mail(a_split(false, list, one))
+        t.sized(844, 390)
+        assert t.shows("Officeworks") && t.shows("Save receipt") && !t.says("Pick a receipt")
+    }
+}
+
+test "a split in what is open has its list above the rest" {
+    provide { ui.WindowHost } {
+        for open in [true, false] {
+            let inner = a_split(open, a_button("photo", "Photo"), a_button("save", "Save receipt"))
+            let t = Host.mail(a_screen(a_split(true, a_button("open", "Officeworks"), inner)))
+            assert !t.shows("Officeworks") && t.shows("Photo") && t.shows("Save receipt")
+            let (a, b) = (t.place("Photo"), t.place("Save receipt"))
+            assert a.0 == b.0 && a.1 + a.3 < b.1
+        }
+    }
+}
+
+fn two_pages(open: bool, name: str) -> str { a_screen(a_split(open, long_page("list"), long_page(name))) }
+test "what a split opens starts at its top, and its list is where it was left" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(two_pages(false, "x"))
+        t.rest()
+        let top = t.high("list 1")
+        t.drag(-300)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        let left = t.high("list 12")
+        t.turns("list 12", two_pages(true, "first"))
+        assert near(t.high("first 1"), top)
+        t.drag(-300)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        t.turns("first 12", two_pages(false, "first"))
+        assert near(t.high("list 12"), left)
+        t.turns("list 12", two_pages(true, "second"))
+        assert near(t.high("second 1"), top)
+    }
+}
+
+test "only what a split shows can be typed in, or closed with Back" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_split(true, a_form("", "close"), plain_text("Receipt 7")))
+        t.tap("Back")
+        assert t.shows("Calendar") && t.is_quiet()
+        let t = Host.mail(a_split(true, plain_text("The list"), a_form("", "close")))
+        t.tap("Back")
+        assert t.hears(a_split(false, plain_text("The list"), "")).contains("\"id\":\"close\"") && t.says("The list")
+    }
+}
+
+test "a section has its name in small capitals with a line to the edge" {
+    provide { ui.WindowHost } {
+        let t = Host.mail("{\"Section\":{\"title\":\"Needs you\",\"children\":[${a_button("a", "First")},${plain_text("Second")}]}}")
+        let (x, y, w, h) = t.text_box("NEEDS YOU")
+        let lines = [q for q in t.filled(FILL, 0.0) if q.3 <= 1.0]
+        assert x >= SIDE - 1.0 && lines.len() == 1
+        let line = lines[0]
+        assert line.0 >= x + w + 8.0 && std.f32.abs(line.0 + line.2 - 390.0 + SIDE) < 0.6 && line.1 > y && line.1 < y + h
+        assert t.place("First").1 > y + h && t.says("Second")
+        // Without a name there is only what is in it.
+        let t = Host.mail("{\"Section\":{\"children\":[${plain_text("Second")}]}}")
+        assert t.says("Second") && t.filled(FILL, 0.0).is_empty()
+    }
+}
+
+test "rows to press are one card, each as high as a finger needs, and a tap presses the one under it" {
+    provide { ui.WindowHost } {
+        for list in [false, true] {
+            let rows = "${press_of("Officeworks", ",\"leading_icon\":\"doc.text\",\"leading_tone\":\"Warning\",\"chevron\":true")},${press_of("BP")},${press_of("Qantas", ",\"selected\":true")}"
+            let t = Host.mail(if list { "{\"List\":{\"children\":[$rows]}}" } else { a_screen(rows) })
+            let cards = t.filled(BAND, CARD)
+            let at = [t.place(s) for s in ["Officeworks", "BP", "Qantas"]]
+            assert cards.len() == 1 && cards[0].0 == SIDE && cards[0].2 == 358.0
+            for i in 0..3 { assert at[i].3 >= 56.0 && at[i].0 == SIDE && at[i].2 == 358.0 && at[i].1 >= cards[0].1 - 0.1 && at[i].1 + at[i].3 <= cards[0].1 + cards[0].3 + 0.1; if i > 0 { assert apart(at[i], at[i - 1]) } }
+            assert t.says("Thu, 19 Nov") && t.says("$$64.90") && t.says("GST $$5.90") && t.chosen("Qantas") && !t.chosen("BP")
+            // The amount ends at the right, and before the arrow when there is one.
+            assert t.icons().any({ x => x.0 == "chevron.right" })
+            t.tap("BP")
+            assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"open:BP\"")
+        }
+        // Something between two rows ends the card.
+        let t = Host.mail(a_screen("${press_of("BP")},${plain_text("Then")},${press_of("Qantas")}"))
+        assert t.filled(BAND, CARD).len() == 2
+    }
+}
+
+test "the icon of a row has the colour of its tone" {
+    provide { ui.WindowHost } {
+        assert vivid("Accent") == 0x0A84FF && vivid("Good") == 0x30D158 && vivid("Warning") == 0xFF9F0A && vivid("Bad") == 0xFF453A && vivid("Later") == T2
+        let t = Host.mail(press_of("BP", ",\"leading_icon\":\"envelope\",\"leading_tone\":\"Good\""))
+        assert t.icons().any({ x => x.0 == "envelope.fill" && x.1 == "${0x30D158u32}" }) && t.text_box("BP").0 >= SIDE + CARD + ROW_LEAD - 1.0
+    }
+}
+
+test "long words in a row are cut before the amount, at any width and size of text" {
+    provide { ui.WindowHost } {
+        let name = "Woolworths Metro Town Hall Station Sydney New South Wales"
+        for w in [320i32, 390, 430] { for scale in ["1.0", "1.45", "2.0"] {
+            let t = Host.mail(a_screen(press_of(name, ",\"leading_icon\":\"doc.text\",\"chevron\":true").replace("$$64.90", "$$1,312.40")))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            let at = t.place(name)
+            let sum = t.text_box("$$1,312.40")
+            let shown = [x.clone() for x in t.texts() if x.0.starts_with("W")]
+            assert shown.len() == 1 && shown[0].0.ends_with("…") && shown[0].1 + shown[0].3 <= sum.0 + 0.6 && sum.0 + sum.2 <= at.0 + at.2 - CARD + 0.6
+            for x in t.texts() { if x.2 >= at.1 && x.2 < at.1 + at.3 { assert x.2 + x.4 <= at.1 + at.3 + 0.6 } }
+        } }
+    }
+}
+
+test "a row shows a small picture, cut to a square, and has it once" {
+    provide { ui.WindowHost } {
+        let more = ",\"thumb_url\":\"$RECEIPT\",\"leading_icon\":\"doc.text\""
+        let t = Host.mail(a_screen("${press_of("BP", more)},${press_of("Qantas", more)}"))
+        let asked = t.told(PICTURE_URL)
+        let n = number_at(asked, "n") ?? -1
+        assert text_at(asked, "url") == RECEIPT && number_at(asked, "w") == .Some(120) && t.told(PICTURE_URL) is .Null && t.pictures().is_empty()
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":3,\"w\":60,\"h\":120,\"name\":\"r.jpg\"}}}")
+        let shown = t.pictures()
+        assert shown.len() == 2 && t.filled(FILL, 6.0).len() == 2 && t.filled(FILL, 6.0).all({ q => q.2 == 40.0 && q.3 == 40.0 })
+        for p in shown { assert p.0 == 3 && std.f32.abs(p.3 - 40.0) < 0.6 && std.f32.abs(p.4 - 80.0) < 0.6 }
+        // The same picture in full is loaded for itself, at the size that it shows at.
+        t.update(.Press { id: "x" })
+        let _ = t.hears(a_screen("${press_of("BP", more)},${a_picture()}"))
+        let full = t.told(PICTURE_URL)
+        assert number_at(full, "w") == .Some(358) && number_at(full, "n") != .Some(n)
+        t.update(.Press { id: "x" })
+        let _ = t.hears(a_screen(a_picture()))
+        assert t.url() == "${UNLOAD_URL}3"
+    }
+}
+
+test "a finger that stays on a row opens a menu with Open and what takes it away" {
+    provide { ui.WindowHost } {
+        let more = ",\"destructive_id\":\"remove:BP\",\"destructive_label\":\"Remove receipt\""
+        for (pick, id) in [("Open", "open:BP"), ("Remove receipt", "remove:BP")] {
+            let t = Host.mail(a_screen("${press_of("Officeworks")},${press_of("BP", more)}"))
+            t.hold("BP")
+            t.menu_pick(pick)
+            assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"$id\"")
+        }
+        // A row without anything to take away has no menu.
+        let t = Host.mail(a_screen(press_of("Officeworks")))
+        assert [r.id.clone() for r in t.held()].is_empty()
+        let t = Host.mail(a_screen(press_of("BP", ",\"destructive_id\":\"remove:BP\",\"destructive_label\":\"\"")))
+        assert t.held().len() == 1 && t.held()[0].word == "Remove"
+    }
+}
+fn Host.held(t: Host) -> Vec<HeldRow> { let p = std.hot.box_take<Phone>(t.h); let out = p.app.held_rows(); std.hot.box_put<Phone>(t.h, move p); out }
+
+const AT_SPLIT: str = r#"{"SplitBar":{"parts":[{"label":"Strategy","percent":40,"tone":"Warning"},{"label":"MFB","percent":30,"tone":"Accent"},{"label":"MMR","percent":30,"tone":"Good"}]}}"#
+
+test "a bar in parts is as wide as the screen, with what each part is under it" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_SPLIT)
+        assert t.says("Strategy 40% · MFB 30% · MMR 30%")
+        let parts = [t.filled(rgb, 0.0)[0] for rgb in [0xFF9F0Au32, 0x0A84FF, 0x30D158]]
+        let x = SIDE
+        for i in 0..3 {
+            let part = [40.0f32, 30.0, 30.0][i]
+            assert parts[i].3 == 32.0 && std.f32.abs(parts[i].0 - x) < 0.6 && std.f32.abs(parts[i].2 - 358.0 * part / 100.0) < 0.6
+            x += parts[i].2
+        }
+        // More than 100 together still fits, one of 0 has only words, and one without parts is nothing.
+        let t = Host.mail("{\"SplitBar\":{\"parts\":[{\"label\":\"A\",\"percent\":100,\"tone\":\"Good\"},{\"label\":\"B\",\"percent\":100,\"tone\":\"Accent\"},{\"label\":\"C\",\"percent\":0,\"tone\":\"Bad\"}]}}")
+        assert t.says("A 100% · B 100% · C 0%") && std.f32.abs(t.filled(0x30D158, 0.0)[0].2 - 179.0) < 0.6 && t.filled(0xFF453A, 0.0).is_empty()
+        assert Host.mail("{\"SplitBar\":{\"parts\":[]}}").is_quiet() && shown_percent(33.3333) == "33.3" && shown_percent(40.0) == "40"
+    }
+}
+
+fn a_drop(children: str = "", more: str = "") -> str { "{\"DropZone\":{\"id\":\"add_receipt\",\"label\":\"Drop receipts here\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"children\":[$children]$more}}" }
+
+test "an empty place for files is a card that picks them, and one with files is only those" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_screen(a_drop()))
+        let at = t.place("Add receipts")
+        assert at.2 == 358.0 && at.3 >= 100.0 && !t.says("Drop receipts here") && t.icons().any({ x => x.0 == "camera" })
+        t.tap("Add receipts")
+        let asked = t.told(PICK_URL)
+        let n = number_at(asked, "screen") ?? -1
+        assert text_at(asked, "id") == "add_receipt" && text_at(asked, "accept") == "image/*,application/pdf" && flag_at(asked, "multiple") && t.is_quiet()
+        t.uploads(n, "\"count\":2")
+        assert t.disabled("Uploading...") && !t.shows("Add receipts")
+        t.uploads(n, "\"name\":\"a.jpg\",\"error\":\"too large\"")
+        assert t.says("a.jpg: too large")
+        t.uploads(n, "\"name\":\"b.jpg\",\"blob\":{\"id\":\"b\"}")
+        let heard = t.hears(a_screen(a_drop(press_of("BP"))))
+        assert heard.contains("\"kind\":\"File\",\"id\":\"add_receipt\",\"text\":\"b.jpg\"")
+        assert t.shows("BP") && !t.shows("Add receipts") && t.place("BP").2 == 358.0 && t.says("a.jpg: too large")
+    }
+}
+
+test "a place for files says what a phone can do" {
+    assert drop_word("Drop receipts here") == "Add receipts" && drop_word("Add receipts") == "Add receipts" && drop_word("") == "Add files" && drop_word("Drop here") == "Add files" && drop_word("Drop  here") == "Drop  here"
+}
+
+test "a banner says its words in full and has one thing to press" {
+    provide { ui.WindowHost } {
+        let words = "Two receipts look the same. Check them before this claim is sent."
+        for w in [320i32, 390] { for scale in ["1.0", "2.0"] { for name in ["Normal", "Accent", "Warning", "Bad", "Good"] {
+            let t = Host.mail(a_screen("{\"Banner\":{\"text\":\"$words\",\"action_id\":\"undo\",\"action_label\":\"Undo\",\"tone\":\"$name\"}}"))
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}") && t.says(words)
+            let at = t.place("Undo")
+            assert at.2 >= TOUCH && at.3 >= TOUCH && at.0 + at.2 <= w.to_f32() - SIDE
+            for x in t.texts() { if words.contains(x.0) && !x.0.is_empty() { assert x.1 + x.3 <= at.0 + 0.6 } }
+            t.tap("Undo")
+            assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"undo\"")
+        } } }
+        let t = Host.mail("{\"Banner\":{\"text\":\"Saved\",\"tone\":\"Good\"}}")
+        assert t.says("Saved") && t.icons().any({ x => x.0 == "checkmark.circle.fill" })
+    }
+}
+
+// --- Polls ---
+
+/// Presses something, and the app answers that with `rest` after its state.
+fn Host.polls(mut t: Host, rest: str) needs { ui.WindowHost } {
+    t.update(.Press { id: "x" })
+    t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":1},\"calls\":[]$rest}}")
+    t.answers(t.called().0, "{\"result\":${plain_text("Reading")}}")
+}
+
+test "an app that asks for a poll hears of it once when it is time" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(plain_text("Reading"))
+        t.wait(5000)
+        assert t.is_quiet() && t.url().is_empty()
+        t.polls(",\"poll_ms\":2000")
+        // The host is asked to come back then, because it draws nothing while nothing happens.
+        assert t.url() == "${WAKE_URL}2000" && t.url().is_empty()
+        t.wait(1500)
+        assert t.is_quiet()
+        t.wait(600)
+        let (key, method, input) = t.called()
+        assert method == "ui_on" && input == "{\"state\":{\"n\":1},\"msg\":{\"kind\":\"Press\",\"id\":\"__poll\",\"text\":\"\",\"on\":false,\"result\":null}}"
+        // The next one is counted from its answer.
+        t.wait(5000)
+        assert t.is_quiet() && t.url().is_empty()
+        t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"poll_ms\":2000}}")
+        t.answers(t.called().0, "{\"result\":${plain_text("Still reading")}}")
+        assert t.says("Still reading") && t.url() == "${WAKE_URL}2000"
+        t.wait(2100)
+        t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":3},\"calls\":[],\"poll_ms\":0}}")
+        t.answers(t.called().0, "{\"result\":${plain_text("Done")}}")
+        t.wait(9000)
+        assert t.says("Done") && t.url().is_empty() && t.is_quiet()
+    }
+}
+
+test "a poll can come from what is drawn, and never faster than four times a second" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(plain_text("Reading"))
+        t.update(.Press { id: "x" })
+        t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":1},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":{\"Text\":{\"text\":\"Reading\"},\"poll_ms\":10}}")
+        assert t.url() == "${WAKE_URL}250"
+        t.wait(100)
+        assert t.is_quiet()
+        t.wait(200)
+        assert t.called().2.contains("\"id\":\"__poll\"")
+    }
+}
+
+test "a poll goes with its app, and something else that is done counts it anew" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(plain_text("Reading"))
+        t.polls(",\"poll_ms\":1000")
+        t.tap("Back")
+        t.wait(3000)
+        assert t.shows("Calendar") && t.is_quiet()
+        let t = Host.mail(plain_text("Reading"))
+        t.polls(",\"poll_ms\":1000")
+        t.wait(500)
+        t.polls("")
+        t.wait(3000)
+        assert t.is_quiet()
+    }
+}
+
+test "a poll that didn't get through changes nothing on the screen, and the next one tries again" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(plain_text("Reading"))
+        t.polls(",\"poll_ms\":1000")
+        let _ = t.url()
+        t.wait(1100)
+        t.refuses(t.called().0, "No network")
+        assert t.says("Reading") && !t.says("No network") && !t.shows("Retry") && t.url() == "${WAKE_URL}1000"
+        t.wait(1100)
+        assert t.called().2.contains("\"id\":\"__poll\"")
     }
 }

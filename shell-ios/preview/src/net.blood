@@ -31,6 +31,8 @@ pub enum Ask {
     Halt
     /// A tap under the finger, which a computer can't give.
     Bump
+    /// Something is due in so many ms.
+    Wake { ms: u64 }
     /// Something that only a phone does, and what to say about that.
     Never { why: str }
 }
@@ -66,6 +68,7 @@ pub fn ask_of(url: str) -> Ask {
     if url == one.shell_ios.REREAD_URL || url == one.shell_ios.RECONNECT_URL { return .Reread }
     if url == one.shell_ios.HALT_URL { return .Halt }
     if url == one.shell_ios.BUMP_URL { return .Bump }
+    if url.starts_with(one.shell_ios.WAKE_URL) { return .Wake { ms: std.num.parse_u64(after(url, one.shell_ios.WAKE_URL)) ?? 0 } }
     if url.starts_with(one.shell_ios.NOTIFY_URL) { return .Never { why: "Only a phone gets notifications" } }
     if url.starts_with("https://") || url.starts_with("http://") { return .Web { url: url.clone() } }
     .Never { why: NO_SIGN_IN.clone() }
@@ -108,6 +111,7 @@ struct Reply { status: u64 = 0, etag: str = "", kind: str = "", place: str = "",
 fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
 
 fn Server.ask(s: Server, method: str, path: str, body: str, etag: str, ms: u64) -> Reply needs { http.Client } {
+    if s.demo && path == DEMO_PICTURE { return Reply { status: 200, body: std.enc.base64_decode_vec(std.bytes.of_str(DEMO_PNG).view_of(), .Standard) ?? [] } }
     if s.demo { let (status, body) = demo_reply(method, path, body); return Reply { status, body: std.bytes.of_str(body) } }
     // The token goes to this server and nowhere else.
     if !path.starts_with("/") { return Reply {} }

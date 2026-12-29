@@ -1,0 +1,381 @@
+/// The larger parts of an app's screen: its bars, two panes, sections, rows to press and what else a phone shows in its own way. The rest is in
+/// `nodes.blood`.
+namespace one.shell_ios
+
+// --- Colours ---
+
+/// What a tone is where it fills something or stands out as an icon. As words it is `tone_of`.
+fn vivid(tone: str) -> u32 { match tone { "Accent" => PRIMARY, "Good" => 0x30D158, "Warning" => 0xFF9F0A, "Bad" => 0xFF453A, _ => T2 } }
+
+// --- The bars of a screen ---
+
+const SCREEN_PARTS: [str; 3] = ["header_actions", "body", "footer"]
+
+/// The `Screen` that the app drew, while that is what shows.
+fn Screen.frame(s: Screen) -> Option<std.json.Value> {
+    if !s.trouble.is_empty() { return .None }
+    let .Some(tree) = s.node else { return .None }
+    match tree.get_first_view("Screen") { .Some(x) => .Some(x.to_owned()), .None => .None }
+}
+
+/// The name that a page goes by, to keep its place. The detail of a `Split` that fills the screen is a page of its own.
+fn Screen.page_name(s: Screen, tree: std.json.Value, one: bool) -> str {
+    let (kind, x) = opened(tree)
+    let name = text_at(x, "page")
+    if kind == "Screen" {
+        name = text_at(x, "title")
+        if x.get_first_view("body") is .Some(rows) && rows.at_view(0) is .Some(first) { name = "$name/${text_at(opened(first).1, "page")}" }
+    }
+    if one && is_split_open(tree) { "$name/detail-${s.opens}" } else { name }
+}
+
+/// The top of an app: its name or the title of its screen, and what can be done there. That stands under the bar when it leaves no room for
+/// the title.
+fn top_bar(a: App, mut v: ui.View<Msg>, frame: Option<std.json.Value>, name: str, whose: str) {
+    let title = match frame { .Some(x) => text_at(x, "title"), .None => "" }
+    let shown = if title.is_empty() { name } else { title }
+    // The bar has a Back of its own, which presses the one of the app.
+    let acts: Vec<std.json.Value> = match frame { .Some(x) => [n.clone() for n in each(x, "header_actions", |n| n.clone()) if !is_back(n)], .None => [] }
+    let wants = [(head_w(mut v, n, a.w - SIDE * 2.0), true) for n in acts]
+    let sum: f32 = 0.0
+    for (w, _) in wants { sum += w + ACT_GAP }
+    let fits = sum <= (a.w - 8.0 - TOUCH) * 0.62
+    nav_bar(a, mut v, shown, whose, false, if fits { std.num.max(sum, TOUCH) } else { TOUCH }) { mut v => if fits { v.row("acts", ui.Box { w: .Hug, h: px(TOUCH), gap: ACT_GAP, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: ACT_GAP, bottom: 0.0 } }) { mut v => for i in 0..acts.len() { head_node(a, mut v, acts[i], i, wants[i].0) } } } }
+    if fits || acts.is_empty() { return }
+    let room = a.w - SIDE * 2.0
+    v.col("acts", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 4.0) }) { mut v =>
+        let lines = row_lines(wants, room, ACT_GAP)
+        for n in 0..lines.len() {
+            let widths = row_widths([wants[i] for i in lines[n]], room, ACT_GAP)
+            v.row_ix(n, ui.Box { w: px(room), h: px(TOUCH), gap: ACT_GAP, align: .Center }) { mut v => for k in 0..lines[n].len() { head_node(a, mut v, acts[lines[n][k]], k, widths[k]) } }
+        }
+    }
+    rule(mut v, "acts-under")
+}
+const ACT_GAP: f32 = 6.0
+fn is_back(n: std.json.Value) -> bool { n.get_first_view("Button") is .Some(x) && text_at(x, "id") == "back" && !flag_at(x, "disabled") }
+
+fn head_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
+    let (kind, x) = opened(node)
+    match kind { "Button" => chip_w(mut v, text_at(x, "label"), ""), "FilePicker" | "Link" => chip_w(mut v, text_at(x, "label"), kind), _ => node_w(mut v, node, room) }
+}
+
+/// Something at the end of the bar. Buttons are smaller there, but take taps over the whole height of the bar.
+fn head_node(a: App, mut v: ui.View<Msg>, node: std.json.Value, at: u64, w: f32) {
+    let (kind, x) = opened(node)
+    let .Some(s) = a.screen else { return }
+    let (id, label, weight) = (text_at(x, "id"), text_at(x, "label"), weight_of(text_at(x, "kind")))
+    v.col_ix(at, ui.Box { w: px(w), h: .Hug }) { mut v =>
+        match kind {
+            "Button" => chip(mut v, label, "", weight, w, !flag_at(x, "disabled"), .Press { id: id.clone() })
+            "FilePicker" => { let busy = s.uploads.get_cloned(id) is .Some(now) && now.left > 0; chip(mut v, if busy { UPLOADING.clone() } else { label }, if takes_photos(x) { "camera" } else { "paperclip" }, weight, w, !busy, .PickFiles { id: id.clone() }) }
+            "Link" => { let url = text_at(x, "url"); let busy = !url.is_empty() && a.fetching == url; chip(mut v, if busy { OPENING.clone() } else { label.clone() }, if url.starts_with(SERVER_PATH) { "doc" } else { "arrow.up.right" }, weight, w, opens(url) && !busy, .OpenLink { url: url.clone(), name: label }) }
+            _ => { let left: u64 = 40; ui_node(a, mut v, s, node, w, 1, mut left, false, true) }
+        }
+    }
+}
+
+const CHIP_H: f32 = 32.0
+/// How wide a small round button is, and what `symbol` before its label takes.
+fn chip_w(mut v: ui.View<Msg>, label: str, symbol: str) -> f32 { std.num.max(v.measure_text(label, font(v, up_to(v, 15.0, BAR_MOST), ui.FACE_SEMIBOLD)) + 26.0 + (if symbol.is_empty() { 0.0 } else { CHIP_ICON }), TOUCH) }
+const CHIP_ICON: f32 = 21.0
+fn chip(mut v: ui.View<Msg>, label: str, symbol: str, weight: Weight, w: f32, on: bool, move msg: Msg) {
+    let (bg, _, ink) = colours(weight, on)
+    let fg = if on && weight == .Plain { BLUE } else { ink }
+    v.stack("chip", ui.Box { w: px(w), h: px(TOUCH) }) { mut v =>
+        press(mut v, label, ui.Style {}, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let high = CHIP_H * std.num.clamp(zoom(v), 1.0, BAR_MOST)
+            let st = v.style(ui.Style { radius: high / 2.0, bg: .Some(tone(bg)), border_w: if is_sharp(v) { 1.0 } else { edge_of(weight, on) }, border: .Some(shade(v, RIM)) })
+            v.row("shape", ui.Box { style: st, w: .Fill, h: px(high), gap: CHIP_ICON - 15.0, align: .Center, justify: .Center }) { mut v =>
+                if !symbol.is_empty() { icon(mut v, "i", symbol, 15.0, fg) }
+                line(mut v, "t", label, w - 24.0 - (if symbol.is_empty() { 0.0 } else { CHIP_ICON }), fg, up_to(v, 15.0, BAR_MOST), ui.FACE_SEMIBOLD)
+            }
+        }
+    }
+}
+
+/// Whether the bar at the end shows. On a low screen the keyboard leaves no room for both that and the field.
+fn App.shows_footer(a: App, frame: Option<std.json.Value>) -> bool {
+    let .Some(x) = frame else { return false }
+    let .Some(rows) = x.get_first_view("footer") else { return false }
+    rows.len() > 0 && !(a.typing == .Input && a.h < LOW && !a.types_in_footer())
+}
+/// Whether the field that is typed in stands in that bar, which doesn't scroll.
+fn App.types_in_footer(a: App) -> bool {
+    if a.typing != .Input { return false }
+    let .Some(s) = a.screen else { return false }
+    let .Some(x) = s.frame() else { return false }
+    let one = a.one_side()
+    each(x, "footer", |n| input_in(n, s.field, one) is .Some(_)).any({ hit => hit })
+}
+
+/// What stays at the end of the screen while the page scrolls.
+fn footer_bar(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value) {
+    let st = v.style(ui.Style { bg: .Some(tone(SHEET)) })
+    v.col("footer", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        rule(mut v, "edge", FILL)
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: SIDE, top: 10.0, right: SIDE, bottom: 10.0 + a.home_room() } }) { mut v =>
+            let left: u64 = 200
+            nodes_in(a, mut v, s, x, a.w - SIDE * 2.0, 0, mut left, false, false, true, a.one_side(), "footer")
+        }
+    }
+}
+
+/// One of the lists of a node, in a column of its own.
+fn nodes_at(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, list: str, room: f32, depth: u64, mut left: u64, one: bool) {
+    let .Some(rows) = x.get_first_view(list) else { return }
+    if rows.len() > 0 { v.col(list, ui.Box { w: px(room), h: .Hug, gap: BODY_GAP }) { mut v => nodes_in(a, mut v, s, x, room, depth, mut left, false, false, false, one, list) } }
+}
+
+// --- Two panes ---
+
+/// From this width on both sides of a `Split` show.
+const WIDE: f32 = 700.0
+const PANE_GAP: f32 = 20.0
+/// Whether there is only room for one side of a `Split`.
+fn App.one_side(a: App) -> bool { a.w < WIDE }
+
+/// The sides that show. `open` only says which that is when there is room for `one`.
+fn split_sides(x: std.json.Value, one: bool) -> Vec<str> { if !one { ["master", "detail"] } else if flag_at(x, "open") { ["detail"] } else { ["master"] } }
+
+/// Whether the first `Split` of a screen shows its detail.
+fn is_split_open(tree: std.json.Value) -> bool { node_where(tree, "Split", .None) is .Some(x) && flag_at(x, "open") }
+
+/// A list and what is picked in it. Upright, the detail fills the phone, and a `Split` in there has its sides under each other.
+fn split_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, one: bool) {
+    let detail = match x.get_first_view("detail") { .Some(rows) => rows.len(), .None => 0 }
+    let hint = if detail > 0 || (one && !flag_at(x, "open")) { "" } else { text_at(x, "empty_text") }
+    if one || room < WIDE - SIDE * 2.0 {
+        v.col("split", ui.Box { w: px(room), h: .Hug, gap: 16.0 }) { mut v =>
+            for side in split_sides(x, one) { nodes_at(a, mut v, s, x, side, room, depth, mut left, false) }
+            if !hint.is_empty() { empty_pane(mut v, hint, room) }
+        }
+        return
+    }
+    let part = std.num.clamp((number_at(x, "ratio") ?? 38).to_f32(), 20.0, 80.0) / 100.0
+    let first = (room - PANE_GAP) * part
+    v.row("split", ui.Box { w: px(room), h: .Hug, gap: PANE_GAP, align: .Start }) { mut v =>
+        v.col("a", ui.Box { w: px(first), h: .Hug }) { mut v => nodes_at(a, mut v, s, x, "master", first, depth, mut left, false) }
+        let rest = room - PANE_GAP - first
+        v.col("b", ui.Box { w: px(rest), h: .Hug }) { mut v => if hint.is_empty() { nodes_at(a, mut v, s, x, "detail", rest, depth, mut left, false) } else { empty_pane(mut v, hint, rest) } }
+    }
+}
+fn empty_pane(mut v: ui.View<Msg>, hint: str, w: f32) { v.col("empty", ui.Box { w: px(w), h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 48.0) }) { mut v => prose(mut v, "t", hint, w, T2) } }
+
+// --- Sections ---
+
+/// A small name with a line after it, and what goes under that.
+fn section_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, one: bool) {
+    let title = std.text.upper(text_at(x, "title"))
+    v.col("section", ui.Box { w: px(room), h: .Hug, gap: 6.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if !title.is_empty() {
+            v.row("head", ui.Box { w: px(room), h: tall(v, 24.0), gap: 10.0, align: .Center }) { mut v =>
+                line(mut v, "t", title, room - 34.0, TAB_OFF, 12.0, ui.FACE_SEMIBOLD)
+                v.col("l", ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) }
+            }
+        }
+        v.col("in", ui.Box { w: px(room), h: .Hug, gap: 8.0 }) { mut v => nodes_in(a, mut v, s, x, room, depth, mut left, false, false, false, one) }
+    }
+}
+
+// --- Rows to press ---
+
+/// How many rows to press follow each other from `from` on.
+fn run_of(rows: std.json.Value, from: u64) -> u64 {
+    let n: u64 = 0
+    while from + n < rows.len() && rows.at_view(from + n) is .Some(node) && node.get_first_view("PressRow") is .Some(_) { n += 1 }
+    n
+}
+
+/// Those rows in one card. The line between two of them starts where the words do.
+fn row_group(a: App, mut v: ui.View<Msg>, rows: std.json.Value, from: u64, to: u64, w: f32, mut left: u64) {
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), clip_children: true })
+    v.col("rows", ui.Box { style: st, w: px(w), h: .Hug }) { mut v =>
+        for i in from..to {
+            let .Some(node) = rows.at_view(i) else { continue }
+            let .Some(x) = node.get_first_view("PressRow") else { continue }
+            if left == 0 { return }
+            left -= 1
+            if i > from { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: CARD + row_lead(x), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => rule(mut v, "l", FILL) } }
+            v.col_ix(i, ui.Box { w: px(w), h: .Hug }) { mut v => press_row(a, mut v, x, w, CARD, false) }
+        }
+    }
+}
+
+const THUMB_SIDE: f32 = 40.0
+/// The room a small picture is loaded for. It is cut to a square, so a long receipt must be larger than that to stay sharp.
+const THUMB_ROOM: f32 = 120.0
+/// How far the words of a row stand in after its picture or icon.
+fn row_lead(x: std.json.Value) -> f32 { if !text_at(x, "thumb_url").is_empty() { THUMB_SIDE + 12.0 } else if !text_at(x, "leading_icon").is_empty() { ROW_LEAD } else { 0.0 } }
+fn row_slot(id: str) -> u32 { slide_slot("row/$id", 0) }
+
+/// A row that opens something. `side` is the room left and right of what is in it, and one that stands `alone` is a card by itself.
+fn press_row(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32, side: f32, alone: bool) {
+    let (id, title, under, end, end_under) = (text_at(x, "id"), text_at(x, "title"), text_at(x, "subtitle"), text_at(x, "trailing"), text_at(x, "trailing_sub"))
+    let (lit, more, lead) = (flag_at(x, "selected"), flag_at(x, "chevron"), row_lead(x))
+    let rgb = text_at(x, "tone")
+    v.stack("press-row", ui.Box { w: px(w), h: tall(v, if under.is_empty() && end_under.is_empty() { ROW_H } else { ROW_H2 }) }) { mut v =>
+        if !text_at(x, "destructive_id").is_empty() { v.surface("hold", row_slot(id), .Fill, .Fill) }
+        let bg = if lit { mix(PRIMARY, 0.22, BAND) } else { tone(BAND, if alone { 1.0 } else { 0.0 }) }
+        let flags = if id.is_empty() { ui.DISABLED } else if lit { ui.SELECTED } else { 0u8 }
+        press(mut v, title, ui.Style { radius: if alone { CARD } else if side == 0.0 { 8.0 } else { 0.0 }, bg: .Some(bg), pressed_bg: .Some(tone(SEL)) }, flags, .Press { id: id.clone() })
+        let spoken = std.text.join([s.clone() for s in [under.clone(), end.clone(), end_under.clone()] if !s.is_empty()], ", ")
+        if !spoken.is_empty() { v.describe(flags, spoken) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            if lead > 0.0 { v.row("lead", ui.Box { w: px(lead), h: .Hug }) { mut v => { let url = text_at(x, "thumb_url"); if url.is_empty() { icon(mut v, "i", app_symbol(text_at(x, "leading_icon")), ROW_ICON, vivid(text_at(x, "leading_tone"))) } else { thumb(a, mut v, url) } } } }
+            let room = w - side * 2.0 - lead - (if more { 20.0 } else { 0.0 })
+            // An amount that is cut is a wrong amount, so the title gives way and this grows less with the size of text.
+            let (big, small) = (up_to(v, BODY, BUTTON_MOST), up_to(v, 13.0, BUTTON_MOST))
+            let wide = std.num.min(std.num.max(v.measure_text(end, font(v, big, ui.FACE_SEMIBOLD)), v.measure_text(end_under, font(v, small))) + 1.0, room * 0.65)
+            let words = room - (if end.is_empty() && end_under.is_empty() { 0.0 } else { wide + 12.0 })
+            v.col("t", ui.Box { w: px(words), h: .Hug, gap: 2.0 }) { mut v =>
+                line(mut v, "n", title, words, T1, BODY, ui.FACE_SEMIBOLD)
+                if !under.is_empty() { line(mut v, "u", under, words, if rgb.is_empty() || rgb == "Normal" { T2 } else { tone_of(rgb) }, 14.0) }
+            }
+            v.space()
+            v.col("e", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
+                if !end.is_empty() { line(mut v, "n", end, wide, T1, big, ui.FACE_SEMIBOLD) }
+                if !end_under.is_empty() { line(mut v, "u", end_under, wide, T2, small) }
+            }
+            if more { v.row("more", ui.Box { w: px(20.0), h: .Hug, justify: .End }) { mut v => icon(mut v, "c", "chevron.right", 12.0, EDGE) } }
+        }
+    }
+}
+const ROW_H: f32 = 56.0
+const ROW_H2: f32 = 62.0
+
+/// The small picture at the start of a row, cut to a square.
+fn thumb(a: App, mut v: ui.View<Msg>, url: str) {
+    let p = a.pictures.get_cloned(thumb_key(url)) ?? Picture { n: 0, step: .Document }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(FILL)), clip_children: true })
+    v.row("thumb", ui.Box { style: st, w: px(THUMB_SIDE), h: px(THUMB_SIDE), align: .Center, justify: .Center }) { mut v =>
+        if p.step == .Shown { let fit = std.num.max(THUMB_SIDE / p.w, THUMB_SIDE / p.h); v.image("picture", ui.Size { w: p.w * fit, h: p.h * fit }, ui.ImageId { raw: p.image }); return }
+        if p.step != .Loading { icon(mut v, "i", if p.step == .Failed { "photo" } else { "doc.text" }, 18.0, T2) }
+    }
+}
+
+/// A row that something can be done with besides opening it: its `id` and title, and what else that is.
+struct HeldRow { id: str, title: str, end_id: str, word: str }
+fn rows_in(node: std.json.Value, one: bool, mut out: Vec<HeldRow>) {
+    if node.get_first_view("PressRow") is .Some(x) {
+        let (end_id, word) = (text_at(x, "destructive_id"), text_at(x, "destructive_label"))
+        if !end_id.is_empty() { out.push(HeldRow { id: text_at(x, "id"), title: text_at(x, "title"), end_id, word: if word.is_empty() { "Remove" } else { word } }) }
+        return
+    }
+    for (child, inner) in children_in(node, one) { rows_in(child, inner, mut out) }
+}
+fn App.held_rows(a: App) -> Vec<HeldRow> {
+    let out: Vec<HeldRow> = []
+    if a.screen is .Some(s) && s.trouble.is_empty() && s.node is .Some(tree) { rows_in(tree, a.one_side(), mut out) }
+    out
+}
+/// What a finger that stays down on such a row can choose.
+fn App.row_menu(mut a: App, row: HeldRow, at: (f32, f32), on: ui.Rect) {
+    a.bump()
+    a.typing = .Nothing
+    let items: Vec<Item> = [Item { label: row.word.clone(), symbol: "trash", msg: .Press { id: row.end_id.clone() }, danger: true }]
+    if !row.id.is_empty() { items = [Item { label: "Open", symbol: "arrow.up.right", msg: .Press { id: row.id.clone() } }, items[0].clone()] }
+    a.menu("", .Some(at), items, .Some((on, CARD)))
+}
+
+// --- A bar in parts ---
+
+struct Share { label: str, percent: f32, rgb: u32 }
+/// How something is divided, as a bar and in words. A bar that isn't full shows what is left.
+fn split_bar(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let parts = each(x, "parts", |p| Share { label: text_at(p, "label"), percent: std.num.clamp((match p.get_first_view("percent") { .Some(n) => n.as_f64() ?? 0.0, .None => 0.0 }).to_f32(), 0.0, 100.0), rgb: match text_at(p, "tone") { "Normal" | "Muted" | "" => FILL3, t => vivid(t) } })
+    if parts.is_empty() { return }
+    let sum: f32 = 0.0
+    for p in parts { sum += p.percent }
+    let full = std.num.max(sum, 100.0)
+    v.col("split-bar", ui.Box { w: px(w), h: .Hug, gap: 6.0 }) { mut v =>
+        let track = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)), clip_children: true })
+        v.row("track", ui.Box { style: track, w: px(w), h: px(SPLIT_H) }) { mut v =>
+            v.decorative()
+            for i in 0..parts.len() {
+                if parts[i].percent <= 0.0 { continue }
+                let st = v.style(ui.Style { bg: .Some(tone(parts[i].rgb)) })
+                v.rect("part-$i", ui.Box { style: st, w: px(w * parts[i].percent / full), h: .Fill })
+            }
+        }
+        prose(mut v, "t", std.text.join(["${p.label} ${shown_percent(p.percent)}%" for p in parts], " · "), w, T2, 13.0)
+    }
+}
+const SPLIT_H: f32 = 32.0
+/// With one decimal when there is one.
+fn shown_percent(n: f32) -> str {
+    let tenths = (n * 10.0).round().to_i64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+// --- A place for files ---
+
+/// Whether what is picked can be a photo.
+fn takes_photos(x: std.json.Value) -> bool { let accept = text_at(x, "accept"); accept.is_empty() || accept.contains("image/") || accept.contains("*/*") }
+
+/// Nothing can be dropped on a phone, so "Drop receipts here" is "Add receipts" here.
+fn drop_word(label: str) -> str {
+    let low = label.lower()
+    if label.is_empty() || low == "drop here" { return "Add files" }
+    if low.starts_with("drop ") && low.ends_with(" here") && label.len() > 10 { return "Add ${label[5..label.len() - 5]}" }
+    label.clone()
+}
+
+/// A place to add files, or what is in there already.
+fn drop_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, depth: u64, mut left: u64, one: bool) {
+    let id = text_at(x, "id")
+    let now = s.uploads.get_cloned(id) ?? Uploads {}
+    let filled = x.get_first_view("children") is .Some(rows) && rows.len() > 0
+    v.col("drop", ui.Box { w: px(w), h: .Hug, gap: 8.0 }) { mut v =>
+        if filled { nodes_in(a, mut v, s, x, w, depth, mut left, false, false, false, one) } else {
+            let (busy, high) = (now.left > 0, 112.0 * std.num.max(zoom(v), 1.0))
+            let word = if busy { UPLOADING.clone() } else { drop_word(text_at(x, "label")) }
+            v.stack("zone", ui.Box { w: px(w), h: px(high) }) { mut v =>
+                press(mut v, word, ui.Style { radius: CARD, border_w: 1.5, border: .Some(shade(v, FILL3)), bg: .Some(tone(BAND)), pressed_bg: .Some(tone(SEL)) }, if busy { ui.DISABLED } else { 0u8 }, .PickFiles { id: id.clone() })
+                v.col("dashes", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.decorative(); dashes(mut v, w, high) } }
+                v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    icon(mut v, "i", if takes_photos(x) { "camera" } else { "square.and.arrow.up" }, 26.0, if busy { T2 } else { BLUE })
+                    line(mut v, "t", word, w - 32.0, if busy { T2 } else { T1 }, BODY, ui.FACE_SEMIBOLD)
+                }
+            }
+        }
+        upload_failed(mut v, now, w)
+    }
+}
+/// Cuts the edge of a card into dashes, which leaves its round corners whole.
+fn dashes(mut v: ui.View<Msg>, w: f32, h: f32) {
+    for (long, across) in [(w, false), (h, true)] {
+        let n = ((long - CARD * 2.0) / DASH).floor()
+        let step = (long - CARD * 2.0) / n
+        for i in 0..n.to_u64() {
+            let at = CARD + step * (i.to_f32() + 0.3)
+            for far in [false, true] {
+                let _ = v.paint_rect(ui.PaintRect { at: if across { ui.Rect.new(if far { w - 1.5 } else { 0.0 }, at, 1.5, step * 0.4) } else { ui.Rect.new(at, if far { h - 1.5 } else { 0.0 }, step * 0.4, 1.5) }, fill: tone(BG) })
+            }
+        }
+    }
+}
+const DASH: f32 = 11.0
+
+// --- News of the app ---
+
+/// Something the app says, with one thing that can be done about it.
+fn banner_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let (id, label, name) = (text_at(x, "action_id"), text_at(x, "action_label"), text_at(x, "tone"))
+    let symbol = match name { "Accent" => "info.circle.fill", "Good" => "checkmark.circle.fill", "Warning" | "Bad" => "exclamationmark.triangle.fill", _ => "" }
+    let quiet = symbol.is_empty()
+    let st = v.style(ui.Style { radius: CARD, border_w: 1.0, border: .Some(if quiet { shade(v, RIM) } else { mix(vivid(name), 0.45, BAND) }), bg: .Some(if quiet { tone(BAND) } else { mix(vivid(name), 0.12, BAND) }) })
+    let act = if id.is_empty() || label.is_empty() { 0.0 } else { std.num.min(chip_w(mut v, label, ""), w * 0.45) }
+    let lead: f32 = if quiet { 0.0 } else { 26.0 }
+    v.row("banner", ui.Box { style: st, w: px(w), h: .Hug, min_h: 52.0, align: .Center, pad: ui.Insets { left: CARD, top: 4.0, right: if act > 0.0 { 8.0 } else { CARD }, bottom: 4.0 } }) { mut v =>
+        if !quiet { v.row("lead", ui.Box { w: px(lead), h: .Hug }) { mut v => icon(mut v, "i", symbol, 17.0, vivid(name)) } }
+        let room = w - CARD - lead - (if act > 0.0 { act + 20.0 } else { CARD })
+        v.col("t", ui.Box { w: px(room), h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => prose(mut v, "t", text_at(x, "text"), room, T1, 15.0) }
+        v.space()
+        if act > 0.0 { chip(mut v, label, "", .Plain, act, true, .Press { id: id.clone() }) }
+    }
+}

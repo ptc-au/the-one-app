@@ -57,11 +57,40 @@ const DEMO_TASKS: str = r#"{"type":"column","children":[{"type":"text","text":"3
 const DEMO_EVENTS: str = r#"{"type":"column","children":[{"type":"row_item","title":"Team standup","subtitle":"9:00 to 9:30"},{"type":"row_item","title":"Lunch with Priya","subtitle":"12:30"}]}"#
 const DEMO_UNREAD: str = r#"{"type":"column","children":[{"type":"text","text":"2 unread","style":"title"},{"type":"row_item","title":"Priya","subtitle":"Lunch on Friday?"}]}"#
 
-/// What is on the screen that every app has here: something to type in, choose, switch and pick. `got` is what was picked last.
-struct Claim { what: str = "", kind: str = "travel", card: bool = true, got: str = "" }
-fn claim_of(v: std.json.Value) -> Claim { Claim { what: one.shell_ios.text_at(v, "what"), kind: one.shell_ios.text_at(v, "kind"), card: one.shell_ios.flag_at(v, "card"), got: one.shell_ios.text_at(v, "got") } }
-fn Claim.state(c: Claim) -> str { "{\"what\":${one.shell_ios.quoted(c.what)},\"kind\":${one.shell_ios.quoted(c.kind)},\"card\":${c.card},\"got\":${one.shell_ios.quoted(c.got)}}" }
+/// What is on the screen that every app has here: the receipts of a claim, one of them open, or a form with something to type in, choose, switch
+/// and pick. `got` is what was picked last, `gone` is a receipt that was removed, and `reads` is how often it was asked whether the last one is read.
+struct Claim { what: str = "", kind: str = "travel", card: bool = true, got: str = "", page: str = "", gone: str = "", reads: i64 = 0 }
+fn claim_of(v: std.json.Value) -> Claim { Claim { what: one.shell_ios.text_at(v, "what"), kind: one.shell_ios.text_at(v, "kind"), card: one.shell_ios.flag_at(v, "card"), got: one.shell_ios.text_at(v, "got"), page: one.shell_ios.text_at(v, "page"), gone: one.shell_ios.text_at(v, "gone"), reads: one.shell_ios.number_at(v, "reads") ?? 0 } }
+fn Claim.state(c: Claim) -> str { "{\"what\":${one.shell_ios.quoted(c.what)},\"kind\":${one.shell_ios.quoted(c.kind)},\"card\":${c.card},\"got\":${one.shell_ios.quoted(c.got)},\"page\":${one.shell_ios.quoted(c.page)},\"gone\":${one.shell_ios.quoted(c.gone)},\"reads\":${c.reads}}" }
+/// The photo of a receipt, and where it is.
+pub const DEMO_PICTURE: str = "/api/demo/receipt"
+pub const DEMO_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAADwAAAB4AgMAAADTW3mbAAAADFBMVEX///8oKCyqqrBaWmAQhIw4AAAAc0lEQVR42tWUMQ6AIAxFXw0sns5FZ4/mrA4ejcnFkDoQQ+IsUP/EDwn9vDaFthLAD+l8HdC97r/2Lf5HvwCcc4F8pd+vwEcBogNFLOTXpIBqe54PHxBbfAK2+IiN+cn9is5InjW7qUa9EdAdP8D2+/1dWjcJpycP2gTrIgAAAABJRU5ErkJggg=="
+/// The receipts: id, shop, day, total, GST, and what it still needs.
+const DEMO_RECEIPTS: [(str, str, str, str, str, str); 5] = [
+    ("r1", "Officeworks", "Thu, 19 Nov", "$64.90", "GST $5.90", "Needs a category"), ("r2", "The Grounds Cafe", "Wed, 18 Nov", "$18.50", "GST $1.68", "")
+    ("r3", "Woolworths Metro Town Hall Station", "Tue, 17 Nov", "$42.10", "GST $0.85", ""), ("r4", "BP Parramatta", "Mon, 16 Nov", "$88.02", "GST $8.00", ""), ("r5", "Qantas", "Fri, 13 Nov", "$312.40", "GST $28.40", "")
+]
+const DEMO_SPLIT: str = r#"{"SplitBar":{"parts":[{"label":"Strategy","percent":40,"tone":"Warning"},{"label":"MFB","percent":30,"tone":"Accent"},{"label":"MMR","percent":30,"tone":"Good"}]}}"#
+fn Claim.row(c: Claim, i: u64) -> str {
+    let (id, shop, day, total, gst, needs) = DEMO_RECEIPTS[i]
+    "{\"PressRow\":{\"id\":\"open:$id\",\"title\":${one.shell_ios.quoted(shop)},\"subtitle\":${one.shell_ios.quoted(if needs.is_empty() { day } else { needs })},\"trailing\":${one.shell_ios.quoted(total)},\"trailing_sub\":${one.shell_ios.quoted(gst)},\"leading_icon\":\"${if needs.is_empty() { "checkmark.circle.fill" } else { "exclamationmark.circle.fill" }}\",\"leading_tone\":\"${if needs.is_empty() { "Good" } else { "Warning" }}\",\"thumb_url\":\"${if id == "r2" { DEMO_PICTURE } else { "" }}\",\"chevron\":true,\"tone\":\"${if needs.is_empty() { "Normal" } else { "Warning" }}\",\"selected\":${c.page == id},\"destructive_id\":\"remove:$id\",\"destructive_label\":\"Remove\"}}"
+}
+/// The list of receipts with the one that is open. The last one says that it is being read until it was asked about a few times.
+fn Claim.receipts(c: Claim) -> str {
+    let ready = std.text.join([c.row(i) for i in 1..DEMO_RECEIPTS.len if DEMO_RECEIPTS[i].0 != c.gone], ",")
+    let list: Vec<str> = ["{\"DropZone\":{\"id\":\"receipts\",\"label\":\"Drop receipts here\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"children\":[]}}"]
+    if !c.gone.is_empty() { list.push("{\"Banner\":{\"text\":\"Removed ${match DEMO_RECEIPTS.find_index({ r => r.0 == c.gone }) { .Some(i) => DEMO_RECEIPTS[i].1.clone(), .None => "" }}\",\"action_id\":\"undo\",\"action_label\":\"Undo\",\"tone\":\"Normal\"}}") }
+    if c.reads < 3 { list.push("{\"Banner\":{\"text\":\"Reading a receipt\",\"tone\":\"Accent\"}}") }
+    if c.gone != "r1" { list.push("{\"Section\":{\"title\":\"Needs you\",\"children\":[${c.row(0)}]}}") }
+    list.push("{\"Section\":{\"title\":\"Ready\",\"children\":[{\"List\":{\"children\":[$ready]}}]}}")
+    let at = DEMO_RECEIPTS.find_index({ r => r.0 == c.page })
+    let detail = match at { .None => "", .Some(i) => "{\"Split\":{\"open\":true,\"ratio\":45,\"master\":[{\"Image\":{\"url\":\"$DEMO_PICTURE\",\"alt\":\"Receipt\",\"height\":220}}],\"detail\":[{\"Input\":{\"id\":\"shop\",\"value\":${one.shell_ios.quoted(DEMO_RECEIPTS[i].1)},\"placeholder\":\"Provider\"}},{\"Input\":{\"id\":\"mail\",\"value\":\"\",\"placeholder\":\"Email\",\"mode\":\"Email\"}},{\"Section\":{\"title\":\"Type\",\"children\":[$DEMO_SPLIT]}}]}}" }
+    let head = if at is .None { "{\"Badge\":{\"text\":\"1 to fix\",\"tone\":\"Warning\"}},{\"Button\":{\"id\":\"new\",\"label\":\"New\"}}" } else { "{\"Button\":{\"id\":\"back\",\"label\":\"Done\"}},{\"Button\":{\"id\":\"remove:${c.page}\",\"label\":\"Remove\",\"kind\":\"Destructive\"}}" }
+    let foot = if at is .None { "{\"Row\":{\"children\":[{\"Text\":{\"text\":\"5 receipts\",\"tone\":\"Muted\"}},\"Spacer\",{\"Text\":{\"text\":\"$525.92\",\"size\":\"Heading\"}}]}},{\"Button\":{\"id\":\"submit\",\"label\":\"Submit claim\",\"kind\":\"Primary\"}}" } else { "{\"Button\":{\"id\":\"back\",\"label\":\"Save\",\"kind\":\"Primary\"}}" }
+    "{\"Screen\":{\"title\":\"${if at is .None { "Claims" } else { "Receipt" }}\",\"header_actions\":[$head],\"body\":[{\"Split\":{\"open\":${at is .Some(_)},\"empty_text\":\"Pick a receipt to see it.\",\"ratio\":45,\"master\":[${std.text.join(list, ",")}],\"detail\":[$detail]}}],\"footer\":[$foot]}}"
+}
 fn Claim.screen(c: Claim) -> str {
+    if c.page != "form" { return c.receipts() }
     let files = if c.got.is_empty() { "No receipts yet" } else { c.got.clone() }
     let parts: Vec<str> = [
         "{\"Text\":{\"text\":\"New claim\",\"size\":\"Title\"}}"
@@ -85,9 +114,11 @@ fn demo_call(body: str) -> str {
             let c = match input.get_first_view("state") { .Some(x) => claim_of(x), .None => Claim {} }
             if input.get_first_view("msg") is .Some(m) {
                 let text = one.shell_ios.text_at(m, "text")
+                let (what, of) = { let parts = one.shell_ios.text_at(m, "id").split(":"); (parts[0].clone(), parts[parts.len() - 1].clone()) }
+                match what { "open" => c.page = of, "remove" => { c.gone = of; c.page = "" }, "undo" => c.gone = "", "new" => c.page = "form", "back" => c.page = "", "__poll" => c.reads += 1, _ => () }
                 match one.shell_ios.text_at(m, "id") { "what" if one.shell_ios.text_at(m, "kind") == "Input" => c.what = text, "kind" => c.kind = text, "card" => c.card = one.shell_ios.flag_at(m, "on"), "receipts" => c.got = text, _ => () }
             }
-            "{\"state\":${c.state()},\"calls\":[]}"
+            "{\"state\":${c.state()},\"calls\":[],\"poll_ms\":${if c.reads < 3 { 1500u64 } else { 0u64 }}}"
         }
         _ => "{}"
     }
