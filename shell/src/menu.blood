@@ -113,6 +113,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
             if d.can_pick() { out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true })) }
         }
+        .TreeRow => if a.blood_ix(m.tab) is .Some(i) && node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "PressRow", m.about) is .Some(f) { row_choices(f, m.tab, mut out) }
         .Select => if a.blood_ix(m.tab) is .Some(i) && node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "Select", m.about) is .Some(f) { select_rows(f, a.shown_value(m.tab, f), a.menu_query.trim(), m, mut out) }
         .GroupPeople => {
             let all = a.outside_group(m.about)

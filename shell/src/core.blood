@@ -219,7 +219,7 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
         .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
         .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
         .UploadBlob { to, body, .. } => http.ClientRequest.post("$server$to").with_json_body(body)
-        .Download { url, .. } | .Picture { url, .. } => http.ClientRequest.get("$server$url").with_max_response_bytes(DOWNLOAD_MAX)
+        .Download { url, .. } | .Picture { url, .. } => http.ClientRequest.get("$server${url.split("#")[0]}").with_max_response_bytes(DOWNLOAD_MAX)
         .Repo { ask } => {
             let thread = far_thread(ask.repo)
             match ask.what {

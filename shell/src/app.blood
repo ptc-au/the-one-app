@@ -625,8 +625,8 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// that it is from in `from`.
 /// `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-/// `Select` has the options of the `Select` called `about`, in the screen with the key `tab`.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select }
+/// `Select` has the options of the `Select` called `about`, in the screen with the key `tab`, and `TreeRow` what to do with the `PressRow` there.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select, TreeRow }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = "" }
 
@@ -1076,7 +1076,7 @@ pub fn App.tend(mut a: App) {
     if !a.google.secret.text.is_empty() && !shown.contains(ViewRef.Unit { thing: a.google.thing.clone() }) && !(a.part == .Accounts && shown.contains(ViewRef.Settings)) { a.google.secret = Edit {} }
     if a.google.waits && a.world.thing_ix(a.google.thing) is .Some(i) && a.world.things[i].oauth is .Some(o) && o.connected && !a.google.again { a.google.waits = false }
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
-    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || (m.kind == .Select && a.menu_choices().is_empty())) { a.menu = .None }
+    if a.menu is .Some(m) && (a.areas[a.at].pane(m.group) is .None || ((m.kind == .Select || m.kind == .TreeRow) && a.menu_choices().is_empty())) { a.menu = .None }
     // Since when each card is there to be read. One that comes up under a click that was meant for another is not pressed.
     for c in mut a.chats {
         let card = if shown.contains(ViewRef.Chat { thread: c.thread.clone() }) && a.world.thread_ix(c.thread) is .Some(i) { card_of(a.world.threads[i], c) } else { "" }
@@ -1542,7 +1542,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TreePick { key, id, value } => { a.menu = .None; a.tree_event(key, "Input", id, value, false); a.focus_box(mut cmds) }
         .TreeFiles { key, id } => a.pick_uploads(key, id)
         .TreeLink { url, label } => a.tree_link(url, label)
-        .TreeEvent { key, kind, id, text, on } => a.tree_event(key, kind, id, text, on)
+        .TreeEvent { key, kind, id, text, on } => {
+            if a.menu is .Some(m) && m.kind == .TreeRow { a.menu = .None; a.focus_box(mut cmds) }
+            a.tree_event(key, kind, id, text, on)
+        }
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
         .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0; a.repos[n].lines = .None } }
         .Attach { thread } => a.todo.push(.PickFile { thread })

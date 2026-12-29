@@ -970,12 +970,13 @@ pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str) { if a.scroll_at(v.scope_id
 
 /// How far up what scrolls fades out over the Dock, instead of being cut through its letters.
 const FADE_H: f32 = 24.0
-/// A part that scrolls and has a thumb. What scrolls is `key` in `roll`, over `back`.
+/// A part that scrolls and has a thumb. What scrolls is `key` in `roll`, over `back`. `foot` of it is behind the Dock, which its last line
+/// scrolls clear of, and there nothing has to fade out.
 @inline
-fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> (), back: u32 = BG) {
+fn rolls(mut v: ui.View<Msg>, a: App, key: str, pad: ui.Insets, gap: f32, body: |mut ui.View<Msg>| -> (), back: u32 = BG, foot: f32 = 0.0) {
     v.stack("roll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad }) { mut v => body(mut v) }
-        if a.scroll_at(v.scope_id().child(key)) is .Some(x) && x.most - x.top > 1.0 {
+        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap, pad: ui.Insets { bottom: pad.bottom + foot, ..pad } }) { mut v => body(mut v) }
+        if foot == 0.0 && a.scroll_at(v.scope_id().child(key)) is .Some(x) && x.most - x.top > 1.0 {
             v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
                 let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: tone(back, 0.0), to: tone(back), vertical: true }), blocks_input: false })
                 v.rect("in", ui.Box { style: st, w: .Fill, h: px(FADE_H) })

@@ -271,7 +271,7 @@ pub fn App.paced(a: App, dy: f32, precise: bool = false) -> f32 { if !a.is_mac &
 /// it shows its name.
 fn press_reply(ev: ui.InputEvent, menu: Option<Menu>, tip: Option<(str, bool)>, here: Option<Menu> = .None) -> ui.Reply<Msg> {
     if here is .Some(m) && ev.kind is .Down { button, .. } && button == .Left { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x, y: .Some(menu_start(m, ev.rect)), ..m.clone() } }) }
-    if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Tab { .None } else { .Some(menu_start(m, ev.rect)) }, ..m.clone() } }) }
+    if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: match m.kind { .Tab => .None, .TreeRow => .Some(ev.rect.y + ev.y), _ => .Some(menu_start(m, ev.rect)) }, ..m.clone() } }) }
     if tip is .Some((text, shown)) {
         if ev.kind is .Move && !shown { return .Send(.Hover { text: text.clone(), rect: ev.rect }) }
         if ev.kind is .Leave { return .Send(.Hover { text: "", rect: ev.rect }) }

@@ -130,7 +130,7 @@ pub fn App.feeds_due(mut a: App) {
                 }
                 _ => ()
             }
-            .BloodUi { key } => a.step_screen(key)
+            .BloodUi { key } => { a.poll_screen(key); a.step_screen(key) }
             _ => ()
         }
     }
