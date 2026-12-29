@@ -42,12 +42,15 @@ const WARNING: u32 = 0xe5b567
 fn tree_ink(name: str, usual: u32 = T1) -> u32 { match name { "Muted" => T2, "Accent" => BLUE, "Good" => GOOD, "Warning" => WARNING, "Bad" => BAD, _ => usual } }
 fn tree_font(size: str) -> (f32, u8) { match size { "Caption" => (12.0, SANS), "Heading" => (15.0, SANS_SEMIBOLD), "Title" => (20.0, SANS_SEMIBOLD), "Display" => (32.0, SANS_BOLD), _ => (14.0, SANS) } }
 
+/// The name of what scrolls a screen. Each page of it has its own, so that a page which opens starts at its top.
+pub fn page_key(tree: std.json.Value) -> str { "tree${text_at(node_of(tree).1, "page")}" }
+
 /// The whole screen.
 fn screen_tree(a: App, mut v: ui.View<Msg>, key: u64, tree: std.json.Value) {
     let room = 0.0f32
     for (k, w, _) in a.blood_pages() { if k == key { room = w } }
     let side = std.num.max(TREE_EDGE, ((room - TREE_MAX) / 2.0).floor())
-    rolls(mut v, a, "tree", ui.Insets { left: side, top: TREE_EDGE, right: side, bottom: TREE_EDGE }, 0.0) { mut v =>
+    rolls(mut v, a, page_key(tree), ui.Insets { left: side, top: TREE_EDGE, right: side, bottom: TREE_EDGE }, 0.0) { mut v =>
         let left = TREE_MOST
         tree_node(a, mut v, key, tree, std.num.max(room - side * 2.0, 80.0), true, 0, mut left)
     }

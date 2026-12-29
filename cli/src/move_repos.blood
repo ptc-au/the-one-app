@@ -69,7 +69,8 @@ fn move_to_repos(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sy
 
 priv fn store_failure(e: one.core.store.StoreError) -> Failure { Failure { message: "can't read the database: ${e}" } }
 
-priv fn file_of(path: str, text: str) -> one.core.repos.FileChange { one.core.repos.FileChange { path: path.clone(), content: .Some(text.clone()) } }
+/// The text of a file, or `""` when it isn't text.
+priv fn text_in(f: one.core.repos.FileChange) -> str { std.text.from_utf8(f.content.clone() ?? []) ?? "" }
 
 // --- Out of the database ---
 
@@ -96,7 +97,7 @@ fn export_things(mut s: one.core.store.Store, owner: one.core.store.User, starte
             },
             "link" => {
                 let id = free_name(t.name, "apps", mut taken)
-                out.files.push(file_of("apps/${id}.blood", link_app(id, t.name, text_at(config, "url"))))
+                out.files.push(one.core.repos.FileChange.text("apps/${id}.blood", link_app(id, t.name, text_at(config, "url"))))
                 apps.push(.App { id: "${owner.username}/${PERSONAL}:${id}" })
                 out.links += 1
             },
@@ -112,12 +113,12 @@ fn export_things(mut s: one.core.store.Store, owner: one.core.store.User, starte
             kind => { let _ = out.left.insert(kind.clone(), (out.left.lookup(kind) ?? 0) + 1) },
         }
     }
-    if out.services + out.widgets > 0 { out.files.push(file_of("old/README.md", OLD_README)) }
-    if !instructions.is_empty() { out.files.push(file_of("AGENTS.md", "${std.text.join(instructions, "\n\n")}\n")) }
+    if out.services + out.widgets > 0 { out.files.push(one.core.repos.FileChange.text("old/README.md", OLD_README)) }
+    if !instructions.is_empty() { out.files.push(one.core.repos.FileChange.text("AGENTS.md", "${std.text.join(instructions, "\n\n")}\n")) }
     items.append_move(move apps)
     let home = one.core.plugins.Home { group: one.core.federation.YOU, dock: [], pages: [one.core.plugins.Page { items }] }
-    out.files.push(file_of("home.blood", one.core.plugins.format_home(home)))
-    out.files.push(file_of(one.core.plugins.PLUGIN_FILE, struct_text("Plugin", [("id", "${owner.username}/${PERSONAL}"), ("name", "Personal"), ("icon", "person")])))
+    out.files.push(one.core.repos.FileChange.text("home.blood", one.core.plugins.format_home(home)))
+    out.files.push(one.core.repos.FileChange.text(one.core.plugins.PLUGIN_FILE, struct_text("Plugin", [("id", "${owner.username}/${PERSONAL}"), ("name", "Personal"), ("icon", "person")])))
     out
 }
 
@@ -152,8 +153,8 @@ priv fn skill_files(title: str, skill: std.json.Value, mut taken: Set<str>) -> V
     if !is_skill_name(name) || text.trim().is_empty() { fail Failure { message: "the skill '${title}' has no usable name or text. Fix or delete it first" } }
     let folder = "${one.core.plugins.SKILLS}${free_name(name, "skills", mut taken)}"
     if !text.starts_with("---") { text = "---\nname: ${name}\ndescription: ${text_at(skill, "description").replace("\n", " ")}\n---\n\n${text}" }
-    let out = [file_of("${folder}/SKILL.md", text)]
-    for f in items_at(skill, "files") { out.push(file_of("${folder}/${text_at(f, "path")}", text_at(f, "text"))) }
+    let out = [one.core.repos.FileChange.text("${folder}/SKILL.md", text)]
+    for f in items_at(skill, "files") { out.push(one.core.repos.FileChange.text("${folder}/${text_at(f, "path")}", text_at(f, "text"))) }
     out
 }
 
@@ -171,8 +172,8 @@ priv fn blood_text(name: str, fields: Vec<(str, one.core.plugins.Value)>) -> str
 /// The TypeScript of a service or a widget, and its settings beside it.
 priv fn old_code(folder: str, t: one.core.store.Thing, config: std.json.Value, mut taken: Set<str>) -> Vec<one.core.repos.FileChange> {
     let path = "old/${folder}/${free_name(t.name, folder, mut taken)}"
-    let out: Vec<one.core.repos.FileChange> = [file_of("${path}.ts", text_at(config, "code"))]
-    if !t.config_toml.trim().is_empty() { out.push(file_of("${path}.toml", t.config_toml)) }
+    let out: Vec<one.core.repos.FileChange> = [one.core.repos.FileChange.text("${path}.ts", text_at(config, "code"))]
+    if !t.config_toml.trim().is_empty() { out.push(one.core.repos.FileChange.text("${path}.toml", t.config_toml)) }
     out
 }
 
@@ -201,7 +202,7 @@ fn read_starters(dir: str) -> Vec<NewPlugin> needs { std.sys.Fs } fails { Failur
     for name in names {
         let files: Vec<one.core.repos.FileChange> = []
         read_folder(std.path.join(dir, name), "", mut files)?
-        let about = [f.content.clone() ?? "" for f in files if f.path == one.core.plugins.PLUGIN_FILE]
+        let about = [text_in(f) for f in files if f.path == one.core.plugins.PLUGIN_FILE]
         if about.is_empty() { continue }
         let id = one.core.plugins.parse_plugin(about[0])?.id catch { e => fail Failure { message: "${name}/${one.core.plugins.PLUGIN_FILE}: ${e.describe()}" } }
         let parts = id.split("/")
@@ -218,14 +219,14 @@ priv fn read_folder(dir: str, prefix: str, mut out: Vec<one.core.repos.FileChang
     for e in entries {
         let at = std.path.join(dir, e.name)
         if e.kind is .Dir { read_folder(at, "${prefix}${e.name}/", mut out)?; continue }
-        out.push(file_of("${prefix}${e.name}", std.sys.Fs.read_text(at) ?? fail Failure { message: "can't read ${at}" }))
+        out.push(one.core.repos.FileChange { path: "${prefix}${e.name}", content: .Some(std.sys.Fs.read(at) ?? fail Failure { message: "can't read ${at}" }) })
     }
 }
 
 /// Reads the Plugin the way the server will, and refuses one that has anything wrong with it.
 fn check_plugin(p: NewPlugin) fails { Failure } {
     check_no_secrets(p)?
-    let files = [one.core.federation.SourceFile { path: f.path.clone(), content: f.content.clone() ?? "" } for f in p.files]
+    let files = [one.core.federation.SourceFile { path: f.path.clone(), content: text_in(f) } for f in p.files]
     // Nobody signed it yet, so this looks at it the way a preview does.
     let pin = one.core.federation.PluginPin {
         group: one.core.federation.YOU, owner: p.owner.clone(), repo: p.name.clone(), branch: "main", commit_sha: "", tree_sha: "", signer: "", signature: "", signed: false, read_only: false,
@@ -238,7 +239,7 @@ fn check_plugin(p: NewPlugin) fails { Failure } {
 
 /// Git keeps what it gets, so nothing that looks like a token or a private key may go in.
 priv fn check_no_secrets(p: NewPlugin) fails { Failure } {
-    for f in p.files { if has_secret(f.content.clone() ?? "") { fail Failure { message: "${p.owner}/${p.name}: ${f.path} seems to have a token or a private key in it. Take it out first" } } }
+    for f in p.files { if has_secret(text_in(f)) { fail Failure { message: "${p.owner}/${p.name}: ${f.path} seems to have a token or a private key in it. Take it out first" } } }
 }
 
 fn has_secret(text: str) -> bool {

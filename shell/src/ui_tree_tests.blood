@@ -53,6 +53,35 @@ test "every kind of node is drawn inside its room, however narrow" {
     }
 }
 
+/// A screen that is longer than any window and says which page it is.
+fn long_page(name: str) -> std.json.Value {
+    let lines = std.text.join(["{\"Text\":{\"text\":\"Line $i\"}}" for i in 1..200], ",")
+    std.json.Value.parse("{\"Col\":{\"page\":\"$name\",\"children\":[$lines]}}") ?? std.json.Value.Null
+}
+
+test "each page of a screen starts at its top, and one that opens again is where it was left" {
+    let (a, _) = screen_app()
+    let roll = view_of(a).child("page").child("roll")
+    let (list, form) = (roll.child(page_key(long_page("list"))), roll.child(page_key(long_page("form"))))
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    a.blood[0].tree = .Some(long_page("list"))
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let .Some(r) = scene.rect_of(list) else { assert false; return }
+    let .Some(range) = scene.scroll_range(r.x + r.w / 2.0, r.y + r.h / 2.0) else { assert false; return }
+    // It is what the thumb is of.
+    assert range.key == list.bits && a.other_scrolls().contains(list)
+    let _ = scene.eph.scroll_by(list, 300.0, range.most, 0)
+    a.blood[0].tree = .Some(long_page("form"))
+    scene.invalidate()
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    assert scene.rect_of(form) is .Some(_) && scene.scroll_of(form) == 0.0 && a.other_scrolls().contains(form)
+    a.blood[0].tree = .Some(long_page("list"))
+    scene.invalidate()
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    assert scene.rect_of(list) is .Some(_) && scene.scroll_of(list) == 300.0
+}
+
 test "a tree that is too deep or no tree at all doesn't take the Shell down" {
     let (a, _) = screen_app()
     let deep = "{\"Text\":{\"text\":\"end\"}}"

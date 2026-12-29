@@ -66,6 +66,36 @@ test "an app opens, draws what its code says, and hears what is done on it" {
     }
 }
 
+/// A screen that is longer than the phone and says which page it is.
+fn long_page(name: str) -> str {
+    let lines = std.text.join(["{\"Button\":{\"id\":\"$name$i\",\"label\":\"$name $i\"}}" for i in 1..60], ",")
+    "{\"Col\":{\"page\":\"$name\",\"children\":[$lines]}}"
+}
+/// Presses something in the app, which then shows this.
+fn Host.turns(mut t: Host, label: str, tree: str) needs { ui.WindowHost } {
+    t.tap(label)
+    t.answers(t.called().0, "{\"result\":{\"state\":{\"n\":1},\"calls\":[]}}")
+    t.answers(t.called().0, "{\"result\":$tree}")
+    t.rest()
+}
+
+test "each page of an app starts at its top, and one that opens again is where it was left" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(long_page("list"))
+        t.rest()
+        let top = t.high("list 1")
+        t.drag(-300)
+        t.moving(EV_LIFT, 0, 0)
+        t.rest()
+        let left = t.high("list 12")
+        assert left < top + 12.0 * TOUCH - 200.0
+        t.turns("list 12", long_page("form"))
+        assert near(t.high("form 1"), top)
+        t.turns("form 2", long_page("list"))
+        assert near(t.high("list 12"), left)
+    }
+}
+
 test "a switch says what it is now, and a field sends all of its text, the last of it only while the app is busy" {
     provide { ui.WindowHost } {
         let t = Host.mail()

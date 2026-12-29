@@ -112,7 +112,7 @@ pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
                 for x in [all.child("roll").child("list"), all.child("roll").child("plugin"), all.child("plugins").child("picks").child("roll").child("list"), all.child("plugins").child("roll").child("plugin")] { out.push(x) }
             }
             .Chat { thread } => if thread == a.feeds.activity && a.areas[a.at].lay_id(group) is .Some(lay) { out.push(lay.child("activity").child("at").child("roll").child("steps")) }
-            .BloodUi { .. } => out.push(id.child("page").child("roll").child("tree"))
+            .BloodUi { key } => if a.blood_ix(key) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) { out.push(id.child("page").child("roll").child(page_key(tree))) }
             .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
             _ => ()
         }

@@ -237,8 +237,8 @@ priv fn write_commit(dir: str, parent: str, author: Author, message: str, change
     if !gone.is_empty() { let _ = git_with_input(dir, vars, ["update-index", "-z", "--index-info"], std.bytes.of_str(gone), 1000)? }
     let words: Vec<str> = ["update-index", "--add"]
     for change in changes {
-        let .Some(text) = change.content else { continue }
-        let blob = std.text.from_utf8_lossy(git_with_input(dir, [], ["hash-object", "-w", "--stdin"], std.bytes.of_str(text), 1000)?).trim()
+        let .Some(bytes) = change.content else { continue }
+        let blob = std.text.from_utf8_lossy(git_with_input(dir, [], ["hash-object", "-w", "--stdin"], bytes, 1000)?).trim()
         // A script stays executable.
         let mode = if git(dir, vars, ["ls-files", "--stage", "--", change.path.clone()])?.starts_with("100755 ") { "100755" } else { "100644" }
         words.push("--cacheinfo")

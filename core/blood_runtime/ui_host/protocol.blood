@@ -13,8 +13,9 @@ namespace one.thing
 /// `id` says which part an event is about, so it's unique on the screen and stays the same between draws.
 @derive(std.Eq, std.Json)
 pub enum UiNode {
-    /// Children below each other. `gap` and `pad` are in points.
-    Col { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Start },
+    /// Children below each other. `gap` and `pad` are in points. The outermost one can say which `page` it is: each page keeps its own
+    /// scroll position, so one that opens starts at its top.
+    Col { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Start, page: str = "" },
     /// Children beside each other.
     Row { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Center },
     Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },

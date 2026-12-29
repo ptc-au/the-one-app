@@ -133,7 +133,7 @@ test "only the network's owner changes repos and Plugins, and only what their de
                 let change = "{\"message\":\"x\",\"changes\":[{\"path\":\"a\",\"content\":\"1\"}]}"
                 for token in [sam.clone(), agent.clone()] { assert post("/api/repos/kim/home/push", token, change).status == 403 }
                 assert post("/api/repos/kim/nope/push", owner, change).status == 404
-                for bad in ["{\"message\":\"x\",\"changes\":[{\"path\":\"../a\",\"content\":\"1\"}]}", "{\"message\":\"x\",\"changes\":[{\"path\":\"a\"}]}", "{\"message\":\"\",\"changes\":[{\"path\":\"a\",\"content\":\"1\"}]}"] {
+                for bad in ["{\"message\":\"x\",\"changes\":[{\"path\":\"../a\",\"content\":\"1\"}]}", "{\"message\":\"x\",\"changes\":[{\"path\":\"a\"}]}", "{\"message\":\"\",\"changes\":[{\"path\":\"a\",\"content\":\"1\"}]}", "{\"message\":\"x\",\"changes\":[{\"path\":\"a\",\"data_b64\":\"%\"}]}"] {
                     assert post("/api/repos/kim/home/push", owner, bad).status == 400
                 }
                 let first = push_file(owner, "home", "a", .Some("1"))
@@ -143,6 +143,8 @@ test "only the network's owner changes repos and Plugins, and only what their de
                 // Someone who changed an older commit doesn't undo the newer one.
                 assert post("/api/repos/kim/home/push", owner, "{\"message\":\"x\",\"base\":${quoted(commit)},\"changes\":[{\"path\":\"c\",\"content\":\"1\"}]}").status == 409
                 assert push_file(owner, "home", "b", .None).status == 200
+                // A file that isn't text comes as base64. The same bytes as before are nothing to commit.
+                for (data, status) in [("MQ==", 409u16), ("AP8=", 200)] { assert post("/api/repos/kim/home/push", owner, "{\"message\":\"x\",\"changes\":[{\"path\":\"a\",\"data_b64\":\"$data\"}]}").status == status }
 
                 let at = "/api/groups/${family}/plugins"
                 let good = signed_pin("Family", first.json, mac)?
@@ -179,9 +181,9 @@ test "a picture in a Plugin is left out, and one with too many files is a fault"
         let row = one.core.store.Repo { id: "r", owner: "kim", name: "home", host: "local", remote: "${data}/repos/kim/home.git", default_branch: "main", head_commit: "", created_at: 0 }
         let spec = one.core.repos.create_repo(spec_of(row)?)?
         let (_, few) = one.core.repos.commit_and_push(spec, repo_cache(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", [
-            one.core.repos.FileChange { path: "a.txt", content: .Some("a") }, one.core.repos.FileChange { path: "icon.png", content: .Some("\0") },
+            one.core.repos.FileChange.text("a.txt", "a"), one.core.repos.FileChange.text("icon.png", "\0"),
         ])?
-        let many = [one.core.repos.FileChange { path: "n/$i", content: .Some("a") } for i in 0..MAX_PLUGIN_FILES]
+        let many = [one.core.repos.FileChange.text("n/$i", "a") for i in 0..MAX_PLUGIN_FILES]
         let (_, lots) = one.core.repos.commit_and_push(spec, repo_cache(data, "kim", "home"), "main", "Kim", "kim@example.com", "x", many)?
         let pin = one.core.federation.PluginPin { group: "You", owner: "kim", repo: "home", branch: "main", commit_sha: few.commit_sha.clone(), tree_sha: few.tree_sha.clone(), signer: "", signature: "", signed: true, read_only: false }
         let found: Vec<(one.core.federation.PluginPin, one.core.store.Repo)> = [(pin.clone(), row)]

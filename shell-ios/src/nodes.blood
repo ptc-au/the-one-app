@@ -245,7 +245,9 @@ fn app_page(a: App, mut v: ui.View<Msg>, id: str) {
     nav_bar(a, mut v, name, whose, false, TOUCH) { mut _v => () }
     let .Some(s) = a.screen else { return }
     let w = a.w - SIDE * 2.0
-    v.scroll("app-$group-$id", page(a)) { mut v =>
+    // Each page of the app has its own scroll position, so that one which opens starts at its top.
+    let page_name = match s.node { .Some(tree) => text_at(opened(tree).1, "page"), .None => "" }
+    v.scroll("app-$group-$id-$page_name", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(10.0))
         if !s.trouble.is_empty() {
             v.col("trouble", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 50.0) }) { mut v =>

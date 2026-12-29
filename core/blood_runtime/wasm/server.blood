@@ -5,7 +5,7 @@ namespace one.thing
 /// Asks the host directly. The names are those that `worker/host.blood` sends to Core.
 priv layer Imports: One needs { Host } {
     fn ask(method: str, params_json: str) -> str fails { ThingError } {
-        let n = Host.call(std.bytes.of_str(method), std.bytes.of_str(params_json))
+        let n = Host.call(method, params_json)
         if n < 0 { fail read_error(take((-(n + 1)).to_u32())) }
         take(n.to_u32())
     }

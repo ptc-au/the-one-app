@@ -61,12 +61,14 @@ pub struct RepoEvent {
     pub tree_sha: str,
 }
 
-/// One file of a commit: its new text, or `.None` to delete it.
+/// One file of a commit: its new bytes, or `.None` to delete it.
 @derive(std.Eq, std.Show)
 pub struct FileChange {
     pub path: str,
-    pub content: Option<str>,
+    pub content: Option<Vec<u8>>,
 }
+
+pub fn FileChange.text(path: str, text: str) -> FileChange { FileChange { path: path.clone(), content: .Some(std.bytes.of_str(text)) } }
 
 @derive(std.Eq, std.Show)
 pub struct BranchHead {
