@@ -411,3 +411,324 @@ test "Back always leaves an app that doesn't close its form" {
         }
     }
 }
+
+// --- Files, pictures, links and choices ---
+
+/// A form as Claims has it, with one of each control that needs the phone.
+const AT_CLAIM: str = r#"{"Col":{"align":"Stretch","children":[
+ {"FilePicker":{"id":"add_receipt","label":"Add Receipts","accept":"image/*,application/pdf","multiple":true,"kind":"Primary"}},
+ {"Select":{"id":"category","label":"Category","value":"Groceries/Household","options":[{"value":"","label":"No category"},{"value":"Groceries/Household","label":"Groceries and household","group":"Living expenses"},{"value":"Rent","label":"Rent","group":"Living expenses"},{"value":"600-12","label":"Flights","group":"Travel"}]}},
+ {"Link":{"label":"See the form","url":"/api/plugins/ptc/claims/blobs/123?group=PTC","kind":"Secondary"}},
+ {"Link":{"label":"Policy","url":"https://example.com/policy"}}]}}"#
+const RECEIPT: str = "/api/plugins/one/google/blobs/ab12?group=You"
+fn a_picture(url: str = RECEIPT, more: str = ",\"alt\":\"Receipt\",\"height\":220") -> str { "{\"Image\":{\"url\":\"$url\"$more}}" }
+/// What the host was asked with `prefix` in front, or null. Anything else that it was asked before that is dropped.
+fn Host.told(mut t: Host, prefix: str) -> std.json.Value {
+    while true {
+        let url = t.url()
+        if url.is_empty() { return .Null }
+        if url.starts_with(prefix) { return try { std.json.Value.parse(url[prefix.len()..url.len()].clone())? } catch { std.json.Bad { .. } => .Null } }
+    }
+    .Null
+}
+/// Each picture that is drawn: its texture, and where it is.
+fn Host.pictures(t: Host) -> Vec<(u32, f32, f32, f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let out: Vec<(u32, f32, f32, f32, f32)> = []
+    for q in p.surface.shell.core.fb.images { let at = std.simd.f32x4.to_array(q.rect); out.push((q.image, at[0], at[1], at[2], at[3])) }
+    std.hot.box_put<Phone>(t.h, move p)
+    out
+}
+/// News of the upload for `add_receipt` on the screen `n`.
+fn Host.uploads(mut t: Host, n: i64, rest: str) needs { ui.WindowHost } { assert t.world("{\"host\":{\"upload\":{\"screen\":$n,\"id\":\"add_receipt\",$rest}}}") }
+
+test "a file picker asks the phone for files, says while they upload, and the app hears of each" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_CLAIM)
+        assert t.place("Add Receipts").3 >= TOUCH && t.filled(PRIMARY, 12.0).len() == 1 && t.icons().any({ x => x.0 == "camera" })
+        t.tap("Add Receipts")
+        let asked = t.told(PICK_URL)
+        let n = number_at(asked, "screen") ?? -1
+        assert text_at(asked, "id") == "add_receipt" && text_at(asked, "accept") == "image/*,application/pdf" && flag_at(asked, "multiple")
+        assert text_at(asked, "path") == "/api/plugins/one/google/blobs?group=You"
+        // Nothing changes until something was picked.
+        assert t.is_quiet() && t.says("Add Receipts") && !t.disabled("Add Receipts")
+        t.uploads(n, "\"count\":2")
+        assert t.says("Uploading...") && t.disabled("Uploading...") && !t.says("Add Receipts")
+        t.tap("Uploading...")
+        assert t.told(PICK_URL) is .Null
+        t.uploads(n, "\"name\":\"a \\\"b\\\".jpg\",\"blob\":{\"id\":\"b1\",\"name\":\"a.jpg\",\"content_type\":\"image/jpeg\",\"size\":9,\"url\":\"/api/x\"}")
+        assert t.says("Uploading...")
+        assert t.hears(AT_CLAIM) == "{\"state\":{\"n\":1},\"msg\":{\"kind\":\"File\",\"id\":\"add_receipt\",\"text\":\"a \\\"b\\\".jpg\",\"on\":false,\"result\":{\"id\":\"b1\",\"name\":\"a.jpg\",\"content_type\":\"image/jpeg\",\"size\":9,\"url\":\"/api/x\"}}}"
+        t.uploads(n, "\"name\":\"c.pdf\",\"blob\":{\"id\":\"b2\"}")
+        assert t.says("Add Receipts") && !t.disabled("Add Receipts") && !t.says("Uploading...")
+        let heard = t.hears(AT_CLAIM)
+        assert heard.contains("\"kind\":\"File\"") && heard.contains("\"text\":\"c.pdf\"") && heard.contains("\"result\":{\"id\":\"b2\"}") && t.is_quiet()
+    }
+}
+
+test "files that come while the app is busy all reach it, one after the other" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_CLAIM)
+        t.tap("Add Receipts")
+        let n = number_at(t.told(PICK_URL), "screen") ?? -1
+        t.uploads(n, "\"count\":3")
+        for name in ["one", "two", "three"] { t.uploads(n, "\"name\":\"$name\",\"blob\":{\"id\":\"$name\"}") }
+        for name in ["one", "two", "three"] { assert t.hears(AT_CLAIM).contains("\"text\":\"$name\"") }
+        assert t.is_quiet()
+    }
+}
+
+test "an upload that failed says why under its picker until the next try" {
+    provide { ui.WindowHost } {
+        for (w, scale) in [(320i32, "2.0"), (390, "1.0")] {
+            let t = Host.mail(AT_CLAIM)
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            t.tap("Add Receipts")
+            let n = number_at(t.told(PICK_URL), "screen") ?? -1
+            t.uploads(n, "\"count\":2")
+            t.uploads(n, "\"name\":\"scan.pdf\",\"error\":\"a file can be at most 15 MB\"")
+            // The other one is still on its way.
+            assert t.says("scan.pdf: a file can be at most 15 MB") && t.disabled("Uploading...")
+            t.uploads(n, "\"name\":\"b.pdf\",\"blob\":{\"id\":\"b\"}")
+            assert t.hears(AT_CLAIM).contains("\"text\":\"b.pdf\"") && t.says("scan.pdf: a file can be at most 15 MB") && !t.disabled("Add Receipts")
+            t.tap("Add Receipts")
+            assert !t.says("scan.pdf") && !(t.told(PICK_URL) is .Null) && t.is_quiet()
+        }
+    }
+}
+
+test "files for a screen that has closed go nowhere, and none are picked while the server is away" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_CLAIM)
+        t.tap("Add Receipts")
+        let n = number_at(t.told(PICK_URL), "screen") ?? -1
+        t.uploads(n + 1, "\"count\":1")
+        assert !t.says("Uploading...")
+        t.uploads(n + 1, "\"name\":\"x\",\"blob\":{\"id\":\"x\"}")
+        assert t.is_quiet()
+        t.tap("Back")
+        t.uploads(n, "\"name\":\"x\",\"blob\":{\"id\":\"x\"}")
+        assert t.is_quiet() && t.shows("Calendar")
+        let t = Host.mail(AT_CLAIM)
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.tap("Add Receipts")
+        assert t.told(PICK_URL) is .Null
+    }
+}
+
+test "a picker for files only has a paperclip, and one of another Group uploads there" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(r#"{"FilePicker":{"id":"add_receipt","label":"Import","accept":".xlsx","kind":"Secondary"}}"#)
+        assert t.icons().any({ x => x.0 == "paperclip" }) && !t.icons().any({ x => x.0 == "camera" }) && t.filled(PRIMARY, 12.0).is_empty()
+        // It is only as wide as it has to be, and doesn't change that while it uploads.
+        let wide = t.place("Import").2
+        assert wide < 200.0
+        t.tap("Import")
+        let asked = t.told(PICK_URL)
+        assert text_at(asked, "accept") == ".xlsx" && !flag_at(asked, "multiple")
+        t.uploads(number_at(asked, "screen") ?? -1, "\"count\":1")
+        assert t.place("Uploading...").2 == wide
+        let t = Host.ready()
+        t.update(.OpenApp { id: "ptc/claims", group: "PTC" })
+        let p = std.hot.box_take<Phone>(t.h)
+        p.app.on_screen { mut s => { s.group = "Team & Co"; s.node = .Some(try { std.json.Value.parse(AT_CLAIM)? } catch { std.json.Bad { .. } => .Null }) } }
+        std.hot.box_put<Phone>(t.h, move p)
+        t.update(.PickFiles { id: "add_receipt" })
+        assert text_at(t.told(PICK_URL), "path") == "/api/plugins/ptc/claims/blobs?group=Team%20%26%20Co"
+    }
+}
+
+test "a choice shows its label, opens a list to search, and the app hears what was picked as text" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_CLAIM)
+        assert t.says("Category") && t.says("Groceries and household") && t.place("Category").3 >= TOUCH && t.value("Category") == "Groceries and household" && t.icons().any({ x => x.0 == "chevron.right" })
+        t.tap("Category")
+        assert t.is_quiet() && t.shows("Done")
+        for s in ["No category", "Groceries and household", "Rent", "Flights", "Living expenses", "Travel"] { assert t.says(s) }
+        // One heading for both of the same group, and one check.
+        assert [x.0.clone() for x in t.texts() if x.0 == "Living expenses"].len() == 1 && t.chosen("Groceries and household") && !t.chosen("Rent") && [x.0.clone() for x in t.icons() if x.0 == "checkmark"].len() == 1
+        assert t.place("Rent").3 >= TOUCH
+        t.tap("Search")
+        assert t.field().contains("\"kind\":\"search\"") && t.field().contains("\"label\":\"Search\"")
+        // It finds the label, the value and the group.
+        for (find, hit, miss) in [("fli", "Flights", "Rent"), ("600-12", "Flights", "Rent"), ("LIVING", "Rent", "Flights")] {
+            t.write(find)
+            assert t.shows(hit) && !t.shows(miss) && !t.shows("No category")
+        }
+        t.write("zzz")
+        assert t.says("Nothing matches") && t.is_quiet()
+        t.write("rent")
+        t.tap("Rent")
+        assert !t.shows("Done") && t.field().is_empty() && t.value("Category") == "Rent"
+        assert t.hears(AT_CLAIM.replace("\"value\":\"Groceries/Household\",\"options\"", "\"value\":\"Rent\",\"options\"")) == "{\"state\":{\"n\":1},\"msg\":{\"kind\":\"Input\",\"id\":\"category\",\"text\":\"Rent\",\"on\":false,\"result\":null}}"
+        assert t.value("Category") == "Rent" && t.is_quiet()
+        // The search starts empty the next time, and Done changes nothing.
+        t.tap("Category")
+        assert t.shows("Flights") && t.chosen("Rent")
+        t.tap("Done")
+        assert t.is_quiet() && t.value("Category") == "Rent" && t.shows("Add Receipts")
+        // What was picked isn't typed, so Back doesn't ask about it.
+        t.tap("Back")
+        assert t.url().is_empty() && t.shows("Calendar")
+    }
+}
+
+test "a choice without a value says so, only the last pick goes to a busy app, and the list goes with its control" {
+    provide { ui.WindowHost } {
+        let of = r#"{"Select":{"id":"s","label":"Fund","value":"","options":[{"value":"a","label":"Alpha"},{"value":"b","label":"Beta"}]}}"#
+        let t = Host.mail(of)
+        assert t.says("Choose...") && t.value("Fund") == "Choose..."
+        t.tap("Fund")
+        t.tap("Alpha")
+        let (key, _, input) = t.called()
+        assert input.contains("\"text\":\"a\"")
+        for name in ["Beta", "Alpha", "Beta"] { t.tap("Fund"); t.tap(name) }
+        assert t.is_quiet() && t.value("Fund") == "Beta"
+        t.answers(key, "{\"result\":{\"state\":{\"n\":2},\"calls\":[]}}")
+        t.answers(t.called().0, "{\"result\":$of}")
+        assert t.value("Fund") == "Beta"
+        t.tap("Fund")
+        assert t.shows("Done")
+        assert t.hears("{\"Text\":{\"text\":\"Saved\"}}").contains("\"id\":\"s\",\"text\":\"b\"") && t.is_quiet()
+        assert !t.shows("Done") && t.says("Saved")
+        let t = Host.mail(r#"{"Select":{"id":"s","label":"Fund","options":[]}}"#)
+        t.tap("Fund")
+        assert t.says("Nothing to choose from")
+        // On every phone the label and what was chosen stay inside of the box.
+        for (w, scale) in [(320i32, "2.0"), (430, "1.0")] {
+            let t = Host.mail(r#"{"Select":{"id":"s","label":"A rather long name for a simple list","value":"a","options":[{"value":"a","label":"And an answer that is even longer than that"}]}}"#)
+            t.sized(w, 760)
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            for x in t.texts() { assert x.1 >= 0.0 && x.1 < w.to_f32() - SIDE }
+            assert t.place("A rather long name for a simple list").2 == w.to_f32() - SIDE * 2.0
+        }
+    }
+}
+
+test "a link opens a file of the server on the phone and a web page in Safari, and nothing else" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(AT_CLAIM)
+        assert t.place("See the form").3 >= TOUCH
+        t.tap("See the form")
+        let asked = t.told(FILE_URL)
+        assert text_at(asked, "url") == "/api/plugins/ptc/claims/blobs/123?group=PTC" && text_at(asked, "name") == "See the form"
+        assert t.disabled("Opening...") && t.is_quiet()
+        assert t.world("{\"host\":{\"opened\":\"/api/other\"}}") && t.says("Opening...")
+        assert t.world("{\"host\":{\"opened\":\"/api/plugins/ptc/claims/blobs/123?group=PTC\",\"notice\":\"there is no such file\"}}")
+        assert !t.disabled("See the form") && t.says("there is no such file")
+        t.tap("Policy")
+        assert t.url() == "https://example.com/policy" && t.is_quiet()
+        for url in ["javascript:alert(1)", "one-ios:sign-out", "//evil.example.com/api/", "/other", ""] {
+            let t = Host.mail("{\"Link\":{\"label\":\"Go\",\"url\":\"$url\",\"kind\":\"Destructive\"}}")
+            assert t.disabled("Go")
+            t.tap("Go")
+            assert t.url().is_empty()
+        }
+    }
+}
+
+test "a picture says that it loads, shows as large as fits, and opens with a tap" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_picture())
+        let asked = t.told(PICTURE_URL)
+        let n = number_at(asked, "n") ?? -1
+        assert text_at(asked, "url") == RECEIPT && number_at(asked, "w") == .Some(358) && number_at(asked, "h") == .Some(220) && t.told(PICTURE_URL) is .Null
+        let boxes = t.filled(BAND, 12.0)
+        assert t.says("Receipt") && boxes.len() == 1 && boxes[0].2 == 358.0 && boxes[0].3 == 220.0 && t.pictures().is_empty() && t.disabled("Receipt")
+        // An answer for another one changes nothing, and its texture goes.
+        assert t.world("{\"host\":{\"picture\":{\"n\":${n + 100},\"image\":9,\"w\":10,\"h\":10}}}")
+        assert t.url() == "${UNLOAD_URL}9" && t.pictures().is_empty()
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":3,\"w\":600,\"h\":1200,\"name\":\"r.jpg\"}}}")
+        let shown = t.pictures()
+        assert shown.len() == 1 && shown[0].0 == 3 && std.f32.abs(shown[0].3 - 110.0) < 0.6 && std.f32.abs(shown[0].4 - 220.0) < 0.6 && std.f32.abs(shown[0].1 + 55.0 - 195.0) < 0.6
+        t.tap("Receipt")
+        assert text_at(t.told(FILE_URL), "url") == RECEIPT
+        // It isn't loaded again when the app draws it again, and its texture goes when it does.
+        assert t.world("{\"host\":{\"opened\":\"$RECEIPT\"}}")
+        t.update(.Press { id: "x" })
+        let _ = t.hears("{\"Col\":{\"children\":[{\"Text\":{\"text\":\"Hi\"}},${a_picture()}]}}")
+        assert t.url().is_empty() && t.pictures().len() == 1
+        t.update(.Press { id: "x" })
+        let _ = t.hears("{\"Text\":{\"text\":\"Hi\"}}")
+        assert t.url() == "${UNLOAD_URL}3" && t.pictures().is_empty()
+    }
+}
+
+test "a picture goes with its app, and with its network" {
+    provide { ui.WindowHost } {
+        for leave in ["back", "sign out", "switch"] {
+            let t = Host.mail(a_picture())
+            let n = number_at(t.told(PICTURE_URL), "n") ?? -1
+            assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":5,\"w\":60,\"h\":60}}}") && t.url().is_empty()
+            if leave == "back" { t.tap("Back") } else if leave == "switch" { assert t.world("{\"host\":{\"server\":\"https://two.example.com\"}}") } else { assert t.world("{\"host\":{\"signed_out\":true}}") }
+            assert t.url() == "${UNLOAD_URL}5" && t.url().is_empty()
+        }
+    }
+}
+
+test "a file that is no picture is a card to open, and one that didn't load can be tried again" {
+    provide { ui.WindowHost } {
+        let t = Host.mail(a_picture(RECEIPT, ""))
+        assert t.says("Loading image...")
+        let n = number_at(t.told(PICTURE_URL), "n") ?? -1
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n,\"document\":true,\"name\":\"invoice.pdf\"}}}")
+        assert t.says("invoice.pdf") && t.says("Tap to open") && t.pictures().is_empty()
+        t.tap("invoice.pdf")
+        let asked = t.told(FILE_URL)
+        assert text_at(asked, "url") == RECEIPT && text_at(asked, "name") == "invoice.pdf" && t.says("Opening...")
+        let t = Host.mail(a_picture())
+        let n = number_at(t.told(PICTURE_URL), "n") ?? -1
+        assert t.world("{\"host\":{\"picture\":{\"n\":$n}}}")
+        assert t.says("Receipt") && t.says("Couldn't load. Tap to try again")
+        t.tap("Receipt")
+        let again = number_at(t.told(PICTURE_URL), "n") ?? -1
+        assert again > n && t.told(FILE_URL) is .Null && !t.says("Couldn't load")
+        // A picture of someone else's site isn't loaded, because that would tell them who looks at it.
+        let t = Host.mail(a_picture("https://example.com/a.png"))
+        assert t.url().is_empty() && t.says("Tap to open")
+        t.tap("Receipt")
+        assert t.url() == "https://example.com/a.png"
+    }
+}
+
+test "a field brings the keyboard for what goes in it" {
+    provide { ui.WindowHost } {
+        for (mode, kind) in [("", "line"), (",\"mode\":\"Text\"", "line"), (",\"mode\":\"Number\"", "number"), (",\"mode\":\"Decimal\"", "decimal"), (",\"mode\":\"Date\"", "date"), (",\"mode\":\"Multiline\"", "text"), (",\"mode\":\"Later\"", "line"), (",\"mode\":\"Number\",\"secret\":true", "secret")] {
+            let t = Host.mail("{\"Input\":{\"id\":\"total\",\"value\":\"\",\"placeholder\":\"Total\"$mode}}")
+            t.tap("Total")
+            assert t.field().contains("\"kind\":\"$kind\"") && t.field().contains("\"label\":\"Total\"")
+            t.write("42.50")
+            assert t.called().2.contains("\"kind\":\"Input\",\"id\":\"total\",\"text\":\"42.50\"")
+        }
+    }
+}
+
+fn a_note(text: str) -> str { "{\"Input\":{\"id\":\"note\",\"value\":${quoted(text)},\"placeholder\":\"Note\",\"mode\":\"Multiline\"}}" }
+fn note_h(t: Host) -> f32 { t.place("Note").3 }
+
+test "a field for more lines is higher, grows with them up to an end, and stays where it is while it is typed in" {
+    provide { ui.WindowHost } {
+        let empty = note_h(Host.mail(a_note("")))
+        assert empty > TOUCH * 2.0 && note_h(Host.mail(a_note("One line"))) == empty
+        let six = Host.mail(a_note("a\nb\nc\nd\ne\nf"))
+        assert note_h(six) > empty && six.says("a b c d e f")
+        assert note_h(Host.mail(a_note("x\n".repeat(200)))) == note_h(Host.mail(a_note("x\n".repeat(20)))) && note_h(Host.mail(a_note("x\n".repeat(200)))) < 300.0
+        let before = note_h(six)
+        six.tap("Note")
+        assert note_h(six) == before && six.draft() == "a\nb\nc\nd\ne\nf"
+        six.write("a\nb\nc\nd\ne\nf\ng")
+        assert note_h(six) > before && six.called().2.contains("\"text\":\"a\\nb\\nc\\nd\\ne\\nf\\ng\"")
+    }
+}
+
+test "every control that fills its column does, on any phone" {
+    provide { ui.WindowHost } {
+        for w in [320i32, 390, 430] {
+            let t = Host.mail(AT_CLAIM)
+            t.sized(w, 760)
+            for name in ["Add Receipts", "Category", "See the form", "Policy"] { assert std.f32.abs(t.place(name).2 - (w.to_f32() - SIDE * 2.0)) < 1.0 && t.place(name).3 >= TOUCH }
+        }
+    }
+}

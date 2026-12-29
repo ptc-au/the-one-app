@@ -26,6 +26,8 @@ pub struct Screen {
     typed: Vec<str> = []
     /// The button that Back pressed, until it is gone from the screen.
     closing: str = ""
+    /// How the files are doing that were picked, by the id of their `FilePicker`.
+    uploads: Map<str, Uploads> = Map.new<str, Uploads>()
     /// The app was updated while it was open, so it starts again. That happens once, until it has heard all there is to hear.
     renewed: bool = false
 }
@@ -87,6 +89,8 @@ fn App.take_drawn(mut a: App, rest: str, ok: bool, why: str, code: str, json: st
     // The field went, such as the one of a form that was saved, and the keyboard with it.
     let failed = match a.screen { .Some(s) => !s.trouble.is_empty(), .None => false }
     if (gone || failed) && a.typing == .Input { a.typing = .Nothing }
+    if a.sheet == .Select && a.open_select() is .None { a.back() }
+    a.sync_pictures()
     for (method, input) in calls { a.call_app("screen/$n/call/$method", method, input) }
     a.step_screen()
 }
@@ -154,9 +158,14 @@ fn App.submit_field(mut a: App) {
 /// Of what is typed in one field, only the last goes to an app that is still busy.
 fn App.type_in_screen(mut a: App, text: str) {
     let id = match a.screen { .Some(s) => s.field.clone(), .None => return }
-    let start = "{\"kind\":\"Input\",\"id\":${quoted(id)},"
-    a.on_screen { mut s => { s.values.insert(id.clone(), text.clone()); if !s.typed.contains(id) { s.typed.push(id.clone()) }; s.queue = [q.clone() for q in s.queue if !q.starts_with(start)] } }
+    a.put_in_screen(id, text)
+    a.on_screen { mut s => if !s.typed.contains(id) { s.typed.push(id.clone()) } }
     a.screen_event("Input", id, text, false)
+}
+/// Shows `text` in a field right away, and drops what the app hasn't heard yet of what was in it before.
+fn App.put_in_screen(mut a: App, id: str, text: str) {
+    let start = "{\"kind\":\"Input\",\"id\":${quoted(id)},"
+    a.on_screen { mut s => { s.values.insert(id.clone(), text.clone()); s.queue = [q.clone() for q in s.queue if !q.starts_with(start)] } }
 }
 
 // --- Leaving it ---
@@ -196,34 +205,32 @@ fn App.leave_form(mut a: App) {
     a.screen_event("Press", id, "", false)
 }
 
-/// What is in a field of the screen.
+/// What is in a field of the screen, or chosen in a `Select`.
 pub fn Screen.typed_in(s: Screen, id: str) -> str {
     if s.values.get_cloned(id) is .Some(text) { return text }
-    match s.node { .Some(n) => match input_in(n, id) { .Some(x) => text_at(x, "value"), .None => "" }, .None => "" }
+    let .Some(n) = s.node else { return "" }
+    if input_in(n, id) is .Some(x) { return text_at(x, "value") }
+    match select_in(n, id) { .Some(x) => text_at(x, "value"), .None => "" }
 }
 /// The `Input` with this id.
-pub fn input_in(node: std.json.Value, id: str) -> Option<std.json.Value> {
-    if node.get_first_view("Input") is .Some(x) { return if text_at(x, "id") == id { .Some(x.to_owned()) } else { .None } }
-    for kind in ["Col", "Row", "Card", "List"] {
-        let .Some(x) = node.get_first_view(kind) else { continue }
-        let .Some(rows) = x.get_first_view("children") else { continue }
-        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) && input_in(child, id) is .Some(found) { return .Some(found) } }
-    }
-    .None
-}
-/// Every `Input` in a tree, with what is in it.
+pub fn input_in(node: std.json.Value, id: str) -> Option<std.json.Value> { node_where(node, "Input", |x| text_at(x, "id") == id) }
+/// Every `Input` and `Select` in a tree, with what is in it.
 fn fields_in(node: std.json.Value, mut out: Vec<(str, str)>) {
-    if node.get_first_view("Input") is .Some(x) { out.push((text_at(x, "id"), text_at(x, "value"))); return }
+    for kind in ["Input", "Select"] { if node.get_first_view(kind) is .Some(x) { out.push((text_at(x, "id"), text_at(x, "value"))); return } }
     for kind in ["Col", "Row", "Card", "List"] {
         let .Some(x) = node.get_first_view(kind) else { continue }
         let .Some(rows) = x.get_first_view("children") else { continue }
         for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { fields_in(child, mut out) } }
     }
 }
-/// The hint of the field that is typed in, and whether it only shows dots.
-pub fn App.input_now(a: App) -> (str, bool) {
-    if a.screen is .Some(s) && s.node is .Some(n) && input_in(n, s.field) is .Some(x) { return (text_at(x, "placeholder"), flag_at(x, "secret")) }
-    ("", false)
+/// The kind of the field that is typed in, for `phone_field`, and its hint.
+pub fn App.input_now(a: App) -> (str, str) {
+    if a.screen is .Some(s) && s.node is .Some(n) && input_in(n, s.field) is .Some(x) { return (input_kind(x), text_at(x, "placeholder")) }
+    ("line", "")
+}
+fn input_kind(x: std.json.Value) -> str {
+    if flag_at(x, "secret") { return "secret" }
+    match text_at(x, "mode") { "Number" => "number", "Decimal" => "decimal", "Date" => "date", "Multiline" => "text", _ => "line" }
 }
 
 // --- Drawing it ---
@@ -263,7 +270,7 @@ fn size_of(s: str) -> (f32, u8) { match s { "Caption" => (13.0, ui.FACE_REGULAR)
 fn align_of(s: str, usual: ui.Align) -> ui.Align { match s { "Start" => .Start, "Center" => .Center, "End" => .End, _ => usual } }
 fn points(x: std.json.Value, key: str, usual: f32) -> f32 { match number_at(x, key) { .Some(n) => std.num.clamp(n.to_f32(), 0.0, 64.0), .None => usual } }
 
-const NODES: [str; 11] = ["Col", "Row", "Text", "Button", "Input", "Toggle", "Card", "Badge", "List", "Icon", "Tabs"]
+const NODES: [str; 15] = ["Col", "Row", "Text", "Button", "Input", "Toggle", "Card", "Badge", "List", "Icon", "Tabs", "Select", "FilePicker", "Image", "Link"]
 /// The name of a node and its fields. Tabs can also have their name in `type`, beside their fields.
 fn opened(node: std.json.Value) -> (str, std.json.Value) {
     if text_at(node, "type") == "tabs" { return ("Tabs", node.clone()) }
@@ -280,6 +287,8 @@ fn node_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
         "Text" => { let (size, face) = size_of(text_at(x, "size")); v.measure_text(text_at(x, "text"), font(v, size, face)) + 1.0 }
         "Badge" => v.measure_text(text_at(x, "text"), font(v, 13.0, ui.FACE_MEDIUM)) + 20.0
         "Button" => v.measure_text(text_at(x, "label"), font(v, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM)) + 34.0
+        "FilePicker" => icon_button_w(mut v, text_at(x, "label"), UPLOADING)
+        "Link" => icon_button_w(mut v, text_at(x, "label"), OPENING)
         "Icon" => 22.0, "Spacer" => 0.0, "Divider" => 1.0
         _ => room
     }, room)
@@ -322,7 +331,9 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let st = v.style(ui.Style { radius: 12.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(FILL2)) })
             v.row("badge", ui.Box { style: st, w: .Hug, h: tall(v, 24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => line(mut v, "t", text_at(x, "text"), room - 18.0, if rgb == T1 { T2 } else { rgb }, 13.0, ui.FACE_MEDIUM) }
         }
-        "Button" => button_node(mut v, x, std.num.max(node_w(mut v, node, room), TOUCH))
+        "Button" | "FilePicker" | "Link" => { let w = std.num.max(node_w(mut v, node, room), TOUCH); button_node(a, mut v, s, kind, x, w, room) }
+        "Select" => select_node(mut v, s, x, room)
+        "Image" => image_node(a, mut v, x, room)
         "Input" => input_node(a, mut v, s, x, room)
         "Tabs" => tabs_node(mut v, x, room)
         "Toggle" => { let on = flag_at(x, "on"); if listed { tick_row(mut v, text_at(x, "label"), on, room, .Toggle { id: text_at(x, "id"), on: !on }) } else { switch_row(mut v, text_at(x, "label"), text_at(x, "label"), "", on, true, room, 0.0, .Toggle { id: text_at(x, "id"), on: !on }) } }
@@ -390,13 +401,18 @@ const TABS_BG: u32 = 0x1C1C1E
 const TAB_ON: u32 = 0x3A3A3C
 pub const TAB_OFF: u32 = 0x8E8E93
 
-fn button_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
-    let weight: Weight = match text_at(x, "kind") { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain }
-    v.row("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight, .Press { id: text_at(x, "id") }, !flag_at(x, "disabled")) }
+/// Whether a node is a button, which is only as wide as its label unless it is stretched.
+fn is_button(kind: str) -> bool { kind == "Button" || kind == "FilePicker" || kind == "Link" }
+
+/// Any of those, `w` wide where there is `room`.
+fn button_node(a: App, mut v: ui.View<Msg>, s: Screen, kind: str, x: std.json.Value, w: f32, room: f32) {
+    if kind == "FilePicker" { picker_node(mut v, s, x, w, room); return }
+    if kind == "Link" { link_node(a, mut v, x, w); return }
+    v.row("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v => wide_button(mut v, text_at(x, "label"), weight_of(text_at(x, "kind")), .Press { id: text_at(x, "id") }, !flag_at(x, "disabled")) }
 }
 
 /// Whether a node takes all the width there is, whatever is in it. A switch has its name at the start and the switch itself at the end.
-fn is_wide(kind: str) -> bool { ["Toggle", "Input", "Tabs", "List", "Card", "Row", "Col", "Divider"].any({ k => k == kind }) }
+fn is_wide(kind: str) -> bool { ["Toggle", "Input", "Select", "Image", "Tabs", "List", "Card", "Row", "Col", "Divider"].any({ k => k == kind }) }
 
 /// The nodes under each other. `wide` stretches also the ones that aren't as wide as what they are in by themselves, such as a button.
 fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32, depth: u64, mut left: u64, listed: bool, lines: bool, wide: bool) {
@@ -409,7 +425,7 @@ fn nodes_in(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f32
         let room = room - in_
         if lines && i > 0 { v.col_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v => rule(mut v, "l", FILL) } }
         let (kind, inner) = opened(child)
-        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => if wide && kind == "Button" { button_node(mut v, inner, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
+        v.col_ix(i, ui.Box { w: if wide || is_wide(kind) { px(room + in_) } else { .Hug }, h: .Hug, min_h: if lines { TOUCH } else { 0.0 }, justify: .Center, pad: ui.Insets { left: in_, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => if wide && is_button(kind) { button_node(a, mut v, s, kind, inner, room, room) } else { ui_node(a, mut v, s, child, room, depth + 1, mut left, listed) } }
     }
 }
 
@@ -433,6 +449,7 @@ fn input_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32)
     let text = s.typed_in(id)
     let shown = if secret { dots_in(dots(text), w - 26.0, v.measure_text("••••••••", font(v, BODY)) / 8.0) } else { text }
     let look = ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, if on { FILL3 } else { RIM })), bg: .Some(tone(BG)) }
+    if input_kind(x) == "text" { area_node(mut v, id, text, hint, look, on, w); return }
     v.stack("input", ui.Box { w: px(w), h: tall(v, TOUCH) }) { mut v =>
         press(mut v, if hint.is_empty() { TEXT_FIELD.clone() } else { hint.clone() }, look, 0, .TypeIn { id: id.clone() })
         v.describe(0, if secret && !shown.is_empty() { "Filled in" } else if shown.is_empty() { TEXT_FIELD.clone() } else { "$shown, $TEXT_FIELD" })
@@ -441,3 +458,20 @@ fn input_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => { v.decorative(); line(mut v, "t", if shown.is_empty() { hint } else { shown }, w - 26.0, if shown.is_empty() { EDGE } else { T1 }) } }
     }
 }
+
+/// A field for more than one line. It grows with its text, and past `AREA_MOST` lines the host's own text view scrolls.
+fn area_node(mut v: ui.View<Msg>, id: str, text: str, hint: str, look: ui.Style, on: bool, w: f32) {
+    let f = font(v, BODY)
+    let rows = wrap(text, w - 26.0, |t| v.measure_text(t, f)).split("\n")
+    let lines = std.num.clamp(rows.len(), AREA_LEAST, AREA_MOST)
+    let shown = std.text.join([rows[i].clone() for i in 0..std.num.min(rows.len(), lines)], "\n")
+    v.stack("input", ui.Box { w: px(w), h: px(24.0 + 20.0 * std.num.max(zoom(v), 1.0) * lines.to_f32()) }) { mut v =>
+        press(mut v, if hint.is_empty() { TEXT_FIELD.clone() } else { hint.clone() }, look, 0, .TypeIn { id: id.clone() })
+        v.describe(0, if text.is_empty() { TEXT_FIELD.clone() } else { "$text, $TEXT_FIELD" })
+        if on { v.surface("slot", FIELD_SLOT, .Fill, .Fill) }
+        if on && !text.is_empty() { return }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 12.0) }) { mut v => { v.decorative(); if text.is_empty() { prose(mut v, "t", hint, w - 26.0, EDGE) } else { say(mut v, "t", shown) } } }
+    }
+}
+const AREA_LEAST: u64 = 4
+const AREA_MOST: u64 = 10

@@ -2,6 +2,7 @@
 #import "Alerts.h"
 #import "BloodApp.h"
 #import "DeviceKeys.h"
+#import "Files.h"
 #import "Keychain.h"
 #import "Look.h"
 #import "Server.h"
@@ -73,6 +74,8 @@ static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share
 static NSString *const kPage = @"one-ios:page:";
 /// The same for what to sign in with, for notifications to go on or off, and for text to pick some words from.
 static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:";
+/// The same for files to pick and upload, for a picture to load or to let go of, and for a file of the server to open; see `PICK_URL` there.
+static NSString *const kPick = @"one-ios:pick:", *const kPicture = @"one-ios:picture:", *const kUnload = @"one-ios:unload:", *const kFile = @"one-ios:file:";
 /// The same for what an invite is for, and for who takes it.
 static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:join:";
 /// The same for a saved network to switch to, to remove or to rename; see `network:`.
@@ -160,6 +163,9 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
 @implementation LineField {
     /// Has a long secret run out at its left, where a dot would be cut in half.
     CAGradientLayer *_fade;
+    /// Picks a day, instead of a keyboard.
+    UIDatePicker *_days;
+    BOOL _decimal;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -188,12 +194,68 @@ static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFram
     self.layer.mask = _fade;
     [CATransaction commit];
 }
-/// Sets it up for "line", "name", "person", "email", "search", "url" or "secret".
+/// How a day is written, such as 2026-12-24, whatever the phone's own calendar is.
++ (NSDateFormatter *)dayFormat {
+    static NSDateFormatter *format;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        format = [[NSDateFormatter alloc] init];
+        format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        format.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+        format.dateFormat = @"yyyy-MM-dd";
+    });
+    return format;
+}
+- (BOOL)picksDay { return _days != nil; }
+/// What was typed, with a point in a number also where the keyboard has a comma.
+- (NSString *)said {
+    NSString *comma = NSLocale.currentLocale.decimalSeparator, *text = self.text ?: @"";
+    return _decimal && comma.length ? [text stringByReplacingOccurrencesOfString:comma withString:@"."] : text;
+}
+- (void)setText:(NSString *)text {
+    [super setText:text];
+    if (_days) _days.date = [LineField.dayFormat dateFromString:text ?: @""] ?: NSDate.date;
+}
+- (void)write:(NSString *)text {
+    self.text = text;
+    [self sendActionsForControlEvents:UIControlEventEditingChanged];
+}
+- (void)dayPicked { [self write:[LineField.dayFormat stringFromDate:_days.date]]; }
+- (void)clearDay { [self write:@""]; [self resignFirstResponder]; }
+/// Whoever only looks at the day that the picker starts with means that one.
+- (void)finish {
+    if (_days && !self.text.length) [self dayPicked];
+    [self resignFirstResponder];
+}
+/// The bar over a keyboard that has no Return.
+- (UIToolbar *)barWithClear:(BOOL)clear {
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    UIBarButtonItem *gap = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
+    UIBarButtonItem *none = [[UIBarButtonItem alloc] initWithTitle:@"Clear" style:UIBarButtonItemStylePlain target:self action:@selector(clearDay)];
+    bar.items = clear ? @[none, gap, done] : @[gap, done];
+    [bar sizeToFit];
+    return bar;
+}
+/// Sets it up for "line", "name", "person", "email", "search", "url", "secret", "number", "decimal" or "date".
 - (void)take:(NSString *)kind {
+    BOOL number = [kind isEqual:@"number"], date = [kind isEqual:@"date"];
+    _decimal = [kind isEqual:@"decimal"];
+    _days = nil;
+    if (date) {
+        _days = [[UIDatePicker alloc] init];
+        _days.datePickerMode = UIDatePickerModeDate;
+        _days.preferredDatePickerStyle = UIDatePickerStyleWheels;
+        [_days addTarget:self action:@selector(dayPicked) forControlEvents:UIControlEventValueChanged];
+    }
+    self.inputView = _days;
+    self.inputAccessoryView = number || _decimal || date ? [self barWithClear:date] : nil;
+    // A day is picked and not typed, so there is no caret.
+    self.tintColor = date ? UIColor.clearColor : grey(0xed);
     BOOL secret = [kind isEqual:@"secret"], search = [kind isEqual:@"search"], name = [kind isEqual:@"name"], person = [kind isEqual:@"person"], email = [kind isEqual:@"email"], url = [kind isEqual:@"url"];
-    BOOL exact = secret || search || name || person || email || url;
+    BOOL exact = secret || search || name || person || email || url || number || _decimal || date;
     self.secureTextEntry = secret;
-    self.keyboardType = url ? UIKeyboardTypeURL : email ? UIKeyboardTypeEmailAddress : UIKeyboardTypeDefault;
+    self.keyboardType = url ? UIKeyboardTypeURL : email ? UIKeyboardTypeEmailAddress : number ? UIKeyboardTypeNumberPad : _decimal ? UIKeyboardTypeDecimalPad : UIKeyboardTypeDefault;
     // A key isn't a password or a code from a text message, so the keyboard shouldn't offer those.
     self.textContentType = nil;
     self.passwordRules = nil;
@@ -248,7 +310,7 @@ static NSString *serverFrom(NSString *typed) {
 /// What a server is called until someone names it: `host:port` of what `serverFrom` made.
 static NSString *hostOf(NSString *server) { return [server componentsSeparatedByString:@"://"].lastObject; }
 
-@interface OneIOSController () <NSURLSessionTaskDelegate, UITextViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate>
+@interface OneIOSController () <NSURLSessionTaskDelegate, UITextViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate, UIDocumentInteractionControllerDelegate>
 @end
 
 @implementation OneIOSController {
@@ -343,6 +405,11 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     int32_t _draftID;
     /// Blood wasn't there to take the last thing typed.
     BOOL _draftUnsent;
+    /// Goes up when the server or the token changes. What was asked for before that is of no use then.
+    NSUInteger _visit;
+    /// Picks files while it is open, and shows the last one that was opened.
+    FilePicker *_picker;
+    UIDocumentInteractionController *_opened;
 }
 
 - (instancetype)initWithStateURL:(NSURL *)url {
@@ -675,6 +742,10 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
             else if ([url hasPrefix:kConfirm]) [self confirm:jsonAfter(url, kConfirm)];
             else if ([url hasPrefix:kMenu]) [self choose:jsonAfter(url, kMenu)];
             else if ([url hasPrefix:kShare]) [self share:[url substringFromIndex:kShare.length]];
+            else if ([url hasPrefix:kPick]) [self pick:jsonAfter(url, kPick)];
+            else if ([url hasPrefix:kPicture]) [self loadPicture:jsonAfter(url, kPicture)];
+            else if ([url hasPrefix:kUnload]) ui_metal_release_image(self->_surface.renderer, (uint32_t)[url substringFromIndex:kUnload.length].integerValue);
+            else if ([url hasPrefix:kFile]) [self openFile:jsonAfter(url, kFile)];
             else if ([url isEqual:@"one-ios:halt"]) [self stopCoasting];
             else if ([url hasPrefix:kPage]) [self openApp:jsonAfter(url, kPage)];
             else if ([url isEqual:@"one-ios:bump"]) [self->_bump impactOccurred];
@@ -1136,13 +1207,19 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     if (!_draftID) return;
     LineField *line = _typing == _draft ? nil : (LineField *)_typing;
     [line setNeedsLayout];
-    NSData *text = [(line ? line.text : _draft.text) dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *text = [(line ? line.said : _draft.text) dataUsingEncoding:NSUTF8StringEncoding];
     CGFloat height = line ? 0 : ceil([_draft sizeThatFits:CGSizeMake(_draft.bounds.size.width, CGFLOAT_MAX)].height);
     _draftUnsent = ![_surface send:UI_EV_COMMIT mods:0 a:_draftID b:(int32_t)(MIN(height, 1000) * 16) text:text];
     [self wake];
 }
 
 - (void)textViewDidChange:(UITextView *)view { (void)view; [self sendDraft]; }
+
+/// A day only comes from its picker, also with a keyboard on the desk.
+- (BOOL)textField:(UITextField *)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)text {
+    (void)range; (void)text;
+    return ![field isKindOfClass:LineField.class] || !((LineField *)field).picksDay;
+}
 
 - (BOOL)textFieldShouldReturn:(UITextField *)field { (void)field; [self sendKey:UI_KEY_ENTER]; return NO; }
 
@@ -1192,6 +1269,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     [self forgetReads];
     [_unsaved removeAllObjects];
     [NSFileManager.defaultManager removeItemAtURL:[self keptURL] error:nil];
+    [NSFileManager.defaultManager removeItemAtURL:[self openedURL] error:nil];
 }
 
 #pragma mark The server
@@ -1342,6 +1420,18 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
     NSURLSessionTask *task = [self send:asked];
     if (task) [_apart addObject:task];
     [task resume];
+}
+
+static NSString *const kAway = @"Couldn't reach the server";
+/// What to say about an answer that isn't a yes. `status` is 0 when none came.
+static NSString *wrongOf(id answer, NSInteger status) { return status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: kAway; }
+
+/// What to call a file from the server: as it says itself, or else `usual`. Never a path.
+static NSString *fileName(NSHTTPURLResponse *response, NSString *usual) {
+    NSString *given = response.suggestedFilename.lastPathComponent;
+    if ([response valueForHTTPHeaderField:@"Content-Disposition"] || !usual.length) return given.length ? given : @"File";
+    NSString *plain = [usual stringByReplacingOccurrencesOfString:@"/" withString:@"-"], *end = given.pathExtension;
+    return end.length && !plain.pathExtension.length ? [plain stringByAppendingPathExtension:end] ?: plain : plain;
 }
 
 /// Asks iOS for time to finish something after the app leaves the screen. What it answers gives that time back.
@@ -1553,6 +1643,145 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
     [self.navigationController pushViewController:[[WebAppHost alloc] initWithURL:url name:textIn(page, @"name") group:group] animated:YES];
 }
 
+#pragma mark Files
+
+/// Has someone pick files for an app, and uploads them one after the other.
+- (void)pick:(NSDictionary *)asked {
+    if (!asked || self.presentedViewController) return;
+    NSUInteger visit = _visit;
+    __weak OneIOSController *weak = self;
+    _picker = [[FilePicker alloc] initWithAccept:textIn(asked, @"accept") ?: @"" multiple:[asked[@"multiple"] isEqual:@YES] then:^(NSArray<FileReader> *files) {
+        OneIOSController *me = weak;
+        if (!me || me->_visit != visit) return;
+        [me upload:@{@"count": @(files.count)} of:asked];
+        [me upload:files from:0 of:asked visit:visit];
+    }];
+    [_picker openOver:self];
+}
+
+/// Tells Blood how a file is doing that was picked.
+- (void)upload:(NSDictionary *)news of:(NSDictionary *)asked {
+    NSMutableDictionary *all = [news mutableCopy];
+    all[@"screen"] = asked[@"screen"];
+    all[@"id"] = asked[@"id"];
+    [self news:@{@"upload": all}];
+}
+
+/// Uploads these files from the one at `at`. Blood hears of every one of them, so none seems to go on forever.
+- (void)upload:(NSArray<FileReader> *)files from:(NSUInteger)at of:(NSDictionary *)asked visit:(NSUInteger)visit {
+    if (at >= files.count) return;
+    // Someone who sends a receipt and locks the phone still sent it.
+    void (^more)(void) = moreTime();
+    __weak OneIOSController *weak = self;
+    files[at](^(NSString *name, NSString *type, NSData *data, NSString *wrong) {
+        void (^next)(id, NSString *) = ^(id blob, NSString *why) {
+            OneIOSController *me = weak;
+            [me upload:blob ? @{@"name": name, @"blob": blob} : @{@"name": name, @"error": why ?: kAway} of:asked];
+            [me upload:files from:at + 1 of:asked visit:visit];
+            more();
+        };
+        dispatch_async(dispatch_get_main_queue(), ^{
+            OneIOSController *me = weak;
+            NSMutableURLRequest *request = data && me && me->_visit == visit ? [me request:textIn(asked, @"path") ?: @""] : nil;
+            if (!request) { next(nil, wrong); return; }
+            request.HTTPMethod = @"POST";
+            request.HTTPBody = data;
+            request.timeoutInterval = 120;
+            [request setValue:type forHTTPHeaderField:@"Content-Type"];
+            [request setValue:[name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet] forHTTPHeaderField:@"X-File-Name"];
+            [[me keys] signRequest:request];
+            [[me->_session dataTaskWithRequest:request completionHandler:^(NSData *said, NSURLResponse *response, NSError *error) {
+                NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
+                id answer = jsonOf(said);
+                BOOL took = status >= 200 && status < 300 && textIn(answer, @"id");
+                next(took ? answer : nil, took ? nil : wrongOf(answer, status));
+            }] resume];
+        });
+    });
+}
+
+/// Gets a file from the server. `then` hears its bytes, or what went wrong.
+- (void)fetch:(NSString *)path then:(void (^)(NSData *data, NSHTTPURLResponse *response, NSString *wrong))then {
+    NSMutableURLRequest *request = [path hasPrefix:@"/api/"] ? [self request:path] : nil;
+    if (!request) { then(nil, nil, kAway); return; }
+    request.timeoutInterval = 60;
+    [[self keys] signRequest:request];
+    NSUInteger visit = _visit;
+    __weak OneIOSController *weak = self;
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        OneIOSController *me = weak;
+        if (!me) return;
+        NSHTTPURLResponse *answer = error ? nil : (NSHTTPURLResponse *)response;
+        BOOL took = answer.statusCode >= 200 && answer.statusCode < 300 && me->_visit == visit;
+        then(took ? data : nil, answer, took ? nil : wrongOf(jsonOf(data), answer.statusCode));
+    }] resume];
+}
+
+/// Loads a picture into a texture for Blood to draw, as sharp as the screen is.
+- (void)loadPicture:(NSDictionary *)asked {
+    if (![asked[@"n"] isKindOfClass:NSNumber.class]) return;
+    NSNumber *n = asked[@"n"];
+    CGFloat scale = MAX(self.traitCollection.displayScale, 1);
+    CGSize room = CGSizeMake([asked[@"w"] doubleValue] * scale, [asked[@"h"] doubleValue] * scale);
+    __weak OneIOSController *weak = self;
+    [self fetch:textIn(asked, @"url") ?: @"" then:^(NSData *data, NSHTTPURLResponse *response, NSString *wrong) {
+        (void)wrong;
+        if (!data) { [weak news:@{@"picture": @{@"n": n}}]; return; }
+        NSString *name = response.suggestedFilename ?: @"";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            CGSize size = CGSizeZero;
+            NSData *pixels = pixelsOf(data, room, &size);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                OneIOSController *me = weak;
+                if (!me) return;
+                if (!pixels) { [me news:@{@"picture": @{@"n": n, @"document": @YES, @"name": name}}]; return; }
+                uint32_t image = ui_metal_upload_image(me->_surface.renderer, 0, pixels.bytes, pixels.length, (uint32_t)size.width, (uint32_t)size.height);
+                BOOL heard = [me news:@{@"picture": @{@"n": n, @"image": @(image), @"w": @(size.width), @"h": @(size.height), @"name": name}}];
+                if (!heard) ui_metal_release_image(me->_surface.renderer, image);
+            });
+        });
+    }];
+}
+
+/// Where the file is that was opened last.
+- (NSURL *)openedURL { return [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:@"opened" isDirectory:YES]; }
+
+/// Gets a file from the server and shows it, with the system's own way to share it.
+- (void)openFile:(NSDictionary *)asked {
+    NSString *path = textIn(asked, @"url");
+    if (!path) return;
+    NSUInteger visit = _visit;
+    __weak OneIOSController *weak = self;
+    [self fetch:path then:^(NSData *data, NSHTTPURLResponse *response, NSString *wrong) {
+        OneIOSController *me = weak;
+        if (!me) return;
+        // Whoever is signed in now didn't ask for it.
+        if (me->_visit != visit) { [me news:@{@"opened": path}]; return; }
+        NSURL *file = data ? [me keepOpened:data name:fileName(response, textIn(asked, @"name"))] : nil;
+        if (!file) { [me news:@{@"opened": path, @"notice": wrong ?: @"This phone couldn't save the file"}]; return; }
+        [me news:@{@"opened": path}];
+        if (me.presentedViewController || !me.viewIfLoaded.window) return;
+        me->_opened = [UIDocumentInteractionController interactionControllerWithURL:file];
+        me->_opened.delegate = me;
+        // iOS can't show every kind of file, but some other app may.
+        if (![me->_opened presentPreviewAnimated:YES])
+            [me presentViewController:[[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil] animated:YES completion:nil];
+    }];
+}
+
+/// Saves a file where the preview and other apps can read it, in place of the one before.
+- (NSURL *)keepOpened:(NSData *)data name:(NSString *)name {
+    NSURL *folder = [self openedURL];
+    [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *file = [folder URLByAppendingPathComponent:name isDirectory:NO];
+    return [data writeToURL:file options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:nil] ? file : nil;
+}
+
+- (UIViewController *)documentInteractionControllerViewControllerForPreview:(UIDocumentInteractionController *)controller { (void)controller; return self; }
+
+#pragma mark Asking the server
+
 /// Asks the server for `path`, or posts `body` there when there is one. `then` hears the answer or what went wrong, and the HTTP
 /// status, which is 0 when none came.
 - (void)ask:(NSString *)path with:(NSDictionary *)body then:(void (^)(id answer, NSString *wrong, NSInteger status))then {
@@ -1570,7 +1799,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
         id answer = jsonOf(data);
         BOOL took = status >= 200 && status < 300;
-        then(took ? answer : nil, took ? nil : status == 401 ? @"Sign in first" : textIn(answer, @"error") ?: @"Couldn't reach the server", status);
+        then(took ? answer : nil, took ? nil : wrongOf(answer, status), status);
         done();
     }] resume];
 }
@@ -1858,6 +2087,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
 
 /// Whatever is under way belongs to the server and token of before.
 - (void)dropRequests {
+    _visit++;
     [self dropQuickReads];
     [self forgetReads];
     [_posting cancel];

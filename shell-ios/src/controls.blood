@@ -1,0 +1,285 @@
+/// The parts of an app's screen that need the phone itself: choosing from a list, picking and opening files, and pictures. The rest is in
+/// `nodes.blood`.
+namespace one.shell_ios
+
+// --- Finding a node ---
+
+/// The node of this kind that `found` accepts, wherever it is in the tree.
+fn node_where(node: std.json.Value, kind: str, found: |std.json.Value| -> bool) -> Option<std.json.Value> {
+    if node.get_first_view(kind) is .Some(x) { return if found(x) { .Some(x.to_owned()) } else { .None } }
+    for box in ["Col", "Row", "Card", "List"] {
+        let .Some(x) = node.get_first_view(box) else { continue }
+        let .Some(rows) = x.get_first_view("children") else { continue }
+        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) && node_where(child, kind, found) is .Some(hit) { return .Some(hit) } }
+    }
+    .None
+}
+fn select_in(node: std.json.Value, id: str) -> Option<std.json.Value> { node_where(node, "Select", |x| text_at(x, "id") == id) }
+
+// --- Choosing from a list ---
+
+struct SelectOption { value: str, label: str, group: str }
+
+/// What the `Select` of the open sheet has, or `.None` when it is gone from the screen.
+fn App.open_select(a: App) -> Option<std.json.Value> {
+    let .Some(s) = a.screen else { return .None }
+    let .Some(tree) = s.node else { return .None }
+    if s.trouble.is_empty() { select_in(tree, a.selecting) } else { .None }
+}
+
+fn choices_of(x: std.json.Value) -> Vec<SelectOption> {
+    each(x, "options", |o| { let value = text_at(o, "value"); let label = text_at(o, "label"); SelectOption { value: value.clone(), label: if label.is_empty() { value } else { label }, group: text_at(o, "group") } })
+}
+
+/// Tells the app what was chosen, in the same way as text that was typed.
+fn App.take_option(mut a: App, value: str) {
+    let id = a.selecting.clone()
+    a.back()
+    a.put_in_screen(id, value)
+    a.screen_event("Input", id, value, false)
+}
+
+fn select_node(mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32) {
+    let (id, label) = (text_at(x, "id"), text_at(x, "label"))
+    let now = s.typed_in(id)
+    let choices = choices_of(x)
+    let picked = match choices.find_index({ c => c.value == now }) { .Some(i) => choices[i].label.clone(), .None => now }
+    let shown = if picked.is_empty() { "Choose..." } else { picked.clone() }
+    v.stack("select", ui.Box { w: px(w), h: tall(v, 48.0) }) { mut v =>
+        press(mut v, if label.is_empty() { "Choose" } else { label.clone() }, ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, RIM)), bg: .Some(tone(BAND)), pressed_bg: .Some(tone(SEL)) }, 0, .OpenSelect { id: id.clone() })
+        v.describe(0, shown)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            // What was chosen matters more than what it is called, so a long label gives way first.
+            let room = w - 24.0 - 16.0 - 12.0
+            let name_w = std.num.min(v.measure_text(label, font(v, BODY)) + 1.0, room * 0.5)
+            line(mut v, "n", label, name_w)
+            v.space()
+            line(mut v, "t", shown, room - name_w, if picked.is_empty() { EDGE } else { T2 })
+            icon(mut v, "c", "chevron.right", 12.0, EDGE)
+        }
+    }
+}
+
+/// How many choices are drawn at once. A search finds the others.
+const CHOICES_MAX: u64 = 400
+
+fn select_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let .Some(x) = a.open_select() else { return }
+    let now = match a.screen { .Some(s) => s.typed_in(a.selecting), .None => "" }
+    let title = text_at(x, "label")
+    sheet_head(a, mut v, if title.is_empty() { "Choose" } else { title }, "", Act { word: "Done", msg: .Back })
+    find_field(a, mut v, "Search", w)
+    v.scroll("select", list_box(a)) { mut v =>
+        let all = choices_of(x)
+        let found = [i for i in 0..all.len() if match_of(a.find, all[i].label, "${all[i].value} ${all[i].group}") is .Some(_)]
+        if found.is_empty() { none_yet(mut v, if all.is_empty() { "Nothing to choose from" } else { "Nothing matches" }); return }
+        let group = ""
+        for i in 0..std.num.min(found.len(), CHOICES_MAX) {
+            let c = all[found[i]]
+            if c.group != group && !c.group.is_empty() { caption(mut v, "group-$i", c.group) }
+            group = c.group.clone()
+            let on = c.value == now
+            list_row(mut v, "option-$i", c.label, c.group, 48.0, .TakeOption { value: c.value.clone() }, if on { ui.SELECTED } else { 0u8 }) { mut v =>
+                line(mut v, "n", c.label, w - 28.0, T1, BODY, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                v.space()
+                if on { icon(mut v, "c", "checkmark", 15.0, T1) }
+            }
+        }
+        if found.len() > CHOICES_MAX { none_yet(mut v, "Search to see ${found.len() - CHOICES_MAX} more") }
+    }
+}
+
+// --- Picking files ---
+
+/// How the uploads of one `FilePicker` are doing: how many are still on their way, and what went wrong.
+struct Uploads { left: i64 = 0, why: str = "" }
+
+/// Has the host pick files and upload them for the open app; see `PICK_URL`.
+fn App.pick_files(mut a: App, id: str) {
+    if !a.reachable() { return }
+    let .Some(s) = a.screen else { return }
+    let .Some(tree) = s.node else { return }
+    let .Some(x) = node_where(tree, "FilePicker", |x| text_at(x, "id") == id) else { return }
+    let group: str = ""
+    std.url.encode_component(mut group, s.group)
+    let path = "$PLUGINS/${s.id.split(":")[0]}/blobs?group=$group"
+    let (n, accept) = (s.n, text_at(x, "accept"))
+    a.typing = .Nothing
+    a.on_screen { mut s => { let _ = s.uploads.remove(id) } }
+    a.urls.push("$PICK_URL{\"screen\":$n,\"id\":${quoted(id)},\"path\":${quoted(path)},\"accept\":${quoted(accept)},\"multiple\":${flag_at(x, "multiple")}}")
+}
+
+/// What the host says about files that were picked. One for a screen that has closed since is of no use.
+fn App.take_upload(mut a: App, got: std.json.Value) {
+    let (n, id, name) = (number_at(got, "screen") ?? -1, text_at(got, "id"), text_at(got, "name"))
+    a.on_screen { mut s =>
+        if s.n != n { return }
+        let now = s.uploads.get_cloned(id) ?? Uploads {}
+        if number_at(got, "count") is .Some(count) { now = Uploads { left: count } } else {
+            now.left = std.num.max(now.left - 1, 0)
+            if got.get_first_view("blob") is .Some(blob) { s.queue.push(event_json("File", id, name, false, blob.encode())) }
+            else {
+                let why = text_at(got, "error")
+                let line = if name.is_empty() { why } else { "$name: $why" }
+                now.why = if now.why.is_empty() { line } else { "${now.why}\n$line" }
+            }
+        }
+        s.uploads.insert(id.clone(), now)
+    }
+    a.step_screen()
+}
+
+const UPLOADING: str = "Uploading..."
+const LABEL_ICON: f32 = 24.0
+
+fn weight_of(kind: str) -> Weight { match kind { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain } }
+
+/// How wide a button with an icon before its label is. It keeps room for the longest word that it can say.
+fn icon_button_w(mut v: ui.View<Msg>, label: str, busy: str) -> f32 {
+    let f = font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD)
+    std.num.max(v.measure_text(label, f), v.measure_text(busy, f)) + LABEL_ICON + 34.0
+}
+
+/// A button of an app with an icon before its label. One that isn't `on` takes no taps.
+fn icon_label_button(mut v: ui.View<Msg>, name: str, label: str, weight: Weight, w: f32, on: bool, move msg: Msg) {
+    let (bg, over, fg) = colours(weight, on)
+    v.stack("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v =>
+        press(mut v, label, ui.Style { radius: 12.0, border_w: edge_of(weight, on), border: .Some(shade(v, RIM)), bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: LABEL_ICON - 17.0, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "i", name, 17.0, fg)
+            line(mut v, "t", label, w - LABEL_ICON - 24.0, fg, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD)
+        }
+    }
+}
+
+/// The button is `w` wide, and what went wrong under it can take all of `room`.
+fn picker_node(mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, room: f32) {
+    let id = text_at(x, "id")
+    let now = s.uploads.get_cloned(id) ?? Uploads {}
+    let accept = text_at(x, "accept")
+    let photos = accept.is_empty() || accept.contains("image/") || accept.contains("*/*")
+    v.col("picker", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+        icon_label_button(mut v, if photos { "camera" } else { "paperclip" }, if now.left > 0 { UPLOADING.clone() } else { text_at(x, "label") }, weight_of(text_at(x, "kind")), w, now.left == 0, .PickFiles { id: id.clone() })
+        if now.why.is_empty() { return }
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAD, 0.14)), pad: ui.Insets.xy(12.0, 10.0) })
+        v.row("wrong", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0 }) { mut v =>
+            icon(mut v, "i", "exclamationmark.triangle.fill", 15.0, BAD)
+            prose(mut v, "t", now.why, room - 24.0 - 26.0, BAD, 15.0)
+        }
+    }
+}
+
+// --- Links ---
+
+/// Only the server's own addresses and web pages can be opened.
+fn opens(url: str) -> bool { url.starts_with(SERVER_PATH) || url.starts_with("https://") || url.starts_with("http://") }
+/// What the addresses of the server itself start with. Only those get the person's sign-in.
+const SERVER_PATH: str = "/api/"
+
+/// Opens a web page in Safari, and a file of the server right here.
+fn App.open_link(mut a: App, url: str, name: str) {
+    if !url.starts_with(SERVER_PATH) { a.update(.Link { url: url.clone() }); return }
+    if !a.fetching.is_empty() || !a.reachable() { return }
+    a.fetching = url.clone()
+    a.urls.push("$FILE_URL{\"url\":${quoted(url)},\"name\":${quoted(name)}}")
+}
+
+const OPENING: str = "Opening..."
+
+fn link_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let (url, label) = (text_at(x, "url"), text_at(x, "label"))
+    let busy = !url.is_empty() && a.fetching == url
+    icon_label_button(mut v, if url.starts_with(SERVER_PATH) { "doc" } else { "arrow.up.right" }, if busy { OPENING.clone() } else { label.clone() }, weight_of(text_at(x, "kind")), w, opens(url) && !busy, .OpenLink { url: url.clone(), name: label.clone() })
+}
+
+// --- Pictures ---
+
+@derive(Copy, Eq) enum PictureStep { Loading, Shown, Document, Failed }
+
+/// A picture of an app's screen, which the host loads. `n` tells the answer for it from an older one, and `image` is the texture it is in.
+struct Picture { n: i64, step: PictureStep = .Loading, image: u32 = 0, w: f32 = 0.0, h: f32 = 0.0, name: str = "" }
+
+const PICTURE_MIN: f32 = 80.0
+const PICTURE_MAX: f32 = 800.0
+fn picture_h(x: std.json.Value) -> f32 { match number_at(x, "height") { .Some(n) => std.num.clamp(n.to_f32(), PICTURE_MIN, PICTURE_MAX), .None => 220.0 } }
+
+/// Every picture of the server in a tree, with how high it shows.
+fn pictures_in(node: std.json.Value, mut out: Vec<(str, f32)>) {
+    if node.get_first_view("Image") is .Some(x) { let url = text_at(x, "url"); if url.starts_with(SERVER_PATH) && !out.any({ p => p.0 == url }) { out.push((url, picture_h(x))) }; return }
+    for kind in ["Col", "Row", "Card", "List"] {
+        let .Some(x) = node.get_first_view(kind) else { continue }
+        let .Some(rows) = x.get_first_view("children") else { continue }
+        for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { pictures_in(child, mut out) } }
+    }
+}
+
+/// Has the host load the pictures that came on the screen, and let go of those that left it.
+fn App.sync_pictures(mut a: App) {
+    let wanted: Vec<(str, f32)> = []
+    if a.screen is .Some(s) && s.node is .Some(tree) { pictures_in(tree, mut wanted) }
+    let gone: Vec<str> = []
+    a.pictures.for_each(|url, _| { if !wanted.any({ p => p.0 == url }) { gone.push(url.clone()) } })
+    for url in gone { a.drop_picture(url) }
+    for (url, h) in wanted { if a.pictures.get_view(url) is .None { a.load_picture(url, h) } }
+}
+
+fn App.load_picture(mut a: App, url: str, h: f32) {
+    a.drop_picture(url)
+    a.sends += 1
+    let n = a.sends.to_i64()
+    a.pictures.insert(url.clone(), Picture { n })
+    a.urls.push("$PICTURE_URL{\"n\":$n,\"url\":${quoted(url)},\"w\":${a.w - SIDE * 2.0},\"h\":$h}")
+}
+
+fn App.drop_picture(mut a: App, url: str) {
+    if a.pictures.remove(url) is .Some(p) && p.image != 0 { a.urls.push("$UNLOAD_URL${p.image}") }
+}
+
+/// Loads a picture again that didn't load.
+fn App.retry_picture(mut a: App, url: str) {
+    if !a.reachable() { return }
+    a.drop_picture(url)
+    a.sync_pictures()
+}
+
+/// The answer of the host to `PICTURE_URL`.
+fn App.take_picture(mut a: App, got: std.json.Value) {
+    let n = number_at(got, "n") ?? -1
+    let image = (number_at(got, "image") ?? 0).to_u32()
+    let url = ""
+    a.pictures.for_each(|key, p| { if p.n == n { url = key.clone() } })
+    // It left the screen while it was loading.
+    if url.is_empty() { if image != 0 { a.urls.push("$UNLOAD_URL$image") }; return }
+    let step: PictureStep = if image != 0 { .Shown } else if flag_at(got, "document") { .Document } else { .Failed }
+    a.pictures.insert(url, Picture { n, step, image, w: (number_at(got, "w") ?? 1).to_f32(), h: (number_at(got, "h") ?? 1).to_f32(), name: text_at(got, "name") })
+}
+
+fn image_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let (url, alt, h) = (text_at(x, "url"), text_at(x, "alt"), picture_h(x))
+    // A picture from anywhere else isn't loaded, because that would tell its owner who looks at it. It can still be opened.
+    let p = a.pictures.get_cloned(url) ?? Picture { n: 0, step: .Document }
+    let name = if !alt.is_empty() { alt.clone() } else if !p.name.is_empty() { p.name.clone() } else if p.step == .Document { "Document" } else { "Picture" }
+    let busy = !url.is_empty() && a.fetching == url
+    let on = p.step != .Loading && !busy && opens(url)
+    let look = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), border_w: 1.0, border: .Some(shade(v, RIM)), clip_children: true })
+    v.stack("image", ui.Box { style: look, w: px(w), h: px(h) }) { mut v =>
+        press(mut v, name, ui.Style { radius: 12.0, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, if p.step == .Failed { .RetryPicture { url: url.clone() } } else { .OpenLink { url: url.clone(), name: name.clone() } })
+        let under = if busy { OPENING.clone() } else { match p.step { .Loading => "", .Shown => "", .Document => if opens(url) { "Tap to open" } else { "Can't be opened" }, .Failed => "Couldn't load. Tap to try again" } }
+        if p.step == .Loading { v.describe(ui.DISABLED, "Loading") } else if !under.is_empty() { v.describe(if on { 0u8 } else { ui.DISABLED }, under) }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if p.step == .Shown {
+                let fit = std.num.min(w / p.w, h / p.h)
+                v.image("picture", ui.Size { w: p.w * fit, h: p.h * fit }, ui.ImageId { raw: p.image })
+                return
+            }
+            if p.step == .Loading { line(mut v, "t", if alt.is_empty() { "Loading image..." } else { alt.clone() }, w - 32.0, T2, 15.0); return }
+            icon(mut v, "i", if p.step == .Failed { "exclamationmark.triangle" } else { "doc.text" }, 28.0, T2)
+            line(mut v, "t", name, w - 32.0, T1, BODY, ui.FACE_MEDIUM)
+            line(mut v, "u", under, w - 32.0, T2, 14.0)
+        }
+    }
+}
