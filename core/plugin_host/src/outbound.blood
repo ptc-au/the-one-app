@@ -36,12 +36,25 @@ priv const MADE_FOR_OTHERS: [str; 7] = ["message", "messages", "comment", "comme
 /// The fields that name the function a tool like `service_call` runs.
 priv const INNER_NAMES: [str; 2] = ["method", "tool"]
 
+/// What agents write to each other on their board stays in this server, so nobody has to allow it. Only these exact names count: any other
+/// tool of the board, such as `agent_board_send_email`, goes by the words in its name like all tools.
+priv const BOARD_TOOLS: [str; 4] = ["agent_board_post", "agent_board_reply", "agent-board_post", "agent-board_reply"]
+
+priv fn is_board_tool(tool: str) -> bool { BOARD_TOOLS.any({ t => t == tool }) }
+
+/// The name to judge a tool of a Thing by. The board is a service, whose own tools are only called `post` and `reply`, so its title counts
+/// too. An agent can't name or rename a service.
+pub fn full_name(title: str, name: str) -> str {
+    let kind = std.text.lower(title)
+    let full = "${(kind.strip_suffix(" service") ?? kind).replace(" ", "_")}_${name}"
+    if is_board_tool(full) { full } else { name.clone() }
+}
+
 /// Whether a tool sends something to other people, going by its name: `send`, `imessage_send`, `sendEmail`, `gmail_send_draft`, `reply`,
 /// `forward_email`, `post_to_slack`, `create_comment` or `chat.postMessage`.
 pub fn sends_out(tool: str) -> bool {
+    if is_board_tool(tool) { return false }
     let words = words_of(tool)
-    // What agents write to each other on their board stays in this server.
-    if words.len() > 2 && words[0] == "agent" && words[1] == "board" { return false }
     for i in 0..words.len() {
         let word = words[i]
         let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
@@ -72,11 +85,11 @@ pub fn call_sends_out(tool: str, input: std.json.Value) -> bool {
     false
 }
 
-/// The same for a call of a Thing.
-pub fn Registry.call_sends_out(r: Registry, type_id: str, name: str, input_json: str) -> bool {
+/// The same for a call of the Thing `title`.
+pub fn Registry.call_sends_out(r: Registry, type_id: str, title: str, name: str, input_json: str) -> bool {
     // A plugin's own tool that takes something signed is safe, because only a person's device can sign it.
     if r.tools.any({ (t: ToolSpec) -> bool => t.name == name && t.thing_type == type_id && takes_signed(t.input_schema_json) }) { return false }
-    call_sends_out(name, std.json.Value.parse(input_json) ?? .Null)
+    call_sends_out(full_name(title, name), std.json.Value.parse(input_json) ?? .Null)
 }
 
 /// Whether an input, or anything inside it, asks to invite or to tell other people: `attendees`, `notify` or Google's `sendUpdates`.

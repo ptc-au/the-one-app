@@ -170,6 +170,13 @@ priv fn is_quick(route: str) -> bool {
         || route == "POST /api/shell/pty/input" || route == "POST /api/shell/pty/resize" || route == "POST /api/shell/pty/close"
 }
 
+/// Whether a route runs the code of a plugin, a service or an app, which can take long or never end.
+priv fn runs_code(route: str) -> bool {
+    let path = route.split(" ")[1]
+    path.starts_with("/s/") || path.starts_with("/p/") || path.starts_with("/things/")
+        || ["POST /api/rpc", "POST /mcp", "POST /api/shell/action", "POST /api/things", "POST /api/plugins/{owner}/{repo}/call", "POST /api/channels/{id}/actions/{action_id}/undo"].any({ r => r == route })
+}
+
 priv fn method_named(name: str) -> http.Method {
     match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, "OPTIONS" => .Options, _ => .Get }
 }
@@ -200,7 +207,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
     if route.split(" ")[1].starts_with("/p/") { return public_app(app, req)? }
     if route.split(" ")[1].starts_with("/things/") { return blood_ui(app, req)? }
     match route {
-        "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)}}"),
+        "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)},\"commit\":${quoted(app.with_core(|mut c: Core| -> str { c.memory.commit.clone() }))}}"),
         "GET /fonts/{name}" => font(app, req)?,
         "GET /api/auth/oidc/start" => oidc_start(app, req)?,
         "GET /api/auth/oidc/callback" => oidc_callback(app, req)?,

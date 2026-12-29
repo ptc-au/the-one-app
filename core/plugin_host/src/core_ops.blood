@@ -182,15 +182,15 @@ priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: Ps
 
 /// Runs `wait`, which needs nothing from the host, and lets others have the host meanwhile. Not while a plugin starts,
 /// which is at depth 0: until that's done the host isn't ready for them.
-priv fn while_free(mut host: PsHost, wait: || -> Result<str, HostError> from { wait }) -> str needs { PluginStore } fails { HostError } {
+priv fn while_free<R>(mut host: PsHost, wait: || -> R from { wait }) -> R needs { PluginStore } {
     let depth = host.depth
-    if depth == 0 { return wait()? }
+    if depth == 0 { return wait() }
     host.depth = 0
     PluginStore.let_go(mut host)
     let answered = wait()
     PluginStore.take_back(mut host)
     host.depth = depth
-    answered?
+    answered
 }
 
 /// The calls that may take long: whatever waits for a device, and SQL that a person or an agent wrote.
@@ -198,7 +198,7 @@ priv fn is_slow(op: str) -> bool { waits_for_device(op) || op == "db.open.query"
 
 priv fn to_core(call: PendingCall, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
     let json = if is_slow(call.op) {
-        while_free(mut host, || -> Result<str, HostError> { try PluginStore.core_call(scope, call.op, call.args_json) })?
+        while_free<Result<str, HostError>>(mut host, || -> Result<str, HostError> { try PluginStore.core_call(scope, call.op, call.args_json) })?
     } else { PluginStore.core_call(scope, call.op, call.args_json)? }
     if json == "" { return "null" }
     if !is_one_json(json) { fail HostError.failed("Core gave a malformed answer to ${call.op}") }
@@ -250,6 +250,10 @@ priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHo
 /// The function of a Thing's code that says which tools it has.
 priv const LIST_TOOLS: str = "tools"
 
+/// How many calls of one Thing's code can run at once. Without a limit, calls to a stuck service would soon take all of the server's
+/// workers. A browser loads a page with 6 requests at a time, so those all fit.
+priv const MAX_CALLS_OF_ONE: u64 = 8
+
 /// Runs one function of a Thing's code, in a VM of its own with that Thing's caps and connections. The
 /// caller is always the real one, whatever `actor` the plugin passed.
 ///
@@ -257,6 +261,9 @@ priv const LIST_TOOLS: str = "tools"
 /// secrets.
 priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if host.depth >= MAX_DEPTH { fail HostError.failed("code called itself over ${MAX_DEPTH} times deep") }
+    if [true for id in host.busy if id == thing_id].len() >= MAX_CALLS_OF_ONE {
+        fail HostError.failed("'${thing_head(scope, thing_id)?.title}' is busy with ${MAX_CALLS_OF_ONE} other calls, so try again in a moment")
+    }
     let through = scope_through(scope, ["thing/${thing_id}"])
     let inner = Scope { plugin_id: thing_id.clone(), thing_id: thing_id.clone(), actor: scope.actor.clone(), caller: through.caller.clone() }
     inner.caller.role = PluginStore.role_on(scope, thing_id)?
@@ -267,7 +274,9 @@ priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: E
     let grant = Grant { owner: thing_id.clone(), caps, only_lists }
     let logs: Vec<str> = []
     host.depth += 1
+    host.busy.push(thing_id.clone())
     let ran = try code_step(call, grant, inner, mut fx, mut logs, mut host)
+    if host.busy.find_index({ id => id == thing_id }) is .Some(i) { let _ = try host.busy.remove(i) }
     host.depth -= 1
     let printed = std.json.encode<Vec<str>>(logs)
     match ran {
@@ -309,7 +318,10 @@ priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effect
         }
         return resume_vm(bytes, .Ok("null"), grant, scope, mut fx, mut logs, mut host)?
     }
-    let vm = vm_boot(bundle_script("code.ts", text_arg(call, "source")?)?, if scope.caller.draw_ms > 0 { scope.caller.draw_ms } else { CALL_TIMEOUT_MS })?
+    let script = bundle_script("code.ts", text_arg(call, "source")?)?
+    let timeout_ms = if scope.caller.draw_ms > 0 { scope.caller.draw_ms } else { CALL_TIMEOUT_MS }
+    // Code outside its functions runs here already.
+    let vm = while_free<Result<PluginVm, HostError>>(mut host, || -> Result<PluginVm, HostError> { try vm_boot(script, timeout_ms) })?
     let args = "[${std.json.encode<str>(text_arg(call, "method")?)},${json_arg(call, "input")?},${call_info(scope)?},${std.json.encode<str>(grant.owner)}]"
     let ended = vm_call(mut vm, "thing", args, grant, scope, true, mut fx, mut logs, mut host)?
     job_step(vm, move ended)?

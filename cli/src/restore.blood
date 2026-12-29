@@ -1,0 +1,133 @@
+namespace one.cli
+
+/// Puts a backup in the place of a server's data. Everything in the backup is checked before anything changes, and what was there before
+/// is moved to a folder in `backups`, not deleted.
+fn restore(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let from = full_path(a.get("from") ?? fail Failure { message: "say which backup: one restore --from DIR" })?
+    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
+    if is_inside(data_dir, from) { fail Failure { message: "${data_dir} is inside the backup: choose another folder" } }
+    let m = check_backup(from)?
+    let _ = FileModes.umask(0o077)
+    if is_there(data_dir)? && uses_database(data_dir)? { fail server_runs(data_dir) }
+    // Nothing is made yet in a folder that this refuses.
+    let before = if is_there(data_dir)? { data_in(data_dir)? } else { [] }
+    if !before.is_empty() && !a.has("force") {
+        fail Failure { message: "${data_dir} has data already. Add --force to replace it. What's there now is kept in its ${one.core.store.BACKUPS_DIR} folder" }
+    }
+    make_private_dir(data_dir)?
+    let kept = with_server_lock<str>(data_dir, || -> str { swap_in(m, from, data_dir)? })?
+    say("Restored ${data_dir} from the backup of ${m.created_at}")
+    say("  ${m.database_count} databases and ${m.file_count - m.database_count} other files, all verified")
+    if !kept.is_empty() { say("What was there before is in ${kept}") }
+}
+
+priv fn server_runs(data_dir: str) -> Failure { Failure { message: "a server uses ${data_dir}: stop it first" } }
+
+/// Runs `f` while no server can start on `data_dir`. Fails when one runs, or another restore.
+fn with_server_lock<R>(data_dir: str, f: || -> R from { f } fails E) -> R needs { std.sys.Fs } fails { Failure, E } {
+    let path = std.path.join(data_dir, SERVER_LOCK)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) ?? fail Failure { message: "can't open ${path}" }
+    defer std.sys.Fs.close_quiet(move fd)
+    // Closing it lets go of the lock.
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) ?? fail server_runs(data_dir)
+    f()?
+}
+
+/// Whether any program of this user has the server's database open. Servers from before `SERVER_LOCK` don't hold that. Only Linux says
+/// this.
+priv fn uses_database(data_dir: str) -> bool needs { std.sys.Fs } fails { Failure } {
+    let database = std.path.join(data_dir, one.core.store.DB_FILE)
+    for p in std.sys.Fs.list("/proc") ?? [] {
+        let pid: Option<u64> = try std.text.parse_u64(p.name)
+        if pid is .None { continue }
+        for fd in std.sys.Fs.list("/proc/${p.name}/fd") ?? [] { if (std.sys.Fs.read_link("/proc/${p.name}/fd/${fd.name}") ?? "") == database { return true } }
+    }
+    false
+}
+
+/// What a restore replaces: all that's right inside the data folder, but for what no backup has.
+priv fn data_in(data_dir: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let entries = std.sys.Fs.list(data_dir) ?? fail Failure { message: "can't read ${data_dir}" }
+    [e.name.clone() for e in entries if !has_word(LEFT_OUT, e.name)]
+}
+
+/// Reads the manifest of the backup in `from`, and checks every file against it.
+fn check_backup(from: str) -> Manifest needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(from, MANIFEST)
+    if !is_there(path)? { fail Failure { message: "${from} isn't a whole backup, because it has no ${MANIFEST}" } }
+    let m = std.json.decode<Manifest>(std.sys.Fs.read_text(path) ?? fail Failure { message: "can't read ${path}" }) ?? fail Failure { message: "${path} is damaged" }
+    if m.format != BACKUP_FORMAT { fail Failure { message: "this One App can't read a backup of format ${m.format}" } }
+    if !m.verified || m.file_count != m.files.len() { fail Failure { message: "${path} is damaged" } }
+    let seen: Map<str, bool> = Map.new()
+    for p in m.folders { check_path(p, mut seen)? }
+    for f in m.files { check_path(f.path, mut seen)? }
+    if !m.files.any({ f => f.path == one.core.store.DB_FILE && f.is_database }) { fail Failure { message: "there is no ${one.core.store.DB_FILE} in ${from}" } }
+    for f in m.files {
+        let file = std.path.join(from, f.path)
+        let st = std.sys.Fs.stat(file) ?? fail Failure { message: "${f.path} is missing from the backup" }
+        if st.kind != .File || st.len != f.bytes || hash_file(file)? != f.sha256 { fail Failure { message: "${f.path} in the backup isn't what was saved" } }
+        if f.is_database && !is_sound(file) { fail Failure { message: "${f.path} in the backup is damaged" } }
+    }
+    m
+}
+
+/// Refuses a path that leads out of the data folder, to something a backup never has, or that's there twice.
+priv fn check_path(path: str, mut seen: Map<str, bool>) fails { Failure } {
+    let parts = path.split("/")
+    if parts.any({ p => p.is_empty() || p == "." || p == ".." }) || path.contains("\0") || has_word(LEFT_OUT, parts[0]) || parts[0] == MANIFEST || seen.contains(path) {
+        fail Failure { message: "the backup has a path that can't be right: ${path}" }
+    }
+    seen.insert(path.clone(), true)
+}
+
+priv fn is_sound(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let rows = db.query("PRAGMA integrity_check")?.rows
+        rows.len() == 1 && rows[0].vals[0].as_str() == .Some("ok")
+    } catch { _ => false }
+}
+
+/// Copies the backup next to the data, then swaps the two by renaming. Gives the folder where the old data is, or `""` when there was
+/// none. If that fails halfway, the old data goes back.
+priv fn swap_in(m: Manifest, from: str, data_dir: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium, FileModes } fails { Failure } {
+    let backups = std.path.join(data_dir, one.core.store.BACKUPS_DIR)
+    make_private_dir(backups)?
+    let ready = std.path.join(backups, "restoring-${one.core.crypto.random_hex(4)}")
+    defer { let _ = try std.sys.Fs.remove_tree(ready) }
+    make_private_dir(ready)?
+    for dir in m.folders { make_private_dir(std.path.join(ready, dir))? }
+    for f in m.files {
+        let to = std.path.join(ready, f.path)
+        let _ = std.sys.Fs.copy_file(std.path.join(from, f.path), to) ?? fail Failure { message: "can't copy ${f.path} to ${data_dir}" }
+        set_mode(to, if f.is_executable { 0o700 } else { 0o600 })?
+        if hash_file(to)? != f.sha256 { fail Failure { message: "the copy of ${f.path} came out wrong" } }
+        sync_file(to)?
+    }
+    let old = data_in(data_dir)?
+    let kept = std.path.join(backups, "pre-restore-${one.core.store.backup_stamp()}-${one.core.crypto.random_hex(2)}")
+    if !old.is_empty() { make_private_dir(kept)? }
+    let new = [e.name.clone() for e in std.sys.Fs.list(ready) ?? fail Failure { message: "can't read ${ready}" }]
+    let moved: Vec<(str, str)> = []
+    for (dir, to, names) in [(data_dir.clone(), kept.clone(), old.clone()), (ready.clone(), data_dir.clone(), new)] {
+        for name in names {
+            let (a, b) = (std.path.join(dir, name), std.path.join(to, name))
+            if (try std.sys.Fs.rename(a, b)) is .Err(_) {
+                while (try moved.pop()) is .Ok((from, to)) { let _ = try std.sys.Fs.rename(to, from) }
+                fail Failure { message: "can't move ${a} to ${b}, so nothing changed" }
+            }
+            moved.push((a, b))
+        }
+    }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(data_dir))
+    if old.is_empty() { "" } else { kept }
+}
+
+priv fn sync_file(path: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't save ${path}" } }
+}

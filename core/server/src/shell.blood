@@ -1147,10 +1147,14 @@ pub fn Core.set_private(mut c: Core, who: Who, id: str, is_private: bool) needs 
 
 // --- Secrets people type in ---
 
-/// Makes a `server-encrypted` Thing with nothing in it, and asks for its secret in the thread.
-pub fn Core.request_secret(mut c: Core, caller: one.core.world.Caller, thread_id: str, label: str, allow: Vec<one.core.crypto.AllowRule>) -> str needs { Base } fails { Fault } {
+priv fn check_secret_ask(allow: Vec<one.core.crypto.AllowRule>) fails { Fault } {
     if allow.is_empty() { fail bad_request("'allow' must name at least one place the secret may go") }
     check_secret_rules(allow)?
+}
+
+/// Makes a `server-encrypted` Thing with nothing in it, and asks for its secret in the thread.
+pub fn Core.request_secret(mut c: Core, caller: one.core.world.Caller, thread_id: str, label: str, allow: Vec<one.core.crypto.AllowRule>) -> str needs { Base } fails { Fault } {
+    check_secret_ask(allow)?
     if !c.need(caller, thread_id, .Member)?.is_workspace { fail bad_request("ask in a thread") }
     let places = json_list(["{\"host\":${quoted(r.host)},\"path\":${quoted(r.path_prefix)}}" for r in allow])
     let made = c.create(caller, NewNode {

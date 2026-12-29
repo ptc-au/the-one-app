@@ -36,12 +36,16 @@ pub fn Role.from_name(name: str) -> Option<Role> {
     }
 }
 
+/// In front of a workspace's id, this makes the `thread_id` of an agent whose thread isn't made yet. The agent gets as far as it would from a
+/// new thread in that workspace.
+pub const NEW_THREAD_IN: str = "new-thread-in:"
+
 @derive(std.Eq, std.Show)
 pub enum Caller {
     /// One Core itself. Never use this for a request from outside.
     Server,
     User { user_id: str },
-    /// An agent working for `user_id`. `thread_id` is the id of its thread workspace.
+    /// An agent working for `user_id`. `thread_id` is the id of its thread workspace, or `NEW_THREAD_IN` with the one its thread will be in.
     Agent { thread_id: str, user_id: str },
 }
 
@@ -249,7 +253,7 @@ priv fn Reach.covers(r: Reach, w: one.core.store.Workspace) -> bool {
 /// How far an agent gets that works for `user_id` in the thread `thread_id`.
 priv fn agent_reach(mut store: one.core.store.Store, thread_id: str, user_id: str) -> Reach needs { std.sys.Fs } fails { one.core.store.StoreError } {
     let nowhere = Reach.Within { space: "", closed: Map.new() }
-    let .Some(thread) = find_workspace(mut store, thread_id)? else { return nowhere }
+    let .Some(thread) = find_workspace(mut store, thread_id.strip_prefix(NEW_THREAD_IN) ?? thread_id)? else { return nowhere }
     let path = thread.path_ids()
     let closed: Map<str, bool> = Map.new()
     // The private workspace closest to the thread, which stops every role from above it.

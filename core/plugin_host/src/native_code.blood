@@ -31,7 +31,7 @@ priv fn native_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
         _ => "{\"id\":1,\"method\":\"call\",\"params\":{\"method\":${std.json.encode<str>(method)},\"input\":${input},\"actor\":${actor}}}",
     }
     // The first time this compiles the code, so others get the host meanwhile.
-    let worker = while_free(mut host, || -> Result<str, HostError> { try PluginStore.native_open(scope, source) })?
+    let worker = while_free<Result<str, HostError>>(mut host, || -> Result<str, HostError> { try PluginStore.native_open(scope, source) })?
     let ran = try native_talk(worker, request, grant, scope, mut fx, mut logs, mut host)
     // One that didn't get to its answer may still be busy, so nobody can use it again.
     PluginStore.native_close(worker, ran.is_ok())
@@ -46,7 +46,7 @@ priv fn native_talk(worker: str, request: str, grant: Grant, scope: Scope, mut f
     let refused: Option<HostError> = .None
     for _ in 0..MAX_HOST_CALLS {
         let asked_at = std.sys.Clock.now()
-        let said = while_free(mut host, || -> Result<str, HostError> { try PluginStore.native_turn(worker, line, left_ns) })?
+        let said = while_free<Result<str, HostError>>(mut host, || -> Result<str, HostError> { try PluginStore.native_turn(worker, line, left_ns) })?
         let took = std.sys.Clock.now() - asked_at
         left_ns = if took < left_ns { left_ns - took } else { 0 }
         if !is_json(said, .Object) { fail HostError.failed("the code wrote something to stdout that isn't an answer") }

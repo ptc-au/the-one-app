@@ -145,8 +145,25 @@ priv fn vm_call(
     mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
 ) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     vm.waited_ns = 0
-    let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_call(mut vm.rt, name, args_json) }
+    let out = vm_run(mut vm, grant, mut host, |mut vm: PluginVm| -> ps.OutcomeData {
+        provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_call(mut vm.rt, name, args_json) }
+    })
     vm_drive(mut vm, move out, grant, scope, in_job, mut fx, mut logs, mut host)?
+}
+
+/// Runs the VM up to its next host call or its end.
+///
+/// A Thing's own code only needs the host for its host calls, so others get the host while it runs. Otherwise one that never ends would
+/// hold up every plugin. A plugin's own code keeps the host, so nothing else changes what the plugin stores halfway through a call.
+priv fn vm_run(mut vm: PluginVm, grant: Grant, mut host: PsHost, go: |mut PluginVm| -> ps.OutcomeData from { go }) -> ps.OutcomeData needs { PluginStore, std.sys.Clock } {
+    if grant.is_plugin { return go(mut vm) }
+    let (out, stopped_at) = while_free<(ps.OutcomeData, u64)>(mut host, || -> (ps.OutcomeData, u64) {
+        let out = go(mut vm)
+        (move out, std.sys.Clock.now())
+    })
+    // The wait to get the host back isn't the code's own time.
+    vm.waited_ns += std.sys.Clock.now() - stopped_at
+    out
 }
 
 priv fn vm_drive(
@@ -181,13 +198,13 @@ priv fn vm_drive(
         out = match answered {
             .Ok(json) => {
                 if std.mem.replace(mut host.refused, .None) is .Some(e) { refused = .Some(e.clone()) }
-                vm_settle(mut vm, call.id, false, "", json)
+                vm_run(mut vm, grant, mut host, |mut vm: PluginVm| -> ps.OutcomeData { vm_settle(mut vm, call.id, false, "", json) })
             },
             .Err(e) => {
                 // Code that catches this would only spend more of the time a screen waits.
                 if e.kind == .TimedOut && scope.caller.draw_ms > 0 { fail e.clone() }
                 refused = .Some(e.clone())
-                vm_settle(mut vm, call.id, true, error_name(e.kind), e.message)
+                vm_run(mut vm, grant, mut host, |mut vm: PluginVm| -> ps.OutcomeData { vm_settle(mut vm, call.id, true, error_name(e.kind), e.message) })
             },
         }
     }
@@ -241,7 +258,7 @@ priv fn need_cap(grant: Grant, kind: str) -> PluginCap fails { HostError } {
 priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if grant.only_lists { fail HostError.denied("tools() only says which tools there are, so it can't use ctx.${call.op}") }
     match call.op {
-        "http.fetch" => while_free(mut host, || -> Result<str, HostError> { try http_fetch(grant, scope, call.args_json) })?,
+        "http.fetch" => while_free<Result<str, HostError>>(mut host, || -> Result<str, HostError> { try http_fetch(grant, scope, call.args_json) })?,
         "secret.handle" => {
             let a = decode_args<NameArgs>(call)?
             let .Some(h) = SecretLookup.handle(scope, a.name) else {

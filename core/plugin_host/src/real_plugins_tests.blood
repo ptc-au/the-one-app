@@ -763,3 +763,23 @@ test "drawing gives up on code that never ends, whoever called it and whatever c
 
 /// What the last request to a device came through.
 priv fn last_chain() -> str needs { PluginStore } fails { HostError } { args_of<str>(fake("fake.chain", "{}")?)? }
+
+test "a service with too many calls refuses another one, and no other service does" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("one-plugins")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { NoSecrets, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+            let host = real_host()?
+            let code = "export function hi() { return 'hello'; }"
+            let (stuck, fine) = (new_thing("server-service", "{}")?, new_thing("server-service", "{}")?)
+            for id in [stuck.clone(), fine.clone()] { expect(edit_service(mut host, id, code)?, r#"{"tools":[]}"#)? }
+            for _ in 1..MAX_CALLS_OF_ONE { host.busy.push(stuck.clone()) }
+            // The last one that fits gives its place back.
+            for _ in 0..2 { expect(ask(mut host, "kim", stuck, "service_call", r#"{"method":"hi"}"#), "\"hello\"")? }
+            host.busy.push(stuck.clone())
+            expect_part(ask(mut host, "kim", stuck, "service_call", r#"{"method":"hi"}"#), "is busy with 8 other calls")?
+            expect(ask(mut host, "kim", fine, "service_call", r#"{"method":"hi"}"#), "\"hello\"")?
+            assert host.busy.len() == MAX_CALLS_OF_ONE
+        }
+    }
+}

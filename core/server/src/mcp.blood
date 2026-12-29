@@ -56,19 +56,34 @@ priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted }
 /// The owner in `plugin_kv` of the thread that each person's own agents ask them things in, by the person's id.
 priv const MCP_THREADS: str = "mcp-threads"
 
-/// `who` as an agent. For a person's sign-in that's one with a private thread of its own, where they answer what it asks.
+/// `who` as an agent. For a person's sign-in that's one with a private thread of its own, which `thread_to_ask_in` makes once the agent
+/// asks its person something.
 pub fn Core.agent_for(mut c: Core, who: Who) -> Who needs { Base } fails { Fault } {
     if who.caller is .Agent { .. } { return who.clone() }
-    let rows = c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(MCP_THREADS), text(who.user_id)])?
-    let kept = if rows.is_empty() { "" } else { cell(rows[0], 0) }
-    let is_there = match c.node(kept)? { .Some(n) => c.runs_agents(n.type_id) && c.role(who.caller, n.id)? >= .Editor, .None => false }
-    let thread_id = if is_there { kept } else {
-        let home = try { home_of(mut c.store, who.user_id)? } catch { e => fail store_fault(e) }
-        let made = c.new_thread(who, home, object_of("{\"title\":\"Connected agents\"}"))?
-        let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?) ON CONFLICT(owner, key) DO UPDATE SET value_json = excluded.value_json", [text(MCP_THREADS), text(who.user_id), text(made)])?
-        made
+    let thread_id = match c.mcp_thread(who.user_id)? {
+        .Some(id) => id,
+        .None => "${one.core.world.NEW_THREAD_IN}${try { home_of(mut c.store, who.user_id)? } catch { e => fail store_fault(e) }}",
     }
     Who { caller: .Agent { thread_id, user_id: who.user_id.clone() }, ..who.clone() }
+}
+
+/// The thread of this person's own agents, if there is one that they can still answer in.
+priv fn Core.mcp_thread(mut c: Core, user_id: str) -> Option<str> needs { std.sys.Fs } fails { Fault } {
+    let rows = c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(MCP_THREADS), text(user_id)])?
+    if rows.is_empty() { return .None }
+    let .Some(n) = c.node(cell(rows[0], 0))? else { return .None }
+    if c.runs_agents(n.type_id) && c.role(.User { user_id: user_id.clone() }, n.id)? >= .Editor { .Some(n.id.clone()) } else { .None }
+}
+
+/// The thread where an agent that has `thread_id` asks its person something. It's made now if it isn't there yet.
+pub fn Core.thread_to_ask_in(mut c: Core, thread_id: str, user_id: str) -> str needs { Base } fails { Fault } {
+    let .Ok(home) = (try thread_id.strip_prefix(one.core.world.NEW_THREAD_IN)) else { return thread_id.clone() }
+    // Another of their agents may have made it since.
+    if c.mcp_thread(user_id)? is .Some(id) { return id }
+    let person = Who { user_id: user_id.clone(), caller: .User { user_id: user_id.clone() }, device_id: .None, token: "" }
+    let made = c.new_thread(person, home, object_of("{\"title\":\"Connected agents\"}"))?
+    let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?) ON CONFLICT(owner, key) DO UPDATE SET value_json = excluded.value_json", [text(MCP_THREADS), text(user_id), text(made)])?
+    made
 }
 
 /// Whether nothing in a tool works yet, which its description says in these words. One that works for some input says
