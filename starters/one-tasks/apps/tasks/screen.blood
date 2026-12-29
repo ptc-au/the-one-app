@@ -1,21 +1,35 @@
-// The screen of Tasks. Everything it shows and changes goes through the tools in worker.blood.
+// The screen of Tasks: a list to tick off, and a form to change a task. Everything it shows and changes goes through the tools in
+// worker.blood.
 
 @derive(std.Json)
 struct Task { id: str, title: str, due: str = "", status: str, holder_name: str = "", note: str = "", waiting: i64 = 0 }
 
 @derive(std.Json)
-struct Tasks { tasks: Vec<Task> }
+struct Tasks { tasks: Vec<Task>, today: str = "" }
 
 /// What each change gives.
 @derive(std.Json)
 struct Changed { undo: i64 = 0 }
 
+/// When a new task is due.
+@derive(std.Eq, Copy, std.Json)
+enum When { Never, Today, Tomorrow, OnDay }
+
+/// The task that's open, as the person types it. Without an `id` none is.
+@derive(std.Json)
+struct Form { id: str = "", title: str = "", due: str = "" }
+
 @derive(std.Json)
 pub struct State {
     tasks: Vec<Task> = [],
+    today: str = "",
     is_loaded: bool = false,
     shows_done: bool = false,
     draft: str = "",
+    when: When = .Never,
+    /// The day that was typed, for `OnDay`.
+    day: str = "",
+    form: Form = Form {},
     /// The number that takes back the last change, or 0.
     undo: i64 = 0,
     why: str = "",
@@ -23,41 +37,43 @@ pub struct State {
 
 pub fn open(_init: str) -> State { State {} }
 
+fn quoted(s: str) -> str { std.json.encode<str>(s) }
+
 fn load(s: State) -> Vec<UiCall> { [UiCall { method: "list", input: if s.shows_done { "{\"status\":\"done\"}" } else { "{}" } }] }
 
 pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
     match event.kind {
         .Open => return load(s),
         .Input => {
-            s.draft = event.text.clone()
             s.why = ""
+            match event.id {
+                "draft" => s.draft = event.text.clone(),
+                "day" => s.day = event.text.clone(),
+                "title" => s.form.title = event.text.clone(),
+                "due" => s.form.due = event.text.clone(),
+                _ => (),
+            }
         },
         .Toggle => {
+            // Ticking a task off, or back on.
+            if event.id != "done" { return [UiCall { method: if event.on { "complete" } else { "reopen" }, input: "{\"id\":${quoted(event.id)}}" }] }
             s.shows_done = event.on
             s.tasks = []
             s.is_loaded = false
             return load(s)
         },
-        .Press => {
-            if event.id == "add" {
-                if s.draft.trim().is_empty() { return [] }
-                return [UiCall { method: "add", input: "{\"title\":${std.json.encode<str>(s.draft)}}" }]
-            }
-            if event.id == "undo" { return [UiCall { method: "undo", input: "{\"change\":${s.undo}}" }] }
-            // The button of a task, such as `complete:1f0c`.
-            match try std.text.split_once(event.id, ":") {
-                .Ok(at) => return [UiCall { method: at.before.clone(), input: "{\"id\":${std.json.encode<str>(at.after)}}" }],
-                .Err(_) => (),
-            }
-        },
+        .Press => return pressed(mut s, event.id),
         .Result => {
             s.why = ""
             if event.id == "list" {
-                s.tasks = (std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }).tasks
+                let got = std.json.decode<Tasks>(event.result) ?? Tasks { tasks: [] }
+                s.tasks = got.tasks
+                s.today = got.today
                 s.is_loaded = true
                 return []
             }
-            if event.id == "add" { s.draft = "" }
+            if event.id == "add" { s.draft = ""; s.when = .Never; s.day = "" }
+            s.form = Form {}
             s.undo = (std.json.decode<Changed>(event.result) ?? Changed {}).undo
             return load(s)
         },
@@ -66,6 +82,30 @@ pub fn on(mut s: State, event: UiEvent) -> Vec<UiCall> {
     []
 }
 
+/// Return in a field comes as a press with the id of the field.
+fn pressed(mut s: State, id: str) -> Vec<UiCall> {
+    s.why = ""
+    match id {
+        "add" | "draft" | "day" => {
+            if s.draft.trim().is_empty() { return [] }
+            let due = match s.when { .Never => "", .Today => "today", .Tomorrow => "tomorrow", .OnDay => s.day.trim() }
+            return [UiCall { method: "add", input: "{\"title\":${quoted(s.draft)},\"due\":${quoted(due)}}" }]
+        },
+        "today" => choose(mut s, .Today),
+        "tomorrow" => choose(mut s, .Tomorrow),
+        "on_day" => choose(mut s, .OnDay),
+        "undo" => return [UiCall { method: "undo", input: "{\"change\":${s.undo}}" }],
+        "close" => s.form = Form {},
+        "remove" => return [UiCall { method: "remove", input: "{\"id\":${quoted(s.form.id)}}" }],
+        "save" | "title" | "due" => return [UiCall { method: "update", input: "{\"id\":${quoted(s.form.id)},\"title\":${quoted(s.form.title)},\"due\":${quoted(s.form.due.trim())}}" }],
+        _ => for t in s.tasks { if id == "edit:${t.id}" { s.form = Form { id: t.id.clone(), title: t.title.clone(), due: t.due.clone() } } },
+    }
+    []
+}
+
+/// Pressing what's chosen takes it back.
+fn choose(mut s: State, when: When) { s.when = if s.when == when { .Never } else { when } }
+
 /// `2026-12-24` as `24 Dec`.
 fn short_day(date: str) -> str {
     let d = std.time.parse_date(date) catch { _ => return date.clone() }
@@ -73,10 +113,12 @@ fn short_day(date: str) -> str {
     "${d.day.to_u64()} ${months[d.month.to_u64() - 1]}"
 }
 
+fn is_late(t: Task, today: str) -> bool { t.status != "done" && !t.due.is_empty() && t.due < today }
+
 /// What a row says under the title.
-fn about(t: Task) -> str {
+fn about(t: Task, today: str) -> str {
     let parts: Vec<str> = []
-    if !t.due.is_empty() && t.status != "done" { parts.push("Due ${short_day(t.due)}") }
+    if !t.due.is_empty() && t.status != "done" { parts.push(if t.due == today { "Today" } else { short_day(t.due) }) }
     match t.status {
         "claimed" => if !t.holder_name.is_empty() { parts.push("${t.holder_name} is on it") },
         "blocked" => parts.push("Blocked: ${t.note}"),
@@ -87,20 +129,32 @@ fn about(t: Task) -> str {
     std.text.join(parts, ", ")
 }
 
-fn row(t: Task) -> UiNode {
-    let words: Vec<UiNode> = [.Text { text: t.title.clone() }]
-    let line = about(t)
-    if !line.is_empty() { words.push(.Text { text: line, size: .Caption, tone: .Muted }) }
-    let button: UiNode = if t.status == "done" { .Button { id: "reopen:${t.id}", label: "Reopen" } } else { .Button { id: "complete:${t.id}", label: "Done" } }
-    .Row { children: [.Col { children: words, gap: 2 }, .Spacer, button] }
+fn row(t: Task, today: str) -> UiNode {
+    let line: Vec<UiNode> = [.Text { text: about(t, today), size: .Caption, tone: if is_late(t, today) { .Bad } else { .Muted } }, .Spacer, .Button { id: "edit:${t.id}", label: "Edit" }]
+    .Col { children: [.Toggle { id: t.id.clone(), label: t.title.clone(), on: t.status == "done" }, .Row { children: line }], gap: 2, align: .Stretch }
+}
+
+fn choice(s: State, when: When, id: str, label: str) -> UiNode { .Button { id: id.clone(), label: label.clone(), kind: if s.when == when { .Primary } else { .Secondary } } }
+
+fn form(s: State) -> UiNode {
+    let fields = [("title", "Task", s.form.title.clone()), ("due", "Due, such as 2026-12-24", s.form.due.clone())]
+    let rows: Vec<UiNode> = [.Col { children: [.Text { text: label.clone(), size: .Caption, tone: .Muted }, .Input { id: id.clone(), value: value.clone() }], gap: 4, align: .Stretch } for (id, label, value) in fields]
+    if !s.why.is_empty() { rows.push(.Text { text: s.why.clone(), tone: .Bad }) }
+    rows.push(.Row { children: [.Button { id: "remove", label: "Delete", kind: .Destructive }, .Spacer, .Button { id: "close", label: "Cancel" }, .Button { id: "save", label: "Save", kind: .Primary, disabled: s.form.title.trim().is_empty() }] })
+    .Col { children: rows, gap: 12, align: .Stretch }
 }
 
 pub fn draw(s: State) -> UiNode {
+    if !s.form.id.is_empty() { return form(s) }
     let page: Vec<UiNode> = [
-        .Row { children: [.Input { id: "draft", value: s.draft.clone(), placeholder: "New task" }, .Button { id: "add", label: "Add", kind: .Primary }] },
+        .Row { children: [.Input { id: "draft", value: s.draft.clone(), placeholder: "New task" }, .Button { id: "add", label: "Add", kind: .Primary, disabled: s.draft.trim().is_empty() }] },
     ]
+    if !s.draft.trim().is_empty() {
+        page.push(.Row { children: [.Text { text: "Due", tone: .Muted }, choice(s, .Today, "today", "Today"), choice(s, .Tomorrow, "tomorrow", "Tomorrow"), choice(s, .OnDay, "on_day", "Date")] })
+        if s.when == .OnDay { page.push(.Input { id: "day", value: s.day.clone(), placeholder: "2026-12-24" }) }
+    }
     if !s.why.is_empty() { page.push(.Text { text: s.why.clone(), tone: .Bad }) }
-    if !s.tasks.is_empty() { page.push(.List { children: [row(t) for t in s.tasks] }) }
+    if !s.tasks.is_empty() { page.push(.List { children: [row(t, s.today) for t in s.tasks] }) }
     else { page.push(.Text { text: if !s.is_loaded { "Loading…" } else if s.shows_done { "Nothing is done yet" } else { "Nothing to do" }, tone: .Muted }) }
     if s.undo != 0 { page.push(.Button { id: "undo", label: "Undo" }) }
     page.push(.Toggle { id: "done", label: "Show done", on: s.shows_done })

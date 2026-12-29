@@ -1,6 +1,21 @@
-// The widget with what's due in Apple Reminders. Agents call the helper itself, so this has no tools.
+// Apple Reminders: the tools, and the widget with what's due.
 
-pub fn tools() -> str { "[]" }
+pub fn tools() -> str {
+    r#"[
+        {"name": "reminders_lists", "description": "The lists in Apple Reminders.", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "reminders_list", "description": "What's in Apple Reminders and isn't done yet.", "input_schema": {"type": "object", "properties": {
+            "list": {"type": "string"}, "query": {"type": "string"}, "until": {"type": "string", "description": "Only what's due by this day, such as 2026-12-24."},
+            "completed": {"type": "boolean", "description": "What's done instead."}, "limit": {"type": "integer", "default": 100}}}},
+        {"name": "reminders_create", "description": "Add a reminder. A `due` of only a day has no alarm.", "input_schema": {"type": "object", "required": ["title"], "properties": {
+            "title": {"type": "string"}, "list": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "2026-12-24 or 2026-12-24T09:00"},
+            "priority": {"type": "string", "enum": ["high", "medium", "low", "none"]}}}},
+        {"name": "reminders_complete", "description": "Mark a reminder done.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "reminders_update", "description": "Change a reminder. What you leave out stays as it is.", "input_schema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string"}, "title": {"type": "string"}, "list": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "`none` takes it away."},
+            "priority": {"type": "string", "enum": ["high", "medium", "low", "none"]}}}},
+        {"name": "reminders_delete", "description": "Delete a reminder. Say which one it is and ask first.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+    ]"#
+}
 
 pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     match method {
@@ -11,7 +26,11 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
             if !action.starts_with("complete:") { fail ThingError { message: "This widget has no button '$action'." } }
             ctx.call("one-apple-reminders", "complete", "{\"id\":${json_text(action["complete:".len()..action.len()])}}")?
         },
-        _ => fail ThingError { message: "This widget has no tool '$method'." },
+        // `reminders_list` is `list` of the helper.
+        _ => {
+            if !method.starts_with("reminders_") { fail ThingError { message: "There is no tool '$method'." } }
+            ctx.call("one-apple-reminders", method["reminders_".len()..method.len()].clone(), input)?
+        },
     }
 }
 

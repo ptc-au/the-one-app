@@ -32,7 +32,7 @@ priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
 /// Passes events to the plugins that listen: first Core's own, then what those cause.
 priv fn deliver_events(app: AppServer) needs { Hosted } {
     let sent = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> { deliver_through(app, mut host) })
-    forget_drawings(app, sent)
+    pass_on(app, sent)
 }
 
 /// `deliver_events`, unless a plugin is busy. Then the next `tick` does it, so nobody's request waits for what someone
@@ -40,7 +40,7 @@ priv fn deliver_events(app: AppServer) needs { Hosted } {
 priv fn deliver_soon(app: AppServer) needs { Hosted } {
     let sent = app.plugins.try_with<Vec<one.core.plugin_host.Event>>(
         |mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> { deliver_through(app, mut host) })
-    forget_drawings(app, sent ?? [])
+    pass_on(app, sent ?? [])
 }
 
 priv fn deliver_through(app: AppServer, mut host: one.core.plugin_host.PsHost) -> Vec<one.core.plugin_host.Event> needs { Hosted } {
@@ -54,11 +54,16 @@ priv fn deliver_through(app: AppServer, mut host: one.core.plugin_host.PsHost) -
     host.deliver_events()
 }
 
-priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { std.sys.Fs, std.sys.Clock } {
-    if !sent.is_empty() { app.with_core(|mut c: Core| { c.forget_layouts([e.name.clone() for e in sent]) }) }
+/// Tells what was drawn before, and the automations.
+priv fn pass_on(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { std.sys.Fs, std.sys.Clock } {
+    if sent.is_empty() { return }
+    app.with_core(|mut c: Core| { c.forget_layouts([e.name.clone() for e in sent]) })
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    engine.with(|mut s: EngineState| { for e in sent { s.events.push(e.clone()) } })
 }
 
-/// Runs due jobs and passes on events. The server calls this every `TICK_MS`, next to answering requests.
+/// Runs due jobs and automations, and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     app.with_core(|mut c: Core| { c.send_overdue(); c.notice_time(); c.sweep_ptys(); c.logins.drop_expired(now_ms()) })
     wake_channels(app)
@@ -79,6 +84,7 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
+    run_automations(app)
     // Drawing a widget or running a plugin leaves megabytes of free memory in the allocator. This takes about 0.1 ms.
     let _ = std.mem.trim_heap()
 }

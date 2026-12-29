@@ -626,7 +626,7 @@ priv fn undo_commit(app: AppServer, who: Who, payload: std.json.Value) -> str ne
                 let before = one.core.repos.head_of(cache, branch)?.sha
                 let event = one.core.repos.revert_and_push(spec, cache, branch, need_text(payload, "commit")?, user.name, user.email)?.1
                 (event, before, one.core.repos.is_right_after(cache, event.commit_sha, before)?)
-            } catch { Fault { status, message } => fail Fault { status, message }, e => fail repo_fault(e) }
+            } catch { Fault { status, message, code, fix } => fail Fault { status, message, code, fix }, e => fail repo_fault(e) }
         }
         app.with_core(|mut c: Core| {
             c.pushed(who, repo, event, "repo.revert")?
@@ -639,9 +639,9 @@ priv fn undo_commit(app: AppServer, who: Who, payload: std.json.Value) -> str ne
     answer
 }
 
-/// Runs the tool in `{ plugin, app, tool, input }`. Without an `app` it's the one that has the Plugin's own name.
+/// Runs the tool in `{ plugin, group, app, tool, input }`. Without an `app` it's the one that has the Plugin's own name.
 priv fn undo_with_plugin(app: AppServer, who: Who, payload: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let v = app.with_core(|mut c: Core| -> Viewer { c.viewer_of(who)? })?
     let key = need_text(payload, "plugin")?
-    call_in_plugin(app, v, key, text_or(payload, "app", key), "", need_text(payload, "tool")?, object_of(raw_at(payload, "input", "{}")))?
+    call_in_plugin(app, v, PluginCall { key, group: text_or(payload, "group", ""), app_id: text_or(payload, "app", key), method: need_text(payload, "tool")?, input: object_of(raw_at(payload, "input", "{}")) })?
 }

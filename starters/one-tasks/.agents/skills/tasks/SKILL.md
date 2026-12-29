@@ -18,6 +18,7 @@ If it can't go on until a person does something, `block` it and say in `note` wh
 
 - A task with a `waiting` above 0 can't be claimed yet. The tasks in its `needs` have to be done first.
 - Someone else's claim is theirs until it runs out. Pick another task.
-- `due` is a day, such as `2026-12-24`. Work out "Friday" from today's date, and ask when it isn't clear.
+- `due` is a day, such as `2026-12-24`, or `today` or `tomorrow`. Work out "Friday" from today's date, and ask when it isn't clear.
 - When a person says that something is done, find it with `list` and `search`, then `complete` it.
+- `update` changes a task, and `remove` deletes one that nobody has to do any more.
 - Each change gives an `undo` number. `undo` with that number takes it back, until the task changes again.

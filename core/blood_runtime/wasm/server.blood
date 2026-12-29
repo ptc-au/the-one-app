@@ -6,14 +6,23 @@ namespace one.thing
 priv layer Imports: One needs { Host } {
     fn ask(method: str, params_json: str) -> str fails { ThingError } {
         let n = Host.call(std.bytes.of_str(method), std.bytes.of_str(params_json))
-        if n < 0 { fail ThingError { message: take((-(n + 1)).to_u32()) } }
+        if n < 0 { fail read_error(take((-(n + 1)).to_u32())) }
         take(n.to_u32())
     }
 }
 
 priv fn serve(method: str, n: u32) -> u32 needs { Host, One } {
-    try { give(run(method, take(n))?); 0 } catch { ThingError { message } => { give(message); 1 } }
+    try { give(run(method, take(n))?); 0 } catch { e => { give_error(e); 1 } }
 }
+
+/// An error is its message, and after this mark its `fix` when it has one. `core/wasm_host` reads and writes it the same way.
+const FIX_MARK: str = "\u{1f}"
+
+priv fn read_error(text: str) -> ThingError {
+    match try std.text.split_once(text, FIX_MARK) { .Ok(at) => ThingError { message: at.before.clone(), fix: at.after.clone() }, .Err(_) => ThingError { message: text.clone() } }
+}
+
+priv fn give_error(e: ThingError) needs { Host } { give(if e.fix.is_empty() { e.message.clone() } else { "${e.message}${FIX_MARK}${e.fix}" }) }
 
 @export("tools")
 pub fn export_tools(n: u32) -> u32 { provide { Host, Imports } { serve("tools", n) } }

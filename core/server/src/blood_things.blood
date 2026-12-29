@@ -387,7 +387,7 @@ priv fn Worker.ask(mut w: Worker, line: str, timeout_ns: u64) -> str needs { std
         std.sys.IoError { kind, .. } => fail if kind == .TimedOut {
             one.core.plugin_host.HostError { kind: .TimedOut, message: "the code ran for too long" }
         } else { one.core.plugin_host.HostError.failed("the code stopped before it answered") },
-        one.core.plugin_host.HostError { kind, message } => fail one.core.plugin_host.HostError { kind, message },
+        one.core.plugin_host.HostError { kind, message, fix } => fail one.core.plugin_host.HostError { kind, message, fix },
     }
 }
 

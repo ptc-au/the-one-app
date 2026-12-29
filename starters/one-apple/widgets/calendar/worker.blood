@@ -1,9 +1,38 @@
-// The widget with what's left in Apple Calendar today. Agents call the helper itself, so this has no tools.
+// The widget with what's left in Apple Calendar today, and the tools for Apple Calendar, Apple Contacts and iMessage. Contacts and
+// iMessage have no widget of their own to put them in.
 
-pub fn tools() -> str { "[]" }
+pub fn tools() -> str {
+    r#"[
+        {"name": "calendar_calendars", "description": "The calendars in Apple Calendar.", "input_schema": {"type": "object", "properties": {}}},
+        {"name": "calendar_events", "description": "Events in Apple Calendar, from today unless `from` says otherwise.", "input_schema": {"type": "object", "properties": {
+            "from": {"type": "string", "description": "A day or a time, such as 2026-12-24 or 2026-12-24T09:00."}, "to": {"type": "string"}, "days": {"type": "integer", "default": 7},
+            "query": {"type": "string"}, "calendar": {"type": "string"}, "limit": {"type": "integer", "default": 200}}}},
+        {"name": "calendar_create", "description": "Add an event to Apple Calendar.", "input_schema": {"type": "object", "required": ["title", "start"], "properties": {
+            "title": {"type": "string"}, "start": {"type": "string"}, "end": {"type": "string"}, "all_day": {"type": "boolean"}, "calendar": {"type": "string"}, "location": {"type": "string"}, "notes": {"type": "string"}}}},
+        {"name": "calendar_delete", "description": "Delete an event from Apple Calendar. Say which one it is and ask first.", "input_schema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string"}, "future": {"type": "boolean", "description": "Also the later ones of an event that repeats."}}}},
+        {"name": "contacts_search", "description": "Find people in Apple Contacts.", "input_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}}},
+        {"name": "contacts_get", "description": "All details of one person in Apple Contacts.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+        {"name": "contacts_create", "description": "Add someone to Apple Contacts. Search first, so nobody is in there twice.", "input_schema": {"type": "object", "properties": {
+            "given_name": {"type": "string"}, "family_name": {"type": "string"}, "organization": {"type": "string"}, "job": {"type": "string"},
+            "phones": {"type": "array", "items": {"type": "string"}}, "emails": {"type": "array", "items": {"type": "string"}}}}},
+        {"name": "imessage_chats", "description": "The person's iMessage chats, newest first.", "input_schema": {"type": "object", "properties": {
+            "unread": {"type": "boolean"}, "limit": {"type": "integer"}, "skip": {"type": "integer"}}}},
+        {"name": "imessage_messages", "description": "The messages of one iMessage chat.", "input_schema": {"type": "object", "required": ["chat"], "properties": {
+            "chat": {"type": "string"}, "since": {"type": "string"}, "limit": {"type": "integer"}, "skip": {"type": "integer"}}}},
+        {"name": "imessage_search", "description": "Find text in the person's iMessages.", "input_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}}},
+        {"name": "imessage_send", "description": "Send a real iMessage from the person. Only after they saw the exact words and who gets it, and said yes.", "input_schema": {"type": "object", "required": ["to", "text"], "properties": {
+            "to": {"type": "string"}, "text": {"type": "string"}}}}
+    ]"#
+}
 
 pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
-    if method != "widget" { fail ThingError { message: "This widget has no tool '$method'." } }
+    if method != "widget" {
+        // `calendar_events` is `events` of the helper for the calendar.
+        let at = std.text.split_once(method, "_") catch { _ => fail ThingError { message: "There is no tool '$method'." } }
+        let helper = match at.before { "calendar" => "one-apple-calendar", "contacts" => "one-apple-contacts", "imessage" => "one-imessage", _ => fail ThingError { message: "There is no tool '$method'." } }
+        return ctx.call(helper, at.after, input)?
+    }
     let now = std.time.parse_rfc3339(text_in(json_at(input, "now"))) catch { _ => fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
     let json = ctx.call("one-apple-calendar", "events", "{\"days\":1}")?
     let events = std.json.decode<Vec<Event>>(json) catch { e => fail ThingError { message: "The events can't be read: $e" } }

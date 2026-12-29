@@ -179,7 +179,7 @@ priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hoste
     }
     let route = ROUTES[req.route_id().to_u64()].clone()
     try { answer_route(app, req, route)? } catch {
-        Fault { status, message } => refusal(Fault { status, message }),
+        Fault { status, message, code, fix } => refusal(Fault { status, message, code, fix }),
     }
 }
 
@@ -252,6 +252,8 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "GET /api/plugins/{owner}/{repo}/prs" => list_pull_requests(app, req)?,
         "POST /api/plugins/{owner}/{repo}/call" => call_plugin(app, req)?,
         "GET /api/vault/status" => vault_status(app, req)?,
+        "POST /api/vault/secret" => set_secret(app, req)?,
+        "DELETE /api/vault/secret" => revoke_secret(app, req)?,
         "GET /api/channels/{id}/home" => channel_home(app, req)?,
         "POST /api/channels/{id}/actions/{action_id}/undo" => undo_action(app, req)?,
         _ => {
@@ -290,8 +292,6 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "GET /api/devices" => c.list_devices(req)?,
         "POST /api/devices/enroll" => c.enroll_device(req)?,
         "POST /api/devices/dispatch" => c.dispatch(req)?,
-        "POST /api/vault/secret" => c.set_secret(req)?,
-        "DELETE /api/vault/secret" => c.revoke_secret(req)?,
         "GET /api/vault/key" => c.vault_address(req)?,
         "POST /api/vault/ephemeral" => c.keep_login_once(req)?,
         "POST /api/vault/ephemeral/promote" => c.promote_login(req)?,

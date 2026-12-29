@@ -16,7 +16,7 @@ pub struct PluginInfo {
 
 /// A program that the One App runs on a Mac. The other fields of a `Helper` are for whoever builds it.
 @derive(std.Eq, std.Show, std.Json)
-pub struct HelperInfo { pub name: str, pub methods: Vec<str> }
+pub struct HelperInfo { pub name: str, pub title: str, pub methods: Vec<str> }
 
 pub fn parse_plugin(text: str) -> PluginInfo fails { ConfigError } {
     let r = root_record(text, "Plugin", ["id", "name", "icon", "helpers", "hosts", "connections", "deploy_targets"])?
@@ -32,7 +32,7 @@ fn helpers_of(r: Record) -> Vec<HelperInfo> fails { ConfigError } {
         let name = h.text("name")?
         if !is_plain_name(name) { fail h.error("name", "the name of a helper has only letters, digits, `-`, `_` and `.`") }
         if out.any({ (o: HelperInfo) -> bool => o.name == name }) { fail h.error("name", "there are two helpers `${name}`") }
-        out.push(HelperInfo { name, methods: h.texts("methods")? })
+        out.push(HelperInfo { name, title: h.text_or("title", name)?, methods: h.texts("methods")? })
     }
     out
 }

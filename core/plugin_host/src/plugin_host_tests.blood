@@ -731,6 +731,13 @@ path = "../elsewhere"
     }
 }
 
+test "a database stays in its own file" {
+    for sql in ["INSERT INTO t(body) VALUES('attach me; ATTACH')", "UPDATE t SET attachments = 1 -- DETACH", "SELECT \"attach\", [detach] /* ATTACH */ FROM t", "VACUUM", "INSERT INTO t SELECT 1"] { need_own_file(sql)? }
+    for sql in [
+        "ATTACH DATABASE 'x' AS y", "aTtAcH 'x' AS y", "  /* hi */ attach 'x' AS y", "--\nATTACH 'x' AS y", "\u{feff}ATTACH 'x' AS y", "SELECT 1; ATTACH 'x' AS y", "SELECT 'it''s';attach 'x' as y", "DETACH y", "VACUUM INTO 'x'", "vacuum main /**/ into 'x'",
+    ] { assert (try need_own_file(sql)) is .Err(HostError { kind: .Denied, .. }) }
+}
+
 test "db.query only takes one statement that reads" {
     for sql in [
         "SELECT 1", "  -- a note\nselect * from t;", "WITH a AS (SELECT 1) SELECT * FROM a", "VALUES (1)", "EXPLAIN SELECT 1",

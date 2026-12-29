@@ -140,7 +140,7 @@ priv fn Work.helper_result(mut w: Work, name: str, deadline_ms: i64) -> Option<R
             if now_ms() < deadline_ms { return .None }
         } catch {
             // It answered, so it still works.
-            one.core.device_link.HostError.HelperFailed { message, .. } => return .Some(.Err(Failure { message })),
+            one.core.device_link.HostError.HelperFailed { message, data, .. } => return .Some(.Err(Failure { message, fix: text_at(parse_json(data, "the helper's error") ?? .Null, "fix") })),
             _ => (),
         }
     }

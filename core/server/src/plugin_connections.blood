@@ -12,7 +12,7 @@ priv fn answer_connection(app: AppServer, call: WorkerCall, connection: str, too
     for h in call.helpers {
         if h.name != connection { continue }
         if !h.methods.contains(tool) { fail not_found("${PLUGIN_FILE_NAME} doesn't name '${tool}' in the methods of '${connection}'") }
-        return call_mac_helper(app, call, v, connection, tool, input)?
+        return call_mac_helper(app, call, v, connection, h.title, tool, input)?
     }
     fail not_found("${call.key} has no connection '${connection}'. ${PLUGIN_FILE_NAME} has to name it")
 }
@@ -22,12 +22,13 @@ priv const PLUGIN_FILE_NAME: str = one.core.plugins.PLUGIN_FILE
 // --- Helpers on a Mac ---
 
 /// Asks a helper on a Mac of the caller, and waits for its answer.
-priv fn call_mac_helper(app: AppServer, call: WorkerCall, v: Viewer, helper: str, method: str, params: std.json.Value) -> str needs { Hosted } fails { Fault } {
+priv fn call_mac_helper(app: AppServer, call: WorkerCall, v: Viewer, helper: str, title: str, method: str, params: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     let in_groups = engine.evaluate(v, .None)?.devices
     let asked = app.with_core(|mut c: Core| -> AskedDevice {
-        let mac = c.mac_for(v.user.id, helper, in_groups)?
+        c.need_own_chat(v.who.caller, "your Mac")?
+        let mac = c.mac_for(v.user.id, helper, title, in_groups)?
         let scope = one.core.plugin_host.Scope { plugin_id: call.key.clone(), thing_id: "", actor: v.user.id.clone(), caller: caller_info(v.who.caller) }
         c.post_request(mac, scope, "device.native.call", object_of("{\"device\":${quoted(mac.id)},\"helper\":${quoted(helper)},\"method\":${quoted(method)},\"params\":${params.encode()}}"), DEVICE_WAIT_MS)?
     })?
@@ -38,11 +39,11 @@ priv fn call_mac_helper(app: AppServer, call: WorkerCall, v: Viewer, helper: str
 
 /// The caller's own Mac that is on and shares this helper. A `devices/*.blood` file of a Mac says what it shares, and a Mac
 /// without one shares it with its owner.
-pub fn Core.mac_for(mut c: Core, user_id: str, helper: str, in_groups: Vec<one.core.plugins.GroupDevice>) -> one.core.store.Device needs { Base } fails { Fault } {
+pub fn Core.mac_for(mut c: Core, user_id: str, helper: str, title: str, in_groups: Vec<one.core.plugins.GroupDevice>) -> one.core.store.Device needs { Base } fails { Fault } {
     let macs = [d.clone() for d in (try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) }) if d.os == "macos" && d.status == "active"]
-    if macs.is_empty() { fail not_found("this needs a Mac of yours. Install the One App on it first") }
+    if macs.is_empty() { fail not_found("Connect your Mac in Settings") }
     let sharing = [m.clone() for m in macs if shares_helper(m, helper, in_groups)]
-    if sharing.is_empty() { fail forbidden("${macs[0].name} doesn't share '${helper}'. Add it to its `capabilities` in devices/") }
+    if sharing.is_empty() { fail forbidden("${macs[0].name} doesn't share ${title}") }
     for m in sharing { if c.is_online(m.id) { return m.clone() } }
     fail offline(sharing[0].name)
 }
@@ -59,7 +60,13 @@ priv fn shares_helper(mac: one.core.store.Device, helper: str, in_groups: Vec<on
 priv struct AutomationState {
     /// Whether someone turned it on or off. Without that, its file says.
     enabled: Option<bool> = .None,
+    /// Who turned it on. It runs as them.
+    by: str = "",
+    /// Since when it waits for its schedule, or 0 before Core saw it.
+    since: i64 = 0,
     last_at: i64 = 0,
+    /// `ok` or `failed`, or `""` when it never ran.
+    last_status: str = "",
     last_error: str = "",
 }
 
@@ -73,7 +80,10 @@ priv struct AutomationRow {
     event: str,
     action: str,
     enabled: bool,
+    /// When its schedule comes round next. An event has no time.
+    next_at: i64,
     last_at: i64,
+    last_status: str,
     last_error: str,
     /// Whether the caller can't change it.
     read_only: bool,
@@ -86,8 +96,9 @@ priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: st
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     let all = engine.evaluate(v, .None)?.automations
+    let offset = app.utc_offset_minutes()
     if tool == "list" {
-        let rows = app.with_core(|mut c: Core| -> Vec<AutomationRow> { [automation_row(a, c.automation_state(a)?) for a in all] })?
+        let rows = app.with_core(|mut c: Core| -> Vec<AutomationRow> { [c.automation_row(a, offset)? for a in all] })?
         return std.json.encode<Vec<AutomationRow>>(rows)
     }
     let id = need_text(input, "id")?
@@ -101,6 +112,8 @@ priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: st
             app.with_core(|mut c: Core| {
                 let s = c.automation_state(a)?
                 s.enabled = .Some(tool == "resume")
+                // It doesn't make up for the times it missed while it was off.
+                if tool == "resume" { s.by = v.user.id.clone(); s.since = now_ms() / 1000 }
                 c.keep_automation_state(a, s)?
                 c.audit(v.who.caller, "automation.${tool}", a.id)?
                 c.changed()
@@ -108,35 +121,151 @@ priv fn answer_automations(app: AppServer, call: WorkerCall, v: Viewer, tool: st
             "true"
         },
         "run" | "run_now" => {
-            let done = try run_automation(app, call, v, a)
-            app.with_core(|mut c: Core| {
-                let s = c.automation_state(a)?
-                s.last_at = now_ms() / 1000
-                s.last_error = match done { .Ok(_) => "", .Err(f) => f.message.clone() }
-                c.keep_automation_state(a, s)?
-                c.audit(v.who.caller, "automation.run", a.id)?
-                c.changed()
-            })?
-            done?
+            if call.is_automation { fail conflict("an automation can't run another automation") }
+            // It would wait for itself when a new commit of it is put in.
+            if a.item.action.starts_with("${call.key}:") { fail conflict("${call.key} can't run its own tools as an automation") }
+            run_automation(app, v, a, empty_object())?
         },
         _ => fail not_found("'${AUTOMATIONS}' has list, pause, resume and run_now, not '${tool}'"),
     }
 }
 
-/// Runs the tool that an automation names, as the caller.
-priv fn run_automation(app: AppServer, call: WorkerCall, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>) -> str needs { Hosted } fails { Fault } {
-    if call.is_automation { fail conflict("an automation can't run another automation") }
-    let at = std.text.split_once(a.item.action, ":") catch { _ => fail bad_request("the action of '${a.item.name}' must be a Plugin and one of its tools, written `<owner>/<repo>:<tool>`") }
-    // It would wait for itself when a new commit of it is put in.
-    if at.before == call.key { fail conflict("${call.key} can't run its own tools as an automation") }
-    if !v.found.any({ (f: (one.core.federation.PluginPin, one.core.store.Repo)) -> bool => f.0.signed && plugin_key_of(f.0) == at.before }) { fail not_found("none of your groups has the Plugin ${at.before}") }
-    call_running(app, v, at.before.clone(), at.before.clone(), "", at.after.clone(), empty_object(), true)?
+/// Runs the tool that an automation names, as `v`, and keeps how it went.
+priv fn run_automation(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let done = try call_action(app, v, a, input)
+    app.with_core(|mut c: Core| {
+        c.keep_automation_run(a, match done { .Ok(_) => "", .Err(f) => f.message.clone() })?
+        c.audit(v.who.caller, "automation.run", a.id)?
+        c.changed()
+    })?
+    done?
 }
 
-priv fn automation_row(a: one.core.plugins.Owned<one.core.plugins.Automation>, s: AutomationState) -> AutomationRow {
+priv fn call_action(app: AppServer, v: Viewer, a: one.core.plugins.Owned<one.core.plugins.Automation>, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let at = std.text.split_once(a.item.action, ":") catch { _ => fail bad_request("the action of '${a.item.name}' must be a Plugin and one of its tools, written `<owner>/<repo>:<tool>`") }
+    call_running(app, v, PluginCall { key: at.before.clone(), group: a.source.group.clone(), app_id: at.before.clone(), method: at.after.clone(), input: input.clone(), is_automation: true })?
+}
+
+pub fn Core.keep_automation_run(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, wrong: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let s = c.automation_state(a)?
+    s.last_at = now_ms() / 1000
+    s.last_status = if wrong.is_empty() { "ok" } else { "failed" }
+    s.last_error = wrong.clone()
+    c.keep_automation_state(a, s)?
+}
+
+/// Runs the automations whose time has come or whose event happened, each as whoever turned it on. `tick` calls this. One that was
+/// due while the server was off runs once.
+priv fn run_automations(app: AppServer) needs { Hosted, std.sys.Stdio } {
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    let minute = now_ms() / 60_000
+    let (events, all) = engine.with(|mut s: EngineState| -> (Vec<one.core.plugin_host.Event>, Vec<(str, Revision)>) {
+        let events = std.mem.replace(mut s.events, [])
+        // A schedule has no parts smaller than a minute.
+        if events.is_empty() && s.scheduled_at == minute { return ([], []) }
+        s.scheduled_at = minute
+        (events, [(p.group_id.clone(), r.clone()) for p in s.running.values_view() if p.now is .Some(r) && !r.automations.is_empty()])
+    })
+    let offset = app.utc_offset_minutes()
+    for (group_id, now) in all {
+        for a in now.automations {
+            let due = try app.with_core(|mut c: Core| -> Vec<DueAutomation> { c.take_due_automation(a, group_id, now.pin.signer, events, offset)? })
+            match due {
+                .Ok(runs) => for r in runs { let _ = try run_automation(app, r.viewer, a, r.input) },
+                .Err(f) => std.sys.Stdio.eprintln("automation ${a.id} of ${now.pin.group}: ${f.message}"),
+            }
+        }
+    }
+}
+
+priv struct DueAutomation { viewer: Viewer, input: std.json.Value }
+
+/// The runs of an automation that are due now: one for its schedule, or one for each of `events` that it waits for. Its next time
+/// is planned from here on, so a crash can't make it run twice. `signer` signed the commit it's in.
+pub fn Core.take_due_automation(
+    mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, group_id: str, signer: str, events: Vec<one.core.plugin_host.Event>, server_offset: i64,
+) -> Vec<DueAutomation> needs { Base } fails { Fault } {
+    let s = c.automation_state(a)?
+    if !(s.enabled ?? a.item.enabled) { return [] }
+    let now = now_ms() / 1000
+    let waited_for = [e.clone() for e in events if e.name == a.item.event]
+    if a.item.event.is_empty() {
+        if s.since == 0 { s.since = now; c.keep_automation_state(a, s)?; return [] }
+        if c.next_run(a, s, server_offset)? > now { return [] }
+        s.since = now
+        c.keep_automation_state(a, s)?
+    } else if waited_for.is_empty() { return [] }
+
+    let person = if s.by.is_empty() { c.approver_of(group_id, signer)? } else { s.by.clone() }
+    if person.is_empty() || !c.groups_of(person)?.any({ g => g.id == group_id }) {
+        c.keep_automation_run(a, "Whoever turned this on isn't in '${a.source.group}' any more. Turn it off and on again.")?
+        c.changed()
+        return []
+    }
+    let caller: one.core.world.Caller = .User { user_id: person.clone() }
+    let viewer = c.look_as(Who { user_id: person.clone(), caller, device_id: .None, token: "" })?
+    if a.item.event.is_empty() { return [DueAutomation { viewer, input: empty_object() }] }
+    let out: Vec<DueAutomation> = []
+    for e in waited_for {
+        if !c.may_hear(viewer.who.caller, group_id, e)? { continue }
+        out.push(DueAutomation { viewer: viewer.clone(), input: object_of("{\"event\":${quoted(e.name)},\"payload\":${e.payload_json}}") })
+    }
+    out
+}
+
+/// Whoever let the commit into the group, for an automation that is on because its file says so: the person whose device signed it, or
+/// an admin of the group when that was this server.
+pub fn Core.approver_of(mut c: Core, group_id: str, signer: str) -> str needs { std.sys.Fs } fails { Fault } {
+    if signer != CORE_SIGNER && c.known_device(signer)? is .Some(d) { return d.user_id.clone() }
+    for u in (try { c.store.list_people_in(group_id)? } catch { e => fail store_fault(e) }) { if u.is_owner { return u.id.clone() } }
+    ""
+}
+
+/// Whether an automation of the group that runs as `caller` may know of this event: a push to a Plugin of the group, something with a
+/// Thing that they can see, or else something they did themselves.
+pub fn Core.may_hear(mut c: Core, caller: one.core.world.Caller, group_id: str, e: one.core.plugin_host.Event) -> bool needs { Base } fails { Fault } {
+    if e.name == PUSHED {
+        let said = object_of(e.payload_json)
+        let repos = try { c.store.list_repos()? } catch { e => fail store_fault(e) }
+        let mine = c.plugins_in(group_id)?
+        return repos.any({ r => r.owner == text_or(said, "owner", "") && r.name == text_or(said, "name", "") && mine.any({ p => p.repo_id == r.id }) })
+    }
+    if e.scope.thing_id.is_empty() { return e.scope.actor == person_of(caller) }
+    c.role(caller, e.scope.thing_id)? >= .Viewer
+}
+
+/// When the schedule of an automation comes round next, in Unix seconds, on the clocks of the person it runs as.
+pub fn Core.next_run(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, s: AutomationState, server_offset: i64) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let offset = (c.offset_of(s.by)? ?? server_offset) * 60
+    let plan = try { schedule.CronSchedule.parse(a.item.schedule)? } catch { _ => fail bad_request("'${a.item.schedule}' is not a cron time") }
+    let since = if s.since == 0 { now_ms() / 1000 } else { s.since }
+    let next = plan.next_after_with_offset(since * 1_000_000_000, |_ns: i64| -> i32 { std.i64.to_i32(offset) }, .ShiftForward, .First) ?? fail bad_request("'${a.item.schedule}' never happens")
+    next / 1_000_000_000
+}
+
+/// How far the clocks of a person were ahead of UTC when they last opened Home, in minutes.
+pub fn Core.offset_of(mut c: Core, user_id: str) -> Option<i64> needs { std.sys.Fs } fails { Fault } {
+    let rows = c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(CLOCKS), text(user_id)])?
+    if rows.is_empty() { return .None }
+    try { .Some(std.text.parse_i64(cell(rows[0], 0))?) } catch { _ => .None }
+}
+
+/// Keeps it. It changes when they travel, and with daylight saving.
+pub fn Core.keep_offset(mut c: Core, user_id: str, minutes: i64) needs { std.sys.Fs } fails { Fault } {
+    if c.offset_of(user_id)? is .Some(m) && m == minutes { return }
+    let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?) ON CONFLICT(owner, key) DO UPDATE SET value_json = excluded.value_json", [text(CLOCKS), text(user_id), text("${minutes}")])?
+}
+
+priv const CLOCKS: str = "clocks"
+
+pub fn Core.automation_row(mut c: Core, a: one.core.plugins.Owned<one.core.plugins.Automation>, server_offset: i64) -> AutomationRow needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let s = c.automation_state(a)?
+    let enabled = s.enabled ?? a.item.enabled
     AutomationRow {
-        id: a.id.clone(), group: a.source.group.clone(), name: a.item.name.clone(), schedule: a.item.schedule.clone(), event: a.item.event.clone(), action: a.item.action.clone(),
-        enabled: s.enabled ?? a.item.enabled, last_at: s.last_at, last_error: s.last_error.clone(), read_only: a.source.read_only,
+        id: a.id.clone(), group: a.source.group.clone(), name: a.item.name.clone(), schedule: a.item.schedule.clone(), event: a.item.event.clone(), action: a.item.action.clone(), enabled,
+        next_at: if enabled && a.item.event.is_empty() { c.next_run(a, s, server_offset)? } else { 0 },
+        last_at: s.last_at, last_status: s.last_status.clone(), last_error: s.last_error.clone(), read_only: a.source.read_only,
     }
 }
 

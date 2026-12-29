@@ -71,7 +71,7 @@ test "people pause, resume and run the automations of their groups, and only an 
                 // It runs for real, also while it's off, and says how it went.
                 let ran = automations(owner, "run", example)
                 assert ran.status == 200 && !one_of(ran).contains("\"last_at\":0") && one_of(ran).contains("\"last_error\":\"\"")
-                assert automations(owner, "run", "one/automations:gone").text.contains("none of your groups has the Plugin one/gone")
+                assert automations(owner, "run", "one/automations:gone").text.contains("you have no group 'PTC' with the Plugin one/gone")
                 assert automations(owner, "run", "one/automations:loop").text.contains("can't run its own tools as an automation")
                 let after = list_in(object_of(raw_at(automations(owner, "list", "").json, "result", "{}")), "automations")
                 assert text_or(after[1], "last_error", "").contains("one/gone") && raw_at(after[0], "last_error", "") == "\"\""
@@ -109,11 +109,11 @@ test "a widget reads the calendar of the Mac of whoever looks" {
                 let linux = start_device(owner, "Server")?
                 let team = group_with(owner, "PTC", [owner.clone()])
                 add_starter(owner, team, "apple", [], linux)?
-                assert home_faults(owner).is_empty() && calendar_of(owner).contains("this needs a Mac of yours")
+                assert home_faults(owner).is_empty() && calendar_of(owner).contains("Connect your Mac in Settings")
                 let mac = start_device(owner, "Laptop", "macos")?
                 // A Mac that has a file shares what is in it, and nothing else.
                 let file = "Device { name: \"Laptop\", signing_key: ${quoted(mac.key.public_hex())}, encryption_key: ${quoted(mac.box_key.public_hex())}, role: .None, capabilities: [SHARES], allowed_paths: [] }"
-                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"terminal\""))], linux)? && calendar_of(owner).contains("Laptop doesn't share 'one-apple-calendar'")
+                assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"terminal\""))], linux)? && calendar_of(owner).contains("Laptop doesn't share Apple Calendar")
                 assert push_to("one/apple", owner, team, [("devices/laptop.blood", file.replace("SHARES", "\"one-apple-calendar\""))], linux)?
                 mac
             }
@@ -129,7 +129,7 @@ test "a widget reads the calendar of the Mac of whoever looks" {
             let client = fork {
                 let seen = [
                     look_at_calendar(port, owner, mac, "\"ok\":true,\"result\":[{\"title\":\"Dentist\",\"start\":\"2099-01-01T09:00:00Z\",\"end\":\"2099-01-01T10:00:00Z\",\"location\":\"Main St\"}]"),
-                    look_at_calendar(port, owner, mac, "\"ok\":false,\"error\":\"Allow the calendar in System Settings\""),
+                    look_at_calendar(port, owner, mac, "\"ok\":false,\"error\":\"Allow Calendar\",\"fix\":\"allow_calendar\""),
                 ].to_vec()
                 stop.shutdown()
                 seen
@@ -142,7 +142,7 @@ test "a widget reads the calendar of the Mac of whoever looks" {
         assert seen.len() == 2
         assert seen[0].contains("Dentist") && seen[0].contains("Main St") && seen[0].starts_with("200 ")
         assert seen[0].ends_with("< device.native.call {\"device\":${quoted(mac.id)},\"helper\":\"one-apple-calendar\",\"method\":\"events\",\"params\":{\"days\":1}}")
-        assert seen[1].starts_with("400 ") && seen[1].contains("Laptop: Allow the calendar in System Settings")
+        assert seen[1].starts_with("400 ") && seen[1].contains("{\"ok\":false,\"error\":\"Allow Calendar on Laptop\",\"fix\":\"allow_calendar\"}")
     }
 }
 

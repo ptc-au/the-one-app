@@ -603,7 +603,7 @@ test "stopping a thread settles what its agent was asking" {
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
                 assert act(owner, "thread.stop", chat, "").status == 200
                 let away = thread_in(owner, chat)
-                assert shown_messages(owner, chat).contains("Couldn't stop: Mac isn't connected") && list_in(away, "approvals").is_empty() && list_in(away, "questions").is_empty()
+                assert shown_messages(owner, chat).contains("Couldn't stop: Mac is offline") && list_in(away, "approvals").is_empty() && list_in(away, "questions").is_empty()
             }
         }
     }

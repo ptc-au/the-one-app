@@ -7,7 +7,8 @@ An automation runs one tool of a Plugin, at a set time or after an event. Each o
 
 ## See and change what runs
 
-- `list` says when each automation runs, whether it's on and how it went last time (`last_error`).
+- `list` says when each automation runs, whether it's on and how it went last time (`last_status`, and `last_error` when it failed). `next_at` is when it runs next.
+- It runs as whoever turned it on, on their clock.
 - `pause` and `resume` turn one off and on. Say the full `id`, such as `one/automations:example`.
 - `run` does the work now, for real. Only use it when the person asked for that.
 

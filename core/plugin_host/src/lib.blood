@@ -21,6 +21,8 @@ pub enum ErrorKind {
 pub struct HostError {
     pub kind: ErrorKind
     pub message: str
+    /// What the person can do about it, such as `connect_google`, or `""`.
+    pub fix: str = ""
 }
 
 pub fn HostError.denied(message: str) -> HostError { HostError { kind: .Denied, message: message.clone() } }

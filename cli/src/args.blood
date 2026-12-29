@@ -2,7 +2,11 @@ namespace one.cli
 
 /// A command that couldn't finish, in words for the person who ran it.
 @derive(std.Eq, std.Show)
-pub struct Failure { message: str }
+pub struct Failure {
+    message: str,
+    /// What a person can do about it, such as `allow_calendar`, or `""`.
+    fix: str = "",
+}
 
 /// One command's full name, its options and the words left over.
 pub struct Args { command: str = "", words: Vec<str>, flags: Map<str, str> }

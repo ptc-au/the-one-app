@@ -10,8 +10,8 @@ priv const DEVICE_WAIT_MS: i64 = 30_000
 priv const MOST_DEVICE_WAIT_MS: i64 = 60_000
 priv const DEVICE_LOOK_MS: u64 = 25
 
-/// `text` is the result as JSON, or why the device couldn't do it.
-pub struct DeviceAnswer { ok: bool, text: str }
+/// `text` is the result as JSON, or why the device couldn't do it. `fix` is what a person can do about that, such as `allow_calendar`.
+pub struct DeviceAnswer { ok: bool, text: str, fix: str = "" }
 
 pub struct DeviceWait { device_id: str, answer: Option<DeviceAnswer> }
 
@@ -57,7 +57,8 @@ priv fn wait_for_device(replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>
         let is_late = std.sys.Clock.now() >= until
         let answer = std.sync.Shared.with_mutex<PendingReplies, Option<DeviceAnswer>>(replies, |mut p: PendingReplies| -> Option<DeviceAnswer> { p.take(asked.request_id, is_late) })
         if answer is .Some(a) {
-            if !a.ok { fail Fault { status: 502, message: "${asked.name}: ${a.text}" } }
+            // `Allow Calendar` on its own doesn't say where.
+            if !a.ok { fail Fault { status: 502, message: if a.fix.is_empty() { "${asked.name}: ${a.text}" } else { "${a.text} on ${asked.name}" }, fix: a.fix.clone() } }
             return a.text.clone()
         }
         if is_late { fail Fault { status: 504, message: "${asked.name} didn't answer within ${asked.wait_ms / 1000} seconds" } }
@@ -65,7 +66,7 @@ priv fn wait_for_device(replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>
     }
 }
 
-/// `POST /relay/reply` with `{ device_id, request_id, ok, result, error }`: a device's answer to a request.
+/// `POST /relay/reply` with `{ device_id, request_id, ok, result, error, fix }`: a device's answer to a request.
 priv fn relay_reply(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let body = body_object(req)?
     let device_id = app.with_core(|mut c: Core| -> str {
@@ -75,7 +76,7 @@ priv fn relay_reply(app: AppServer, req: http.Request) -> http.Response needs { 
     })?
     let request_id = need_text(body, "request_id")?
     let ok = need_bool(body, "ok")?
-    let answer = DeviceAnswer { ok, text: if ok { raw_at(body, "result", "null") } else { text_or(body, "error", "it couldn't do that") } }
+    let answer = DeviceAnswer { ok, text: if ok { raw_at(body, "result", "null") } else { text_or(body, "error", "it couldn't do that") }, fix: if ok { "" } else { text_or(body, "fix", "") } }
     let kept = std.sync.Shared.with_mutex<PendingReplies, Result<(), Fault>>(app.replies, |mut p: PendingReplies| -> Result<(), Fault> { try p.keep(request_id, device_id, answer) })
     if kept is .Err(f) { fail f }
     done()

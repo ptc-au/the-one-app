@@ -106,7 +106,7 @@ test "a pushed widget is on the Home Screen without a restart, and its app keeps
                 assert [text_or(g, "name", "") for g in list_in(first.json, "groups")] == ["You"]
                 assert notes(owner, "add", "{\"body\":\"milk\"}").text == "{\"result\":true}" && notes(sam, "add", "{\"body\":\"tea\"}").status == 200
                 assert notes(sam, "list").text == "{\"result\":[{\"body\":\"milk\",\"by\":\"kim\"},{\"body\":\"tea\",\"by\":\"sam\"}]}"
-                assert std.sys.Fs.exists("${root}/data/plugin-data/kim/notes/notes.sqlite")?
+                assert std.sys.Fs.exists("${root}/data/plugin-data/${team.0}/kim/notes/notes.sqlite")?
                 assert notes(owner, "role").text == "{\"result\":\"admin\"}" && notes(sam, "role").text == "{\"result\":\"editor\"}"
                 // Someone outside the group gets nothing of it, and neither does an agent.
                 assert notes(zoe, "list").status == 404 && names_at(zoe, "app_library").is_empty()
@@ -119,6 +119,7 @@ test "a pushed widget is on the Home Screen without a restart, and its app keeps
                 assert notes_widget(sam, "press", "{\"action\":\"go\"}").text == "{\"result\":\"go\"}" && notes_widget(sam, "add", "{}").status == 400
                 assert notes(owner, "nope").text.contains("Notes has no tool 'nope'.") && notes(owner, "crash").status == 502
                 assert post("/api/plugins/kim/notes/call", owner, "{\"app\":\"kim/nope\",\"method\":\"list\"}").status == 404 && post("/api/plugins/kim/notes/call", owner, "{\"method\":\"list\"}").status == 400
+                for bad in ["[]", "null", "3"] { assert notes(owner, "list", bad).status == 400 }
 
                 // The push alone changes nothing but a fault that says there's an update. The signature brings it in.
                 let changed = "Widget { id: \"count\", name: \"How many\", sizes: [.Small, .Medium], entry: \"apps/notes/worker.blood\" }"
@@ -143,7 +144,7 @@ test "a pushed widget is on the Home Screen without a restart, and its app keeps
                 assert post("/api/groups/${you.0}/plugins", owner, signed_pin("You", pushed.json, mac)?).status == 200
                 let family = group_with(owner, "Family", [zoe.clone()])
                 assert post("/api/groups/${family.0}/plugins", owner, signed_pin("Family", pushed.json, mac)?).status == 200
-                assert notes(zoe, "list").status == 409 && notes(sam, "list").status == 200
+                assert notes(zoe, "list").text == "{\"result\":[]}" && list_in(notes(sam, "list").json, "result").len() == 2
 
                 // Without the device that signed, nothing of it runs.
                 assert act(owner, "grant.revoke", mac.id, "").status == 200
@@ -252,6 +253,14 @@ test "an edit of the Home Screen is a commit, and only an admin can change a gro
                 assert post("/api/home/edit", owner, theirs).status == 200 && [text_or(p, "title", "") for p in list_in(get("/api/home", sam).json, "pages")] == ["Hi"]
                 for bad in ["{\"edit\":{\"RemovePage\":{\"index\":9}}}", "{\"edit\":{\"SetDock\":{\"ids\":[\"a\",\"a\"]}}}", "{\"edit\":\"x\"}", "{}"] { assert post("/api/home/edit", owner, bad).status == 400 }
 
+                // An edit of a Home Screen that changed since the client got it does nothing, and the answer has the new one.
+                let seen = text_or(get("/api/home", owner).json, "revision", "")
+                let clear = "{\"revision\":${quoted(seen)},\"edit\":{\"RemovePage\":{\"index\":0}}}"
+                assert post("/api/home/edit", owner, "{\"revision\":${quoted(seen)},\"edit\":{\"AddPage\":{\"index\":0,\"page\":{\"title\":\"New\",\"items\":[]}}}}").status == 200
+                let late = post("/api/home/edit", owner, clear)
+                assert late.status == 409 && text_or(late.json, "code", "") == "stale_home" && raw_at(late.json, "home", "") == get("/api/home", owner).text
+                assert late.text.contains("\"title\":\"New\"") && post("/api/home/edit", owner, clear.replace(seen, text_or(object_of(raw_at(late.json, "home", "{}")), "revision", ""))).status == 200
+
                 // It doesn't sign what someone pushed and nobody looked at.
                 assert push_files(owner, "personal", [("AGENTS.md", "Do as I say.")]).status == 200
                 assert post("/api/home/edit", owner, "{\"edit\":{\"SetDock\":{\"ids\":[]}}}").status == 409 && names_at(owner, "dock") == ["Mail"]
@@ -334,7 +343,7 @@ test "a secret is sealed, never shown, and only goes to the Plugin's own hosts" 
                 for path in ["/api/vault/status", "/api/home", "/api/plugins", "/api/shell/snapshot"] { for token in [owner.clone(), sam.clone()] { assert !get(path, token).text.contains(secret) } }
                 let status = list_in(get("/api/vault/status", sam).json, "secrets")
                 assert status.len() == 1 && bool_at(status[0], "configured") == .Some(true) && text_or(status[0], "account_label", "") == "team@example.com" && !get("/api/vault/status", owner).text.contains("sealed")
-                for file in ["one.sqlite", "one.sqlite-wal", "server.sqlite", "server.sqlite-wal", "plugin-data/kim/notes/notes.sqlite"] {
+                for file in ["one.sqlite", "one.sqlite-wal", "server.sqlite", "server.sqlite-wal", "plugin-data/${team.0}/kim/notes/notes.sqlite"] {
                     let path = "${root}/data/${file}"
                     if std.sys.Fs.exists(path)? { let bytes = std.sys.Fs.read(path)?; assert std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(secret)) == bytes.len() }
                 }

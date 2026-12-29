@@ -232,7 +232,7 @@ priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHo
     if ![m.name.clone() for m in kind.methods].contains(method) { fail HostError.not_found("${kind.title} has no method '${method}'") }
     let tools = try { std.json.decode<Vec<SyncTool>>(json_arg(call, "tools")?)? } catch {
         std.json.Bad { .. } => fail HostError.invalid("each tool needs a name and a permission"),
-        HostError { kind: k, message } => fail HostError { kind: k, message },
+        HostError { kind: k, message, fix } => fail HostError { kind: k, message, fix },
     }
     let allowed = [p.permission.clone() for p in kind.permissions]
     for r in ROLES { allowed.push(r.clone()) }
@@ -297,7 +297,7 @@ priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effect
     if json_arg(call, "snapshot")? != "null" {
         let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(text_arg(call, "snapshot")?), .Standard)? } catch {
             std.Malformed { .. } => fail HostError.invalid("the snapshot is damaged"),
-            HostError { kind, message } => fail HostError { kind, message },
+            HostError { kind, message, fix } => fail HostError { kind, message, fix },
         }
         return resume_vm(bytes, .Ok("null"), grant, scope, mut fx, mut logs, mut host)?
     }
@@ -335,7 +335,7 @@ priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope, m
     if call.op != "device.files.list" || toward.len() == 0 { fail HostError.denied("'${scope.plugin_id}' may not read ${path}") }
     let all = try { std.json.decode<Vec<FileEntry>>(to_core(call, scope, mut host)?)? } catch {
         std.json.Bad { .. } => fail HostError.failed("Core gave a malformed file list"),
-        HostError { kind, message } => fail HostError { kind, message },
+        HostError { kind, message, fix } => fail HostError { kind, message, fix },
     }
     std.json.encode<Vec<FileEntry>>([FileEntry { name: e.name.clone(), kind: e.kind.clone(), size: e.size } for e in all if toward.contains(e.name)])
 }

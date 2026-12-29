@@ -9,10 +9,6 @@ Home {
                 Widget { id: "ptc/claims:claims", size: .Medium }
                 Widget { id: "one/tasks:today", size: .Small }
                 App { id: "ptc/claims" }
-                App { id: "ptc/directory" }
-                App { id: "ptc/finance" }
-                App { id: "ptc/board" }
-                App { id: "ptc/reports" }
             ]
         }
     ]

@@ -6,8 +6,11 @@ pub fn tools() -> str {
             "status": {"type": "string", "enum": ["open", "ready", "claimed", "blocked", "done", "failed", "all"], "description": "`open` is everything but done, and the default."},
             "search": {"type": "string"}, "due_by": {"type": "string", "description": "YYYY-MM-DD"}, "limit": {"type": "integer", "default": 100}}}},
         {"name": "add", "description": "Add a task.", "input_schema": {"type": "object", "required": ["title"], "properties": {
-            "title": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "YYYY-MM-DD"},
+            "title": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "YYYY-MM-DD, `today` or `tomorrow`."},
             "needs": {"type": "array", "items": {"type": "string"}, "description": "The ids of tasks that have to be done first."}}}},
+        {"name": "update", "description": "Change the title, the notes or the day of a task. What you leave out stays as it is.", "input_schema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string"}, "title": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string", "description": "YYYY-MM-DD, `today` or `tomorrow`. An empty text takes the day away."}}}},
+        {"name": "remove", "description": "Delete a task that nobody has to do any more. When it's done, `complete` it instead.", "input_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
         {"name": "claim", "description": "Take a task before you work on it, so nobody else does. Claim it again before the time is up to keep it.", "input_schema": {"type": "object", "required": ["id"], "properties": {
             "id": {"type": "string"}, "seconds": {"type": "integer", "default": 900, "minimum": 30, "maximum": 86400}}}},
         {"name": "complete", "description": "Mark a task done.", "input_schema": {"type": "object", "required": ["id"], "properties": {
@@ -22,17 +25,19 @@ pub fn tools() -> str {
 }
 
 pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
-    if method == "list" { return list(read<List>(input)?, mut ctx)? }
     if method == "widget" { return widget(read<Look>(input)?, mut ctx)? }
-    let me = std.json.decode<Actor>(ctx.actor) catch { _ => fail ThingError { message: "Sign in to change tasks." } }
+    let me = std.json.decode<Actor>(ctx.actor) catch { _ => fail ThingError { message: "Sign in to see tasks." } }
+    if method == "list" { return list(read<List>(input)?, me, mut ctx)? }
     if me.role == "viewer" { fail ThingError { message: "You can look at these tasks, but not change them." } }
     match method {
         "add" => add(read<Add>(input)?, me, mut ctx)?,
+        "update" => update(read<Update>(input)?, me, mut ctx)?,
+        "remove" => remove(read<ById>(input)?.id, me, mut ctx)?,
         "claim" => claim(read<Claim>(input)?, me, mut ctx)?,
         "complete" => finish(read<Finish>(input)?, "done", me, mut ctx)?,
         "block" => finish(read<Finish>(input)?, "blocked", me, mut ctx)?,
         "fail" => finish(read<Finish>(input)?, "failed", me, mut ctx)?,
-        "reopen" => reopen(read<Reopen>(input)?, me, mut ctx)?,
+        "reopen" => reopen(read<ById>(input)?.id, me, mut ctx)?,
         "undo" => undo(read<Undo>(input)?, me, mut ctx)?,
         "press" => {
             // A button of the widget, such as `complete:1f0c`.
@@ -45,7 +50,14 @@ pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } f
 }
 
 @derive(std.Json)
-struct Actor { id: str, user: str = "", name: str = "", role: str = "" }
+struct Actor {
+    id: str,
+    user: str = "",
+    name: str = "",
+    role: str = "",
+    /// Their own time, such as `2026-12-24T08:30:00+10:00`.
+    now: str = "",
+}
 
 @derive(std.Json)
 struct List { status: str = "open", search: str = "", due_by: str = "", limit: i64 = 100 }
@@ -59,8 +71,12 @@ struct Claim { id: str = "", seconds: i64 = 900 }
 @derive(std.Json)
 struct Finish { id: str = "", note: str = "" }
 
+/// What isn't given stays as it is.
 @derive(std.Json)
-struct Reopen { id: str = "" }
+struct Update { id: str = "", title: Option<str> = .None, notes: Option<str> = .None, due: Option<str> = .None }
+
+@derive(std.Json)
+struct ById { id: str = "" }
 
 @derive(std.Json)
 struct Undo { change: i64 = 0 }
@@ -120,7 +136,18 @@ fn changed(mut ctx: ThingCtx, id: str) -> str needs { One } fails { ThingError }
 
 fn is_day(text: str) -> bool { text.len() == 10 && (try std.time.parse_date(text)) is .Ok(_) }
 
-fn list(q: List, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+/// The first 10 letters of a time are its day.
+fn day_of(time: str) -> str { time[0..time.floor_char_boundary(std.num.min(time.len(), 10))].clone() }
+
+/// The day that someone gave as `due`, which can also be `today` or `tomorrow` on their own clock.
+fn due_day(due: str, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let text = std.text.ascii_lower_str(due.trim())
+    if text.is_empty() || is_day(text) { return text }
+    let after = match text { "today" => 0i64, "tomorrow" => 1i64, _ => fail ThingError { message: "Enter a date such as 2026-12-24" } }
+    text_in(json_at(first(ctx.db_query("SELECT date(?1, ?2) AS day", "[${json_text(day_of(me.now))},\"+$after days\"]")?), "day"))
+}
+
+fn list(q: List, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     if !q.due_by.is_empty() && !is_day(q.due_by) { fail ThingError { message: "`due_by` must be a day, such as 2026-12-24." } }
     let status = match q.status {
         "open" => "status <> 'done'",
@@ -130,17 +157,34 @@ fn list(q: List, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     }
     let found = tasks(mut ctx, "$status AND (?1 = '' OR instr(lower(title || ' ' || notes), lower(?1)) > 0) AND (?2 = '' OR (due <> '' AND due <= ?2)) ORDER BY status = 'done', due = '', due, created_at LIMIT ?3",
         "[${json_text(q.search)},${json_text(q.due_by)},${std.num.clamp(q.limit, 1, 500)}]")?
-    "{\"tasks\":${std.json.encode<Vec<Task>>(found)}}"
+    "{\"tasks\":${std.json.encode<Vec<Task>>(found)},\"today\":${json_text(day_of(me.now))}}"
 }
 
 fn add(a: Add, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
     let title = a.title.trim()
     if title.is_empty() { fail ThingError { message: "A task needs a `title`." } }
-    if !a.due.is_empty() && !is_day(a.due) { fail ThingError { message: "`due` must be a day, such as 2026-12-24." } }
+    let due = due_day(a.due, me, mut ctx)?
     for id in a.needs { let _ = task(mut ctx, id)? }
     let id = text_in(json_at(first(ctx.db_query("SELECT lower(hex(randomblob(6))) AS id")?), "id"))
     let _ = ctx.db_exec("INSERT INTO tasks (id, title, notes, due, needs, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        "[${json_text(id)},${json_text(title)},${json_text(a.notes.trim())},${json_text(a.due)},${json_text(std.json.encode<Vec<str>>(a.needs))},${json_text(me.id)}]")?
+        "[${json_text(id)},${json_text(title)},${json_text(a.notes.trim())},${json_text(due)},${json_text(std.json.encode<Vec<str>>(a.needs))},${json_text(me.id)}]")?
+    changed(mut ctx, id)?
+}
+
+fn update(u: Update, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let t = task(mut ctx, u.id)?
+    let title = (u.title ?? t.title).trim()
+    if title.is_empty() { fail ThingError { message: "Enter what to do" } }
+    let due = if u.due is .Some(d) { due_day(d, me, mut ctx)? } else { t.due.clone() }
+    let _ = ctx.db_exec("UPDATE tasks SET title = ?2, notes = ?3, due = ?4, changed_by = ?5, changed_at = unixepoch() WHERE id = ?1 AND removed = 0",
+        "[${json_text(u.id)},${json_text(title)},${json_text((u.notes ?? t.notes).trim())},${json_text(due)},${json_text(me.id)}]")?
+    changed(mut ctx, u.id)?
+}
+
+fn remove(id: str, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let t = task(mut ctx, id)?
+    let done = ctx.db_exec("UPDATE tasks SET removed = 1, changed_by = ?2, changed_at = unixepoch() WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status <> 'claimed' OR holder = ?2)", "[${json_text(id)},${json_text(me.id)}]")?
+    if done == 0 { fail not_free(t) }
     changed(mut ctx, id)?
 }
 
@@ -165,19 +209,19 @@ fn finish(f: Finish, status: str, me: Actor, mut ctx: ThingCtx) -> str needs { O
     if status != "done" && f.note.trim().is_empty() { fail ThingError { message: "Say why in `note`." } }
     let _ = task(mut ctx, f.id)?
     let done = ctx.db_exec("UPDATE tasks SET status = ?2, note = ?3, holder = '', holder_name = '', claimed_until = 0, changed_by = ?4, changed_at = unixepoch()
-        WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('ready', 'blocked') OR holder = ?4)",
+        WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('ready', 'blocked', 'failed') OR holder = ?4)",
         "[${json_text(f.id)},${json_text(status)},${json_text(f.note.trim())},${json_text(me.id)}]")?
     if done == 0 { fail not_free(task(mut ctx, f.id)?) }
     changed(mut ctx, f.id)?
 }
 
-fn reopen(r: Reopen, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
-    let t = task(mut ctx, r.id)?
+fn reopen(id: str, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let t = task(mut ctx, id)?
     let done = ctx.db_exec("UPDATE tasks SET status = 'ready', holder = '', holder_name = '', claimed_until = 0, changed_by = ?2, changed_at = unixepoch()
         WHERE id = ?1 AND id IN (SELECT id FROM task_list WHERE status IN ('done', 'blocked', 'failed') OR holder = ?2)",
-        "[${json_text(r.id)},${json_text(me.id)}]")?
+        "[${json_text(id)},${json_text(me.id)}]")?
     if done == 0 { fail if t.status == "ready" { ThingError { message: "'${t.title}' is ready already." } } else { not_free(t) } }
-    changed(mut ctx, r.id)?
+    changed(mut ctx, id)?
 }
 
 fn undo(u: Undo, me: Actor, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
@@ -205,7 +249,7 @@ fn first(json: str) -> str {
 }
 
 fn widget(l: Look, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
-    let today = l.now[0..l.now.floor_char_boundary(std.num.min(l.now.len(), 10))]
+    let today = day_of(l.now)
     if !is_day(today) { fail ThingError { message: "`now` must be a time, such as 2026-12-24T08:30:00+10:00." } }
     let rows: u64 = match l.size { "large" => 9, "medium" => 3, _ => 3 }
     let due = tasks(mut ctx, "status IN ('ready', 'claimed') AND due <> '' AND due <= ?1 ORDER BY due, created_at", "[${json_text(today)}]")?

@@ -2,8 +2,12 @@ namespace one.core.server
 
 // The secrets of Plugins, and those that Core keeps itself. They're sealed with `vault.key` as soon as they arrive, and nothing
 // here gives one out again: only a request that a Plugin's code makes to one of its own hosts gets it.
+//
+// A secret of a Plugin is of one group, whose members all use it. But one with `oauth("<provider>")` in `.env.schema` is each
+// person's own account. That one is kept under the person, and only they use it, see it or forget it.
 
-/// The `plugin_key`s of what Core keeps itself. No Plugin can have one, since those have a `/`.
+/// The `plugin_key`s of what Core keeps itself: people's accounts, by provider, and their logins. No Plugin can have one, since those
+/// have a `/`.
 priv const OAUTH_KEY: str = "oauth"
 priv const BROWSER_KEY: str = "browser"
 
@@ -40,14 +44,18 @@ pub fn Core.keep_sealed(mut c: Core, s: one.core.vault.SealedSecret) -> one.core
     })? } catch { e => fail store_fault(e) }
 }
 
+pub fn Core.vault_row(mut c: Core, group_id: str, plugin: str, name: str) -> Option<one.core.store.VaultSecret> needs { std.sys.Fs } fails { Fault } {
+    try { .Some(c.store.get_vault_secret(group_id, plugin, name)?) } catch { one.core.store.StoreError.NotFound => .None, e => fail store_fault(e) }
+}
+
 /// Opens a secret that Core keeps itself, or gives `.None` when there is none.
 pub fn Core.own_secret(mut c: Core, group_id: str, plugin: str, name: str) -> Option<str> needs { Base } fails { Fault } {
-    let found = try { c.store.get_vault_secret(group_id, plugin, name)? } catch { one.core.store.StoreError.NotFound => return .None, e => fail store_fault(e) }
+    let .Some(found) = c.vault_row(group_id, plugin, name)? else { return .None }
     .Some(one.core.vault.open_secret(c.vault_key.secret_key, sealed_of(found)) catch { _ => fail Fault { status: 500, message: "this server's key doesn't open '${name}': give it again" } })
 }
 
-/// `GET /api/vault/status`: which secrets the Plugins of the caller's groups need or have and which logins they saved, and never
-/// what's in them.
+/// `GET /api/vault/status`: which secrets the Plugins of the caller's groups need or have, and which accounts and logins the caller has
+/// connected or saved, and never what's in them. An account is in it as `oauth`, by its provider, and also for each Plugin that uses it.
 priv fn vault_status(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     let (v, groups, stored, logins) = app.with_core(|mut c: Core| -> (Viewer, Vec<one.core.store.Group>, Vec<one.core.store.VaultSecret>, Vec<one.core.store.VaultSecret>) {
         let v = c.viewer(req)?
@@ -60,22 +68,50 @@ priv fn vault_status(app: AppServer, req: http.Request) -> http.Response needs {
     let engine = engine_of(app.core)
     defer PluginEngine.release(move engine)
     let rows = [secret_row(one.core.federation.YOU, s.plugin_key, one.core.vault.safe_status([sealed_of(s)])[0]) for s in logins]
+    let schemas = engine.evaluate(v, .None)?.secrets
     for g in groups {
-        for s in stored { if s.group_id == g.id { rows.push(secret_row(g.name, s.plugin_key, one.core.vault.safe_status([sealed_of(s)])[0])) } }
+        for s in stored { if s.group_id == g.id && account_in(schemas, g.name, s.plugin_key, s.name) is .None { rows.push(secret_row(g.name, s.plugin_key, one.core.vault.safe_status([sealed_of(s)])[0])) } }
     }
-    for f in engine.evaluate(v, .None)?.secrets {
+    for f in schemas {
         let ids = [g.id.clone() for g in groups if g.name == f.source.group]
         if ids.is_empty() { continue }
         let group = ids[0].clone()
         for i in f.schema.items {
             // The rest of the file is settings, which aren't secret.
-            if !(i.source is .OnePassword { .. } || i.source is .Vault { .. } || i.source is .OAuth { .. }) { continue }
-            if stored.any({ s => s.group_id == group && s.plugin_key == f.source.plugin() && s.name == i.key }) { continue }
-            let kind = if i.source is .OAuth { .. } { one.core.vault.OAUTH } else { one.core.vault.SECRET }
-            rows.push(secret_row(f.source.group, f.source.plugin(), one.core.vault.SecretStatus { name: i.key.clone(), kind, configured: false, account_label: "", updated_at: 0 }))
+            let nothing = one.core.vault.SecretStatus { name: i.key.clone(), kind: one.core.vault.SECRET, configured: false, account_label: "", updated_at: 0 }
+            if i.source is .OAuth { provider } {
+                let own = [s.clone() for s in logins if s.plugin_key == OAUTH_KEY && s.name == provider]
+                rows.push(secret_row(f.source.group, f.source.plugin(), one.core.vault.SecretStatus {
+                    kind: one.core.vault.OAUTH, configured: !own.is_empty(), account_label: if own.is_empty() { "" } else { own[0].account_label.clone() }, updated_at: if own.is_empty() { 0 } else { own[0].updated_at }, ..nothing
+                }))
+                continue
+            }
+            if !(i.source is .OnePassword { .. } || i.source is .Vault { .. }) || stored.any({ s => s.group_id == group && s.plugin_key == f.source.plugin() && s.name == i.key }) { continue }
+            rows.push(secret_row(f.source.group, f.source.plugin(), nothing))
         }
     }
     json_ok("{\"secrets\":${json_list(rows)}}")
+}
+
+/// The provider when this secret of a Plugin is each person's own account there.
+priv fn account_in(schemas: Vec<one.core.plugins.SecretFile>, group: str, plugin: str, name: str) -> Option<str> {
+    for f in schemas {
+        if f.source.group != group || f.source.plugin() != plugin { continue }
+        for i in f.schema.items { if i.key == name && i.source is .OAuth { provider } { return .Some(provider.clone()) } }
+    }
+    .None
+}
+
+/// The provider of the account that a request to `/api/vault/secret` is about, if it's about one of the caller's accounts.
+priv fn asked_account(app: AppServer, req: http.Request) -> Option<str> needs { Hosted } fails { Fault } {
+    let body = body_object(req)?
+    let (group, plugin, name) = (text_or(body, "group", ""), text_or(body, "plugin", ""), text_or(body, "name", ""))
+    if plugin == OAUTH_KEY { return .Some(name) }
+    if !plugin.contains("/") || body.get_first_view("signed").is_some() || body.get_first_view("site").is_some() { return .None }
+    let v = app.with_core(|mut c: Core| -> Viewer { c.viewer(req)? })?
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    account_in(engine.evaluate(v, .None)?.secrets, group, plugin, name)
 }
 
 priv fn secret_row(group: str, plugin: str, s: one.core.vault.SecretStatus) -> str {
@@ -92,7 +128,12 @@ priv fn Core.vault_place(mut c: Core, body: std.json.Value) -> (one.core.store.G
 /// `POST /api/vault/secret` with `{ group, plugin, name, value, kind, account_label }`, where `plugin` is `<owner>/<repo>`: keeps a
 /// secret in place of the one before. `kind` is `secret`, `oauth` or `session`. With `signed`, it's a login that someone saves for
 /// themselves: see `Core.save_login`.
-pub fn Core.set_secret(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+priv fn set_secret(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    if asked_account(app, req)? is .Some(provider) { fail Fault { status: 400, message: "Each person connects their own ${capitalized(provider)} account, so there is none to save for a group", fix: "connect_${provider}" } }
+    app.with_core(|mut c: Core| -> http.Response { c.keep_secret(req)? })?
+}
+
+pub fn Core.keep_secret(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     if body_object(req)?.get_first_view("signed").is_some() { return c.save_login(req)? }
     let who = c.need_owner(req)?
     let body = body_object(req)?
@@ -105,7 +146,18 @@ pub fn Core.set_secret(mut c: Core, req: http.Request) -> http.Response needs { 
     json_ok(std.json.encode<one.core.vault.SecretStatus>(one.core.vault.safe_status([sealed_of(kept)])[0]))
 }
 
-/// `DELETE /api/vault/secret` with `{ group, plugin, name }`: forgets a secret. With `{ site }`, it's a login that the caller saved.
+/// `DELETE /api/vault/secret` with `{ group, plugin, name }`: forgets a secret, or the caller's own account when it's one of those. With
+/// `{ site }`, it's a login that the caller saved.
+priv fn revoke_secret(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let account = asked_account(app, req)?
+    app.with_core(|mut c: Core| -> http.Response {
+        let .Some(provider) = account else { return c.revoke_secret(req)? }
+        let who = c.signed_in(req)?
+        need_person(who)?
+        c.forget_secret(who, who.user_id, OAUTH_KEY, provider, "you have no ${capitalized(provider)} account connected")?
+    })?
+}
+
 pub fn Core.revoke_secret(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let body = body_object(req)?
     if maybe_text_at(body, "site")? is .Some(site) {
@@ -126,7 +178,7 @@ priv fn Core.forget_secret(mut c: Core, who: Who, group_id: str, plugin: str, na
         c.audit(who.caller, "vault.revoke", old.id)?
     } catch {
         one.core.store.StoreError.NotFound => fail not_found(missing),
-        Fault { status, message } => fail Fault { status, message },
+        Fault { status, message, code, fix } => fail Fault { status, message, code, fix },
         _ => fail Fault { status: 500, message: "the database refused it" },
     }
     done()

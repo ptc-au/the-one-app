@@ -1,7 +1,7 @@
 namespace one.core.server
 
 // One catalog of tools, for `/api/rpc`, `/mcp` and the Shell. It has Core's own tools, the plugins', and
-// the ones a Thing's code adds.
+// the ones that the code of a Thing or of a group's Plugin adds.
 
 /// What calling plugins needs.
 priv bundle Hosted = { Base, http.Client, std.sys.Process, one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup, one.core.wasm_host.Wasm }
@@ -14,7 +14,10 @@ priv struct CatalogTool {
     thing_type: str = ""
     /// The one Thing it belongs to, or `""`.
     thing_id: str = ""
-    /// Its name on that Thing.
+    /// The Plugin whose code has it, as `<owner>/<repo>`, or `""`, and the path of that code.
+    plugin: str = ""
+    worker: str = ""
+    /// Its name on that Thing or Plugin.
     own_name: str = ""
     is_core: bool = false
 }
@@ -64,7 +67,7 @@ priv const CORE_TOOLS: [CoreTool; 10] = [
 priv fn core_schema(t: CoreTool) -> str { "{\"type\":\"object\",\"properties\":{${t.properties}},\"required\":[${t.needed}]}" }
 
 /// The tools `caller` can use somewhere.
-priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogTool> needs { Base } fails { Fault } {
+priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogTool> needs { Hosted } fails { Fault } {
     let out = [CatalogTool {
         name: t.name.clone(), description: t.description.clone(),
         input_schema_json: core_schema(t), is_core: true,
@@ -108,6 +111,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
             name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
         })
     }
+    for t in plugin_tools(app, caller)? { added.push(t.clone()) }
     let taken = [t.name.clone() for t in out]
     for t in added {
         let tool = t.clone()
@@ -116,6 +120,54 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
         out.push(tool)
     }
     out
+}
+
+/// The tools of the Plugins that the person's groups have, for the apps and widgets that they can use.
+priv fn plugin_tools(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogTool> needs { Hosted } fails { Fault } {
+    if caller is .Server { return [] }
+    let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: person_of(caller), caller: caller.clone(), device_id: .None, token: "" })? })?
+    let engine = engine_of(app.core)
+    defer PluginEngine.release(move engine)
+    if engine.with(|mut s: EngineState| -> bool { s.is_stale }) { refresh_plugins(app) }
+    let out: Vec<CatalogTool> = []
+    let seen: Vec<str> = []
+    for (found, _) in v.found {
+        let key = plugin_key_of(found)
+        if !found.signed || seen.contains(key) { continue }
+        seen.push(key.clone())
+        // The tools are those of the copy that a call without a `group` goes to.
+        let .Some(now) = engine.revision(run_key_of(pin_in(v, key, "")?)) else { continue }
+        let groups = [quoted(p.group) for (p, _) in v.found if p.signed && plugin_key_of(p) == key]
+        let w = usable_by(v, now)
+        for t in now.tools {
+            if !has_worker(w, t.worker) { continue }
+            out.push(CatalogTool {
+                name: tool_name("${slug(found.owner).replace("-", "_")}_${slug(found.repo).replace("-", "_")}_", t.name, ""), description: t.description.clone(),
+                input_schema_json: if groups.len() > 1 { with_group(t.input_schema_json, groups, now.pin.group) } else { t.input_schema_json.clone() },
+                plugin: key.clone(), worker: t.worker.clone(), own_name: t.name.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// The schema of a tool with a `group` to say whose data it's about, unless the tool has one of its own. `groups` are names as JSON.
+priv fn with_group(schema_json: str, groups: Vec<str>, usual: str) -> str {
+    let schema = object_of(schema_json)
+    let given = object_of(raw_at(schema, "properties", "{}"))
+    if given.get_first_view("group").is_some() { return schema_json.clone() }
+    let about = "Each of these Groups has its own data. Without this it's that of '${usual}'."
+    let properties = merge_objects(given, object_of("{\"group\":{\"type\":\"string\",\"enum\":${json_list(groups)},\"description\":${quoted(about)}}}"))
+    merge_objects(schema, object_of("{\"properties\":${properties.encode()}}")).encode()
+}
+
+priv fn call_plugin_tool(app: AppServer, caller: one.core.world.Caller, t: CatalogTool, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let v = app.with_core(|mut c: Core| -> Viewer { c.look_as(Who { user_id: person_of(caller), caller: caller.clone(), device_id: .None, token: "" })? })?
+    let has_group = object_of(raw_at(object_of(t.input_schema_json), "properties", "{}")).get_first_view("group") is .Some(p) && p.get_first_view("enum").is_some()
+    let call = PluginCall { key: t.plugin.clone(), group: if has_group { maybe_text_at(input, "group")? ?? "" } else { "" }, worker: t.worker.clone(), method: t.own_name.clone(), input: if has_group { without(input, "group") } else { input.clone() } }
+    let json = call_in_plugin(app, v, call)?
+    app.with_core(|mut c: Core| { c.audit(caller, "tool.${t.own_name}", t.plugin)? })?
+    json
 }
 
 /// The most characters a name made here has. Clients put their own name for this server in front, as in `mcp__one__<name>`,
@@ -169,6 +221,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     let spec = app.with_core(|mut c: Core| -> Option<one.core.plugin_host.ToolSpec> { c.memory.loaded.registry.tool(name) })
     let .Some(tool) = spec else {
         for t in catalog(app, caller)? {
+            if t.name == name && !t.plugin.is_empty() { return call_plugin_tool(app, caller, t, input)? }
             if t.name == name && t.thing_id != "" { return call_thing(app, caller, t.thing_id, t.own_name, input)? }
         }
         fail not_found("there is no tool '${name}'")

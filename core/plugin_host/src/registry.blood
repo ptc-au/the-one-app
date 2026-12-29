@@ -316,9 +316,9 @@ pub fn is_hookable(name: str) -> bool {
 /// Adds everything a plugin registered, or nothing at all.
 priv fn register_plugin(mut r: Registry, m: Manifest, regs: Registrations) fails { HostError } {
     try { r.add_all(m, regs)? } catch {
-        HostError { kind, message } => {
+        HostError { kind, message, fix } => {
             unregister_plugin(mut r, m.id)
-            fail HostError { kind, message }
+            fail HostError { kind, message, fix }
         },
     }
 }
