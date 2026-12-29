@@ -82,6 +82,8 @@ fn App.show_channels(mut a: App) {
     }
 }
 
+/// Whether the agent of a channel has anything to forget, and the person may have it do that. What a channel has is only known once it was opened.
+fn App.can_start_fresh(a: App, id: str) -> bool { a.is_channel(id) && a.may_change(id) && a.world.thread_ix(id) is .Some(i) && (!a.world.threads[i].turns.is_empty() || !a.feeds.has("$CHANNEL_FEED$id")) }
 pub fn App.is_channel(a: App, id: str) -> bool { a.feeds.channels.any({ c => c.id == id }) }
 /// The channels, in the order of the list.
 pub fn App.channel_ids(a: App) -> Vec<str> { [c.id.clone() for c in a.feeds.channels if a.world.thread_ix(c.id) is .Some(_)] }
@@ -122,6 +124,12 @@ fn App.ask_agent(mut a: App, text: str) {
     if a.chats[c].draft.text.trim().is_empty() && a.chats[c].files.is_empty() && !a.wants_secret(id) { a.chats[c].draft = Edit { at: text.len(), mark: text.len(), ..Edit.of(text, true) }; a.post(id); return }
     a.core("channel.send", id, ",\"text\":${quoted(text)}")
     a.chats[c].again.push(text.clone())
+}
+/// Puts words in the message box of the channel that was used last, before what is half written there. Nothing is sent.
+fn App.draft_agent(mut a: App, text: str) {
+    a.go_agent()
+    a.tend()
+    if a.last_channel() is .Some(id) && a.chat_ix(id) is .Some(c) && !a.chats[c].draft.text.contains(text.trim()) { a.give_back(c, [text.clone()]) }
 }
 /// What a message to a thread goes to Core as.
 fn App.send_as(a: App, thread: str) -> str { if a.is_channel(thread) { "channel.send" } else { "thread.send" } }

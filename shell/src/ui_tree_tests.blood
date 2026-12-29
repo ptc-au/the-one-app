@@ -326,3 +326,44 @@ test "a field in a row takes the width that is left, and a switch stays beside i
     // The words of the field start near its left side, and the button is right after it.
     assert add.x - field.x > TREE_FIELD_W * 1.5 && done.w < 200.0 && done.x < add.x
 }
+
+const TABS_SCREEN: str = "{\"Col\":{\"children\":[{\"type\":\"tabs\",\"id\":\"which\",\"selected\":\"open\",\"items\":[{\"id\":\"open\",\"label\":\"Open claims\"},{\"id\":\"paid\",\"label\":\"Paid\"},{\"id\":\"all\",\"label\":\"All of them\"}]}]}}"
+
+test "tabs are drawn as one control with the selected one filled, inside its room" {
+    let (a, _) = drawn_app()
+    for text in [TABS_SCREEN.clone(), TABS_SCREEN.replace("{\"type\":\"tabs\",", "{\"Tabs\":{").replace("]}]}}", "]}}]}}")] {
+        a.blood[0].tree = .Some(std.json.Value.parse(text)?)
+        for w in [1440.0f32, 620.0, 300.0] {
+            a.w = w
+            a.tend()
+            let spots: Vec<ui.Rect> = []
+            for word in ["Open claims", "Paid", "All of them"] {
+                let .Some(id) = named(a, word) else { assert false; return }
+                spots.push(place_of(a, id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+            }
+            assert spots.all({ r => r.w > 0.0 && r.h == TABS_H - TABS_PAD * 2.0 && r.y == spots[0].y })
+            assert spots[0].x + spots[0].w <= spots[1].x && spots[1].x + spots[1].w <= spots[2].x
+            assert spots[2].x + spots[2].w <= a.stage().x + a.stage().w
+        }
+    }
+}
+
+test "a click on a tab tells the app which one" {
+    for (label, id) in [("Paid", "paid"), ("All of them", "all")] {
+        let (a, _) = drawn_app()
+        a.blood[0].tree = .Some(std.json.Value.parse(TABS_SCREEN)?)
+        a.tend()
+        let .Some(tab) = named(a, label) else { assert false; return }
+        provide { ui.WindowHost } { host_press(mut a, tab) }
+        let asks = screen_asks(mut a)
+        assert asks.len() == 1 && asks[0].0 == "ui_on" && asks[0].1.body.contains("\"kind\":\"Press\"") && asks[0].1.body.contains("\"id\":\"$id\"")
+    }
+}
+
+test "tabs without items draw nothing and don't take the Shell down" {
+    let (a, _) = drawn_app()
+    for text in ["{\"type\":\"tabs\"}", "{\"type\":\"tabs\",\"id\":\"x\",\"selected\":\"\",\"items\":[]}", "{\"Tabs\":{\"items\":7}}"] {
+        a.blood[0].tree = .Some(std.json.Value.parse(text)?)
+        assert !outline_of(a).is_empty()
+    }
+}

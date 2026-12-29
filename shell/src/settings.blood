@@ -157,22 +157,33 @@ fn plugin_list(a: App, mut v: ui.View<Msg>, w: f32) {
             }
             } }
         }
-        if a.feeds.core.is_empty() { return }
-        v.spacer("g", px(1.0), px(10.0))
-        let open = a.feeds.core_open
-        press(mut v, "core", "Core Plugins", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, open, .Some(.ShowCore { on: !open })) { mut v =>
-            icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE)
-            say(mut v, "t", "Core Plugins (${a.feeds.core.len()})", T2, 13.0, SANS_MEDIUM)
+        if a.feeds.plugins.is_empty() && a.feeds.has(PLUGINS) && a.feeds.problem(PLUGINS).is_empty() { v.row("none", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "No Plugins yet", T2) } }
+        v.col("add", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 14.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+            if a.world.is_owner { button(mut v, "b", ADD_PLUGIN, .Plain, .DraftAgent { text: PLUGIN_WISH }) } else { prose(mut v, "t", "Only the owner of this network can add a Plugin.", inner - 16.0, 12.0, SANS, T2) }
         }
-        if open { for c in a.feeds.core {
-            let at = a.feeds.core_at == c.id
-            press(mut v, "core-${c.id}", c.name, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 } }, at, .Some(.OpenCore { id: c.id.clone() })) { mut v => line(mut v, "n", c.name, inner - 36.0, if at { T1 } else { T2 }) }
-            if at { v.col("about-${c.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 28.0, top: 2.0, right: 8.0, bottom: 8.0 } }) { mut v =>
-                prose(mut v, "t", c.about, inner - 36.0, 12.0, SANS, T2)
-                for i in 0..c.paths.len() { prose(mut v, "p-$i", c.paths[i], inner - 36.0, 11.0, MONO, EDGE) }
-            } }
-        } }
+        core_list(a, mut v, inner)
     }
+}
+const ADD_PLUGIN: str = "Ask Agent to add a Plugin"
+/// How the message to the Agent starts. The person says what the Plugin is for.
+const PLUGIN_WISH: str = "Add a Plugin to this network that "
+/// The Core Plugins, which fold open.
+fn core_list(a: App, mut v: ui.View<Msg>, inner: f32) {
+    if a.feeds.core.is_empty() { return }
+    v.spacer("g", px(1.0), px(10.0))
+    let open = a.feeds.core_open
+    press(mut v, "core", "Core Plugins", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, open, .Some(.ShowCore { on: !open })) { mut v =>
+        icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE)
+        say(mut v, "t", "Core Plugins (${a.feeds.core.len()})", T2, 13.0, SANS_MEDIUM)
+    }
+    if open { for c in a.feeds.core {
+        let at = a.feeds.core_at == c.id
+        press(mut v, "core-${c.id}", c.name, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 } }, at, .Some(.OpenCore { id: c.id.clone() })) { mut v => line(mut v, "n", c.name, inner - 36.0, if at { T1 } else { T2 }) }
+        if at { v.col("about-${c.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 28.0, top: 2.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+            prose(mut v, "t", c.about, inner - 36.0, 12.0, SANS, T2)
+            for i in 0..c.paths.len() { prose(mut v, "p-$i", c.paths[i], inner - 36.0, 11.0, MONO, EDGE) }
+        } }
+    } }
 }
 /// What is to know about a Plugin before anything else, and nothing when it is well.
 fn plugin_state(p: Plugin) -> (str, u32) {
@@ -194,9 +205,10 @@ fn plugin_page(a: App, mut v: ui.View<Msg>, p: Plugin, group: u64, room: f32, ha
         }
         v.row("about", ui.Box { w: .Fill, h: px(18.0), gap: 7.0, align: .Center }) { mut v =>
             icon(mut v, a, "b", "git-branch", 16.0, T2)
-            let signed = match p.pin { "update_ready" => "Update ready", "unsigned" => "Not signed", _ => if p.signed_by == "core" { "Signed by Core" } else { "Signed by a device" } }
+            let signed = if p.pin == "unsigned" { "Not signed" } else { if p.signed_by == "core" { "Signed by Core" } else { "Signed by a device" } }
             line(mut v, "t", "${p.branch} · ${short_sha(p.commit)} · $signed · ${p.group}${if p.read_only { ", read only" } else { "" }}", w - 23.0, T2, 12.5)
         }
+        if p.pin == "update_ready" { update_row(a, mut v, p, w) }
         for i in 0..p.faults.len() { prose(mut v, "fault-$i", "${p.faults[i].path}: ${p.faults[i].error}", w, 12.5, SANS, BAD) }
         v.col("pulls", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             heading(mut v, "pr", "Pull requests")
@@ -219,6 +231,20 @@ fn plugin_page(a: App, mut v: ui.View<Msg>, p: Plugin, group: u64, room: f32, ha
     } }
 }
 
+/// The newest commit of the branch that a Plugin runs from, when that isn't the one that runs. Core previews a branch by its name.
+fn update_row(a: App, mut v: ui.View<Msg>, p: Plugin, w: f32) {
+    let plug = a.feeds.plug
+    let label = if plug.busy == PREVIEW && plug.branch == p.branch { "Opening" } else { "Preview update" }
+    sheet(mut v, "update") { mut v => v.row("in", ui.Box { w: .Fill, h: px(56.0), gap: 8.0, align: .Center, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        let room = std.num.max(w - (if a.world.is_owner { button_w(mut v, label) } else { 0.0 }) - 8.0 - SHEET_PAD - 14.0, 60.0)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            line(mut v, "n", "Update ready", room, T1, 13.0, SANS_MEDIUM)
+            line(mut v, "b", if a.world.is_owner { "${p.branch} has a newer version than ${short_sha(p.commit)}" } else { "Only the owner of this network can preview it" }, room, T2, 12.0)
+        }
+        if a.world.is_owner { if plug.busy.is_empty() { button(mut v, "preview", label, .Plain, .PreviewPlugin { branch: p.branch.clone() }) } else { dim_button(mut v, "preview", label) } }
+    } }
+}
+
 /// What a button of a pull request says that has to wait for its preview.
 const PREVIEW_FIRST: str = "Preview it first"
 /// A pull request, and what to do with it.
@@ -236,11 +262,8 @@ fn pull_row(a: App, mut v: ui.View<Msg>, x: Pull, w: f32) {
         if plug.busy.is_empty() { button(mut v, "preview", look, .Plain, .PreviewPlugin { branch: x.branch.clone() }) } else { dim_button(mut v, "preview", look) }
         // Only what was looked at can be merged.
         let seen = on && plug.look is .Some(_)
-        if seen && plug.busy.is_empty() { merge_button(mut v, merge) } else { dim_button(mut v, "merge", merge, if seen || !plug.busy.is_empty() { .None } else { .Some((PREVIEW_FIRST.clone(), a.tip == PREVIEW_FIRST)) }) }
+        if seen && plug.busy.is_empty() { button(mut v, "merge", merge, .Main, .MergePlugin) } else { dim_button(mut v, "merge", merge, if seen || !plug.busy.is_empty() { .None } else { .Some((PREVIEW_FIRST.clone(), a.tip == PREVIEW_FIRST)) }) }
     }
-}
-fn merge_button(mut v: ui.View<Msg>, label: str) {
-    press(mut v, "merge", label, ui.Style { radius: 8.0, bg: .Some(tone(0x238636)), hover_bg: .Some(tone(0x2ea043)) }, ui.Box { w: .Hug, h: px(30.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, false, .Some(.MergePlugin)) { mut v => say(mut v, "t", label, WHITE, 13.0, SANS_MEDIUM) }
 }
 
 /// The Home of the Group with the branch in it. Nothing in here runs.
@@ -253,7 +276,7 @@ fn preview_card(a: App, mut v: ui.View<Msg>, p: Plugin, look: Previewed, group: 
             line(mut v, "n", "${p.group} · ${short_sha(look.commit)}", room - 190.0 - tag_w(mut v, "Preview"), T2, 12.5)
             v.space()
             let repo = a.branch_repo(a.feeds.plug.branch)
-            if !repo.is_empty() { quiet(mut v, "changes", "Changes", .PlugChanges) } else if p.host == "github" { quiet(mut v, "changes", "Changes on GitHub", .OpenLink { url: "https://github.com/${p.path()}/compare/${ref_part(p.branch)}...${ref_part(a.feeds.plug.branch)}" }) }
+            if !repo.is_empty() { quiet(mut v, "changes", "Changes", .PlugChanges) } else if p.host == "github" { quiet(mut v, "changes", "Changes on GitHub", .OpenLink { url: "https://github.com/${p.path()}/compare/${if p.branch == a.feeds.plug.branch { look.base.clone() } else { ref_part(p.branch) }}...${if p.branch == a.feeds.plug.branch { look.commit.clone() } else { ref_part(a.feeds.plug.branch) }}" }) }
             icon_button(mut v, a, "x", "x", "Close preview", false, .ClosePreview, 26.0, 12.0)
         }
         for i in 0..look.home.faults.len() { let f = look.home.faults[i]; if f.owner == p.owner && f.repo == p.repo { prose(mut v, "fault-$i", "${f.path}: ${f.error}", room, 12.5, SANS, BAD) } }
@@ -337,7 +360,7 @@ fn account_part(a: App, mut v: ui.View<Msg>, w: f32) {
         }
         for s in a.feeds.secrets { if s.kind == "session" { sheet_line(mut v, n); n += 1; secret_row(a, mut v, s, w) } }
     }
-    if !a.google.problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SHEET_PAD, 8.0) }) { mut v => prose(mut v, "t", a.google.problem, w - SHEET_PAD * 2.0, 12.5, SANS, BAD) } } else if a.google.waits { v.row("waits", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(SHEET_PAD, 0.0) }) { mut v => say(mut v, "t", "Finish signing in in Chrome.", T2) } }
+    if !a.google.problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SHEET_PAD, 8.0) }) { mut v => prose(mut v, "t", a.google.problem, w - SHEET_PAD * 2.0, 12.5, SANS, BAD) } } else if a.google.waits { v.row("waits", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(SHEET_PAD, 0.0) }) { mut v => say(mut v, "t", "Finish signing in with Chrome.", T2) } }
     heading(mut v, "h2", "Secrets")
     let rest = [s.clone() for s in a.feeds.secrets if s.kind == "secret" && !s.is_google_client()]
     sheet(mut v, "secrets") { mut v =>
@@ -364,7 +387,6 @@ fn google_row(a: App, mut v: ui.View<Msg>, thing: str, on: bool, email: str, kep
         if can_revoke && kept is .Some(s) { quiet(mut v, "revoke", "Revoke", .Forget { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
     }
     if open { v.col("client-$thing", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: SHEET_PAD, top: 2.0, right: SHEET_PAD, bottom: SHEET_PAD } }) { mut v =>
-        prose(mut v, "t", "Add a Google OAuth client from Google Cloud Console.", w - SHEET_PAD * 2.0, 13.0, SANS, T2)
         google_fields(a, mut v, thing, a.google_back(thing), w - SHEET_PAD * 2.0)
     } }
 }
@@ -385,9 +407,11 @@ fn secret_row(a: App, mut v: ui.View<Msg>, s: Secret, w: f32) {
         if can_revoke { quiet(mut v, "revoke", "Revoke", .Forget { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
     }
 }
+/// The dot of what isn't set up. It has to be seen on a card.
+const OFF_DOT: u32 = 0x71717a
 fn account_row(mut v: ui.View<Msg>, a: App, key: str, name: str, about: str, on: bool, end: f32, w: f32, ends: |mut ui.View<Msg>| -> ()) {
     let row = v.open_row(key, ui.Box { w: .Fill, h: px(54.0), gap: 6.0, align: .Center, pad: ui.Insets { left: SHEET_PAD, top: 0.0, right: 12.0, bottom: 0.0 } })
-    dot(mut v, "on", if on { GOOD } else { FILL3 })
+    dot(mut v, "on", if on { GOOD } else { OFF_DOT })
     v.spacer("g", px(4.0), px(1.0))
     v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
         let room = std.num.max(w - SHEET_PAD - 44.0 - end, 40.0)

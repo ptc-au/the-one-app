@@ -1,7 +1,7 @@
 /// The menus: of a pane, a tab, a channel, an app and a Thing, and the pickers for a thread's agent.
 namespace one.shell
 
-/// One row of a menu. A `bad` one takes something away: it is red, under a line of its own. A row without a `msg` is a heading, or can't be used, and then `note` says why.
+/// One row of a menu. A `bad` one takes something away: it is red. A row without a `msg` is a heading, or can't be used, and then `note` says why.
 pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, mark: Option<Mark> = .None, msg: Option<Msg> = .None
     /// How far in it is, below the rows that it belongs to.
     depth: u64 = 0
@@ -25,7 +25,8 @@ fn act(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), msg
 /// A row with a mark before its name.
 fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.clone()), ..c } }
 
-fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, msg: .Some(move msg) } }
+/// A row that takes something away, under a line.
+fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, cut: true, msg: .Some(move msg) } }
 
 /// Whether a menu starts with a field to find something in it.
 pub fn MenuKind.finds(k: MenuKind) -> bool { k == .Model || k == .Branch }
@@ -57,7 +58,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("Open in split", .OpenBeside { id: m.thread.clone() }))
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
-                if a.is_channel(m.thread) { out.push(act("Start fresh", .StartFresh { thread: m.thread.clone() })) }
+                if a.can_start_fresh(m.thread) { out.push(act("Start fresh", .StartFresh { thread: m.thread.clone() })) }
                 out.push(act("Share", .Share { target: m.thread.clone() }))
             }
             if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) {
@@ -138,7 +139,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             }
             if t.view is .Chat { thread } && a.is_channel(thread) {
                 out.push(Choice { label: "Activity", on: a.feeds.activity == thread, msg: .Some(.Activity { thread: thread.clone(), on: a.feeds.activity != thread }) })
-                if a.may_change(thread) { out.push(act("Start fresh", .StartFresh { thread: thread.clone() })) }
+                if a.can_start_fresh(thread) { out.push(act("Start fresh", .StartFresh { thread: thread.clone() })) }
             }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Rename", .Rename { thread: thread.clone() })) }
             let machine = t.view is .Unit { thing } && a.world.thing_ix(thing) is .Some(i) && a.world.things[i].kind == DEVICE
@@ -267,9 +268,9 @@ fn best_first(hits: Vec<(u64, Choice)>, mut out: Vec<Choice>) {
     while best > 0 { for h in hits { if h.0 == best { out.push(h.1.clone()) } }; best -= 1 }
 }
 
-/// The line above a row that takes something away, or starts something else.
+/// The line above a row where something else starts.
 const CUT_H: f32 = 9.0
-fn choice_h(x: Choice) -> f32 { (if x.bad || x.cut { CUT_H } else { 0.0 }) + row_h(x) }
+fn choice_h(x: Choice) -> f32 { (if x.cut { CUT_H } else { 0.0 }) + row_h(x) }
 fn row_h(x: Choice) -> f32 { if x.head { if x.mark is .Some(_) { MENU_ROW } else { 24.0 } } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
 
 /// What stays free between a menu and the edge of the window.
@@ -360,7 +361,7 @@ fn draw_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
     }
     if !c.star.is_empty() { star_choice(a, mut v, c, w, at); return }
     if c.head { v.row("head", ui.Box { w: .Fill, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", c.label, T2, 11.5, SANS_MEDIUM) }; return }
-    if c.bad || c.cut { v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") } }
+    if c.cut { v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => v.rect("l", ui.Box { style: v.style(ui.Style { bg: .Some(tone(FILL3)) }), w: .Fill, h: px(1.0) }) } }
     let inset = c.depth.to_f32() * FOLDER_IN
     let ink = if c.msg is .None && !c.on { EDGE } else if c.bad { BAD } else { T1 }
     press(mut v, "row", "${c.label}${if c.waits { ", needs you" } else { "" }}", ui.Style { radius: 7.0, bg: if at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(row_h(c)), gap: 9.0, align: .Center, pad: ui.Insets { left: 10.0 + inset, top: 0.0, right: 10.0, bottom: 0.0 } }, c.on, c.msg.clone()) { mut v =>

@@ -72,7 +72,7 @@ test "a snapshot says how far a Google account is, and an older one says nothing
 test "a Google account without a client asks for one, saves it and goes on to sign in" {
     let a = google_app(.Some(OAuth { configured: false, connected: false, redirect_uri: BACK }))
     let said = outline_of(a)
-    assert said.contains("Add a Google OAuth client from Google Cloud Console to connect your account.") && said.contains("Redirect URI") && said.contains(BACK) && said.contains(GOOGLE_SAVE)
+    assert said.contains("Create an OAuth client of type \"Web application\"") && said.contains(CONSOLE) && said.contains("Redirect URI") && said.contains(BACK) && said.contains(GOOGLE_SAVE)
     provide { ui.WindowHost } { host_press(mut a, google_in(a).child("uri").child("row").child("copy")) }
     assert a.todo.len() == 1 && a.todo[0] is .CopyText { text } && text == BACK
     a.todo = []

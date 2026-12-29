@@ -1498,7 +1498,7 @@ try:
         was = on(page())
         open_menu(*TASKS)
         shot("home-app-menu")
-        key("Up", "Up", "Return")  # Move forward
+        key("Up", "Up", "Up", "Return")  # Move forward, before both ways to remove it
         want = list(was)
         want.remove("one/tasks")
         want.insert(want.index("one/automations") + 1, "one/tasks")
@@ -1543,7 +1543,7 @@ try:
         away()
         shot("library")
         n = len(on(page())) + len(on(page(index=1)))
-        click(671, 420)  # Add, after the first widget, which asks for a size
+        click(671, 543)  # Add, after the only widget that isn't on Home, which asks for a size
         shot("library-add")
         key("Down", "Return")
         check("a widget comes from the App Library", until(lambda: len(edits) == 5, 3) and edits[4][1] in ("SetPage", "AddPage"), edits[4:])
@@ -1687,12 +1687,12 @@ try:
         changes = lambda: [a for a in asks if a[0] != "GET" and not a[1].endswith("/call")]
         section(0)
         time.sleep(1)
-        click(300, 542)
+        click(300, 594)
         time.sleep(.5)
         away()
         shot("core-plugins")
-        check("Core Plugins fold open", bool(find((160, 160, 160), 236, 570, 80, 40, 60)))
-        click(300, 542)
+        check("Core Plugins fold open", bool(find((160, 160, 160), 236, 622, 80, 40, 60)))
+        click(300, 594)
 
         # A pull request: how Home looks with it, beside what it changed, and then it goes in.
         click(283, 340)
@@ -1758,13 +1758,13 @@ try:
         click(1125, 113)
         away()
         shot("accounts-google")
-        click(717, 268)
+        click(717, 286)
         type_text("client-1")
-        click(717, 330)
+        click(717, 349)
         type_text("hush")
         away()
         shot("accounts-google-filled")
-        click(590, 372)
+        click(590, 390)
         check("the client of Google goes to Core from Accounts", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
         check("and then Chrome opens to sign in", until(lambda: opened()[1:] == ["https://accounts.example.com/signin"], 4), opened())
         time.sleep(1)
@@ -3000,12 +3000,12 @@ try:
         check("and so does the one for Google", is_open("google", 4), (at, sent("widget.action")))
         # The client of Google, and then the sign-in in a browser.
         away(); shot("setup-google")
-        click(717, 248)
+        click(717, 266)
         type_text("client-1")
-        click(717, 311)
+        click(717, 329)
         type_text("hush")
         away(); shot("setup-google-filled")
-        click(507, 353)
+        click(507, 370)
         check("the client goes to Core", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
         check("and the browser opens to sign in", until(lambda: opened() == ["https://accounts.example.com/signin"], 4), opened())
         time.sleep(3)

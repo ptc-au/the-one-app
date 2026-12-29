@@ -212,7 +212,7 @@ test "a model says which one it is, and an effort says that it is one" {
     a.settle()
     assert a.agent_label(a.world.threads[i]) == "Claude Code · Opus 5.6"
     let words = outline_of(a)
-    assert words.contains("Opus 5.6") && words.contains("Effort") && !words.contains("Default")
+    assert words.contains("Opus 5.6") && words.contains("Default") && !words.contains("Default (")
 }
 
 test "nothing allows a command while some of its lines don't show" {

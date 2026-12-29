@@ -243,7 +243,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
             v.rect("back", ui.Box { style: st, w: .Fill, h: .Fill })
             v.row("i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.0, top: 15.0, right: 0.0, bottom: 0.0 } }) { mut v => icon(mut v, a, "w", "globe-simple", 16.0, BLUE) }
             draw_lines(mut v, a, b, top, bottom, pick, hits)
-            if is_web(url) { v.row("end", ui.Box { w: .Fill, h: .Fill, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(10.0, if below { 8.0 } else { 0.0 }) }) { mut v => press(mut v, "open", "Open $site in Chrome", ui.Style { radius: 8.0, bg: .Some(tone(BLUE)), hover_bg: .Some(mix(BLUE, 0.88, WHITE)) }, ui.Box { w: px(text_w(mut v, "Open Chrome", 13.0, SANS_MEDIUM) + 24.0), h: px(30.0), align: .Center, justify: .Center }, false, .Some(.SignInAt { url: url.clone() })) { mut v => say(mut v, "t", "Open Chrome", INK, 13.0, SANS_MEDIUM) } } }
+            if is_web(url) { v.row("end", ui.Box { w: .Fill, h: .Fill, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(10.0, if below { 8.0 } else { 0.0 }) }) { mut v => press(mut v, "open", "Open $site in Chrome", ui.Style { radius: 8.0, bg: .Some(tone(T1)), hover_bg: .Some(tone(WHITE)) }, ui.Box { w: px(text_w(mut v, "Open Chrome", 13.0, SANS_MEDIUM) + 24.0), h: px(30.0), align: .Center, justify: .Center }, false, .Some(.SignInAt { url: url.clone() })) { mut v => say(mut v, "t", "Open Chrome", INK, 13.0, SANS_MEDIUM) } } }
         }
         .Queued { i } => draw_queued(mut v, a, s, i, b.w, found)
         .Helper { i } => draw_helper(mut v, a, s, i, b.w)
@@ -828,11 +828,11 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
         v.row("tools", ui.Box { w: .Fill, h: px(32.0), gap: PICK_GAP, align: .Center }) { mut v =>
             let running = a.can_stop(s)
             let (mode_name, _) = mode_mark(s.mode)
-            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Effort" } else { effort_label(s.effort) }
+            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Default" } else { effort_label(s.effort) }
             // Its mark says which agent it is.
             let parts = a.agent_label(s).split(" · ")
             let model = parts[parts.len() - 1].clone()
-            let folder = if s.cwd.is_empty() { "Folder" } else { folder_label(s.cwd) }
+            let folder = if s.cwd.is_empty() { "No folder" } else { folder_label(s.cwd) }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
             let device = if online > 1 && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
