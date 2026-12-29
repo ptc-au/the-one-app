@@ -76,7 +76,7 @@ priv fn shape_of(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoEr
 }
 
 /// The one text a query gives, from the database at `path`.
-priv fn text_in(path: str, sql: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn sql_text_in(path: str, sql: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     first_text(mut db, sql)?
@@ -118,8 +118,8 @@ test "a backup of a running server restores all of it, over changed data and aft
             let _ = live.query("PRAGMA journal_mode = WAL")?
             let _ = live.exec("CREATE TABLE notes(text TEXT)")?
             let _ = live.exec("INSERT INTO notes VALUES('first')")?
-            users = text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")?
-            passkeys = text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")?
+            users = sql_text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")?
+            passkeys = sql_text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")?
             assert !users.is_empty() && std.sys.Fs.exists("${notes}-wal")?
 
             // Both while the server and the Plugin have their databases open.
@@ -131,7 +131,7 @@ test "a backup of a running server restores all of it, over changed data and aft
             }
             assert !m.files.any({ f => f.path.ends_with("-wal") || f.path.ends_with("-shm") || f.path == SERVER_LOCK })
             // Nothing half-made stays, and nothing changed in the data.
-            assert !std.sys.Fs.list(root)?.any({ e => e.name.contains(".unfinished") }) && text_in(notes, "SELECT text FROM notes")? == "first"
+            assert !std.sys.Fs.list(root)?.any({ e => e.name.contains(".unfinished") }) && sql_text_in(notes, "SELECT text FROM notes")? == "first"
 
             // Not while the server has its database open, not even with `--force`.
             assert why_not(copy, data, true).contains("stop it first")
@@ -149,24 +149,24 @@ test "a backup of a running server restores all of it, over changed data and aft
 
         restore_from(copy, data, true)?
         assert shape_of(data)? == files
-        assert text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users && text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")? == passkeys
-        assert text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
+        assert sql_text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users && sql_text_in("${data}/server.sqlite", "SELECT CAST(count(*) AS TEXT) FROM passkeys")? == passkeys
+        assert sql_text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
         for name in ["pin.key", "vault.key", "server.key", "owner.token", "one.sqlite", "server.sqlite"] { assert mode_of("${data}/${name}")? == 0o600 }
         sh(root, "git -C data/repos/ptc/app.git fsck --strict && test \"$(git -C data/repos/ptc/app.git show main:a.txt)\" = hello")?
         // The old data is still there, and so are older backups.
         let kept = [e.name.clone() for e in std.sys.Fs.list("${data}/backups")? if e.name.starts_with("pre-restore-")]
         assert kept.len() == 1 && std.sys.Fs.read_text("${data}/backups/${kept[0]}/pin.key")? == "other\n" && std.sys.Fs.read_text("${data}/backups/older/a")? == "kept\n"
-        assert text_in("${data}/backups/${kept[0]}/plugin-data/notes/data.sqlite", "SELECT group_concat(text) FROM notes")? == "first,second"
+        assert sql_text_in("${data}/backups/${kept[0]}/plugin-data/notes/data.sqlite", "SELECT group_concat(text) FROM notes")? == "first,second"
         assert !std.sys.Fs.list("${data}/backups")?.any({ e => e.name.starts_with("restoring-") })
 
         // Everything is gone. Then a server starts on what came back, for the same people.
         sh(root, "rm -rf data")?
         restore_from(copy, data, false)?
-        assert shape_of(data)? == files && mode_of(data)? == 0o700 && text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
+        assert shape_of(data)? == files && mode_of(data)? == 0o700 && sql_text_in(notes, "SELECT group_concat(text) FROM notes")? == "first"
         sh(root, "rm -r plugins things")?
         let again = start_server(root)?
         defer one.core.server.AppServer.close(move again)
-        assert text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users
+        assert sql_text_in("${data}/one.sqlite", "SELECT group_concat(id) FROM users")? == users
     }
 }
 
