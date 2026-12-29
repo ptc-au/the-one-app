@@ -1,0 +1,115 @@
+/// A small server that is made up, for `--demo`. It answers in the same shapes as Core, and keeps nothing.
+namespace one.ios_preview
+
+const DEMO_SNAPSHOT: str = r#"{"user":{"id":"u1","name":"Sam","is_owner":true},"connect_hint":"one device --server https://one.example.com",
+"workspaces":[{"id":"w1","name":"Work","parent":""},{"id":"w2","name":"Family","parent":""}],
+"devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
+ {"id":"mac","name":"MacBook Air","os":"macos","online":false,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"},
+ {"id":"phone","name":"Sam's iPhone","os":"ios","online":true,"fingerprint":"AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111"}],
+"things":[{"id":"linux","type":"device","name":"Linux Box","os":"linux","arch":"x86_64","online":true,"drivers":["claude-code","codex"],"folders":["/srv/code"]}],
+"grants":[{"id":"mac","device":"mac","subject":"Sam","scope":"enroll","status":"pending"},{"id":"linux","device":"linux","subject":"Sam","scope":"enroll","status":"active"}],
+"catalog":[{"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"modes":["full-access","approval-required"],"default_model":"claude-opus-5-6","models":[{"id":"claude-opus-5-6","title":"Claude Opus 5.6","efforts":["low","high","max"]},{"id":"claude-sonnet-5-6","title":"Claude Sonnet 5.6","efforts":["low","high"]}]},
+ {"device":"linux","driver":"codex","title":"Codex","ready":true,"modes":["full-access"],"models":[{"id":"gpt-5.6","title":"GPT-5.6","efforts":["medium","xhigh"]}]}],
+"threads":[{"id":"general","mode":"full-access"},{"id":"claims","mode":"approval-required"}]}"#
+
+const DEMO_HOME: str = r#"{"groups":[{"name":"You","owner":"sam","repo":"personal","path":"home.blood","read_only":false},{"name":"Family","owner":"sam","repo":"family","path":"home.blood","read_only":false},{"name":"Work","owner":"work","repo":"home","path":"home.blood","read_only":true}],
+"dock":[{"kind":"app","id":"work/claims","group":"You","from_group":"Work","name":"Claims","icon":"receipt","size":"","url":"","available":true},{"kind":"app","id":"one/tasks","group":"You","from_group":"You","name":"Tasks","icon":"checklist","size":"","url":"","available":true}],
+"pages":[{"group":"You","index":0,"title":"Today","items":[
+  {"kind":"widget","id":"one/google:calendar","group":"You","from_group":"You","name":"Up next","icon":"","size":"small","url":"","available":true},
+  {"kind":"widget","id":"one/google:unread","group":"You","from_group":"You","name":"Unread mail","icon":"","size":"small","url":"","available":true},
+  {"kind":"widget","id":"one/tasks:today","group":"You","from_group":"You","name":"Today","icon":"","size":"medium","url":"","available":true},
+  {"kind":"app","id":"one/google:mail","group":"You","from_group":"You","name":"Mail","icon":"envelope","size":"","url":"","available":true},
+  {"kind":"app","id":"one/google:calendar","group":"You","from_group":"You","name":"Calendar","icon":"calendar","size":"","url":"","available":true},
+  {"kind":"app","id":"work/site","group":"You","from_group":"Work","name":"Staff site","icon":"","size":"","url":"https://staff.example.com/","available":true},
+  {"kind":"app","id":"one/cloudflare","group":"You","from_group":"You","name":"Cloudflare","icon":"cloud","size":"","url":"","available":true}]},
+ {"group":"You","index":1,"title":"","items":[{"kind":"app","id":"one/cloudflare","group":"You","from_group":"You","name":"Cloudflare","icon":"cloud","size":"","url":"","available":true}]},
+ {"group":"Family","index":0,"title":"","items":[{"kind":"app","id":"sam/meals","group":"Family","from_group":"Family","name":"Meals","icon":"house","size":"","url":"","available":true}]},
+ {"group":"Work","index":0,"title":"","items":[{"kind":"app","id":"work/claims","group":"Work","from_group":"Work","name":"Claims","icon":"receipt","size":"","url":"","available":true}]}],
+"app_library":[{"kind":"app","id":"work/claims","group":"","from_group":"Work","name":"Claims","icon":"receipt","size":"","url":"","available":true},{"kind":"app","id":"one/tasks","group":"","from_group":"You","name":"Tasks","icon":"checklist","size":"","url":"","available":true},{"kind":"app","id":"one/google:mail","group":"","from_group":"You","name":"Mail","icon":"envelope","size":"","url":"","available":true},{"kind":"app","id":"one/google:calendar","group":"","from_group":"You","name":"Calendar","icon":"calendar","size":"","url":"","available":true},{"kind":"app","id":"work/site","group":"","from_group":"Work","name":"Staff site","icon":"","size":"","url":"https://staff.example.com/","available":true},{"kind":"app","id":"one/cloudflare","group":"","from_group":"You","name":"Cloudflare","icon":"cloud","size":"","url":"","available":true},{"kind":"app","id":"sam/meals","group":"","from_group":"Family","name":"Meals","icon":"house","size":"","url":"","available":true}],
+"widgets":[{"id":"one/tasks:today","group":"You","name":"Today","sizes":["medium","large"],"refresh_seconds":60},{"id":"one/google:calendar","group":"You","name":"Up next","sizes":["small","medium"],"refresh_seconds":300},{"id":"one/google:unread","group":"You","name":"Unread mail","sizes":["small"],"refresh_seconds":300}],
+"faults":[],"revision":"r1"}"#
+
+const DEMO_CHANNELS: str = r#"{"channels":[
+ {"id":"general","name":"general","provider":"claude-code","model":"claude-opus-5-6","effort":"high","device":"linux","workspace":"w0","parent_channel_id":"","status":"idle","status_items":[],"created_at":1766660000000,"updated_at":1766664900000},
+ {"id":"website","name":"website","provider":"codex","model":"gpt-5.6","effort":"","device":"linux","workspace":"w0","parent_channel_id":"","status":"idle","status_items":[],"created_at":1766660000000,"updated_at":1766664800000},
+ {"id":"claims","name":"claims","provider":"claude-code","model":"","effort":"","device":"linux","workspace":"w1","parent_channel_id":"","status":"idle","status_items":[],"created_at":1766660000000,"updated_at":1766664700000}]}"#
+
+const DEMO_MESSAGES: str = r#"[
+ {"id":"m1","role":"user","body":"Book the hall for Friday","meta":{},"created_at":1766664000000},
+ {"id":"m2","role":"post","body":"Booked **Hall B** from 6 to 9.","meta":{},"created_at":1766664100000},
+ {"id":"m3","role":"action","body":"Added the booking to your calendar","meta":{"action_id":"a1"},"created_at":1766664110000,"action":{"id":"a1","undo_kind":"mcp","undone":false}},
+ {"id":"m4","role":"action","body":"Sent the invite to 12 people","meta":{"action_id":"a2"},"created_at":1766664120000,"action":{"id":"a2","undo_kind":"none","undone":false}}]"#
+
+const DEMO_GROUPS: str = r#"{"groups":[
+ {"id":"g1","name":"You","read_only":false,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"}],"plugins":[]},
+ {"id":"g2","name":"Work","read_only":true,"has_home":true,"members":[{"user_id":"u1","name":"Sam","email":"sam@example.com","role":"admin"},{"user_id":"u2","name":"Priya","email":"priya@example.com","role":"member"}],"plugins":[{"group":"Work","owner":"work","repo":"claims","name":"Claims","icon":"receipt","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"3333333cccc","pin":"update_ready","signed_by":"","read_only":true,"has_home":false,"faults":[],"logs":[]}]}]}"#
+
+const DEMO_PLUGINS: str = r#"{"plugins":[],"problems":[],"git":[
+ {"group":"You","owner":"sam","repo":"personal","name":"Personal","icon":"house","host":"artifacts","branch":"main","commit":"1111111aaaa","running_commit":"1111111aaaa","pin":"signed","signed_by":"Sam","read_only":false,"has_home":true,"faults":[],"logs":[]},
+ {"group":"Work","owner":"work","repo":"claims","name":"Claims","icon":"receipt","host":"github","branch":"main","commit":"2222222bbbb","running_commit":"3333333cccc","pin":"update_ready","signed_by":"","read_only":true,"has_home":false,"faults":[],"logs":["ready"]}],
+"core":[{"id":"files","name":"Files","description":"Reads and writes files","paths":["core/files"]},{"id":"shell","name":"Shell","description":"","paths":[]}]}"#
+
+const DEMO_PULLS: str = r#"{"prs":[{"number":"12","branch":"new-home","base":"main","title":"Add Mail to Home","head_sha":"4444444dddd","status":"open"}]}"#
+
+const DEMO_TASKS: str = r#"{"type":"column","children":[{"type":"text","text":"3 due","style":"title"},
+ {"type":"row","children":[{"type":"button","title":"Done","action":"complete:1"},{"type":"row_item","title":"Send the invites","subtitle":"Today"}]},
+ {"type":"row","children":[{"type":"button","title":"Done","action":"complete:2"},{"type":"row_item","title":"Pay the deposit","subtitle":"Friday"}]}]}"#
+const DEMO_EVENTS: str = r#"{"type":"column","children":[{"type":"row_item","title":"Team standup","subtitle":"9:00 to 9:30"},{"type":"row_item","title":"Lunch with Priya","subtitle":"12:30"}]}"#
+const DEMO_UNREAD: str = r#"{"type":"column","children":[{"type":"text","text":"2 unread","style":"title"},{"type":"row_item","title":"Priya","subtitle":"Lunch on Friday?"}]}"#
+
+/// What is on the screen that every app has here: something to type in, choose, switch and pick. `got` is what was picked last.
+struct Claim { what: str = "", kind: str = "travel", card: bool = true, got: str = "" }
+fn claim_of(v: std.json.Value) -> Claim { Claim { what: one.shell_ios.text_at(v, "what"), kind: one.shell_ios.text_at(v, "kind"), card: one.shell_ios.flag_at(v, "card"), got: one.shell_ios.text_at(v, "got") } }
+fn Claim.state(c: Claim) -> str { "{\"what\":${one.shell_ios.quoted(c.what)},\"kind\":${one.shell_ios.quoted(c.kind)},\"card\":${c.card},\"got\":${one.shell_ios.quoted(c.got)}}" }
+fn Claim.screen(c: Claim) -> str {
+    let files = if c.got.is_empty() { "No receipts yet" } else { c.got.clone() }
+    let parts: Vec<str> = [
+        "{\"Text\":{\"text\":\"New claim\",\"size\":\"Title\"}}"
+        "{\"Input\":{\"id\":\"what\",\"value\":${one.shell_ios.quoted(c.what)},\"placeholder\":\"What was it for?\"}}"
+        "{\"Select\":{\"id\":\"kind\",\"label\":\"Category\",\"value\":${one.shell_ios.quoted(c.kind)},\"options\":[{\"value\":\"travel\",\"label\":\"Travel\"},{\"value\":\"meals\",\"label\":\"Meals\"},{\"value\":\"office\",\"label\":\"Office\"}]}}"
+        "{\"Toggle\":{\"id\":\"card\",\"label\":\"Paid with the work card\",\"on\":${c.card}}}"
+        "{\"Card\":{\"children\":[{\"Text\":{\"text\":${one.shell_ios.quoted(files)},\"tone\":\"Muted\"}},{\"FilePicker\":{\"id\":\"receipts\",\"label\":\"Add receipts\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Secondary\"}}]}}"
+        "{\"Button\":{\"id\":\"send\",\"label\":\"Submit\",\"kind\":\"Primary\"}}"
+    ]
+    "{\"Col\":{\"gap\":14,\"children\":[${std.text.join(parts, ",")}]}}"
+}
+
+fn demo_call(body: str) -> str {
+    let v = parsed(body)
+    let input = match v.get_first_view("input") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    match one.shell_ios.text_at(v, "method") {
+        "widget" => match one.shell_ios.text_at(v, "widget") { "one/tasks:today" => DEMO_TASKS.clone(), "one/google:calendar" => DEMO_EVENTS.clone(), _ => DEMO_UNREAD.clone() }
+        "ui_open" => Claim {}.state()
+        "ui_draw" => claim_of(input).screen()
+        "ui_on" => {
+            let c = match input.get_first_view("state") { .Some(x) => claim_of(x), .None => Claim {} }
+            if input.get_first_view("msg") is .Some(m) {
+                let text = one.shell_ios.text_at(m, "text")
+                match one.shell_ios.text_at(m, "id") { "what" if one.shell_ios.text_at(m, "kind") == "Input" => c.what = text, "kind" => c.kind = text, "card" => c.card = one.shell_ios.flag_at(m, "on"), "receipts" => c.got = text, _ => () }
+            }
+            "{\"state\":${c.state()},\"calls\":[]}"
+        }
+        _ => "{}"
+    }
+}
+
+pub fn demo_reply(method: str, path: str, body: str) -> (u64, str) {
+    let at = path.split("?")[0].clone()
+    if method != "GET" { return (200, if at.ends_with("/call") { "{\"result\":${demo_call(body)}}" } else if at == one.shell_ios.HOME || at == "/api/home/edit" { DEMO_HOME.clone() } else { "{\"ok\":true}" }) }
+    if at == one.shell_ios.SNAPSHOT { return (200, DEMO_SNAPSHOT.clone()) }
+    if at == one.shell_ios.HOME { return (200, DEMO_HOME.clone()) }
+    if at == one.shell_ios.CHANNELS { return (200, DEMO_CHANNELS.clone()) }
+    if at == one.shell_ios.GROUPS { return (200, DEMO_GROUPS.clone()) }
+    if at == one.shell_ios.PLUGINS { return (200, DEMO_PLUGINS.clone()) }
+    if at == one.shell_ios.SECRETS { return (200, "{\"secrets\":[]}") }
+    if at.ends_with("/prs") { return (200, DEMO_PULLS.clone()) }
+    if at.starts_with("${one.shell_ios.CHANNELS}/") {
+        let id = at[one.shell_ios.CHANNELS.len() + 1..at.len()].clone()
+        let all: Vec<std.json.Value> = one.shell_ios.each(parsed(DEMO_CHANNELS), "channels", { c => c.clone() })
+        if all.find({ c => one.shell_ios.text_at(c, "id") == id }) is .Some(c) {
+            let head = c.encode()
+            return (200, "${head[0..head.len() - 1]},\"messages\":${if id == "general" { DEMO_MESSAGES } else { "[]" }},\"has_earlier\":false,\"watches\":[],\"approvals\":[],\"questions\":[],\"secret\":null,\"waiting_for\":\"\"}")
+        }
+    }
+    (404, "{\"error\":\"There is no $at in the demo\"}")
+}

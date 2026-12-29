@@ -1,0 +1,305 @@
+/// What the phone asks of the server, and of this computer. Workers do that, so that nothing slow holds up a frame.
+namespace one.ios_preview
+
+/// A request of the phone, as `phone_take_action` writes it.
+pub struct Act { key: str, method: str, path: str, body: str, apart: bool }
+
+pub fn act_of(json: str) -> Option<Act> {
+    let v = std.json.Value.parse(json) ?? return .None
+    let path = one.shell_ios.text_at(v, "path")
+    if path.is_empty() { return .None }
+    let method = one.shell_ios.text_at(v, "method")
+    .Some(Act {
+        key: one.shell_ios.text_at(v, "key"), method: if method.is_empty() { "POST" } else { method }, path
+        body: match v.get_first_view("body") { .Some(b) => b.encode(), .None => "" }, apart: one.shell_ios.flag_at(v, "apart")
+    })
+}
+/// Whether this only asks an app something, which changes nothing of what is read.
+pub fn Act.is_call(a: Act) -> bool { a.path.ends_with("/call") }
+
+/// What the phone wants from the computer it runs on, as `phone_take_url` writes it. The numbers and names in it go back with the answer.
+pub enum Ask {
+    Menu { menu: Menu }
+    Confirm { alert: Alert }
+    Pick { pick: Pick }
+    Picture { n: i64, url: str, w: f32, h: f32 }
+    Unload { image: u64 }
+    File { url: str, name: str }
+    Copy { text: str }
+    Web { url: str }
+    Reread
+    Halt
+    /// A tap under the finger, which a computer can't give.
+    Bump
+    /// Something that only a phone does, and what to say about that.
+    Never { why: str }
+}
+pub struct Pick { screen: i64, id: str, path: str, accept: str, multiple: bool }
+
+fn real_at(v: std.json.Value, key: str) -> f32 { match v.get_first_view(key) { .Some(x) => (x.as_f64() ?? 0.0).to_f32(), .None => 0.0 } }
+fn rect_at(v: std.json.Value) -> ui.Rect { ui.Rect.new(real_at(v, "x"), real_at(v, "y"), real_at(v, "w"), real_at(v, "h")) }
+fn after(url: str, prefix: str) -> str { url[prefix.len()..url.len()].clone() }
+
+pub const NO_SIGN_IN: str = "The preview signs in with ONE_SERVER_URL and ONE_SERVER_TOKEN"
+
+pub fn ask_of(url: str) -> Ask {
+    if url.starts_with(one.shell_ios.MENU_URL) { return .Menu { menu: menu_of(parsed(after(url, one.shell_ios.MENU_URL))) } }
+    if url.starts_with(one.shell_ios.CONFIRM_URL) {
+        let v = parsed(after(url, one.shell_ios.CONFIRM_URL))
+        return .Confirm { alert: Alert { n: one.shell_ios.number_at(v, "n") ?? 0, title: one.shell_ios.text_at(v, "title"), message: one.shell_ios.text_at(v, "message"), button: one.shell_ios.text_at(v, "button"), danger: one.shell_ios.flag_at(v, "danger") } }
+    }
+    if url.starts_with(one.shell_ios.PICK_URL) {
+        let v = parsed(after(url, one.shell_ios.PICK_URL))
+        return .Pick { pick: Pick { screen: one.shell_ios.number_at(v, "screen") ?? 0, id: one.shell_ios.text_at(v, "id"), path: one.shell_ios.text_at(v, "path"), accept: one.shell_ios.text_at(v, "accept"), multiple: one.shell_ios.flag_at(v, "multiple") } }
+    }
+    if url.starts_with(one.shell_ios.PICTURE_URL) {
+        let v = parsed(after(url, one.shell_ios.PICTURE_URL))
+        return .Picture { n: one.shell_ios.number_at(v, "n") ?? 0, url: one.shell_ios.text_at(v, "url"), w: real_at(v, "w"), h: real_at(v, "h") }
+    }
+    if url.starts_with(one.shell_ios.UNLOAD_URL) { return .Unload { image: std.num.parse_u64(after(url, one.shell_ios.UNLOAD_URL)) ?? 0 } }
+    if url.starts_with(one.shell_ios.FILE_URL) { let v = parsed(after(url, one.shell_ios.FILE_URL)); return .File { url: one.shell_ios.text_at(v, "url"), name: one.shell_ios.text_at(v, "name") } }
+    if url.starts_with(one.shell_ios.COPY_URL) { return .Copy { text: after(url, one.shell_ios.COPY_URL) } }
+    // This computer has no sheet to share with, and no page to pick words from, but it has a clipboard.
+    if url.starts_with(one.shell_ios.SHARE_URL) { return .Copy { text: after(url, one.shell_ios.SHARE_URL) } }
+    if url.starts_with(one.shell_ios.SELECT_URL) { return .Copy { text: one.shell_ios.text_at(parsed(after(url, one.shell_ios.SELECT_URL)), "text") } }
+    if url.starts_with(one.shell_ios.PAGE_URL) { return .Web { url: one.shell_ios.text_at(parsed(after(url, one.shell_ios.PAGE_URL)), "url") } }
+    if url == one.shell_ios.REREAD_URL || url == one.shell_ios.RECONNECT_URL { return .Reread }
+    if url == one.shell_ios.HALT_URL { return .Halt }
+    if url == one.shell_ios.BUMP_URL { return .Bump }
+    if url.starts_with(one.shell_ios.NOTIFY_URL) { return .Never { why: "Only a phone gets notifications" } }
+    if url.starts_with("https://") || url.starts_with("http://") { return .Web { url: url.clone() } }
+    .Never { why: NO_SIGN_IN.clone() }
+}
+
+pub enum Job {
+    Read { path: str, etag: str, turn: u64 }
+    Act { act: Act }
+    /// A picture to fit in so many pixels.
+    Picture { n: i64, url: str, wide: f32, tall: f32 }
+    /// A file to show with a program of this computer.
+    File { url: str, name: str }
+    /// Has someone pick files, and uploads them.
+    Pick { pick: Pick }
+}
+
+/// What came of a `Job`. `status` is 0 when no answer came.
+pub enum News {
+    Read { path: str, turn: u64, status: u64, etag: str, body: str }
+    Act { act: Act, status: u64, body: str }
+    /// Without `pixels` it isn't a picture, or it didn't load.
+    Picture { n: i64, status: u64, name: str, w: u64, h: u64, pixels: Vec<u8> }
+    File { url: str, problem: str }
+    /// How the picked files are doing, ready for the phone. A pick gives more than one, and `Picked` comes last.
+    Upload { json: str }
+    Picked
+}
+
+/// Who answers. In a demo `token` is empty and nothing goes over a network.
+pub struct Server {
+    url: str
+    token: str
+    demo: bool
+    /// What `ONE_PICK_FILES` has, and where files go that are only for a look. A worker may not read the environment itself.
+    picks: str = ""
+    temp: str = "/tmp"
+}
+
+struct Reply { status: u64 = 0, etag: str = "", kind: str = "", place: str = "", body: Vec<u8> = [] }
+fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
+
+fn Server.ask(s: Server, method: str, path: str, body: str, etag: str, ms: u64) -> Reply needs { http.Client } {
+    if s.demo { let (status, body) = demo_reply(method, path, body); return Reply { status, body: std.bytes.of_str(body) } }
+    // The token goes to this server and nowhere else.
+    if !path.starts_with("/") { return Reply {} }
+    let url = "${s.url}$path"
+    let req = match method { "GET" => http.ClientRequest.get(url), "DELETE" => http.ClientRequest.delete(url), "PATCH" => http.ClientRequest.patch(url), "PUT" => http.ClientRequest.put(url), _ => http.ClientRequest.post(url) }
+    if !body.is_empty() { req = http.ClientRequest.with_json_body(move req, body) }
+    if !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return Reply {} } }
+    s.send(move req, ms)
+}
+fn Server.send(s: Server, move req: http.ClientRequest, ms: u64) -> Reply needs { http.Client } {
+    if !s.token.is_empty() { req = try { http.ClientRequest.with_bearer(move req, s.token)? } catch { _ => return Reply {} } }
+    req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: ms, total_ms: ms + 5000, idle_ms: ms }).with_max_response_bytes(MOST_BYTES)
+    let got = http.Client.execute_all([move req], 1)
+    match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
+        .Some(.Ok(r)) => Reply { status: r.status.to_u64(), etag: r.headers.get("ETag") ?? "", kind: r.headers.get("Content-Type") ?? "", place: r.headers.get("Content-Disposition") ?? "", body: r.body.view_of().to_vec() }
+        _ => Reply {}
+    }
+}
+const MOST_BYTES: u64 = 64_000_000
+
+/// Does one job after the other, until the channel closes.
+pub fn work(server: Server, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Fs, std.sys.Process } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        match move job {
+            .Read { path, etag, turn } => { let r = server.ask("GET", path, "", etag, 15_000); let _ = news.try_send(.Read { path, turn, status: r.status, etag: r.etag.clone(), body: r.text() }) }
+            // A Plugin may have to start first.
+            .Act { act } => { let r = server.ask(act.method, act.path, act.body, "", 60_000); let _ = news.try_send(.Act { act, status: r.status, body: r.text() }) }
+            .Picture { n, url, wide, tall } => {
+                let r = if url.starts_with("/api/") { server.ask("GET", url, "", "", 60_000) } else { Reply {} }
+                let name = file_name(r.place, url)
+                let (w, h, pixels) = if r.status == 200 { picture(r.body.view_of(), wide, tall) } else { (0u64, 0u64, Vec.new<u8>()) }
+                let _ = news.try_send(.Picture { n, status: r.status, name, w, h, pixels })
+            }
+            .File { url, name } => { let problem = open_file(server, url, name); let _ = news.try_send(.File { url, problem }) }
+            .Pick { pick } => {
+                pick_and_upload(server, pick, { json => let _ = news.try_send(.Upload { json: json.clone() }) })
+                let _ = news.try_send(.Picked)
+            }
+        }
+    }
+}
+
+/// The name in a `Content-Disposition`, or else the end of the address.
+pub fn file_name(place: str, url: str) -> str {
+    for part in place.split(";") { let p = part.trim(); if p.starts_with("filename=") { return p[9..p.len()].clone().replace("\"", "") } }
+    let ends = url.split("?")[0].split("/")
+    ends[ends.len() - 1].clone()
+}
+
+/// The pixels of a picture, upright, on white, and no larger than `wide` by `tall`. No pixels when it isn't one.
+pub fn picture(bytes: [u8], wide: f32, tall: f32) -> (u64, u64, Vec<u8>) {
+    let pic = try { image.flatten_rgba(turned(image.decode(bytes, image.Caps { max_pixels: 60_000_000 })?, way_up(bytes)), 0xffffff)? } catch { _ => return (0, 0, []) }
+    let fit = std.num.min(1.0, std.num.min(wide / pic.w.to_f32(), tall / pic.h.to_f32()))
+    if fit < 1.0 { pic = try { image.resize(pic, std.num.max((pic.w.to_f32() * fit).round(), 1.0).to_u32(), std.num.max((pic.h.to_f32() * fit).round(), 1.0).to_u32())? } catch { _ => return (0, 0, []) } }
+    (pic.w.to_u64(), pic.h.to_u64(), pic.pixels.clone())
+}
+
+/// How the camera was held, as the Exif data of a JPEG says it. 1 is upright. `image.decode` leaves this to its caller.
+fn way_up(bytes: [u8]) -> u64 {
+    if number_in(bytes, 0, 2, false) != 0xffd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= bytes.len() && bytes[at] == 0xff && bytes[at + 1] != 0xda {
+        if bytes[at + 1] == 0xe1 && number_in(bytes, at + 4, 4, false) == 0x45786966 {
+            let start = at + 10
+            let small = number_in(bytes, start, 1, false) == 0x49
+            let list = start + number_in(bytes, start + 4, 4, small)
+            for i in 0..number_in(bytes, list, 2, small) {
+                let field = list + 2 + i * 12
+                if number_in(bytes, field, 2, small) == 0x112 { return number_in(bytes, field + 8, 2, small) }
+            }
+        }
+        at += 2 + number_in(bytes, at + 2, 2, false)
+    }
+    1
+}
+/// A number of `n` bytes, or 0 past the end. `small` is with the lowest byte first.
+fn number_in(bytes: [u8], at: u64, n: u64, small: bool) -> u64 {
+    if at + n > bytes.len() { return 0 }
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + bytes[if small { at + n - 1 - i } else { at + i }].to_u64() }
+    out
+}
+fn turned(move pic: image.Image, way: u64) -> image.Image {
+    if way < 2 || way > 8 { return pic }
+    let (w, h) = (pic.w.to_u64(), pic.h.to_u64())
+    let (to_w, to_h) = if way > 4 { (h, w) } else { (w, h) }
+    let out = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..to_h { for x in 0..to_w {
+        let (sx, sy) = match way { 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), _ => (w - 1 - y, x) }
+        let at = (sy * w + sx) * 4
+        out.push_bytes(pic.pixels[at..at + 4])
+    } }
+    image.Image { w: to_w.to_u32(), h: to_h.to_u32(), pixels: move out }
+}
+
+/// Starts a program that lives on after this one.
+fn start_away(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => true
+            .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; std.sys.IoChild.abort(move left); false }
+        }
+    } catch { std.sys.IoError { .. } => false }
+}
+pub fn open_away(what: str) -> bool needs { std.sys.Process } { start_away(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, [what.clone()]) }
+
+/// Gets a file from the server and opens it. Answers with what went wrong, or nothing.
+fn open_file(server: Server, url: str, name: str) -> str needs { http.Client, std.sys.Fs, std.sys.Process } {
+    let r = if url.starts_with("/api/") { server.ask("GET", url, "", "", 60_000) } else { Reply {} }
+    if r.status < 200 || r.status >= 300 { return wrong_of(r.status, r.text()) }
+    let dir = "${server.temp}/one-ios-preview-${std.sys.Process.pid()}"
+    // A name from the server must not lead anywhere else.
+    let path = "$dir/${(if name.is_empty() { file_name(r.place, url) } else { name }).replace("/", "-")}"
+    try { std.sys.Fs.create_dir_mode(dir, 0o700)? } catch { _ => () }
+    try { std.sys.Fs.write(path, r.body)? } catch { _ => return "Couldn't save the file" }
+    if open_away(path) { "" } else { "Couldn't open the file" }
+}
+
+/// The files that someone picks. A script gives them in `ONE_PICK_FILES`.
+fn picked(p: Pick, given: str) -> Vec<str> needs { std.sys.Process } {
+    if !given.is_empty() { let all = [x.clone() for x in given.split("\n") if !x.is_empty()]; return if p.multiple || all.len() < 2 { all } else { [all[0].clone()] } }
+    let mac = "set out to \"\"\nset all to choose file${if p.multiple { " with multiple selections allowed" } else { "" }}\nif class of all is not list then set all to {all}\nrepeat with x in all\nset out to out & POSIX path of x & linefeed\nend repeat\nout"
+    let zenity: Vec<str> = ["zenity", "--file-selection", "--separator=\n"]
+    let kdialog: Vec<str> = ["kdialog", "--getopenfilename"]
+    if p.multiple { zenity.push("--multiple"); kdialog.push("--multiple"); kdialog.push("--separate-output") }
+    let ways: Vec<Vec<str>> = if std.os.target() is .MacOs { [["osascript", "-e", mac]] } else { [zenity, kdialog] }
+    for args in ways {
+        let cmd = std.sys.Command { program: "/usr/bin/env", args: args.clone(), cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 600_000_000_000 }
+        let out = try { std.sys.run_bytes(cmd, 1_000_000)? } catch { _ => continue }
+        // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
+        match out.status { .Code { code } if code == 0 => return [x.clone() for x in std.text.from_utf8_lossy(out.stdout.view_of()).split("\n") if !x.is_empty()], .Code { code } if code == 127 => (), _ => return [] }
+    }
+    []
+}
+
+fn percent_name(name: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push_byte(c) } else { out.push_byte('%'); out.push_byte(hex.byte((c / 16).to_u64())); out.push_byte(hex.byte((c % 16).to_u64())) }
+    }
+    out.to_str() ?? ""
+}
+fn kind_of(name: str) -> str {
+    let ends = std.text.ascii_lower_str(name).split(".")
+    match ends[ends.len() - 1] { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "heic" => "image/heic", "pdf" => "application/pdf", "txt" => "text/plain", "csv" => "text/csv", "json" => "application/json", "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", _ => "application/octet-stream" }
+}
+
+fn upload_news(p: Pick, rest: str) -> str { "{\"host\":{\"upload\":{\"screen\":${p.screen},\"id\":${one.shell_ios.quoted(p.id)},$rest}}}" }
+/// How one picked file did. The server's answer has an `id` when it took it.
+pub fn uploaded(p: Pick, name: str, status: u64, body: str) -> str {
+    let v = parsed(body)
+    let took = status >= 200 && status < 300 && !one.shell_ios.text_at(v, "id").is_empty()
+    upload_news(p, if took { "\"name\":${one.shell_ios.quoted(name)},\"blob\":$body" } else { "\"name\":${one.shell_ios.quoted(name)},\"error\":${one.shell_ios.quoted(wrong_of(status, body))}" })
+}
+
+fn pick_and_upload(server: Server, p: Pick, say: |str| -> ()) needs { http.Client, std.sys.Fs, std.sys.Process } {
+    let paths = picked(p, server.picks)
+    say(upload_news(p, "\"count\":${paths.len()}"))
+    for path in paths {
+        let name = file_name("", path)
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => { say(upload_news(p, "\"name\":${one.shell_ios.quoted(name)},\"error\":\"Couldn't read the file\"")); continue } }
+        let r = if server.demo { Reply { status: 200, body: std.bytes.of_str("{\"id\":\"demo\",\"name\":${one.shell_ios.quoted(name)},\"size\":${bytes.len()},\"content_type\":${one.shell_ios.quoted(kind_of(name))}}") } }
+            else if !p.path.starts_with("/api/") { Reply {} }
+            else {
+                let req = try { http.ClientRequest.post("${server.url}${p.path}").with_header("X-File-Name", percent_name(name))?.with_bytes_body(move bytes).with_header("Content-Type", kind_of(name))? } catch { _ => return }
+                server.send(move req, 120_000)
+            }
+        say(uploaded(p, name, r.status, r.text()))
+    }
+}
+
+pub const AWAY: str = "Couldn't reach the server"
+/// Why something didn't work, in the server's own words when it gave any.
+pub fn wrong_of(status: u64, body: str) -> str {
+    if status == 401 { return "Sign in first" }
+    let said = one.shell_ios.text_at(parsed(body), "error")
+    if said.is_empty() { AWAY.clone() } else { said }
+}
+
+/// What came of a request, for the phone.
+pub fn answer_news(key: str, status: u64, body: str) -> str {
+    let v = parsed(body)
+    let out = "{\"host\":{\"answer\":{\"key\":${one.shell_ios.quoted(key)},"
+    if status >= 200 && status < 300 { return "$out\"ok\":true,\"json\":${if v is .Null { "{}" } else { body }}}}}" }
+    out.push("\"ok\":false,\"error\":${one.shell_ios.quoted(wrong_of(status, body))},\"unknown\":${status == 0}")
+    // What is wrong by its code, what would help, and the Home that is there now when an edit was of an older one.
+    for more in ["code", "fix", "home"] { if v.get_first_view(more) is .Some(x) { out.push(",\"$more\":${x.encode()}") } }
+    out.push("}}}")
+    out
+}

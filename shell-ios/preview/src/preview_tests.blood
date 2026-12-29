@@ -1,0 +1,243 @@
+/// The preview without a server: what it reads from the command line, a script and the phone, and a whole run of the made-up data.
+namespace one.ios_preview
+
+fn args_of(line: str) -> Args { read_args(line.split(" ")) }
+
+test "the command line says how large the phone is and what to do" {
+    let a = read_args([])
+    assert a.w == 402.0 && a.h == 874.0 && a.top == 62.0 && a.bottom == 34.0 && a.scale == 1 && a.has_window() && !a.demo
+    let a = args_of("--demo --size 375x667 --insets 20,0 --scale 3 --screenshot out.png")
+    assert a.demo && a.w == 375.0 && a.h == 667.0 && a.top == 20.0 && a.bottom == 0.0 && a.scale == 3 && a.shot == "out.png" && !a.has_window() && a.bad.is_empty()
+    assert args_of("--script a.txt").script == "a.txt" && !args_of("--script a.txt").has_window() && args_of("-h").help
+    for bad in ["--size 402", "--size 10x10", "--size axb", "--scale 4", "--insets 62", "--insets -1,0", "--what 1"] { assert args_of(bad).bad == bad }
+    assert args_of("--demo --screenshot").bad == "--screenshot"
+}
+
+test "a script has one step on each line" {
+    let steps = read_script("# What a person does\n\nwait 1500\nsettle\nsettle 800\ntap 275 245\nhold 10 20.5\nswipe 360 450 40 450\n swipe 1 2 3 4 50\ntype \"hello \\\"you\\\"\\n\"\ntype plain words\nkey Return\nkey Escape\nshot a b.png\n")?
+    assert steps == [
+        Step.Wait { ms: 1500 }, .Settle { ms: SETTLE_MS }, .Settle { ms: 800 }, .Tap { x: 275.0, y: 245.0 }, .Hold { x: 10.0, y: 20.5 }
+        .Swipe { x: 360.0, y: 450.0, to_x: 40.0, to_y: 450.0, ms: SWIPE_MS }, .Swipe { x: 1.0, y: 2.0, to_x: 3.0, to_y: 4.0, ms: 50 }
+        .Type { text: "hello \"you\"\n" }, .Type { text: "plain words" }, .Key { key: 13 }, .Key { key: 27 }, .Shot { path: "a b.png" }
+    ]
+}
+
+test "a line that makes no sense is named, with its number" {
+    for bad in ["tap 1", "tap a b", "tap -4 2", "wait", "wait 1 2", "swipe 1 2 3", "key Q", "type", "type \"open", "shot", "jump 1 2"] {
+        let said = try { let _ = read_script("wait 1\n\n$bad\nwait 2")?; "" } catch { BadLine { line, text } => "$line $text" }
+        assert said == "3 $bad"
+    }
+}
+
+test "a request of the phone keeps its key, body and place in the line" {
+    let .Some(a) = act_of(r#"{"key":"tap/1","method":"POST","path":"/api/plugins/one/tasks/call","body":{"group":"You","input":{"id":4}},"apart":true}"#) else { assert false; return }
+    assert a.key == "tap/1" && a.method == "POST" && a.path == "/api/plugins/one/tasks/call" && a.body == r#"{"group":"You","input":{"id":4}}"# && a.apart && a.is_call()
+    let .Some(a) = act_of(r#"{"key":"home","path":"/api/home/edit"}"#) else { assert false; return }
+    assert a.method == "POST" && a.body.is_empty() && !a.apart && !a.is_call()
+    assert act_of("{}") is .None && act_of("nonsense") is .None
+}
+
+test "what comes of a request goes back in the words of the server" {
+    assert answer_news("k", 200, "{\"id\":7}") == "{\"host\":{\"answer\":{\"key\":\"k\",\"ok\":true,\"json\":{\"id\":7}}}}"
+    assert answer_news("k", 204, "") == "{\"host\":{\"answer\":{\"key\":\"k\",\"ok\":true,\"json\":{}}}}"
+    assert answer_news("k", 409, "{\"error\":\"Someone else changed it\",\"code\":\"stale\",\"home\":{\"revision\":\"r2\"}}") == "{\"host\":{\"answer\":{\"key\":\"k\",\"ok\":false,\"error\":\"Someone else changed it\",\"unknown\":false,\"code\":\"stale\",\"home\":{\"revision\":\"r2\"}}}}"
+    // Nobody knows whether a request without an answer arrived.
+    let v = parsed(answer_news("a \"b\"", 0, ""))
+    assert !(v is .Null) && v.encode().contains("\"unknown\":true") && v.encode().contains(AWAY)
+    assert answer_news("k", 401, "").contains("Sign in first") && answer_news("k", 502, "<html>").contains(AWAY)
+}
+
+test "everything the phone asks of the computer is understood" {
+    let .Pick { pick } = ask_of("${one.shell_ios.PICK_URL}{\"screen\":3,\"id\":\"receipts\",\"path\":\"/api/plugins/a/b/blobs\",\"accept\":\"image/*\",\"multiple\":true}") else { assert false; return }
+    assert pick.screen == 3 && pick.id == "receipts" && pick.path == "/api/plugins/a/b/blobs" && pick.accept == "image/*" && pick.multiple
+    let .Picture { n, url, w, h } = ask_of("${one.shell_ios.PICTURE_URL}{\"n\":2,\"url\":\"/api/x\",\"w\":100.5,\"h\":50}") else { assert false; return }
+    assert n == 2 && url == "/api/x" && w == 100.5 && h == 50.0
+    let .Confirm { alert } = ask_of("${one.shell_ios.CONFIRM_URL}{\"n\":9,\"title\":\"Remove it?\",\"message\":\"\",\"button\":\"Remove\",\"danger\":true}") else { assert false; return }
+    assert alert.n == 9 && alert.title == "Remove it?" && alert.button == "Remove" && alert.danger
+    assert ask_of("${one.shell_ios.UNLOAD_URL}12") is .Unload { image: 12 } && ask_of(one.shell_ios.HALT_URL) is .Halt && ask_of(one.shell_ios.REREAD_URL) is .Reread
+    assert ask_of("${one.shell_ios.COPY_URL}some words") is .Copy { text } && text == "some words"
+    assert ask_of("https://example.com/a") is .Web { url } && url == "https://example.com/a"
+    // Another kind of address is never given to the computer to open.
+    assert ask_of("file:///etc/passwd") is .Never { .. } && ask_of(one.shell_ios.SIGN_OUT_URL) is .Never { .. }
+}
+
+test "a picked file is either there or says why not" {
+    let p = Pick { screen: 3, id: "receipts", path: "/api/plugins/a/b/blobs", accept: "", multiple: true }
+    assert uploaded(p, "a.jpg", 200, "{\"id\":\"b1\"}") == "{\"host\":{\"upload\":{\"screen\":3,\"id\":\"receipts\",\"name\":\"a.jpg\",\"blob\":{\"id\":\"b1\"}}}}"
+    assert uploaded(p, "a.jpg", 413, "{\"error\":\"Too large\"}").contains("\"error\":\"Too large\"")
+    assert uploaded(p, "a.jpg", 200, "{}").contains(AWAY) && uploaded(p, "a.jpg", 0, "").contains(AWAY)
+    assert percent_name("receipt 2é.jpg") == "receipt%202%C3%A9%2Ejpg" && kind_of("A.JPG") == "image/jpeg" && kind_of("x") == "application/octet-stream"
+    assert file_name("attachment; filename=\"May.pdf\"", "/api/x") == "May.pdf" && file_name("", "/api/files/a.png?v=2") == "a.png"
+}
+
+test "a photo comes upright and no larger than its place" {
+    // Two pixels beside each other, turned so that they stand on top of each other.
+    let pic = image.Image { w: 2, h: 1, pixels: [255u8, 0, 0, 255, 0, 0, 255, 255] }
+    for (way, first, w) in [(1u64, 255u8, 2u32), (2, 0, 2), (3, 0, 2), (6, 255, 1), (8, 0, 1)] { let t = turned(pic.clone(), way); assert t.w == w && t.w * t.h == 2 && t.pixels[0] == first }
+    // A PNG of 4 by 2, red and see-through.
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 192, 128, 140, 25, 208, 5, 0, 147, 142, 7, 249, 96, 123, 222, 115, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+    let (w, h, pixels) = picture(png.view_of(), 2.0, 10.0)
+    assert w == 2 && h == 1 && pixels.len() == 8
+    assert pixels[1] == 255 && pixels[3] == 255 && picture(std.bytes.of_str("no picture").view_of(), 10.0, 10.0).0 == 0
+}
+
+test "a menu stays on the screen, and what stands apart is last" {
+    for x in [0.0f32, 180.0, 390.0] { for y in [0.0f32, 400.0, 760.0] {
+        let m = menu_of(parsed("{\"n\":1,\"from\":{\"x\":$x,\"y\":$y,\"w\":10,\"h\":10},\"choices\":[{\"label\":\"Delete\",\"danger\":true,\"apart\":true},{\"label\":\"Open\",\"on\":true},{\"label\":\"Rename\"}]}"))
+        assert [c.label.clone() for c in m.choices] == ["Open", "Rename", "Delete"] && [c.at for c in m.choices] == [1u64, 2, 0]
+        let (card, rows) = m.place(402.0, 874.0, 62.0, 34.0)
+        assert card.x >= 0.0 && card.x + card.w <= 402.0 && card.y >= 62.0 && card.y + card.h <= 840.0 && rows.len() == 3
+        assert rows[2].y > rows[1].y + rows[1].h && rows[2].y + rows[2].h <= card.y + card.h
+    } }
+}
+
+test "text breaks between words, and inside one only when it must" {
+    let wide = 5.0f32
+    assert wrap("one two three", wide * 7.0, { s => s.len().to_f32() * 5.0 }) == ["one two", "three"]
+    assert wrap("a\n\nb", 100.0, { s => s.len().to_f32() * 5.0 }) == ["a", "", "b"]
+    assert wrap("abcdefgh ij", 15.0, { s => s.len().to_f32() * 5.0 }) == ["abc", "def", "gh", "ij"]
+    assert wrap("ééé", 10.0, { s => s.len().to_f32() * 5.0 }) == ["é", "é", "é"]
+}
+
+test "a finger is as fast as in its last moment" {
+    let ms: u64 = 1_000_000
+    assert speed_of([(0u64, 0.0f32, 0.0f32), (200 * ms, 0.0, 10.0), (250 * ms, 0.0, 60.0)], 250 * ms) == (0.0, 1000.0)
+    // One that rested before it let go isn't fast at all.
+    assert speed_of([(0u64, 0.0f32, 0.0f32), (50 * ms, 0.0, 100.0)], 400 * ms) == (0.0, 0.0)
+}
+
+/// Everything around the phone without the workers: what they would do happens at once.
+struct Desk { host: Host, now: u64 = 1_000_000_000 }
+fn Desk.open(w: f32 = 402.0, h: f32 = 874.0) -> Desk needs { ui.WindowHost, std.sys.Process } {
+    let phone = one.shell_ios.phone_open(std.bytes.of_str("").view_of())
+    // No such surfaces exist, as in the tests of the phone. What is drawn is all there, only not as pixels.
+    let host = Host { phone, window: phone, glass: phone, args: Args { demo: true, w, h, shot: "x" }, server: "https://one.example.com", signed_in: true, still: true }
+    let d = Desk { host }
+    d.host.start(DEMO_NOW, 0, d.now)
+    d.run()
+    d
+}
+fn Desk.run(mut d: Desk) needs { ui.WindowHost, std.sys.Process } {
+    for _ in 0..60 {
+        d.now += 16_000_000
+        for job in std.mem.take(mut d.host.jobs) {
+            match job {
+                .Read { path, turn, .. } => { let (status, body) = demo_reply("GET", path, ""); d.host.heard(.Read { path: path.clone(), turn, status, etag: "", body }, d.now) }
+                .Act { act } => { let (status, body) = demo_reply(act.method, act.path, act.body); d.host.heard(.Act { act: act.clone(), status, body }, d.now) }
+                _ => ()
+            }
+        }
+        d.host.step(d.now)
+        d.host.collect(d.now)
+    }
+}
+fn Desk.tap(mut d: Desk, x: f32, y: f32) needs { ui.WindowHost, std.sys.Process } { d.host.down(x, y, d.now); d.now += 30_000_000; d.host.up(d.now); d.run() }
+fn Desk.drag(mut d: Desk, x: f32, y: f32, dx: f32, dy: f32) needs { ui.WindowHost, std.sys.Process } {
+    d.host.down(x, y, d.now)
+    for i in 1..11 { d.now += 16_000_000; d.host.move_to(x + dx * i.to_f32() / 10.0, y + dy * i.to_f32() / 10.0, d.now) }
+    d.host.up(d.now)
+    d.run()
+}
+/// All the text on the screen, and where.
+fn Desk.words(d: Desk) -> Vec<(str, f32, f32)> needs { ui.WindowHost } {
+    let s = d.host.sketch()
+    [(s.word(r.byte_off, r.byte_len), std.simd.f32x4.to_array(r.rect)[0], std.simd.f32x4.to_array(r.rect)[1]) for r in s.runs]
+}
+fn Desk.says(d: Desk, text: str) -> bool needs { ui.WindowHost } { d.words().any({ w => w.0 == text }) }
+
+test "the made-up network loads, and its Home is under the status bar" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        assert d.host.live && d.host.is_settled(d.now)
+        for s in ["You", "Team standup", "2 unread", "Send the invites", "Cloudflare", "9:41"] { if !d.says(s) { dbg(s.clone()); assert false } }
+        let y = 0.0f32
+        for w in d.words() { if w.0 == "You" { y = w.2 } }
+        assert y > 62.0
+    }
+}
+
+test "a menu opens where it was asked for, and a choice in it reaches the phone" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        d.tap(200.0, 85.0)
+        assert d.host.menu is .Some(_) && d.says("Family")
+        // Beside the menu closes it, and presses nothing.
+        d.tap(20.0, 700.0)
+        assert d.host.menu is .None && !d.says("Family") && d.says("Team standup")
+        d.tap(200.0, 85.0)
+        d.tap(210.0, 184.0)
+        assert d.host.menu is .None && d.says("Family") && d.says("Meals") && !d.says("Team standup")
+    }
+}
+
+test "typing reaches the field of an app, and what is chosen and picked stays" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        d.tap(152.0, 799.0)
+        assert d.says("New claim") && d.host.typing is .None
+        // Nothing listens before a field is open.
+        d.host.type_text("lost", d.now)
+        d.tap(120.0, 195.0)
+        assert d.host.typing is .Some(_)
+        d.host.type_text("Trains", d.now)
+        d.host.key(127, false, d.now)
+        d.host.key(32, false, d.now)
+        d.host.type_text("to\nSydney", d.now)
+        d.run()
+        assert d.says("Train to Sydney")
+        d.host.key(27, false, d.now)
+        d.run()
+        assert d.host.typing is .None && d.says("Train to Sydney")
+        d.tap(110.0, 423.0)
+        d.host.heard(.Upload { json: "{\"host\":{\"upload\":{\"screen\":1,\"id\":\"receipts\",\"count\":1}}}" }, d.now)
+        d.host.heard(.Upload { json: uploaded(Pick { screen: 1, id: "receipts", path: "", accept: "", multiple: true }, "May.pdf", 200, "{\"id\":\"b\"}") }, d.now)
+        d.run()
+        assert d.says("May.pdf") && d.says("Train to Sydney")
+    }
+}
+
+test "a finger turns pages, goes back from the edge, scrolls, and lowers a sheet" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        d.drag(360.0, 450.0, -320.0, 0.0)
+        assert !d.says("Team standup") && d.says("Cloudflare")
+        d.drag(40.0, 450.0, 320.0, 0.0)
+        assert d.says("Team standup")
+        d.tap(348.0, 799.0)
+        assert d.says("Settings") && d.says("Sign out")
+        // Not far enough, then far enough.
+        d.drag(5.0, 400.0, 20.0, 0.0)
+        assert d.says("Sign out")
+        d.drag(5.0, 400.0, 300.0, 0.0)
+        assert !d.says("Sign out") && d.says("Team standup")
+        d.tap(152.0, 799.0)
+        d.tap(300.0, 255.0)
+        assert d.host.sheets == 1 && d.says("Office")
+        d.drag(200.0, 95.0, 0.0, 500.0)
+        assert d.host.sheets == 0 && !d.says("Office") && d.says("New claim")
+    }
+}
+
+test "without the server the app says so, and comes back by itself" {
+    provide { ui.WindowHost, std.sys.SystemProcess } {
+        let d = Desk.open()
+        let i = d.host.readings.find_index({ r => r.path.starts_with(one.shell_ios.SNAPSHOT) }) ?? 0
+        let path = d.host.readings[i].path.clone()
+        d.host.forget()
+        d.host.read(d.now)
+        d.host.heard(.Read { path, turn: d.host.readings[i].turn, status: 0, etag: "", body: "" }, d.now)
+        assert !d.host.live && d.host.heard
+        d.now += READ_NS
+        d.run()
+        assert d.host.live
+    }
+}
+
+test "every symbol of the screens has a word in the icon font" {
+    assert icon_word("chevron.down") == "chevron_down" && icon_word("gearshape.fill") == "gear_alt_fill" && icon_word("person.2.fill") == "person_2_fill"
+    let s = Sketch {}
+    s.symbol("gearshape", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, BAR)
+    s.symbol("no.such", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, BAR)
+    s.set_icons({ word => word == "gear_alt" })
+    assert s.icons.is_empty() && [s.word(r.byte_off, r.byte_len) for r in s.runs] == ["gear_alt", "question_square"] && s.runs[0].face == ICONS
+}

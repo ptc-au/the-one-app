@@ -1,0 +1,172 @@
+/// One frame as lists of shapes: what the phone drew, with the parts of iOS around it added on top.
+namespace one.ios_preview
+
+pub struct Sketch {
+    quads: Vec<ui.engine.QuadInst> = []
+    tris: Vec<ui.engine.TriInst> = []
+    icons: Vec<ui.engine.IconRun> = []
+    runs: Vec<ui.engine.TextRun> = []
+    text: Vec<u8> = []
+    strokes: Vec<ui.engine.StrokeInst> = []
+    images: Vec<ui.engine.ImageInst> = []
+    clips: Vec<ui.engine.ClipRect> = []
+}
+
+fn move4(r: simd<f32, 4>, dx: f32, dy: f32) -> simd<f32, 4> {
+    let a = std.simd.f32x4.to_array(r)
+    std.simd.f32x4.from_array([a[0] + dx, a[1] + dy, a[2], a[3]])
+}
+/// A clip of all zeros means there is none, so that one stays where it is.
+fn move_clip(r: simd<f32, 4>, dx: f32, dy: f32) -> simd<f32, 4> {
+    let a = std.simd.f32x4.to_array(r)
+    if a[2] == 0.0 && a[3] == 0.0 { r } else { move4(r, dx, dy) }
+}
+fn move2(p: simd<f32, 2>, dx: f32, dy: f32) -> simd<f32, 2> {
+    let a = std.simd.f32x2.to_array(p)
+    std.simd.f32x2.from_array([a[0] + dx, a[1] + dy])
+}
+
+/// Moves everything, as when the surface of the phone sits under the status bar or follows a finger.
+pub fn Sketch.shift(mut s: Sketch, dx: f32, dy: f32) {
+    for i in 0..s.quads.len() { let q = s.quads[i]; s.quads[i] = ui.engine.QuadInst { rect: move4(q.rect, dx, dy), clip: move_clip(q.clip, dx, dy), ..q } }
+    for i in 0..s.tris.len() { let t = s.tris[i]; s.tris[i] = ui.engine.TriInst { a: move2(t.a, dx, dy), b: move2(t.b, dx, dy), c: move2(t.c, dx, dy), ..t } }
+    for i in 0..s.strokes.len() {
+        let x = s.strokes[i]
+        let c = std.simd.f32x4.to_array(x.ctrl)
+        s.strokes[i] = ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([c[0] + dx, c[1] + dy, c[2] + dx, c[3] + dy]), end_w: move4(x.end_w, dx, dy), ..x }
+    }
+    for i in 0..s.images.len() { let x = s.images[i]; s.images[i] = ui.engine.ImageInst { rect: move4(x.rect, dx, dy), clip: move_clip(x.clip, dx, dy), ..x } }
+    for i in 0..s.clips.len() { let x = s.clips[i]; s.clips[i] = ui.engine.ClipRect { rect: move_clip(x.rect, dx, dy), ..x } }
+    // With the index bit the clip holds a place in `clips` and no rect.
+    for i in 0..s.runs.len() { let x = s.runs[i]; s.runs[i] = ui.engine.TextRun { rect: move4(x.rect, dx, dy), clip: if (x.align & ui.engine.RUN_CLIP_INDEX) != 0 { x.clip } else { move_clip(x.clip, dx, dy) }, ..x } }
+    for i in 0..s.icons.len() { let x = s.icons[i]; s.icons[i] = ui.engine.IconRun { rect: move4(x.rect, dx, dy), clip: if (x.kind & ui.engine.ICON_CLIP_INDEX) != 0 { x.clip } else { move_clip(x.clip, dx, dy) }, ..x } }
+}
+
+/// The bit of the top layer in `QuadInst.flags`, with a band in it. A higher band lies over a lower one, and in each the text lies
+/// over the icons and those over the boxes. The phone counts its own up from 0 and never gets close to these.
+pub const BAR: u32 = 240
+pub const FIELD: u32 = 236
+pub const MENU: u32 = 244
+fn on_top(band: u32) -> u32 { ui.engine.QUAD_OVERLAY | (band << ui.engine.QUAD_DRAW_BAND_SHIFT) }
+
+pub fn Sketch.fill(mut s: Sketch, at: ui.Rect, radius: f32, ink: ui.Color, band: u32, edge: ui.Color = ui.Color.clear(), edge_w: f32 = 0.0) {
+    s.quads.push(ui.engine.quad(at, ui.Rect.zero(), ui.engine.QUAD_RECT, on_top(band), radius, edge_w, ink, edge, 0.0, 0.0, 0.0, 1.0))
+}
+
+fn banded(band: u32) -> simd<f32, 4> { std.simd.f32x4.from_array([std.f32.from_bits(ui.engine.NO_CLIP), std.f32.from_bits(band), 0.0, 0.0]) }
+const TOP_RUN: u8 = 128u8
+
+fn Sketch.put(mut s: Sketch, text: str) -> (u32, u32) {
+    let at = s.text.len().to_u32()
+    for i in 0..text.len() { s.text.push(text.byte(i)) }
+    (at, text.len().to_u32())
+}
+
+/// One line of text in the middle of the height of `at`.
+pub fn Sketch.say(mut s: Sketch, text: str, at: ui.Rect, size: f32, face: u8, align: u8, rgb: u32, band: u32, alpha: f32 = 1.0) {
+    if text.is_empty() { return }
+    let (off, len) = s.put(text)
+    let c = ui.rgb_bytes(rgb)
+    // In a box higher than two lines the text would start at the top.
+    let tall = std.num.min(at.h, size * 1.3)
+    let run = ui.engine.text_run(ui.Rect.new(at.x, at.y + (at.h - tall) * 0.5, at.w, tall), ui.Rect.zero(), off, len, size, face, align | TOP_RUN | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED, c[0], c[1], c[2], (alpha * 255.0).to_u8())
+    s.runs.push(ui.engine.TextRun { clip: banded(band), ..run })
+}
+
+pub fn Sketch.symbol(mut s: Sketch, name: str, at: ui.Rect, size: f32, rgb: u32, band: u32) {
+    if name.is_empty() { return }
+    let (off, len) = s.put(name)
+    let c = ui.rgb_bytes(rgb)
+    s.icons.push(ui.engine.icon_symbol(at, ui.Rect.zero(), off, len, size, ui.FACE_REGULAR, true, c[0], c[1], c[2], 255u8).with_band(band))
+}
+
+/// Where the icon font is loaded. It is drawn after SF Symbols, which only a Mac has. The fonts of the text are swapped in `fonts.conf`.
+pub const ICONS: u8 = 24u8
+
+/// How much larger the icon font must be set to come out as large as an SF Symbol of the same size.
+const ICON_SCALE: f32 = 1.28
+
+/// The name of an SF Symbol in the icon font, which draws the whole name as one glyph.
+pub fn icon_word(symbol: str) -> str {
+    match symbol {
+        "gearshape" => "gear_alt"
+        "gearshape.fill" => "gear_alt_fill"
+        "magnifyingglass" => "search"
+        "puzzlepiece.extension" => "cube_box"
+        "puzzlepiece.extension.fill" => "cube_box_fill"
+        "shippingbox" => "cube"
+        "shippingbox.fill" => "cube_fill"
+        "server.rack" => "rectangle_stack"
+        "laptopcomputer.and.iphone" => "device_laptop"
+        "laptopcomputer" => "device_laptop"
+        "iphone" => "device_phone_portrait"
+        "character.cursor.ibeam" => "textformat_abc_dottedunderline"
+        "exclamationmark.arrow.circlepath" => "exclamationmark_circle"
+        "arrow.triangle.2.circlepath" => "arrow_2_circlepath"
+        "clock.arrow.circlepath" => "arrow_counterclockwise"
+        "square.and.arrow.up" => "square_arrow_up"
+        "checklist" => "text_badge_checkmark"
+        "questionmark" => "question"
+        "safari" => "compass"
+        "key.fill" => "lock_fill"
+        "cpu" => "dot_square"
+        _ => symbol.replace(".", "_")
+    }
+}
+
+/// Where an icon is drawn: its layer and band, and its clip as a place in `clips`.
+fn Sketch.icon_place(mut s: Sketch, x: ui.engine.IconRun) -> (bool, u32, u32) {
+    let clip = std.simd.f32x4.to_array(x.clip)
+    let slot = ui.engine.NO_CLIP
+    if (x.kind & ui.engine.ICON_CLIP_INDEX) != 0 { slot = clip[0].to_bits() }
+    else if clip[2] != 0.0 || clip[3] != 0.0 { slot = s.clips.len().to_u32(); s.clips.push(ui.engine.ClipRect { rect: x.clip, radii: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]) }) }
+    ((x.kind & ui.engine.ICON_OVERLAY) != 0, (((x.kind & ui.engine.ICON_BAND_LO_MASK) >> ui.engine.ICON_BAND_LO_SHIFT) | (x.weight & ui.engine.ICON_BAND_HI_MASK)).to_u32(), slot)
+}
+fn Sketch.word(s: Sketch, off: u32, len: u32) -> str { std.text.from_utf8_lossy(s.text.view_of()[off.to_u64()..off.to_u64() + len.to_u64()]) }
+
+/// Draws the images of the app itself, such as the marks of the providers. iOS finds them by name when there is no such symbol.
+pub fn Sketch.set_marks(mut s: Sketch, marks: Vec<(str, u32)>) {
+    let icons = std.mem.take(mut s.icons)
+    for x in icons {
+        let name = s.word(x.byte_off, x.byte_len)
+        let .Some(mark) = marks.find({ m => m.0 == name }) else { s.icons.push(x); continue }
+        let (top, band, slot) = s.icon_place(x)
+        let r = std.simd.f32x4.to_array(x.rect)
+        let side = std.num.min(r[2], r[3])
+        let at = ui.Rect.new(r[0] + (r[2] - side) * 0.5, r[1] + (r[3] - side) * 0.5, side, side)
+        s.images.push(ui.engine.image_inst(at, ui.Rect.zero(), ui.ImageId { raw: mark.1 }, (if top { ui.engine.QUAD_OVERLAY } else { 0u32 }) | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT), x.rgba[3].to_f32() / 255.0).with_clip_ix(slot))
+    }
+}
+
+/// Sets every SF Symbol in the icon font. One that `knows` says the font lacks comes out as a question mark in a square, as its
+/// letters would draw nothing.
+pub fn Sketch.set_icons(mut s: Sketch, knows: |str| -> bool) {
+    let icons = std.mem.take(mut s.icons)
+    let runs = std.mem.take(mut s.runs)
+    for x in icons {
+        let kind = x.kind & ui.engine.ICON_KIND_MASK
+        if kind != ui.engine.ICON_SYMBOL { continue }
+        let name = s.word(x.byte_off, x.byte_len)
+        let word = icon_word(name)
+        let (off, len) = s.put(if knows(word) { word } else { "question_square" })
+        let (top, band, slot) = s.icon_place(x)
+        let r = std.simd.f32x4.to_array(x.rect)
+        let size = if x.size_milli == 0 { std.num.min(r[2], r[3]) * 0.8 } else { x.size_milli.to_f32() / 16.0 }
+        // A glyph that is wider than its place goes past both sides, as a symbol does.
+        let wide = std.num.max(r[2], size * ICON_SCALE + 2.0)
+        let run = ui.engine.text_run(ui.Rect.new(r[0] + (r[2] - wide) * 0.5, r[1], wide, r[3]), ui.Rect.zero(), off, len, size * ICON_SCALE, ICONS, 1u8 | ui.engine.RUN_TRIM_CAP | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED | (if top { TOP_RUN } else { 0u8 }), x.rgba[0], x.rgba[1], x.rgba[2], x.rgba[3])
+        s.runs.push(ui.engine.TextRun { clip: std.simd.f32x4.from_array([std.f32.from_bits(slot), std.f32.from_bits(band), 0.0, 0.0]), ..run })
+    }
+    for x in runs { s.runs.push(x) }
+}
+
+pub fn Sketch.show(s: Sketch, host: u64, active: bool) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.present_frame(host, s.quads.view_of(), s.tris.view_of(), s.icons.view_of(), s.runs.view_of(), s.text.view_of(), s.strokes.view_of(), s.images.view_of(), s.clips.view_of(), if active { 1 } else { 0 }, 0)
+}
+
+/// What the phone drew last.
+pub fn drawn(p: one.shell_ios.Phone) -> Sketch {
+    let fb = p.surface.shell.core.fb
+    let text = if fb.text.is_empty() { p.surface.window.slab.v.decl.bytes.view_of() } else { fb.text.view_of() }
+    Sketch { quads: fb.quads.clone(), tris: fb.tris.clone(), icons: fb.icons.clone(), runs: fb.runs.clone(), text: text.to_vec(), strokes: fb.strokes.clone(), images: fb.images.clone(), clips: fb.clips.clone() }
+}

@@ -1,0 +1,495 @@
+/// Plays the part of UIKit and `clients/ios` for the phone: fingers, the keyboard, menus, and everything it asks of the server.
+namespace one.ios_preview
+
+/// One address the phone reads, and what it was told of it last.
+struct Reading { path: str, told: str = "", etag: str = "", wrong: bool = false, is_out: bool = false, turn: u64 = 0, heard: u64 = 0 }
+
+@derive(Copy, Eq) enum Drag { Press, Scroll, Slide, Back, Lower, Blood, Spent }
+struct Finger { x: f32, y: f32, at_x: f32, at_y: f32, since: u64, drag: Drag = .Press, stopped: bool = false, trail: Vec<(u64, f32, f32)> = [] }
+
+pub struct Host {
+    phone: u64
+    /// The window, and a surface that nobody sees. The phone draws there first and measures its text on it.
+    window: u64
+    glass: u64
+    args: Args
+    server: str
+    /// Without this the phone asks for a sign-in and reads nothing.
+    signed_in: bool
+    /// Without motion, as with Reduce Motion on a phone.
+    still: bool
+    /// The images of the app in `Assets.xcassets`, by name, and whether SF Symbols need a stand-in.
+    marks: Vec<(str, u32)> = []
+    swaps: bool = false
+
+    readings: Vec<Reading> = []
+    jobs: Vec<Job> = []
+    /// Requests that wait for the one before them, and whether that is still out.
+    line: Vec<Act> = []
+    posting: bool = false
+    /// How many jobs aren't answered yet.
+    out: u64 = 0
+    turn: u64 = 0
+    next_read: u64 = 0
+    more_reads: Vec<u64> = []
+    live: bool = false
+    /// Whether anything came of the first question to the server, and the status of the last answer to it.
+    heard: bool = false
+    status: u64 = 0
+
+    wants: u32 = 1
+    wake: bool = true
+    drawn: u64 = 0
+    dirty: bool = true
+    /// Until when nothing counts as settled, because something just happened.
+    calm_at: u64 = 0
+    sheets: u32 = 0
+    finger: Option<Finger> = Option.None
+    speed: f32 = 0.0
+    rest: f32 = 0.0
+    coasted: u64 = 0
+    /// The page that a finger moves away, and how far.
+    leaving: Option<Sketch> = Option.None
+    pulled: f32 = 0.0
+    typing: Option<Typing> = Option.None
+    menu: Option<Menu> = Option.None
+    alert: Option<Alert> = Option.None
+    thumb: ui.Rect = ui.Rect.zero()
+    thumb_until: u64 = 0
+    clock: str = "9:41"
+    next_image: u64 = 1
+    /// What a script did that a person would see happen elsewhere.
+    said: Vec<str> = []
+}
+
+const READ_NS: u64 = 2_500_000_000
+const BUSY_NS: u64 = 600_000_000
+const PULLS_NS: u64 = 60_000_000_000
+const QUIET_NS: u64 = 120_000_000
+const HOLD_NS: u64 = 500_000_000
+/// How far a finger moves before it isn't a tap, and how close to the edge a swipe back starts.
+const SLOP: f32 = 7.0
+const EDGE: f32 = 24.0
+
+/// What one of the functions of the phone writes.
+fn said(from: |mut [u8]| -> u64) -> str {
+    let out = Vec.filled(16_384, 0u8)
+    let n = from(mut out)
+    if n > out.len() { out = Vec.filled(n, 0u8); n = from(mut out) }
+    if n == 0 || n > out.len() { return "" }
+    std.text.from_utf8_lossy(out.view_of()[0..n])
+}
+fn parsed(json: str) -> std.json.Value { std.json.Value.parse(json) ?? std.json.Value.Null }
+fn fine(x: f32) -> i32 { (x * 16.0).round().to_i32() }
+
+/// Measures text as the fields of iOS set it.
+fn Host.wide(h: Host, text: str) -> f32 needs { ui.WindowHost } {
+    let none: [u8; 0] = []
+    if text.is_empty() { 0.0 } else { ui.WindowHost.measure_text(h.glass, std.bytes.of_str(text).view_of(), FIELD_SIZE, 0, none) }
+}
+
+/// Where the surface of the phone starts: under the status bar, and a sheet a little lower.
+fn Host.ceiling(h: Host) -> f32 { h.args.top + (if h.sheets > 0 { SHEET_GAP } else { 0.0 }) }
+
+/// Sends the phone an event.
+pub fn Host.send(mut h: Host, kind: u32, mods: u32, a: i32, b: i32, text: str, now: u64) needs { ui.WindowHost } {
+    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(h.phone) else { return }
+    h.wants = p.event(h.glass, ui.engine.HostEvent { kind, mods, a, b, t_ns: now }, text, h.still)
+    if p.surface.shell.core.presented != h.drawn { h.drawn = p.surface.shell.core.presented; h.dirty = true }
+    std.hot.box_put<one.shell_ios.Phone>(h.phone, move p)
+}
+/// Tells the phone news, as the inside of `{"host":{...}}`.
+pub fn Host.news(mut h: Host, inside: str) -> bool { h.tell("{\"host\":{$inside}}") }
+fn Host.tell(mut h: Host, json: str) -> bool {
+    h.wake = true
+    one.shell_ios.phone_set_world(h.phone, std.bytes.of_str(json).view_of())
+}
+
+fn Host.heights(h: Host) -> str { "\"full_h\":${h.args.h - h.ceiling()},\"home_h\":${h.args.bottom}" }
+
+/// The first news, and the size of the screen. `now` is the time of day in ms.
+pub fn Host.start(mut h: Host, wall: i64, zone: i64, now: u64) needs { ui.WindowHost } {
+    let link = if h.signed_in { "connecting" } else { "sign_in" }
+    let network = "{\"server\":${one.shell_ios.quoted(h.server)},\"name\":${one.shell_ios.quoted(if h.args.demo { "Demo" } else { h.server.replace("https://", "").replace("http://", "") })},\"active\":true}"
+    let _ = h.news("\"server\":${one.shell_ios.quoted(h.server)},\"signed_in\":${h.signed_in},\"notify\":\"off\",\"version\":\"preview\",\"now\":$wall,\"zone\":$zone,\"text_scale\":1,\"bold\":false,\"sharp\":false,${h.heights()},\"networks\":[$network],\"link\":\"$link\"")
+    h.resize(now)
+}
+fn Host.resize(mut h: Host, now: u64) needs { ui.WindowHost } { h.send(ui.engine.EV_RESIZE, 0, fine(h.args.w), fine(h.args.h - h.ceiling()), "", now) }
+
+/// Does what follows from an event or news: the phone's requests, pages that turned, the field, and what it wants to read.
+pub fn Host.collect(mut h: Host, now: u64) needs { ui.WindowHost, std.sys.Process } {
+    let phone = h.phone
+    while true {
+        let json = said({ mut out => one.shell_ios.phone_take_action(phone, mut out) })
+        if json.is_empty() { break }
+        h.calm_at = now + QUIET_NS
+        if act_of(json) is .Some(act) { if act.apart { h.give(.Act { act }) } else { h.line.push(act) } }
+    }
+    h.post()
+    // UIKit slides the new page in here. The preview shows it at once.
+    if one.shell_ios.phone_turn(phone) != 0 { h.wake = true }
+    let sheets = one.shell_ios.phone_sheets(phone)
+    if sheets != h.sheets && h.leaving is .None {
+        let was = h.ceiling()
+        h.sheets = sheets
+        h.dirty = true
+        if h.ceiling() != was { let _ = h.news(h.heights()); h.resize(now) }
+    }
+    let thumb = parsed(said({ mut out => one.shell_ios.phone_thumb(phone, mut out) }))
+    if !(thumb is .Null) { h.thumb = ui.Rect.new(h.args.w - 6.0, real_at(thumb, "y"), 3.0, real_at(thumb, "h")); h.thumb_until = now + 800_000_000; h.dirty = true }
+    h.place_field(now)
+    let paths: Vec<str> = one.shell_ios.each(parsed("{\"all\":${said({ mut out => one.shell_ios.phone_reads(phone, mut out) })}}"), "all", { p => p.as_str() ?? "" })
+    if paths.len() != h.readings.len() || paths.any({ p => !h.readings.any({ r => r.path == p }) }) {
+        // A page that opens again later hears everything anew.
+        let kept: Vec<Reading> = []
+        for p in paths { match h.readings.find({ r => r.path == p }) { .Some(r) => kept.push(r.clone()), .None => kept.push(Reading { path: p.clone() }) } }
+        h.readings = move kept
+        h.read(now)
+    }
+    while true {
+        let url = said({ mut out => one.shell_ios.phone_take_url(phone, mut out) })
+        if url.is_empty() { break }
+        h.asked(ask_of(url), now)
+    }
+}
+
+fn Host.give(mut h: Host, move job: Job) { h.out += 1; h.jobs.push(move job) }
+/// One at a time, so that messages arrive in the order they were sent.
+fn Host.post(mut h: Host) {
+    if h.posting || h.line.is_empty() { return }
+    h.posting = true
+    let rest = [a.clone() for a in h.line[1..h.line.len()]]
+    let act = h.line[0].clone()
+    h.line = rest
+    h.give(.Act { act })
+}
+
+/// Reads everything that isn't on its way already.
+pub fn Host.read(mut h: Host, now: u64) {
+    h.next_read = now + (if one.shell_ios.phone_busy(h.phone) { BUSY_NS } else { READ_NS })
+    for i in 0..h.readings.len() {
+        let r = h.readings[i].clone()
+        if r.is_out || (r.path.ends_with("/prs") && r.heard != 0 && now - r.heard < PULLS_NS) { continue }
+        h.turn += 1
+        r.is_out = true
+        r.turn = h.turn
+        h.give(.Read { path: r.path.clone(), etag: r.etag.clone(), turn: r.turn })
+        h.readings[i] = move r
+    }
+}
+/// The next reads come in full, and what is on its way doesn't count: it may be from before a change.
+fn Host.forget(mut h: Host) { h.readings = [Reading { path: r.path.clone() } for r in h.readings] }
+
+fn Host.asked(mut h: Host, move ask: Ask, now: u64) needs { ui.WindowHost, std.sys.Process } {
+    let scale = h.args.scale.to_f32()
+    match move ask {
+        .Menu { menu } => { if !menu.choices.is_empty() { h.menu = .Some(menu); h.dirty = true } }
+        .Confirm { alert } => { h.alert = .Some(alert); h.dirty = true }
+        .Pick { pick } => h.give(.Pick { pick })
+        .Picture { n, url, w, h: tall } => h.give(.Picture { n, url, wide: w * scale, tall: tall * scale })
+        .Unload { image } => { let _ = ui.WindowHost.release_image(h.window, image) }
+        .File { url, name } => { if h.args.has_window() { h.give(.File { url, name }) } else { h.said.push("open $url"); let _ = h.news("\"opened\":${one.shell_ios.quoted(url)}") } }
+        .Copy { text } => { if h.args.has_window() { let _ = ui.engine.host_clipboard_write(h.window, text) } else { h.said.push("copy $text") } }
+        .Web { url } => { if !h.args.has_window() { h.said.push("open $url") } else if !open_away(url) { let _ = h.news("\"notice\":\"Couldn't open the browser\"") } }
+        .Reread => { h.forget(); h.read(now) }
+        .Halt => h.speed = 0.0
+        .Bump => ()
+        .Never { why } => { let _ = h.news("\"notice\":${one.shell_ios.quoted(why)}") }
+    }
+}
+
+/// Takes what a worker found out.
+pub fn Host.heard(mut h: Host, move news: News, now: u64) needs { ui.WindowHost } {
+    if !(news is .Upload { .. }) { h.out -= std.num.min(h.out, 1) }
+    h.calm_at = now + QUIET_NS
+    match move news {
+        .Read { path, turn, status, etag, body } => h.got(path, turn, status, etag, body, now)
+        .Act { act, status, body } => {
+            if !act.apart { h.posting = false }
+            let changes = !act.is_call()
+            if changes { h.forget() }
+            let _ = h.tell(answer_news(act.key, status, body))
+            if status == 401 { let _ = h.news("\"link\":\"sign_in\"") }
+            if changes {
+                if status >= 200 && status < 300 { h.more_reads = [now + 1_000_000_000, now + 2_500_000_000] }
+                h.read(now)
+            }
+            h.post()
+        }
+        .Picture { n, status, name, w, h: tall, pixels } => {
+            if status != 200 { let _ = h.news("\"picture\":{\"n\":$n}"); return }
+            if pixels.is_empty() { let _ = h.news("\"picture\":{\"n\":$n,\"document\":true,\"name\":${one.shell_ios.quoted(name)}}"); return }
+            let image = h.upload(pixels.view_of(), w, tall)
+            let _ = h.news("\"picture\":{\"n\":$n,\"image\":$image,\"w\":$w,\"h\":$tall,\"name\":${one.shell_ios.quoted(name)}}")
+        }
+        .File { url, problem } => { let _ = h.news("\"opened\":${one.shell_ios.quoted(url)}${if problem.is_empty() { "" } else { ",\"notice\":${one.shell_ios.quoted(problem)}" }}") }
+        .Upload { json } => { let _ = h.tell(json) }
+        .Picked => ()
+    }
+}
+/// Puts a picture on the graphics card, and answers with its number.
+pub fn Host.upload(mut h: Host, rgba: [u8], w: u64, tall: u64) -> u64 needs { ui.WindowHost } {
+    let id = h.next_image
+    h.next_image += 1
+    let _ = ui.WindowHost.image(h.window, id, rgba, w, tall)
+    id
+}
+
+fn Host.got(mut h: Host, path: str, turn: u64, status: u64, etag: str, body: str, now: u64) {
+    let at = match h.readings.find_index({ r => r.path == path && r.turn == turn }) { .Some(i) => i, .None => return }
+    let r = h.readings[at].clone()
+    r.is_out = false
+    r.heard = now
+    let wrong = status != 200 && status != 304
+    let why = if wrong { one.shell_ios.text_at(parsed(body), "error") } else { "" }
+    if status == 200 && (r.wrong || r.told != body) {
+        // Only whole JSON goes inside other JSON.
+        if parsed(body) is .Null || !h.news("\"read\":{\"path\":${one.shell_ios.quoted(path)},\"json\":$body}") { wrong = true; why = "Couldn't read the server's answer" }
+        else { r.told = body.clone(); r.etag = etag.clone(); r.wrong = false }
+    }
+    let is_first = path.starts_with(one.shell_ios.SNAPSHOT)
+    // Says once why something couldn't be read, until it can be.
+    if wrong && !is_first && !(r.wrong && r.told == why) { r.wrong = true; r.told = why.clone(); r.etag = ""; let _ = h.news("\"read\":{\"path\":${one.shell_ios.quoted(path)},\"error\":${one.shell_ios.quoted(why)}}") }
+    h.readings[at] = move r
+    if !is_first { return }
+    h.heard = true
+    h.status = status
+    if status == 401 || status == 403 { let _ = h.news("\"link\":\"sign_in\""); h.live = false }
+    else if wrong { let _ = h.news("\"link\":\"offline\""); h.live = false }
+    else if !h.live { let _ = h.news("\"link\":\"live\""); h.live = true }
+}
+
+// --- Fingers ---
+
+/// A finger or the mouse goes down, in points from the top left of the screen.
+pub fn Host.down(mut h: Host, x: f32, y: f32, now: u64) needs { ui.WindowHost } {
+    h.calm_at = now + QUIET_NS
+    if h.alert is .Some(a) {
+        let (_, no, yes) = a.place(h.message(a).len(), h.args.w, h.args.h)
+        if holds(yes, x, y) { let _ = h.news("\"confirmed\":${a.n}") }
+        if holds(yes, x, y) || holds(no, x, y) { h.alert = .None; h.dirty = true }
+        return
+    }
+    if h.menu is .Some(m) {
+        let (card, rows) = m.place(h.args.w, h.args.h, h.ceiling(), h.args.bottom)
+        if rows.find_index({ r => holds(r, x, y) }) is .Some(i) { let _ = h.news("\"chosen\":${m.n},\"choice\":${m.choices[i].at}") } else if holds(card, x, y) { return }
+        h.menu = .None
+        h.dirty = true
+        return
+    }
+    // The field is over the page, so a finger there doesn't reach the phone.
+    if h.typing is .Some(t) && holds(ui.Rect.new(t.at.x, t.at.y + h.ceiling(), t.at.w, t.at.h), x, y) { return }
+    let f = Finger { x, y, at_x: x, at_y: y, since: now, trail: [(now, x, y)] }
+    if y >= h.ceiling() {
+        let (a, b) = (fine(x), fine(y - h.ceiling()))
+        // A finger on a page that still moves stops it, and presses nothing.
+        if h.speed != 0.0 { h.speed = 0.0; f.stopped = one.shell_ios.phone_coasts(h.phone, a, b) }
+        h.send(ui.engine.EV_DOWN, 0, a, b, "", now)
+        if (h.wants & ui.ios.REQ_DRAGGING) != 0 { f.drag = .Blood }
+    }
+    h.finger = .Some(move f)
+}
+
+pub fn Host.move_to(mut h: Host, x: f32, y: f32, now: u64) needs { ui.WindowHost } {
+    let .Some(f) = std.mem.replace(mut h.finger, Option<Finger>.None) else { return }
+    h.calm_at = now + QUIET_NS
+    let (dx, dy) = (x - f.at_x, y - f.at_y)
+    f.trail.push((now, x, y))
+    let (far_x, far_y) = (x - f.x, y - f.y)
+    let under = f.y < h.ceiling()
+    if f.drag == .Press && !under && (std.f32.abs(far_x) > SLOP || std.f32.abs(far_y) > SLOP) {
+        let deep = f.x < EDGE && one.shell_ios.phone_deep(h.phone)
+        f.drag = if deep && far_x > std.f32.abs(far_y) { .Back }
+            else if !deep && far_y > std.f32.abs(far_x) && one.shell_ios.phone_lowers(h.phone) { .Lower }
+            else if !deep && std.f32.abs(far_x) > std.f32.abs(far_y) * 2.0 && one.shell_ios.phone_slides(h.phone) { .Slide }
+            else { .Scroll }
+        h.send(ui.engine.EV_BLUR, 0, fine(f.x), fine(f.y - h.ceiling()), "", now)
+        // What the finger did until now counts too.
+        dx = far_x
+        dy = far_y
+        if f.drag == .Back || f.drag == .Lower { h.leaving = .Some(h.phone_sketch()) }
+    }
+    match f.drag {
+        .Blood => h.send(ui.engine.EV_MOVE, 0, fine(x), fine(y - h.ceiling()), "", now)
+        .Scroll => h.send(ui.engine.EV_SCROLL, 0, 0, fine(dy), "", now)
+        .Slide => h.send(one.shell_ios.EV_SLIDE, 0, fine(dx), 0, "", now)
+        .Back => { h.pulled = std.num.clamp(far_x, 0.0, h.args.w); h.dirty = true }
+        .Lower => { h.pulled = std.num.clamp(far_y, 0.0, h.args.h); h.dirty = true }
+        .Press | .Spent => ()
+    }
+    f.at_x = x
+    f.at_y = y
+    h.finger = .Some(move f)
+}
+
+/// How fast a finger went in its last tenth of a second, in points per second.
+pub fn speed_of(trail: Vec<(u64, f32, f32)>, now: u64) -> (f32, f32) {
+    let last = trail[trail.len() - 1]
+    for t in trail {
+        if t.0 + 100_000_000 < now || t.0 >= last.0 { continue }
+        let s = (last.0 - t.0).to_f32() / 1_000_000_000.0
+        return ((last.1 - t.1) / s, (last.2 - t.2) / s)
+    }
+    (0.0, 0.0)
+}
+
+pub fn Host.up(mut h: Host, now: u64) needs { ui.WindowHost } {
+    let .Some(f) = std.mem.replace(mut h.finger, Option<Finger>.None) else { return }
+    h.calm_at = now + QUIET_NS
+    let (vx, vy) = speed_of(f.trail, now)
+    let (a, b) = (fine(f.at_x), fine(f.at_y - h.ceiling()))
+    if f.y < h.ceiling() { if f.drag == .Press { h.send(one.shell_ios.EV_TOP, 0, 0, 0, "", now) }; return }
+    match f.drag {
+        .Press => if f.stopped { h.send(ui.engine.EV_BLUR, 0, a, b, "", now) } else { h.send(ui.engine.EV_UP, 0, a, b, "", now) }
+        .Blood => h.send(ui.engine.EV_UP, 0, a, b, "", now)
+        .Scroll => {
+            h.send(one.shell_ios.EV_LIFT, 0, 0, 0, "", now)
+            if std.f32.abs(vy) >= COAST_FROM { h.speed = std.num.clamp(vy, -COAST_MOST, COAST_MOST); h.rest = 0.0; h.coasted = now }
+        }
+        .Slide => h.send(one.shell_ios.EV_SLIDE, 0, vx.round().to_i32(), 1, "", now)
+        .Back | .Lower => {
+            let (far, part, speed): (f32, f32, f32) = if f.drag == .Back { (h.args.w, 0.4, vx) } else { (h.args.h, 0.25, vy) }
+            if speed > -200.0 && (h.pulled > far * part || speed > 600.0) { let _ = h.news("\"back\":true") }
+            h.leaving = .None
+            h.pulled = 0.0
+            h.dirty = true
+        }
+        .Spent => ()
+    }
+}
+
+/// The wheel is a finger that moves up or down and lets go.
+pub fn Host.roll(mut h: Host, x: f32, y: f32, by: i32, now: u64) needs { ui.WindowHost } {
+    if h.finger is .Some(_) || h.menu is .Some(_) || h.alert is .Some(_) || y < h.ceiling() { return }
+    let (a, b) = (fine(x), fine(y - h.ceiling()))
+    h.send(ui.engine.EV_DOWN, 0, a, b, "", now)
+    h.send(ui.engine.EV_BLUR, 0, a, b, "", now)
+    h.send(ui.engine.EV_SCROLL, 0, 0, by, "", now)
+    h.send(one.shell_ios.EV_LIFT, 0, 0, 0, "", now)
+}
+
+const COAST_FROM: f32 = 80.0
+const COAST_TO: f32 = 15.0
+const COAST_MOST: f32 = 8000.0
+const COAST_KEEPS: f32 = 0.967
+
+fn Host.coast(mut h: Host, now: u64) needs { ui.WindowHost } {
+    if h.speed == 0.0 { return }
+    let time = std.num.min((now - h.coasted).to_f32() / 1_000_000_000.0, 0.05)
+    h.coasted = now
+    let left = h.speed * std.f32.pow(COAST_KEEPS, time * 60.0)
+    let by = (left - h.speed) / (std.f32.ln(COAST_KEEPS) * 60.0) + h.rest
+    h.speed = left
+    let step = (by * 16.0).trunc()
+    h.rest = by - step / 16.0
+    if step != 0.0 { h.send(ui.engine.EV_SCROLL, ui.engine.WHEEL_PHASE_CHANGED << ui.engine.WHEEL_MOMENTUM_SHIFT, h.speed.round().to_i32(), step.to_i32(), "", now) }
+    if std.f32.abs(h.speed) < COAST_TO { h.speed = 0.0 }
+}
+
+// --- The keyboard ---
+
+fn Host.place_field(mut h: Host, now: u64) needs { ui.WindowHost } {
+    let phone = h.phone
+    let json = said({ mut out => one.shell_ios.phone_field(phone, mut out) })
+    if json.is_empty() { if h.typing is .Some(_) { h.typing = .None; h.dirty = true }; return }
+    let v = parsed(json)
+    let id = (one.shell_ios.number_at(v, "id") ?? 0).to_i32()
+    let (at, kind) = (rect_at(v), one.shell_ios.text_at(v, "kind"))
+    if h.typing is .Some(t) && t.id == id { if t.at != at { h.typing = .Some(Typing { at, ..t.clone() }); h.dirty = true }; return }
+    h.typing = .Some(Typing { id, kind, at, text: said({ mut out => one.shell_ios.phone_draft(phone, mut out) }) })
+    h.write(now)
+}
+/// Sends all of the text and the height it wants.
+fn Host.write(mut h: Host, now: u64) needs { ui.WindowHost } {
+    let .Some(t) = h.typing.clone() else { return }
+    let tall = t.tall({ s => h.wide(s) })
+    h.dirty = true
+    h.calm_at = now + QUIET_NS
+    h.send(ui.engine.EV_COMMIT, 0, t.id, fine(std.num.min(tall, 1000.0)), t.text, now)
+}
+
+pub fn Host.type_text(mut h: Host, text: str, now: u64) needs { ui.WindowHost } {
+    let .Some(t) = h.typing.clone() else { return }
+    // Only the field for a message has more than one line.
+    let more = if t.is_long() { text.clone() } else { text.replace("\n", " ") }
+    h.typing = .Some(Typing { text: "${t.text}$more", ..t })
+    h.write(now)
+}
+
+/// `strong` is with Command or Control, which sends a message.
+pub fn Host.key(mut h: Host, key: i32, strong: bool, now: u64) needs { ui.WindowHost } {
+    h.calm_at = now + QUIET_NS
+    if key == 27 && (h.menu is .Some(_) || h.alert is .Some(_)) { h.menu = .None; h.alert = .None; h.dirty = true; return }
+    let .Some(t) = h.typing.clone() else { return }
+    if key == 127 {
+        if t.text.is_empty() { return }
+        h.typing = .Some(Typing { text: t.text[0..t.text.floor_char_boundary(t.text.len() - 1)].clone(), ..t })
+        h.write(now)
+        return
+    }
+    // Space comes as a key and not as text.
+    if key == 32 && !strong { h.type_text(" ", now); return }
+    if key == 13 && t.is_long() && !strong { h.type_text("\n", now); return }
+    if key == 13 || key == 27 { h.send(ui.engine.EV_KEY, 0, key, 0, "", now) }
+}
+
+// --- Time ---
+
+/// Moves everything on that goes by the clock.
+pub fn Host.step(mut h: Host, now: u64) needs { ui.WindowHost } {
+    h.coast(now)
+    if h.finger is .Some(f) && f.drag == .Press && !f.stopped && f.y >= h.ceiling() && now - f.since >= HOLD_NS {
+        let (a, b) = (fine(f.at_x), fine(f.at_y - h.ceiling()))
+        let holds = one.shell_ios.phone_holds(h.phone, a, b)
+        // Nothing asks twice about the same finger.
+        h.finger = .Some(Finger { drag: if holds { .Spent } else { .Press }, since: if holds { f.since } else { now + HOLD_NS * 1000 }, ..f.clone() })
+        if holds { h.send(one.shell_ios.EV_HOLD, 0, a, b, "", now) }
+    }
+    if h.thumb_until != 0 && now >= h.thumb_until { h.thumb_until = 0; h.dirty = true }
+    if h.more_reads.any({ t => now >= t }) { h.more_reads = [t for t in h.more_reads if now < t]; h.forget(); h.read(now) }
+    if now >= h.next_read { h.read(now) }
+    if h.wake || (h.wants & ui.ios.REQ_WANTS_FRAME) != 0 { h.wake = false; h.send(ui.engine.EV_TICK, 0, 0, 0, "", now) }
+}
+
+/// Whether a frame has to come soon.
+pub fn Host.moves(h: Host) -> bool { h.wake || h.speed != 0.0 || (h.wants & ui.ios.REQ_WANTS_FRAME) != 0 }
+/// Whether everything loaded and nothing moves any more. A read that only looks for news doesn't count.
+pub fn Host.is_settled(h: Host, now: u64) -> bool {
+    !h.moves() && h.out == 0 && h.line.is_empty() && (h.heard || !h.signed_in) && now >= h.calm_at
+}
+
+// --- Drawing ---
+
+fn Host.phone_sketch(h: Host) -> Sketch {
+    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(h.phone) else { return Sketch {} }
+    let s = drawn(p)
+    std.hot.box_put<one.shell_ios.Phone>(h.phone, move p)
+    s
+}
+fn Host.message(h: Host, a: Alert) -> Vec<str> needs { ui.WindowHost } { if a.message.is_empty() { [] } else { wrap(a.message, (ALERT_W - 44.0) * FIELD_SIZE / 15.0, { s => h.wide(s) }) } }
+
+/// Whether the icon font has a glyph for the whole word. The letters by themselves draw nothing and have no width.
+fn Host.has_icon(h: Host, word: str) -> bool needs { ui.WindowHost } {
+    let none: [u8; 0] = []
+    let w = ui.WindowHost.measure_text(h.glass, std.bytes.of_str(word).view_of(), 100.0, ICONS.to_u64(), none)
+    w > 0.0
+}
+
+/// The whole screen.
+pub fn Host.sketch(h: Host) -> Sketch needs { ui.WindowHost } {
+    let (w, tall, top) = (h.args.w, h.args.h, h.ceiling())
+    let s = match h.leaving { .Some(x) => x.clone(), .None => h.phone_sketch() }
+    let (dx, dy): (f32, f32) = match h.finger { .Some(f) if f.drag == .Back => (h.pulled, 0.0), .Some(f) if f.drag == .Lower => (0.0, h.pulled), _ => (0.0, 0.0) }
+    if h.sheets > 0 { s.round_top(w) }
+    s.shift(dx, top + dy)
+    if h.sheets > 0 { draw_behind(mut s, w, tall, h.args.top) }
+    if h.leaving is .None && h.typing is .Some(t) { t.draw(mut s, top, { x => h.wide(x) }) }
+    if h.thumb_until != 0 { s.fill(ui.Rect.new(h.thumb.x, h.thumb.y + top, h.thumb.w, h.thumb.h), 1.5, tone(0xffffff, 0.35), FIELD) }
+    draw_bars(mut s, h.clock, w, tall, h.args.top, h.args.bottom, h.sheets > 0)
+    if h.menu is .Some(m) { m.draw(mut s, w, tall, top, h.args.bottom) }
+    if h.alert is .Some(a) { a.draw(mut s, h.message(a), w, tall) }
+    s.set_marks(h.marks)
+    if h.swaps { s.set_icons({ word => h.has_icon(word) }) }
+    s
+}
+pub fn Host.draw(mut h: Host) needs { ui.WindowHost } { h.dirty = false; h.sketch().show(h.window, h.moves()) }

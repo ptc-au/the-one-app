@@ -47,5 +47,6 @@ Workspace {
         "cli"
         "shell"
         "shell-ios"
+        "shell-ios/preview"
     ]
 }

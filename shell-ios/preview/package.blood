@@ -1,0 +1,15 @@
+/// `one-ios-preview`: the iPhone app of the One App in a window on Linux or a Mac, without Xcode or a Simulator.
+/// It runs the same `one.shell_ios` code as the phone, and does here what `clients/ios` does in UIKit.
+Package {
+    name: "one.ios_preview"
+    entry: "one.ios_preview.main"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "one.shell_ios", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image" }
+    ]
+    ffi: .Some { value: Ffi { symbols: ["setenv"] } }
+}
