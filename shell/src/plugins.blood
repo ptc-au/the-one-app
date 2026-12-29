@@ -46,8 +46,10 @@ fn short_sha(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone
 pub fn App.open_plugin(a: App) -> Option<Plugin> { for p in a.feeds.plugins { if p.id == a.feeds.plug.id { return .Some(p.clone()) } }; .None }
 fn App.pick_plugin(mut a: App, id: str) { if a.feeds.plug.id != id { a.feeds.plug = Plug { id: id.clone() }; a.feeds.pulls = []; a.feeds.stale("$PULLS$id") } }
 
-/// The folder that a thread has this branch in, as its changes are opened. Empty when none has.
+/// The folder that a thread has this branch in, as its changes are opened. Empty when none has. The branch that a Plugin runs from has the
+/// same name in most repos, so a thread on that one says nothing.
 fn App.branch_repo(a: App, branch: str) -> str {
+    if a.open_plugin() is .Some(p) && p.branch == branch { return "" }
     for s in a.world.threads { if s.branch == branch && !s.cwd.is_empty() { let dir = a.folder_of(s.id); if !dir.is_empty() { return dir } } }
     ""
 }

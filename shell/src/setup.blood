@@ -80,18 +80,24 @@ fn google_card(a: App, mut v: ui.View<Msg>, t: Thing, o: OAuth, w: f32) {
         } else if !a.world.is_owner {
             prose(mut v, "t", ASK_ADMIN, room, 13.0)
         } else {
-            prose(mut v, "t", "Add a Google OAuth client from Google Cloud Console to connect your account.", room, 13.0)
             google_fields(a, mut v, t.id, o.redirect_uri, room)
         }
-        if !form.problem.is_empty() { prose(mut v, "problem", form.problem, room, 12.5, SANS, BAD) } else if form.waits { prose(mut v, "waits", "Finish signing in in your browser. This page follows by itself.", room, 12.5, SANS, T2) }
+        if !form.problem.is_empty() { prose(mut v, "problem", form.problem, room, 12.5, SANS, BAD) } else if form.waits { prose(mut v, "waits", "Finish signing in with your browser. This page follows by itself.", room, 12.5, SANS, T2) }
     }
 }
+const CONSOLE: str = "Google Cloud Console"
+const CONSOLE_URL: str = "https://console.cloud.google.com/apis/credentials"
 const GOOGLE_SAVE: str = "Save & Sign in with Google"
 /// `App.copied` after the redirect address was copied.
 const REDIRECT: str = "google-redirect"
 /// What Google gives an owner for their OAuth client, and what it has to be told, one under the other.
 fn google_fields(a: App, mut v: ui.View<Msg>, thing: str, back_to: str, room: f32) {
     let form = a.google_form(thing)
+    v.row("how", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        let wide = std.num.max(room - 12.0 - button_w(mut v, CONSOLE), 80.0)
+        v.col("t", ui.Box { w: px(wide), h: .Hug }) { mut v => prose(mut v, "t", "Create an OAuth client of type \"Web application\"${if back_to.is_empty() { "" } else { " with this redirect URI" }}, then paste its ID and secret here.", wide, 13.0, SANS, T2) }
+        button(mut v, "console", CONSOLE, .Plain, .OpenLink { url: CONSOLE_URL })
+    }
     if !back_to.is_empty() { v.col("uri", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
         say(mut v, "cap", "Redirect URI", T2, 12.0)
         let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), pad: ui.Insets { left: FIELD_PAD, top: 0.0, right: 1.0, bottom: 0.0 } })

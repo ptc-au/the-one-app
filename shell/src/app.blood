@@ -46,6 +46,8 @@ pub enum Msg {
     Activity { thread: str, on: bool }
     /// Sends a question to the open channel, or to the first one, and goes there.
     AskAgent { text: str }
+    /// Puts words in the message box of the Agent, for the person to finish and send.
+    DraftAgent { text: str }
     /// A part of Settings, and one of its Plugins.
     Section { part: Part }
     OpenGroup { name: str }
@@ -1350,6 +1352,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .StartFresh { thread } => a.start_fresh(thread)
         .Activity { thread, on } => a.show_activity(thread, on)
         .AskAgent { text } => { a.palette = .None; a.ask_agent(text); a.focus_box(mut cmds) }
+        .DraftAgent { text } => { a.draft_agent(text); a.focus_box(mut cmds) }
         .Section { part } => { a.menu = .None; a.part = part; a.part_at = ""; a.go_way(.Settings) }
         .OpenGroup { name } => { a.menu = .None; a.part = .Groups; a.part_at = name; a.go_way(.Settings) }
         .SetSecret { group, plugin, name } => { a.to_set = .Some(SecretForm { group, plugin, name }); a.keys = vault_field(); cmds.focus(vault_field()) }

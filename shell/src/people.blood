@@ -3,14 +3,17 @@ namespace one.shell
 
 /// `role` is `owner` or `member`. Someone who was `removed` is only here so that what they made keeps their name.
 pub struct Person { id: str, email: str = "", name: str, role: str = "member", removed: bool = false }
-pub struct Group { id: str, name: str, members: Vec<str> = [] }
+/// `personal` is the Group that a person has to themselves.
+pub struct Group { id: str, name: str, members: Vec<str> = [], personal: bool = false }
+/// Whether it is someone's own, so nobody can be taken out of it and it can't be deleted.
+fn Group.is_personal(g: Group) -> bool { g.personal || g.name == YOU }
 
 /// The kind of a `Naming` for a new group.
 pub const GROUP: str = "group"
 
 pub fn read_people(v: std.json.Value) -> Vec<Person> { each(v, "people", |r| Person { id: text_at(r, "id"), email: text_at(r, "email"), name: text_at(r, "name"), role: text_at(r, "role"), removed: flag_at(r, "removed") }) }
 /// Nothing from a Core that has no groups, which `World.has_groups` tells from having none yet.
-pub fn read_groups(v: std.json.Value) -> Vec<Group> { each(v, "groups", |r| Group { id: text_at(r, "id"), name: text_at(r, "name"), members: words_at(r, "member_ids") }) }
+pub fn read_groups(v: std.json.Value) -> Vec<Group> { each(v, "groups", |r| Group { id: text_at(r, "id"), name: text_at(r, "name"), members: words_at(r, "member_ids"), personal: flag_at(r, "personal") }) }
 
 fn App.person_name(a: App, id: str) -> str {
     match a.world.people.find({ p => p.id == id }) { .Some(p) => if p.name.is_empty() { p.email.clone() } else { p.name.clone() }, .None => id.clone() }
@@ -71,9 +74,9 @@ fn group_part(a: App, mut v: ui.View<Msg>, w: f32) {
 
 /// One Group: who is in it, and for the owner of the network the way to change that.
 fn group_page(a: App, mut v: ui.View<Msg>, g: Group, w: f32) {
-    let can = a.world.is_owner && a.world.has_groups
+    let can = a.world.is_owner && a.world.has_groups && !g.is_personal()
     let locked = a.home_groups().any({ x => x.name == g.name && x.read_only })
-    sheet_head(a, mut v, g.name, .Groups, w) { mut v => draw_mark(mut v, a, "mark", Mark { name: "users" }) }
+    sheet_head(a, mut v, g.name, .Groups, w) { mut v => draw_mark(mut v, a, "mark", Mark { name: if g.is_personal() { "user" } else { "users" } }) }
     if locked { v.row("locked", ui.Box { w: .Fill, h: px(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(SHEET_PAD, 0.0) }) { mut v => { icon(mut v, a, "lock", "lock-simple", 12.0, T2); say(mut v, "t", "Read only", T2, 12.0) } } }
     heading(mut v, "h", "People")
     sheet(mut v, "people") { mut v =>

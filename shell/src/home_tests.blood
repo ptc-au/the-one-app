@@ -365,7 +365,7 @@ test "what a Mac has to allow is shown step by step, and then the widget is aske
     let .Some((_, msg)) = a.trouble(a.feeds.widgets[a.card_ix(YOU, "one/google:inbox", "large") ?? 0]).go else { assert false; return }
     send(mut a, msg.clone())
     let said = outline_of(a)
-    for word in ["Allow Calendar on MacBook Air", "Open System Settings on MacBook Air.", "Privacy & Security, then Calendars", "Turn on Calendar for the One App", "Try again"] { assert said.contains(word) }
+    for word in ["Allow Calendar on MacBook Air", "Open System Settings on MacBook Air.", "Privacy & Security, then Calendars", "Turn on \"Calendar for the One App\"", "Try again"] { assert said.contains(word) }
     assert a.covered() && !is_shown(a, allow_id().child("go").child("open"))
     // Closing it asks for nothing.
     a.todo = []
@@ -627,4 +627,26 @@ test "the steps for Full Disk Access don't wait for a question that macOS never 
         let said = outline_of(a)
         assert said.contains("is asking already") == asks && said.contains("Full Disk Access") == !asks && said.contains("then Automation.") == asks
     }
+}
+
+test "a widget that is on this Home says so in the App Library, and can't be added twice" {
+    let a = home_app()
+    send(mut a, .Library { on: true })
+    let .Some(h) = a.feeds.home.clone() else { assert false; return }
+    let on = h.widgets.filter({ x => a.is_placed(x) }).len()
+    assert on > 0 && on < h.widgets.len()
+    assert outline_of(a).split(PLACED).len() == on + 1
+    // Without it on the Home it can be added again.
+    for p in mut h.pages { p.items = [] }
+    a.feeds.home = .Some(h)
+    assert !outline_of(a).contains(PLACED) && named(a, "Add") is .Some(_)
+}
+
+test "what removes something is red, at the end, under one line" {
+    let a = home_app()
+    let rows = menu_rows(a, Menu { kind: .App, group: 0, about: "one/tasks", workspace: YOU, from: YOU, tab: spot_number(0, 2) }, a.areas[a.at].panes()[0])
+    let bad = [x.label.clone() for x in rows if x.bad]
+    assert bad == ["Remove from Dock", "Remove from Home"] && rows[rows.len() - 2].bad && rows[rows.len() - 2].cut && !rows[rows.len() - 1].cut
+    let dock = menu_rows(a, Menu { kind: .DockApp, group: 0, about: "one/tasks", workspace: YOU, from: YOU }, a.areas[a.at].panes()[0])
+    assert dock[dock.len() - 1].label == "Remove from Dock" && dock[dock.len() - 1].bad && dock[dock.len() - 1].cut
 }

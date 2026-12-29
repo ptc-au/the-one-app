@@ -198,3 +198,13 @@ test "the line of a fresh start stays where it was, also after a restart" {
     b.settle()
     assert b.world.threads[thread_at(b, "c-one-app")].turns.any({ t => t.kind == "fresh" })
 }
+
+test "a channel without a message has nothing to start fresh from" {
+    let a = channel_app()
+    let menu = Menu { kind: .Row, group: 0, thread: "c-one-app" }
+    assert outline_of(a).contains("Start fresh") && labels(a, menu).contains("Start fresh")
+    a.world.threads[thread_at(a, "c-one-app")].turns = []
+    assert !a.can_start_fresh("c-one-app") && !outline_of(a).contains("Start fresh") && !labels(a, menu).contains("Start fresh")
+    // What is in one that wasn't opened yet isn't known, so it keeps the row.
+    assert a.world.threads[thread_at(a, "c-claims")].turns.is_empty() && labels(a, Menu { thread: "c-claims", ..menu }).contains("Start fresh")
+}

@@ -225,11 +225,18 @@ fn spot_number(page: u64, item: u64) -> u64 { page * 1000 + item + 1 }
 
 /// What can be done with an app or a widget of Home, the Dock or the App Library.
 fn home_rows(a: App, m: Menu, mut out: Vec<Choice>) {
+    let all: Vec<Choice> = []
+    home_choices(a, m, mut all)
+    for c in all { if !c.bad { out.push(c.clone()) } }
+    // What takes something away comes last, all of it under one line.
+    let first = true
+    for c in all { if c.bad { out.push(Choice { cut: first, ..c.clone() }); first = false } }
+}
+fn home_choices(a: App, m: Menu, mut out: Vec<Choice>) {
     let id = m.about.clone()
     let group = m.workspace.clone()
     let dock = dock_ids(a.dock_tiles())
-    // From the App Library it goes on the Home that shows, or on the person's own when that one isn't theirs to change.
-    let to = if a.may_arrange(group) { group.clone() } else { YOU.clone() }
+    let to = a.adds_to(group)
     if m.kind != .Widget {
         // In the Dock there is only one of an app, so its menu has those of the other Groups.
         let all = a.app_groups(id)
@@ -244,7 +251,7 @@ fn home_rows(a: App, m: Menu, mut out: Vec<Choice>) {
         // What is in the Dock can be the same app of another Group.
         let other = a.other_copy(YOU, m)
         if !other.is_empty() { out.push(Choice { label: "The Dock uses the one from $other" }) }
-        else if at is .Some(_) { out.push(act("Remove from Dock", .EditHome { group: YOU, edit: .SetDock { ids: [x.clone() for x in dock if x != id] } })) } else {
+        else if at is .Some(_) { out.push(risky("Remove from Dock", .EditHome { group: YOU, edit: .SetDock { ids: [x.clone() for x in dock if x != id] } })) } else {
             let ids = dock.clone()
             ids.push(id.clone())
             out.push(act("Add to Dock", .EditHome { group: YOU, edit: .SetDock { ids } }))
@@ -270,7 +277,7 @@ fn home_rows(a: App, m: Menu, mut out: Vec<Choice>) {
     } } }
     if n > 0 { out.push(act("Move back", page_msg(p, swapped(p.items, n, n - 1)))) }
     if n + 1 < p.items.len() { out.push(act("Move forward", page_msg(p, swapped(p.items, n, n + 1)))) }
-    out.push(act("Remove from Home", page_msg(p, [p.items[i].clone() for i in 0..p.items.len() if i != n])))
+    out.push(risky("Remove from Home", page_msg(p, [p.items[i].clone() for i in 0..p.items.len() if i != n])))
 }
 /// The Group whose app or widget the Home and Dock of `to` have for this id, when that isn't the one that the menu is about. A Home only
 /// names ids, so it can't have the one of another Group as well.
@@ -554,11 +561,11 @@ pub struct Trouble { says: str, go: Option<(str, Msg)> = .None }
 /// Security that has it with the address of that page, and what to turn on there.
 pub struct MacRight { fix: str, word: str, page: str, link: str, turn_on: str }
 pub const MAC_RIGHTS: [MacRight; 5] = [
-    MacRight { fix: "allow_calendar", word: "Calendar", page: "Calendars", link: "Privacy_Calendars", turn_on: "Calendar for the One App" }
-    MacRight { fix: "allow_reminders", word: "Reminders", page: "Reminders", link: "Privacy_Reminders", turn_on: "Reminders for the One App" }
-    MacRight { fix: "allow_contacts", word: "Contacts", page: "Contacts", link: "Privacy_Contacts", turn_on: "Contacts for the One App" }
-    MacRight { fix: "allow_messages", word: "Messages", page: "Automation", link: "Privacy_Automation", turn_on: "Messages, under iMessage for the One App" }
-    MacRight { fix: "allow_full_disk_access", word: "Full Disk Access", page: "Full Disk Access", link: "Privacy_AllFiles", turn_on: "iMessage for the One App" }
+    MacRight { fix: "allow_calendar", word: "Calendar", page: "Calendars", link: "Privacy_Calendars", turn_on: "\"Calendar for the One App\"" }
+    MacRight { fix: "allow_reminders", word: "Reminders", page: "Reminders", link: "Privacy_Reminders", turn_on: "\"Reminders for the One App\"" }
+    MacRight { fix: "allow_contacts", word: "Contacts", page: "Contacts", link: "Privacy_Contacts", turn_on: "\"Contacts for the One App\"" }
+    MacRight { fix: "allow_messages", word: "Messages", page: "Automation", link: "Privacy_Automation", turn_on: "\"Messages\" under \"iMessage for the One App\"" }
+    MacRight { fix: "allow_full_disk_access", word: "Full Disk Access", page: "Full Disk Access", link: "Privacy_AllFiles", turn_on: "\"iMessage for the One App\"" }
 ]
 fn mac_right(fix: str) -> Option<MacRight> { for x in MAC_RIGHTS { if x.fix == fix { return .Some(x.clone()) } }; .None }
 /// Where System Settings has it.
@@ -601,7 +608,8 @@ pub fn draw_allow(a: App, mut v: ui.View<Msg>, x: Allowing) {
         for i in 0..steps.len() { v.row_ix(i, ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
             let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(FILL2)) })
             v.row("n", ui.Box { style: st, w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", "${i + 1}", T1, 11.0, SANS_SEMIBOLD) }
-            prose(mut v, "t", steps[i], w - 30.0, 13.0)
+            // Its first line is in the middle of the circle, also when there are more.
+            v.col("step", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: (20.0 - line_h(13.0)) / 2.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "t", steps[i], w - 30.0, 13.0) }
         } }
         // macOS never asks for Full Disk Access by itself.
         if x.fix != "allow_full_disk_access" { prose(mut v, "asks", "If ${x.mac} is asking already, choose Allow there.", w, 12.0, SANS, T2) }
@@ -773,7 +781,10 @@ fn library(a: App, mut v: ui.View<Msg>, pane: u64, w: f32) {
     let wide = (all - CELL_GAP * (columns - 1).to_f32()) / columns.to_f32()
     let across = std.num.max(((wide - CARD_PAD) / SPOT).to_u64(), 2)
     if shelves.is_empty() && widgets.is_empty() {
-        v.row("none", ui.Box { w: .Fill, h: px(200.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", if query.is_empty() { "No apps yet. Add a Plugin in Settings." } else { "Nothing called \"${a.library_text.trim()}\"" }, T2) }
+        v.col("none", ui.Box { w: .Fill, h: px(200.0), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            say(mut v, "t", if query.is_empty() { "No apps yet" } else { "Nothing called \"${a.library_text.trim()}\"" }, T2)
+            if query.is_empty() { button(mut v, "plugins", "Open Plugins", .Plain, .Section { part: .Plugins }) }
+        }
         return
     }
     // Each goes in the column that is the shortest so far. The widgets are the last one.
@@ -816,6 +827,12 @@ fn App.widget_name(a: App, x: one.core.plugins.HomeWidget) -> str {
     let word = a.widget_look(x.id, x.name).word
     if word.is_empty() || lower(x.name).contains(lower(word)) { x.name.clone() } else { "$word, ${x.name}" }
 }
+/// Whether a widget is on the Home that it would be added to from the App Library.
+fn App.is_placed(a: App, x: one.core.plugins.HomeWidget) -> bool { a.home_pages(a.adds_to(a.shown_group())).any({ p => p.items.any({ t => t.kind == "widget" && t.id == x.id && t.from_group == x.group }) }) }
+/// The Home that something from the App Library goes on: the one that shows, or the person's own when that one isn't theirs to change.
+fn App.adds_to(a: App, group: str) -> str { if a.may_arrange(group) { group.clone() } else { YOU.clone() } }
+const PLACED: str = "On Home"
+const PLACED_W: f32 = 70.0
 fn draw_widget_list(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.plugins.HomeWidget>, wide: f32) {
     let st = shelf_face(mut v)
     v.col("widgets", ui.Box { style: st, w: px(wide), h: .Hug, gap: 6.0 }) { mut v =>
@@ -827,12 +844,12 @@ fn draw_widget_list(a: App, mut v: ui.View<Msg>, pane: u64, all: Vec<one.core.pl
             v.row("widget-${x.group}/${x.id}", ui.Box { w: .Fill, h: px(40.0), gap: 10.0, align: .Center }) { mut v =>
                 app_icon(mut v, a, "icon", a.widget_look(x.id, x.name).symbol, x.name, 24.0, true)
                 let name = a.widget_name(x)
-                let room = std.num.max(wide - CARD_PAD - 16.0 - 24.0 - 10.0 * 4.0 - button_w(mut v, "Add"), 60.0)
+                let room = std.num.max(wide - CARD_PAD - 16.0 - 24.0 - 10.0 * 4.0 - (if a.is_placed(x) { PLACED_W } else { button_w(mut v, "Add") }), 60.0)
                 let group = if x.group.is_empty() { 0.0 } else { std.num.min(text_w(mut v, x.group, 12.0), room * 0.35) }
                 line(mut v, "n", name, std.num.min(text_w(mut v, name), room - group))
                 if group > 0.0 { line(mut v, "g", x.group, group, T2, 12.0) }
                 v.space()
-                button(mut v, "add", "Add", .Plain, .OpenHere { menu })
+                if a.is_placed(x) { v.row("placed", ui.Box { w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v => { icon(mut v, a, "i", "check", 12.0, T2); say(mut v, "t", PLACED, T2, 12.0) } } } else { button(mut v, "add", "Add", .Plain, .OpenHere { menu }) }
             }
         } }
     }

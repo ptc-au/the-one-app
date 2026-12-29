@@ -18,11 +18,21 @@ const TICK_W: f32 = 30.0
 /// Whether a screen gives nodes and doesn't draw by itself.
 pub fn is_drawn_here(code: str) -> bool { code.contains("-> UiNode") }
 
-/// The name of a node and its fields. One without fields is only its name.
+/// A segmented control: a track with a border and one segment for each item.
+const TABS_H: f32 = 32.0
+const TABS_PAD: f32 = 3.0
+const TABS_GAP: f32 = 2.0
+const TAB_PAD: f32 = 12.0
+const TABS_BG: u32 = 0x18181b
+const TABS_RIM: u32 = 0x2e2e34
+const TAB_ON: u32 = 0x2e2e34
+const TAB_INK: u32 = 0xa1a1aa
+
+/// The name of a node and its fields. One without fields is only its name. A node can also have its name in `type`, beside its fields.
 fn node_of(node: std.json.Value) -> (str, std.json.Value) {
     match node {
         .Str { value } => (value.clone(), std.json.Value.Null)
-        .Object { keys, values } => if keys.len() == 0 { ("", std.json.Value.Null) } else { (keys[0].clone(), values[0].clone()) }
+        .Object { keys, values } => if !text_at(node, "type").is_empty() { (capital(text_at(node, "type")), node.clone()) } else if keys.len() == 0 { ("", std.json.Value.Null) } else { (keys[0].clone(), values[0].clone()) }
         _ => ("", std.json.Value.Null)
     }
 }
@@ -70,6 +80,7 @@ fn tree_w(mut v: ui.View<Msg>, node: std.json.Value, depth: u64) -> Option<f32> 
         "Button" => .Some(button_w(mut v, text_at(f, "label")))
         "Badge" => .Some(tag_w(mut v, text_at(f, "text")))
         "Icon" => .Some(16.0)
+        "Tabs" => .Some(tabs_w(tab_widths(mut v, tab_items(f))))
         "Toggle" => .Some(text_w(mut v, text_at(f, "label")) + 44.0)
         "Row" => {
             let all = kids_of(f)
@@ -143,9 +154,40 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
                 v.on_key(.Enter, ui.Mods {}, .TreeEvent { key, kind: "Press", id: id.clone() })
             }
         }
+        "Tabs" => tree_tabs(mut v, key, tab_items(f), text_at(f, "selected"), room)
         "Divider" => rule(mut v, "d")
         "Spacer" => v.spacer("s", px(1.0), px(16.0))
         _ => ()
+    }
+}
+
+/// The id and the label of each segment.
+fn tab_items(fields: std.json.Value) -> Vec<(str, str)> { each(fields, "items", |x| (text_at(x, "id"), text_at(x, "label"))) }
+fn tab_widths(mut v: ui.View<Msg>, items: Vec<(str, str)>) -> Vec<f32> { [text_w(mut v, x.1, 13.0, SANS_MEDIUM) + TAB_PAD * 2.0 for x in items] }
+fn tabs_w(widths: Vec<f32>) -> f32 {
+    let sum = TABS_PAD * 2.0 + TABS_GAP * std.u64.saturating_sub(widths.len(), 1).to_f32()
+    for w in widths { sum += w }
+    sum
+}
+/// Draws a segmented control. A press on a segment is a `Press` with the id of its item. Without room for all of them, each gets narrower.
+fn tree_tabs(mut v: ui.View<Msg>, key: u64, items: Vec<(str, str)>, selected: str, room: f32) {
+    if items.is_empty() { return }
+    let widths = tab_widths(mut v, items)
+    let ends = tabs_w([])
+    let gaps = TABS_GAP * (items.len() - 1).to_f32()
+    let all = tabs_w(widths)
+    let fit = std.num.min(1.0, std.num.max(room - ends - gaps, 1.0) / (all - ends - gaps))
+    let track = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(TABS_RIM)), bg: .Some(tone(TABS_BG)), pad: ui.Insets.all(TABS_PAD) })
+    v.row("tabs", ui.Box { style: track, w: px(std.num.min(all, room)), h: px(TABS_H), gap: TABS_GAP, align: .Center }) { mut v =>
+        for i in 0..items.len() {
+            let (id, label) = items[i].clone()
+            let on = id == selected
+            let wide = widths[i] * fit
+            let look = ui.Style { radius: 5.0, bg: if on { .Some(tone(TAB_ON)) } else { .None }, hover_bg: .Some(if on { tone(TAB_ON) } else { mix(WHITE, 0.05, TABS_BG) }) }
+            press(mut v, "tab-$id", label, look, ui.Box { w: px(wide), h: px(TABS_H - TABS_PAD * 2.0), align: .Center, justify: .Center }, on, .Some(.TreeEvent { key, kind: "Press", id: id.clone() })) { mut v =>
+                line(mut v, "l", label, std.num.min(text_w(mut v, label, 13.0, SANS_MEDIUM), std.num.max(wide - 8.0, 8.0)), if on { WHITE } else { TAB_INK }, 13.0, SANS_MEDIUM)
+            }
+        }
     }
 }
 
@@ -178,7 +220,7 @@ fn tree_row(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, gap
     let open: u64 = 0
     let own = [tree_w(mut v, x, depth + 1) for x in all]
     // Whether each can do with less than it wants.
-    let gives = [own[i] is .None || " Text Toggle Col Row ".contains(" ${node_of(all[i]).0} ") for i in 0..all.len()]
+    let gives = [own[i] is .None || " Text Toggle Tabs Col Row ".contains(" ${node_of(all[i]).0} ") for i in 0..all.len()]
     for i in 0..all.len() { if node_of(all[i]).0 == "Spacer" { continue }; if gives[i] { open += 1 } else { free -= own[i] ?? 0.0 } }
     v.row("row", ui.Box { w: px(room), h: .Hug, gap, align: across(align, .Center), pad: ui.Insets.all(pad) }) { mut v =>
         // What is short takes what it needs first, so the others get more.

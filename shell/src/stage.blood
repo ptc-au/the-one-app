@@ -98,7 +98,7 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             // How much the buttons take, so that the title gives way to them.
             let quick = split && !thread.is_empty() && r.w >= QUICK_W
             let channel = a.is_channel(thread)
-            let fresh = channel && a.may_change(thread)
+            let fresh = a.can_start_fresh(thread)
             let steps = a.feeds.activity == thread
             let more = if !channel { 0.0 } else if split { if fresh { 52.0 } else { 26.0 } } else if !words { if fresh { 60.0 } else { 30.0 } } else { text_w(mut v, "Activity", 12.0, SANS_MEDIUM) + 20.0 + (if fresh { text_w(mut v, "Start fresh", 12.0, SANS_MEDIUM) + 20.0 } else { 0.0 }) }
             let ends = (if !split || quick { more } else { 0.0 }) + if split { if quick { 108.0 } else { 56.0 } } else if visit { 0.0 } else if words { 36.0 + text_w(mut v, "Split", 12.0, SANS_MEDIUM) + 20.0 + (if thread.is_empty() { 0.0 } else { text_w(mut v, "Code", 12.0, SANS_MEDIUM) + text_w(mut v, "Terminal", 12.0, SANS_MEDIUM) + 40.0 }) } else { 30.0 * (if thread.is_empty() { 2.0 } else { 4.0 }) }
@@ -1157,22 +1157,17 @@ fn draw_connect(a: App, mut v: ui.View<Msg>) {
         }
         let at = a.join_address()
         if is_local(at) {
-            prose(mut v, "local", "Other computers can't reach this server yet. Its address, $at, only works on the computer it runs on.", w)
-            prose(mut v, "how", "Start the server with ONE_PUBLIC_URL set to its Tailscale or public address, and open the One App at that address.", w, 13.0, SANS, T2)
-            install_hint(mut v, w)
+            prose(mut v, "local", "This server is running on this computer only. Start it on a Tailscale or public address to connect another computer.", w)
             dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
             return
         }
-        let run = if mine { "Run this on the other computer and leave it running." } else { "For another computer, run this on it and leave it running." }
-        prose(mut v, "what", if a.world.is_owner { "$run Then approve it here." } else { "$run Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
+        prose(mut v, "what", "Run this in Terminal on your other computer:", w)
         command_row(mut v, a, "run", a.connect_command(), w)
-        install_hint(mut v, w)
+        prose(mut v, "then", "It needs the One App installed. Keep Terminal open${if a.world.is_owner { ", then approve the computer here." } else { " until the owner of this network approves it." }}", w, 13.0, SANS, T2)
         dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
     }
 }
 
-/// Where the program in the command comes from.
-fn install_hint(mut v: ui.View<Msg>, w: f32) { prose(mut v, "install", "The other computer needs $DEVICE_PROGRAM. To install it, run scripts/build-release.sh in the One App's repo there and put bin/$DEVICE_PROGRAM on its PATH.", w, 12.0, SANS, T2) }
 /// The address that the command sends the other computer to. Until there is one it is the address this window uses.
 fn App.join_address(a: App) -> str {
     let words = a.connect_command().split(" ")

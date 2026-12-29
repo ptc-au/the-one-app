@@ -337,3 +337,59 @@ test "a secret that was revoked says so" {
     a.heard(FORGET, 403, "{\"error\":\"Viewers can't do that here.\"}")
     assert a.notice.contains("Viewers can't do that here")
 }
+
+test "nobody is taken out of a personal Group, and it can't be deleted" {
+    let a = owner_app()
+    a.world.groups = [Group { id: "g0", name: YOU, members: ["u1"] }, Group { id: "g1", name: "Mine", members: ["u1"], personal: true }, Group { id: "g2", name: "Family", members: ["u1"] }, Group { id: "g3", name: "PTC", members: ["u1", "u2"] }]
+    send(mut a, .Section { part: .Groups })
+    for name in [YOU, "Mine"] {
+        send(mut a, .OpenGroup { name: name.clone() })
+        let said = outline_of(a)
+        assert said.contains(name) && !said.contains("Remove") && !said.contains("Delete Group") && !said.contains("Add someone")
+    }
+    // The Groups of the network that Home doesn't show as read only.
+    a.feeds.home = .None
+    for name in ["Family", "PTC"] {
+        send(mut a, .OpenGroup { name: name.clone() })
+        let said = outline_of(a)
+        assert said.contains("Remove") && said.contains("Delete Group") && said.contains("Add someone")
+    }
+}
+
+test "a Group says itself that it is personal" {
+    let all = read_groups(std.json.Value.parse("{\"groups\":[{\"id\":\"g1\",\"name\":\"Mine\",\"member_ids\":[\"u1\"],\"personal\":true},{\"id\":\"g2\",\"name\":\"PTC\",\"member_ids\":[]}]}")?)
+    assert all.len() == 2 && all[0].is_personal() && !all[1].is_personal() && Group { id: "g3", name: YOU }.is_personal()
+}
+
+test "a Plugin is added by asking the Agent, with the start of the message in its box" {
+    let a = plugins_app()
+    a.world.is_owner = true
+    let .Some(add) = named(a, ADD_PLUGIN) else { assert false; return }
+    provide { ui.WindowHost } { host_press(mut a, add) }
+    let c = a.here_thread()
+    assert a.is_channel(c) && chat_of(a, c).draft.text == PLUGIN_WISH && asked_core(a).all({ x => !x.contains(PLUGIN_WISH) })
+    // Asked again, it isn't there twice.
+    send(mut a, .DraftAgent { text: PLUGIN_WISH })
+    assert chat_of(a, c).draft.text == PLUGIN_WISH
+    // Only the owner can.
+    let b = plugins_app()
+    b.world.is_owner = false
+    assert !outline_of(b).contains(ADD_PLUGIN) && outline_of(b).contains("Only the owner")
+}
+
+test "an update that is ready opens as a preview" {
+    let a = plugins_app()
+    a.world.is_owner = true
+    send(mut a, .OpenPlugin { id: "You:one/automations" })
+    a.feeds_due()
+    a.demo_feed()
+    a.todo = []
+    assert outline_of(a).contains("Update ready")
+    let .Some(open) = named(a, "Preview update") else { assert false; return }
+    provide { ui.WindowHost } { host_press(mut a, open) }
+    assert asked_core(a) == ["/api/plugins/preview {\"group\":\"You\",\"owner\":\"one\",\"repo\":\"automations\",\"branch\":\"main\"}"]
+    a.demo_feed()
+    assert a.feeds.plug.look is .Some(look) && look.commit == "83ab91c2f0" && outline_of(a).contains("You · 83ab91c")
+    a.world.is_owner = false
+    assert !outline_of(a).contains("Preview update") && outline_of(a).contains("Only the owner of this network can preview it")
+}
