@@ -243,7 +243,8 @@ fn watch_word(status: str) -> str { match status { "working" => "working", "comp
 fn watch_ink(status: str) -> u32 { let s = lower(status); if is_busy(s) { GOOD } else { match s { "completed" | "done" => EDGE, "failed" => BAD, "question" | "asked" | "needs you" => BLUE, _ => EDGE } } }
 
 const LIVE_H: f32 = 36.0
-/// Who works in a channel right now: its agent, and all that it started or watches. Something that has a thread here opens it.
+/// Who works in a channel right now: its agent, and all that it started or watches. Something that has a thread here opens it. It lies over
+/// the messages, which leave room for it at their top, so nothing moves when work starts or ends.
 fn channel_strip(a: App, mut v: ui.View<Msg>, s: Thread, room: f32) {
     let .Some(c) = a.feeds.channels.find({ x => x.id == s.id }) else { return }
     let chips: Vec<(str, str, u32, str)> = []
@@ -252,7 +253,8 @@ fn channel_strip(a: App, mut v: ui.View<Msg>, s: Thread, room: f32) {
     for (label, provider, state) in c.items { if !watches.any({ w => w.label == label }) { chips.push((provider.clone(), if provider.is_empty() { label.clone() } else { "${worker(provider)} · $label" }, watch_ink(state), "")) } }
     for w in watches { chips.push((w.provider.clone(), if w.provider.is_empty() { w.label.clone() } else { "${a.worker_of(w)} · ${w.label}" }, watch_ink(w.status), if a.world.thread_ix(w.child) is .Some(_) { w.child.clone() } else { "" })) }
     if chips.is_empty() { return }
-    v.stack("live", ui.Box { w: .Fill, h: px(LIVE_H) }) { mut v =>
+    let back = v.style(ui.Style { bg: .Some(tone(BG)) })
+    v.stack("live", ui.Box { style: back, w: .Fill, h: px(LIVE_H) }) { mut v =>
         v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             let left = room - 24.0
             for i in 0..chips.len() {

@@ -353,12 +353,20 @@ const IN_CHROME: str = "Connect in Chrome"
 
 /// The Google account. `kept` is where it is in the vault, when that is the only place that knows it.
 fn google_row(a: App, mut v: ui.View<Msg>, thing: str, on: bool, email: str, kept: Option<Secret>, w: f32) {
-    let label = if a.google.busy && a.google.thing == thing { "Opening" } else if on { "Reconnect" } else { IN_CHROME }
+    let ready = a.google_ready(thing)
+    let open = !ready && a.world.is_owner && a.opened.contains(GOOGLE_CLIENT)
+    let about = if on { if email.is_empty() { "Connected" } else { email.clone() } } else if ready { "Not connected" } else if a.world.is_owner { "Not set up" } else { ASK_ADMIN.clone() }
+    // Without the client that only the owner can add, there is nothing to sign in with.
+    let label = if !ready { if !a.world.is_owner { "" } else if open { "Cancel" } else { SET_UP.clone() } } else if a.google.busy && a.google.thing == thing { "Opening" } else if on { "Reconnect" } else { IN_CHROME.clone() }
     let can_revoke = kept is .Some(_) && a.world.is_owner
-    account_row(mut v, a, "google-$thing", "Google", if !on { "Not connected" } else if email.is_empty() { "Connected" } else { email }, on, button_w(mut v, label) + (if can_revoke { button_w(mut v, "Revoke") + 6.0 } else { 0.0 }), w) { mut v =>
-        if label == "Opening" { dim_button(mut v, "go", label) } else { button(mut v, "go", label, .Plain, .GoogleSignIn { thing: thing.clone() }) }
+    account_row(mut v, a, "google-$thing", "Google", about, on, (if label.is_empty() { 0.0 } else { button_w(mut v, label) }) + (if can_revoke { button_w(mut v, "Revoke") + 6.0 } else { 0.0 }), w) { mut v =>
+        if label == "Opening" { dim_button(mut v, "go", label) } else if !label.is_empty() { button(mut v, "go", label, .Plain, if ready { Msg.GoogleSignIn { thing: thing.clone() } } else { Msg.Unfold { key: GOOGLE_CLIENT } }) }
         if can_revoke && kept is .Some(s) { quiet(mut v, "revoke", "Revoke", .Forget { group: s.group.clone(), plugin: s.plugin.clone(), name: s.name.clone() }) }
     }
+    if open { v.col("client-$thing", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: SHEET_PAD, top: 2.0, right: SHEET_PAD, bottom: SHEET_PAD } }) { mut v =>
+        prose(mut v, "t", "Add a Google OAuth client from Google Cloud Console.", w - SHEET_PAD * 2.0, 13.0, SANS, T2)
+        google_fields(a, mut v, thing, a.google_back(thing), w - SHEET_PAD * 2.0)
+    } }
 }
 /// A login of a website, or a secret that a Plugin asks for.
 fn secret_row(a: App, mut v: ui.View<Msg>, s: Secret, w: f32) {

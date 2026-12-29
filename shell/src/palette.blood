@@ -346,7 +346,7 @@ fn App.follow_jump(mut a: App) {
     // The words aren't in it as they were typed, so the message itself is all there is to show.
     a.chats[c].find = .None
     let blocks = a.pages[p].blocks.find_index({ b => b.of_turn(id) })
-    if blocks is .Some(b) { a.chats[c].spot = a.pages[p].blocks[b].key.clone(); a.todo.push(.Scroll { hop: .Show { y: CHAT_PAD + a.pages[p].blocks[b].y, h: a.pages[p].blocks[b].h } }) }
+    if blocks is .Some(b) { a.chats[c].spot = a.pages[p].blocks[b].key.clone(); a.todo.push(.Scroll { hop: .Show { y: a.chat_pad(j.thread) + a.pages[p].blocks[b].y, h: a.pages[p].blocks[b].h } }) }
 }
 
 /// Whether this shows a part of the message `id`.

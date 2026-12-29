@@ -82,6 +82,17 @@ fn widget_for(h: one.core.plugins.HomePayload, group: str, id: str) -> Option<on
     for w in h.widgets { if w.id == id { return .Some(w.clone()) } }
     .None
 }
+/// The app that a widget belongs to: the one of its Plugin in the same Group. Of several it is the one with the same id, else the one
+/// that is about the same, such as mail.
+fn App.widget_app(a: App, id: str, name: str, group: str) -> Option<one.core.plugins.HomeTile> {
+    let plugin = id.split(":")[0].clone()
+    let all = [t.clone() for t in a.home_apps() if t.id.split(":")[0] == plugin && (group.is_empty() || t.from_group == group)]
+    if all.is_empty() { return .None }
+    for t in all { if t.id == id || t.id == plugin { return .Some(t.clone()) } }
+    let look = a.widget_look(id, name)
+    for t in all { if app_look(t.icon) is .Some(x) && x.symbol == look.symbol { return .Some(t.clone()) } }
+    .Some(all[0].clone())
+}
 /// The Groups that have an app.
 fn App.app_groups(a: App, id: str) -> Vec<str> { [t.from_group.clone() for t in a.home_apps() if t.id == id] }
 /// The name of an app, with its Group when another one has the same app.
@@ -240,6 +251,7 @@ fn home_rows(a: App, m: Menu, mut out: Vec<Choice>) {
         }
         if m.kind == .DockApp { return }
     }
+    if m.kind == .Widget && m.tab > 0 && a.widget_app(id, "", m.from) is .Some(t) { out.push(act("Open", .OpenTile { id: t.id.clone(), group: t.from_group.clone() })) }
     if m.tab == 0 {
         let other = a.other_copy(to, m)
         if !other.is_empty() { out.push(Choice { label: "The Home of $to uses the one from $other" }); return }
@@ -326,6 +338,7 @@ fn App.took_widget(mut a: App, about: str, problem: str, fix: str, v: std.json.V
     let i = match a.card_ix(group, id, size) { .Some(i) => i, .None => { a.feeds.widgets.push(HomeCard { group, id, size, layout: std.json.Value.Null }); a.feeds.widgets.len() - 1 } }
     a.feeds.widgets[i].problem = problem.clone()
     a.feeds.widgets[i].fix = fix.clone()
+    if fix == "setup_google" { a.feeds.google = .Some(false) } else if fix == "connect_google" { a.feeds.google = .Some(true) }
     if problem.is_empty() { a.feeds.widgets[i].layout = node_at(v, "result") }
 }
 fn App.ask_widget(mut a: App, group: str, id: str, size: str) {
@@ -545,7 +558,7 @@ pub const MAC_RIGHTS: [MacRight; 5] = [
     MacRight { fix: "allow_reminders", word: "Reminders", page: "Reminders", link: "Privacy_Reminders", turn_on: "Reminders for the One App" }
     MacRight { fix: "allow_contacts", word: "Contacts", page: "Contacts", link: "Privacy_Contacts", turn_on: "Contacts for the One App" }
     MacRight { fix: "allow_messages", word: "Messages", page: "Automation", link: "Privacy_Automation", turn_on: "Messages, under iMessage for the One App" }
-    MacRight { fix: "allow_full_disk_access", word: "Messages", page: "Full Disk Access", link: "Privacy_AllFiles", turn_on: "iMessage for the One App" }
+    MacRight { fix: "allow_full_disk_access", word: "Full Disk Access", page: "Full Disk Access", link: "Privacy_AllFiles", turn_on: "iMessage for the One App" }
 ]
 fn mac_right(fix: str) -> Option<MacRight> { for x in MAC_RIGHTS { if x.fix == fix { return .Some(x.clone()) } }; .None }
 /// Where System Settings has it.
@@ -560,7 +573,7 @@ fn App.mac_in(a: App, problem: str) -> str {
 
 pub fn App.trouble(a: App, c: HomeCard) -> Trouble {
     if c.fix == "connect_google" { return Trouble { says: "Google isn't connected", go: .Some(("Connect", .Section { part: .Accounts })) } }
-    if c.fix == "setup_google" { return Trouble { says: "Ask your admin to set up Google" } }
+    if c.fix == "setup_google" { return if a.world.is_owner { Trouble { says: "Google isn't set up", go: .Some((SET_UP, .GoogleSetup)) } } else { Trouble { says: ASK_ADMIN } } }
     if mac_right(c.fix) is .Some(x) {
         let mac = a.mac_in(c.problem)
         return Trouble { says: "$mac doesn't allow ${x.word} yet", go: .Some(("How to allow", .HowToAllow { fix: c.fix.clone(), mac })) }
@@ -590,7 +603,8 @@ pub fn draw_allow(a: App, mut v: ui.View<Msg>, x: Allowing) {
             v.row("n", ui.Box { style: st, w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", "${i + 1}", T1, 11.0, SANS_SEMIBOLD) }
             prose(mut v, "t", steps[i], w - 30.0, 13.0)
         } }
-        prose(mut v, "asks", "If ${x.mac} is asking already, choose Allow there.", w, 12.0, SANS, T2)
+        // macOS never asks for Full Disk Access by itself.
+        if x.fix != "allow_full_disk_access" { prose(mut v, "asks", "If ${x.mac} is asking already, choose Allow there.", w, 12.0, SANS, T2) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Close", .Plain, .AllowStop)
             if here { button(mut v, "open", "Open System Settings", .Plain, .AllowOpen) }
@@ -607,7 +621,7 @@ pub fn first_sentence(s: str) -> str {
 
 /// A widget: a line in the colour of its app, and under it what its Plugin draws, as much of that as fits whole.
 fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect, menu: Menu) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(CARD_PAD), ..card_face() })
+    let st = v.style(card_face())
     let (room, high) = (r.w - CARD_PAD * 2.0, r.h - CARD_PAD * 2.0 - CARD_HEAD - CARD_GAP)
     let look = a.widget_look(t.id, t.name)
     let word = if look.word.is_empty() { tile_name(t) } else { look.word.clone() }
@@ -616,7 +630,14 @@ fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect,
     let has = found is .Some(i) && !a.feeds.widgets[i].layout.is_null()
     if has && found is .Some(i) { flat_parts(a.feeds.widgets[i].layout, 0, mut all) }
     let top = take_headline(mut all, word)
-    v.stack("card", ui.Box { style: st, w: px(r.w), h: px(r.h) }) { mut v => v.col("in", ui.Box { w: px(room), h: .Fill, gap: CARD_GAP }) { mut v =>
+    v.stack("card", ui.Box { style: st, w: px(r.w), h: px(r.h) }) { mut v => {
+        // Under everything else, so the buttons and rows of the widget keep their own clicks.
+        if has && a.widget_app(t.id, t.name, t.from_group) is .Some(x) {
+            let under = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: CARD_ROUND, squircle: true, bg: .Some(tone(0, 0.0)), hover_bg: .Some(mix(WHITE, 0.04, CARD_BG)) })
+            v.button_box("open", "Open ${tile_name(x)}", .Fill, .Fill, under, .OpenTile { id: x.id.clone(), group: x.from_group.clone() })
+            hear(mut v) { move ev => menu_at_pointer(ev, menu) }
+        }
+        v.col("in", ui.Box { w: .Fill, h: .Fill, gap: CARD_GAP, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
         v.row("head", ui.Box { w: px(room), h: px(CARD_HEAD), gap: 6.0, align: .Center }) { mut v =>
             // Any other widget than those of a known kind has the icon of its app.
             if look.words.is_empty() { app_icon(mut v, a, "i", look.symbol, word, 14.0) } else { art_image(mut v, a, "i", Art { glyph: look.glyph.clone(), side: ART_HEAD, rgb: look.tint }, 14.0) }
@@ -645,9 +666,11 @@ fn draw_card(a: App, mut v: ui.View<Msg>, t: one.core.plugins.HomeTile, r: Rect,
                 }
             } else { v.col("wait", ui.Box { w: px(room), h: .Hug }) { mut v => card_note(mut v, why, room, high) } }
         }
-    } }
-    hear(mut v) { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), ..menu.clone() } }) } else { ui.Reply.Pass } }
+    } } }
+    hear(mut v) { move ev => menu_at_pointer(ev, menu) }
 }
+/// A right click opens this menu where the pointer is.
+fn menu_at_pointer(ev: ui.InputEvent, menu: Menu) -> ui.Reply<Msg> { if is_menu_click(ev) { .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), ..menu.clone() } }) } else { .Pass } }
 /// Words that have a widget to themselves: that there is nothing, or why.
 fn card_note(mut v: ui.View<Msg>, text: str, room: f32, high: f32) { draw_words(mut v, "note", broken(mut v, text, room, 13.0, SANS).split("\n"), std.num.max((high / line_h(13.0)).to_u64(), 1), room, T2, 13.0, SANS) }
 

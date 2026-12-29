@@ -306,15 +306,15 @@ fn App.open_link(mut a: App, url: str) {
 /// that can be a folder inside of the checkout.
 fn App.open_file_link(mut a: App, thread: str, path: str, line: u64) {
     let repo = a.folder_of(thread)
-    let .Some(i) = a.world.thread_ix(thread) else { a.notice = "That file isn't in this thread's folder"; return }
-    if repo.is_empty() { a.notice = "This thread has no folder yet"; return }
+    let .Some(i) = a.world.thread_ix(thread) else { a.notice = "That file isn't in this channel's folder"; return }
+    if repo.is_empty() { a.notice = "This channel has no folder yet"; return }
     let home = if far_thread(repo).is_empty() { repo.clone() } else { a.world.threads[i].cwd.clone() }
     // The home folder of another computer isn't known here, but the rest of the path is.
     if home.starts_with("~/") {
         let rest: str = "${home[1..home.len()]}/"
         home = if path.starts_with("/") && path.contains(rest) { "${path.split(rest)[0]}${home[1..home.len()]}" } else { home[1..home.len()].clone() }
     }
-    let .Some(full) = tidy_path(if path.starts_with("/") { path.clone() } else { "$home/$path" }) else { a.notice = "That file isn't in this thread's folder"; return }
+    let .Some(full) = tidy_path(if path.starts_with("/") { path.clone() } else { "$home/$path" }) else { a.notice = "That file isn't in this channel's folder"; return }
     a.areas[a.at].show(.Diff { repo: repo.clone() })
     a.tend()
     a.found_file(repo, Seek { path: full, home, line })
@@ -328,7 +328,7 @@ fn App.found_file(mut a: App, repo: str, x: Seek) {
     if a.repos[n].seek is .None && !a.repos[n].asked_seek { a.repos[n].asked_seek = true; a.repos[n].seek = .Some(x.clone()); a.show_files(repo, true); a.ask_repo(n, .Files); return }
     a.repos[n].asked_seek = false
     // git leaves out the files that it ignores, but they still open.
-    if x.path.starts_with("${x.home}/") { a.open_at(repo, x.path[x.home.len() + 1..x.path.len()].clone(), x.line) } else { a.notice = "That file isn't in this thread's folder" }
+    if x.path.starts_with("${x.home}/") { a.open_at(repo, x.path[x.home.len() + 1..x.path.len()].clone(), x.line) } else { a.notice = "That file isn't in this channel's folder" }
 }
 
 /// The path in a checkout of the file at `full`, when that is one of `paths`. `home` is a folder in the checkout, or its top.

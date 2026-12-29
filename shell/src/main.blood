@@ -889,7 +889,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
                         let top = w.session.scene.scroll_of(turns)
                         // The bar of a search floats over the top, where a text has room for it.
                         let y = y + a.find_pad(shown.0)
-                        let over = if a.holds_find(a.areas[a.at].focused) { FIND_H + 16.0 } else { 8.0 }
+                        let over = if a.holds_find(a.areas[a.at].focused) { FIND_H + 16.0 } else if shown.1 is .Chat { thread } && a.is_channel(thread) { LIVE_H + 8.0 } else { 8.0 }
                         let by = if y < top + over { y - top - over } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
                         if by != 0.0 && w.session.scene.eph.scroll_by(turns, by, most, now) { moved = true }
                     }

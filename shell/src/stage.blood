@@ -1054,7 +1054,7 @@ fn toml_line(mut v: ui.View<Msg>, s: str) {
 }
 
 /// A system the way people write it.
-pub fn system_name(os: str) -> str { match os { "macos" | "darwin" => "macOS", "linux" => "Linux", "windows" => "Windows", _ => os.clone() } }
+pub fn system_name(os: str) -> str { match os { "macos" | "darwin" => "macOS", "linux" => "Linux", "windows" => "Windows", "ios" => "iOS", "ipados" => "iPadOS", _ => os.clone() } }
 
 /// The way to a computer for agents, while there is none: letting in the one that asks, or else connecting one.
 pub fn App.to_connect(a: App) -> Option<(str, Msg)> {
@@ -1155,11 +1155,29 @@ fn draw_connect(a: App, mut v: ui.View<Msg>) {
                 if !a.start_problem.is_empty() { prose(mut v, "problem", a.start_problem, w, 12.5, SANS, BAD) }
             }
         }
+        let at = a.join_address()
+        if is_local(at) {
+            prose(mut v, "local", "Other computers can't reach this server yet. Its address, $at, only works on the computer it runs on.", w)
+            prose(mut v, "how", "Start the server with ONE_PUBLIC_URL set to its Tailscale or public address, and open the One App at that address.", w, 13.0, SANS, T2)
+            install_hint(mut v, w)
+            dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
+            return
+        }
         let run = if mine { "Run this on the other computer and leave it running." } else { "For another computer, run this on it and leave it running." }
         prose(mut v, "what", if a.world.is_owner { "$run Then approve it here." } else { "$run Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
         command_row(mut v, a, "run", a.connect_command(), w)
+        install_hint(mut v, w)
         dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Plain, .Connect { on: false }) }
     }
+}
+
+/// Where the program in the command comes from.
+fn install_hint(mut v: ui.View<Msg>, w: f32) { prose(mut v, "install", "The other computer needs $DEVICE_PROGRAM. To install it, run scripts/build-release.sh in the One App's repo there and put bin/$DEVICE_PROGRAM on its PATH.", w, 12.0, SANS, T2) }
+/// The address that the command sends the other computer to. Until there is one it is the address this window uses.
+fn App.join_address(a: App) -> str {
+    let words = a.connect_command().split(" ")
+    let at = words.find_index({ x => x == "--server" }) ?? words.len()
+    if at + 1 < words.len() { words[at + 1].clone() } else { a.server.clone() }
 }
 
 /// What `auth.connect-code` is asked for with when it is about a computer. Any other id is a link to sign in with.

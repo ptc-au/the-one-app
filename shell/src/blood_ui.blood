@@ -162,7 +162,13 @@ fn App.screen_said(mut a: App, about: str, problem: str, code: str, v: std.json.
     if !problem.is_empty() || result.is_null() {
         let why = if problem.is_empty() { "The server sent a screen that can't be read." } else { problem.clone() }
         // One that shows already stays as its code last left it.
-        if a.blood[i].tree is .Some(_) { a.notice = why; a.taken_in(i) } else { a.blood[i].problem = why; a.blood[i].stage = .Stopped }
+        if a.blood[i].tree is .Some(_) {
+            // Its code broke, maybe after it did something. The presses that waited were meant for what it would have shown, so they go, and
+            // only the person does any of it again.
+            if code == "screen_error" { a.blood[i].queue.retain({ q => q.starts_with("{\"kind\":\"Input\"") }) }
+            a.notice = why
+            a.taken_in(i)
+        } else { a.blood[i].problem = why; a.blood[i].stage = .Stopped }
     } else {
         match parts[2] {
             "ui_open" => { a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")]; for x in a.blood[i].typed { a.blood[i].queue.push(event_json("Input", x.0, x.1)) } }

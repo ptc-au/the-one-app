@@ -521,8 +521,8 @@ fn App.show_found(mut a: App, thread: str) {
     let hit = all[std.num.min(a.chats[c].find_at, all.len() - 1)]
     if hit.key.is_empty() { a.chats[c].pick = .Some(Pick { from: hit.from, to: hit.to, live: false }) } else { a.chats[c].spot = hit.key.clone() }
     for p in a.pages { if p.thread == thread { for b in p.blocks {
-        if !hit.key.is_empty() { if b.key == hit.key { a.todo.push(.Scroll { hop: .Show { y: CHAT_PAD + b.y, h: b.h } }); return }; continue }
-        for l in b.lines { if l.picked(a.widths, hit.from, hit.to) is .Some(_) { a.todo.push(.Scroll { hop: .Show { y: CHAT_PAD + b.y + l.y, h: l.h } }); return } }
+        if !hit.key.is_empty() { if b.key == hit.key { a.todo.push(.Scroll { hop: .Show { y: a.chat_pad(thread) + b.y, h: b.h } }); return }; continue }
+        for l in b.lines { if l.picked(a.widths, hit.from, hit.to) is .Some(_) { a.todo.push(.Scroll { hop: .Show { y: a.chat_pad(thread) + b.y + l.y, h: l.h } }); return } }
     } } }
 }
 
@@ -623,6 +623,7 @@ pub fn App.answered(mut a: App, asked: str, id: str, problem: str, made: str) {
         a.todo.push(.CopyText { text: made.clone() })
         a.copied = "signin-$id"
         a.copied_at = a.now
+        if is_local(made) { a.notice = LOCAL_LINK }
         return
     }
     if action == "share.invite" {

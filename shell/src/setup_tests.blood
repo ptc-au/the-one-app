@@ -148,5 +148,53 @@ test "a connected Google account says whose it is" {
 test "only the owner is asked for a client" {
     let a = google_app(.Some(OAuth { configured: false, connected: false, redirect_uri: BACK }))
     a.world.is_owner = false
-    assert !outline_of(a).contains("Client ID") && outline_of(a).contains("The owner of this network")
+    assert !outline_of(a).contains("Client ID") && outline_of(a).contains(ASK_ADMIN)
+}
+
+const NOT_SET_UP: str = "{\"error\":\"Google sign-in isn't set up on this server yet\",\"fix\":\"setup_google\"}"
+test "an owner sets Google up from the widget, right in Accounts & Secrets" {
+    let a = home_app()
+    a.world.is_owner = true
+    let _ = broken_widget(mut a, "setup_google", "Google isn't set up on this server.")
+    assert outline_of(a).contains("Google isn't set up") && !outline_of(a).contains(ASK_ADMIN)
+    let .Some((label, msg)) = a.trouble(a.feeds.widgets[a.card_ix(YOU, "one/google:inbox", "large") ?? 0]).go else { assert false; return }
+    assert label == SET_UP
+    a.feeds.secrets = []
+    send(mut a, msg.clone())
+    let said = outline_of(a)
+    assert a.areas[a.at].current() == .Some(ViewRef.Settings) && a.part == .Accounts
+    for word in ["Client ID", "Client Secret", "Redirect URI", "${a.server}/api/oauth/google/callback", "Not set up"] { assert said.contains(word) }
+    assert !said.contains(IN_CHROME)
+    // What was typed in the form stays while the page shows, and goes to Core once.
+    send(mut a, .GoogleClient { thing: "", text: "client-1" })
+    a.google.secret = Edit.of("hush", false)
+    a.tend()
+    assert a.google.secret.text == "hush"
+    a.todo = []
+    send(mut a, .GoogleSave { thing: "" })
+    assert core_asks(a) == ["oauth.client {\"client_id\":\"client-1\",\"client_secret\":\"hush\"}"] && a.google.secret.text.is_empty()
+    a.todo = []
+    take_action(mut a, "oauth.client", "", 200, "{\"ok\":true}")
+    // Then it signs in, the form goes, and the widget is asked for again.
+    assert core_asks(a).any({ x => x.starts_with("oauth.start") }) && a.google_ready("")
+    assert !outline_of(a).contains("Client Secret") && a.feeds.asked.any({ x => x.key.contains("one/google:inbox") && x.news })
+}
+
+test "Accounts asks Core whether Google is set up, and shows nobody a button that can't work" {
+    for owner in [true, false] {
+        let a = home_app()
+        a.world.is_owner = owner
+        a.feeds.secrets = []
+        send(mut a, .Section { part: .Accounts })
+        a.feeds_due()
+        assert a.todo.any({ job => job is .Fetch { ask } && ask.key == GOOGLE_STATE && ask.path == "/api/oauth/google/start" })
+        a.heard(VAULT, 200, "{\"secrets\":[]}")
+        a.heard(GOOGLE_STATE, 400, NOT_SET_UP)
+        let said = outline_of(a)
+        assert !said.contains(IN_CHROME) && said.contains(ASK_ADMIN) == !owner && said.contains(SET_UP) == owner && !said.contains("Client ID")
+        if owner { send(mut a, .Unfold { key: GOOGLE_CLIENT }); assert outline_of(a).contains("Client ID") }
+        // Once it is set up anyone can connect.
+        a.heard(GOOGLE_STATE, 200, "{\"ok\":true,\"url\":\"https://accounts.google.com/o\"}")
+        assert outline_of(a).contains(IN_CHROME) && !outline_of(a).contains("Client ID") && !a.todo.any({ job => job is .Chrome { .. } || job is .OpenOutside { .. } })
+    }
 }

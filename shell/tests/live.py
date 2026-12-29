@@ -65,6 +65,7 @@ def claims_screen(method, given):
         {"Input": {"id": "note", "value": state["note"], "placeholder": "Note"}}, {"Button": {"id": "send", "label": "Send claim", "kind": "Primary"}}]}}
     return node if method == "ui_draw" else {"state": state, "calls": [], "node": node}
 updated = threading.Event()  # Claims has other code now, until it is opened again
+google_client = threading.Event()
 sends = []  # the claims that were sent from it
 icons = []  # the Things whose icon was asked for
 PINK = (255, 0, 200)
@@ -282,6 +283,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/oauth/google/start?thing_id=google":
             actions.append({"action": "START"})
             return self.reply(200, b'{"ok":true,"url":"https://accounts.example.com/signin"}')
+        # Without a Thing for the account, all that says whether there is a client is what this answers.
+        if self.path in ("/api/oauth/google/start", "/api/oauth/google/start?thing_id="):
+            if not google_client.is_set(): return self.reply(400, b'{"error":"Google sign-in isn\'t set up on this server yet","fix":"setup_google"}')
+            return self.reply(200, b'{"ok":true,"url":"https://accounts.example.com/signin"}')
         self.reply(404, b"{}")
 
     def rpc(self, body):
@@ -316,7 +321,9 @@ class Core(http.server.BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"token": GOOD, "user": "u2"}).encode())
         if self.path == "/api/oauth/google/client":
             actions.append({**body, "action": "CLIENT"})
-            next(t for t in world["things"] if t["id"] == "google")["oauth"]["configured"] = True
+            google_client.set()
+            for t in world["things"]:
+                if t["id"] == "google": t["oauth"]["configured"] = True
             return self.reply(200, b'{"ok":true}')
         if self.path == "/api/auth/connect-code":
             actions.append({"action": "CODE"})
@@ -1514,10 +1521,20 @@ try:
         time.sleep(.5)
         open_menu(*TASKS)
         shot("home-read-only")
-        key("Up", "Return")
-        time.sleep(1)
-        key("Escape")
+        key("Up", "Return")  # Open, which is all that is left
+        check("the menu of a widget opens its app, with the data of its Group", is_open("app:You/one/tasks", 4), remembered().get("open"))
         check("a Group with a lock can't be changed", len(edits) == 4, edits[4:])
+        click(20, 20)
+        click(*GROUPS["You"])
+        time.sleep(.5)
+        away()
+        shot("home-before-widget")
+        check("the name of the button under a widget doesn't show", not find((236, 236, 238), 742, 95, 100, 12), "Open Claims")
+        click(780, 150)  # on the words, where there is nothing to press by itself
+        check("a click on a widget opens its app too", is_open("app:PTC/ptc/claims", 4), remembered().get("open"))
+        shot("home-widget-opened")
+        click(20, 20)
+        time.sleep(.5)
 
         # The App Library has all of them, and puts something on Home.
         click(*GROUPS["You"])
@@ -1616,13 +1633,13 @@ try:
         time.sleep(1)
         away()
         shot("claims")
-        click(1129, 337)
+        click(1129, 373)
         check("a card to sign in opens the site in the person's own Chrome", until(lambda: opened() == ["https://login.xero.com"] or any("login.xero.com" in u for u in opened()), 4), opened())
-        click(1157, 136)
+        click(1157, 172)
         check("Undo asks Core, once", until(lambda: len(posted("/undo")) == 1, 4), posted("/undo"))
         time.sleep(1.5)
-        click(1157, 136)
-        click(1140, 406)
+        click(1157, 172)
+        click(1140, 442)
         away()
         shot("undone")
         check("and what is undone or can't be is only said", len(posted("/undo")) == 1, posted("/undo"))
@@ -1737,6 +1754,22 @@ try:
         check("and then forgets it", until(lambda: [a[2] for a in asks if a[0] == "DELETE"] == [{"site": "github.com"}], 4), asks[-3:])
         click(1025, 168)
         check("a login is made in the person's own Chrome", until(lambda: opened() == ["https://github.com"], 4), opened())
+        # The owner gives the network its Google client on the same page, and signs in with it.
+        click(1125, 113)
+        away()
+        shot("accounts-google")
+        click(717, 268)
+        type_text("client-1")
+        click(717, 330)
+        type_text("hush")
+        away()
+        shot("accounts-google-filled")
+        click(590, 372)
+        check("the client of Google goes to Core from Accounts", until(lambda: sent("CLIENT"), 4) and sent("CLIENT") == [{"action": "CLIENT", "client_id": "client-1", "client_secret": "hush"}], sent("CLIENT"))
+        check("and then Chrome opens to sign in", until(lambda: opened()[1:] == ["https://accounts.example.com/signin"], 4), opened())
+        time.sleep(1)
+        away()
+        shot("accounts-google-set-up")
 
         # Groups.
         section(4)
@@ -1915,7 +1948,7 @@ try:
         shot("groups")
         click(1117, 471)
         shot("share-invite")
-        button = find((35, 35, 35), 850, 400, 140, 400, 3)
+        button = find((52, 52, 59), 850, 400, 140, 400, 3)
         if button: click(button[0] + 20, button[1] - 10)
         time.sleep(1.2)
         away()
@@ -2087,7 +2120,7 @@ try:
         where = next(s for s in world["threads"] if s["id"] == "s3").get("cwd", "")
         opens = lambda: [b for w, b in pty_asks if w == "open"]
         check("a terminal for a thread on another computer is asked of that one", [(b["device"], b["cwd"]) for b in opens()] == [("other-box", where)] and not ptys, pty_asks)
-        retry = find((35, 35, 35), HALF + 40, 300, 1440 - HALF - 80, 400)
+        retry = find((52, 52, 59), HALF + 40, 300, 1440 - HALF - 80, 400)
         check("a terminal that can't start offers to try again", bool(retry), retry)
         if retry: click(retry[0] + 20, retry[1] - 14)
         check("and then it starts", until(lambda: "pty0" in ptys, 4), pty_asks)
@@ -2952,7 +2985,7 @@ try:
 
     if PART == "setup":
         google = next(t for t in world["things"] if t["id"] == "google")["oauth"]
-        def press(): return find((35, 35, 35), 400, 130, 640, 100)  # the button of the widget on its page
+        def press(): return find((52, 52, 59), 400, 130, 640, 100)  # the button of the widget on its page
 
         # The button of a widget that isn't set up opens what it needs.
         go("remw"); away(); shot("setup-widget")
