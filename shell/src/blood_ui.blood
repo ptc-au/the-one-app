@@ -33,6 +33,13 @@ pub struct BloodTab {
     typed: Vec<(str, str)> = [], sent: u64 = 0
     /// What is in its fields that only show dots.
     hidden: Vec<(str, Edit)> = []
+    /// The fields that the person typed in.
+    touched: Vec<str> = []
+    /// What it showed before its app was updated, until the new screen is there. Nothing was done in it since when it `is_retry`, so
+    /// another answer like that isn't worth opening it again.
+    old: Option<std.json.Value> = .None, is_retry: bool = false
+    /// The event that is on its way to its code.
+    doing: str = ""
     /// Tells the answers for this screen of an app from those for one that was open here before.
     run: u64 = 0
     /// What the code of an app keeps between calls, as JSON. Nothing until it was opened.
@@ -40,6 +47,9 @@ pub struct BloodTab {
     /// What happened in it and its code hasn't heard of yet, as JSON.
     queue: Vec<str> = []
 }
+
+/// What is on screen of it.
+fn BloodTab.shown_tree(t: BloodTab) -> Option<std.json.Value> { if t.tree is .Some(_) { t.tree.clone() } else { t.old.clone() } }
 
 // --- What the tabs do ---
 
@@ -52,7 +62,7 @@ pub fn App.make_blood(mut a: App, thing: str) -> u64 {
     key
 }
 fn App.new_blood(a: App, key: u64, thing: str, run: u64) -> BloodTab {
-    if a.link == .Demo && thing.starts_with(APP) { return BloodTab { key, thing: thing.clone(), stage: .Running, tree: .Some(demo_screen(rest_of(thing, APP))) } }
+    if a.link == .Demo && thing.starts_with(APP) { return BloodTab { key, thing: thing.clone(), stage: .Running, tree: .Some(demo_screen(app_of(thing).1)) } }
     BloodTab { key, thing: thing.clone(), run }
 }
 
@@ -129,32 +139,33 @@ fn App.step_screen(mut a: App, key: u64) {
     let t = a.blood[i]
     if a.link != .Live || !t.thing.starts_with(APP) || t.asked || t.stage == .Stopped || a.lost_app(t.thing) { return }
     if !t.state.is_empty() && t.tree is .Some(_) && t.queue.is_empty() { return }
-    let id = rest_of(t.thing, APP)
+    let (group, id) = app_of(t.thing)
     let (method, input) = if t.state.is_empty() { ("ui_open", "{}") } else if t.tree is .None { ("ui_draw", t.state.clone()) } else { ("ui_on", "{\"state\":${t.state},\"msg\":${t.queue[0]}}") }
     let ask = "$SCREEN$key/${t.run}/$method"
     a.blood[i].asked = true
-    if method == "ui_on" { let _ = a.blood[i].queue.try_remove(0) }
-    a.send_feed(ask, plugin_path(id), "{\"app\":${quoted(id)},\"method\":${quoted(method)},\"input\":$input}", .Post, true)
+    if method == "ui_on" { a.blood[i].doing = a.blood[i].queue.try_remove(0) ?? "" }
+    a.send_feed(ask, plugin_path(id), "{\"group\":${quoted(group)},\"app\":${quoted(id)},\"method\":${quoted(method)},\"input\":$input}", .Post, true)
 }
 
 /// Whether this is an app whose Plugin the person hasn't any more.
-fn App.lost_app(a: App, thing: str) -> bool { thing.starts_with(APP) && a.feeds.home is .Some(_) && a.app_tile(rest_of(thing, APP)) is .None }
+fn App.lost_app(a: App, thing: str) -> bool { let (group, id) = app_of(thing); thing.starts_with(APP) && a.feeds.home is .Some(_) && a.app_tile(id, group) is .None }
 
-/// The server's answer to one of those. `about` is what its key has behind `SCREEN`.
-fn App.screen_said(mut a: App, about: str, problem: str, v: std.json.Value) {
+/// The server's answer to one of those. `about` is what its key has behind `SCREEN`, and `code` is Core's word for what went wrong.
+fn App.screen_said(mut a: App, about: str, problem: str, code: str, v: std.json.Value) {
     let parts = about.split("/")
     let key = std.num.parse_u64(parts[0]) ?? 0
     let .Some(i) = a.blood_ix(key) else { return }
     if parts.len() != 3 || "${a.blood[i].run}" != parts[1] { return }
     a.blood[i].asked = false
     let result = node_at(v, "result")
+    if code == "stale_screen" && a.blood[i].tree is .Some(_) && !a.blood[i].is_retry { a.reopen_screen(i); a.step_screen(key); return }
     if !problem.is_empty() || result.is_null() {
         let why = if problem.is_empty() { "The server sent a screen that can't be read." } else { problem.clone() }
         // One that shows already stays as its code last left it.
         if a.blood[i].tree is .Some(_) { a.notice = why; a.taken_in(i) } else { a.blood[i].problem = why; a.blood[i].stage = .Stopped }
     } else {
         match parts[2] {
-            "ui_open" => { a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")] }
+            "ui_open" => { a.blood[i].state = result.encode(); a.blood[i].queue = [event_json("Open")]; for x in a.blood[i].typed { a.blood[i].queue.push(event_json("Input", x.0, x.1)) } }
             "ui_draw" => a.show_screen(i, result)
             _ => { a.blood[i].state = node_at(result, "state").encode(); a.show_screen(i, node_at(result, "node")) }
         }
@@ -163,6 +174,8 @@ fn App.screen_said(mut a: App, about: str, problem: str, v: std.json.Value) {
 }
 fn App.show_screen(mut a: App, i: u64, tree: std.json.Value) {
     a.blood[i].tree = .Some(tree.clone())
+    a.blood[i].old = .None
+    a.want_tones(tree)
     a.blood[i].stage = .Running
     a.taken_in(i)
 }
@@ -187,6 +200,22 @@ fn App.blood_reload(mut a: App, key: u64) {
     if !a.blood[i].frame.is_none() { a.todo.push(.DropImage { image: a.blood[i].frame }) }
     a.next_key += 1
     a.blood[i] = a.new_blood(key, a.blood[i].thing, a.next_key)
+}
+
+/// The app was updated, so its new code can't read what the old one kept. It opens again, with all that the person typed in it.
+fn App.reopen_screen(mut a: App, i: u64) {
+    let was = a.blood[i]
+    let tree = was.tree.clone() ?? std.json.Value.Null
+    let typed: Vec<(str, str)> = []
+    for id in was.touched {
+        let text = match was.typed.find({ x => x.0 == id }) { .Some(x) => x.1.clone(), .None => input_value(tree, id) }
+        if !text.is_empty() { typed.push((id.clone(), text)) }
+    }
+    // A press isn't done again by itself, because the new screen can mean something else by it.
+    if ["Press", "Toggle"].any({ x => was.doing.starts_with("{\"kind\":\"$x\"") }) { a.say_done("${a.app_name(was.thing)} was just updated. Try that again.") }
+    let (touched, hidden) = (was.touched.clone(), was.hidden.clone())
+    a.blood_reload(was.key)
+    a.blood[i] = BloodTab { typed, touched, hidden, old: .Some(tree), is_retry: true, ..a.blood[i] }
 }
 
 fn App.blood_send(mut a: App, key: u64, method: str, params: str) { a.todo.push(.BloodSend { key, method: method.clone(), params: params.clone() }) }
@@ -233,15 +262,17 @@ fn blood_pane(a: App, mut v: ui.View<Msg>, key: u64) {
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
         // At its own size, so a pane being resized cuts it off for a moment instead of squashing it.
-        if t.stage != .Stopped && t.tree is .Some(tree) { screen_tree(a, mut v, key, tree) } else if t.stage != .Stopped && !t.frame.is_none() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
+        if t.stage != .Stopped && t.shown_tree() is .Some(tree) { screen_tree(a, mut v, key, tree) } else if t.stage != .Stopped && !t.frame.is_none() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
             v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
                 // One whose Plugin went can't come back by asking again.
                 if a.lost_app(t.thing) {
-                    let id = rest_of(t.thing, APP)
+                    let (group, id) = app_of(t.thing)
+                    // The Dock can have the same app of another Group, which is still there.
                     let dock = dock_ids(a.dock_tiles())
+                    let gone = a.dock_tiles().any({ x => x.id == id && (!x.available || x.from_group == group) })
                     let why = "${a.app_name(t.thing)} isn't in any of your Plugins any more."
                     prose(mut v, "t", why, std.num.min(text_w(mut v, why), 360.0), 13.0, SANS, T2)
-                    if dock.contains(id) { button(mut v, "forget", "Remove from Dock", .Main, .EditHome { group: YOU, edit: .SetDock { ids: [x.clone() for x in dock if x != id] } }) }
+                    if gone { button(mut v, "forget", "Remove from Dock", .Main, .EditHome { group: YOU, edit: .SetDock { ids: [x.clone() for x in dock if x != id] } }) }
                     return
                 }
                 match t.stage {
@@ -567,6 +598,7 @@ fn BloodHost.read_pane(mut h: BloodHost, n: u64, mut a: App, jobs: std.sync.Chan
             // Before a paste that waits for it.
             .Copied { text } => { h.panes[n].copies = 0; let rest = std.mem.replace(mut a.todo, [Do.CopyText { text }]); for job in move rest { a.todo.push(move job) } }
             .Tree { seen, tree } => if a.blood_ix(h.panes[n].key) is .Some(i) {
+                a.want_tones(tree)
                 a.blood[i].tree = .Some(tree)
                 if seen >= a.blood[i].sent { a.taken_in(i) }
                 h.news = true

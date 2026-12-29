@@ -30,7 +30,7 @@ fn App.drag_dock(mut a: App, id: str, ev: ui.DragEvent) {
         .Move => if a.dock_drag is .Some(_) || ev.dx.abs() > DRAG_MIN { a.dock_drag = .Some((id.clone(), ev.dx)) }
         .End => {
             // What can be dragged gets no click, so a press that never moved is one.
-            if std.mem.replace(mut a.dock_drag, .None) is .None { a.open_tile(id, false); a.wants_keys = true; return }
+            if std.mem.replace(mut a.dock_drag, .None) is .None { a.open_tile(id, match a.dock_tiles().find({ t => t.id == id }) { .Some(t) => t.from_group.clone(), .None => "" }, false); a.wants_keys = true; return }
             let ids = dock_ids(a.dock_tiles())
             let .Some(from) = ids.find_index({ x => x == id }) else { return }
             let to = dock_place(from, ev.dx, ids.len())
@@ -81,9 +81,9 @@ fn draw_dock(a: App, mut v: ui.View<Msg>) {
                     let to = dock_place(from, dx, apps.len())
                     if i == from { x = std.num.clamp(x + dx, 0.0, (apps.len() - 1).to_f32() * SLOT) } else if from < i && i <= to { x -= SLOT } else if to <= i && i < from { x += SLOT }
                 }
-                let name = tile_name(t)
-                let menu = Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: t.id.clone(), up: true }
-                dock_slot(a, mut v, "app-${t.id}", SLOT + x, name, here == "$APP${t.id}", .OpenTile { id: t.id.clone() }, .Some(menu), t.id) { mut v => app_icon(mut v, a, "icon", t.icon, name, DOCK_SIDE, t.available) }
+                let name = a.full_name(t)
+                let menu = Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: t.id.clone(), from: t.from_group.clone(), up: true }
+                dock_slot(a, mut v, "app-${t.id}", SLOT + x, name, here == app_key(t.from_group, t.id), .OpenTile { id: t.id.clone(), group: t.from_group.clone() }, .Some(menu), t.id) { mut v => app_icon(mut v, a, "icon", t.icon, name, DOCK_SIDE, t.available) }
             }
             dock_slot(a, mut v, "settings", SLOT * (apps.len() + 1).to_f32(), "Settings", here == "settings", .Show { view: .Settings }, .None) { mut v => own_icon(a, mut v, "settings") }
         }

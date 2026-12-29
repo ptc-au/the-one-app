@@ -148,7 +148,7 @@ pub fn App.demo_answer(a: App, ask: Fetch) -> (u64, str) {
         k if k == MERGE => (200, "{\"ok\":true,\"owner\":\"ptc\",\"name\":\"claims\",\"branch\":\"main\",\"commit\":\"b20f6cc918\",\"tree\":\"1f\",\"groups\":[\"PTC\"]}")
         _ => {
             if ask.key.starts_with(CHANNEL_FEED) { return (200, since(demo_channel(rest_of(ask.key, CHANNEL_FEED)), a.now)) }
-            if ask.key.starts_with(WIDGET_FEED) { return (200, "{\"result\":${demo_card(rest_of(ask.key, WIDGET_FEED).split("|")[0])}}") }
+            if ask.key.starts_with(WIDGET_FEED) { return (200, "{\"result\":${demo_card(read_tile_key(rest_of(ask.key, WIDGET_FEED)).1)}}") }
             (200, "{\"ok\":true,\"dropped\":[],\"result\":null}")
         }
     }

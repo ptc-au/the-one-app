@@ -280,11 +280,40 @@ test "Merge PR says what comes first while it can't be pressed" {
     assert outline_of(a).contains("Preview it first")
 }
 
+/// Checks that a line at `x` goes from the panes to the foot of the window.
+fn is_foot(a: App, x: f32) {
+    let id = ui.key("root").child("side-foot-${a.areas[a.at].focused}-${x.to_u64()}").child("at")
+    let r = places(a, [id], draw_main)[0]
+    assert r.w == 1.0 && r.x == a.rect_of(a.areas[a.at].focused).x + x && r.y == a.stage().h && r.y + r.h == a.h
+}
+
+test "beside another pane they go on to the foot as well, and so does the line between the two" {
+    let a = previewed_app()
+    let left = a.areas[a.at].panes()[0].id
+    let lines = a.areas[a.at].dividers(a.stage())
+    assert lines.len() == 1
+    let d = lines[0]
+    let r = places(a, [ui.key("root").child("line-foot-${d.split}-${d.at}").child("at")], draw_main)[0]
+    assert r.x == d.rect.x && r.w == d.rect.w && r.y == a.stage().h && r.y + r.h == a.h
+    send(mut a, .FocusPane { group: left })
+    is_foot(a, NAV_W)
+    // So does that beside the files of a commit, but not one that ends at the bar to commit with.
+    let b = log_app()
+    send(mut b, .OpenCommit { repo: "/r", sha: "abc2000" })
+    let file = FileDiff { path: "a.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "x" }] }
+    let two: Vec<FileDiff> = [file.clone(), FileDiff { path: "b.ts", ..file }]
+    b.repo_said(RepoSaid { repo: "/r", what: .Show { sha: "abc2000" }, files: two.clone() })
+    is_foot(b, FILES_W)
+    send(mut b, .CodeFiles { repo: "/r", on: false })
+    b.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: two })
+    assert b.side_lines(b.areas[b.at].focused, b.rect_of(b.areas[b.at].focused)).is_empty()
+}
+
 test "the columns at the sides go on to the foot of the window" {
     let root = ui.key("root")
     let a = plugins_app()
-    let r = places(a, [root.child("parts-line").child("at"), root.child("picks-line").child("at")], draw_main)
-    for x in r { assert x.w == 1.0 && x.y == a.stage().h && x.y + x.h == a.h }
+    is_foot(a, NAV_W)
+    is_foot(a, NAV_W + 1.0 + PICKS_W)
     let b = channel_app()
     send(mut b, .Activity { thread: "c-one-app", on: true })
     let foot = places(b, [root.child("activity-foot").child("at")], draw_main)[0]
@@ -298,4 +327,13 @@ test "Connect offers this computer only while it isn't connected" {
     assert outline_of(a).contains("Use this computer") == !here
     a.world.devices.clear()
     assert outline_of(a).contains("Use this computer")
+}
+
+test "a secret that was revoked says so" {
+    let a = plugins_app()
+    a.link = .Live
+    a.heard(FORGET, 200, "{\"ok\":true}")
+    assert a.toast == "Revoked" && a.notice.is_empty()
+    a.heard(FORGET, 403, "{\"error\":\"Viewers can't do that here.\"}")
+    assert a.notice.contains("Viewers can't do that here")
 }

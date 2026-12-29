@@ -100,7 +100,7 @@ test "a change of the Dock is on screen at once and goes to Core as one edit of 
     let now = dock_ids(a.dock_tiles())
     assert now[0] == was[1] && now[1] == was[0] && now.len() == was.len()
     let out = asked_core(a)
-    assert out.len() == 1 && out[0].starts_with("/api/home/edit {\"group\":\"You\",\"edit\":") && out[0].contains(was[1])
+    assert out.len() == 1 && out[0].starts_with("/api/home/edit {\"group\":\"You\",\"revision\":\"demo\",\"edit\":") && out[0].contains(was[1])
     // Core says no: it goes back to how it was, and says why.
     a.heard(EDIT_HOME, 409, "{\"error\":\"Somebody else changed it.\"}")
     assert dock_ids(a.dock_tiles()) == was && a.notice.contains("Somebody else changed it.")
@@ -110,10 +110,10 @@ test "a press on an app in the Dock opens it, also when the pointer moved a litt
     let a = home_app()
     let id = dock_ids(a.dock_tiles())[0].clone()
     provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("dock").child("at").child("slots").child("app-$id").child("at").child("b")) }
-    assert a.areas[a.at].owner == "$APP$id" && a.dock_drag is .None
+    assert a.areas[a.at].owner == app_key(a.dock_tiles()[0].from_group, id) && a.dock_drag is .None
     let a = home_app()
     for (kind, dx) in [(ui.DragKind.Start, 0.0f32), (.Move, 3.0), (.End, 3.0)] { send(mut a, .DragDock { id: id.clone(), ev: drag(kind, dx, 0.0) }) }
-    assert a.areas[a.at].owner == "$APP$id"
+    assert a.areas[a.at].owner == app_key(a.dock_tiles()[0].from_group, id)
     let a = home_app()
     for (kind, dx) in [(ui.DragKind.Start, 0.0f32), (.Move, SLOT), (.Move, 2.0), (.End, 2.0)] { send(mut a, .DragDock { id: id.clone(), ev: drag(kind, dx, 0.0) }) }
     assert asked_core(a).is_empty() && a.dock_drag is .None && a.areas[a.at].owner == HOME
@@ -302,56 +302,236 @@ test "a menu of the Dock opens over it, and never covers the icon that it is abo
     }
 }
 
-test "a widget that can't show says why in a few words, with the button that helps" {
+/// A widget that couldn't be drawn, with Core's words and its code for what puts that right.
+fn failed_card(problem: str, fix: str) -> HomeCard { HomeCard { group: YOU, id: "one/x:y", size: "small", layout: std.json.Value.Null, problem: problem.clone(), fix: fix.clone() } }
+fn with_mac(mut a: App) { a.world.devices = [Device { id: "macbook-air", name: "MacBook Air", os: "macos", online: true }, Device { id: "linux-box", name: "Linux box", os: "linux", online: true }] }
+
+test "a widget that can't show says why in a few words, by the codes that Core gives" {
     let a = home_app()
+    with_mac(mut a)
     let ask = [
-        ("Gmail", "Connect your Google account in Settings to use Gmail.", "", "Google isn't connected", "Connect")
-        ("Calendar", "Something else", "google", "Google isn't connected", "Connect")
-        ("Reminders", "macOS doesn't let one read your reminders: it's turned off on the Mac. To allow it, open System Settings > Privacy (x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders) and turn it on.", "", "Turn on Reminders in System Settings on MacBook Air", "Devices")
-        ("Calendar", "No", "mac:Calendars", "Turn on Calendar in System Settings on MacBook Air", "Devices")
-        ("Calendar", "macOS is asking on the Mac's screen whether one may read your calendars. Click Allow there, then ask again.", "", "Click Allow on MacBook Air", "Try again")
-        ("Calendar", "MacBook Air isn't connected. Run `one device` on it, then try again.", "", "MacBook Air isn't connected", "Devices")
-        ("Today", "Google said 500: Backend error. See https://developers.google.com/x for more", "", "Google said 500: Backend error", "Try again")
+        ("Connect your Google account in Settings", "connect_google", "Google isn't connected", "Connect")
+        ("Google isn't set up on this server. Make an OAuth client.", "setup_google", "Ask your admin to set up Google", "")
+        ("Allow Calendar on MacBook Air", "allow_calendar", "MacBook Air doesn't allow Calendar yet", "How to allow")
+        ("Allow Reminders on MacBook Air", "allow_reminders", "MacBook Air doesn't allow Reminders yet", "How to allow")
+        ("Allow Contacts on MacBook Air", "allow_contacts", "MacBook Air doesn't allow Contacts yet", "How to allow")
+        ("Allow sending in Messages on MacBook Air", "allow_messages", "MacBook Air doesn't allow Messages yet", "How to allow")
+        ("Allow Full Disk Access for iMessage on MacBook Air", "allow_full_disk_access", "MacBook Air doesn't allow Messages yet", "How to allow")
+        // Words alone say nothing about what to do.
+        ("Connect your Google account in Settings to use Gmail.", "", "Connect your Google account in Settings to use Gmail", "Try again")
+        ("MacBook Air is offline", "", "MacBook Air is offline", "Try again")
+        ("Google said 500: Backend error. See https://developers.google.com/x for more", "", "Google said 500: Backend error", "Try again")
     ]
-    for d in mut a.world.devices { d.os = if d.name == "MacBook Air" { "macos" } else { "linux" } }
-    for (word, problem, fix, says, label) in ask {
-        let x = a.trouble("one/x:y", "small", word, problem, fix)
-        assert x.says == says && x.label == label
+    for (problem, fix, says, label) in ask {
+        let x = a.trouble(failed_card(problem, fix))
+        assert x.says == says && (match x.go { .Some(go) => go.0.clone(), .None => "" }) == label
     }
 }
 
+/// A widget of the demo that Core couldn't draw, and its key.
+fn broken_widget(mut a: App, fix: str, problem: str) -> str {
+    let i = a.card_ix(YOU, "one/google:inbox", "large") ?? 0
+    let key = "$WIDGET_FEED${tile_key(YOU, "one/google:inbox", "large")}"
+    a.feeds.widgets[i].layout = std.json.Value.Null
+    a.heard(key, 502, "{\"error\":${quoted(problem)},\"fix\":${quoted(fix)}}")
+    key
+}
 test "the button of a widget error goes where it is put right" {
     let a = home_app()
-    let i = a.card_ix("one/google:inbox", "large") ?? 0
-    let key = "$WIDGET_FEED${tile_key(a.feeds.widgets[i].id, a.feeds.widgets[i].size)}"
-    a.feeds.widgets[i].layout = std.json.Value.Null
-    a.heard(key, 502, "{\"error\":\"Gmail said no\",\"fix\":\"google\"}")
-    assert a.feeds.widgets[i].fix == "google"
+    let key = broken_widget(mut a, "connect_google", "Gmail said no")
+    let i = a.card_ix(YOU, "one/google:inbox", "large") ?? 99
+    assert a.feeds.widgets[i].fix == "connect_google"
     let said = outline_of(a)
     assert said.contains("Google isn't connected") && said.contains("Connect") && !said.contains("Gmail said no")
-    let x = a.trouble(a.feeds.widgets[i].id, "large", "Gmail", a.feeds.widgets[i].problem, a.feeds.widgets[i].fix)
-    send(mut a, x.msg.clone())
+    let .Some((_, msg)) = a.trouble(a.feeds.widgets[i]).go else { assert false; return }
+    send(mut a, msg.clone())
     assert a.areas[a.at].current() == .Some(ViewRef.Settings) && a.part == .Accounts
     // Once it works, nothing of that is left.
     a.heard(key, 200, "{\"result\":{\"type\":\"text\",\"text\":\"Hi\"}}")
     assert a.feeds.widgets[i].problem.is_empty() && a.feeds.widgets[i].fix.is_empty()
+    // What only an admin can do has no button that can't help.
+    let b = home_app()
+    let _ = broken_widget(mut b, "setup_google", "Google isn't set up on this server.")
+    let said = outline_of(b)
+    assert said.contains("Ask your admin to set up Google") && !said.contains("Try again")
 }
 
-test "an app and a widget are in the App Library once, whichever Groups have them" {
+test "what a Mac has to allow is shown step by step, and then the widget is asked for again" {
     let a = home_app()
-    if a.feeds.home.clone() is .Some(h) {
-        let more = h.clone()
-        for t in h.app_library { if t.id == "one/tasks" { more.app_library.push(one.core.plugins.HomeTile { group: "PTC", from_group: "PTC", ..t.clone() }) } }
-        for x in h.widgets { if x.id == "one/google:day" { more.widgets.push(one.core.plugins.HomeWidget { group: "PTC", ..x.clone() }) } }
-        assert more.app_library.len() == h.app_library.len() + 1 && more.widgets.len() == h.widgets.len() + 1
-        a.feeds.home = .Some(more)
-    }
-    send(mut a, .Library { on: true })
-    let ids: Vec<str> = []
-    for s in a.shelves() { for t in s.apps { assert !ids.contains(t.id); ids.push(t.id.clone()) } }
+    with_mac(mut a)
+    let key = broken_widget(mut a, "allow_calendar", "Allow Calendar on MacBook Air")
+    assert outline_of(a).contains("How to allow")
+    let .Some((_, msg)) = a.trouble(a.feeds.widgets[a.card_ix(YOU, "one/google:inbox", "large") ?? 0]).go else { assert false; return }
+    send(mut a, msg.clone())
     let said = outline_of(a)
-    // "Today" alone says too little beside the other widgets.
-    assert ids.contains("one/tasks") && said.split("Calendar, Today").len() == 2
+    for word in ["Allow Calendar on MacBook Air", "Open System Settings on MacBook Air.", "Privacy & Security, then Calendars", "Turn on Calendar for the One App", "Try again"] { assert said.contains(word) }
+    assert a.covered() && !is_shown(a, allow_id().child("go").child("open"))
+    // Closing it asks for nothing.
+    a.todo = []
+    send(mut a, .AllowStop)
+    a.feeds_due()
+    assert !a.covered() && !asked_core(a).any({ x => x.contains("one/google:inbox") })
+    send(mut a, msg.clone())
+    provide { ui.WindowHost } { host_press(mut a, allow_id().child("go").child("yes")) }
+    a.feeds_due()
+    assert a.mac_ask is .None && asked_core(a).any({ x => x.contains("one/google:inbox") }) && key.contains("one/google:inbox")
+}
+fn allow_id() -> ui.Id { ui.key("root").child("allow").child("mid").child("card") }
+
+test "on that Mac itself, a button opens the page of System Settings" {
+    for (fix, page) in [("allow_calendar", "Privacy_Calendars"), ("allow_reminders", "Privacy_Reminders"), ("allow_contacts", "Privacy_Contacts"), ("allow_messages", "Privacy_Automation"), ("allow_full_disk_access", "Privacy_AllFiles")] {
+        let a = home_app()
+        with_mac(mut a)
+        a.is_mac = true
+        a.here = "macbook-air"
+        send(mut a, .HowToAllow { fix: fix.clone(), mac: "MacBook Air" })
+        assert outline_of(a).contains("Open System Settings.")
+        provide { ui.WindowHost } { host_press(mut a, allow_id().child("go").child("open")) }
+        assert outside(a) == ["x-apple.systempreferences:com.apple.preference.security?$page"] && a.mac_ask is .Some(_)
+    }
+}
+
+/// Home, where PTC has Tasks and the widget of today too, beside those of the person.
+fn shared_app() -> App {
+    let a = home_app()
+    let .Some(h) = a.feeds.home.clone() else { return a }
+    for t in h.app_library.clone() { if t.id == "one/tasks" { h.app_library.push(one.core.plugins.HomeTile { group: "PTC", from_group: "PTC", ..t.clone() }) } }
+    for x in h.widgets.clone() { if x.id == "one/tasks:today" { h.widgets.push(one.core.plugins.HomeWidget { group: "PTC", ..x.clone() }) } }
+    for p in mut h.pages { if p.group == "PTC" { for t in mut p.items { if t.id == "one/tasks:today" { t.from_group = "PTC" } } } }
+    a.feeds.home = .Some(h)
+    a.feeds.widgets = []
+    a.feeds.asked.retain({ x => !x.key.starts_with(WIDGET_FEED) })
+    a
+}
+
+test "the widget of a Group is asked for and pressed with the data of that Group, and each keeps its own" {
+    let a = shared_app()
+    a.link = .Live
+    let key = "$WIDGET_FEED${tile_key("PTC", "one/tasks:today", "small")}"
+    a.feeds_due()
+    assert asked_core(a).contains("/api/plugins/one/tasks/call {\"group\":\"You\",\"widget\":\"one/tasks:today\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}")
+    a.heard("${WIDGET_FEED}You/one/tasks:today/small", 200, "{\"result\":{\"type\":\"row_item\",\"title\":\"Book the van\"}}")
+    a.todo = []
+    send(mut a, .PickGroup { name: "PTC" })
+    a.feeds_due()
+    assert asked_core(a).contains("/api/plugins/one/tasks/call {\"group\":\"PTC\",\"widget\":\"one/tasks:today\",\"method\":\"widget\",\"input\":{\"size\":\"small\"}}")
+    // Until PTC's own is here, nothing of the person shows there.
+    assert !outline_of(a).contains("Book the van") && key == "widget:PTC/one/tasks:today/small"
+    a.heard(key, 200, "{\"result\":{\"type\":\"row_item\",\"title\":\"Order chairs\"}}")
+    assert outline_of(a).contains("Order chairs") && !outline_of(a).contains("Book the van")
+    a.todo = []
+    send(mut a, .PressWidget { group: "PTC", id: "one/tasks:today", size: "small", action: "done:7", input: "" })
+    let out = asked_core(a)
+    assert out.len() == 1 && out[0].starts_with("/api/plugins/one/tasks/call {\"group\":\"PTC\",\"widget\":\"one/tasks:today\",\"method\":\"press\"")
+    // Only that one has news afterwards.
+    a.heard("${PRESS}PTC/one/tasks:today/small", 200, "{\"result\":{\"ok\":true}}")
+    assert [x.key.clone() for x in a.feeds.asked if x.news && x.key.contains("one/tasks:today")] == [key]
+}
+
+test "an app that two Groups have opens as two, each with its own data and under its own card" {
+    let a = shared_app()
+    a.link = .Live
+    send(mut a, .Library { on: true })
+    for s in a.shelves() { assert s.apps.all({ t => t.from_group == s.group }) && s.apps.any({ t => t.id == "one/tasks" }) == (s.group != "Family") }
+    assert outline_of(a).contains("Tasks, Today") || outline_of(a).contains("PTC")
+    for group in [YOU, "PTC"] {
+        a.todo = []
+        send(mut a, .OpenTile { id: "one/tasks", group: group.clone() })
+        a.feeds_due()
+        assert a.areas[a.at].owner == "app:$group/one/tasks" && a.app_name(a.areas[a.at].owner) == "Tasks · $group"
+        assert asked_core(a).contains("/api/plugins/one/tasks/call {\"group\":${quoted(group)},\"app\":\"one/tasks\",\"method\":\"ui_open\",\"input\":{}}")
+    }
+    assert a.blood.len() == 2
+    // Without a Group it is the first that has it, and one that nobody else has is called by its name alone.
+    send(mut a, .OpenTile { id: "one/tasks" })
+    assert a.areas[a.at].owner == "app:You/one/tasks" && a.app_name("app:PTC/ptc/claims") == "Claims"
+    // What was open is there again after a restart, with its Group.
+    let b = shared_app()
+    b.restore(a.keep())
+    assert b.blood.any({ t => t.thing == "app:PTC/one/tasks" }) && b.blood.any({ t => t.thing == "app:You/one/tasks" })
+}
+
+test "the search and the menu in the Dock say which Group an app is of" {
+    let a = shared_app()
+    let found = [x.note.clone() for x in a.found("tasks") if x.msg is .OpenTile { id, .. } && id == "one/tasks"]
+    assert found == ["You", "PTC"]
+    let m = Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: "one/tasks", from: YOU }
+    let words = labels(a, m)
+    assert words.contains("Open from You") && words.contains("Open from PTC") && words.contains("Remove from Dock")
+    let .Some(row) = menu_rows(a, m, a.areas[a.at].panes()[0]).find({ x => x.label == "Open from PTC" }) else { assert false; return }
+    let .Some(msg) = row.msg.clone() else { assert false; return }
+    send(mut a, msg)
+    assert a.areas[a.at].owner == "app:PTC/one/tasks" && outline_of(a).contains("Tasks · You")
+    // One that only one Group has just opens.
+    assert labels(a, Menu { kind: .DockApp, group: a.areas[a.at].focused, workspace: YOU, about: "ptc/claims", from: "PTC" }).contains("Open")
+}
+
+test "a Home that would get the app of another Group instead says so" {
+    // The home.blood of a Group only has ids, and Core takes that Group's own app for one.
+    let a = shared_app()
+    let m = Menu { kind: .App, group: a.areas[a.at].focused, workspace: YOU, about: "one/tasks", from: "PTC" }
+    let words = labels(a, m)
+    assert words.contains("Open from PTC") && !words.contains("Open from You") && !words.contains("Remove from Dock") && !words.contains("Add to")
+    assert words.contains("The Dock uses the one from You") && words.contains("The Home of You uses the one from You")
+    let w = Menu { kind: .Widget, about: "one/tasks:today", ..m.clone() }
+    assert !labels(a, w).contains("Add small") && labels(a, Menu { from: YOU, ..w }).contains("Add small")
+}
+
+test "a Group keeps its name in a key, whatever is in it" {
+    for group in ["You", "Power to Change", "a/b", ""] {
+        assert app_of(app_key(group, "one/google:gmail")) == (group.clone(), "one/google:gmail")
+        assert group.is_empty() || read_tile_key(tile_key(group, "one/tasks:today", "large")) == (group.clone(), "one/tasks:today", "large")
+    }
+}
+
+/// Two more changes of the Dock, one after the other.
+fn two_edits(mut a: App) -> Vec<str> {
+    let ids = dock_ids(a.dock_tiles())
+    send(mut a, .EditHome { group: YOU, edit: .SetDock { ids: moved(ids, 0, 1) } })
+    send(mut a, .EditHome { group: YOU, edit: .SetDock { ids: moved(moved(ids, 0, 1), 1, 2) } })
+    ids
+}
+fn home_text(h: one.core.plugins.HomePayload) -> str { std.json.encode<one.core.plugins.HomePayload>(h) }
+
+test "changes of Home go one after the other, each with the revision that Core had last" {
+    let a = home_app()
+    let ids = two_edits(mut a)
+    let last = dock_ids(a.dock_tiles())
+    assert last == moved(moved(ids, 0, 1), 1, 2)
+    let first = asked_core(a)
+    assert first.len() == 1 && first[0].contains("\"revision\":\"demo\"")
+    let h = demo_home()
+    change_home(mut h, YOU, .SetDock { ids: moved(ids, 0, 1) })
+    a.todo = []
+    a.heard(EDIT_HOME, 200, home_text(one.core.plugins.HomePayload { revision: "r2", ..h.clone() }))
+    let second = asked_core(a)
+    assert second.len() == 1 && second[0].contains("\"revision\":\"r2\"") && dock_ids(a.dock_tiles()) == last
+    change_home(mut h, YOU, .SetDock { ids: last.clone() })
+    a.todo = []
+    a.heard(EDIT_HOME, 200, home_text(one.core.plugins.HomePayload { revision: "r3", ..h }))
+    assert asked_core(a).is_empty() && dock_ids(a.dock_tiles()) == last && a.feeds.before is .None && a.feeds.home is .Some(now) && now.revision == "r3"
+}
+
+test "a change of an older Home is done on the newer one, unless that has another Dock by now" {
+    let a = home_app()
+    let ids = two_edits(mut a)
+    let last = dock_ids(a.dock_tiles())
+    // Something else changed: the same changes go out again.
+    let h = demo_home()
+    h.pages[2].title = "Ours"
+    a.todo = []
+    a.heard(EDIT_HOME, 409, "{\"ok\":false,\"error\":\"Your Home changed since you opened it. Try again.\",\"code\":\"stale_home\",\"home\":${home_text(one.core.plugins.HomePayload { revision: "r2", ..h.clone() })}}")
+    let again = asked_core(a)
+    assert again.len() == 1 && again[0].contains("\"revision\":\"r2\"") && dock_ids(a.dock_tiles()) == last && a.notice.is_empty()
+    assert a.home_pages("Family")[0].title == "Ours"
+    // The Dock itself did: what Core has shows, and nothing is written over it.
+    change_home(mut h, YOU, .SetDock { ids: [ids[2].clone()] })
+    a.todo = []
+    a.heard(EDIT_HOME, 409, "{\"ok\":false,\"error\":\"Your Home changed since you opened it. Try again.\",\"code\":\"stale_home\",\"home\":${home_text(one.core.plugins.HomePayload { revision: "r3", ..h })}}")
+    assert asked_core(a).is_empty() && dock_ids(a.dock_tiles()) == [ids[2].clone()] && a.notice.contains("changed somewhere else") && a.feeds.edits.is_empty()
+    // The next one starts from there.
+    send(mut a, .EditHome { group: YOU, edit: .SetDock { ids: [] } })
+    assert asked_core(a)[0].contains("\"revision\":\"r3\"")
 }
 
 test "the pages of every Group start at the same height" {

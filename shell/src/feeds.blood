@@ -31,10 +31,11 @@ pub struct Asked { key: str, at: u64 = 0, every: u64 = 0, out: bool = false, new
 
 pub struct Feeds {
     asked: Vec<Asked> = []
-    /// `before` is how Home was until the changes that Core still has to take, of which there are `edits`.
+    /// `before` is the Home that Core has, while `edits` are the changes that it still has to take, each with its Group. The first of them
+    /// is on its way.
     home: Option<one.core.plugins.HomePayload> = .None
     before: Option<one.core.plugins.HomePayload> = .None
-    edits: u64 = 0
+    edits: Vec<(str, one.core.plugins.HomeEdit)> = []
     widgets: Vec<HomeCard> = []
     channels: Vec<Channel> = []
     /// The Agent was asked for before its channels were here.
@@ -136,7 +137,7 @@ pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
     if a.feeds.ix(key) is .Some(i) { a.feeds.asked[i].out = false; a.feeds.asked[i].at = a.now; a.feeds.asked[i].problem = problem.clone(); if ok { a.feeds.asked[i].had = true } }
     let v = if ok { try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null } } else { std.json.Value.Null }
     match key {
-        k if k == HOME_FEED => if ok && a.feeds.edits == 0 { a.took_home(text) }
+        k if k == HOME_FEED => if ok && a.feeds.edits.is_empty() { a.took_home(text) }
         k if k == EDIT_HOME => a.home_edited(ok, problem, text)
         k if k == CHANNELS => if ok { a.feeds.channels = read_channels(v); a.settle(); if std.mem.replace(mut a.feeds.to_agent, false) { a.go_agent() } }
         k if k == PLUGINS => if ok { a.feeds.plugins = read_plugins(v); a.feeds.core = read_core_plugins(v) }
@@ -144,12 +145,12 @@ pub fn App.heard(mut a: App, key: str, status: u64, text: str) {
         k if k == PREVIEW => a.previewed(ok, problem, v, text)
         k if k == MERGE => a.merged(ok, problem, v)
         k if k == SET => a.secret_set(problem)
-        k if k == FORGET => { a.feeds.stale(VAULT); if ok { a.say_done("Forgotten") } else { a.notice = problem } }
+        k if k == FORGET => { a.feeds.stale(VAULT); if ok { a.say_done("Revoked") } else { a.notice = problem } }
         _ => {
             if key.starts_with(CHANNEL_FEED) { if ok { a.took_channel(rest_of(key, CHANNEL_FEED), v) } }
             else if key.starts_with(PULLS) { if ok && rest_of(key, PULLS) == a.feeds.plug.id { a.feeds.pulls = each(v, "prs", |r| Pull { number: text_at(r, "number"), branch: text_at(r, "branch"), title: text_at(r, "title") }) } }
             else if key.starts_with(WIDGET_FEED) { a.took_widget(rest_of(key, WIDGET_FEED), problem, if ok { "" } else { fix_in(text) }, v) }
-            else if key.starts_with(SCREEN) { a.screen_said(rest_of(key, SCREEN), problem, v) }
+            else if key.starts_with(SCREEN) { a.screen_said(rest_of(key, SCREEN), problem, if ok { "" } else { text_at(std.json.Value.parse(text) ?? std.json.Value.Null, "code") }, v) }
             else if key.starts_with(PRESS) { a.widget_pressed(rest_of(key, PRESS), problem, v) }
             else if key.starts_with(UNDO_DEED) { a.deed_undone(rest_of(key, UNDO_DEED), problem) }
             else if key.starts_with(FRESH) { a.is_fresh(rest_of(key, FRESH), problem, v) }

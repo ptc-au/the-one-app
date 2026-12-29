@@ -123,8 +123,8 @@ pub fn app_icon(mut v: ui.View<Msg>, a: App, key: str, symbol: str, name: str, s
 /// The icon of the Agent or Settings.
 fn own_icon(a: App, mut v: ui.View<Msg>, name: str) { tile(mut v, "icon", OWN_TILE, DOCK_SIDE, true) { mut v => art_image(mut v, a, "g", Art { glyph: name.clone(), side: ART_BIG }, DOCK_SIDE) } }
 /// The icon of the app with this id.
-fn draw_glyph(mut v: ui.View<Msg>, a: App, key: str, id: str, side: f32) {
-    let found = a.app_tile(id)
+fn draw_glyph(mut v: ui.View<Msg>, a: App, key: str, id: str, side: f32, group: str = "") {
+    let found = a.app_tile(id, group)
     match found { .Some(t) => app_icon(mut v, a, key, t.icon, tile_name(t), side), .None => app_icon(mut v, a, key, "", id_name(id), side, false) }
 }
 

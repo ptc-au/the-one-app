@@ -165,7 +165,7 @@ fn App.usual_thread(a: App) -> Thread { Thread { id: "", workspace: "", title: "
 /// The apps, Plugins, Groups and parts of Settings, for the search.
 fn App.found_feeds(a: App) -> Vec<Found> {
     let out: Vec<Found> = []
-    for t in a.home_apps() { out.push(Found { title: tile_name(t), note: t.from_group.clone(), also: t.id.clone(), msg: .OpenTile { id: t.id.clone() } }) }
+    for t in a.home_apps() { out.push(Found { title: tile_name(t), note: t.from_group.clone(), also: t.id.clone(), msg: .OpenTile { id: t.id.clone(), group: t.from_group.clone() } }) }
     for g in a.home_groups() { out.push(Found { title: g.name.clone(), note: if g.read_only { "Read only" } else { "" }, also: "group home", msg: .PickGroup { name: g.name.clone() } }) }
     for p in a.feeds.plugins { out.push(Found { title: p.path(), note: p.group.clone(), also: "plugin ${p.name} ${p.branch}", msg: .OpenPlugin { id: p.id.clone() } }) }
     for (part, name, _, _) in PARTS { out.push(Found { title: name.clone(), note: "Settings", also: part.words(), msg: .Section { part } }) }

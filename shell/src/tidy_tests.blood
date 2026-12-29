@@ -75,6 +75,12 @@ test "every action in the search has an icon that is loaded" {
     assert icon_pairs().contains((device_icon(""), T2))
 }
 
+test "a Mac that stands on a desk has the icon of a desktop, and a MacBook that of a laptop" {
+    for name in ["Mac Studio", "Andre's Mac mini", "mac-mini.local", "iMac", "Mac Pro"] { assert device_icon("macos", name) == "desktop-tower" }
+    for name in ["MacBook Air", "MacBook Pro", "Kim Acme's MacBook", "Work", ""] { assert device_icon("macos", name) == "laptop" }
+    assert device_icon("linux", "MacBook") == "desktop-tower"
+}
+
 test "a chat in a split has Code and Terminal in its menu" {
     let a = split_desk()
     let words = ""

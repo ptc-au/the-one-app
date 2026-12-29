@@ -282,7 +282,7 @@ fn App.look_again(mut a: App) {
 }
 
 /// Whether this goes to the thread or Thing `id`.
-fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickThread { id: x } | .OpenThing { id: x } | .OpenTile { id: x, .. } => x == id, _ => false } }
+fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickThread { id: x } | .OpenThing { id: x } => x == id, .OpenTile { id: x, group, .. } => app_key(group, x) == id, _ => false } }
 
 /// How long the person stops typing before Core looks inside everything, in milliseconds.
 const SEARCH_WAIT: u64 = 160
@@ -414,7 +414,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .OpenTile { id, .. } => { draw_glyph(mut v, a, "mark", id, MARK_W); return }
+        .OpenTile { id, group, .. } => { draw_glyph(mut v, a, "mark", id, MARK_W, group); return }
         .OpenPlugin { id } => { if a.feeds.plugins.find({ p => p.id == id }) is .Some(p) { app_icon(mut v, a, "mark", p.icon, p.name, MARK_W) }; return }
         .PickGroup { .. } => Mark { name: "users-three-fill" }, .Section { part } => Mark { name: part.icon() }, .AskAgent { .. } => Mark { name: "robot" }
         .GoHome => Mark { name: "home" }, .Library { .. } => Mark { name: "squares-four" }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .SplitHere => Mark { name: "square-split-horizontal" }

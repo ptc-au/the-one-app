@@ -374,8 +374,13 @@ pub fn driver_mark(driver: str) -> Mark {
 }
 
 /// The mark of any Thing. That of a computer says how it is doing.
-pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { GOOD } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
-pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
+pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os, t.name), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { GOOD } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
+/// The icon of a computer. Which kind of Mac it is only shows in its name, such as "Andre's Mac Studio" or "mac-mini.local".
+pub fn device_icon(os: str, name: str = "") -> str {
+    let word = lower(name).replace(" ", "").replace("-", "").replace("_", "")
+    let stands = !word.contains("macbook") && ["macstudio", "macmini", "imac", "macpro"].any({ x => word.contains(x) })
+    if os == "macos" && !stands { "laptop" } else { "desktop-tower" }
+}
 
 /// The mark of a Thing: its kind, and for a file whether it is code or prose.
 pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
