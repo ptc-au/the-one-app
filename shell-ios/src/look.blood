@@ -92,7 +92,7 @@ pub fn heavier(face: u8) -> u8 {
 
 /// The same colour with more contrast against the page.
 pub fn sharper(rgb: u32) -> u32 {
-    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM | DOCK_RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, TAB_OFF => 0xc7c7cc, _ => rgb }
+    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM | DOCK_RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, TAB_OFF => 0xc7c7cc, CARD_EDGE | FIELD_EDGE | HAIR => 0x8a8a8a, PAGE_HAIR => 0x5a5a5a, FAINT => 0xb8b8b8, 0x757575 => 0xc0c0c0, RED => 0xffa8a0, _ => rgb }
 }
 /// `rgb` as this person needs to see it.
 pub fn shade(v: ui.View<Msg>, rgb: u32) -> ui.Color { tone(if is_sharp(v) { sharper(rgb) } else { rgb }) }

@@ -170,7 +170,8 @@ fn Typing.tall(t: Typing, wide: |str| -> f32) -> f32 { if t.is_long() { (t.lines
 
 fn Typing.draw(t: Typing, mut s: Sketch, dy: f32, wide: |str| -> f32) {
     let seen = t.seen()
-    if seen.h <= 0.0 { return }
+    // The page draws a day itself.
+    if seen.h <= 0.0 || t.kind == "date" { return }
     let clip = ui.Rect.new(seen.x, seen.y + dy, seen.w, seen.h)
     let lines = t.lines(wide)
     let tall = lines.len().to_f32() * LINE_H

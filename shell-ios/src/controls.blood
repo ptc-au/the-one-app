@@ -5,7 +5,7 @@ namespace one.shell_ios
 // --- Finding a node ---
 
 /// The nodes that hold others.
-const BOXES: [str; 8] = ["Col", "Row", "Card", "List", "Section", "DropZone", "Screen", "Split"]
+const BOXES: [str; 10] = ["Col", "Row", "Card", "List", "Section", "DropZone", "Labelled", "Strip", "Screen", "Split"]
 /// What is right inside of a node and on the screen. With `one` a `Split` shows only one of its sides, as on a phone that is held upright. A
 /// `Split` inside of that has them under each other, so what goes with each of these is no then.
 fn children_in(node: std.json.Value, one: bool) -> Vec<(std.json.Value, bool)> {
@@ -55,24 +55,25 @@ fn select_node(mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32) {
     let now = s.typed_in(id)
     let choices = choices_of(x)
     let picked = match choices.find_index({ c => c.value == now }) { .Some(i) => choices[i].label.clone(), .None => now }
-    let shown = if picked.is_empty() { "Choose…" } else { picked.clone() }
-    v.stack("select", ui.Box { w: px(w), h: tall(v, 48.0) }) { mut v =>
-        press(mut v, if name.is_empty() { "Choose" } else { name }, ui.Style { radius: 12.0, border_w: 1.0, border: .Some(shade(v, RIM)), bg: .Some(tone(BAND)), pressed_bg: .Some(tone(SEL)) }, 0, .OpenSelect { id: id.clone() })
+    let hint = text_at(x, "placeholder")
+    let shown = if !picked.is_empty() { picked.clone() } else if hint.is_empty() { "Choose…" } else { hint }
+    v.stack("select", ui.Box { w: px(w), h: tall(v, TOUCH) }) { mut v =>
+        press(mut v, if name.is_empty() { "Choose" } else { name }, ui.Style { pressed_bg: .Some(tone(HAIR)), ..field_look(v, false, flag_at(x, "is_wrong"), false) }, 0, .OpenSelect { id: id.clone() })
         v.describe(0, shown)
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.decorative()
             let room = w - 24.0 - 16.0 - 12.0
             if label.is_empty() {
-                line(mut v, "t", shown, room, if picked.is_empty() { EDGE } else { T1 })
+                line(mut v, "t", shown, room, if picked.is_empty() { T2 } else { INK })
                 v.space()
             } else {
                 // What was chosen matters more than what it is called, so a long label gives way first.
                 let name_w = std.num.min(v.measure_text(label, font(v, BODY)) + 1.0, room * 0.5)
-                line(mut v, "n", label, name_w)
+                line(mut v, "n", label, name_w, INK)
                 v.space()
                 line(mut v, "t", shown, room - name_w, if picked.is_empty() { EDGE } else { T2 })
             }
-            icon(mut v, "c", "chevron.right", 12.0, EDGE)
+            sign(mut v, "c", "chevron.up.chevron.down", T2, 16.0)
         }
     }
 }
@@ -159,37 +160,12 @@ fn App.take_upload(mut a: App, got: std.json.Value) {
 }
 
 const UPLOADING: str = "Uploading…"
-const LABEL_ICON: f32 = 24.0
-
-fn weight_of(kind: str) -> Weight { match kind { "Primary" => .Main, "Destructive" => .Danger, _ => .Plain } }
-
-/// How wide a button with an icon before its label is. It keeps room for the longest word that it can say.
-fn icon_button_w(mut v: ui.View<Msg>, label: str, busy: str) -> f32 {
-    let f = font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD)
-    std.num.max(v.measure_text(label, f), v.measure_text(busy, f)) + LABEL_ICON + 34.0
-}
-
-/// A button of an app with an icon before its label. One that isn't `on` takes no taps.
-fn icon_label_button(mut v: ui.View<Msg>, name: str, label: str, weight: Weight, w: f32, on: bool, move msg: Msg) {
-    let (bg, over, fg) = colours(weight, on)
-    v.stack("button", ui.Box { w: px(w), h: button_h(v, TOUCH) }) { mut v =>
-        press(mut v, label, ui.Style { radius: 12.0, border_w: edge_of(weight, on), border: .Some(shade(v, RIM)), bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: LABEL_ICON - 17.0, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            icon(mut v, "i", name, 17.0, fg)
-            line(mut v, "t", label, w - LABEL_ICON - 24.0, fg, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD)
-        }
-    }
-}
-
 /// The button is `w` wide, and what went wrong under it can take all of `room`.
 fn picker_node(mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, room: f32) {
     let id = text_at(x, "id")
     let now = s.uploads.get_cloned(id) ?? Uploads {}
-    let accept = text_at(x, "accept")
-    let photos = accept.is_empty() || accept.contains("image/") || accept.contains("*/*")
     v.col("picker", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
-        icon_label_button(mut v, if photos { "camera" } else { "paperclip" }, if now.left > 0 { UPLOADING.clone() } else { text_at(x, "label") }, weight_of(text_at(x, "kind")), w, now.left == 0, .PickFiles { id: id.clone() })
+        press_button(mut v, act_of("FilePicker", x, if now.left > 0 { UPLOADING.clone() } else { "" }), w, .PickFiles { id: id.clone() })
         upload_failed(mut v, now, room)
     }
 }
@@ -223,7 +199,8 @@ const OPENING: str = "Opening…"
 fn link_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let (url, label) = (text_at(x, "url"), text_at(x, "label"))
     let busy = !url.is_empty() && a.fetching == url
-    icon_label_button(mut v, if url.starts_with(SERVER_PATH) { "doc" } else { "arrow.up.right" }, if busy { OPENING.clone() } else { label.clone() }, weight_of(text_at(x, "kind")), w, opens(url) && !busy, .OpenLink { url: url.clone(), name: label.clone() })
+    let look = act_of("Link", x, if busy { OPENING.clone() } else { "" })
+    press_button(mut v, ActLook { on: opens(url) && !busy, ..look }, w, .OpenLink { url: url.clone(), name: label.clone() })
 }
 
 // --- Pictures ---
@@ -247,6 +224,11 @@ fn pictures_in(node: std.json.Value, w: f32, one: bool, mut out: Vec<Wanted>) {
     let found: Option<Wanted> = .None
     if node.get_first_view("Image") is .Some(x) { let url = text_at(x, "url"); found = .Some(Wanted { key: url.clone(), url, w, h: picture_h(x) }) }
     else if node.get_first_view("PressRow") is .Some(x) { let url = text_at(x, "thumb_url"); found = .Some(Wanted { key: thumb_key(url), url, w: THUMB_ROOM, h: THUMB_ROOM }) }
+    else if node.get_first_view("Arriving") is .Some(x) { let url = text_at(x, "thumb_url"); found = .Some(Wanted { key: thumb_key(url), url, w: THUMB_ROOM, h: THUMB_ROOM }) }
+    else if node.get_first_view("Files") is .Some(x) {
+        for url in each(x, "items", |t| text_at(t, "thumb_url")) { let key = thumb_key(url); if url.starts_with(SERVER_PATH) && !out.any({ x => x.key == key }) { out.push(Wanted { key, url: url.clone(), w: THUMB_ROOM, h: THUMB_ROOM }) } }
+        return
+    }
     if found is .Some(p) { if p.url.starts_with(SERVER_PATH) && !out.any({ x => x.key == p.key }) { out.push(p.clone()) }; return }
     for (child, inner) in children_in(node, one) { pictures_in(child, w, inner, mut out) }
 }
@@ -298,9 +280,9 @@ fn image_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let name = if !alt.is_empty() { alt.clone() } else if !p.name.is_empty() { p.name.clone() } else if p.step == .Document { "Document" } else { "Picture" }
     let busy = !url.is_empty() && a.fetching == url
     let on = p.step != .Loading && !busy && opens(url)
-    let look = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), border_w: 1.0, border: .Some(shade(v, RIM)), clip_children: true })
+    let look = v.style(ui.Style { radius: BOX_ROUND, bg: .Some(tone(CARD_FILL)), clip_children: true })
     v.stack("image", ui.Box { style: look, w: px(w), h: px(h) }) { mut v =>
-        press(mut v, name, ui.Style { radius: 12.0, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, if p.step == .Failed { .RetryPicture { url: url.clone() } } else { .OpenLink { url: url.clone(), name: name.clone() } })
+        press(mut v, name, ui.Style { radius: BOX_ROUND, pressed_bg: .Some(tone(SEL)) }, if on { 0u8 } else { ui.DISABLED }, if p.step == .Failed { .RetryPicture { url: url.clone() } } else { .OpenLink { url: url.clone(), name: name.clone() } })
         let under = if busy { OPENING.clone() } else { match p.step { .Loading => "", .Shown => "", .Document => if opens(url) { "Tap to open" } else { "Can't be opened" }, .Failed => "Couldn't load. Tap to try again" } }
         if p.step == .Loading { v.describe(ui.DISABLED, "Loading") } else if !under.is_empty() { v.describe(if on { 0u8 } else { ui.DISABLED }, under) }
         v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>

@@ -159,6 +159,8 @@ pub enum Msg {
     PickFiles { id: str }
     /// Opens a web page or a file that it links to. `name` is what the file is called when the server doesn't say.
     OpenLink { url: str, name: str }
+    /// The menu of an app's screen that hangs from this surface.
+    NodeMenu { slot: u32 }
     /// Loads a picture on it again that didn't load.
     RetryPicture { url: str }
     /// Starts the open app again after it failed.
@@ -1403,6 +1405,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .TakeOption { value } => a.take_option(value)
         .PickFiles { id } => a.pick_files(id)
         .OpenLink { url, name } => a.open_link(url, name)
+        .NodeMenu { slot } => { a.typing = .Nothing; a.hanging = .Some(.Node { slot }) }
         .RetryPicture { url } => a.retry_picture(url)
         .Again => a.open_screen(a.here_id(), a.here_group())
         .Configure => { if a.outside() { a.typing = .Server } else { a.open_sheet(.Server) } }
