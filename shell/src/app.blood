@@ -626,7 +626,8 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 /// `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
 /// `Select` has the options of the `Select` called `about`, in the screen with the key `tab`, and `TreeRow` what to do with the `PressRow` there.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select, TreeRow }
+/// `TreeItems` has the items that are in `about`, as the screen gave them, and `Day` a month to pick a day from for the `Input` called `about`.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Row, Model, Effort, Mode, Device, UsualDriver, UsualModel, UsualEffort, UsualMode, NewRole, Role, Folder, Files, Views, Branch, Message, Archived, Picks, GroupPeople, App, DockApp, Widget, Select, TreeRow, TreeItems, Day }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "", from: str = ""
     /// How wide the button is that it opens from.
@@ -756,6 +757,8 @@ pub struct App {
     goal: str = ""
     /// The time as milliseconds since 1970.
     now: u64 = 0
+    /// How many minutes the clock of this computer is ahead of UTC.
+    ahead: i64 = 0
     is_mac: bool = false
     /// Whether the window can blur what is behind something.
     can_frost: bool = false
@@ -864,7 +867,7 @@ pub struct App {
     finds: Vec<(str, u64, ViewRef)> = []
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     /// The icons beside `icon_pairs` that screens have asked for, each with its colour.
-    toned: Vec<(str, u32)> = []
+    toned: Vec<(str, u32, u64)> = []
     /// The icons of websites, and a count that says which was used last.
     favicons: Vec<Favicon> = []
     favicon_turn: u64 = 0
@@ -1544,9 +1547,9 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TreeType { key, id, ev, lines } => a.edit(if lines { .Lines { key, id } } else { .Hidden { key, id } }, move ev, mut cmds)
         .TreePick { key, id, value } => { a.menu = .None; a.tree_event(key, "Input", id, value, false); a.focus_box(mut cmds) }
         .TreeFiles { key, id } => a.pick_uploads(key, id)
-        .TreeLink { url, label } => a.tree_link(url, label)
+        .TreeLink { url, label } => { if a.menu is .Some(m) && m.kind == .TreeItems { a.menu = .None; a.focus_box(mut cmds) }; a.tree_link(url, label) }
         .TreeEvent { key, kind, id, text, on } => {
-            if a.menu is .Some(m) && m.kind == .TreeRow { a.menu = .None; a.focus_box(mut cmds) }
+            if a.menu is .Some(m) && (m.kind == .TreeRow || m.kind == .TreeItems) { a.menu = .None; a.focus_box(mut cmds) }
             a.tree_event(key, kind, id, text, on)
         }
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
@@ -2335,7 +2338,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
         .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
-        .Lines { key, id } => { let first = a.first_line(a.edit_of(key, id, Edit {}), wide); a.with_edit(into) { mut e => e.top = .Some(first.to_f32()); type_wrapped(mut e, ev, widths, DRAFT_PAD, first, LINES_TEXT, LINES_LINE) } }
+        .Lines { key, id } => { let first = a.first_line(a.edit_of(key, id, Edit {}), wide); a.with_edit(into) { mut e => e.top = .Some(first.to_f32()); type_wrapped(mut e, ev, widths, LINES_PAD.left, first, LINES_TEXT, LINES_LINE, .Some(LINES_PAD.top)) } }
     }
     // What is picked with the pointer goes on past the lines that show.
     if typed || (into is .Lines { .. } && ev.kind is .Move) { a.show_place(into, wide) }
@@ -2354,7 +2357,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
 }
 
 /// Typing in a box that wraps its lines. `first` is the first line it shows.
-fn type_wrapped(mut e: Edit, ev: ui.InputEvent, widths: Widths, pad: f32, first: u64, size: f32 = PROSE, high: f32 = PROSE_LINE) -> EditAsk {
+fn type_wrapped(mut e: Edit, ev: ui.InputEvent, widths: Widths, pad: f32, first: u64, size: f32 = PROSE, high: f32 = PROSE_LINE, top: Option<f32> = .None) -> EditAsk {
     let w = ev.rect.w - pad * 2.0
     match ev.kind {
         .Key { key, .. } => {
@@ -2369,7 +2372,7 @@ fn type_wrapped(mut e: Edit, ev: ui.InputEvent, widths: Widths, pad: f32, first:
         .Text { text } => e.insert(text)
         .Down { .. } | .Move => {
             let rows = wrap(widths, e.text, w, size, SANS)
-            let row = std.num.min(first + std.num.max((ev.y - pad) / high, 0.0).to_u64(), rows.len() - 1)
+            let row = std.num.min(first + std.num.max((ev.y - (top ?? pad)) / high, 0.0).to_u64(), rows.len() - 1)
             e.at = spot_in(widths, e.text, rows[row], ev.x - pad, size, SANS)
             if ev.kind is .Down { clicks, .. } {
                 if !ev.mods.shift { e.mark = e.at }

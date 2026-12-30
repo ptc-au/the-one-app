@@ -109,11 +109,13 @@ const FILE_EVENT: str = "{\"kind\":\"File\","
 fn is_file_event(event: str) -> bool { event.starts_with(FILE_EVENT) }
 
 /// The button of a `FilePicker`, with why it didn't work under it.
-fn tree_files(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32) {
+fn tree_files(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, wide: f32 = 0.0) {
     let id = text_at(f, "id")
     let x = a.uploads_of(key, id)
     v.col("files", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-        if !x.paths.is_empty() { dim_button(mut v, "b", UPLOADING) } else if x.picking { dim_button(mut v, "b", text_at(f, "label")) } else if a.is_waiting(key, "File", id) { dim_button(mut v, "b", WORKING) } else { button(mut v, "b", text_at(f, "label"), weight_of(f, .Main), .TreeFiles { key, id }) }
+        let says = a.files_said(key, f)
+        let k = Knob { label: says.clone(), ..knob_of(f, "Primary") }
+        tree_knob(a, mut v, "b", k, if x.picking || says != text_at(f, "label") { .None } else { .Some(.TreeFiles { key, id }) }, wide)
         if !x.problem.is_empty() { tree_prose(mut v, "problem", x.problem, room, 12.0, SANS, BAD) }
     }
 }
@@ -121,13 +123,16 @@ fn files_w(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value) -> f32 {
     std.num.max(files_button_w(a, mut v, key, f), if a.uploads_of(key, text_at(f, "id")).problem.is_empty() { 0.0 } else { TREE_FIELD_W })
 }
 fn files_button_w(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value) -> f32 {
+    knob_w(mut v, Knob { label: a.files_said(key, f), ..knob_of(f, "Primary") })
+}
+/// What the button says: its label, or what happens to the files.
+fn App.files_said(a: App, key: u64, f: std.json.Value) -> str {
     let x = a.uploads_of(key, text_at(f, "id"))
-    button_w(mut v, if !x.paths.is_empty() { UPLOADING } else if !x.picking && a.is_waiting(key, "File", x.id) { WORKING } else { text_at(f, "label") })
+    if !x.paths.is_empty() { UPLOADING } else if !x.picking && a.is_waiting(key, "File", x.id) { WORKING } else { text_at(f, "label") }
 }
 const UPLOADING: str = "Uploading…"
 /// While the app reads the uploaded files.
 const WORKING: str = "Working…"
-fn weight_of(f: std.json.Value, usual: Weight) -> Weight { match text_at(f, "kind") { "Primary" => .Main, "Destructive" => .Danger, "Secondary" => .Plain, _ => usual } }
 
 // --- Image ---
 
@@ -153,13 +158,15 @@ fn App.pictures_shown(a: App) -> Vec<(str, f32)> {
     for page in a.blood_pages() { if a.blood_ix(page.0) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) { tree_pictures(tree, page.2, true, 0, mut out); tree_pictures(tree, page.2, false, 0, mut out) } }
     out
 }
-/// The pictures of each `Image`, or else of each `PressRow`: those come last, so that a long list doesn't keep a receipt from showing. One that
+/// The pictures of each `Image`, or else the small ones of rows and files: those come last, so that a long list doesn't keep a receipt from showing. One that
 /// is in a side of a `Split` fills its height, which is at most `page`.
 fn tree_pictures(node: std.json.Value, page: f32, big: bool, depth: u64, mut out: Vec<(str, f32)>, in_side: bool = false) {
     if depth > TREE_DEPTH { return }
     let (name, f) = node_of(node)
-    let url = text_at(f, if big { "url" } else { "thumb_url" })
-    if name == (if big { "Image" } else { "PressRow" }) && is_cores(url) {
+    let urls: Vec<str> = if big { if name == "Image" { [text_at(f, "url")] } else { [] } } else if name == "PressRow" || name == "Arriving" { [text_at(f, "thumb_url")] } else if name == "Files" { each(f, "items", |x| text_at(x, "thumb_url")) } else { [] }
+    for one in urls {
+        let url = one.clone()
+        if !is_cores(url) { continue }
         let h = if !big { THUMB_ASKED } else if in_side { std.num.max(image_h(f), page) } else { image_h(f) }
         if !big { url = "$url$SMALL" }
         if out.find_index({ x => x.0 == url }) is .Some(i) { out[i].1 = std.num.max(out[i].1, h) } else if out.len() < PICTURES { out.push((url, h)) }
@@ -237,7 +244,7 @@ fn tree_image(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32, high: f
     let tall = if high > 0.0 { high } else { image_h(f) }
     if a.pictures.find({ x => x.url == url }) is .Some(x) && !x.image.is_none() {
         let (w, h) = fit_picture(x.w, x.h, tall, room)
-        let round = v.style(ui.Style { radius: 8.0, clip_children: true })
+        let round = v.style(ui.Style { radius: if high > 0.0 { 0.0 } else { 8.0 }, clip_children: true })
         v.stack("picture", ui.Box { style: round, w: px(w), h: px(h) }) { mut v =>
             v.describe(0u8, a.file_label(f))
             v.image("i", ui.Size { w, h }, x.image)

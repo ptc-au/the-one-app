@@ -104,6 +104,7 @@ fn run(args: Args) -> u8
     app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
     app.can_frost = ui.host_capabilities().has_cap(.QuadFrost)
     app.now = wall_ms()
+    app.ahead = utc_offset()
     app.host = std.sys.Env.hostname() ?? ""
     app.here = if args.demo { "linux-box" } else { enrolled_id(device_dir()) }
     if !args.demo { app.here_print = key_print(device_dir()) }
@@ -779,21 +780,19 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
     }
     let all = icon_pairs()
     for x in mark_pairs() { all.push(x.clone()) }
-    for x in a.toned { all.push(x.clone()) }
-    for (name, rgb) in all {
+    let sized: Vec<(str, u32, u64)> = a.toned.clone()
+    for (name, rgb) in all { sized.push((name.clone(), rgb, 16)); if drawn_small(name, rgb) { sized.push((name.clone(), rgb, 12)) } }
+    for (name, rgb, side) in sized {
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
-        for side in [12u64, 16u64] {
-            if side == 12 && !drawn_small(name, rgb) { continue }
-            let key = "$name:$rgb:$side"
-            if a.icons.contains(key) { continue }
-            let dots = (side.to_f32() * a.scale).round().to_u64()
-            let px = icon_pixels(atlas, at, rgb, dots)
-            let id = ui.ImageId.none()
-            let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), dots, dots) }
-            a.icons.insert(key, id)
-        }
+        let key = "$name:$rgb:$side"
+        if a.icons.contains(key) { continue }
+        let dots = (side.to_f32() * a.scale).round().to_u64()
+        let px = icon_pixels(atlas, at, rgb, dots)
+        let id = ui.ImageId.none()
+        let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), dots, dots) }
+        a.icons.insert(key, id)
     }
     let glyphs = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(GLYPH_ATLAS).view_of(), .Standard)?.view_of(), image.Caps {})? } catch {
         _ => { std.sys.Stdio.eprintln("one-shell: the icons of apps could not be read"); return }

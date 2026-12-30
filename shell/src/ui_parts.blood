@@ -1,0 +1,606 @@
+/// The smaller parts of a screen: its buttons, menus and ticks, the rows of its lists, and what shows files, steps and dates.
+namespace one.shell
+
+/// How high buttons and fields are.
+const CONTROL: f32 = 32.0
+const CONTROL_ROUND: f32 = 12.0
+/// The thin edge of a control, and the colours of that one around something filled and something empty.
+const HAIR: f32 = 0.5
+const EDGE_OVER: u32 = 0x3e3e3e
+const EDGE_BARE: u32 = 0x2c2c2c
+const MUTED: u32 = 0x999999
+/// A chevron, and the slash between two icons.
+const FAINT: u32 = 0x666666
+/// Behind cards, and pictures that don't fill their place.
+const GROUP_BG: u32 = 0x1c1c1c
+/// Behind fields, chips, the row that is open, and what is under the pointer.
+const FIELD: u32 = 0x191919
+/// The thin edge of fields, buttons and cards.
+const THIN: u32 = 0x333333
+const SOLID_BLUE: u32 = 0x56a8f5
+const SOLID_RED: u32 = 0xff7170
+
+// --- Icons ---
+
+/// An icon in the size it was loaded in, or its room until it is there.
+fn sign(mut v: ui.View<Msg>, a: App, key: str, name: str, rgb: u32, side: u64 = 16) {
+    let at = side.to_f32()
+    match a.icons.get_view("$name:$rgb:$side") { .Some(id) => v.image(key, ui.Size { w: at, h: at }, id), .None => v.spacer(key, px(at), px(at)) }
+}
+/// The icons that a node draws, with their colours and sizes. The window only has room for those of the screens that show.
+fn node_signs(name: str, f: std.json.Value, mut out: Vec<(str, u32, u64)>) {
+    match name {
+        "Icon" => out.push((tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone")), if flag_at(f, "small") { 12 } else { 16 }))
+        "Button" | "Link" | "FilePicker" => {
+            let k = knob_of(f, if name == "FilePicker" { "Primary" } else { "Secondary" })
+            if !k.icon.is_empty() { out.push((k.icon.clone(), k.ink(), 16)) }
+            if is_way_back_named(f) { out.push(("ph-caret-left", MUTED, 16)) }
+        }
+        "Menu" => out.push(MORE_SIGN.clone())
+        "Toggle" | "Radios" => out.push(TICK_SIGN.clone())
+        "Steps" => out.push(TICK_SIGN.clone())
+        "Select" => { out.push(("ph-caret-up-down", MUTED, 16)); if !text_at(f, "icon").is_empty() { out.push((tree_icon(text_at(f, "icon")), WHITE, 16)) } }
+        "Input" => if text_at(f, "mode") == "Date" { out.push(("ph-calendar-blank", MUTED, 16)); out.push(("ph-caret-left", WHITE, 16)); out.push(("ph-caret-right", WHITE, 16)) }
+        "Files" => for x in each(f, "items", |x| text_at(x, "icon")) { out.push((tree_icon(if x.is_empty() { "doc" } else { x }), WHITE, 16)) }
+        "Arriving" => out.push(("ph-file", MUTED, 16))
+        "PressRow" => {
+            if has_lead(f) { let (glyph, rgb) = lead_of(f); out.push((glyph, rgb, 16)) }
+            let side: u64 = if text_at(f, "type_icon_2").is_empty() { 16 } else { 12 }
+            for (one, its_tone) in [("type_icon", "type_tone"), ("type_icon_2", "type_tone_2")] { if !text_at(f, one).is_empty() { let (glyph, rgb) = icon_at(f, one, its_tone); out.push((glyph, rgb, side)) } }
+            if !text_at(f, "badge_icon").is_empty() { let (glyph, rgb) = icon_at(f, "badge_icon", "badge_tone"); out.push((glyph, rgb, 16)) }
+            if !text_at(f, "trailing_sub_icon").is_empty() { out.push((tree_icon(text_at(f, "trailing_sub_icon")), MUTED, 12)) }
+            if !text_at(f, "check").is_empty() { out.push(TICK_SIGN.clone()) }
+            if !text_at(f, "thumb_url").is_empty() { out.push(("ph-file", MUTED, 16)) }
+            if !each(f, "menu", |_| true).is_empty() { out.push(MORE_SIGN.clone()) }
+            out.push(("ph-caret-right", FAINT, 16))
+        }
+        _ => ()
+    }
+}
+const MORE_SIGN: (str, u32, u64) = ("ph-dots-three-circle", WHITE, 20)
+const TICK_SIGN: (str, u32, u64) = ("ph-check", BG, 12)
+
+// --- Buttons ---
+
+/// What a button of a screen looks like. `kind` and `shape` are the names in the protocol.
+struct Knob { label: str, icon: str = "", icon_end: bool = false, shape: str = "", kind: str = "Secondary", badge: str = "" }
+fn knob_of(f: std.json.Value, usual: str) -> Knob {
+    let (icon, kind) = (text_at(f, "icon"), text_at(f, "kind"))
+    Knob { label: text_at(f, "label"), icon: if icon.is_empty() { "" } else { tree_icon(icon) }, icon_end: flag_at(f, "icon_end"), shape: text_at(f, "shape"), kind: if kind.is_empty() { usual.clone() } else { kind }, badge: text_at(f, "badge") }
+}
+fn Knob.ink(k: Knob) -> u32 { match k.kind { "Primary" => BG, "Destructive" => SOLID_RED, "Ghost" => MUTED, _ => WHITE } }
+fn badge_w(mut v: ui.View<Msg>, text: str) -> f32 { std.num.max(text_w(mut v, text, 11.0, SANS_SEMIBOLD) + 9.0, 16.0) }
+fn knob_w(mut v: ui.View<Msg>, k: Knob) -> f32 {
+    if k.shape == "Icon" { return CONTROL }
+    text_w(mut v, k.label, 13.0, SANS_MEDIUM) + 32.0 + (if k.icon.is_empty() { 0.0 } else { 24.0 }) + (if k.badge.is_empty() { 0.0 } else { 8.0 + badge_w(mut v, k.badge) })
+}
+fn count_badge(mut v: ui.View<Msg>, key: str, text: str, rgb: u32) {
+    let w = badge_w(mut v, text)
+    v.row(key, ui.Box { style: v.style(ui.Style { radius: 8.0, bg: .Some(tone(rgb)) }), w: px(w), h: px(16.0), align: .Center, justify: .Center }) { mut v => say(mut v, "n", text, BG, 11.0, SANS_SEMIBOLD) }
+}
+/// A button. It is `wide`, or else as wide as its label needs, and without a `msg` it is dim and does nothing. One with only an icon says its
+/// name when the pointer rests on it.
+fn tree_knob(a: App, mut v: ui.View<Msg>, key: str, k: Knob, move msg: Option<Msg>, wide: f32 = 0.0, on: bool = false) {
+    let alone = k.shape == "Icon"
+    let (bg, over) = match k.kind { "Primary" => (tone(WHITE), tone(0xe6e6e6)), "Destructive" => (mix(SOLID_RED, 0.12), mix(SOLID_RED, 0.2)), "Ghost" => (tone(BG, 0.0), tone(FIELD)), _ => (tone(FIELD), tone(THIN)) }
+    let has_edge = k.kind == "Secondary" && k.shape != "Capsule"
+    let round = if k.shape == "Capsule" || (alone && k.kind != "Ghost") { CONTROL / 2.0 } else { CONTROL_ROUND }
+    let look = ui.Style { radius: round, squircle: round == CONTROL_ROUND, bg: .Some(if on { over } else { bg }), hover_bg: .Some(over), border_w: if has_edge { HAIR } else { 0.0 }, border: if has_edge { .Some(tone(EDGE_OVER)) } else { .None } }
+    let w = if alone { CONTROL } else if wide > 0.0 { wide } else { knob_w(mut v, k) }
+    let tip = if alone { Option.Some((k.label.clone(), a.tip == k.label)) } else { Option<(str, bool)>.None }
+    let dim = v.style(ui.Style { opacity: if msg is .Some(_) { 1.0 } else { 0.5 } })
+    let name = if k.badge.is_empty() { k.label.clone() } else { "${k.label}, ${k.badge}" }
+    v.stack(key, ui.Box { style: dim, w: px(w), h: px(CONTROL) }) { mut v =>
+        press(mut v, "b", name, look, ui.Box { w: px(w), h: px(CONTROL), gap: 8.0, align: .Center, justify: .Center }, on, move msg, { mut v =>
+            if !k.icon.is_empty() && !k.icon_end { sign(mut v, a, "i", k.icon, k.ink()) }
+            if !alone { line(mut v, "t", k.label, std.num.min(text_w(mut v, k.label, 13.0, SANS_MEDIUM), std.num.max(w - 32.0 - (if k.icon.is_empty() { 0.0 } else { 24.0 }), 8.0)), k.ink(), 13.0, SANS_MEDIUM) }
+            if !alone && !k.badge.is_empty() { count_badge(mut v, "n", k.badge, ORANGE) }
+            if !k.icon.is_empty() && k.icon_end { sign(mut v, a, "i", k.icon, k.ink()) }
+        }, .None, .None, tip)
+        if alone && !k.badge.is_empty() { v.row("over", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { count_badge(mut v, "n", k.badge, ORANGE); v.decorative() } } }
+    }
+}
+
+// --- Menus ---
+
+/// The round button with three dots. Its items are in the menu itself, so that what opens is what was drawn.
+fn tree_more(a: App, mut v: ui.View<Msg>, key: u64, label: str, items: std.json.Value) {
+    let about = items.encode()
+    let open = a.menu is .Some(m) && m.kind == .TreeItems && m.tab == key && m.about == about
+    let look = ui.Style { radius: CONTROL / 2.0, bg: if open { .Some(tone(FIELD)) } else { .None }, hover_bg: .Some(tone(FIELD)) }
+    press(mut v, "more", label, look, ui.Box { w: px(CONTROL), h: px(CONTROL), align: .Center, justify: .Center }, open, .Some(.OpenHere { menu: Menu { kind: .TreeItems, group: a.group_of(key), tab: key, about } })) { mut v => sign(mut v, a, "i", MORE_SIGN.0, MORE_SIGN.1, MORE_SIGN.2) }
+}
+/// The lines of such a menu. What takes something away is under a line of its own.
+fn item_choices(items: std.json.Value, key: u64, mut out: Vec<Choice>) {
+    let was_bad = false
+    for n in 0..items.len() {
+        let .Some(x) = items.at_view(n) else { continue }
+        let (id, label, url, bad) = (text_at(x, "id"), text_at(x, "label"), text_at(x, "url"), flag_at(x, "destructive"))
+        out.push(Choice { label: label.clone(), bad, cut: bad && !was_bad && !out.is_empty(), msg: .Some(if url.is_empty() { Msg.TreeEvent { key, kind: "Press", id } } else { Msg.TreeLink { url, label } }) })
+        was_bad = bad
+    }
+}
+
+// --- Ticks ---
+
+const TICK: f32 = 16.0
+/// The room of a tick before a picture.
+const TICK_ROOM: f32 = 24.0
+/// Something to tick, blue when it is: a square, or a circle for one of a few.
+fn tick_mark(a: App, mut v: ui.View<Msg>, on: bool, round: bool = false) {
+    let st = v.style(ui.Style { radius: if round { TICK / 2.0 } else { 7.0 }, squircle: !round, bg: .Some(tone(if on { SOLID_BLUE } else { FIELD })), border_w: if on { 0.0 } else { 1.0 }, border: if on { .None } else { .Some(tone(0x757575)) } })
+    v.row("tick", ui.Box { style: st, w: px(TICK), h: px(TICK), align: .Center, justify: .Center }) { mut v =>
+        if !on { return }
+        if round { v.rect("dot", ui.Box { style: v.style(ui.Style { radius: 4.0, bg: .Some(tone(BG)) }), w: px(8.0), h: px(8.0) }) } else { sign(mut v, a, "i", TICK_SIGN.0, TICK_SIGN.1, TICK_SIGN.2) }
+    }
+}
+/// A tick with its words, which are pressed as one.
+fn tick_row(a: App, mut v: ui.View<Msg>, key: str, label: str, on: bool, room: f32, fills: bool, move msg: Msg, round: bool = false, face: u8 = SANS_MEDIUM) {
+    press(mut v, key, "$label, ${if on { "ticked" } else { "not ticked" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(CONTROL), gap: 12.0, align: .Center }, on, .Some(move msg)) { mut v =>
+        tick_mark(a, mut v, on, round)
+        line(mut v, "l", label, std.num.min(text_w(mut v, label, 13.0, face), std.num.max(room - TICK - 12.0, 20.0)), WHITE, 13.0, face)
+    }
+}
+/// A few circles below each other, of which one is filled.
+fn tree_radios(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32) {
+    let (picked, items) = (text_at(f, "selected"), tab_items(f))
+    v.col("radios", ui.Box { w: px(room), h: .Hug }) { mut v => for (id, label) in items { tick_row(a, mut v, "radio-$id", label, id == picked, room, false, .TreeEvent { key, kind: "Press", id: id.clone() }, true) } }
+}
+/// On is a white track with a black knob at its end. With `fills` it is at the other side than its label.
+fn tree_switch(mut v: ui.View<Msg>, label: str, on: bool, room: f32, fills: bool, move msg: Msg) {
+    press(mut v, "t", "$label, ${if on { "on" } else { "off" }}", ui.Style { radius: 7.0 }, ui.Box { w: if fills { px(room) } else { .Hug }, h: px(CONTROL), gap: 12.0, align: .Center }, on, .Some(move msg)) { mut v =>
+        line(mut v, "l", label, std.num.min(text_w(mut v, label, 13.0, SANS_MEDIUM), std.num.max(room - 44.0, 20.0)), WHITE, 13.0, SANS_MEDIUM)
+        if fills { v.space() }
+        let track = v.style(ui.Style { radius: 10.0, bg: .Some(tone(if on { WHITE } else { THIN })), border_w: if on { 0.0 } else { 1.0 }, border: if on { .None } else { .Some(tone(0x858585)) } })
+        let knob = v.style(ui.Style { radius: 8.0, bg: .Some(tone(if on { BG } else { WHITE })) })
+        v.row("switch", ui.Box { style: track, w: px(32.0), h: px(20.0), align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => v.rect("k", ui.Box { style: knob, w: px(16.0), h: px(16.0) }) }
+    }
+}
+
+// --- Rows of a list ---
+
+/// What a row is in. `Bare` is one that isn't in a `List`.
+@derive(Copy, Eq) enum RowLook { Bare, Usual, Grouped, Plain }
+/// How far the row that is open reaches past the words of the page around it. Rows without a card do that, so that their words line up.
+const ROW_OUT: f32 = 8.0
+/// From this width on, the grey words of a short row are beside its title.
+const ROW_ROOMY: f32 = 640.0
+const THUMB: f32 = 40.0
+const MENU_ROOM: f32 = 36.0
+
+/// The words of a row, how wide they and its end are, and how high it gets. `press_row` draws it and `tree_h` only needs the height.
+struct RowFit { h: f32, pad: f32, after: f32, gap: f32, words: f32, end_w: f32, under: Vec<str>, beside: bool, stacked: bool, size: f32, face: u8, high: f32 }
+
+/// Words on at most two lines. What is left goes on the second one, where `line` cuts it.
+fn two_lines(mut v: ui.View<Msg>, s: str, room: f32, size: f32) -> Vec<str> {
+    if s.is_empty() { return [] }
+    let all = broken(mut v, s, room, size, SANS).split("\n")
+    if all.len() < 3 { return all }
+    [all[0].clone(), std.text.join([all[i].clone() for i in 1..all.len()], " ")]
+}
+fn row_goes(f: std.json.Value, at: Within) -> bool { is_not_off(f, "chevron") && text_at(f, "check").is_empty() && (at.look == .Grouped || (at.look == .Bare && !at.is_list)) }
+fn sum_w(mut v: ui.View<Msg>, f: std.json.Value, look: RowLook) -> (f32, f32) {
+    let (end, under) = (text_at(f, "trailing"), text_at(f, "trailing_sub"))
+    let (size, face) = if look == .Plain { (18.0f32, SANS_SEMIBOLD) } else { (13.0f32, SANS) }
+    let signs: f32 = if !text_at(f, "type_icon_2").is_empty() { 20.0 } else if !text_at(f, "type_icon").is_empty() { 16.0 } else { 0.0 }
+    (signs + (if end.is_empty() { 0.0 } else { text_w(mut v, end, size, face) + (if signs > 0.0 { 4.0 } else { 0.0 }) }),
+        (if under.is_empty() { 0.0 } else { text_w(mut v, under, 11.0) + (if text_at(f, "trailing_sub_icon").is_empty() { 0.0 } else { 14.0 }) }))
+}
+fn row_fit(mut v: ui.View<Msg>, f: std.json.Value, room: f32, at: Within) -> RowFit {
+    let (grouped, plain) = (at.look == .Grouped, at.look == .Plain)
+    let (pad, gap): (f32, f32) = if grouped { (12.0, 10.0) } else { (ROW_OUT, 12.0) }
+    let (thumb, meta) = (!text_at(f, "thumb_url").is_empty(), !text_at(f, "meta").is_empty())
+    let lead: f32 = if thumb { THUMB } else if has_lead(f) { 16.0 } else { 0.0 }
+    let has_menu = !each(f, "menu", |_| true).is_empty()
+    // The words of a row without a card end before those around it.
+    let after: f32 = if at.look == .Usual && !has_menu && !row_goes(f, at) { 16.0 } else { 0.0 }
+    let inner = std.num.max(room - pad * 2.0 - (if text_at(f, "check").is_empty() { 0.0 } else if thumb { TICK_ROOM } else { TICK + gap }) - after - (if lead > 0.0 { lead + gap } else { 0.0 }) - (if row_goes(f, at) { 16.0 + gap } else { 0.0 }) - (if has_menu { MENU_ROOM } else { 0.0 }), 20.0)
+    // The amount is there in full as long as the title keeps half of the row.
+    let (sum, sub) = sum_w(mut v, f, at.look)
+    let end_w = std.num.min(std.num.max(sum, sub), inner / 2.0)
+    let words = std.num.max(inner - (if end_w > 0.0 { end_w + gap } else { 0.0 }), 10.0)
+    let small: f32 = if grouped { 12.0 } else { 13.0 }
+    let more = meta || (number_at(f, "count") ?? 0) > 0
+    let beside = !grouped && !plain && !more && room >= ROW_ROOMY && !text_at(f, "subtitle").is_empty()
+    let stacked = more || (thumb && !beside)
+    let under = if beside { Vec.new<str>() } else { two_lines(mut v, text_at(f, "subtitle"), words, small) }
+    let (size, face, high): (f32, u8, f32) = if grouped { (13.5, SANS, 18.0) } else if plain { (18.0, SANS_SEMIBOLD, 24.0) } else { (13.0, if stacked || at.look == .Bare { SANS_MEDIUM } else { SANS }, 18.0) }
+    let said = high + under.len().to_f32() * (if grouped { 16.0 } else { 18.0 }) + (if meta { 18.0 } else { 0.0 })
+    let ends = (if sum > 0.0 { high } else { 0.0 }) + (if sub > 0.0 { 18.0 } else { 0.0 })
+    let (over, least): (f32, f32) = if grouped { (5.5, 45.0) } else if plain { (10.0, 44.0) } else { (8.0, 38.0) }
+    let tall = std.num.max(std.num.max(said, ends), if has_menu { CONTROL - over * 2.0 } else { 0.0 })
+    RowFit { h: std.num.max(tall + over * 2.0, if thumb { std.num.max(THUMB, least) } else { least }), pad, after, gap, words, end_w, under, beside, stacked, size, face, high }
+}
+
+/// One line in the middle of a height, as the lines of a row have them.
+fn line_in(mut v: ui.View<Msg>, key: str, s: str, w: f32, h: f32, rgb: u32, size: f32, face: u8 = SANS) { v.row(key, ui.Box { w: px(w), h: px(h), align: .Center }) { mut v => line(mut v, "t", s, w, rgb, size, face) } }
+
+/// A row that is one button. When it can be taken away, a right click offers that, and so does a button at its end under the pointer.
+fn press_row(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, at: Within = Within {}) {
+    let fit = row_fit(mut v, f, room, at)
+    let (gone, label) = (text_at(f, "destructive_id"), text_at(f, "destructive_label"))
+    let items = node_at(f, "menu")
+    let more = items.len() > 0
+    if gone.is_empty() && !more { press_face(a, mut v, key, f, room, at, fit, false); return }
+    v.stack("can-go", ui.Box { w: px(room), h: px(fit.h) }) { mut v =>
+        let over = !more && v.hover_within(v.scope_id()) && !a.covered()
+        press_face(a, mut v, key, f, room, at, fit, over)
+        if more || over { v.row("away", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(if more { 0.0 } else { fit.pad - 4.0 }, 0.0) }) { mut v =>
+            if more { tree_more(a, mut v, key, "More for ${text_at(f, "title")}", items) } else { icon_button(mut v, a, "b", "trash", if label.is_empty() { "Remove" } else { label }, false, .TreeEvent { key, kind: "Press", id: gone.clone() }, 24.0) }
+        } }
+    }
+}
+/// `goes_away` is when the button that takes it away is where its end would be.
+fn press_face(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, at: Within, fit: RowFit, goes_away: bool) {
+    let (id, check, thumb, count) = (text_at(f, "id"), text_at(f, "check"), text_at(f, "thumb_url"), number_at(f, "count") ?? 0)
+    let (on, grouped) = (flag_at(f, "selected"), at.look == .Grouped)
+    let offers = !text_at(f, "destructive_id").is_empty() || node_at(f, "menu").len() > 0
+    let menu = if offers { Option<Menu>.Some(Menu { kind: .TreeRow, group: a.group_of(key), tab: key, about: id.clone() }) } else { Option<Menu>.None }
+    let has_menu = a.menu is .Some(m) && m.kind == .TreeRow && m.tab == key && m.about == id
+    let lit = if grouped { 0x2c2c2cu32 } else { FIELD }
+    let look = ui.Style { radius: CONTROL_ROUND, squircle: true, bg: if on || has_menu || goes_away { .Some(tone(lit)) } else { .None }, hover_bg: .Some(tone(lit)) }
+    let name = "${std.text.join([text_at(f, x) for x in ["title", "subtitle", "meta", "trailing", "trailing_sub"] if !text_at(f, x).is_empty()], ", ")}${if count > 0 { ", $count to do" } else { "" }}${if check.is_empty() { "" } else if check == "on" { ", ticked" } else { ", not ticked" }}"
+    press(mut v, "row", name, look, ui.Box { w: px(room), h: px(fit.h), gap: fit.gap, align: .Center, pad: ui.Insets { left: fit.pad, top: 0.0, right: fit.pad + fit.after, bottom: 0.0 } }, on || check == "on", .Some(.TreeEvent { key, kind: "Press", id: id.clone() }), { mut v =>
+        // A tick is close to its picture.
+        if !check.is_empty() && !thumb.is_empty() { v.row("start", ui.Box { w: px(TICK_ROOM + THUMB), h: px(THUMB), align: .Center, justify: .End, gap: 6.0 }) { mut v => tick_mark(a, mut v, check == "on"); row_thumb(a, mut v, thumb, f) } } else if !check.is_empty() { tick_mark(a, mut v, check == "on") }
+        if !thumb.is_empty() { if check.is_empty() { row_thumb(a, mut v, thumb, f) } } else if has_lead(f) { let (glyph, rgb) = lead_of(f); sign(mut v, a, "lead", glyph, rgb) }
+        row_words(mut v, f, fit, grouped, count)
+        if fit.end_w > 0.0 && !goes_away { row_end(a, mut v, f, fit, at.look) }
+        if row_goes(f, at) && !goes_away { sign(mut v, a, "go", "ph-caret-right", FAINT) }
+    }, .None, menu)
+}
+fn row_words(mut v: ui.View<Msg>, f: std.json.Value, fit: RowFit, grouped: bool, count: i64) {
+    let (title, meta, ink) = (text_at(f, "title"), text_at(f, "meta"), tree_ink(text_at(f, "tone"), MUTED))
+    let small: f32 = if grouped { 12.0 } else { 13.0 }
+    if fit.beside {
+        let own = std.num.min(text_w(mut v, title, fit.size, fit.face), fit.words * 0.7)
+        v.row("words", ui.Box { w: px(fit.words), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "title", title, own, WHITE, fit.size, fit.face)
+            line(mut v, "under", text_at(f, "subtitle"), fit.words - own - 8.0, ink, small)
+        }
+        return
+    }
+    v.col("words", ui.Box { w: px(fit.words), h: .Hug }) { mut v =>
+        let number = if count > 0 { "$count" } else { "" }
+        let number_w = if count > 0 { std.num.max(text_w(mut v, number, 11.0, SANS_SEMIBOLD) + 10.0, 18.0) } else { 0.0 }
+        v.row("title", ui.Box { w: .Fill, h: px(fit.high), gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "t", title, std.num.min(text_w(mut v, title, fit.size, fit.face), fit.words - (if count > 0 { number_w + 8.0 } else { 0.0 })), WHITE, fit.size, fit.face)
+            if count > 0 { v.row("count", ui.Box { style: v.style(ui.Style { radius: 9.0, bg: .Some(tone(SOLID_RED)) }), w: px(number_w), h: px(18.0), align: .Center, justify: .Center }) { mut v => say(mut v, "n", number, BG, 11.0, SANS_SEMIBOLD) } }
+        }
+        for i in 0..fit.under.len() { line_in(mut v, if i == 0 { "under" } else { "under-2" }, fit.under[i], fit.words, if grouped { 16.0 } else { 18.0 }, ink, small) }
+        if !meta.is_empty() { line_in(mut v, "meta", meta, fit.words, 18.0, MUTED, 12.0) }
+    }
+}
+/// What is at the end of a row: an amount with the icon of who pays it, and something small under it.
+fn row_end(a: App, mut v: ui.View<Msg>, f: std.json.Value, fit: RowFit, look: RowLook) {
+    let (end, under, mark) = (text_at(f, "trailing"), text_at(f, "trailing_sub"), text_at(f, "trailing_sub_icon"))
+    let (size, face, ink) = if look == .Plain { (18.0f32, SANS_SEMIBOLD, WHITE) } else { (13.0f32, SANS, MUTED) }
+    let (one, two) = (text_at(f, "type_icon"), text_at(f, "type_icon_2"))
+    v.col("end", ui.Box { w: px(fit.end_w), h: .Hug, align: .End }) { mut v =>
+        if !end.is_empty() || !one.is_empty() { v.row("sum", ui.Box { w: .Hug, h: px(fit.high), gap: 4.0, align: .Center }) { mut v =>
+            if !two.is_empty() { two_signs(a, mut v, icon_at(f, "type_icon", "type_tone"), icon_at(f, "type_icon_2", "type_tone_2")) } else if !one.is_empty() { let (glyph, rgb) = icon_at(f, "type_icon", "type_tone"); sign(mut v, a, "kind", glyph, rgb) }
+            let signs: f32 = if !two.is_empty() { 24.0 } else if !one.is_empty() { 20.0 } else { 0.0 }
+            if !end.is_empty() { line(mut v, "end", end, std.num.min(text_w(mut v, end, size, face), fit.end_w - signs), ink, size, face) }
+        } }
+        if !under.is_empty() { v.row("under", ui.Box { w: .Hug, h: px(18.0), gap: 2.0, align: .Center }) { mut v =>
+            if !mark.is_empty() { sign(mut v, a, "i", tree_icon(mark), MUTED, 12) }
+            line(mut v, "t", under, std.num.min(text_w(mut v, under, 11.0), fit.end_w - (if mark.is_empty() { 0.0 } else { 14.0 })), MUTED, 11.0)
+        } }
+    }
+}
+/// Two small icons with a slash between them.
+fn two_signs(a: App, mut v: ui.View<Msg>, one: (str, u32), two: (str, u32)) {
+    v.stack("kind", ui.Box { w: px(20.0), h: px(20.0) }) { mut v =>
+        v.canvas_static("slash", ui.Size { w: 20.0, h: 20.0 }) { mut c => c.line(ui.canvas.Pt.new(17.0, 3.0), ui.canvas.Pt.new(3.0, 17.0), ui.canvas.StrokeStyle { width: 1.0, ink: tone(FAINT) }) }
+        put(mut v, "one", Rect { x: 0.0, y: 0.0, w: 12.0, h: 12.0 }, v.style(ui.Style {})) { mut v => sign(mut v, a, "i", one.0, one.1, 12) }
+        put(mut v, "two", Rect { x: 8.0, y: 8.0, w: 12.0, h: 12.0 }, v.style(ui.Style {})) { mut v => sign(mut v, a, "i", two.0, two.1, 12) }
+    }
+}
+/// A small picture that is whole in its place. Until it is here there is an icon.
+fn small_picture(a: App, mut v: ui.View<Msg>, key: str, url: str, w: f32, h: f32, round: f32, glyph: str, ink: u32) {
+    let st = v.style(ui.Style { radius: round, squircle: true, bg: .Some(tone(GROUP_BG)), clip_children: true })
+    v.row(key, ui.Box { style: st, w: px(w), h: px(h), align: .Center, justify: .Center }) { mut v =>
+        if a.pictures.find({ x => x.url == "$url$SMALL" }) is .Some(x) && !x.image.is_none() && x.w > 0.0 && x.h > 0.0 {
+            let k = std.num.min(w / x.w, h / x.h)
+            v.image("i", ui.Size { w: (x.w * k).round(), h: (x.h * k).round() }, x.image)
+        } else { sign(mut v, a, "i", glyph, ink) }
+    }
+}
+fn row_thumb(a: App, mut v: ui.View<Msg>, url: str, f: std.json.Value) {
+    v.stack("thumb", ui.Box { w: px(THUMB), h: px(THUMB) }) { mut v =>
+        small_picture(a, mut v, "in", url, THUMB, THUMB, 9.0, "ph-file", MUTED)
+        if text_at(f, "badge_icon").is_empty() { return }
+        // The dark ring around it keeps it apart from any picture.
+        let ring = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)) })
+        let (glyph, rgb) = icon_at(f, "badge_icon", "badge_tone")
+        put(mut v, "sign", Rect { x: THUMB - 16.0, y: THUMB - 16.0, w: 20.0, h: 20.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => sign(mut v, a, "i", glyph, rgb) } }
+    }
+}
+/// What a right click on a `PressRow` offers.
+fn row_choices(f: std.json.Value, key: u64, mut out: Vec<Choice>) {
+    let (id, gone, label, items) = (text_at(f, "id"), text_at(f, "destructive_id"), text_at(f, "destructive_label"), node_at(f, "menu"))
+    if gone.is_empty() && items.len() == 0 { return }
+    out.push(act("Open", .TreeEvent { key, kind: "Press", id }))
+    item_choices(items, key, mut out)
+    if !gone.is_empty() { out.push(risky(if label.is_empty() { "Remove" } else { label }, .TreeEvent { key, kind: "Press", id: gone })) }
+}
+
+/// Rows below each other: on a card, or on the page itself.
+fn tree_list(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, depth: u64, mut left: u64, at: Within) {
+    let (all, look) = (kids_of(f), list_look(f))
+    let inside = Within { listed: true, look, wide: false, ..at }
+    if look == .Grouped {
+        let card = v.style(ui.Style { radius: 24.0, squircle: true, bg: .Some(tone(GROUP_BG)), border_w: HAIR, border: .Some(tone(0x464646)), clip_children: true })
+        v.col("list", ui.Box { style: card, w: px(room), h: .Hug }) { mut v => for i in 0..all.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            if i > 0 { v.col("cut", ui.Box { w: .Fill, h: px(1.0), pad: ui.Insets.xy(12.0, 0.0) }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(0x323232)) }), w: .Fill, h: px(1.0) }) } }
+            if is_row(all[i]) { tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, inside) } else { v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v => tree_node(a, mut v, key, all[i], std.num.max(room - 24.0, 20.0), true, depth + 1, mut left, inside) } }
+        } } }
+        return
+    }
+    v.col("list", ui.Box { w: px(room), h: .Hug }) { mut v => for i in 0..all.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if list_cut(all, i) { page_line(mut v, "line") }
+        if is_row(all[i]) { v.row("in", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => v.col("out", ui.Box { w: px(room + ROW_OUT * 2.0), h: .Hug }) { mut v => tree_node(a, mut v, key, all[i], room + ROW_OUT * 2.0, true, depth + 1, mut left, inside) } } } else {
+            v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, inside) }
+        }
+    } } }
+}
+fn list_look(f: std.json.Value) -> RowLook { match text_at(f, "look") { "Grouped" => .Grouped, "Plain" => .Plain, _ => .Usual } }
+/// Whether a node has the room of a row by itself.
+fn is_row(x: std.json.Value) -> bool { let name = node_of(x).0; name == "PressRow" || name == "Select" }
+/// Rows to press have no line between them, and anything else has.
+fn list_cut(all: Vec<std.json.Value>, i: u64) -> bool { i > 0 && !(is_row(all[i]) && is_row(all[i - 1])) }
+fn tree_list_h(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, depth: u64, at: Within) -> f32 {
+    let (all, look, out) = (kids_of(f), list_look(f), 0.0f32)
+    let inside = Within { listed: true, look, wide: false, ..at }
+    for i in 0..all.len() {
+        if if look == .Grouped { i > 0 } else { list_cut(all, i) } { out += 1.0 }
+        let grouped = look == .Grouped
+        out += if is_row(all[i]) { tree_h(a, mut v, key, all[i], if grouped { room } else { room + ROW_OUT * 2.0 }, true, depth + 1, inside) } else { 16.0 + tree_h(a, mut v, key, all[i], if grouped { std.num.max(room - 24.0, 20.0) } else { room }, true, depth + 1, inside) }
+    }
+    out
+}
+
+/// A `Select` in a list is a row, with its label over what is picked. It is as high as a `PressRow` with those words.
+fn select_row(a: App, mut v: ui.View<Msg>, f: std.json.Value, picked: str, room: f32, at: Within, open: bool, menu: Menu) {
+    let (label, glyph, grouped) = (text_at(f, "label"), text_at(f, "icon"), at.look == .Grouped)
+    let fit = row_fit(mut v, select_as_row(f, picked), room, at)
+    let lit = if grouped { 0x2c2c2cu32 } else { FIELD }
+    press(mut v, "b", "$label, ${if picked.is_empty() { "nothing picked" } else { picked.clone() }}", ui.Style { radius: CONTROL_ROUND, squircle: true, bg: if open { .Some(tone(lit)) } else { .None }, hover_bg: .Some(tone(lit)) }, ui.Box { w: px(room), h: px(fit.h), gap: fit.gap, align: .Center, pad: ui.Insets.xy(fit.pad, 0.0) }, open, .Some(.OpenHere { menu: menu.clone() })) { mut v =>
+        if !glyph.is_empty() { sign(mut v, a, "lead", tree_icon(glyph), WHITE) }
+        v.col("words", ui.Box { w: px(fit.words - 16.0 - fit.gap), h: .Hug }) { mut v =>
+            line_in(mut v, "title", label, fit.words - 16.0 - fit.gap, fit.high, WHITE, fit.size, fit.face)
+            line_in(mut v, "under", if picked.is_empty() { hint_of(f, "Choose") } else { picked.clone() }, fit.words - 16.0 - fit.gap, if grouped { 16.0 } else { 18.0 }, if flag_at(f, "is_wrong") { SOLID_RED } else { MUTED }, if grouped { 12.0 } else { 13.0 })
+        }
+        sign(mut v, a, "go", "ph-caret-up-down", MUTED)
+    }
+}
+fn hint_of(f: std.json.Value, usual: str) -> str { let own = text_at(f, "placeholder"); if own.is_empty() { usual.clone() } else { own } }
+fn select_as_row(f: std.json.Value, picked: str) -> std.json.Value { std.json.Value.parse("{\"title\":${quoted(text_at(f, "label"))},\"subtitle\":${quoted(if picked.is_empty() { "Choose" } else { "Picked" })},\"leading_icon\":${quoted(text_at(f, "icon"))},\"chevron\":false}") ?? std.json.Value.Null }
+
+// --- What is still coming in ---
+
+const ARRIVING_H: f32 = 86.0
+/// Grey bars pulse where words will be. The Shell draws such a screen twice a second.
+fn App.pulse(a: App) -> f32 { [1.0f32, 0.75, 0.5, 0.75][a.now / 500 % 4] }
+/// Whether something on a screen that shows is still coming in.
+fn App.has_arriving(a: App) -> bool { for page in a.blood_pages() { if a.blood_ix(page.0) is .Some(i) && a.blood[i].shown_tree() is .Some(tree) && has_node(tree, "Arriving", 0) { return true } }; false }
+fn has_node(node: std.json.Value, name: str, depth: u64) -> bool { let (own, f) = node_of(node); own == name || (depth < TREE_DEPTH && kids_of(f).any({ x => has_node(x, name, depth + 1) })) }
+fn tree_arriving(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
+    let (title, under, end, end_under, thumb) = (text_at(f, "title"), text_at(f, "subtitle"), text_at(f, "trailing"), text_at(f, "trailing_sub"), text_at(f, "thumb_url"))
+    let wide = std.num.max(room - 8.0, 80.0)
+    let end_w = if end.is_empty() { 64.0 } else { std.num.min(std.num.max(text_w(mut v, end, 18.0, SANS_SEMIBOLD), text_w(mut v, end_under, 11.0)), wide / 3.0) }
+    let words = std.num.max(wide - 52.0 - end_w - 24.0, 20.0)
+    let percent = std.num.clamp(number_at(f, "percent") ?? 0, 0, 100)
+    v.col("arriving", ui.Box { w: px(room), h: px(ARRIVING_H), pad: ui.Insets { left: 4.0, top: 8.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, "${if title.is_empty() { "Something new" } else { title.clone() }} is coming in, $percent%")
+        v.row("row", ui.Box { w: px(wide), h: px(70.0), gap: 12.0, align: .Center }) { mut v =>
+            small_picture(a, mut v, "thumb", thumb, 52.0, 70.0, CONTROL_ROUND, "ph-file", MUTED)
+            v.col("words", ui.Box { w: px(words), h: .Hug, gap: 4.0 }) { mut v =>
+                if title.is_empty() { grey_bar(a, mut v, "title", std.num.min(96.0, words)) } else { line(mut v, "title", title, words, WHITE, 18.0, SANS_SEMIBOLD) }
+                if under.is_empty() { grey_bar(a, mut v, "under", std.num.min(64.0, words)) } else { line(mut v, "under", under, words, MUTED, 13.0) }
+            }
+            v.col("end", ui.Box { w: px(end_w), h: .Hug, gap: 4.0, align: .End }) { mut v =>
+                if end.is_empty() { grey_bar(a, mut v, "end", 64.0) } else { line(mut v, "end", end, std.num.min(text_w(mut v, end, 18.0, SANS_SEMIBOLD), end_w), WHITE, 18.0, SANS_SEMIBOLD) }
+                if !end_under.is_empty() { line(mut v, "under", end_under, std.num.min(text_w(mut v, end_under, 11.0), end_w), MUTED, 11.0) }
+            }
+        }
+        v.spacer("s", px(1.0), px(6.0))
+        let track = v.style(ui.Style { radius: 1.0, bg: .Some(tone(FIELD)), clip_children: true })
+        v.row("track", ui.Box { style: track, w: px(wide), h: px(2.0) }) { mut v => v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(tone(SOLID_BLUE)) }), w: px((wide * percent.to_f32() / 100.0).round()), h: px(2.0) }) }
+    }
+}
+fn grey_bar(a: App, mut v: ui.View<Msg>, key: str, w: f32) { v.rect(key, ui.Box { style: v.style(ui.Style { radius: 6.0, bg: .Some(tone(FIELD)), opacity: a.pulse() }), w: px(w), h: px(16.0) }) }
+
+// --- Steps, files and named lines ---
+
+const STEP_IN: f32 = 36.0
+fn step_words_h(mut v: ui.View<Msg>, x: std.json.Value, room: f32) -> f32 { let text = text_at(x, "text"); 18.0 + (if text.is_empty() { 0.0 } else { 3.0 + prose_h(mut v, text, room, 13.0, SANS) }) }
+/// How high one step is, with what is under it.
+fn step_h(mut v: ui.View<Msg>, x: std.json.Value, room: f32, last: bool) -> f32 { let own = step_words_h(mut v, x, room); if last { std.num.max(own + 8.0, 24.0) } else { std.num.max(own + 8.0, 60.0) } }
+fn steps_h(mut v: ui.View<Msg>, f: std.json.Value, room: f32) -> f32 {
+    let items = each(f, "items", |x| x.clone())
+    let out: f32 = 32.0
+    for i in 0..items.len() { out += step_h(mut v, items[i], std.num.max(room - 32.0 - STEP_IN, 20.0), i + 1 == items.len()) }
+    out
+}
+/// A card with a circle for each step and a thin line from one to the next. Those that are done are white with a check.
+fn tree_steps(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
+    let items = each(f, "items", |x| x.clone())
+    let words = std.num.max(room - 32.0 - STEP_IN, 20.0)
+    v.col("steps", ui.Box { style: v.style(ui.Style { radius: CONTROL_ROUND, squircle: true, bg: .Some(tone(GROUP_BG)) }), w: px(room), h: .Hug, pad: ui.Insets.all(16.0) }) { mut v => for i in 0..items.len() {
+        let (title, text, done, last) = (text_at(items[i], "title"), text_at(items[i], "text"), flag_at(items[i], "done"), i + 1 == items.len())
+        let high = step_h(mut v, items[i], words, last)
+        v.row_ix(i, ui.Box { w: .Fill, h: px(high), gap: 12.0, align: .Start }) { mut v =>
+            v.col("mark", ui.Box { w: px(24.0), h: px(high), align: .Center }) { mut v =>
+                let side: f32 = if done { 16.0 } else { 24.0 }
+                v.row("at", ui.Box { w: px(24.0), h: px(24.0), align: .Center, justify: .Center }) { mut v =>
+                    let ring = v.style(ui.Style { radius: side / 2.0, bg: if done { .Some(tone(WHITE)) } else { .None }, border_w: if done { 0.0 } else { 1.0 }, border: if done { .None } else { .Some(tone(0xa4a4a4)) } })
+                    v.row("ring", ui.Box { style: ring, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v => if done { sign(mut v, a, "i", TICK_SIGN.0, TICK_SIGN.1, TICK_SIGN.2) } }
+                }
+                if !last { v.spacer("s", px(1.0), px(4.0)); v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(0x323232)) }), w: px(1.0), h: px(high - 36.0) }) }
+            }
+            v.col("words", ui.Box { w: px(words), h: .Hug, gap: 3.0 }) { mut v =>
+                v.describe(0u8, "$title, ${if done { "done" } else { "not done yet" }}")
+                line_in(mut v, "title", title, words, 18.0, if done { WHITE } else { MUTED }, 13.0, if done { SANS_MEDIUM } else { SANS })
+                if !text.is_empty() { tree_prose(mut v, "text", text, words, 13.0, SANS, MUTED) }
+            }
+        }
+    } }
+}
+
+const TILE: f32 = 64.0
+const TILE_H: f32 = 80.0
+const TILE_GAP: f32 = 12.0
+const TILE_LINE: f32 = 17.0
+fn tiles_across(room: f32) -> u64 { std.num.max(((room + TILE_GAP) / (TILE + TILE_GAP)).floor(), 1.0).to_u64() }
+fn tile_h(mut v: ui.View<Msg>, x: std.json.Value) -> f32 { TILE_H + 6.0 + two_lines(mut v, text_at(x, "label"), TILE, 11.0).len().to_f32() * TILE_LINE }
+fn files_h(mut v: ui.View<Msg>, f: std.json.Value, room: f32) -> f32 {
+    let (items, n, out) = (each(f, "items", |x| x.clone()), tiles_across(room), 0.0f32)
+    let at: u64 = 0
+    while at < items.len() {
+        let high: f32 = 0.0
+        for i in at..std.num.min(at + n, items.len()) { high = std.num.max(high, tile_h(mut v, items[i])) }
+        out += high + (if at > 0 { TILE_GAP } else { 0.0 })
+        at += n
+    }
+    out
+}
+/// Files beside each other with their names under them. A press opens one.
+fn tree_tiles(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
+    let (items, n) = (each(f, "items", |x| x.clone()), tiles_across(room))
+    v.col("tiles", ui.Box { w: px(room), h: .Hug, gap: TILE_GAP }) { mut v =>
+        let at: u64 = 0
+        while at < items.len() {
+            v.row_ix(at, ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP, align: .Start }) { mut v => for i in at..std.num.min(at + n, items.len()) {
+                let (label, url, icon) = (text_at(items[i], "label"), text_at(items[i], "url"), text_at(items[i], "icon"))
+                let words = two_lines(mut v, label, TILE, 11.0)
+                let high = tile_h(mut v, items[i])
+                press(mut v, "tile-$i", label, ui.Style { radius: CONTROL_ROUND, squircle: true }, ui.Box { w: px(TILE), h: px(high) }, false, if url.is_empty() || a.downloading.contains(url) { .None } else { .Some(.TreeLink { url: url.clone(), label: label.clone() }) }) { mut v =>
+                    v.col("all", ui.Box { w: px(TILE), h: px(high) }) { mut v =>
+                        small_picture(a, mut v, "thumb", text_at(items[i], "thumb_url"), TILE, TILE_H, CONTROL_ROUND, tree_icon(if icon.is_empty() { "doc" } else { icon }), WHITE)
+                        v.spacer("s", px(1.0), px(6.0))
+                        for k in 0..words.len() { line_in(mut v, "line-$k", words[k], TILE, TILE_LINE, MUTED, 11.0) }
+                    }
+                }
+            } }
+            at += n
+        }
+    }
+}
+
+const NAME_W: f32 = 64.0
+fn labelled_room(room: f32) -> f32 { std.num.max(room - NAME_W - 12.0, 20.0) }
+/// Something with its name before it, and a thin line under it.
+fn tree_labelled(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, depth: u64, mut left: u64, at: Within) {
+    v.col("labelled", ui.Box { w: px(room), h: .Hug }) { mut v =>
+        v.row("row", ui.Box { w: px(room), h: .Hug, min_h: 37.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+            line(mut v, "name", text_at(f, "label"), NAME_W, MUTED, 11.0)
+            stacked(a, mut v, key, kids_of(f), labelled_room(room), depth, mut left, 0.0, at)
+        }
+        if !flag_at(f, "last") { page_line(mut v, "line") }
+    }
+}
+
+// --- Dates ---
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+/// The year, month and day in `2026-12-24`, or nothing when that is no day.
+pub fn day_in(text: str) -> Option<(u64, u64, u64)> {
+    let parts = text.split("-")
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 { return .None }
+    let (y, m, d) = (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0)
+    if y == 0 || m == 0 || m > 12 || d == 0 || d > month_days(y, m) { .None } else { .Some((y, m, d)) }
+}
+fn month_days(y: u64, m: u64) -> u64 { if m == 2 { if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 } }
+/// Which day of the week the first of a month is. Monday is 0.
+pub fn first_weekday(y: u64, m: u64) -> u64 {
+    // Zeller's way to count, in which a year starts in March.
+    let (year, month) = if m < 3 { (y - 1, m + 12) } else { (y, m) }
+    (1 + 13 * (month + 1) / 5 + year + year / 4 - year / 100 + year / 400 + 5) % 7
+}
+fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn day_text(y: u64, m: u64, d: u64) -> str { "$y-${two_digits(m)}-${two_digits(d)}" }
+/// `Dec 20, 2025`, or what somebody is still typing.
+fn day_said(text: str) -> str { match day_in(text) { .Some((y, m, d)) => "${MONTHS[m - 1][0..3]} $d, $y", .None => text.clone() } }
+/// The day that many days after 1 January 1970.
+pub fn day_of(days: i64) -> str {
+    // Counts in years that start in March, so that a leap day is the last one, and in spans of 400 of them.
+    let z = days + 719468
+    let era = z / 146097
+    let in_era = z % 146097
+    let year = (in_era - in_era / 1460 + in_era / 36524 - in_era / 146096) / 365
+    let in_year = in_era - (365 * year + year / 4 - year / 100)
+    let part = (5 * in_year + 2) / 153
+    let month = if part < 10 { part + 3 } else { part - 9 }
+    day_text((year + era * 400 + (if month < 3 { 1 } else { 0 })).to_u64(), month.to_u64(), (in_year - (153 * part + 2) / 5 + 1).to_u64())
+}
+fn App.today(a: App) -> str { day_of((a.now.to_i64() / 60_000 + a.ahead) / 1440) }
+
+const DAY: f32 = 32.0
+const DAYS_W: f32 = 248.0
+/// The month that a calendar shows is in `from` of its menu, and until somebody goes to another one that is the month of the date.
+fn shown_month(a: App, m: Menu, value: str) -> (u64, u64) {
+    let (y, mo, _) = day_in("${m.from}-01") ?? day_in(value) ?? day_in(a.today()) ?? (2026, 1, 1)
+    (y, mo)
+}
+/// The calendar at another month, counted from the year 0.
+fn other_month(m: Menu, n: u64) -> Msg { Msg.OpenMenu { menu: Menu { from: "${n / 12}-${two_digits(n % 12 + 1)}", ..m.clone() } } }
+/// A month to pick a day from. The day can also be typed over it, and cleared under it.
+fn draw_days(a: App, mut v: ui.View<Msg>, m: Menu) {
+    let .Some(i) = a.blood_ix(m.tab) else { return }
+    let .Some(f) = node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "Input", m.about) else { return }
+    let (key, id) = (m.tab, m.about.clone())
+    let value = a.shown_value(key, f)
+    let (y, mo) = shown_month(a, m, value)
+    let (lead, days) = (first_weekday(y, mo), month_days(y, mo))
+    let weeks = (lead + days + 6) / 7
+    let all = 24.0 + 40.0 + DAY + 24.0 + weeks.to_f32() * DAY + (if value.is_empty() { 0.0 } else { 40.0 })
+    let (top, _) = menu_place(all, m.y ?? 0.0, false, a.h)
+    let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - DAYS_W - 4.0, 4.0))
+    let (before, after) = (other_month(m, y * 12 + mo - 2), other_month(m, y * 12 + mo))
+    v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseMenu)
+        v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
+            v.col("card", ui.Box { style: st, w: px(DAYS_W), h: px(all), pad: ui.Insets.all(12.0) }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .CloseMenu)
+                hear(mut v) { move _ => ui.Reply.Pass }
+                v.stack("typed", ui.Box { w: .Fill, h: px(CONTROL) }) { mut v =>
+                    entry(mut v, "field", "YYYY-MM-DD", value, CONTROL, 13.0, BG, 8.0) { move text => Msg.TreeEvent { key, kind: "Input", id: id.clone(), text } }
+                    v.on_key(.Enter, ui.Mods {}, .CloseMenu)
+                    v.on_key(.Escape, ui.Mods {}, .CloseMenu)
+                }
+                v.spacer("s", px(1.0), px(8.0))
+                v.row("month", ui.Box { w: .Fill, h: px(DAY), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    line(mut v, "name", "${MONTHS[mo - 1]} $y", DAYS_W - 24.0 - 8.0 - DAY * 2.0, WHITE, 15.0, SANS_MEDIUM)
+                    for (name, glyph, msg) in [("Previous month", "ph-caret-left", before.clone()), ("Next month", "ph-caret-right", after.clone())] {
+                        press(mut v, glyph, name, ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(DAY), h: px(DAY), align: .Center, justify: .Center }, false, .Some(msg.clone())) { mut v => sign(mut v, a, "i", glyph, WHITE) }
+                    }
+                }
+                v.row("names", ui.Box { w: .Fill, h: px(24.0), align: .Center }) { mut v => for n in 0..7u64 { v.row_ix(n, ui.Box { w: px(DAY), h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", ["M", "T", "W", "T", "F", "S", "S"][n], MUTED, 11.0) } } }
+                for w in 0..weeks { v.row("week-$w", ui.Box { w: .Fill, h: px(DAY) }) { mut v => for n in 0..7u64 {
+                    let at = w * 7 + n
+                    if at < lead || at >= lead + days { v.spacer("none-$n", px(DAY), px(DAY)); continue }
+                    let d = at - lead + 1
+                    let own = day_text(y, mo, d)
+                    let (on, is_today) = (own == value, own == a.today())
+                    let look = ui.Style { radius: DAY / 2.0, bg: if on { .Some(tone(WHITE)) } else { .None }, hover_bg: .Some(tone(if on { WHITE } else { FILL })), border_w: if is_today && !on { 1.0 } else { 0.0 }, border: if is_today && !on { .Some(tone(FAINT)) } else { .None } }
+                    press(mut v, "day-$d", "$d ${MONTHS[mo - 1]} $y", look, ui.Box { w: px(DAY), h: px(DAY), align: .Center, justify: .Center }, on, .Some(.TreePick { key, id: id.clone(), value: own })) { mut v => say(mut v, "t", "$d", if on { BG } else { WHITE }, 13.0) }
+                } } }
+                if !value.is_empty() { v.row("clear", ui.Box { w: .Fill, h: px(40.0), align: .End, justify: .Center }) { mut v => tree_knob(a, mut v, "b", Knob { label: "Clear", kind: "Ghost" }, .Some(.TreePick { key, id: id.clone(), value: "" })) } }
+            }
+        }
+    }
+}
+/// The field of a date: it only has a thin edge, and a press opens the month.
+fn tree_date(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, wide: f32) {
+    let (id, value) = (text_at(f, "id"), a.shown_value(key, f))
+    let open = a.menu is .Some(m) && m.kind == .Day && m.tab == key && m.about == id
+    let hint = hint_of(f, "Choose a day")
+    let look = ui.Style { radius: CONTROL_ROUND, squircle: true, border_w: if flag_at(f, "is_wrong") { 1.0 } else { HAIR }, border: .Some(tone(if flag_at(f, "is_wrong") { SOLID_RED } else { EDGE_OVER })), bg: if open { .Some(tone(FIELD)) } else { .None }, hover_bg: .Some(tone(0x0f0f0f)) }
+    press(mut v, "f", if value.is_empty() { hint.clone() } else { day_said(value) }, look, ui.Box { w: px(wide), h: px(CONTROL), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, open, .Some(.OpenHere { menu: Menu { kind: .Day, group: a.group_of(key), tab: key, about: id } })) { mut v =>
+        line(mut v, "t", if value.is_empty() { hint } else { day_said(value) }, wide - 48.0, if value.is_empty() { MUTED } else { WHITE }, 13.0)
+        sign(mut v, a, "i", "ph-calendar-blank", MUTED)
+    }
+}
