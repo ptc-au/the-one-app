@@ -160,10 +160,10 @@ fn App.take_newer_home(mut a: App, home: std.json.Value) {
 /// What the server says about an edit of an older Home.
 const STALE_HOME: str = "stale_home"
 
-/// Something on Home whose menu opens once this event is done, next to where it is; see `Phone.event`.
-@derive(Copy, Eq) pub enum Hung { Tile { at: u64 }, Dock { at: u64 }, Google }
-fn Hung.slot(x: Hung) -> u32 { match x { .Tile { at } => tile_slot(at), .Dock { at } => dock_slot(at), .Google => GOOGLE_SLOT } }
-fn App.hang_menu(mut a: App, x: Hung, from: ui.Rect) { match x { .Tile { at } => a.tile_menu(at, from), .Dock { at } => a.dock_menu(at, from), .Google => a.google_menu(from) } }
+/// Something on Home, or on the screen of an app, whose menu opens once this event is done, next to where it is; see `Phone.event`.
+@derive(Copy, Eq) pub enum Hung { Tile { at: u64 }, Dock { at: u64 }, Google, Node { slot: u32 } }
+fn Hung.slot(x: Hung) -> u32 { match x { .Tile { at } => tile_slot(at), .Dock { at } => dock_slot(at), .Google => GOOGLE_SLOT, .Node { slot } => slot } }
+fn App.hang_menu(mut a: App, x: Hung, from: ui.Rect) { match x { .Tile { at } => a.tile_menu(at, from), .Dock { at } => a.dock_menu(at, from), .Google => a.google_menu(from), .Node { slot } => a.node_menu(slot, from) } }
 
 fn page_json(title: str, items: Vec<Tile>) -> str {
     let rows = [if t.is_widget { "{\"Widget\":{\"id\":${quoted(t.id)},\"size\":\"${match t.size { "large" => "Large", "medium" => "Medium", _ => "Small" }}\"}}" } else { "{\"App\":{\"id\":${quoted(t.id)}}}" } for t in items]

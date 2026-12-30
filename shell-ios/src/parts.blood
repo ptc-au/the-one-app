@@ -1,0 +1,395 @@
+/// The looks of an app's own screen, whose sizes and colours are those of the first One App: white buttons, quiet dark fields with a thin edge,
+/// rows in cards, and what else came with it. The pages of the Shell itself look like `look.blood`. The nodes that are drawn with these are in
+/// `nodes.blood`, `panes.blood` and `controls.blood`.
+namespace one.shell_ios
+
+// --- Colours and sizes ---
+
+/// Words, and the fill of the button that a screen is for.
+const INK: u32 = 0xffffff
+const ON_INK: u32 = 0x000000
+/// A card, a field or a plain button, and the thin edges around those.
+const CARD_FILL: u32 = 0x1c1c1c
+const FIELD_FILL: u32 = 0x1a1a1a
+const CARD_EDGE: u32 = 0x3c3c3c
+const FIELD_EDGE: u32 = 0x353535
+/// The line between rows of a card, and one on the page itself.
+const HAIR: u32 = 0x333333
+const PAGE_HAIR: u32 = 0x202020
+/// The third ink: a chevron, and the slash between two icons.
+const FAINT: u32 = 0x747474
+/// What is ticked, how far something is, and the field that is typed in.
+const TICK_BLUE: u32 = 0x56a8f5
+const RED: u32 = 0xff7270
+const ORANGE: u32 = 0xffb340
+
+/// The room inside of a row, a field or a button, and between their parts.
+const PAD: f32 = 12.75
+const HALF: f32 = 8.5
+const THIN: f32 = 4.25
+/// Between the parts of a page.
+const PAGE_GAP: f32 = 17.0
+const LIST_ROUND: f32 = 18.0
+const BOX_ROUND: f32 = 10.0
+const ICON_SIDE: f32 = 19.0
+const SMALL_ICON: f32 = 12.75
+/// Text on a button, in a row and before a field.
+const LABEL_PT: f32 = 15.0
+
+/// A symbol as an app names it. Home has its own for some; see `app_symbol`.
+fn node_symbol(name: str) -> str { if name == "receipt" { "doc.plaintext" } else { name.clone() } }
+/// Such a symbol in a square of `side`.
+fn sign(mut v: ui.View<Msg>, key: str, name: str, rgb: u32, side: f32 = ICON_SIDE) {
+    v.system_symbol(key, node_symbol(name), side, side * 0.77, if is_bold(v) { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Color { color: shade(v, rgb) })
+}
+
+// --- Words ---
+
+/// How far apart the lines of text are, for each point of its size.
+fn pitch_of(size: f32) -> f32 { if size >= 24.0 { 1.2 } else if size == LABEL_PT { 4.0 / 3.0 } else { 1.5 } }
+fn line_pt(v: ui.View<Msg>, size: f32) -> f32 { size * pitch_of(size) * zoom(v) }
+/// `s` in lines that fit in `room`, at most `most` of them. The last one ends with an ellipsis when there is more.
+fn lines_of(mut v: ui.View<Msg>, s: str, room: f32, size: f32, face: u8, most: u64) -> Vec<str> {
+    let f = font(v, size, face)
+    let rows = wrap(s, room, |t| v.measure_text(t, f)).split("\n")
+    if rows.len() <= most { return rows }
+    let out = [rows[i].clone() for i in 0..most - 1]
+    out.push(cut(mut v, std.text.join([rows[i].clone() for i in most - 1..rows.len()], " "), room, f))
+    out
+}
+fn put_lines(mut v: ui.View<Msg>, key: str, lines: Vec<str>, rgb: u32, size: f32, face: u8) {
+    let st = v.style(ui.Style { color: .Some(shade(v, rgb)), font: ui.Font { line_height: line_pt(v, size), trim_line_height: false, ..font(v, size, face) } })
+    v.text(key, std.text.join(lines, "\n"), st)
+}
+fn put(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32, size: f32, face: u8 = ui.FACE_REGULAR, most: u64 = 1000) {
+    let rows = lines_of(mut v, s, room, size, face, most)
+    put_lines(mut v, key, rows, rgb, size, face)
+}
+/// How many lines the words of a row may take, which is more for someone who needs large text.
+fn row_lines_most(v: ui.View<Msg>) -> u64 { if zoom(v) > 1.3 { 4 } else { 2 } }
+
+/// A day such as 2025-12-20 as a person writes it.
+fn day_words(iso: str) -> str {
+    let p = iso.split("-")
+    if p.len() != 3 { return iso.clone() }
+    let (m, d) = (std.num.parse_u64(p[1]) ?? 0, std.num.parse_u64(p[2]) ?? 0)
+    if m < 1 || m > 12 { return iso.clone() }
+    "${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} $d, ${p[0]}"
+}
+
+// --- Buttons ---
+
+/// How a button of an app looks. `fill` is for one on something with a colour.
+struct ActLook { label: str, icon: str = "", icon_end: bool = false, badge: str = "", shape: str = "", kind: str = "", on: bool = true, spoken: str = "", fill: Option<ui.Color> = .None }
+
+/// Its fill, that under a finger, its ink and its edge. One without a fill of its own has none until it is pressed.
+struct Paint { bg: Option<u32>, down: u32, ink: u32, edge: Option<u32> }
+fn paint_of(kind: str, on: bool) -> Paint {
+    match kind {
+        "Primary" => if on { Paint { bg: .Some(INK), down: 0xcfcfcf, ink: ON_INK, edge: .None } } else { Paint { bg: .Some(0x808080), down: 0x808080, ink: ON_INK, edge: .None } }
+        "Destructive" => Paint { bg: .Some(0x1f0e0e), down: 0x3a1a1a, ink: if on { RED } else { 0x8f4442 }, edge: .None }
+        "Ghost" => Paint { bg: .None, down: FIELD_FILL, ink: if on { T2 } else { 0x5e5e5e }, edge: .None }
+        _ => Paint { bg: .Some(if on { FIELD_FILL } else { 0x111111 }), down: HAIR, ink: if on { INK } else { 0x808080 }, edge: .Some(CARD_EDGE) }
+    }
+}
+fn act_font(v: ui.View<Msg>) -> ui.Font { font(v, up_to(v, LABEL_PT, BUTTON_MOST), ui.FACE_MEDIUM) }
+fn badge_w(mut v: ui.View<Msg>, badge: str) -> f32 { if badge.is_empty() { 0.0 } else { HALF + std.num.max(v.measure_text(badge, font(v, up_to(v, 13.0, BUTTON_MOST))) + PAD, 20.0) } }
+/// What stands beside the label.
+fn act_beside(mut v: ui.View<Msg>, x: ActLook) -> f32 { (if x.icon.is_empty() { 0.0 } else { ICON_SIDE + HALF }) + badge_w(mut v, x.badge) }
+fn act_w(mut v: ui.View<Msg>, x: ActLook) -> f32 {
+    if x.shape == "Icon" { return TOUCH + (if x.badge.is_empty() { 0.0 } else { badge_w(mut v, x.badge) }) }
+    std.num.max(v.measure_text(x.label, act_font(v)) + act_beside(mut v, x) + BUTTON_PAD * 2.0, TOUCH)
+}
+
+/// A button of an app, `w` wide.
+fn press_button(mut v: ui.View<Msg>, x: ActLook, w: f32, move msg: Msg) {
+    let p = paint_of(x.kind, x.on)
+    let bare = x.shape == "Icon"
+    let high = if bare { TOUCH } else { TOUCH * std.num.clamp(zoom(v), 1.0, BUTTON_MOST) }
+    let round = if x.shape == "Rounded" || x.shape.is_empty() { BOX_ROUND } else { high / 2.0 }
+    // A capsule that isn't the main one has no edge, unless someone needs to see where it ends.
+    let edge: Option<u32> = if is_sharp(v) && p.bg is .Some(_) { .Some(CARD_EDGE) } else if x.shape == "Capsule" { .None } else { p.edge }
+    v.stack("button", ui.Box { w: px(w), h: px(high) }) { mut v =>
+        press(mut v, if x.spoken.is_empty() { x.label.clone() } else { x.spoken.clone() }, ui.Style {
+            radius: round, bg: if x.fill is .Some(c) { .Some(c) } else { match p.bg { .Some(c) => .Some(tone(c)), .None => .None } }, pressed_bg: .Some(tone(p.down))
+            border_w: if edge is .Some(_) { 0.5 } else { 0.0 }, border: match edge { .Some(c) => .Some(shade(v, c)), .None => .None }
+        }, if x.on { 0u8 } else { ui.DISABLED }, move msg)
+        if !x.badge.is_empty() { v.describe(if x.on { 0u8 } else { ui.DISABLED }, x.badge) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: HALF, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if !x.icon.is_empty() && !x.icon_end { sign(mut v, "i", x.icon, p.ink, if bare && x.icon.starts_with("ellipsis") { 22.0 } else { ICON_SIDE }) }
+            if !bare {
+                // Larger text gives way first, down to the usual size.
+                let (room, face) = (w - act_beside(mut v, x) - BUTTON_LEAST * 2.0, act_font(v))
+                let wide = v.measure_text(x.label, face)
+                if wide > room { let size = up_to(v, LABEL_PT, BUTTON_MOST); face = font(v, std.num.max(size * room / wide, std.num.min(size, LABEL_PT)), ui.FACE_MEDIUM) }
+                let st = v.style(ui.Style { color: .Some(shade(v, p.ink)), font: face })
+                v.text("t", cut(mut v, x.label, room, face), st)
+            }
+            if !x.badge.is_empty() {
+                let tag = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(0xffa02e)) })
+                let wide = badge_w(mut v, x.badge) - HALF
+                v.row("badge", ui.Box { style: tag, w: px(wide), h: px(ICON_SIDE * std.num.clamp(zoom(v), 1.0, BUTTON_MOST)), align: .Center, justify: .Center }) { mut v => line(mut v, "b", x.badge, wide, ORANGE, up_to(v, 13.0, BUTTON_MOST)) }
+            }
+            if !x.icon.is_empty() && x.icon_end { sign(mut v, "i", x.icon, p.ink) }
+        }
+    }
+}
+
+/// How the button of a `Button`, `FilePicker` or `Link` looks. `busy` is what it says while it is at work, or empty.
+fn act_of(kind: str, x: std.json.Value, busy: str = "") -> ActLook {
+    let icon = text_at(x, "icon")
+    if icon.is_empty() && kind == "FilePicker" { icon = if takes_photos(x) { "camera" } else { "paperclip" } }
+    if icon.is_empty() && kind == "Link" { icon = if text_at(x, "url").starts_with(SERVER_PATH) { "doc" } else { "arrow.up.right" } }
+    let shape = text_at(x, "shape")
+    if icon.is_empty() && shape == "Icon" { shape = "Rounded" }
+    let main = text_at(x, "kind")
+    if main.is_empty() && kind == "FilePicker" { main = "Primary" }
+    ActLook { label: if busy.is_empty() { text_at(x, "label") } else { busy.clone() }, icon, icon_end: flag_at(x, "icon_end"), badge: text_at(x, "badge"), shape, kind: main, on: busy.is_empty() && !flag_at(x, "disabled") }
+}
+/// How wide that is by itself. It keeps room for the longest word that it can say.
+fn act_node_w(mut v: ui.View<Msg>, kind: str, x: std.json.Value) -> f32 {
+    let wide = act_w(mut v, act_of(kind, x))
+    let busy = match kind { "FilePicker" => UPLOADING.clone(), "Link" => OPENING.clone(), _ => "" }
+    if busy.is_empty() { wide } else { std.num.max(wide, act_w(mut v, act_of(kind, x, busy))) }
+}
+
+// --- Menus ---
+
+struct MenuLine { id: str, label: str, url: str, ends: bool }
+fn menu_lines(x: std.json.Value, key: str) -> Vec<MenuLine> { each(x, key, |t| MenuLine { id: text_at(t, "id"), label: text_at(t, "label"), url: text_at(t, "url"), ends: flag_at(t, "destructive") }) }
+/// A menu goes by `whose` it is and what is in it, so that the one that opens is the one that was tapped.
+fn menu_slot(whose: str, items: Vec<MenuLine>) -> u32 { slide_slot("menu/$whose/${std.text.join(["${t.id}|${t.url}|${t.label}" for t in items], "\n")}", 0) }
+fn menu_items(items: Vec<MenuLine>) -> Vec<Item> {
+    [Item { label: t.label.clone(), symbol: if t.ends { "trash" } else if t.url.is_empty() { "" } else { "arrow.up.right" }, msg: if t.url.is_empty() { .Press { id: t.id.clone() } } else { .OpenLink { url: t.url.clone(), name: t.label.clone() } }, danger: t.ends } for t in items if t.url.is_empty() || opens(t.url)]
+}
+/// The menu of that `slot` that is on the screen.
+fn menu_where(node: std.json.Value, slot: u32, one: bool) -> Option<Vec<MenuLine>> {
+    for (kind, key, name) in [("Menu", "items", "label"), ("PressRow", "menu", "id")] {
+        if node.get_first_view(kind) is .Some(x) { let items = menu_lines(x, key); return if !items.is_empty() && menu_slot(text_at(x, name), items) == slot { .Some(items) } else { .None } }
+    }
+    for (child, inner) in children_in(node, one) { if menu_where(child, slot, inner) is .Some(hit) { return .Some(hit) } }
+    .None
+}
+/// Opens it, hanging from its button.
+fn App.node_menu(mut a: App, slot: u32, from: ui.Rect) {
+    let .Some(s) = a.screen else { return }
+    let .Some(tree) = s.node else { return }
+    let .Some(items) = menu_where(tree, slot, a.one_side()) else { return }
+    a.menu("", .None, menu_items(items), .None, .Some(from))
+}
+/// The round button with three dots, which opens the menu of that `slot`.
+fn dots_button(mut v: ui.View<Msg>, label: str, slot: u32) {
+    v.stack("menu", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+        v.surface("slot", slot, .Fill, .Fill)
+        press(mut v, if label.is_empty() { "More" } else { label.clone() }, ui.Style { radius: TOUCH / 2.0, pressed_bg: .Some(tone(HAIR)) }, 0, .NodeMenu { slot })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); sign(mut v, "i", "ellipsis.circle", INK, 22.0) } }
+    }
+}
+
+// --- Something to tick, switch or pick ---
+
+/// The square to tick, or the circle of a `Radios`.
+const TICK_SIDE: f32 = 17.0
+fn tick_box(mut v: ui.View<Msg>, on: bool, round: bool = false) {
+    let st = v.style(ui.Style { radius: if round { TICK_SIDE / 2.0 } else { 6.0 }, bg: .Some(tone(if on { TICK_BLUE } else { FIELD_FILL })), border_w: if on { 0.0 } else { 1.0 }, border: .Some(shade(v, 0x757575)) })
+    v.row("tick", ui.Box { style: st, w: px(TICK_SIDE), h: px(TICK_SIDE), align: .Center, justify: .Center }) { mut v =>
+        if !on { return }
+        if round { let dot = v.style(ui.Style { radius: THIN, bg: .Some(tone(ON_INK)) }); v.rect("dot", ui.Box { style: dot, w: px(HALF), h: px(HALF) }) } else { v.system_symbol("check", "checkmark", SMALL_ICON, 9.5, ui.FACE_BOLD, .Color { color: tone(ON_INK) }) }
+    }
+}
+/// How wide such a square with its label is by itself.
+fn check_w(mut v: ui.View<Msg>, label: str) -> f32 { std.num.max(TICK_SIDE + (if label.is_empty() { 0.0 } else { PAD + v.measure_text(label, font(v, LABEL_PT, ui.FACE_MEDIUM)) + 1.0 }), TOUCH) }
+/// A square or a circle with its label after it, where a tap anywhere on them counts.
+fn check_line(mut v: ui.View<Msg>, name: str, on: bool, w: f32, round: bool, move msg: Msg) {
+    let lines = lines_of(mut v, name, w - TICK_SIDE - PAD, LABEL_PT, ui.FACE_MEDIUM, 6)
+    v.stack("check", ui.Box { w: px(w), h: px(std.num.max(TOUCH, line_pt(v, LABEL_PT) * lines.len().to_f32() + HALF)) }) { mut v =>
+        press(mut v, name, ui.Style {}, 0, move msg)
+        if round { v.describe_radio(on) } else { v.describe_switch(on) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: PAD, align: .Center }) { mut v => { v.decorative(); tick_box(mut v, on, round); put_lines(mut v, "n", lines, INK, LABEL_PT, ui.FACE_MEDIUM) } }
+    }
+}
+fn radios_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let now = text_at(x, "selected")
+    let items = each(x, "items", |t| (text_at(t, "id"), text_at(t, "label")))
+    v.col("radios", ui.Box { w: px(w), h: .Hug }) { mut v => for i in 0..items.len() { let (id, label) = items[i].clone(); v.col_ix(i, ui.Box { w: px(w), h: .Hug }) { mut v => check_line(mut v, label, id == now, w, true, .Press { id: id.clone() }) } } }
+}
+/// A switch at the end of its name. White is on, as everything that stands out here.
+fn switch_line(mut v: ui.View<Msg>, name: str, on: bool, w: f32, move msg: Msg) {
+    let lines = lines_of(mut v, name, w - 34.0 - PAD, LABEL_PT, ui.FACE_MEDIUM, 6)
+    v.stack("switch", ui.Box { w: px(w), h: px(std.num.max(TOUCH, line_pt(v, LABEL_PT) * lines.len().to_f32() + HALF)) }) { mut v =>
+        press(mut v, name, ui.Style {}, 0, move msg)
+        v.describe_switch(on)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            put_lines(mut v, "n", lines, INK, LABEL_PT, ui.FACE_MEDIUM)
+            v.space()
+            let track = v.style(ui.Style { radius: 10.625, bg: .Some(tone(if on { INK } else { HAIR })), border_w: if on { 0.0 } else { 1.0 }, border: .Some(shade(v, 0x757575)), pad: ui.Insets.all(2.125) })
+            let knob = v.style(ui.Style { radius: TICK_SIDE / 2.0, bg: .Some(tone(if on { ON_INK } else { INK })) })
+            v.row("track", ui.Box { style: track, w: px(34.0), h: px(21.25), justify: if on { .End } else { .Start }, align: .Center }) { mut v => v.rect("knob", ui.Box { style: knob, w: px(TICK_SIDE), h: px(TICK_SIDE) }) }
+        }
+    }
+}
+
+// --- Fields ---
+
+/// The box of a field. The one that is typed in has a blue edge, and one that is wrong a red one.
+fn field_look(v: ui.View<Msg>, on: bool, wrong: bool, plain: bool) -> ui.Style {
+    let edge = if wrong { RED } else if on { TICK_BLUE } else { FIELD_EDGE }
+    ui.Style { radius: BOX_ROUND, border_w: if wrong || on { 1.0 } else { 0.5 }, border: .Some(shade(v, edge)), bg: .Some(tone(if plain { BG } else { FIELD_FILL })) }
+}
+/// The soft ring around the one that is typed in.
+fn field_ring(mut v: ui.View<Msg>, on: bool, wrong: bool, w: f32, h: f32) {
+    if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-3.0, -3.0, w + 6.0, h + 6.0), fill: mix(if wrong { RED } else { TICK_BLUE }, 0.3), radius: BOX_ROUND + 3.0 }) }
+}
+
+// --- Something that is coming in ---
+
+/// A grey bar where words will be.
+fn pulse_bar(mut v: ui.View<Msg>, key: str, w: f32) {
+    let h: f32 = 17.0
+    let st = v.style(ui.Style { radius: 6.0, clip_children: true })
+    v.stack(key, ui.Box { style: st, w: px(w), h: px(h) }) { mut v =>
+        v.canvas_static("bar", ui.Size { w, h }) { mut c =>
+            c.line(ui.canvas.Pt.new(0.0, h / 2.0), ui.canvas.Pt.new(w, h / 2.0), ui.canvas.StrokeStyle { width: h, ink: tone(0x262626), drift: .Breathe { period_ns: 2_000_000_000, low: 0.5 } })
+        }
+    }
+}
+
+const ARRIVING_W: f32 = 52.0
+const ARRIVING_H: f32 = 70.0
+fn arriving_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let (title, under, end, end_under) = (text_at(x, "title"), text_at(x, "subtitle"), text_at(x, "trailing"), text_at(x, "trailing_sub"))
+    let done = std.num.clamp((number_at(x, "percent") ?? 0).to_f32(), 0.0, 100.0) / 100.0
+    let inner = w - THIN * 2.0
+    v.col("arriving", ui.Box { w: px(w), h: .Hug, pad: ui.Insets { left: THIN, top: HALF, right: THIN, bottom: 0.0 } }) { mut v =>
+        v.row("in", ui.Box { w: px(inner), h: .Hug, gap: PAD, align: .Center }) { mut v =>
+            picture_box(a, mut v, "thumb", text_at(x, "thumb_url"), "doc.plaintext", ARRIVING_W, ARRIVING_H, BOX_ROUND)
+            let big = up_to(v, 17.0, BUTTON_MOST)
+            let wide = if end.is_empty() { 68.0 } else { std.num.min(std.num.max(v.measure_text(end, font(v, big, ui.FACE_SEMIBOLD)), v.measure_text(end_under, font(v, 13.0))) + 1.0, inner * 0.4) }
+            let room = inner - ARRIVING_W - PAD * 2.0 - wide
+            v.col("t", ui.Box { w: px(room), h: .Hug, gap: if title.is_empty() || under.is_empty() { THIN } else { 0.0 } }) { mut v =>
+                if title.is_empty() { pulse_bar(mut v, "title", std.num.min(102.0, room)) } else { put(mut v, "title", title, room, INK, 17.0, ui.FACE_SEMIBOLD, 2) }
+                if under.is_empty() { pulse_bar(mut v, "under", std.num.min(68.0, room)) } else { put(mut v, "under", under, room, T2, LABEL_PT, ui.FACE_REGULAR, 2) }
+            }
+            v.space()
+            v.col("e", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }) { mut v =>
+                if end.is_empty() { pulse_bar(mut v, "end", wide) } else { line(mut v, "end", end, wide, INK, big, ui.FACE_SEMIBOLD) }
+                if !end_under.is_empty() { line(mut v, "end-under", end_under, wide, T2, 13.0) }
+            }
+        }
+        v.spacer("air", px(1.0), px(6.0))
+        let (track, fill) = (v.style(ui.Style { radius: 1.1, bg: .Some(tone(FIELD_FILL)), clip_children: true }), v.style(ui.Style { radius: 1.1, bg: .Some(tone(TICK_BLUE)) }))
+        v.row("track", ui.Box { style: track, w: px(inner), h: px(2.25) }) { mut v => v.rect("done", ui.Box { style: fill, w: px(inner * done), h: .Fill }) }
+        v.describe_range(done * 100.0, 0.0, 100.0)
+    }
+}
+
+/// A picture as a whole in a box of its own, or `symbol` while there is none. The box is a little lighter than what it is on.
+fn picture_box(a: App, mut v: ui.View<Msg>, key: str, url: str, symbol: str, w: f32, h: f32, round: f32, fill: u32 = CARD_FILL) {
+    let p = if url.is_empty() { Picture { n: 0, step: .Document } } else { a.pictures.get_cloned(thumb_key(url)) ?? Picture { n: 0, step: .Document } }
+    let st = v.style(ui.Style { radius: round, bg: .Some(tone(fill)), clip_children: true })
+    v.row(key, ui.Box { style: st, w: px(w), h: px(h), align: .Center, justify: .Center }) { mut v =>
+        if p.step == .Shown { let fit = std.num.min(w / p.w, h / p.h); v.image("picture", ui.Size { w: p.w * fit, h: p.h * fit }, ui.ImageId { raw: p.image }); return }
+        if p.step != .Loading { sign(mut v, "i", if p.step == .Failed { "photo" } else { symbol }, if url.is_empty() { INK } else { T2 }) }
+    }
+}
+
+// --- How far something is ---
+
+const STEP_RING: f32 = 25.5
+fn steps_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let items = each(x, "items", |t| (text_at(t, "title"), text_at(t, "text"), flag_at(t, "done")))
+    let st = v.style(ui.Style { radius: BOX_ROUND, bg: .Some(tone(CARD_FILL)), pad: ui.Insets { left: PAGE_GAP, top: 15.5, right: PAGE_GAP, bottom: PAGE_GAP } })
+    let room = w - PAGE_GAP * 2.0 - STEP_RING - PAD
+    v.col("steps", ui.Box { style: st, w: px(w), h: .Hug, gap: THIN }) { mut v =>
+        for i in 0..items.len() {
+            let (title, text, done) = items[i].clone()
+            let last = i + 1 == items.len()
+            let (n, t) = (lines_of(mut v, title, room, LABEL_PT, ui.FACE_MEDIUM, 4), if text.is_empty() { [] } else { lines_of(mut v, text, room, LABEL_PT, ui.FACE_REGULAR, 12) })
+            let tall = std.num.max(line_pt(v, LABEL_PT) * (n.len() + t.len()).to_f32() + 2.0 + HALF, STEP_RING + (if last { 0.0 } else { STEP_RING + HALF }))
+            v.row_ix(i, ui.Box { w: .Fill, h: px(tall), gap: PAD }) { mut v =>
+                v.col("rail", ui.Box { w: px(STEP_RING), h: .Fill, gap: THIN, align: .Center }) { mut v =>
+                    v.decorative()
+                    let ring = v.style(ui.Style { radius: STEP_RING / 2.0, border_w: 1.0, border: .Some(shade(v, T2)) })
+                    if done { v.row("dot", ui.Box { w: px(STEP_RING), h: px(STEP_RING), align: .Center, justify: .Center }) { mut v => sign(mut v, "i", "checkmark.circle.fill", INK, 22.0) } } else { v.rect("dot", ui.Box { style: ring, w: px(STEP_RING), h: px(STEP_RING) }) }
+                    if !last { let bar = v.style(ui.Style { bg: .Some(shade(v, HAIR)) }); v.rect("line", ui.Box { style: bar, w: px(1.0), h: px(tall - STEP_RING - HALF) }) }
+                }
+                v.col("t", ui.Box { w: px(room), h: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, top: 0.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    put_lines(mut v, "n", n, if done { INK } else { T2 }, LABEL_PT, ui.FACE_MEDIUM)
+                    if !text.is_empty() { put_lines(mut v, "u", t, T2, LABEL_PT, ui.FACE_REGULAR) }
+                    v.describe(0, if done { "Done" } else { "Not yet" })
+                }
+            }
+        }
+    }
+}
+
+// --- Files, and a name before something ---
+
+const TILE_W: f32 = 68.0
+const TILE_H: f32 = 85.0
+fn files_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
+    let items = each(x, "items", |t| (text_at(t, "label"), text_at(t, "url"), text_at(t, "thumb_url"), text_at(t, "icon")))
+    let per = std.num.max(((w + PAD) / (TILE_W + PAD)).floor().to_u64(), 1)
+    v.col("files", ui.Box { w: px(w), h: .Hug, gap: PAD }) { mut v =>
+        for n in 0..(items.len() + per - 1) / per {
+            v.row_ix(n, ui.Box { w: px(w), h: .Hug, gap: PAD, align: .Start }) { mut v =>
+                for i in n * per..std.num.min((n + 1) * per, items.len()) {
+                    let (label, url, thumb, symbol) = items[i].clone()
+                    let busy = !url.is_empty() && a.fetching == url
+                    let name = lines_of(mut v, if busy { OPENING.clone() } else { label.clone() }, TILE_W + 5.0, 13.0, ui.FACE_REGULAR, 2)
+                    v.stack_ix(i, ui.Box { w: px(TILE_W), h: px(TILE_H + 6.0 + line_pt(v, 13.0) * name.len().to_f32()) }) { mut v =>
+                        press(mut v, label, ui.Style { radius: BOX_ROUND, pressed_bg: .Some(tone(HAIR)) }, if opens(url) && !busy { 0u8 } else { ui.DISABLED }, .OpenLink { url: url.clone(), name: label.clone() })
+                        v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v => { v.decorative(); picture_box(a, mut v, "thumb", thumb, if symbol.is_empty() { "doc" } else { symbol }, TILE_W, TILE_H, BOX_ROUND); v.col("name", ui.Box { w: px(TILE_W + 5.0), h: .Hug }) { mut v => put_lines(mut v, "n", name, T2, 13.0, ui.FACE_REGULAR) } } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn labelled_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, depth: u64, mut left: u64, one: bool) {
+    let name_w = std.num.min(TILE_W * std.num.max(zoom(v), 1.0), w * 0.35)
+    v.col("labelled", ui.Box { w: px(w), h: .Hug }) { mut v =>
+        v.row("in", ui.Box { w: px(w), h: .Hug, gap: PAD, align: .Center, pad: ui.Insets.xy(0.0, 10.625) }) { mut v =>
+            v.col("n", ui.Box { w: px(name_w), h: .Hug }) { mut v => put(mut v, "t", text_at(x, "label"), name_w, T2, 13.0) }
+            v.col("c", ui.Box { w: px(w - name_w - PAD), h: .Hug, gap: THIN }) { mut v => nodes_in(a, mut v, s, x, w - name_w - PAD, depth, mut left, false, false, false, one) }
+        }
+        if !flag_at(x, "last") { rule(mut v, "l", PAGE_HAIR) }
+    }
+}
+
+// --- The end of a screen ---
+
+/// What stands in a `Strip`, each with how wide it is. A `Row` in it is as wide as what is in that.
+fn strip_w(mut v: ui.View<Msg>, node: std.json.Value, room: f32) -> f32 {
+    let (kind, x) = opened(node)
+    match kind {
+        "Row" => { let all: f32 = 0.0; let parts = each(x, "children", |n| n.clone()); for n in parts { all += strip_w(mut v, n, room) }; all + points(x, "gap", 8.0) * (parts.len() - std.num.min(parts.len(), 1)).to_f32() }
+        "Text" => v.measure_text(text_at(x, "text"), font(v, 13.0, strip_face(x))) + 1.0
+        "Icon" => SMALL_ICON
+        _ => node_w(mut v, node, room)
+    }
+}
+/// A name in a colour is what the amount after it is about, so it stands out.
+fn strip_face(x: std.json.Value) -> u8 { match text_at(x, "tone") { "" | "Normal" | "Muted" => ui.FACE_REGULAR, _ => ui.FACE_SEMIBOLD } }
+fn strip_part(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, w: f32, mut left: u64) {
+    let (kind, x) = opened(node)
+    match kind {
+        "Row" => { let parts = each(x, "children", |n| n.clone()); v.row("row", ui.Box { w: .Hug, h: .Hug, gap: points(x, "gap", 8.0), align: .Center }) { mut v => for i in 0..parts.len() { v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => strip_part(a, mut v, s, parts[i], w, mut left) } } } }
+        "Text" => put(mut v, "t", text_at(x, "text"), w, tone_of(text_at(x, "tone")), 13.0, strip_face(x), 1)
+        "Icon" => sign(mut v, "i", text_at(x, "name"), tone_of(text_at(x, "tone")), SMALL_ICON)
+        _ => ui_node(a, mut v, s, node, w, 1, mut left, false, true, true)
+    }
+}
+fn strip_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, mut left: u64) {
+    let parts = each(x, "children", |n| n.clone())
+    let wants = [strip_w(mut v, n, w) for n in parts]
+    let lines = row_lines([(x, false) for x in wants], w, THIN, [true for _ in parts])
+    v.col("strip", ui.Box { w: px(w), h: .Hug }) { mut v =>
+        // A `Spacer` says where the room goes. Without one it goes between all of them.
+        let pushed = parts.any({ n => opened(n).0 == "Spacer" })
+        for n in 0..lines.len() { v.row_ix(n, ui.Box { w: px(w), h: .Hug, gap: if pushed { THIN } else { 0.0 }, align: .Center, justify: if pushed { .Start } else { .SpaceBetween } }) { mut v => for i in lines[n] { if opened(parts[i]).0 == "Spacer" { v.space(); continue }; v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => strip_part(a, mut v, s, parts[i], std.num.min(wants[i] + 1.0, w), mut left) } } } }
+    }
+}

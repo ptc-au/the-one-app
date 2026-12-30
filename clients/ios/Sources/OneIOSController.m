@@ -274,8 +274,8 @@ static UIToolbar *keyboardBar(id target, SEL done, SEL clear) {
     }
     self.inputView = _days;
     self.inputAccessoryView = number || _decimal || date ? keyboardBar(self, @selector(finish), date ? @selector(clearDay) : NULL) : nil;
-    // A day is picked and not typed, so there is no caret.
-    self.tintColor = date ? UIColor.clearColor : grey(0xed);
+    // A day is picked and not typed, so there is no caret, and the page draws it as a person writes it.
+    self.tintColor = self.textColor = date ? UIColor.clearColor : grey(0xed);
     BOOL secret = [kind isEqual:@"secret"], search = [kind isEqual:@"search"], name = [kind isEqual:@"name"], person = [kind isEqual:@"person"], email = [kind isEqual:@"email"], url = [kind isEqual:@"url"];
     BOOL exact = secret || search || name || person || email || url || number || _decimal || date;
     self.secureTextEntry = secret;
