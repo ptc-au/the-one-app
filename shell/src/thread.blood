@@ -64,13 +64,13 @@ fn App.lay_pages(mut a: App) {
 
 pub fn App.page(a: App, thread: str, w: f32) -> Option<u64> { a.pages.find_index({ p => p.thread == thread && p.w == w }) }
 
-/// Whether an agent on screen is working, or something is on its way to one.
+/// Whether an agent on screen is working, or something is on its way to one or to a screen of an app.
 pub fn App.is_live(a: App) -> bool {
     for (_, view) in a.areas[a.at].visible() { if view is .Chat { thread } {
         if a.world.thread_ix(thread) is .Some(i) && a.world.threads[i].is_running() { return true }
         if a.chat_ix(thread) is .Some(c) && !a.chats[c].sending.is_empty() { return true }
     } }
-    false
+    a.has_arriving()
 }
 
 /// Whether an agent works in any thread, also in one that isn't on screen.

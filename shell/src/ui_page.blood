@@ -9,26 +9,26 @@ const INNER_SPLIT_FROM: f32 = 640.0
 const MASTER_LEAST: f32 = 320.0
 const MASTER_MOST: f32 = 520.0
 /// The margin in a side of a `Split`, and in a bar over or under the whole width.
-const SIDE_EDGE: f32 = 14.0
-/// The lines between the parts of a page, and behind a row that is selected.
-const PAGE_LINE: u32 = 0x27272a
-/// Behind a banner, and a row under the pointer.
-const PAGE_FILL: u32 = 0x1c1c1e
-const PAGE_MUTED: u32 = 0x8e8e93
+const SIDE_EDGE: f32 = 16.0
+/// The lines between the parts of a page.
+const PAGE_LINE: u32 = 0x191919
 
-/// The stronger colours of rows, bars and banners. `usual` is for a node without a tone.
-fn vivid(name: str, usual: u32) -> u32 { match name { "Accent" => 0x0a84ff, "Good" => 0x30d158, "Warning" => 0xff9f0a, "Bad" => 0xff453a, "Muted" => PAGE_MUTED, _ => usual } }
+/// The stronger colours of bars and banners. `usual` is for a node without a tone.
+fn vivid(name: str, usual: u32) -> u32 { match name { "Accent" => SOLID_BLUE, "Good" => 0x30d158, "Warning" => 0xff9f2e, "Bad" => SOLID_RED, "Purple" => 0xbf5af2, "Muted" => MUTED, _ => usual } }
 /// A field that is true when it isn't there.
 fn is_not_off(f: std.json.Value, key: str) -> bool { match f.get_first_view(key) { .Some(x) => x.as_bool() ?? true, .None => true } }
 
 // --- How a page is divided ---
 
 /// The room for a part of a page. `foot` is how much of the height `h` is behind the Dock, `wide` whether a `Split` shows both sides, `inside`
-/// whether this is in a side of a `Split`, and `is_list` whether that is the master with its detail beside it.
-@derive(Copy) struct Space { w: f32, h: f32, foot: f32, wide: bool, inside: bool = false, is_list: bool = false }
+/// whether this is in a side of a `Split`, and `is_list` whether that is the master with its detail beside it. `before`, `after` and `top` are
+/// the margins of what scrolls there. It starts at `x`, and the Dock is `dock_w` wide from `dock_x`.
+@derive(Copy) struct Space { w: f32, h: f32, foot: f32, wide: bool, inside: bool = false, is_list: bool = false, before: f32 = SIDE_EDGE, after: f32 = SIDE_EDGE, top: f32 = SIDE_EDGE, x: f32 = 0.0, dock_x: f32 = 0.0, dock_w: f32 = 0.0 }
+/// What is over the content under a bar, which has room of its own.
+const UNDER_BAR: f32 = 8.0
 
-/// The margin at the left and right of what scrolls: at least the usual one, and more when that keeps the column from getting too wide.
-fn Space.side(s: Space) -> f32 { std.num.max(if s.inside { SIDE_EDGE } else { TREE_EDGE }, ((s.w - TREE_MAX) / 2.0).floor()) }
+/// The margins at the left and right of what scrolls, which are larger when that keeps the column from getting too wide.
+fn Space.sides(s: Space) -> (f32, f32) { let most = ((s.w - TREE_MAX) / 2.0).floor(); (std.num.max(s.before, most), std.num.max(s.after, most)) }
 
 /// How much further down a pane is drawn than its place over the Dock. Only what scrolls goes on behind the Dock.
 fn App.behind_dock(a: App, group: u64) -> f32 {
@@ -53,11 +53,34 @@ fn is_frame(node: std.json.Value, depth: u64 = 0) -> bool {
 }
 
 /// The sides of a `Split` that show. In a side of another one without room for both, they are under each other, as on an iPhone.
-fn sides_of(f: std.json.Value, s: Space) -> Vec<str> { if s.wide { ["master", "detail"] } else if s.inside { ["both"] } else if flag_at(f, "open") && !each(f, "detail", |_| true).is_empty() { ["detail"] } else { ["master"] } }
+fn sides_of(f: std.json.Value, s: Space) -> Vec<str> { if s.wide { ["master", "detail"] } else if s.inside || flag_at(f, "both") { ["both"] } else if flag_at(f, "open") && !each(f, "detail", |_| true).is_empty() { ["detail"] } else { ["master"] } }
 fn side_nodes(f: std.json.Value, side: str) -> Vec<std.json.Value> {
     if side != "both" { return each(f, side, |x| x.clone()) }
     let out = each(f, "master", |x| x.clone())
     out.append_move(each(f, "detail", |x| x.clone()))
+    out
+}
+/// The nodes of a side with its bar, when that has nothing behind it and so comes after them.
+fn side_all(f: std.json.Value, side: str) -> Vec<std.json.Value> {
+    let out = side_nodes(f, side)
+    if side_is_bare(f, side) { out.push(bare_row(side_foot(f, side))) }
+    out
+}
+fn side_is_bare(f: std.json.Value, side: str) -> bool { side != "master" && flag_at(f, "bare_footer") && !side_foot(f, side).is_empty() && !side_nodes(f, side).any({ x => is_frame(x) }) }
+fn node_as(name: str, children: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for x in children { std.buf.push(mut items, x.clone()) }
+    let inner = std.json.Value.Object { keys: std.buf.one("children"), values: std.buf.one(std.json.Value.List { items }) }
+    std.json.Value.Object { keys: std.buf.one(name.clone()), values: std.buf.one(inner) }
+}
+/// Such a bar as a row of its own, with its last part at the right.
+fn bare_row(foot: Vec<std.json.Value>) -> std.json.Value { if foot.len() == 1 { foot[0].clone() } else { node_as("Row", spread(foot)) } }
+/// Parts of a line, of which the last is at its end. One with a Spacer already stays as it is.
+fn spread(all: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    if all.len() < 2 || all.any({ x => node_of(x).0 == "Spacer" }) { return all.clone() }
+    let out = [all[i].clone() for i in 0..all.len() - 1]
+    out.push(std.json.Value.Str { value: "Spacer" })
+    out.push(all[all.len() - 1].clone())
     out
 }
 /// The bar that stays at the end of a side.
@@ -75,8 +98,13 @@ fn side_key(f: std.json.Value, side: str) -> str {
 /// The room for a side.
 fn side_space(f: std.json.Value, s: Space, side: str) -> Space {
     let master = master_w(f, s)
-    let w = if !s.wide { s.w } else if side == "master" { master } else { std.num.max(s.w - master - 1.0, 20.0) }
-    Space { w, wide: w >= INNER_SPLIT_FROM, inside: true, is_list: s.wide && side == "master", ..s }
+    // Beside each other in the detail there is no line between them, but room.
+    let bare = s.inside && s.wide
+    let w = if !s.wide { s.w } else if side == "master" { master } else { std.num.max(s.w - master - (if bare { 0.0 } else { 1.0 }), 20.0) }
+    let x = if s.wide && side != "master" { s.x + s.w - w } else { s.x }
+    // A side that the Dock isn't over goes on to the end of the window.
+    let foot = if x < s.dock_x + s.dock_w && x + w > s.dock_x { s.foot } else { 0.0 }
+    Space { w, x, foot, wide: w >= INNER_SPLIT_FROM, inside: true, is_list: s.wide && side == "master" && !s.inside, before: if bare && side == "detail" { 12.0 } else { SIDE_EDGE }, after: if bare && side == "master" { 12.0 } else { SIDE_EDGE }, ..s }
 }
 /// The id of the first `PressRow` that is selected.
 fn selected_in(all: Vec<std.json.Value>, depth: u64) -> str {
@@ -104,7 +132,7 @@ fn frame_scrolls(node: std.json.Value, at: ui.Id, s: Space, depth: u64, mut out:
     match name {
         "Screen" => part_scrolls(each(f, "body", |x| x.clone()), at.child("screen").child("body"), page_key(node), s, depth, mut out)
         "Split" => for side in sides_of(f, s) {
-            let all = side_nodes(f, side)
+            let all = side_all(f, side)
             // An empty detail only has its `empty_text`.
             if side != "detail" || !all.is_empty() { part_scrolls(all, at.child("split").child(side_key(f, side)), "part", side_space(f, s, side), depth, mut out) }
         }
@@ -131,46 +159,56 @@ fn draw_frame(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, s: Sp
     match name {
         "Screen" => v.col("screen", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let (body, foot) = (each(f, "body", |x| x.clone()), each(f, "footer", |x| x.clone()))
-            // The bars are over the column, or go along the whole width when panes are between them.
-            let side = if body.any({ x => is_frame(x, depth + 1) }) { SIDE_EDGE } else { s.side() }
-            let head = screen_head(a, mut v, key, f, s, side, depth, mut left)
-            let under = foot_h(a, mut v, key, foot, s, side, depth)
-            v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_parts(a, mut v, key, body, page_key(node), Space { h: s.h - head - under, foot: if foot.is_empty() { s.foot } else { 0.0 }, ..s }, depth, mut left) }
-            if !foot.is_empty() { screen_foot(a, mut v, key, foot, s, side, depth, mut left) }
+            let framed = body.any({ x => is_frame(x, depth + 1) })
+            if flag_at(f, "bare_footer") && !framed && !foot.is_empty() { body.push(bare_row(foot)); foot = [] }
+            // Over two sides there is no bar: the list has it.
+            if s.wide && foot.is_empty() && body.len() == 1 && node_of(body[0]).0 == "Split" {
+                v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v => v.col_ix(0, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_split(a, mut v, key, node_of(body[0]).1, s, depth + 1, mut left, .Some(f)) } }
+                return
+            }
+            let head = screen_head(a, mut v, key, f, s, depth, mut left)
+            let under = foot_h(a, mut v, key, foot, s, depth)
+            v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_parts(a, mut v, key, body, page_key(node), Space { h: s.h - head - under, foot: if foot.is_empty() { s.foot } else { 0.0 }, top: if head > 0.0 { UNDER_BAR } else { s.top }, ..s }, depth, mut left) }
+            if !foot.is_empty() { screen_foot(a, mut v, key, foot, s, depth, mut left) }
         }
-        "Split" => v.row("split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            for side in sides_of(f, s) {
-                let own = side_space(f, s, side)
-                if s.wide && side == "detail" { v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(PAGE_LINE)) }), w: px(1.0), h: .Fill }) }
-                v.col(side_key(f, side), ui.Box { w: px(own.w), h: .Fill }) { mut v =>
-                    let (all, foot, title) = (side_nodes(f, side), side_foot(f, side), if side == "master" { "" } else { text_at(f, "detail_title") })
-                    if !title.is_empty() { pane_title(mut v, title, own.w - SIDE_EDGE * 2.0) }
-                    let under = foot_h(a, mut v, key, foot, own, SIDE_EDGE, depth)
-                    let over_dock = if foot.is_empty() { s.foot } else { 0.0 }
-                    if all.is_empty() && side == "detail" {
-                        let (why, room) = (text_at(f, "empty_text"), std.num.max(own.w - SIDE_EDGE * 2.0, 20.0))
-                        v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: over_dock } }) { mut v =>
-                            if !why.is_empty() { tree_prose(mut v, "t", why, std.num.min(text_w(mut v, why, 14.0), room), 14.0, SANS, PAGE_MUTED) }
-                        }
-                    } else { draw_parts(a, mut v, key, all, "part", Space { h: s.h - under - (if title.is_empty() { 0.0 } else { TITLE_H }), foot: over_dock, ..own }, depth, mut left) }
-                    if !foot.is_empty() { screen_foot(a, mut v, key, foot, own, SIDE_EDGE, depth, mut left) }
-                }
+        "Split" => draw_split(a, mut v, key, f, s, depth, mut left, .None)
+        _ => v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_parts(a, mut v, key, kids_of(f), "part", s, depth, mut left) }
+    }
+}
+
+/// Draws the sides of a `Split`. The bar of a `Screen` around it is `over` its master.
+fn draw_split(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, s: Space, depth: u64, mut left: u64, over: Option<std.json.Value>) {
+    v.row("split", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for side in sides_of(f, s) {
+            let own = side_space(f, s, side)
+            if s.wide && !s.inside && side == "detail" { v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(PAGE_LINE)) }), w: px(1.0), h: .Fill }) }
+            v.col(side_key(f, side), ui.Box { w: px(own.w), h: .Fill }) { mut v =>
+                let (all, foot) = (side_all(f, side), if side_is_bare(f, side) { Vec.new<std.json.Value>() } else { side_foot(f, side) })
+                let head: f32 = if side != "master" { bar(a, mut v, key, "pane-title", .None, text_at(f, "detail_title"), each(f, "detail_actions", |x| x.clone()), own, depth, mut left) } else if over is .Some(screen) { screen_head(a, mut v, key, screen, own, depth, mut left, true) } else { 0.0 }
+                let under = foot_h(a, mut v, key, foot, own, depth)
+                let over_dock = if foot.is_empty() { own.foot } else { 0.0 }
+                if all.is_empty() && side == "detail" {
+                    let (why, room) = (text_at(f, "empty_text"), std.num.max(own.w - SIDE_EDGE * 2.0, 20.0))
+                    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: over_dock } }) { mut v =>
+                        if !why.is_empty() { tree_prose(mut v, "t", why, std.num.min(text_w(mut v, why, 18.0), room), 18.0, SANS, MUTED) }
+                    }
+                } else { draw_parts(a, mut v, key, all, "part", Space { h: s.h - under - head, foot: over_dock, top: if head > 0.0 { UNDER_BAR } else { s.top }, ..own }, depth, mut left) }
+                if !foot.is_empty() { screen_foot(a, mut v, key, foot, own, depth, mut left) }
             }
         }
-        _ => v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_parts(a, mut v, key, kids_of(f), "part", s, depth, mut left) }
     }
 }
 
 /// Draws nodes under each other. They scroll together, but when one of them is a frame, that takes the height that the others leave.
 fn draw_parts(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, name: str, s: Space, depth: u64, mut left: u64) {
-    let side = s.side()
+    let (before, after) = s.sides()
     if !all.any({ x => is_frame(x, depth + 1) }) {
         let view = match a.scroll_at(v.scope_id().child("roll").child(name)) { .Some(x) => x.view, .None => s.h }
-        let (edge, room) = (if s.inside { SIDE_EDGE } else { TREE_EDGE }, std.num.max(s.w - side * 2.0, 20.0))
+        let room = std.num.max(s.w - before - after, 20.0)
         // The receipt beside its form takes all the height that what is over and under it leaves.
-        let free = if s.inside && all.any({ x => node_of(x).0 == "Image" }) { (view - s.foot - edge * 2.0 - stacked_h(a, mut v, key, all, room, depth, true)).floor() } else { 0.0 }
+        let free = if s.inside && all.any({ x => node_of(x).0 == "Image" }) { (view - s.foot - s.top - SIDE_EDGE - stacked_h(a, mut v, key, all, room, depth, true)).floor() } else { 0.0 }
         let tall = if free >= PAPER_LEAST { free } else { 0.0 }
-        rolls(mut v, a, name, ui.Insets { left: side, top: edge, right: side, bottom: edge }, 0.0, { mut v => stacked(a, mut v, key, all, room, depth, mut left, tall, Within { is_list: s.is_list }) }, BG, s.foot, if s.is_list { LIST_BAR } else { BAR_RIGHT })
+        rolls(mut v, a, name, ui.Insets { left: before, top: s.top, right: after, bottom: SIDE_EDGE }, 0.0, { mut v => stacked(a, mut v, key, all, room, depth, mut left, tall, Within { is_list: s.is_list }) }, BG, s.foot, if s.is_list { LIST_BAR } else { BAR_RIGHT })
         return
     }
     for i in 0..all.len() {
@@ -185,23 +223,36 @@ const PAPER_LEAST: f32 = 160.0
 /// How far the thumb of a list is from its right side, so that it isn't one with the line there.
 const LIST_BAR: f32 = 7.0
 
-/// The space over a node in a `stacked`: more where something else starts.
-fn gap_over(names: Vec<str>, i: u64) -> f32 { if i == 0 { 0.0 } else if names[i] == "PressRow" && names[i - 1] == "PressRow" { 2.0 } else if names[i] == "Section" { 22.0 } else { 12.0 } }
+/// The names of nodes, and which of them are a `Section` that ends with rows or has only small words over it. The next one of those starts right after them.
+fn kinds_of(all: Vec<std.json.Value>) -> Vec<str> {
+    [{ let (name, f) = node_of(x); if name == "Section" && ends_with_rows(f) { "Rows" } else if flag_at(f, "is_plain") { "Plain" } else { name.clone() } } for x in all]
+}
+fn ends_with_rows(f: std.json.Value) -> bool { let all = kids_of(f); !all.is_empty() && has_rows(node_of(all[all.len() - 1]).0) }
+fn has_rows(name: str) -> bool { name == "List" || name == "PressRow" || name == "Arriving" }
+/// The space over a node in a `stacked`.
+fn gap_over(kinds: Vec<str>, i: u64) -> f32 {
+    if i == 0 { return 0.0 }
+    let (was, now) = (kinds[i - 1].clone(), kinds[i].clone())
+    if (was == "PressRow" || was == "Arriving" || was == "Labelled") && now == was { 0.0 } else if (was == "Rows" || was == "Arriving") && (now == "Rows" || now == "Section" || now == "Plain") { 0.0 } else if now == "Plain" { 20.0 } else if was == "Image" { 8.0 } else { 16.0 }
+}
 /// Nodes under each other in `room`. With a `tall`, a picture has that height.
 fn stacked(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, room: f32, depth: u64, mut left: u64, tall: f32 = 0.0, at: Within = Within {}) {
-    let names = [node_of(x).0.clone() for x in all]
+    let names = kinds_of(all)
     v.col("col", ui.Box { w: px(room), h: .Hug }) { mut v =>
         for i in 0..all.len() {
             v.col_ix(i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: gap_over(names, i), right: 0.0, bottom: 0.0 } }) { mut v =>
-                if tall == 0.0 || names[i] != "Image" { tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, at); return }
-                v.row("big", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => tree_image(a, mut v, node_of(all[i]).1, room, tall) }
+                if tall == 0.0 { tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, at); return }
+                // The big picture is on a card, and a button for it is under its middle.
+                if names[i] == "Image" { v.row("big", ui.Box { style: v.style(ui.Style { radius: CONTROL_ROUND, squircle: true, bg: .Some(tone(GROUP_BG)), clip_children: true }), w: px(room), h: px(tall), align: .Center, justify: .Center }) { mut v => tree_image(a, mut v, node_of(all[i]).1, room, tall) }; return }
+                let mid = names[i] == "Link" || names[i] == "Button"
+                v.row("under", ui.Box { w: .Fill, h: .Hug, justify: if mid { .Center } else { .Start } }) { mut v => tree_node(a, mut v, key, all[i], room, true, depth + 1, mut left, at) }
             }
         }
     }
 }
 /// How high `stacked` gets. `no_pictures` leaves out the height of each `Image`.
 fn stacked_h(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, room: f32, depth: u64, no_pictures: bool = false) -> f32 {
-    let names = [node_of(x).0.clone() for x in all]
+    let names = kinds_of(all)
     let out: f32 = 0.0
     for i in 0..all.len() { out += gap_over(names, i) + (if no_pictures && names[i] == "Image" { 0.0 } else { tree_h(a, mut v, key, all[i], room, true, depth + 1) }) }
     out
@@ -223,75 +274,65 @@ pub fn bar_lines(widths: Vec<f32>, room: f32, gap: f32 = BAR_GAP) -> Vec<Vec<u64
 }
 fn sum_of(widths: Vec<f32>) -> f32 { let out = BAR_GAP * std.u64.saturating_sub(widths.len(), 1).to_f32(); for w in widths { out += w }; out }
 
-/// How high a bar with only buttons in it is, and one with a title, with the line under each.
-const COMPACT_H: f32 = 37.0
-const TITLE_H: f32 = 45.0
+/// How high the bar over a page is, with one line in it.
+const TITLE_H: f32 = 52.0
 
 /// Whether a button goes back, which is at the left.
-fn is_way_back(node: std.json.Value) -> bool { let (name, f) = node_of(node); name == "Button" && (text_at(f, "id") == "back" || text_at(f, "id") == "cancel") }
+fn is_way_back(node: std.json.Value) -> bool { let (name, f) = node_of(node); name == "Button" && is_way_back_named(f) }
+fn is_way_back_named(f: std.json.Value) -> bool { text_at(f, "id") == "back" || text_at(f, "id") == "cancel" }
 
 /// The title and the actions at the top of a page, and gives how high that is. The bar over the pane already has the name of the app, so that
-/// isn't there twice.
-fn screen_head(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, s: Space, side: f32, depth: u64, mut left: u64) -> f32 {
+/// isn't there twice, except over a list, which has its own line for it.
+fn screen_head(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, s: Space, depth: u64, mut left: u64, over_list: bool = false) -> f32 {
     let title = text_at(f, "title")
-    let is_first = !s.inside && a.blood_ix(key) is .Some(i) && title == a.app_name(a.blood[i].thing)
-    if is_first { title = "" }
+    let is_first = (over_list || !s.inside) && a.blood_ix(key) is .Some(i) && title == a.app_name(a.blood[i].thing)
+    if is_first && !over_list { title = "" }
     let acts = [x.clone() for x in each(f, "header_actions", |x| x.clone()) if node_of(x).0 != "Spacer"]
     let back: Option<std.json.Value> = match acts.find_index({ x => is_way_back(x) }) { .Some(i) => acts.try_remove(i), .None => .None }
     // With the list beside what is open there is nothing to go back to.
     if is_first && s.wide && back is .Some(x) && text_at(node_of(x).1, "label") == "Back" && each(f, "body", |x| node_of(x).0 == "Split").contains(true) { back = .None }
+    if is_first && over_list && back is .Some(x) && text_at(node_of(x).1, "label") == "Back" { back = .None }
+    bar(a, mut v, key, "head", back, title, acts, s, depth, mut left)
+}
+/// A bar over a page or a side: the way back, the title, and the actions at the right. Gives how high it is.
+fn bar(a: App, mut v: ui.View<Msg>, key: u64, name: str, back: Option<std.json.Value>, title: str, acts: Vec<std.json.Value>, s: Space, depth: u64, mut left: u64) -> f32 {
     if title.is_empty() && acts.is_empty() && back is .None { return 0.0 }
-    let room = std.num.max(s.w - side * 2.0, 20.0)
+    let room = std.num.max(s.w - SIDE_EDGE * 2.0, 20.0)
     let widths = [std.num.min(tree_w(a, mut v, key, x, depth + 1) ?? TREE_FIELD_W / 2.0, room) for x in acts]
-    let back_w = if back is .Some(x) { way_back_w(mut v, node_of(x).1) + BAR_GAP } else { 0.0 }
+    let back_w = if back is .Some(_) { CONTROL + BAR_GAP } else { 0.0 }
     let has_start = !title.is_empty() || back is .Some(_)
     // What would be cut short beside the actions has a line of its own.
     let all = sum_of(widths)
-    let beside = !has_start || acts.is_empty() || back_w + all + (if title.is_empty() { 0.0 } else { BAR_GAP * 2.0 + std.num.min(text_w(mut v, title, 15.0, SANS_SEMIBOLD), 160.0) }) <= room
+    let beside = !has_start || acts.is_empty() || back_w + all + (if title.is_empty() { 0.0 } else { BAR_GAP * 2.0 + std.num.min(text_w(mut v, title, 15.0, SANS_MEDIUM), 160.0) }) <= room
     let lines = bar_lines(widths, room)
     if lines.is_empty() { lines.push([]) }
-    let pad: f32 = if title.is_empty() { 3.0 } else { 7.0 }
-    v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(side, pad) }) { mut v =>
-        if !beside { v.row("alone", ui.Box { w: .Fill, h: px(30.0), gap: BAR_GAP, align: .Center }) { mut v => head_start(a, mut v, key, back, title, room - back_w) } }
+    v.col(name, ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(SIDE_EDGE, 10.0) }) { mut v =>
+        if !beside { v.row("alone", ui.Box { w: .Fill, h: px(CONTROL), gap: BAR_GAP, align: .Center }) { mut v => head_start(a, mut v, key, back, title, room - back_w) } }
         for n in 0..lines.len() {
             // The height is the same with and without a button.
-            v.row_ix(n, ui.Box { w: .Fill, h: .Hug, min_h: 30.0, gap: BAR_GAP, align: .Center }) { mut v =>
+            v.row_ix(n, ui.Box { w: .Fill, h: .Hug, min_h: CONTROL, gap: BAR_GAP, align: .Center }) { mut v =>
                 if n == 0 && beside { head_start(a, mut v, key, back, title, room - back_w - all - BAR_GAP * 2.0) }
                 v.space()
                 for i in lines[n] { v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => tree_node(a, mut v, key, acts[i], widths[i], false, depth + 1, mut left) } }
             }
         }
     }
-    page_line(mut v, "head-line")
     let rows = lines.len().to_f32() + (if beside { 0.0 } else { 1.0 })
-    rows * 30.0 + (rows - 1.0) * 6.0 + pad * 2.0 + 1.0
+    rows * CONTROL + (rows - 1.0) * 6.0 + 20.0
 }
-fn page_line(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(tone(PAGE_LINE)) }), w: .Fill, h: px(1.0) }) }
+fn page_line(mut v: ui.View<Msg>, key: str, rgb: u32 = PAGE_LINE) { v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(tone(rgb)) }), w: .Fill, h: px(1.0) }) }
 /// The way back and the title, at the left of a bar.
 fn head_start(a: App, mut v: ui.View<Msg>, key: u64, back: Option<std.json.Value>, title: str, room: f32) {
     if back is .Some(x) { way_back(a, mut v, key, node_of(x).1) }
-    if !title.is_empty() { line(mut v, "title", title, std.num.max(room, 20.0), T1, 15.0, SANS_SEMIBOLD) }
-}
-/// The title over the detail of a `Split`.
-fn pane_title(mut v: ui.View<Msg>, title: str, room: f32) {
-    v.row("pane-title", ui.Box { w: .Fill, h: px(TITLE_H - 1.0), align: .Center, pad: ui.Insets.xy(SIDE_EDGE, 0.0) }) { mut v => line(mut v, "title", title, std.num.max(room, 20.0), T1, 15.0, SANS_SEMIBOLD) }
-    page_line(mut v, "pane-title-line")
+    if !title.is_empty() { line(mut v, "title", title, std.num.max(room, 20.0), WHITE, 15.0, SANS_MEDIUM) }
 }
 
-const CHEVRON: f32 = 12.0
-fn way_back_w(mut v: ui.View<Msg>, f: std.json.Value) -> f32 { text_w(mut v, text_at(f, "label"), 13.0, SANS_MEDIUM) + CHEVRON + 18.0 }
-/// The button that goes back, with a chevron before its word.
+/// The round button that goes back. Its label is only what it is called.
 fn way_back(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value) {
     let (id, label) = (text_at(f, "id"), text_at(f, "label"))
     let is_off = flag_at(f, "disabled") || a.is_waiting(key, "Press", id)
-    let ink = if is_off { EDGE } else { T1 }
-    press(mut v, "back", label, ui.Style { radius: 8.0, hover_bg: .Some(tone(PAGE_FILL)) }, ui.Box { w: px(way_back_w(mut v, f)), h: px(30.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: 10.0, bottom: 0.0 } }, false, if is_off { .None } else { .Some(.TreeEvent { key, kind: "Press", id: id.clone() }) }) { mut v =>
-        v.canvas_static("chevron", ui.Size { w: CHEVRON, h: CHEVRON }) { mut c =>
-            let st = ui.canvas.StrokeStyle { width: 1.6, ink: tone(ink), caps: ui.CAP_ROUND }
-            for y in [1.5f32, 10.5] { c.line(ui.canvas.Pt.new(8.0, y), ui.canvas.Pt.new(3.5, 6.0), st) }
-        }
-        say(mut v, "t", label, ink, 13.0, SANS_MEDIUM)
-    }
+    let look = ui.Style { radius: CONTROL / 2.0, bg: .Some(tone(0x1d1d1d)), hover_bg: .Some(tone(0x2b2b2b)), border_w: HAIR, border: .Some(tone(0x484848)) }
+    press(mut v, "back", label, look, ui.Box { w: px(CONTROL), h: px(CONTROL), align: .Center, justify: .Center }, false, if is_off { .None } else { .Some(.TreeEvent { key, kind: "Press", id: id.clone() }) }, { mut v => sign(mut v, a, "i", "ph-caret-left", MUTED) }, .None, .None, .Some((label.clone(), a.tip == label)))
 }
 
 /// The rows of a bar at the end: one for each part that takes the whole width, and one for what goes beside each other, with its buttons at the
@@ -320,133 +361,72 @@ fn buttons_right(row: Vec<std.json.Value>) -> Vec<std.json.Value> {
 
 const FOOT_PAD: f32 = 10.0
 const FOOT_GAP: f32 = 12.0
-/// The bar at the end of a page or of a side of a `Split`. It is over the Dock, and beside that there is nothing under it.
-fn screen_foot(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, s: Space, side: f32, depth: u64, mut left: u64) {
-    let (rows, room) = (foot_rows(a, mut v, key, all, depth), std.num.max(s.w - side * 2.0, 20.0))
-    page_line(mut v, "foot-line")
-    v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: FOOT_GAP, pad: ui.Insets.xy(side, FOOT_PAD) }) { mut v => for i in 0..rows.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+/// A bar has this height at least, and that of the line over it is `STRIP`.
+const FOOT_LEAST: f32 = 64.0
+const STRIP: f32 = 30.0
+const FOOT_BG: u32 = 0x1e1e1e
+/// The `Strip` of a bar, and what is on the bar itself.
+fn foot_parts(all: Vec<std.json.Value>) -> (Option<std.json.Value>, Vec<std.json.Value>) {
+    if all.is_empty() || node_of(all[0]).0 != "Strip" { return (.None, all.clone()) }
+    (.Some(all[0].clone()), [all[i].clone() for i in 1..all.len()])
+}
+/// The bar at the end of a page or of a side of a `Split`. It goes on behind the Dock.
+fn screen_foot(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, s: Space, depth: u64, mut left: u64) {
+    let (strip, own) = foot_parts(all)
+    let (rows, room) = (foot_rows(a, mut v, key, own, depth), std.num.max(s.w - SIDE_EDGE * 2.0, 20.0))
+    page_line(mut v, "foot-line", THIN)
+    if strip is .Some(x) { v.row("strip", ui.Box { w: .Fill, h: px(STRIP), align: .Center, pad: ui.Insets.xy(SIDE_EDGE, 0.0) }) { mut v => tree_node(a, mut v, key, x, room, true, depth + 1, mut left) } }
+    v.col("foot", ui.Box { style: v.style(ui.Style { bg: .Some(tone(FOOT_BG)) }), w: .Fill, h: .Hug, min_h: FOOT_LEAST, gap: FOOT_GAP, justify: .Center, pad: ui.Insets.xy(SIDE_EDGE, FOOT_PAD) }) { mut v => for i in 0..rows.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if rows[i].len() == 1 { tree_node(a, mut v, key, rows[i][0], room, true, depth + 1, mut left) } else { tree_row(a, mut v, key, rows[i], BAR_GAP, 0.0, "Center", room, depth, mut left) }
     } } }
-    if s.foot > 0.0 { v.spacer("over-dock", px(1.0), px(s.foot)) }
+    if s.foot > 0.0 { v.rect("over-dock", ui.Box { style: v.style(ui.Style { bg: .Some(tone(FOOT_BG)) }), w: .Fill, h: px(s.foot) }) }
 }
 /// How high such a bar is, with the room for the Dock under it.
-fn foot_h(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, s: Space, side: f32, depth: u64) -> f32 {
+fn foot_h(a: App, mut v: ui.View<Msg>, key: u64, all: Vec<std.json.Value>, s: Space, depth: u64) -> f32 {
     if all.is_empty() { return 0.0 }
-    let (rows, room) = (foot_rows(a, mut v, key, all, depth), std.num.max(s.w - side * 2.0, 20.0))
-    let out = 1.0 + FOOT_PAD * 2.0 + s.foot + FOOT_GAP * (rows.len() - 1).to_f32()
+    let (strip, own) = foot_parts(all)
+    let (rows, room) = (foot_rows(a, mut v, key, own, depth), std.num.max(s.w - SIDE_EDGE * 2.0, 20.0))
+    let out = FOOT_PAD * 2.0 + FOOT_GAP * std.u64.saturating_sub(rows.len(), 1).to_f32()
     for row in rows { out += if row.len() == 1 { tree_h(a, mut v, key, row[0], room, true, depth + 1) } else { row_h_of(a, mut v, key, row, BAR_GAP, room, depth) } }
-    out
+    1.0 + (if strip is .Some(_) { STRIP } else { 0.0 }) + std.num.max(out, FOOT_LEAST) + s.foot
 }
 
 // --- What goes in a page ---
 
-/// A heading in small capitals, with a line from it to the right side.
+/// How high the heading of a section is, with what is under it. Rows have room of their own over their words.
+fn section_head_h(f: std.json.Value) -> f32 {
+    if text_at(f, "title").is_empty() { return 0.0 }
+    if flag_at(f, "is_plain") { return 22.0 }
+    let all = kids_of(f)
+    if !all.is_empty() && has_rows(node_of(all[0]).0) { 28.0 } else { 34.0 }
+}
+/// A heading in small capitals with a line from it to the right side, or for a plain one only its words.
 fn tree_section(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, depth: u64, mut left: u64, at: Within = Within {}) {
-    let title = std.text.upper(text_at(f, "title"))
-    v.col("section", ui.Box { w: px(room), h: .Hug, gap: 8.0 }) { mut v =>
-        if !title.is_empty() { v.row("head", ui.Box { w: .Fill, h: px(18.0), align: .Center, gap: 10.0 }) { mut v =>
-            line(mut v, "t", title, std.num.min(text_w(mut v, title, 11.0, SANS_SEMIBOLD), room), PAGE_MUTED, 11.0, SANS_SEMIBOLD)
-            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(PAGE_LINE)) }), w: .Fill, h: px(1.0) })
+    let plain = flag_at(f, "is_plain")
+    let title = if plain { text_at(f, "title") } else { std.text.upper(text_at(f, "title")) }
+    v.col("section", ui.Box { w: px(room), h: .Hug }) { mut v =>
+        if !title.is_empty() { v.col("top", ui.Box { w: .Fill, h: px(section_head_h(f)), pad: ui.Insets { left: 0.0, top: if plain { 0.0 } else { 8.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+            if plain { line_in(mut v, "head", title, room, 16.0, MUTED, 11.0); return }
+            v.row("head", ui.Box { w: .Fill, h: px(16.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                line(mut v, "t", title, std.num.min(text_w(mut v, title, 11.0, SANS_SEMIBOLD), room - 8.0), MUTED, 11.0, SANS_SEMIBOLD)
+                v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(tone(PAGE_LINE)) }), w: .Fill, h: px(1.0) })
+            }
         } }
         stacked(a, mut v, key, kids_of(f), room, depth, mut left, 0.0, at)
     }
 }
 
-const PRESS_PAD: f32 = 10.0
-const PRESS_GAP: f32 = 12.0
-const THUMB: f32 = 40.0
-/// How high the picture of a row is asked for. A photo of a receipt is longer than it is wide, and has to fill the width of its square.
+/// How high the picture of a row is asked for. A photo of a receipt is longer than it is wide.
 const THUMB_ASKED: f32 = 80.0
 /// Behind the address of a small picture, which is kept beside the big one of the same file: made small on screen, that one looks torn.
 const SMALL: str = "#small"
-/// The small sign on the corner of a picture or beside an amount.
-const SIGN: f32 = 14.0
 /// An icon in a field of a row, and its colour.
-fn icon_at(f: std.json.Value, name: str, tone_of: str) -> (str, u32) { (tree_icon(text_at(f, name)), vivid(text_at(f, tone_of), T2)) }
+fn icon_at(f: std.json.Value, name: str, tone_of: str) -> (str, u32) { (tree_icon(text_at(f, name)), tree_ink(text_at(f, tone_of))) }
 /// The icon at the start of a row without a picture. Without one of its own, that is the sign that would be on the picture.
 fn lead_of(f: std.json.Value) -> (str, u32) { if text_at(f, "leading_icon").is_empty() { icon_at(f, "badge_icon", "badge_tone") } else { icon_at(f, "leading_icon", "leading_tone") } }
 fn has_lead(f: std.json.Value) -> bool { !text_at(f, "leading_icon").is_empty() || !text_at(f, "badge_icon").is_empty() }
-fn small_sign(mut v: ui.View<Msg>, a: App, key: str, x: (str, u32)) {
-    match a.icons.get_view("${x.0}:${a.loaded_ink(x.0, x.1)}:16") { .Some(id) => v.image(key, ui.Size { w: SIGN, h: SIGN }, id), .None => v.spacer(key, px(SIGN), px(SIGN)) }
-}
 
-fn press_h(f: std.json.Value) -> f32 { if ["subtitle", "trailing_sub", "thumb_url"].all({ x => text_at(f, x).is_empty() }) { 52.0 } else { 58.0 } }
-/// A row that is one button. When it can be taken away, a right click offers that, and so does a button at its end under the pointer.
-fn press_row(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, at: Within = Within {}) {
-    let (gone, label) = (text_at(f, "destructive_id"), text_at(f, "destructive_label"))
-    if gone.is_empty() { press_face(a, mut v, key, f, room, at, false); return }
-    v.stack("can-go", ui.Box { w: px(room), h: px(press_h(f)) }) { mut v =>
-        let over = v.hover_within(v.scope_id()) && !a.covered()
-        press_face(a, mut v, key, f, room, at, over)
-        // Its middle is where that of the chevron is.
-        if over { v.row("away", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(PRESS_PAD - 6.0, 0.0) }) { mut v => icon_button(mut v, a, "b", "trash", if label.is_empty() { "Remove" } else { label }, false, .TreeEvent { key, kind: "Press", id: gone.clone() }, 24.0) } }
-    }
-}
-/// `goes_away` is when the button that takes it away is where the chevron would be.
-fn press_face(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32, at: Within, goes_away: bool) {
-    let (id, title, under) = (text_at(f, "id"), text_at(f, "title"), text_at(f, "subtitle"))
-    let (end, end_under, thumb, check) = (text_at(f, "trailing"), text_at(f, "trailing_sub"), text_at(f, "thumb_url"), text_at(f, "check"))
-    let (on, ticks) = (flag_at(f, "selected"), check == "on" || check == "off")
-    let can_go = !text_at(f, "destructive_id").is_empty()
-    let menu = if can_go { Option<Menu>.Some(Menu { kind: .TreeRow, group: a.group_of(key), tab: key, about: id.clone() }) } else { Option<Menu>.None }
-    let has_menu = a.menu is .Some(m) && m.kind == .TreeRow && m.tab == key && m.about == id
-    let look = ui.Style {
-        radius: 8.0, bg: if on { .Some(tone(PAGE_LINE)) } else if has_menu || goes_away { .Some(tone(PAGE_FILL)) } else { .None }, hover_bg: .Some(tone(if on { PAGE_LINE } else { PAGE_FILL }))
-        border_w: if on { 1.0 } else { 0.0 }, border: if on { .Some(mix(vivid("Accent", T2), 0.55, PAGE_LINE)) } else { .None }
-    }
-    let name = "${std.text.join([text_at(f, x) for x in ["title", "subtitle", "trailing", "trailing_sub"] if !text_at(f, x).is_empty()], ", ")}${if !ticks { "" } else if check == "on" { ", ticked" } else { ", not ticked" }}"
-    // Beside its detail a row that is selected shows where it goes, and a row to tick off goes nowhere.
-    let goes = is_not_off(f, "chevron") && !at.is_list && !ticks
-    let lead: f32 = if !thumb.is_empty() { THUMB } else if has_lead(f) { 16.0 } else { 0.0 }
-    let inner = std.num.max(room - PRESS_PAD * 2.0 - (if ticks { TICK + PRESS_GAP } else { 0.0 }) - (if lead > 0.0 { lead + PRESS_GAP } else { 0.0 }) - (if goes || can_go { CHEVRON + PRESS_GAP } else { 0.0 }), 20.0)
-    // The amount is there in full as long as the title keeps half of the row.
-    let kind_w = if text_at(f, "type_icon").is_empty() { 0.0 } else { SIGN + (if end.is_empty() { 0.0 } else { 6.0 }) }
-    let (own, own_under) = (if end.is_empty() { 0.0 } else { text_w(mut v, end, 14.0, SANS_SEMIBOLD) }, if end_under.is_empty() { 0.0 } else { text_w(mut v, end_under, 12.0) })
-    let end_w = std.num.min(std.num.max(own + kind_w, own_under), inner / 2.0)
-    let words = std.num.max(inner - (if end_w > 0.0 { end_w + PRESS_GAP } else { 0.0 }), 10.0)
-    press(mut v, "row", name, look, ui.Box { w: px(room), h: px(press_h(f)), gap: PRESS_GAP, align: .Center, pad: ui.Insets.xy(PRESS_PAD, 0.0) }, on || check == "on", .Some(.TreeEvent { key, kind: "Press", id: id.clone() }), { mut v =>
-        if ticks { tick_mark(a, mut v, check == "on") }
-        if !thumb.is_empty() { row_thumb(a, mut v, thumb, f) } else if lead > 0.0 {
-            let (glyph, rgb) = lead_of(f)
-            icon(mut v, a, "lead", glyph, 16.0, a.loaded_ink(glyph, rgb))
-        }
-        v.col("words", ui.Box { w: px(words), h: .Hug, gap: 2.0 }) { mut v =>
-            line(mut v, "title", title, words, T1, 14.0, SANS_SEMIBOLD)
-            if !under.is_empty() { line(mut v, "under", under, words, vivid(text_at(f, "tone"), PAGE_MUTED), 12.0) }
-        }
-        if end_w > 0.0 { v.col("end", ui.Box { w: px(end_w), h: .Hug, gap: 2.0, align: .End }) { mut v =>
-            if kind_w > 0.0 { v.row("sum", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                small_sign(mut v, a, "kind", icon_at(f, "type_icon", "type_tone"))
-                if !end.is_empty() { line(mut v, "end", end, std.num.min(own, end_w - kind_w), T1, 14.0, SANS_SEMIBOLD) }
-            } } else if !end.is_empty() { line(mut v, "end", end, std.num.min(own, end_w), T1, 14.0, SANS_SEMIBOLD) }
-            if !end_under.is_empty() { line(mut v, "under", end_under, std.num.min(own_under, end_w), PAGE_MUTED, 12.0) }
-        } }
-        if goes && !goes_away { icon(mut v, a, "go", "caret-right", 12.0, EDGE) }
-    }, .None, menu)
-}
-/// The picture of a row fills a square, with the top or the middle of it. Until it is here there is an icon. A sign can be on its corner.
-fn row_thumb(a: App, mut v: ui.View<Msg>, url: str, f: std.json.Value) {
-    v.stack("thumb", ui.Box { w: px(THUMB), h: px(THUMB) }) { mut v =>
-        let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(PAGE_FILL)), clip_children: true })
-        if a.pictures.find({ x => x.url == "$url$SMALL" }) is .Some(x) && !x.image.is_none() && x.w > 0.0 && x.h > 0.0 {
-            let k = std.num.max(THUMB / x.w, THUMB / x.h)
-            v.row("in", ui.Box { style: st, w: px(THUMB), h: px(THUMB), justify: .Center }) { mut v => v.image("i", ui.Size { w: (x.w * k).ceil(), h: (x.h * k).ceil() }, x.image) }
-        } else { v.row("in", ui.Box { style: st, w: px(THUMB), h: px(THUMB), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "file-text", 16.0) } }
-        if text_at(f, "badge_icon").is_empty() { return }
-        // The dark ring around it keeps it apart from any picture.
-        let ring = v.style(ui.Style { radius: SIGN / 2.0 + 3.0, bg: .Some(tone(BG)) })
-        put(mut v, "sign", Rect { x: THUMB - SIGN - 2.0, y: THUMB - SIGN - 2.0, w: SIGN + 6.0, h: SIGN + 6.0 }, ring) { mut v => v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => small_sign(mut v, a, "i", icon_at(f, "badge_icon", "badge_tone")) } }
-    }
-}
-/// What a right click on a `PressRow` offers.
-fn row_choices(f: std.json.Value, key: u64, mut out: Vec<Choice>) {
-    let (id, gone, label) = (text_at(f, "id"), text_at(f, "destructive_id"), text_at(f, "destructive_label"))
-    if gone.is_empty() { return }
-    out.push(act("Open", .TreeEvent { key, kind: "Press", id }))
-    out.push(risky(if label.is_empty() { "Remove" } else { label }, .TreeEvent { key, kind: "Press", id: gone }))
-}
-
-const SPLIT_BAR_H: f32 = 28.0
+const SPLIT_BAR_H: f32 = 32.0
 /// How wide each part of a bar of `room` is. They fill it also when the percentages don't add up to 100.
 pub fn bar_widths(parts: Vec<i64>, room: f32) -> Vec<f32> {
     let sum: i64 = 0
@@ -462,7 +442,7 @@ pub fn bar_widths(parts: Vec<i64>, room: f32) -> Vec<f32> {
     out
 }
 /// The colour of a part, which is blue without a tone.
-fn part_ink(x: std.json.Value) -> u32 { vivid(if text_at(x, "tone").is_empty() { "Accent" } else { text_at(x, "tone") }, PAGE_MUTED) }
+fn part_ink(x: std.json.Value) -> u32 { vivid(if text_at(x, "tone").is_empty() { "Accent" } else { text_at(x, "tone") }, MUTED) }
 fn split_parts(f: std.json.Value) -> Vec<(str, i64, u32)> { [x.clone() for x in each(f, "parts", |x| (text_at(x, "label"), number_at(x, "percent") ?? 0, part_ink(x))) if x.1 > 0] }
 fn split_bar_said(f: std.json.Value) -> str { std.text.join(["${x.0} ${x.1}%" for x in split_parts(f)], " · ") }
 /// One bar in the colours of its parts, and under it what they are.
@@ -471,15 +451,15 @@ fn split_bar(mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
     if parts.is_empty() { return }
     let widths = bar_widths([x.1 for x in parts], room)
     v.col("bar", ui.Box { w: px(room), h: .Hug, gap: 8.0 }) { mut v =>
-        let round = v.style(ui.Style { radius: 8.0, clip_children: true })
+        let round = v.style(ui.Style { radius: 6.0, clip_children: true })
         v.row("parts", ui.Box { style: round, w: px(room), h: px(SPLIT_BAR_H) }) { mut v =>
             for i in 0..parts.len() {
                 let label = "${parts[i].1}%"
                 let fill = v.style(ui.Style { bg: .Some(tone(parts[i].2)) })
-                v.row_ix(i, ui.Box { style: fill, w: px(widths[i]), h: .Fill, align: .Center, justify: .Center }) { mut v => if text_w(mut v, label, 12.0, SANS_SEMIBOLD) + 12.0 <= widths[i] { say(mut v, "t", label, WHITE, 12.0, SANS_SEMIBOLD) } }
+                v.row_ix(i, ui.Box { style: fill, w: px(widths[i]), h: .Fill, align: .Center, justify: .Center }) { mut v => if text_w(mut v, label, 12.0, SANS_SEMIBOLD) + 12.0 <= widths[i] { say(mut v, "t", label, BG, 12.0, SANS_SEMIBOLD) } }
             }
         }
-        tree_prose(mut v, "sum", split_bar_said(f), room, 12.0, SANS, PAGE_MUTED)
+        tree_prose(mut v, "sum", split_bar_said(f), room, 12.0, SANS, MUTED)
     }
 }
 
@@ -497,7 +477,7 @@ fn drop_zone(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32
     let busy = if !x.paths.is_empty() { UPLOADING } else if !x.picking && a.is_waiting(key, "File", id) { WORKING } else { "" }
     let hint = if is_not_off(f, "multiple") { "Click to choose files" } else { "Click to choose a file" }
     v.col("drop", ui.Box { w: px(room), h: .Hug, gap: 6.0 }) { mut v =>
-        let look = ui.Style { radius: DROP_ROUND, bg: .Some(tone(0x0e0e10)), hover_bg: .Some(tone(PAGE_FILL)) }
+        let look = ui.Style { radius: DROP_ROUND, bg: .Some(tone(0x0e0e10)), hover_bg: .Some(tone(FIELD)) }
         press(mut v, "card", if busy.is_empty() { "$label, $hint" } else { busy.clone() }, look, ui.Box { w: px(room), h: px(DROP_H), align: .Center, justify: .Center }, false, if busy.is_empty() && !x.picking { .Some(.TreeFiles { key, id: id.clone() }) } else { .None }) { mut v =>
             v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.canvas_static("dashes", ui.Size { w: room, h: DROP_H }) { mut c => dashes(mut c, room, DROP_H) }
@@ -505,7 +485,7 @@ fn drop_zone(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32
                     icon(mut v, a, "i", "tray", 16.0)
                     let words = if busy.is_empty() { label.clone() } else { busy.clone() }
                     line(mut v, "t", words, std.num.min(text_w(mut v, words, 14.0, SANS_MEDIUM), std.num.max(room - 32.0, 20.0)), T1, 14.0, SANS_MEDIUM)
-                    if busy.is_empty() { line(mut v, "how", hint, std.num.min(text_w(mut v, hint, 12.0), std.num.max(room - 32.0, 20.0)), PAGE_MUTED, 12.0) }
+                    if busy.is_empty() { line(mut v, "how", hint, std.num.min(text_w(mut v, hint, 12.0), std.num.max(room - 32.0, 20.0)), MUTED, 12.0) }
                 }
             }
         }
@@ -522,16 +502,17 @@ fn dashes(mut c: ui.canvas.Ctx, w: f32, h: f32) {
 }
 
 fn has_action(f: std.json.Value) -> bool { !text_at(f, "action_id").is_empty() && !text_at(f, "action_label").is_empty() }
-fn banner_words_w(mut v: ui.View<Msg>, f: std.json.Value, room: f32) -> f32 { std.num.max(room - 28.0 - (if has_action(f) { button_w(mut v, text_at(f, "action_label")) + PRESS_GAP } else { 0.0 }), 20.0) }
+fn banner_words_w(mut v: ui.View<Msg>, f: std.json.Value, room: f32) -> f32 { std.num.max(room - 28.0 - (if has_action(f) { knob_w(mut v, banner_knob(f)) + 12.0 } else { 0.0 }), 20.0) }
+fn banner_knob(f: std.json.Value) -> Knob { Knob { label: text_at(f, "action_label") } }
 /// A message across the page, with one thing to do about it.
 fn tree_banner(a: App, mut v: ui.View<Msg>, key: u64, f: std.json.Value, room: f32) {
-    let (id, label, name) = (text_at(f, "action_id"), text_at(f, "action_label"), text_at(f, "tone"))
+    let (id, name) = (text_at(f, "action_id"), text_at(f, "tone"))
     let rgb = vivid(name, WHITE)
     let is_plain = rgb == WHITE || name == "Muted"
-    let look = v.style(ui.Style { radius: 10.0, bg: .Some(if is_plain { tone(PAGE_FILL) } else { mix(rgb, 0.16, PAGE_FILL) }), border_w: 1.0, border: .Some(mix(rgb, if is_plain { 0.08 } else { 0.4 }, PAGE_FILL)) })
+    let look = v.style(ui.Style { radius: CONTROL_ROUND, squircle: true, bg: .Some(if is_plain { tone(FIELD) } else { mix(rgb, 0.12) }) })
     let (acts, words) = (has_action(f), banner_words_w(mut v, f, room))
-    v.row("banner", ui.Box { style: look, w: px(room), h: .Hug, min_h: 44.0, gap: PRESS_GAP, align: .Center, pad: ui.Insets { left: 14.0, top: 7.0, right: if acts { 7.0 } else { 14.0 }, bottom: 7.0 } }) { mut v =>
+    v.row("banner", ui.Box { style: look, w: px(room), h: .Hug, min_h: 44.0, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: 7.0, right: if acts { 7.0 } else { 14.0 }, bottom: 7.0 } }) { mut v =>
         v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => tree_prose(mut v, "t", text_at(f, "text"), words) }
-        if acts { if a.is_waiting(key, "Press", id) { dim_button(mut v, "b", label) } else { button(mut v, "b", label, .Plain, .TreeEvent { key, kind: "Press", id }) } }
+        if acts { tree_knob(a, mut v, "b", banner_knob(f), if a.is_waiting(key, "Press", id) { .None } else { .Some(.TreeEvent { key, kind: "Press", id }) }) }
     }
 }

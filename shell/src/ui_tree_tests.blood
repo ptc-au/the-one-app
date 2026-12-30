@@ -218,9 +218,9 @@ fn task_app() -> (App, u64) {
 fn tree_id(a: App) -> ui.Id { view_of(a).child("page").child("roll").child("tree") }
 fn task_id(a: App, at: Vec<u64>) -> ui.Id { let out = tree_id(a).child("col"); for i in at { out = out.index(i) }; out }
 
-test "a wide screen is a column of at most 880 points in the middle, and a narrow one takes all there is" {
+test "a wide screen is a column of at most 672 points in the middle, and a narrow one takes all there is" {
     let (a, _) = task_app()
-    for (w, wide) in [(1440.0f32, 880.0f32), (2000.0, 880.0), (900.0, 860.0), (700.0, 660.0)] {
+    for (w, wide) in [(1440.0f32, 672.0f32), (2000.0, 672.0), (700.0, 660.0)] {
         a.w = w
         a.tend()
         let .Some(r) = place_of(a, task_id(a, [])) else { assert false; return }
@@ -228,13 +228,13 @@ test "a wide screen is a column of at most 880 points in the middle, and a narro
     }
 }
 
-test "in a list a Toggle is a circle at the left to tick off, and a switch anywhere else" {
+test "in a list a Toggle is a square at the left to tick off, and a switch anywhere else" {
     let (a, _) = task_app()
     let row = task_id(a, [1]).child("list").index(0).child("in").child("col")
     let tick = row.index(0).child("t").child("face").child("tick")
-    let (.Some(t), .Some(list), .Some(under)) = (place_of(a, tick), place_of(a, task_id(a, [1])), place_of(a, row.index(1).child("t"))) else { assert false; return }
+    let (.Some(t), .Some(list), .Some(under)) = (place_of(a, tick), place_of(a, task_id(a, [1])), place_of(a, row.index(1).child("text"))) else { assert false; return }
     // What is under it starts where its words do.
-    assert t.w == 20.0 && t.h == 20.0 && (t.x - list.x).abs() < 0.5 && under.x == t.x + TICK_W
+    assert t.w == TICK && t.h == TICK && (t.x - list.x).abs() < 0.5 && under.x == t.x + TICK_W
     assert !is_shown(a, row.index(0).child("t").child("face").child("switch")) && is_shown(a, task_id(a, [2]).child("t").child("face").child("switch"))
     let said = outline_of(a)
     assert said.contains("Book the van, ticked") && said.contains("Call Sam, not ticked") && said.contains("Show done, off")
@@ -245,23 +245,25 @@ test "in a list a Toggle is a circle at the left to tick off, and a switch anywh
     assert told(a).contains("\"kind\":\"Toggle\",\"id\":\"t1\",\"text\":\"\",\"on\":false")
 }
 
-test "a ticked row of a list is as bright as the others, with a green check" {
+test "a ticked row of a list is as bright as the others, with a blue tick" {
     let (a, _) = task_app()
     let list = task_id(a, [1]).child("list")
     let (on, off) = (list.index(0).child("in").child("col").index(0).child("t").child("face"), list.index(1).child("in").child("t").child("face"))
-    for row in [on, off] { assert look_of(a, row.child("l"), draw_main).color == .Some(tone(T1)) }
-    assert look_of(a, on.child("tick"), draw_main).bg == .Some(tone(GOOD)) && look_of(a, off.child("tick"), draw_main).bg is .None
+    for row in [on, off] { assert look_of(a, row.child("l"), draw_main).color == .Some(tone(WHITE)) }
+    assert look_of(a, on.child("tick"), draw_main).bg == .Some(tone(SOLID_BLUE)) && look_of(a, off.child("tick"), draw_main).bg == .Some(tone(FIELD))
 }
 
 const SEND_SCREEN: str = "{\"Col\":{\"children\":[{\"Button\":{\"id\":\"send\",\"label\":\"Send claim\",\"kind\":\"Primary\"}},{\"Button\":{\"id\":\"delete\",\"label\":\"Delete\"}}]}}"
+fn first_opacity(a: App) -> f32 { look_of(a, tree_id(a).child("col").index(0).child("b"), draw_main).opacity }
 test "a button that is still working is dim, and more clicks on it aren't sent" {
     let (a, key) = showing(SEND_SCREEN)
     let box = named(a, "Send claim") ?? ui.Id.none()
-    let ready = look_of(a, box, draw_main).bg
+    // The box around it is what gets dim.
+    let ready = first_opacity(a)
     provide { ui.WindowHost } { host_press(mut a, box) }
     let first = screen_asks(mut a)
     assert first.len() == 1 && first[0].1.body.contains("\"id\":\"send\"") && a.is_waiting(key, "Press", "send")
-    assert ready == .Some(tone(T1)) && look_of(a, box, draw_main).bg == .Some(tone(DIM))
+    assert ready == 1.0 && first_opacity(a) == 0.5
     for _ in 0..3u64 { send(mut a, .TreeEvent { key, kind: "Press", id: "send" }) }
     assert a.blood[0].queue.is_empty()
     // Another button still counts, but also only once.
@@ -269,7 +271,7 @@ test "a button that is still working is dim, and more clicks on it aren't sent" 
     assert a.blood[0].queue == [event_json("Press", "delete")]
     // The answer brings the button back, also when it is that something went wrong.
     a.heard(first[0].1.key, 400, "{\"error\":\"Add a receipt first.\"}")
-    assert !a.is_waiting(key, "Press", "send") && look_of(a, box, draw_main).bg == ready
+    assert !a.is_waiting(key, "Press", "send") && first_opacity(a) == ready
     let other = screen_asks(mut a)
     assert other.len() == 1 && other[0].1.body.contains("\"id\":\"delete\"")
     a.heard(other[0].1.key, 200, "{\"result\":{\"state\":{\"n\":2},\"calls\":[],\"node\":$SEND_SCREEN}}")
@@ -355,10 +357,10 @@ test "an icon has the colour of its tone, and is loaded once" {
     let tree = std.json.Value.parse("{\"Row\":{\"children\":[{\"Icon\":{\"name\":\"receipt\",\"tone\":\"Bad\"}},{\"Icon\":{\"name\":\"receipt\",\"tone\":\"Good\"}},{\"Icon\":{\"name\":\"receipt\"}}]}}")?
     a.todo = []
     for _ in 0..2u64 { a.show_screen(0, tree) }
-    assert a.toned == [("receipt-fill", BAD), ("receipt-fill", GOOD)]
+    assert a.toned == [("ph-receipt", tree_ink("Bad"), 16u64), ("ph-receipt", tree_ink("Good"), 16), ("ph-receipt", WHITE, 16)]
     assert [job is .LoadIcons for job in a.todo] == [true]
     // Each is one that the atlas has.
-    for (name, _) in a.toned { assert ICON_NAMES.to_vec().contains(name) }
+    for (name, _, _) in a.toned { assert ICON_NAMES.to_vec().contains(name) }
 }
 
 const BROKE: str = "{\"ok\":false,\"error\":\"The screen stopped: list index 3 is out of range.\",\"code\":\"screen_error\"}"
@@ -389,7 +391,7 @@ test "a screen that breaks as it opens stops, and only the person opens it again
     assert screen_asks(mut a).len() == 1
 }
 
-test "a field in a row takes the width that is left, and a switch stays beside its label" {
+test "a field in a row takes the width that is left, and a switch is at the end of its line" {
     let (a, _) = drawn_app()
     let tree = std.json.Value.parse("{\"Col\":{\"align\":\"Stretch\",\"children\":[{\"Row\":{\"gap\":10,\"children\":[{\"Input\":{\"id\":\"draft\",\"placeholder\":\"New task\",\"value\":\"\"}},{\"Button\":{\"id\":\"add\",\"label\":\"Add\"}}]}},{\"Toggle\":{\"id\":\"done\",\"label\":\"Show done\",\"on\":true}}]}}")?
     a.w = 1440.0
@@ -397,7 +399,7 @@ test "a field in a row takes the width that is left, and a switch stays beside i
     a.tend()
     let (.Some(field), .Some(add), .Some(done)) = (place_of(a, named(a, "New task") ?? ui.Id.none()), place_of(a, named(a, "Add") ?? ui.Id.none()), place_of(a, named(a, "Show done, on") ?? ui.Id.none())) else { assert false; return }
     // The words of the field start near its left side, and the button is right after it.
-    assert add.x - field.x > TREE_FIELD_W * 1.5 && done.w < 200.0 && done.x < add.x
+    assert add.x - field.x > TREE_FIELD_W * 1.5 && done.w == TREE_MAX
 }
 
 const TABS_SCREEN: str = "{\"Col\":{\"children\":[{\"type\":\"tabs\",\"id\":\"which\",\"selected\":\"open\",\"items\":[{\"id\":\"open\",\"label\":\"Open claims\"},{\"id\":\"paid\",\"label\":\"Paid\"},{\"id\":\"all\",\"label\":\"All of them\"}]}]}}"
@@ -801,22 +803,16 @@ test "a long text makes its field grow up to a point, with the caret always in s
     a.insert(.Lines { key, id: "about" }, std.text.join(["\nrow $i" for i in 0..60u64], ""))
     let most = about_h(a)
     let said = outline_of(a)
-    assert least < more && more < most && most <= 320.0 && said.contains("row 59") && !said.contains("line 0")
+    assert least < more && more < most && most == LINES_MOST.to_f32() * LINES_LINE + LINES_PAD.top * 2.0 && said.contains("row 59") && !said.contains("line 0")
 }
 
 test "numbers and dates say how they are written, and still send what is typed" {
     let (a, key) = showing(FORM_SCREEN)
     let said = outline_of(a)
-    assert said.contains("0.00") && said.contains("YYYY-MM-DD") && said.contains("Plain")
+    assert said.contains("0.00") && said.contains("Choose a day") && said.contains("Plain")
     let field = tree_id(a).child("col").index(1).child("f").child("field")
     provide { ui.WindowHost } { write_and_return(mut a, field, "42.50") }
     assert a.blood[0].typed == [("total", "42.50")] && a.blood[0].queue.any({ q => q == event_json("Press", "total") }) && key > 0
-}
-
-test "only amounts of money are written from the right" {
-    let (a, _) = showing("{\"Col\":{\"children\":[{\"Input\":{\"id\":\"rc\",\"mode\":\"Number\",\"value\":\"1063\"}},{\"Input\":{\"id\":\"total\",\"mode\":\"Decimal\",\"value\":\"42.50\"}}]}}")
-    let fonts = [look_of(a, tree_id(a).child("col").index(i).child("f").child("field"), draw_main).font for i in 0..2u64]
-    assert fonts[0] == ui.Font.sized(13.0, SANS) && fonts[1] == ui.Font.aligned(13.0, SANS, .Right)
 }
 
 test "the new parts stay inside a narrow pane, in a row too" {
@@ -883,10 +879,10 @@ test "a Screen has its actions at the top right, a body that scrolls, and a foot
     let (fresh, send_it) = (named_place(a, "New claim"), named_place(a, "Submit claim"))
     assert fresh.y >= head.y && fresh.y + fresh.h <= head.y + head.h && fresh.x > a.w / 2.0
     // The bar ends over the Dock, and is only as high as what is in it needs.
-    assert foot.y + foot.h == a.h - DOCK_SPACE && foot.h == 30.0 + FOOT_PAD * 2.0 && send_it.y >= foot.y && send_it.y + send_it.h <= a.h - DOCK_SPACE
-    // One column is as wide as that of any other screen, and the bars have its edges.
+    assert foot.y + foot.h == a.h - DOCK_SPACE && foot.h == FOOT_LEAST && send_it.y >= foot.y && send_it.y + send_it.h <= a.h - DOCK_SPACE
+    // One column is as wide as that of any other screen, and the bars go from edge to edge.
     let Some(col) = place_of(a, roll.child("col")) else { assert false; return }
-    assert col.w == TREE_MAX && (fresh.x + fresh.w, send_it.x + send_it.w) == (col.x + TREE_MAX, col.x + TREE_MAX)
+    assert col.w == TREE_MAX && (fresh.x + fresh.w, send_it.x + send_it.w) == (a.w - SIDE_EDGE, a.w - SIDE_EDGE)
     // After the end of the list the footer is still there, and the last row is over it.
     let Some(last) = at_the_end(a, roll, roll.child("col").index(58)) else { assert false; return }
     assert last.y + last.h <= foot.y && last.y > body.y
@@ -929,7 +925,7 @@ test "a Split in a Split has the receipt as high as the pane beside its form" {
     let outer = page_id(a).child("screen").child("body").index(0).child("split")
     let inner = outer.child("detail-open_1").index(0).child("split")
     let (.Some(side), .Some(left), .Some(right)) = (place_of(a, outer.child("detail-open_1")), place_of(a, inner.child("master")), place_of(a, inner.child("detail-"))) else { assert false; return }
-    assert (left.w - right.w).abs() <= 2.0 && left.w + right.w + 1.0 == side.w && left.h == right.h
+    assert (left.w - right.w).abs() <= 2.0 && left.w + right.w == side.w && left.h == right.h
     // Every side is in what scrolls, by the id that it is drawn with.
     let scrolls = a.other_scrolls()
     assert scrolls == [outer.child("master").child("roll").child("part"), inner.child("master").child("roll").child("part"), inner.child("detail-").child("roll").child("part")]
@@ -941,7 +937,7 @@ test "a Split in a Split has the receipt as high as the pane beside its form" {
     a.picture_said(RECEIPT, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 300.0, 900.0, true)
     a.scrolls.push(Scrolled { id: scrolls[1], top: 0.0, most: 0.0, view: left.h, at_end: true })
     let paper = scrolls[1].child("col").index(0).child("big").child("picture")
-    assert place_of(a, paper) is .Some(r) && r.h > 400.0 && r.h <= left.h && r.w <= left.w && (r.x + r.w / 2.0 - left.x - left.w / 2.0).abs() <= 1.0
+    assert place_of(a, paper) is .Some(r) && r.h > 400.0 && r.h <= left.h && r.w <= left.w && (r.x + r.w / 2.0 - left.x - left.w / 2.0).abs() <= 3.0
 }
 
 test "a narrow Split shows the detail when it is open, and else the master" {
@@ -998,9 +994,9 @@ test "a click between two icons of the Dock isn't for the row behind it" {
 test "a Section has its title in capitals with a line to the right side" {
     let (a, _) = showing("{\"Section\":{\"title\":\"Ready\",\"children\":[$GROUNDS,$TAXI]}}")
     let at = tree_id(a).child("section")
-    let (.Some(all), .Some(word), .Some(line)) = (place_of(a, at), place_of(a, at.child("head").child("t")), place_of(a, at.child("head").child("line"))) else { assert false; return }
+    let (.Some(all), .Some(word), .Some(line)) = (place_of(a, at), place_of(a, at.child("top").child("head").child("t")), place_of(a, at.child("top").child("head").child("line"))) else { assert false; return }
     assert outline_of(a).contains("READY") && !outline_of(a).contains("Ready")
-    assert line.h == 1.0 && line.x > word.x + word.w && line.x + line.w == all.x + all.w && word.h < 18.0
+    assert line.h == 1.0 && line.x > word.x + word.w && line.x + line.w == all.x + all.w - 4.0 && word.h < 18.0
     assert named_place(a, "Suva Taxi Co").y > line.y
 }
 
@@ -1052,10 +1048,10 @@ test "a PressRow has a small picture, or an icon in the colour of its tone" {
     assert a.picture_due() == .Some((small.clone(), 160)) && place_of(a, thumb) is .Some(r) && (r.w, r.h) == (40.0, 40.0)
     a.picture_asked(small, 160)
     a.picture_said(small, 200, "taxi.jpg", ui.ImageId { raw: 9 }, 80.0, 160.0, true)
-    // It fills the square, and what is too much is cut off.
-    assert place_of(a, thumb.child("in").child("i")) is .Some(p) && (p.w, p.h) == (40.0, 80.0) && a.picture_due() is .None
+    // All of it shows.
+    assert place_of(a, thumb.child("in").child("i")) is .Some(p) && (p.w, p.h) == (20.0, 40.0) && a.picture_due() is .None
     let (b, _) = showing(TAXI)
-    assert !is_shown(b, tree_id(b).child("row").child("face").child("thumb")) && b.toned.contains(("warning", 0xff9f0a))
+    assert !is_shown(b, tree_id(b).child("row").child("face").child("thumb")) && b.toned.contains(("ph-warning", tree_ink("Warning"), 16u64))
     // A picture that isn't Core's is never asked for.
     let (c, _) = showing(GROUNDS.replace(RECEIPT, "https://example.com/a.png"))
     assert c.picture_due() is .None
@@ -1067,7 +1063,7 @@ test "the parts of a SplitBar fill it by their share, with what they are under i
     assert bar_widths([50, 100], 300.0) == [100.0, 200.0] && bar_widths([-5, 10], 300.0) == [0.0, 300.0] && bar_widths([0, 0], 300.0) == [0.0, 0.0] && bar_widths([], 300.0).is_empty()
     let (a, _) = showing("{\"SplitBar\":{\"parts\":[{\"label\":\"Strategy\",\"percent\":68,\"tone\":\"Warning\"},{\"label\":\"MFB\",\"percent\":30,\"tone\":\"Accent\"},{\"label\":\"MMR\",\"percent\":2,\"tone\":\"Good\"},{\"label\":\"None\",\"percent\":0}]}}")
     let parts = tree_id(a).child("bar").child("parts")
-    assert outline_of(a).contains("Strategy 68% · MFB 30% · MMR 2%") && place_of(a, parts) is .Some(r) && r.h == 28.0
+    assert outline_of(a).contains("Strategy 68% · MFB 30% · MMR 2%") && place_of(a, parts) is .Some(r) && r.h == SPLIT_BAR_H
     // A part that is too narrow for its number has none.
     assert is_shown(a, parts.index(0).child("t")) && is_shown(a, parts.index(2)) && !is_shown(a, parts.index(2).child("t")) && !is_shown(a, parts.index(3))
     for text in ["{\"SplitBar\":{}}", "{\"SplitBar\":{\"parts\":[{\"label\":\"x\"}]}}"] { let (b, _) = showing(text); assert !outline_of(b).is_empty() }

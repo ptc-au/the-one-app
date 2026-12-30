@@ -116,6 +116,9 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if d.can_pick() { out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true })) }
         }
         .TreeRow => if a.blood_ix(m.tab) is .Some(i) && node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "PressRow", m.about) is .Some(f) { row_choices(f, m.tab, mut out) }
+        .TreeItems => item_choices(std.json.Value.parse(m.about) ?? std.json.Value.Null, m.tab, mut out)
+        // It has its own card.
+        .Day => ()
         .Select => if a.blood_ix(m.tab) is .Some(i) && node_with(a.blood[i].shown_tree() ?? std.json.Value.Null, "Select", m.about) is .Some(f) { select_rows(f, a.shown_value(m.tab, f), a.menu_query.trim(), m, mut out) }
         .GroupPeople => {
             let all = a.outside_group(m.about)
@@ -321,6 +324,7 @@ pub fn menu_field() -> ui.Id { ui.key("root").child("menu").child("at").child("c
 pub fn menu_list() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("list").child("rows") }
 
 fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
+    if m.kind == .Day { draw_days(a, mut v, m); return }
     let .Some(p) = a.areas[a.at].pane(m.group) else { return }
     let rows = menu_rows(a, m, p)
     let r = a.rect_of(m.group)

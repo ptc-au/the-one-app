@@ -1,0 +1,46 @@
+/// The parts of the look of an app that carry something to do: menus, days, ticks and bars.
+namespace one.shell
+
+const MENU: str = "{\"Menu\":{\"label\":\"Claim options\",\"items\":[{\"id\":\"mail\",\"label\":\"Open in Mail\"},{\"label\":\"See the policy\",\"url\":\"https://example.com/policy\"},{\"id\":\"again\",\"label\":\"Start again\",\"destructive\":true}]}}"
+test "the three dots open the items of a Menu, of which one is a press and one opens a page" {
+    let (a, key) = showing(MENU)
+    provide { ui.WindowHost } { press_named(mut a, "Claim options") }
+    assert a.menu_choices().any({ x => x.label == "Start again" && x.bad }) && !a.menu_choices().any({ x => x.label == "See the policy" && x.bad })
+    provide { ui.WindowHost } { press_named(mut a, "Start again") }
+    assert a.menu is .None && a.is_waiting(key, "Press", "again")
+    provide { ui.WindowHost } { press_named(mut a, "Claim options"); press_named(mut a, "See the policy") }
+    assert a.menu is .None && a.todo.any({ x => x is .OpenOutside { url } && url == "https://example.com/policy" })
+}
+
+test "days are counted right" {
+    assert day_in("2024-02-29") == .Some((2024, 2, 29)) && day_in("2025-02-29") is .None && day_in("20 Dec") is .None
+    // December 2025 and September 2025 start on a Monday, and February 2026 on a Sunday.
+    assert [first_weekday(2025, 12), first_weekday(2025, 9), first_weekday(2026, 2), first_weekday(2024, 2)] == [0, 0, 6, 3]
+    assert [day_of(0), day_of(11016), day_of(20442), day_of(20453)] == ["1970-01-01", "2000-02-29", "2025-12-20", "2025-12-31"]
+}
+
+test "a date is said in words, and a press on a day of its month sends it as it is kept" {
+    let (a, key) = showing("{\"Input\":{\"id\":\"when\",\"mode\":\"Date\",\"value\":\"2025-12-20\"}}")
+    let said = outline_of(a)
+    assert said.contains("Dec 20, 2025") && !said.contains("2025-12-20")
+    provide { ui.WindowHost } { press_named(mut a, "Dec 20, 2025") }
+    assert outline_of(a).contains("December 2025")
+    provide { ui.WindowHost } { press_named(mut a, "Next month"); press_named(mut a, "5 January 2026") }
+    assert a.menu is .None && screen_asks(mut a).any({ x => x.1.body.contains("2026-01-05") }) && outline_of(a).contains("Jan 5, 2026") && key > 0
+}
+
+test "Radios and a Check say what is on, and tell the app which one was picked" {
+    let (a, key) = showing("{\"Col\":{\"children\":[{\"Radios\":{\"id\":\"pay\",\"selected\":\"me\",\"items\":[{\"id\":\"me\",\"label\":\"Pay me back\"},{\"id\":\"them\",\"label\":\"Pay the supplier\"}]}},{\"Toggle\":{\"id\":\"s\",\"label\":\"Strategy\",\"look\":\"Check\"}}]}}")
+    let said = outline_of(a)
+    assert said.contains("Pay me back, ticked") && said.contains("Pay the supplier, not ticked") && said.contains("Strategy, not ticked")
+    provide { ui.WindowHost } { press_named(mut a, "Pay the supplier, not ticked") }
+    assert screen_asks(mut a)[0].1.body.contains("\"id\":\"them\"") && key > 0
+}
+
+test "a bare footer comes after what is in the page, and any other one stays at the end" {
+    for bare in [true, false] {
+        let (a, _) = showing("{\"Screen\":{\"title\":\"Send\",\"body\":[$TAXI],\"footer\":[$SEND],\"bare_footer\":$bare}}")
+        let (row, button) = (named_place(a, "Suva Taxi Co"), named_place(a, "Send claim"))
+        assert is_shown(a, page_id(a).child("screen").child("foot")) != bare && (button.y - foot_of(row) < 40.0) == bare
+    }
+}
