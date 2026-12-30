@@ -68,8 +68,8 @@ priv fn node_json(n: UiNode) -> str {
         .Labelled { label, children, last } => "{\"Labelled\":{\"label\":${word(label)},\"children\":${nodes_json(children)},\"last\":$last}}",
         .DropZone { id, label, accept, multiple, children } =>
             "{\"DropZone\":{\"id\":${word(id)},\"label\":${word(label)},\"accept\":${word(accept)},\"multiple\":$multiple,\"children\":${nodes_json(children)}}}",
-        .Screen { title, header_actions, body, footer, bare_footer } =>
-            "{\"Screen\":{\"title\":${word(title)},\"header_actions\":${nodes_json(header_actions)},\"body\":${nodes_json(body)},\"footer\":${nodes_json(footer)},\"bare_footer\":$bare_footer}}",
+        .Screen { title, header_actions, body, footer, bare_footer, keeps_typed } =>
+            "{\"Screen\":{\"title\":${word(title)},\"header_actions\":${nodes_json(header_actions)},\"body\":${nodes_json(body)},\"footer\":${nodes_json(footer)},\"bare_footer\":$bare_footer,\"keeps_typed\":$keeps_typed}}",
         .Split { master, detail, empty_text, open, ratio, master_footer, detail_title, detail_footer, detail_key, detail_actions, both, bare_footer } =>
             "{\"Split\":{\"master\":${nodes_json(master)},\"detail\":${nodes_json(detail)},\"empty_text\":${word(empty_text)},\"open\":$open,\"ratio\":$ratio,\"master_footer\":${nodes_json(master_footer)},\"detail_title\":${word(detail_title)},\"detail_footer\":${nodes_json(detail_footer)},\"detail_key\":${word(detail_key)},\"detail_actions\":${nodes_json(detail_actions)},\"both\":$both,\"bare_footer\":$bare_footer}}",
         _ => std.json.encode<UiNode>(n),

@@ -39,7 +39,7 @@ fn screen_parts(screen: std.json.Value, one: bool) -> Vec<str> {
 }
 /// What holds the footer that shows, and which of its lists that is.
 fn footer_of(tree: std.json.Value, one: bool) -> Option<(std.json.Value, str)> {
-    if one && first_split(tree) is .Some(x) { let list = if fills(x) || (flag_at(x, "both") && has_some(x, "detail_footer")) { "detail_footer" } else { "master_footer" }; if has_some(x, list) { return .Some((x, list)) } }
+    if one && first_split(tree) is .Some(x) { let list = if fills(x) || flag_at(x, "both") { "detail_footer" } else { "master_footer" }; if has_some(x, list) { return .Some((x, list)) } }
     match tree.get_first_view("Screen") { .Some(x) if has_some(x, "footer") => .Some((x.to_owned(), "footer")), _ => .None }
 }
 fn has_some(x: std.json.Value, list: str) -> bool { x.get_first_view(list) is .Some(rows) && rows.len() > 0 }
@@ -201,7 +201,8 @@ const PANE_GAP: f32 = 20.0
 /// Whether there is only room for one side of a `Split`.
 fn App.one_side(a: App) -> bool { a.w < WIDE }
 
-/// The sides that show, with their footers. `open` only says which that is when there is room for `one`.
+/// The sides that show, with their footers. `open` only says which that is when there is room for `one`. Of `both` under each other, the footer
+/// of the first would be in the middle of the page, so it's left out.
 fn split_sides(x: std.json.Value, one: bool) -> Vec<str> {
     if !one || flag_at(x, "both") { ["master", "master_footer", "detail_actions", "detail", "detail_footer"] } else if flag_at(x, "open") { ["detail_actions", "detail", "detail_footer"] } else { ["master", "master_footer"] }
 }
@@ -222,7 +223,7 @@ fn split_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, room: f
     if one || room < WIDE - SIDE * 2.0 {
         v.col("split", ui.Box { w: px(room), h: .Hug, gap: PAGE_GAP }) { mut v =>
             // With room for one side, its footer is at the end of the screen; see `footer_of`. What can be done there is in the bar.
-            for side in split_sides(x, one) { if !one || !(side.ends_with("_footer") || side == "detail_actions") { nodes_at(a, mut v, s, x, side, room, depth, mut left, false) } }
+            for side in split_sides(x, one) { if side == "master_footer" && flag_at(x, "both") { continue }; if !one || !(side.ends_with("_footer") || side == "detail_actions") { nodes_at(a, mut v, s, x, side, room, depth, mut left, false) } }
             if !hint.is_empty() { empty_pane(mut v, hint, room) }
         }
         return

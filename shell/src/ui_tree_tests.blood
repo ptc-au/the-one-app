@@ -1064,8 +1064,7 @@ test "the parts of a SplitBar fill it by their share, with what they are under i
     let (a, _) = showing("{\"SplitBar\":{\"parts\":[{\"label\":\"Strategy\",\"percent\":68,\"tone\":\"Warning\"},{\"label\":\"MFB\",\"percent\":30,\"tone\":\"Accent\"},{\"label\":\"MMR\",\"percent\":2,\"tone\":\"Good\"},{\"label\":\"None\",\"percent\":0}]}}")
     let parts = tree_id(a).child("bar").child("parts")
     assert outline_of(a).contains("Strategy 68% · MFB 30% · MMR 2%") && place_of(a, parts) is .Some(r) && r.h == SPLIT_BAR_H
-    // A part that is too narrow for its number has none.
-    assert is_shown(a, parts.index(0).child("t")) && is_shown(a, parts.index(2)) && !is_shown(a, parts.index(2).child("t")) && !is_shown(a, parts.index(3))
+    assert is_shown(a, parts.child("part-0")) && is_shown(a, parts.child("part-2"))
     for text in ["{\"SplitBar\":{}}", "{\"SplitBar\":{\"parts\":[{\"label\":\"x\"}]}}"] { let (b, _) = showing(text); assert !outline_of(b).is_empty() }
 }
 

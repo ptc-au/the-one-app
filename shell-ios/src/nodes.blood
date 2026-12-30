@@ -280,9 +280,10 @@ fn back_id(tree: std.json.Value, one: bool) -> Option<str> {
     if way_out(tree, one) is .Some(id) { return .Some(id) }
     if one && is_split_open(tree) { .Some("back") } else { .None }
 }
-/// Whether something was typed that would be lost. What someone searched for doesn't count.
+/// Whether something was typed that would be lost. What someone searched for doesn't count, and nor does what the app keeps by itself.
 fn Screen.is_unsaved(s: Screen) -> bool {
     let .Some(tree) = s.node else { return false }
+    if tree.get_first_view("Screen") is .Some(x) && flag_at(x, "keeps_typed") { return false }
     s.trouble.is_empty() && s.typed.any({ id => !s.typed_in(id).is_empty() && input_in(tree, id) is .Some(x) && !text_at(x, "placeholder").starts_with("Search") })
 }
 /// The button that Back presses, or `.None` when Back leaves the app. A second Back leaves an app that did nothing with the first one.
@@ -454,11 +455,13 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             let (pad, gap) = (points(x, "pad", 0.0), points(x, "gap", 8.0))
             let .Some(rows) = x.get_first_view("children") else { return }
             let inner = room - pad * 2.0
-            let chip_toggle = !listed
+            // A switch beside a field has a line of its own below it, as on every form of a phone.
+            let form_line = !listed && has_switch_by_field(rows)
+            let chip_toggle = !listed && !form_line
             let wants: Vec<(f32, bool)> = []
             for i in 0..rows.len() { if rows.at_view(i) is .Some(child) { wants.push((node_w(mut v, child, inner, chip_toggle), gives(child))) } else { wants.push((0.0, false)) } }
             let solid = [rows.at_view(i) is .Some(child) && ((is_short(opened(child).0) && wants[i].0 <= inner * 0.5) || (chip_toggle && opened(child).0 == "Toggle")) for i in 0..rows.len()]
-            let lines = row_lines(wants, inner, gap, solid)
+            let lines: Vec<Vec<u64>> = if form_line { [{ let one: Vec<u64> = [i]; one } for i in 0..rows.len()] } else { row_lines(wants, inner, gap, solid) }
             v.col("row", ui.Box { w: px(room), h: .Hug, gap, pad: ui.Insets.all(pad) }) { mut v =>
                 let spaced = false
                 for n in 0..lines.len() {
@@ -695,6 +698,18 @@ fn row_widths(wants: Vec<(f32, bool)>, room: f32, gap: f32) -> Vec<f32> {
     let share = free / std.num.max(wants.len(), 1).to_f32()
     for (w, _) in wants { if w > share { long += 1 } else { rest -= w } }
     [if w > share { std.num.max(rest / long.to_f32(), 24.0) } else { w } for (w, _) in wants]
+}
+
+/// Whether a row has a field, with its name above it or not, and a switch.
+fn has_switch_by_field(rows: std.json.Value) -> bool {
+    let (field, switch) = (false, false)
+    for i in 0..rows.len() {
+        let .Some(child) = rows.at_view(i) else { continue }
+        let (kind, x) = opened(child)
+        if kind == "Toggle" && text_at(x, "look") != "Check" { switch = true }
+        if kind == "Col" && node_where(child.to_owned(), "Input", .None) is .Some(_) { field = true }
+    }
+    field && switch
 }
 
 /// The parts of a row by the line they are on, which is one line unless a button would lose some of its label there, or one of the `solid`

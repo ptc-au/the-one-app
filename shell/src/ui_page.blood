@@ -66,7 +66,7 @@ fn side_all(f: std.json.Value, side: str) -> Vec<std.json.Value> {
     if side_is_bare(f, side) { out.push(bare_row(side_foot(f, side))) }
     out
 }
-fn side_is_bare(f: std.json.Value, side: str) -> bool { side != "master" && flag_at(f, "bare_footer") && !side_foot(f, side).is_empty() && !side_nodes(f, side).any({ x => is_frame(x) }) }
+fn side_is_bare(f: std.json.Value, side: str) -> bool { (side != "master" || flag_at(f, "both")) && flag_at(f, "bare_footer") && !side_foot(f, side).is_empty() && !side_nodes(f, side).any({ x => is_frame(x) }) }
 fn node_as(name: str, children: Vec<std.json.Value>) -> std.json.Value {
     let items = std.buf.new<std.json.Value>()
     for x in children { std.buf.push(mut items, x.clone()) }
@@ -454,9 +454,8 @@ fn split_bar(mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
         let round = v.style(ui.Style { radius: 6.0, clip_children: true })
         v.row("parts", ui.Box { style: round, w: px(room), h: px(SPLIT_BAR_H) }) { mut v =>
             for i in 0..parts.len() {
-                let label = "${parts[i].1}%"
                 let fill = v.style(ui.Style { bg: .Some(tone(parts[i].2)) })
-                v.row_ix(i, ui.Box { style: fill, w: px(widths[i]), h: .Fill, align: .Center, justify: .Center }) { mut v => if text_w(mut v, label, 12.0, SANS_SEMIBOLD) + 12.0 <= widths[i] { say(mut v, "t", label, BG, 12.0, SANS_SEMIBOLD) } }
+                v.rect("part-$i", ui.Box { style: fill, w: px(widths[i]), h: .Fill })
             }
         }
         tree_prose(mut v, "sum", split_bar_said(f), room, 12.0, SANS, MUTED)

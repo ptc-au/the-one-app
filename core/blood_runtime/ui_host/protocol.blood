@@ -56,8 +56,9 @@ pub enum UiNode {
     Divider,
     /// A whole page. The title, `header_actions` and `footer` stay in place while `body` scrolls. When `body` is a `Split` with both sides
     /// beside each other, the title and the actions are over its `master`. A `bare_footer` has no bar behind it: it floats at the end of a
-    /// phone, and on a computer it comes after what is in `body`.
-    Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [], bare_footer: bool = false },
+    /// phone, and on a computer it comes after what is in `body`. An app that saves what is typed, or asks about it, `keeps_typed`. Without
+    /// that a phone asks before Back loses it.
+    Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [], bare_footer: bool = false, keeps_typed: bool = false },
     /// Two panes beside each other. `ratio` is how much of the width `master` gets, in percent. Without a `detail` that pane shows
     /// `empty_text`. A narrow screen shows one pane at a time: `detail` when `open` is true, and `master` otherwise.
     /// `master_footer` and `detail_footer` stay in place below their pane while it scrolls, and `detail_title` is the heading of `detail`.
