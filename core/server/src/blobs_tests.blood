@@ -349,14 +349,14 @@ test "a screen has a file picker, and hears of each file that was uploaded" {
 
                 let opened = open_screen(owner, "kim/forms")
                 let node = raw_at(opened, "node", "")
-                assert node.contains("{\"FilePicker\":{\"id\":\"receipt\",\"label\":\"Add a receipt\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\"}}")
-                assert node.contains("{\"Select\":{\"id\":\"budget\",\"label\":\"\",\"value\":\"\",\"options\":[{\"value\":\"24\",\"label\":\"Camp\",\"group\":\"Events\"},{\"value\":\"30\",\"label\":\"Travel\",\"group\":\"\"}]}}")
+                assert node.contains("{\"FilePicker\":{\"id\":\"receipt\",\"label\":\"Add a receipt\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\",\"icon\":\"\",\"shape\":\"Rounded\"}}")
+                assert node.contains("{\"Select\":{\"id\":\"budget\",\"label\":\"\",\"value\":\"\",\"options\":[{\"value\":\"24\",\"label\":\"Camp\",\"group\":\"Events\"},{\"value\":\"30\",\"label\":\"Travel\",\"group\":\"\"}],\"placeholder\":\"\",\"icon\":\"\",\"is_wrong\":false}}")
                 assert node.contains("\"mode\":\"Decimal\"")
 
                 let blob = put_file(owner, "", "taxi.jpg", "image/jpeg", [1, 2, 3])
                 let url = text_or(blob.json, "url", "")
                 let added = screen_event(owner, "kim/forms", raw_at(opened, "state", ""), "{\"kind\":\"File\",\"id\":\"receipt\",\"text\":\"taxi.jpg\",\"on\":false,\"result\":${blob.text}}")
-                assert raw_at(added, "node", "").contains("{\"Image\":{\"url\":${quoted(url)},\"alt\":\"taxi.jpg\",\"height\":220}},{\"Link\":{\"label\":\"taxi.jpg, 3 bytes\",\"url\":${quoted(url)},\"kind\":\"Secondary\"}}")
+                assert raw_at(added, "node", "").contains("{\"Image\":{\"url\":${quoted(url)},\"alt\":\"taxi.jpg\",\"height\":220}},{\"Link\":{\"label\":\"taxi.jpg, 3 bytes\",\"url\":${quoted(url)},\"kind\":\"Secondary\",\"icon\":\"\",\"shape\":\"Rounded\"}}")
                 assert raw_at(screen_after(owner, "kim/forms", added, "Input", "budget", "24"), "node", "").contains("\"value\":\"24\",\"options\"")
             }
         }
