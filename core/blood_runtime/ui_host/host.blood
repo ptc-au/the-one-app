@@ -58,11 +58,11 @@ priv fn node_json(n: UiNode) -> str {
             }
             "{\"PressRow\":${std.json.encode<RowJson>(row)}}"
         },
-        .Text { text, size, tone } => "{\"Text\":{\"text\":${word(text)},\"size\":${std.json.encode<UiSize>(size)},\"tone\":${std.json.encode<UiTone>(tone)}}}",
+        .Text { text, size, tone, rolls } => "{\"Text\":{\"text\":${word(text)},\"size\":${std.json.encode<UiSize>(size)},\"tone\":${std.json.encode<UiTone>(tone)},\"rolls\":${word(rolls)}}}",
         .Col { children, gap, pad, align, page } => "{\"Col\":{\"children\":${nodes_json(children)},\"gap\":$gap,\"pad\":$pad,\"align\":${std.json.encode<UiAlign>(align)},\"page\":${word(page)}}}",
         .Row { children, gap, pad, align } => "{\"Row\":{\"children\":${nodes_json(children)},\"gap\":$gap,\"pad\":$pad,\"align\":${std.json.encode<UiAlign>(align)}}}",
         .List { children, look } => "{\"List\":{\"children\":${nodes_json(children)},\"look\":${std.json.encode<UiList>(look)}}}",
-        .Card { children } => "{\"Card\":{\"children\":${nodes_json(children)}}}",
+        .Card { children, id, label, selected } => "{\"Card\":{\"children\":${nodes_json(children)},\"id\":${word(id)},\"label\":${word(label)},\"selected\":$selected}}",
         .Strip { children } => "{\"Strip\":{\"children\":${nodes_json(children)}}}",
         .Section { title, children, is_plain } => "{\"Section\":{\"title\":${word(title)},\"children\":${nodes_json(children)},\"is_plain\":$is_plain}}",
         .Labelled { label, children, last } => "{\"Labelled\":{\"label\":${word(label)},\"children\":${nodes_json(children)},\"last\":$last}}",

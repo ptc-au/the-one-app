@@ -8,6 +8,7 @@ Package {
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.tokens" }
+        Dep { name: "motion" }
         Dep { name: "ui.desktop", allow_ffi: true }
         Dep { name: "ui.terminal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -37,7 +37,10 @@ const SMALL_ICON: f32 = 12.75
 const LABEL_PT: f32 = 15.0
 
 /// A symbol as an app names it. Home has its own for some; see `app_symbol`.
-fn node_symbol(name: str) -> str { if name == "receipt" { "doc.plaintext" } else { name.clone() } }
+fn node_symbol(name: str) -> str {
+    for (start, icon) in APP_ICONS { if name == start || (name.starts_with("$start.") && !name.ends_with(".fill")) { return icon.clone() } }
+    name.clone()
+}
 /// Such a symbol in a square of `side`.
 fn sign(mut v: ui.View<Msg>, key: str, name: str, rgb: u32, side: f32 = ICON_SIDE) {
     v.system_symbol(key, node_symbol(name), side, side * 0.77, if is_bold(v) { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Color { color: shade(v, rgb) })
@@ -65,6 +68,40 @@ fn put(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32, size: f32, fa
     let rows = lines_of(mut v, s, room, size, face, most)
     put_lines(mut v, key, rows, rgb, size, face)
 }
+/// One line whose digits turn to their new value, each by itself, as on a meter.
+fn rolled(mut v: ui.View<Msg>, id: ui.Id, text: str, room: f32, rgb: u32, size: f32, face: u8) {
+    let wheels: Vec<f32> = []
+    let turns = false
+    // Only an amount turns. Anything longer, or with letters of more than a byte, is plain text.
+    if text.len() > 24 || ![i for i in 0..text.len() if text.floor_char_boundary(i) != i].is_empty() { put(mut v, "text", text, room, rgb, size, face, 1); return }
+    for i in 0..text.len() {
+        let (letter, place) = (text[i..i + 1].clone(), text.len() - i)
+        let digit = std.text.parse_i64(letter) ?? -1
+        let at = if digit < 0 { -1.0 } else { on_its_way(mut v, id.child("$place"), digit.to_f32(), motion.REFLOW) }
+        if std.f32.abs(at - digit.to_f32()) > 0.01 { turns = true }
+        wheels.push(at)
+    }
+    if !turns { put(mut v, "text", text, room, rgb, size, face, 1); return }
+    let f = font(v, size, face)
+    let h = line_pt(v, size)
+    v.row("text", ui.Box { w: .Hug, h: px(h) }) { mut v =>
+        v.describe(0u8, text)
+        for i in 0..text.len() {
+            // Each letter is as wide as in the whole text, so that nothing moves once it stands still.
+            let wide = v.measure_text(text[0..i + 1], f) - v.measure_text(text[0..i], f)
+            if wheels[i] < 0.0 { v.col_ix(i, ui.Box { w: px(wide), h: px(h) }) { mut v => put_lines(mut v, "n", [text[i..i + 1].clone()], rgb, size, face) }; continue }
+            let window = v.style(ui.Style { clip_children: true })
+            v.stack_ix(i, ui.Box { style: window, w: px(wide), h: px(h) }) { mut v =>
+                let first = wheels[i].floor()
+                let st = v.style(ui.Style { color: .Some(shade(v, rgb)), font: ui.Font { line_height: h, trim_line_height: false, ..font(v, size, face) } })
+                for n in 0..2u64 {
+                    v.text_box("face-$n", "${(first.to_u64() + n) % 10}", .Fill, .Fill, st)
+                    let _ = v.slide_text(0.0, (first + n.to_f32() - wheels[i]) * h, 3.0)
+                }
+            }
+        }
+    }
+}
 /// How many lines the words of a row may take, which is more for someone who needs large text.
 fn row_lines_most(v: ui.View<Msg>) -> u64 { if zoom(v) > 1.3 { 4 } else { 2 } }
 
@@ -80,7 +117,7 @@ fn day_words(iso: str) -> str {
 // --- Buttons ---
 
 /// How a button of an app looks. `fill` is for one on something with a colour.
-struct ActLook { label: str, icon: str = "", icon_end: bool = false, badge: str = "", shape: str = "", kind: str = "", on: bool = true, spoken: str = "", fill: Option<ui.Color> = .None }
+struct ActLook { label: str, icon: str = "", icon_end: bool = false, badge: str = "", shape: str = "", kind: str = "", on: bool = true, spoken: str = "", fill: Option<ui.Color> = .None, id: str = "", shine: u32 = 0 }
 
 /// Its fill, that under a finger, its ink and its edge. One without a fill of its own has none until it is pressed.
 struct Paint { bg: Option<u32>, down: u32, ink: u32, edge: Option<u32> }
@@ -133,6 +170,34 @@ fn press_button(mut v: ui.View<Msg>, x: ActLook, w: f32, move msg: Msg) {
             }
             if !x.icon.is_empty() && x.icon_end { sign(mut v, "i", x.icon, p.ink) }
         }
+        if x.shape == "Capsule" && x.kind == "Primary" { glint(mut v, x.id, x.shine, w, high) }
+    }
+}
+
+/// A number on its way to `to`, by a name of its own. `View.spring` goes by the place in the page, so it would start again when something came in above.
+fn on_its_way(mut v: ui.View<Msg>, id: ui.Id, to: f32, how: motion.Token) -> f32 {
+    // This one stands still, and says that what is drawn here can't be kept for the next frame.
+    let _ = v.spring("still", 0.0, how)
+    v.springs.at(id, to, how, v.now_ns)
+}
+/// A band of light that goes over a button once when `shine` goes up, cool at its front and warm behind, as foil has.
+fn glint(mut v: ui.View<Msg>, id: str, shine: u32, w: f32, h: f32) {
+    let far = 1.0 - (shine.to_f32() - on_its_way(mut v, ui.key("shine").child(id), shine.to_f32(), motion.DRIFT))
+    if far <= 0.0 || far >= 0.999 { return }
+    let clip = v.style(ui.Style { radius: h / 2.0, clip_children: true })
+    v.stack("glint", ui.Box { style: clip, w: px(w), h: px(h) }) { mut v =>
+        v.decorative()
+        let (band, slices) = (w * 0.6, 32u64)
+        let from = band * (far * 3.6 - 1.0)
+        for i in 0..slices {
+            let at = (i.to_f32() + 0.5) / slices.to_f32()
+            let x = from + band * i.to_f32() / slices.to_f32()
+            if x < 0.0 || x > w { continue }
+            // How far this is from the middle, where it's white and the strongest.
+            let off = std.f32.abs(at - 0.5)
+            let (tint, most) = (std.num.min(off / 0.2, 1.0), if off < 0.2 { 0.85 - off * 2.0 } else { (0.5 - off) * 1.5 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, band / slices.to_f32(), h), fill: ui.Color.mix_srgb(tone(0xffffff), tone(if at < 0.5 { 0xffd6aa } else { 0xaacdff }), tint).with_alpha(most) })
+        }
     }
 }
 
@@ -145,7 +210,7 @@ fn act_of(kind: str, x: std.json.Value, busy: str = "") -> ActLook {
     if icon.is_empty() && shape == "Icon" { shape = "Rounded" }
     let main = text_at(x, "kind")
     if main.is_empty() && kind == "FilePicker" { main = "Primary" }
-    ActLook { label: if busy.is_empty() { text_at(x, "label") } else { busy.clone() }, icon, icon_end: flag_at(x, "icon_end"), badge: text_at(x, "badge"), shape, kind: main, on: busy.is_empty() && !flag_at(x, "disabled") }
+    ActLook { label: if busy.is_empty() { text_at(x, "label") } else { busy.clone() }, icon, icon_end: flag_at(x, "icon_end"), badge: text_at(x, "badge"), shape, kind: main, on: busy.is_empty() && !flag_at(x, "disabled"), id: text_at(x, "id"), shine: (number_at(x, "shine") ?? 0).to_u32() }
 }
 /// How wide that is by itself. It keeps room for the longest word that it can say.
 fn act_node_w(mut v: ui.View<Msg>, kind: str, x: std.json.Value) -> f32 {
@@ -256,6 +321,17 @@ fn pulse_bar(mut v: ui.View<Msg>, key: str, w: f32) {
     }
 }
 
+/// A soft band of light that goes down a picture that is being read, as in a scanner.
+fn scan_light(mut v: ui.View<Msg>, w: f32, h: f32) {
+    let st = v.style(ui.Style { radius: BOX_ROUND, clip_children: true })
+    v.stack("scan", ui.Box { style: st, w: px(w), h: px(h) }) { mut v =>
+        v.decorative()
+        v.canvas_static("light", ui.Size { w, h }) { mut c =>
+            c.line(ui.canvas.Pt.new(w / 2.0, 0.0), ui.canvas.Pt.new(w / 2.0, h), ui.canvas.StrokeStyle { width: w, ink: tone(TICK_BLUE, 0.45), s0: 0.0, s1: 0.4, tail_feather_px: h * 0.4, drift: .Slide { period_ns: 1_800_000_000 } })
+        }
+    }
+}
+
 const ARRIVING_W: f32 = 52.0
 const ARRIVING_H: f32 = 70.0
 fn arriving_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
@@ -264,7 +340,10 @@ fn arriving_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let inner = w - THIN * 2.0
     v.col("arriving", ui.Box { w: px(w), h: .Hug, pad: ui.Insets { left: THIN, top: HALF, right: THIN, bottom: 0.0 } }) { mut v =>
         v.row("in", ui.Box { w: px(inner), h: .Hug, gap: PAD, align: .Center }) { mut v =>
-            picture_box(a, mut v, "thumb", text_at(x, "thumb_url"), "doc.plaintext", ARRIVING_W, ARRIVING_H, BOX_ROUND)
+            v.stack("photo", ui.Box { w: px(ARRIVING_W), h: px(ARRIVING_H) }) { mut v =>
+                picture_box(a, mut v, "thumb", text_at(x, "thumb_url"), "doc.plaintext", ARRIVING_W, ARRIVING_H, BOX_ROUND)
+                scan_light(mut v, ARRIVING_W, ARRIVING_H)
+            }
             let big = up_to(v, 17.0, BUTTON_MOST)
             let wide = if end.is_empty() { 68.0 } else { std.num.min(std.num.max(v.measure_text(end, font(v, big, ui.FACE_SEMIBOLD)), v.measure_text(end_under, font(v, 13.0))) + 1.0, inner * 0.4) }
             let room = inner - ARRIVING_W - PAD * 2.0 - wide
@@ -327,7 +406,7 @@ fn steps_node(mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
 
 // --- Files, and a name before something ---
 
-const TILE_W: f32 = 68.0
+const TILE_W: f32 = 76.0
 const TILE_H: f32 = 85.0
 fn files_node(a: App, mut v: ui.View<Msg>, x: std.json.Value, w: f32) {
     let items = each(x, "items", |t| (text_at(t, "label"), text_at(t, "url"), text_at(t, "thumb_url"), text_at(t, "icon")))

@@ -63,12 +63,15 @@ fn App.on_screen(mut a: App, change: |mut Screen| -> ()) {
     a.screen = .Some(move s)
 }
 
+/// What an app hears when it opens.
+const PHONE: str = "{\"device\":\"phone\"}"
+
 /// What the screen needs next: the name of that here, the method of the app, and what it gets.
 fn Screen.next(mut s: Screen) -> Option<(str, str, str)> {
     if s.asked || !s.trouble.is_empty() { return .None }
     if s.step == .Rest && s.queue.is_empty() { return .None }
     s.asked = true
-    if s.step == .Open { s.polling = false; return .Some(("open", "ui_open", "{}")) }
+    if s.step == .Open { s.polling = false; return .Some(("open", "ui_open", PHONE)) }
     if s.step == .Draw { return .Some(("draw", "ui_draw", s.state.clone())) }
     let event = s.queue[0].clone()
     s.queue = [s.queue[i].clone() for i in 1..s.queue.len()]
@@ -441,8 +444,15 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
             v.col("col", ui.Box { w: px(room), h: .Hug, gap: points(x, "gap", 8.0), pad: ui.Insets.all(pad), align: align_of(text_at(x, "align"), .Start) }) { mut v => nodes_in(a, mut v, s, x, room - pad * 2.0, depth, mut left, listed, false, text_at(x, "align") == "Stretch", one) }
         }
         "Card" => {
-            let st = v.style(ui.Style { radius: BOX_ROUND, bg: .Some(tone(CARD_FILL)), pad: ui.Insets.all(CARD) })
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: HALF }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false, one) }
+            let (id, on) = (text_at(x, "id"), flag_at(x, "selected"))
+            let st = v.style(ui.Style { radius: BOX_ROUND, bg: .Some(tone(CARD_FILL)), pad: ui.Insets.all(CARD), border_w: if id.is_empty() { 0.0 } else if on { 1.0 } else { 0.5 }, border: .Some(if on { tone(INK) } else { shade(v, CARD_EDGE) }) })
+            if id.is_empty() { v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: HALF }) { mut v => nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false, one) }; return }
+            v.stack("choice", ui.Box { w: px(room), h: .Hug }) { mut v =>
+                v.col("card", ui.Box { style: st, w: px(room), h: .Hug, gap: HALF }) { mut v => { v.decorative(); nodes_in(a, mut v, s, x, room - CARD * 2.0, depth, mut left, listed, false, false, one) } }
+                // Over the rest, so that a tap on the picture counts too.
+                press(mut v, text_at(x, "label"), ui.Style { radius: BOX_ROUND, pressed_bg: .Some(tone(INK, 0.08)) }, 0, .Press { id: id.clone() })
+                v.describe_radio(on)
+            }
         }
         "List" => {
             let look = list_look(text_at(x, "look"))
@@ -479,6 +489,7 @@ fn ui_node(a: App, mut v: ui.View<Msg>, s: Screen, node: std.json.Value, room: f
                 }
             }
         }
+        "Text" if !text_at(x, "rolls").is_empty() => { let (size, face) = size_of(text_at(x, "size")); rolled(mut v, ui.key("rolls").child(s.id).child(text_at(x, "rolls")), text_at(x, "text"), room, tone_of(text_at(x, "tone")), size, face) }
         "Text" => { let (size, face) = size_of(text_at(x, "size")); put(mut v, "text", text_at(x, "text"), room, tone_of(text_at(x, "tone")), size, face) }
         "Badge" => {
             let rgb = tone_of(text_at(x, "tone"))
@@ -639,6 +650,11 @@ fn gives(node: std.json.Value) -> bool { let (kind, x) = opened(node); is_button
 fn button_node(a: App, mut v: ui.View<Msg>, s: Screen, kind: str, x: std.json.Value, w: f32, room: f32) {
     if kind == "FilePicker" { picker_node(mut v, s, x, w, room); return }
     if kind == "Link" { link_node(a, mut v, x, w); return }
+    if text_at(x, "fix") == "connect_google" {
+        let opens = a.doing(GOOGLE_KEY)
+        press_button(mut v, act_of(kind, x, if opens { "Opening Safari…" } else { "" }), w, if a.google_unset() && a.world.is_owner { .Open { sheet: .Google } } else { .ConnectGoogle })
+        return
+    }
     press_button(mut v, act_of(kind, x), w, .Press { id: text_at(x, "id") })
 }
 
@@ -763,14 +779,14 @@ fn area_node(mut v: ui.View<Msg>, id: str, text: str, name: str, hint: str, look
     let rows = wrap(text, w - 26.0, |t| v.measure_text(t, f)).split("\n")
     let lines = std.num.clamp(rows.len(), AREA_LEAST, AREA_MOST)
     let shown = std.text.join([rows[i].clone() for i in 0..std.num.min(rows.len(), lines)], "\n")
-    let h = 24.0 + 20.0 * std.num.max(zoom(v), 1.0) * lines.to_f32()
+    let h = 24.0 + line_pt(v, BODY) * lines.to_f32()
     v.stack("input", ui.Box { w: px(w), h: px(h) }) { mut v =>
         field_ring(mut v, on, wrong, w, h)
         press(mut v, if name.is_empty() { TEXT_FIELD.clone() } else { name.clone() }, look, 0, .TypeIn { id: id.clone() })
         v.describe(0, if text.is_empty() { TEXT_FIELD.clone() } else { "$text, $TEXT_FIELD" })
         if on { v.surface("slot", FIELD_SLOT, .Fill, .Fill) }
         if on && !text.is_empty() { return }
-        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 12.0) }) { mut v => { v.decorative(); if text.is_empty() { prose(mut v, "t", hint, w - 26.0, EDGE) } else { say(mut v, "t", shown, INK) } } }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 12.0) }) { mut v => { v.decorative(); if text.is_empty() { put(mut v, "t", hint, w - 26.0, EDGE, BODY) } else { put_lines(mut v, "t", shown.split("\n"), INK, BODY, ui.FACE_REGULAR) } } }
     }
 }
 const AREA_LEAST: u64 = 2

@@ -141,9 +141,14 @@ pub fn Sketch.set_marks(mut s: Sketch, marks: Vec<(str, u32)>) {
         let .Some(mark) = marks.find({ m => m.0 == name }) else { s.icons.push(x); continue }
         let (top, band, slot) = s.icon_place(x)
         let r = std.simd.f32x4.to_array(x.rect)
-        let side = std.num.min(r[2], r[3])
+        // The icons of apps are white and get their colour here. iOS leaves some room around them.
+        let is_icon = name.starts_with("ph-")
+        let side = std.num.min(r[2], r[3]) * (if is_icon { 0.92 } else { 1.0 })
         let at = ui.Rect.new(r[0] + (r[2] - side) * 0.5, r[1] + (r[3] - side) * 0.5, side, side)
-        s.images.push(ui.engine.image_inst(at, ui.Rect.zero(), ui.ImageId { raw: mark.1 }, (if top { ui.engine.QUAD_OVERLAY } else { 0u32 }) | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT), x.rgba[3].to_f32() / 255.0).with_clip_ix(slot))
+        let alpha = x.rgba[3].to_f32() / 255.0
+        let c = if is_icon { [x.rgba[i].to_f32() / 255.0 * alpha for i in 0..3] } else { [alpha for _ in 0..3] }
+        let inst = ui.engine.image_inst(at, ui.Rect.zero(), ui.ImageId { raw: mark.1 }, (if top { ui.engine.QUAD_OVERLAY } else { 0u32 }) | (band << ui.engine.IMAGE_DRAW_BAND_SHIFT), alpha).with_clip_ix(slot)
+        s.images.push(ui.engine.ImageInst { tint: std.simd.f16x4.from_array([c[0].to_f16(), c[1].to_f16(), c[2].to_f16(), alpha.to_f16()]), ..inst })
     }
 }
 

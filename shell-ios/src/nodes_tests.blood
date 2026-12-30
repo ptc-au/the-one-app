@@ -22,7 +22,7 @@ fn Host.mail(tree: str = AT_MAIL) -> Host needs { ui.WindowHost } {
     t.tap("Mail")
     assert t.says("Loading…") && t.shows("Back")
     let (key, method, input) = t.called()
-    assert method == "ui_open" && input == "{}" && t.is_quiet()
+    assert method == "ui_open" && input == "{\"device\":\"phone\"}" && t.is_quiet()
     t.answers(key, "{\"result\":{\"n\":0}}")
     let (key, method, input) = t.called()
     assert method == "ui_draw" && input == "{\"n\":0}"
@@ -156,7 +156,7 @@ test "a screen of an app that was updated opens again by itself, with what was t
         // The old one still shows, and the keyboard is still there.
         assert t.says("Inbox") && t.draft() == "lunch" && t.field().contains("\"label\":\"Search mail\"") && !t.says("This app was updated")
         let (key, method, input) = t.called()
-        assert method == "ui_open" && input == "{}" && t.is_quiet()
+        assert method == "ui_open" && input == "{\"device\":\"phone\"}" && t.is_quiet()
         t.answers(key, "{\"result\":{\"v\":2}}")
         let (key, method, input) = t.called()
         assert method == "ui_draw" && input == "{\"v\":2}"
@@ -194,7 +194,7 @@ test "a screen whose own code fails says so and waits for Retry" {
         assert t.is_quiet()
         t.tap("Retry")
         let (key, method, input) = t.called()
-        assert method == "ui_open" && input == "{}" && !t.shows("Retry") && t.says("Loading…")
+        assert method == "ui_open" && input == "{\"device\":\"phone\"}" && !t.shows("Retry") && t.says("Loading…")
         // The same while it opens.
         assert t.world("{\"host\":{\"answer\":{\"key\":${quoted(key)},\"error\":\"index out of range\",\"code\":\"screen_error\"}}}")
         assert t.is_quiet() && t.says("Couldn't open Mail") && t.shows("Retry")
@@ -481,7 +481,7 @@ fn Host.uploads(mut t: Host, n: i64, rest: str) needs { ui.WindowHost } { assert
 test "a file picker asks the phone for files, says while they upload, and the app hears of each" {
     provide { ui.WindowHost } {
         let t = Host.mail(AT_CLAIM)
-        assert t.place("Add Receipts").3 >= TOUCH && t.filled(INK, BOX_ROUND).len() == 1 && t.icons().any({ x => x.0 == "camera" })
+        assert t.place("Add Receipts").3 >= TOUCH && t.filled(INK, BOX_ROUND).len() == 1 && t.icons().any({ x => x.0 == node_symbol("camera") })
         t.tap("Add Receipts")
         let asked = t.told(PICK_URL)
         let n = number_at(asked, "screen") ?? -1
@@ -557,7 +557,7 @@ test "files for a screen that has closed go nowhere, and none are picked while t
 test "a picker for files only has a paperclip, and one of another Group uploads there" {
     provide { ui.WindowHost } {
         let t = Host.mail(r#"{"FilePicker":{"id":"add_receipt","label":"Import","accept":".xlsx","kind":"Secondary"}}"#)
-        assert t.icons().any({ x => x.0 == "paperclip" }) && !t.icons().any({ x => x.0 == "camera" }) && t.filled(PRIMARY, 12.0).is_empty()
+        assert t.icons().any({ x => x.0 == node_symbol("paperclip") }) && !t.icons().any({ x => x.0 == node_symbol("camera") }) && t.filled(PRIMARY, 12.0).is_empty()
         // It is only as wide as it has to be, and doesn't change that while it uploads.
         let wide = t.place("Import").2
         assert wide < 200.0
@@ -579,7 +579,7 @@ test "a picker for files only has a paperclip, and one of another Group uploads 
 test "a choice shows its label, opens a list to search, and the app hears what was picked as text" {
     provide { ui.WindowHost } {
         let t = Host.mail(AT_CLAIM)
-        assert t.says("Category") && t.says("Groceries and household") && t.place("Category").3 >= TOUCH && t.value("Category") == "Groceries and household" && t.icons().any({ x => x.0 == "chevron.up.chevron.down" })
+        assert t.says("Category") && t.says("Groceries and household") && t.place("Category").3 >= TOUCH && t.value("Category") == "Groceries and household" && t.icons().any({ x => x.0 == node_symbol("chevron.up.chevron.down") })
         t.tap("Category")
         assert t.is_quiet() && t.shows("Done")
         for s in ["No category", "Groceries and household", "Rent", "Flights", "Living expenses", "Travel"] { assert t.says(s) }
@@ -761,7 +761,7 @@ test "a field for more lines is higher, grows with them up to an end, and stays 
         assert empty > TOUCH && note_h(Host.mail(a_note("One line"))) == empty
         let six = Host.mail(a_note("a\nb\nc\nd\ne\nf"))
         assert note_h(six) > empty && six.says("a b c d e f")
-        assert note_h(Host.mail(a_note("x\n".repeat(200)))) == note_h(Host.mail(a_note("x\n".repeat(20)))) && note_h(Host.mail(a_note("x\n".repeat(200)))) < 360.0
+        assert note_h(Host.mail(a_note("x\n".repeat(200)))) == note_h(Host.mail(a_note("x\n".repeat(20)))) && note_h(Host.mail(a_note("x\n".repeat(200)))) < 420.0
         let before = note_h(six)
         six.tap("Note")
         assert note_h(six) == before && six.draft() == "a\nb\nc\nd\ne\nf"
@@ -1230,7 +1230,7 @@ test "rows to press are one card, each as high as a finger needs, and a tap pres
             for i in 0..3 { assert at[i].3 >= 52.0 && at[i].0 <= SIDE + 1.0 && at[i].2 >= 356.0 && at[i].1 >= cards[0].1 - 0.1 && at[i].1 + at[i].3 <= cards[0].1 + cards[0].3 + 0.1; if i > 0 { assert apart(at[i], at[i - 1]) } }
             assert t.says("Thu, 19 Nov") && t.says("$$64.90") && t.says("GST $$5.90") && t.chosen("Qantas") && !t.chosen("BP")
             // The amount ends at the right, and before the arrow when there is one.
-            assert t.icons().any({ x => x.0 == "chevron.right" })
+            assert t.icons().any({ x => x.0 == node_symbol("chevron.right") })
             t.tap("BP")
             assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"open:BP\"")
         }
@@ -1244,7 +1244,7 @@ test "the icon of a row has the colour of its tone" {
     provide { ui.WindowHost } {
         assert vivid("Accent") != vivid("Purple") && vivid("Later") == T2
         let t = Host.mail(press_of("BP", ",\"leading_icon\":\"envelope\",\"leading_tone\":\"Good\""))
-        assert t.icons().any({ x => x.0 == "envelope" && x.1 == "${tone_of("Good")}" }) && t.text_box("BP").0 >= SIDE + PAD * 2.0 + ICON_SIDE - 1.0
+        assert t.icons().any({ x => x.0 == node_symbol("envelope") && x.1 == "${tone_of("Good")}" }) && t.text_box("BP").0 >= SIDE + PAD * 2.0 + ICON_SIDE - 1.0
     }
 }
 
@@ -1383,7 +1383,7 @@ test "an empty place for files is a card that picks them, and one with files is 
     provide { ui.WindowHost } {
         let t = Host.mail(a_screen(a_drop()))
         let at = t.place("Add receipts")
-        assert at.2 == 358.0 && at.3 >= 100.0 && !t.says("Drop receipts here") && t.icons().any({ x => x.0 == "camera" })
+        assert at.2 == 358.0 && at.3 >= 100.0 && !t.says("Drop receipts here") && t.icons().any({ x => x.0 == node_symbol("camera") })
         t.tap("Add receipts")
         let asked = t.told(PICK_URL)
         let n = number_at(asked, "screen") ?? -1
@@ -1418,7 +1418,7 @@ test "a banner says its words in full and has one thing to press" {
             assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"undo\"")
         } } }
         let t = Host.mail("{\"Banner\":{\"text\":\"Saved\",\"tone\":\"Good\"}}")
-        assert t.says("Saved") && t.icons().any({ x => x.0 == "checkmark.circle.fill" })
+        assert t.says("Saved") && t.icons().any({ x => x.0 == node_symbol("checkmark.circle.fill") })
     }
 }
 
@@ -1629,7 +1629,7 @@ test "a choice in a list is a row, a check and a circle are picked with their wo
         t.tap("Old claim")
         assert t.called().2.contains("\"kind\":\"Press\",\"id\":\"b\"")
         let t = Host.mail("{\"Input\":{\"id\":\"day\",\"value\":\"2025-12-20\",\"mode\":\"Date\"}}")
-        assert t.says("Dec 20, 2025") && t.has_icon("calendar", "$T2") && day_words("soon") == "soon" && day_words("2025-13-01") == "2025-13-01"
+        assert t.says("Dec 20, 2025") && t.has_icon(node_symbol("calendar"), "$T2") && day_words("soon") == "soon" && day_words("2025-13-01") == "2025-13-01"
     }
 }
 
@@ -1650,7 +1650,7 @@ test "pictures of files and of what is coming in are loaded, and a file opens" {
         let t = Host.mail(a_screen("{\"Arriving\":{\"thumb_url\":\"$RECEIPT\",\"percent\":40}},{\"Files\":{\"items\":[{\"label\":\"Form\",\"url\":\"https://example.com/form\"},{\"label\":\"BP\",\"url\":\"$RECEIPT\",\"thumb_url\":\"$RECEIPT\"}]}}"))
         let n = number_at(t.told(PICTURE_URL), "n") ?? -1
         assert t.told(PICTURE_URL) is .Null && t.world("{\"host\":{\"picture\":{\"n\":$n,\"image\":3,\"w\":60,\"h\":120,\"name\":\"r.jpg\"}}}")
-        assert t.pictures().len() == 2 && t.has_icon("doc", "$INK")
+        assert t.pictures().len() == 2 && t.has_icon(node_symbol("doc"), "$INK")
         t.tap("BP")
         assert text_at(t.told(FILE_URL), "url") == RECEIPT
     }

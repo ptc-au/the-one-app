@@ -219,7 +219,7 @@ pub const SELECT_URL: str = "one-ios:select:"
 /// Followed by `{"url":"..","name":"..","group":".."}`: opens the website of an app inside this one. `group` is the Group it is from, which
 /// has sign-ins of its own. A web address without any of these prefixes opens in Safari.
 pub const PAGE_URL: str = "one-ios:page:"
-/// Followed by `{"screen":1,"id":"..","path":"..","accept":"image/*,.xlsx","multiple":false}`: has someone pick files, and uploads each to `path`.
+/// Followed by `{"screen":1,"id":"..","path":"..","accept":"image/*,.xlsx","multiple":false,"scans":false}`: has someone pick files, or scan them right away, and uploads each to `path`.
 /// `accept` is a list of types as in HTML. News of that comes back as `{"host":{"upload":{"screen":1,"id":".."}}}`, first with a `count` of
 /// how many files there are, and then for each of them its `name` with the `blob` that the server made, or with an `error`.
 pub const PICK_URL: str = "one-ios:pick:"

@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }
+        Dep { name: "motion" }
         Dep { name: "md" }
     ]
     // One entry per export in `ffi.blood`.

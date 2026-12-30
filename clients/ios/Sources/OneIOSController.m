@@ -1162,6 +1162,20 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
 - (UIFont *)fieldFont { return [UIFont systemFontOfSize:16 * textScale() weight:UIAccessibilityIsBoldTextEnabled() ? UIFontWeightMedium : UIFontWeightRegular]; }
 - (void)setFonts { _draft.font = _line.font = _secret.font = [self fieldFont]; }
 
+/// Puts `said` in the text view. The lines of a field of an app are as far apart as Blood draws them, with the words in the middle of each.
+- (void)showDraft:(NSString *)said inPage:(BOOL)inPage {
+    UIFont *font = [self fieldFont];
+    NSMutableDictionary<NSAttributedStringKey, id> *look = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: grey(0xed)} mutableCopy];
+    if (inPage) {
+        NSMutableParagraphStyle *lines = [[NSMutableParagraphStyle alloc] init];
+        lines.minimumLineHeight = lines.maximumLineHeight = font.pointSize * 1.5;
+        look[NSParagraphStyleAttributeName] = lines;
+        look[NSBaselineOffsetAttributeName] = @((lines.minimumLineHeight - font.lineHeight) / 2);
+    }
+    _draft.attributedText = [[NSAttributedString alloc] initWithString:said attributes:look];
+    _draft.typingAttributes = look;
+}
+
 - (NSArray<UIView *> *)fields { return _secret ? @[_draft, _line, _secret] : @[_draft, _line]; }
 
 - (LineField *)addLine {
@@ -1220,7 +1234,7 @@ static NSString *hostOf(NSString *server) { return [server componentsSeparatedBy
         view.accessibilityLabel = textIn(field, @"label");
         NSData *text = take(_surface.handle, blood_ios_draft);
         NSString *said = text ? [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] : @"";
-        if (line) line.text = said; else _draft.text = said;
+        if (line) line.text = said; else [self showDraft:said inPage:page != nil];
         view.hidden = NO;
         // iOS takes a field next to a secret one for a name to sign in with, and offers passwords there too. So that one is gone first.
         if (old && old == _secret) { [self putAway:old]; old = nil; }
@@ -1693,7 +1707,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         [me upload:@{@"count": @(files.count)} of:asked];
         [me upload:files from:0 of:asked visit:visit];
     }];
-    [_picker openOver:self];
+    if ([asked[@"scans"] isEqual:@YES]) [_picker scanOver:self]; else [_picker openOver:self];
 }
 
 /// Tells Blood how a file is doing that was picked.

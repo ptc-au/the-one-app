@@ -349,8 +349,8 @@ test "a screen has a file picker, and hears of each file that was uploaded" {
 
                 let opened = open_screen(owner, "kim/forms")
                 let node = raw_at(opened, "node", "")
-                assert node.contains("{\"FilePicker\":{\"id\":\"receipt\",\"label\":\"Add a receipt\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\",\"icon\":\"\",\"shape\":\"Rounded\"}}")
-                assert node.contains("{\"Select\":{\"id\":\"budget\",\"label\":\"\",\"value\":\"\",\"options\":[{\"value\":\"24\",\"label\":\"Camp\",\"group\":\"Events\"},{\"value\":\"30\",\"label\":\"Travel\",\"group\":\"\"}],\"placeholder\":\"\",\"icon\":\"\",\"is_wrong\":false}}")
+                assert node.contains("{\"FilePicker\":{\"id\":\"receipt\",\"label\":\"Add a receipt\",\"accept\":\"image/*,application/pdf\",\"multiple\":true,\"kind\":\"Primary\",\"icon\":\"\",\"shape\":\"Rounded\",\"scans\":false}}")
+                assert node.contains("{\"Select\":{\"id\":\"budget\",\"label\":\"\",\"value\":\"\",\"options\":[{\"value\":\"24\",\"label\":\"Camp\",\"group\":\"Events\",\"note\":\"\"},{\"value\":\"30\",\"label\":\"Travel\",\"group\":\"\",\"note\":\"\"}],\"placeholder\":\"\",\"icon\":\"\",\"is_wrong\":false}}")
                 assert node.contains("\"mode\":\"Decimal\"")
 
                 let blob = put_file(owner, "", "taxi.jpg", "image/jpeg", [1, 2, 3])

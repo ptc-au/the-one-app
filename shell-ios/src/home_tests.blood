@@ -400,7 +400,7 @@ test "an app opens its own screen here, or its website, and one that is gone ope
         assert t.url() == "$PAGE_URL{\"url\":\"https://staff.example.com/\",\"name\":\"Staff site\",\"group\":\"PTC\"}" && t.is_quiet()
         assert t.disabled("Not available")
         t.tap("Mail")
-        assert t.asked() == "screen/1/open POST /api/plugins/one/google/call {\"group\":\"You\",\"app\":\"one/google:mail\",\"method\":\"ui_open\",\"input\":{}}" && t.shows("Back") && t.url().is_empty()
+        assert t.asked() == "screen/1/open POST /api/plugins/one/google/call {\"group\":\"You\",\"app\":\"one/google:mail\",\"method\":\"ui_open\",\"input\":{\"device\":\"phone\"}}" && t.shows("Back") && t.url().is_empty()
     }
 }
 

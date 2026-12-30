@@ -38,7 +38,9 @@ const MARKS: [(str, str); 6] = [
 ]
 
 fn Host.load_marks(mut h: Host, root: str) needs { ui.WindowHost, std.sys.Fs } {
-    for (name, file) in MARKS {
+    let all = [(name.clone(), file.clone()) for (name, file) in MARKS]
+    for (_, name) in one.shell_ios.APP_ICONS { if !all.any({ x => x.0 == name }) { all.push((name.clone(), name["ph-".len()..name.len()].clone())) } }
+    for (name, file) in all {
         let bytes = try { std.sys.Fs.read("$root/clients/ios/Assets.xcassets/$name.imageset/$file@3x.png")? } catch { _ => continue }
         let pic = try { image.decode(bytes.view_of(), image.Caps {})? } catch { _ => continue }
         let id = h.upload(pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())

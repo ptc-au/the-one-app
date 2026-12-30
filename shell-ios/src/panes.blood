@@ -515,7 +515,7 @@ fn drop_node(a: App, mut v: ui.View<Msg>, s: Screen, x: std.json.Value, w: f32, 
                 v.col("dashes", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.decorative(); dashes(mut v, w, high) } }
                 v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    icon(mut v, "i", if takes_photos(x) { "camera" } else { "square.and.arrow.up" }, 26.0, if busy { T2 } else { BLUE })
+                    icon(mut v, "i", node_symbol(if takes_photos(x) { "camera" } else { "square.and.arrow.up" }), 26.0, if busy { T2 } else { BLUE })
                     line(mut v, "t", word, w - 32.0, if busy { T2 } else { T1 }, BODY, ui.FACE_SEMIBOLD)
                 }
             }

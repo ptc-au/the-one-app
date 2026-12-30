@@ -141,17 +141,23 @@ fn tree_node(a: App, mut v: ui.View<Msg>, key: u64, node: std.json.Value, room: 
         "Col" => tree_col(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, at)
         "Row" => tree_row(a, mut v, key, kids_of(f), points(f, "gap", 8.0), points(f, "pad", 0.0), text_at(f, "align"), room, depth, mut left, at)
         "Card" => {
-            let st = v.style(card_face())
-            v.col("card", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => tree_col(a, mut v, key, kids_of(f), 8.0, CARD_PAD, "Start", room, depth, mut left, Within { listed: false, wide: false, ..at }) }
+            let on = flag_at(f, "selected")
+            let st = v.style(if on { ui.Style { border: .Some(tone(WHITE)), ..card_face() } } else { card_face() })
+            v.stack("choice", ui.Box { w: px(room), h: .Hug }) { mut v =>
+                v.col("card", ui.Box { style: st, w: px(room), h: .Hug }) { mut v => tree_col(a, mut v, key, kids_of(f), 8.0, CARD_PAD, "Start", room, depth, mut left, Within { listed: false, wide: false, ..at }) }
+                // Over the rest, so that a click on the picture counts too.
+                if !id.is_empty() { press(mut v, "pick", text_at(f, "label"), ui.Style { radius: CARD_ROUND, squircle: true, hover_bg: .Some(tone(WHITE, 0.04)) }, ui.Box { w: .Fill, h: .Fill }, on, .Some(.TreeEvent { key, kind: "Press", id: id.clone() })) { mut _v => () } }
+            }
         }
         "List" => tree_list(a, mut v, key, f, room, depth, mut left, at)
+        "Text" if !text_at(f, "rolls").is_empty() => { let (size, face) = text_font(f, at); rolled(mut v, ui.key("rolls").child("$key").child(text_at(f, "rolls")), text_at(f, "text"), size, face, tree_ink(text_at(f, "tone"))) }
         "Text" => {
             let (size, face) = text_font(f, at)
             v.col("text", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(0.0, label_pad(f)) }) { mut v => tree_prose(mut v, "t", text_at(f, "text"), room, size, face, tree_ink(text_at(f, "tone"))) }
         }
         "Badge" => tag(mut v, "b", text_at(f, "text"), tree_ink(text_at(f, "tone"), MUTED))
         "Icon" => sign(mut v, a, "i", tree_icon(text_at(f, "name")), tree_ink(text_at(f, "tone")), if flag_at(f, "small") { 12 } else { 16 })
-        "Button" => tree_knob(a, mut v, "b", knob_of(f, "Secondary"), if flag_at(f, "disabled") || a.is_waiting(key, "Press", id) { .None } else { .Some(.TreeEvent { key, kind: "Press", id: id.clone() }) }, if at.wide { room } else { 0.0 })
+        "Button" => tree_knob(a, mut v, "b", Knob { id: "$key/$id", ..knob_of(f, "Secondary") }, if flag_at(f, "disabled") || a.is_waiting(key, "Press", id) || a.is_fixing(text_at(f, "fix")) { .None } else { .Some(if text_at(f, "fix") == CONNECT_GOOGLE { a.google_msg() } else { .TreeEvent { key, kind: "Press", id: id.clone() } }) }, if at.wide { room } else { 0.0 })
         "Menu" => tree_more(a, mut v, key, if text_at(f, "label").is_empty() { "More" } else { text_at(f, "label") }, node_at(f, "items"))
         "Toggle" => {
             let (label, on) = (text_at(f, "label"), flag_at(f, "on"))
@@ -471,12 +477,12 @@ fn tree_prose(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32 = 1
 fn prose_h(mut v: ui.View<Msg>, text: str, room: f32, size: f32, face: u8) -> f32 { broken(mut v, text, room, size, face).split("\n").len().to_f32() * line_h(size) }
 
 /// Apple's names for signs, and the glyphs for them. One with a longer name is before the ones that it starts with.
-const SYMBOLS: [(str, str); 44] = [
+const SYMBOLS: [(str, str); 46] = [
     ("person.2", "users"), ("person", "user"), ("briefcase", "briefcase"), ("building.columns", "bank"), ("clock.arrow.circlepath", "clock-counter-clockwise"), ("clock", "clock"), ("envelope", "envelope-simple"), ("plus", "plus")
     ("arrow.right", "arrow-right"), ("arrow.left", "arrow-left"), ("chevron.right", "caret-right"), ("chevron.left", "caret-left"), ("chevron.down", "caret-down"), ("chevron.up.chevron.down", "caret-up-down"), ("paperplane", "paper-plane-tilt")
     ("trash", "trash"), ("arrow.up.right.square", "arrow-square-out"), ("receipt", "receipt"), ("doc.plaintext", "receipt"), ("doc", "file"), ("arrow.down.to.line", "download-simple"), ("square.and.arrow.up", "upload-simple"), ("arrow.up.to.line", "upload-simple")
-    ("arrow.counterclockwise", "arrow-counter-clockwise"), ("pencil", "pencil-simple"), ("folder", "folder"), ("checkmark.circle", "check-circle"), ("checkmark", "check"), ("calendar", "calendar-blank"), ("percent", "percent"), ("flag", "flag")
-    ("sparkle", "sparkle"), ("sparkles", "sparkle"), ("ellipsis.circle", "dots-three-circle"), ("ellipsis", "dots-three"), ("photo", "image"), ("camera", "camera"), ("list.bullet", "list-checks"), ("arrow.triangle.merge", "arrows-merge"), ("arrow.triangle.branch", "arrows-split")
+    ("arrow.counterclockwise", "arrow-counter-clockwise"), ("pencil", "pencil-simple"), ("folder.open", "folder-open"), ("folder", "folder"), ("checkmark.circle", "check-circle"), ("checkmark", "check"), ("calendar", "calendar-blank"), ("percent", "percent"), ("flag", "flag")
+    ("sparkle", "sparkle"), ("sparkles", "sparkle"), ("ellipsis.circle", "dots-three-circle"), ("ellipsis", "dots-three"), ("photo", "image"), ("camera", "camera"), ("list.bullet", "list-checks"), ("checklist", "list-checks"), ("arrow.triangle.merge", "arrows-merge"), ("arrow.triangle.branch", "arrows-split")
     ("tablecells", "table"), ("exclamationmark", "warning"), ("questionmark", "question"), ("xmark", "x")
 ]
 /// The glyph for a name that an app gave, which may be one of Apple's.

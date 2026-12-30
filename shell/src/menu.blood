@@ -273,12 +273,12 @@ fn select_rows(f: std.json.Value, now: str, query: str, m: Menu, mut out: Vec<Ch
     let hits: Vec<(u64, Choice)> = []
     let found: Vec<str> = []
     let last = ""
-    for o in each(f, "options", |x| (text_at(x, "value"), text_at(x, "label"), text_at(x, "group"))) {
-        let (value, label, group) = o
-        let row = Choice { label: if label.is_empty() { value.clone() } else { label.clone() }, on: value == now, msg: .Some(.TreePick { key: m.tab, id: m.about.clone(), value: value.clone() }) }
+    for o in each(f, "options", |x| (text_at(x, "value"), text_at(x, "label"), text_at(x, "group"), text_at(x, "note"))) {
+        let (value, label, group, note) = o
+        let row = Choice { label: if label.is_empty() { value.clone() } else { label.clone() }, note: note.clone(), on: value == now, msg: .Some(.TreePick { key: m.tab, id: m.about.clone(), value: value.clone() }) }
         if !query.is_empty() {
             // One that is also suggested is there once, as the one that fits best.
-            let fit = fit_of(query, row.label, "$value $group")
+            let fit = fit_of(query, row.label, "$value $group $note")
             if found.find_index({ x => x == value }) is .Some(i) { if fit > hits[i].0 { hits[i] = (fit, move row) } } else { found.push(value.clone()); hits.push((fit, move row)) }
             continue
         }

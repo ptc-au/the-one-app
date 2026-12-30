@@ -1,6 +1,6 @@
 /// What a screen and the app that draws it say to each other, as JSON. The app compiles this file too.
 ///
-///     ui_open(init) -> state               once
+///     ui_open(init) -> state               once. A phone says `{"device":"phone"}`, and a computer `{}`
 ///     ui_draw(state) -> UiNode             whenever the state changed
 ///     ui_on({ state, msg }) -> UiReply     `msg` is a `UiEvent`. The first one is `{"kind":"Open"}`
 ///
@@ -18,10 +18,12 @@ pub enum UiNode {
     Col { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Start, page: str = "" },
     /// Children beside each other.
     Row { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Center },
-    Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },
+    /// The digits of one with a name in `rolls` turn to their new value when it changes, as for a total. No two on a screen have the same name.
+    Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal, rolls: str = "" },
     /// `icon` is before the label, or after it with `icon_end`. With the shape `Icon` only that shows, and the label is what it is called.
-    /// `badge` is a small count on it.
-    Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false, icon: str = "", icon_end: bool = false, shape: UiShape = .Rounded, badge: str = "" },
+    /// `badge` is a small count on it. With a `fix`, such as the `connect_google` of a `ThingError`, the app does that itself and there's no `Press`.
+    /// A light goes over it once each time `shine` goes up while it shows.
+    Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false, icon: str = "", icon_end: bool = false, shape: UiShape = .Rounded, badge: str = "", fix: str = "", shine: u32 = 0 },
     /// A round button with three dots that opens a menu.
     Menu { label: str = "More", items: Vec<UiMenuItem> },
     /// `mode` says which keyboard or picker suits it. `value` is always text, and a `Date` is `2026-12-24`.
@@ -31,8 +33,8 @@ pub enum UiNode {
     /// what is picked, and with the `icon` before them.
     Select { id: str, label: str = "", value: str = "", options: Vec<UiOption>, placeholder: str = "", icon: str = "", is_wrong: bool = false },
     /// A button that picks files. The app uploads each one to the Plugin's blobs and then sends a `File` event for it. `accept` is a list
-    /// of types as in HTML, such as `image/*,application/pdf`.
-    FilePicker { id: str, label: str, accept: str = "*/*", multiple: bool = false, kind: UiButton = .Primary, icon: str = "", shape: UiShape = .Rounded },
+    /// of types as in HTML, such as `image/*,application/pdf`. One that `scans` opens the document scanner of a phone right away.
+    FilePicker { id: str, label: str, accept: str = "*/*", multiple: bool = false, kind: UiButton = .Primary, icon: str = "", shape: UiShape = .Rounded, scans: bool = false },
     /// A picture. `url` can be the `url` of a blob, which the app gets with the person's sign-in. `height` is in points.
     Image { url: str, alt: str = "", height: u32 = 220 },
     /// Opens a web page, or a blob by its `url`.
@@ -44,8 +46,8 @@ pub enum UiNode {
     Tabs { id: str, selected: str, items: Vec<UiTab> },
     /// The same as a list of circles below each other, of which one is filled.
     Radios { id: str, selected: str, items: Vec<UiTab> },
-    /// A box around things that belong together.
-    Card { children: Vec<UiNode> = [] },
+    /// A box around things that belong together. With an `id` all of it is one button, which has a clear edge when it's `selected`.
+    Card { children: Vec<UiNode> = [], id: str = "", label: str = "", selected: bool = false },
     Badge { text: str, tone: UiTone = .Normal },
     /// Rows below each other with lines between them, which scrolls when it's long.
     List { children: Vec<UiNode> = [], look: UiList = .Usual },
@@ -164,9 +166,9 @@ pub enum UiShape { Rounded, Capsule, Icon }
 @derive(std.Eq, Copy, std.Json)
 pub enum UiToggle { Switch, Check }
 
-/// A choice of a `Select`. Those next to each other with the same `group` are shown under it.
+/// A choice of a `Select`. Those next to each other with the same `group` are shown under it. `note` is a line in smaller words below it.
 @derive(std.Eq, std.Json)
-pub struct UiOption { pub value: str, pub label: str, pub group: str = "" }
+pub struct UiOption { pub value: str, pub label: str, pub group: str = "", pub note: str = "" }
 
 @derive(std.Eq, Copy, std.Json)
 pub enum UiInputMode { Text, Number, Decimal, Date, Multiline, Email }

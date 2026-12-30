@@ -63,10 +63,10 @@ const TICK_SIGN: (str, u32, u64) = ("ph-check", BG, 12)
 // --- Buttons ---
 
 /// What a button of a screen looks like. `kind` and `shape` are the names in the protocol.
-struct Knob { label: str, icon: str = "", icon_end: bool = false, shape: str = "", kind: str = "Secondary", badge: str = "" }
+struct Knob { label: str, icon: str = "", icon_end: bool = false, shape: str = "", kind: str = "Secondary", badge: str = "", shine: u32 = 0, id: str = "" }
 fn knob_of(f: std.json.Value, usual: str) -> Knob {
     let (icon, kind) = (text_at(f, "icon"), text_at(f, "kind"))
-    Knob { label: text_at(f, "label"), icon: if icon.is_empty() { "" } else { tree_icon(icon) }, icon_end: flag_at(f, "icon_end"), shape: text_at(f, "shape"), kind: if kind.is_empty() { usual.clone() } else { kind }, badge: text_at(f, "badge") }
+    Knob { label: text_at(f, "label"), icon: if icon.is_empty() { "" } else { tree_icon(icon) }, icon_end: flag_at(f, "icon_end"), shape: text_at(f, "shape"), kind: if kind.is_empty() { usual.clone() } else { kind }, badge: text_at(f, "badge"), shine: (number_at(f, "shine") ?? 0).to_u32() }
 }
 fn Knob.ink(k: Knob) -> u32 { match k.kind { "Primary" => BG, "Destructive" => SOLID_RED, "Ghost" => MUTED, _ => WHITE } }
 fn badge_w(mut v: ui.View<Msg>, text: str) -> f32 { std.num.max(text_w(mut v, text, 11.0, SANS_SEMIBOLD) + 9.0, 16.0) }
@@ -97,7 +97,66 @@ fn tree_knob(a: App, mut v: ui.View<Msg>, key: str, k: Knob, move msg: Option<Ms
             if !alone && !k.badge.is_empty() { count_badge(mut v, "n", k.badge, ORANGE) }
             if !k.icon.is_empty() && k.icon_end { sign(mut v, a, "i", k.icon, k.ink()) }
         }, .None, .None, tip)
+        if k.shape == "Capsule" && k.kind == "Primary" { glint(mut v, k.id, k.shine, w) }
         if alone && !k.badge.is_empty() { v.row("over", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { count_badge(mut v, "n", k.badge, ORANGE); v.decorative() } } }
+    }
+}
+
+/// A number on its way to `to`, by a name of its own. `View.spring` goes by the place in the page, so it would start again when something came in above.
+fn on_its_way(mut v: ui.View<Msg>, id: ui.Id, to: f32, how: motion.Token) -> f32 {
+    // This one stands still, and says that what is drawn here can't be kept for the next frame.
+    let _ = v.spring("still", 0.0, how)
+    v.springs.at(id, to, how, v.now_ns)
+}
+/// A band of light that goes over a button once when `shine` goes up, cool at its front and warm behind, as foil has.
+fn glint(mut v: ui.View<Msg>, id: str, shine: u32, w: f32) {
+    let far = 1.0 - (shine.to_f32() - on_its_way(mut v, ui.key("shine").child(id), shine.to_f32(), motion.DRIFT))
+    if far <= 0.0 || far >= 0.999 { return }
+    v.stack("glint", ui.Box { style: v.style(ui.Style { radius: CONTROL / 2.0, clip_children: true }), w: px(w), h: px(CONTROL) }) { mut v =>
+        v.decorative()
+        let (band, slices) = (w * 0.6, 32u64)
+        let from = band * (far * 3.6 - 1.0)
+        for i in 0..slices {
+            let at = (i.to_f32() + 0.5) / slices.to_f32()
+            let x = from + band * i.to_f32() / slices.to_f32()
+            if x < 0.0 || x > w { continue }
+            // How far this is from the middle, where it's white and the strongest.
+            let off = std.f32.abs(at - 0.5)
+            let (tint, most) = (std.num.min(off / 0.2, 1.0), if off < 0.2 { 0.85 - off * 2.0 } else { (0.5 - off) * 1.5 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, band / slices.to_f32(), CONTROL), fill: ui.Color.mix_srgb(tone(0xffffff), tone(if at < 0.5 { 0xffd6aa } else { 0xaacdff }), tint).with_alpha(most) })
+        }
+    }
+}
+/// One line whose digits turn to their new value, each by itself, as on a meter.
+fn rolled(mut v: ui.View<Msg>, id: ui.Id, text: str, size: f32, face: u8, rgb: u32) {
+    let wheels: Vec<f32> = []
+    let turns = false
+    // Only an amount turns. Anything longer, or with letters of more than a byte, is plain text.
+    if text.len() > 24 || ![i for i in 0..text.len() if text.floor_char_boundary(i) != i].is_empty() { line(mut v, "text", text, text_w(mut v, text, size, face), rgb, size, face); return }
+    for i in 0..text.len() {
+        let (letter, place) = (text[i..i + 1].clone(), text.len() - i)
+        let digit = std.text.parse_i64(letter) ?? -1
+        let at = if digit < 0 { -1.0 } else { on_its_way(mut v, id.child("$place"), digit.to_f32(), motion.REFLOW) }
+        if std.f32.abs(at - digit.to_f32()) > 0.01 { turns = true }
+        wheels.push(at)
+    }
+    if !turns { line(mut v, "text", text, text_w(mut v, text, size, face), rgb, size, face); return }
+    let h = line_h(size)
+    v.row("text", ui.Box { w: px(text_w(mut v, text, size, face)), h: px(h) }) { mut v =>
+        v.describe(0u8, text)
+        for i in 0..text.len() {
+            // Each letter is as wide as in the whole text, so that nothing moves once it stands still.
+            let wide = wide_of(mut v, text[0..i + 1], size, face) - wide_of(mut v, text[0..i], size, face)
+            if wheels[i] < 0.0 { v.col_ix(i, ui.Box { w: px(wide), h: px(h) }) { mut v => text_line(mut v, "n", text[i..i + 1], .Hug, rgb, size, face) }; continue }
+            v.stack_ix(i, ui.Box { style: v.style(ui.Style { clip_children: true }), w: px(wide), h: px(h) }) { mut v =>
+                let first = wheels[i].floor()
+                let st = v.style(ui.Style { color: .Some(tone(rgb)), font: ui.Font.sized(size, face) })
+                for n in 0..2u64 {
+                    v.text_box("face-$n", "${(first.to_u64() + n) % 10}", .Fill, .Fill, st)
+                    let _ = v.slide_text(0.0, (first + n.to_f32() - wheels[i]) * h, 3.0)
+                }
+            }
+        }
     }
 }
 
@@ -394,7 +453,16 @@ fn tree_arriving(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
     v.col("arriving", ui.Box { w: px(room), h: px(ARRIVING_H), pad: ui.Insets { left: 4.0, top: 8.0, right: 4.0, bottom: 0.0 } }) { mut v =>
         v.describe(0u8, "${if title.is_empty() { "Something new" } else { title.clone() }} is coming in, $percent%")
         v.row("row", ui.Box { w: px(wide), h: px(70.0), gap: 12.0, align: .Center }) { mut v =>
-            small_picture(a, mut v, "thumb", thumb, 52.0, 70.0, CONTROL_ROUND, "ph-file", MUTED)
+            v.stack("photo", ui.Box { w: px(52.0), h: px(70.0) }) { mut v =>
+                small_picture(a, mut v, "thumb", thumb, 52.0, 70.0, CONTROL_ROUND, "ph-file", MUTED)
+                // A soft band of light goes down it, as in a scanner.
+                v.stack("scan", ui.Box { style: v.style(ui.Style { radius: CONTROL_ROUND, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+                    v.decorative()
+                    v.canvas_static("light", ui.Size { w: 52.0, h: 70.0 }) { mut c =>
+                        c.line(ui.canvas.Pt.new(26.0, 0.0), ui.canvas.Pt.new(26.0, 70.0), ui.canvas.StrokeStyle { width: 52.0, ink: tone(SOLID_BLUE, 0.45), s0: 0.0, s1: 0.4, tail_feather_px: 28.0, drift: .Slide { period_ns: 1_800_000_000 } })
+                    }
+                }
+            }
             v.col("words", ui.Box { w: px(words), h: .Hug, gap: 4.0 }) { mut v =>
                 if title.is_empty() { grey_bar(a, mut v, "title", std.num.min(96.0, words)) } else { line(mut v, "title", title, words, WHITE, 18.0, SANS_SEMIBOLD) }
                 if under.is_empty() { grey_bar(a, mut v, "under", std.num.min(64.0, words)) } else { line(mut v, "under", under, words, MUTED, 13.0) }
@@ -451,9 +519,11 @@ fn tree_steps(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
 const TILE: f32 = 64.0
 const TILE_H: f32 = 80.0
 const TILE_GAP: f32 = 12.0
+/// A name may use some of the gap beside its tile, so "Officeworks" fits on one line.
+const TILE_NAME: f32 = 70.0
 const TILE_LINE: f32 = 17.0
 fn tiles_across(room: f32) -> u64 { std.num.max(((room + TILE_GAP) / (TILE + TILE_GAP)).floor(), 1.0).to_u64() }
-fn tile_h(mut v: ui.View<Msg>, x: std.json.Value) -> f32 { TILE_H + 6.0 + two_lines(mut v, text_at(x, "label"), TILE, 11.0).len().to_f32() * TILE_LINE }
+fn tile_h(mut v: ui.View<Msg>, x: std.json.Value) -> f32 { TILE_H + 6.0 + two_lines(mut v, text_at(x, "label"), TILE_NAME, 11.0).len().to_f32() * TILE_LINE }
 fn files_h(mut v: ui.View<Msg>, f: std.json.Value, room: f32) -> f32 {
     let (items, n, out) = (each(f, "items", |x| x.clone()), tiles_across(room), 0.0f32)
     let at: u64 = 0
@@ -473,13 +543,13 @@ fn tree_tiles(a: App, mut v: ui.View<Msg>, f: std.json.Value, room: f32) {
         while at < items.len() {
             v.row_ix(at, ui.Box { w: .Fill, h: .Hug, gap: TILE_GAP, align: .Start }) { mut v => for i in at..std.num.min(at + n, items.len()) {
                 let (label, url, icon) = (text_at(items[i], "label"), text_at(items[i], "url"), text_at(items[i], "icon"))
-                let words = two_lines(mut v, label, TILE, 11.0)
+                let words = two_lines(mut v, label, TILE_NAME, 11.0)
                 let high = tile_h(mut v, items[i])
                 press(mut v, "tile-$i", label, ui.Style { radius: CONTROL_ROUND, squircle: true }, ui.Box { w: px(TILE), h: px(high) }, false, if url.is_empty() || a.downloading.contains(url) { .None } else { .Some(.TreeLink { url: url.clone(), label: label.clone() }) }) { mut v =>
                     v.col("all", ui.Box { w: px(TILE), h: px(high) }) { mut v =>
                         small_picture(a, mut v, "thumb", text_at(items[i], "thumb_url"), TILE, TILE_H, CONTROL_ROUND, tree_icon(if icon.is_empty() { "doc" } else { icon }), WHITE)
                         v.spacer("s", px(1.0), px(6.0))
-                        for k in 0..words.len() { line_in(mut v, "line-$k", words[k], TILE, TILE_LINE, MUTED, 11.0) }
+                        for k in 0..words.len() { line_in(mut v, "line-$k", words[k], TILE_NAME, TILE_LINE, MUTED, 11.0) }
                     }
                 }
             } }

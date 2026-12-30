@@ -197,6 +197,13 @@ static NSData *pdfOf(VNDocumentCameraScan *scan, NSString **why) {
     [page presentViewController:ways animated:YES completion:nil];
 }
 
+- (void)scanOver:(UIViewController *)page {
+#if !TARGET_OS_MACCATALYST
+    if (VNDocumentCameraViewController.isSupported) { [self openScannerOver:page]; return; }
+#endif
+    [self openOver:page];
+}
+
 #pragma mark Photos
 
 - (void)openPhotosOver:(UIViewController *)page {

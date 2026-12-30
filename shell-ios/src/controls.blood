@@ -29,7 +29,7 @@ fn select_in(node: std.json.Value, id: str) -> Option<std.json.Value> { node_whe
 
 // --- Choosing from a list ---
 
-struct SelectOption { value: str, label: str, group: str }
+struct SelectOption { value: str, label: str, group: str, note: str }
 
 /// What the `Select` of the open sheet has, or `.None` when it is gone from the screen.
 fn App.open_select(a: App) -> Option<std.json.Value> {
@@ -39,7 +39,7 @@ fn App.open_select(a: App) -> Option<std.json.Value> {
 }
 
 fn choices_of(x: std.json.Value) -> Vec<SelectOption> {
-    each(x, "options", |o| { let value = text_at(o, "value"); let label = text_at(o, "label"); SelectOption { value: value.clone(), label: if label.is_empty() { value } else { label }, group: text_at(o, "group") } })
+    each(x, "options", |o| { let value = text_at(o, "value"); let label = text_at(o, "label"); SelectOption { value: value.clone(), label: if label.is_empty() { value } else { label }, group: text_at(o, "group"), note: text_at(o, "note") } })
 }
 
 /// Tells the app what was chosen, in the same way as text that was typed.
@@ -93,7 +93,7 @@ fn select_sheet(a: App, mut v: ui.View<Msg>) {
         // A choice can be there twice, such as under "Suggested" and in its own group. A search finds it once, and only the first has the check.
         let (found, seen, firsts): (Vec<u64>, Map<str, bool>, Vec<bool>) = ([], Map.new<str, bool>(), [])
         for i in 0..all.len() {
-            if match_of(a.find, all[i].label, "${all[i].value} ${all[i].group}") is .None { continue }
+            if match_of(a.find, all[i].label, "${all[i].value} ${all[i].group} ${all[i].note}") is .None { continue }
             let again = seen.contains(all[i].value)
             if again && !a.find.trim().is_empty() { continue }
             seen.insert(all[i].value.clone(), true)
@@ -107,8 +107,11 @@ fn select_sheet(a: App, mut v: ui.View<Msg>) {
             if c.group != group && !c.group.is_empty() { caption(mut v, "group-$i", c.group) }
             group = c.group.clone()
             let on = c.value == now && firsts[i]
-            list_row(mut v, "option-$i", c.label, c.group, 48.0, .TakeOption { value: c.value.clone() }, if on { ui.SELECTED } else { 0u8 }) { mut v =>
-                line(mut v, "n", c.label, w - 28.0, T1, BODY, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            list_row(mut v, "option-$i", c.label, if c.note.is_empty() { c.group.clone() } else { c.note.clone() }, if c.note.is_empty() { 48.0 } else { 60.0 }, .TakeOption { value: c.value.clone() }, if on { ui.SELECTED } else { 0u8 }) { mut v =>
+                v.col("t", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                    line(mut v, "n", c.label, w - 28.0, T1, BODY, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                    if !c.note.is_empty() { line(mut v, "s", c.note, w - 28.0, T2, LABEL_PT) }
+                }
                 v.space()
                 if on { icon(mut v, "c", "checkmark", 15.0, T1) }
             }
@@ -136,7 +139,7 @@ fn App.pick_files(mut a: App, id: str) {
     let (n, accept) = (s.n, text_at(x, "accept"))
     a.typing = .Nothing
     a.on_screen { mut s => { let _ = s.uploads.remove(id) } }
-    a.urls.push("$PICK_URL{\"screen\":$n,\"id\":${quoted(id)},\"path\":${quoted(path)},\"accept\":${quoted(accept)},\"multiple\":${flag_at(x, "multiple")}}")
+    a.urls.push("$PICK_URL{\"screen\":$n,\"id\":${quoted(id)},\"path\":${quoted(path)},\"accept\":${quoted(accept)},\"multiple\":${flag_at(x, "multiple")},\"scans\":${flag_at(x, "scans")}}")
 }
 
 /// What the host says about files that were picked. One for a screen that has closed since is of no use.

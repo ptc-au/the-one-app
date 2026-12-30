@@ -44,7 +44,7 @@ fn App.google_said(mut a: App, action: str, thing: str, problem: str, url: str) 
     a.google.busy = false
     a.google.problem = problem.clone()
     // It can be that the client went, so Core is asked whether there still is one.
-    if !problem.is_empty() { if action == "oauth.start" { a.feeds.google = .None; a.feeds.stale(GOOGLE_STATE) }; return }
+    if !problem.is_empty() { if action == "oauth.start" { a.feeds.google = .None; a.feeds.stale(GOOGLE_STATE) }; if thing.is_empty() && a.part != .Accounts { a.notice = problem.clone() }; return }
     if action == "oauth.client" {
         if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { a.world.things[i].oauth = .Some(OAuth { configured: true, ..o.clone() }) }
         a.google_set_up()
@@ -136,6 +136,12 @@ fn App.google_ready(a: App, thing: str) -> bool {
     if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].oauth is .Some(o) { return o.configured }
     a.feeds.google != .Some(false)
 }
+/// The `fix` of a button that signs in to Google.
+const CONNECT_GOOGLE: str = "connect_google"
+/// Whether what such a button does is under way.
+fn App.is_fixing(a: App, fix: str) -> bool { fix == CONNECT_GOOGLE && a.google.busy }
+/// Signs in to Google, or goes to where that is set up.
+fn App.google_msg(a: App) -> Msg { if a.google_ready("") { .GoogleSignIn { thing: "" } } else if a.world.is_owner { .GoogleSetup } else { .Section { part: .Accounts } } }
 /// Google can be used from now on, so the widgets that waited for that are asked for again.
 fn App.google_set_up(mut a: App) {
     a.feeds.google = .Some(true)

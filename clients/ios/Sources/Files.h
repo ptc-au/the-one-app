@@ -9,6 +9,8 @@ typedef void (^FileReader)(void (^done)(NSString *name, NSString *type, NSData *
 /// `then` hears of the files on the main queue, and only when there are any.
 - (instancetype)initWithAccept:(NSString *)accept multiple:(BOOL)multiple then:(void (^)(NSArray<FileReader> *files))then;
 - (void)openOver:(UIViewController *)page;
+/// Opens the document scanner right away, or asks as `openOver:` does on a device without one.
+- (void)scanOver:(UIViewController *)page;
 @end
 
 /// The picture in `data` as RGBA bytes, no larger than what fits in `room` pixels, or nil when it isn't a picture. Any queue can call it.
