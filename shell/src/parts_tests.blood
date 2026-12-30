@@ -44,3 +44,11 @@ test "a bare footer comes after what is in the page, and any other one stays at 
         assert is_shown(a, page_id(a).child("screen").child("foot")) != bare && (button.y - foot_of(row) < 40.0) == bare
     }
 }
+
+test "a page of both sides has its title over them, and its bare footer at the end beside the picture" {
+    let split = "{\"Split\":{\"master\":[$TAXI],\"detail\":[$TAXI],\"detail_footer\":[$SEND],\"open\":true,\"both\":true,\"bare_footer\":true,\"ratio\":60}}"
+    let (a, _) = showing("{\"Screen\":{\"title\":\"Send\",\"body\":[$split]}}")
+    let page = place_of(a, page_id(a).child("screen")) ?? return
+    let button = named_place(a, "Send claim")
+    assert !is_shown(a, page_id(a).child("screen").child("foot")) && button.y > page.y + page.h * 0.7 && button.x > page.x + page.w * 0.55
+}

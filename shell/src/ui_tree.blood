@@ -97,6 +97,7 @@ fn toned_icons(node: std.json.Value, depth: u64, mut out: Vec<(str, u32, u64)>) 
     if depth > TREE_DEPTH { return }
     let (name, f) = node_of(node)
     node_signs(name, f, mut out)
+    if name == "Banner" && !banner_icon(f).is_empty() { out.push((banner_icon(f), vivid(text_at(f, "tone"), WHITE), 16u64)) }
     for x in kids_of(f) { toned_icons(x, depth + 1, mut out) }
 }
 
