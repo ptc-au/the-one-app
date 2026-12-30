@@ -102,6 +102,8 @@ pub struct Server {
     url: str
     token: str
     demo: bool
+    /// What an app in the demo draws instead of its own screen, as JSON, or empty.
+    tree: str = ""
     /// What `ONE_PICK_FILES` has, and where files go that are only for a look. A worker may not read the environment itself.
     picks: str = ""
     temp: str = "/tmp"
@@ -112,6 +114,7 @@ fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
 
 fn Server.ask(s: Server, method: str, path: str, body: str, etag: str, ms: u64) -> Reply needs { http.Client } {
     if s.demo && path == DEMO_PICTURE { return Reply { status: 200, body: std.enc.base64_decode_vec(std.bytes.of_str(DEMO_PNG).view_of(), .Standard) ?? [] } }
+    if !s.tree.is_empty() && one.shell_ios.text_at(parsed(body), "method") == "ui_draw" { return Reply { status: 200, body: std.bytes.of_str("{\"result\":${s.tree}}") } }
     if s.demo { let (status, body) = demo_reply(method, path, body); return Reply { status, body: std.bytes.of_str(body) } }
     // The token goes to this server and nowhere else.
     if !path.starts_with("/") { return Reply {} }

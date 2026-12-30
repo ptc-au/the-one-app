@@ -67,6 +67,7 @@ fn run(args: Args, root: str) -> u8 needs { ui.WindowHost, http.Client, std.sys.
         let text = try { std.sys.Fs.read_text(args.script)? } catch { _ => { std.sys.Stdio.eprintln("$NAME: ${args.script} can't be read"); return 2 } }
         steps = try { read_script(text)? } catch { BadLine { line, text: what } => { std.sys.Stdio.eprintln("$NAME: ${args.script}:$line: can't understand \"$what\""); return 2 } }
     }
+    let tree = if args.tree.is_empty() { "" } else { try { std.sys.Fs.read_text(args.tree)? } catch { _ => { std.sys.Stdio.eprintln("$NAME: ${args.tree} can't be read"); return 2 } } }
     let swaps = !(std.os.target() is .MacOs)
 
     let unseen = ui.SurfaceMode.Headless { scale: if args.scale == 1 { .Scale1x } else { .Retina2x } }.open_bits()
@@ -87,7 +88,7 @@ fn run(args: Args, root: str) -> u8 needs { ui.WindowHost, http.Client, std.sys.
     defer { let _ = one.shell_ios.phone_close(h.phone) }
     h.load_marks(root)
 
-    let server = Server { url, token, demo: args.demo, picks: std.sys.Env.var("ONE_PICK_FILES") ?? "", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
+    let server = Server { url, token, demo: args.demo, tree, picks: std.sys.Env.var("ONE_PICK_FILES") ?? "", temp: std.sys.Env.var("TMPDIR") ?? "/tmp" }
     let jobs = std.sync.Channel.unbounded<Job>()
     let news = std.sync.Channel.unbounded<News>()
     let code: u8 = 0

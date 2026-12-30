@@ -5,6 +5,7 @@ pub const USAGE: str = r#"one-ios-preview: the iPhone app of the One App in a wi
 
   one-ios-preview                 with the server at ONE_SERVER_URL (http://127.0.0.1:8780), signed in with ONE_SERVER_TOKEN
   one-ios-preview --demo          with made-up data and no server
+  --tree FILE                     the demo, where the screen of every app is the nodes in this JSON file
 
   --size WxH          the screen in points (402x874, an iPhone 18 Pro)
   --scale 1|2|3       pixels for each point in a picture (1)
@@ -25,6 +26,8 @@ ONE_PICK_FILES has the files that a file picker gives, one on each line, so that
 
 pub struct Args {
     demo: bool = false
+    /// The file with the screen of every app in the demo, or empty.
+    tree: str = ""
     w: f32 = 402.0
     h: f32 = 874.0
     top: f32 = 62.0
@@ -62,6 +65,7 @@ pub fn read_args(words: Vec<str>) -> Args {
             "--size" => match pair(next, "x") { .Some((x, y)) if x >= 200.0 && y >= 300.0 && x <= 2000.0 && y <= 3000.0 => { a.w = x; a.h = y; true }, _ => false }
             "--insets" => match pair(next, ",") { .Some((x, y)) if x >= 0.0 && y >= 0.0 && x <= 200.0 && y <= 200.0 => { a.top = x; a.bottom = y; true }, _ => false }
             "--scale" => match next { "1" => { a.scale = 1; true }, "2" => { a.scale = 2; true }, "3" => { a.scale = 3; true }, _ => false }
+            "--tree" => { a.demo = true; a.tree = next.clone(); true }
             "--screenshot" => { a.shot = next.clone(); true }
             "--script" => { a.script = next.clone(); true }
             _ => false
