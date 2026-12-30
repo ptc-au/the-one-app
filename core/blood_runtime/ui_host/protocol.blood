@@ -19,38 +19,50 @@ pub enum UiNode {
     /// Children beside each other.
     Row { children: Vec<UiNode> = [], gap: u32 = 8, pad: u32 = 0, align: UiAlign = .Center },
     Text { text: str, size: UiSize = .Body, tone: UiTone = .Normal },
-    Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false },
+    /// `icon` is before the label, or after it with `icon_end`. With the shape `Icon` only that shows, and the label is what it is called.
+    /// `badge` is a small count on it.
+    Button { id: str, label: str, kind: UiButton = .Secondary, disabled: bool = false, icon: str = "", icon_end: bool = false, shape: UiShape = .Rounded, badge: str = "" },
+    /// A round button with three dots that opens a menu.
+    Menu { label: str = "More", items: Vec<UiMenuItem> },
     /// `mode` says which keyboard or picker suits it. `value` is always text, and a `Date` is `2026-12-24`.
-    Input { id: str, value: str = "", placeholder: str = "", secret: bool = false, mode: UiInputMode = .Text },
-    /// Picks one of `options`. A choice is an `Input` event with its `value` as the `text`.
-    Select { id: str, label: str = "", value: str = "", options: Vec<UiOption> },
+    /// One that `is_wrong` has a red edge, and one that `is_plain` only has a thin edge and nothing behind its text.
+    Input { id: str, value: str = "", placeholder: str = "", secret: bool = false, mode: UiInputMode = .Text, is_wrong: bool = false, is_plain: bool = false },
+    /// Picks one of `options`. A choice is an `Input` event with its `value` as the `text`. In a `List` it's a row with the `label` over
+    /// what is picked, and with the `icon` before them.
+    Select { id: str, label: str = "", value: str = "", options: Vec<UiOption>, placeholder: str = "", icon: str = "", is_wrong: bool = false },
     /// A button that picks files. The app uploads each one to the Plugin's blobs and then sends a `File` event for it. `accept` is a list
     /// of types as in HTML, such as `image/*,application/pdf`.
-    FilePicker { id: str, label: str, accept: str = "*/*", multiple: bool = false, kind: UiButton = .Primary },
+    FilePicker { id: str, label: str, accept: str = "*/*", multiple: bool = false, kind: UiButton = .Primary, icon: str = "", shape: UiShape = .Rounded },
     /// A picture. `url` can be the `url` of a blob, which the app gets with the person's sign-in. `height` is in points.
     Image { url: str, alt: str = "", height: u32 = 220 },
     /// Opens a web page, or a blob by its `url`.
-    Link { label: str, url: str, kind: UiButton = .Secondary },
-    /// Something that's on or off. In a `List` it's a row to tick off.
-    Toggle { id: str, label: str, on: bool = false },
+    Link { label: str, url: str, kind: UiButton = .Secondary, icon: str = "", shape: UiShape = .Rounded },
+    /// Something that's on or off. In a `List` it's a row to tick off. A `Check` is a square to tick with its label after it.
+    Toggle { id: str, label: str, on: bool = false, look: UiToggle = .Switch },
     /// One of a few views to pick from. Pressing one is a `Press` with the `id` of its item, so `selected` only changes when the screen
     /// says so.
     Tabs { id: str, selected: str, items: Vec<UiTab> },
+    /// The same as a list of circles below each other, of which one is filled.
+    Radios { id: str, selected: str, items: Vec<UiTab> },
     /// A box around things that belong together.
     Card { children: Vec<UiNode> = [] },
     Badge { text: str, tone: UiTone = .Normal },
     /// Rows below each other with lines between them, which scrolls when it's long.
-    List { children: Vec<UiNode> = [] },
+    List { children: Vec<UiNode> = [], look: UiList = .Usual },
     /// One of the app's own icons.
-    Icon { name: str, tone: UiTone = .Normal },
+    Icon { name: str, tone: UiTone = .Normal, small: bool = false },
     /// Takes the room that's left, so that what comes after it is at the end.
     Spacer,
     Divider,
-    /// A whole page. The title, `header_actions` and `footer` stay in place while `body` scrolls.
-    Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [] },
+    /// A whole page. The title, `header_actions` and `footer` stay in place while `body` scrolls. When `body` is a `Split` with both sides
+    /// beside each other, the title and the actions are over its `master`. A `bare_footer` has no bar behind it: it floats at the end of a
+    /// phone, and on a computer it comes after what is in `body`.
+    Screen { title: str = "", header_actions: Vec<UiNode> = [], body: Vec<UiNode> = [], footer: Vec<UiNode> = [], bare_footer: bool = false },
     /// Two panes beside each other. `ratio` is how much of the width `master` gets, in percent. Without a `detail` that pane shows
     /// `empty_text`. A narrow screen shows one pane at a time: `detail` when `open` is true, and `master` otherwise.
     /// `master_footer` and `detail_footer` stay in place below their pane while it scrolls, and `detail_title` is the heading of `detail`.
+    /// `detail_actions` are at the end of the line with that heading. With `both`, a narrow screen shows `master` and `detail` below each
+    /// other, and then `bare_footer` is as in a `Screen` for the `detail_footer`.
     /// `detail_key` says what `detail` is about, such as the id of the open row. When it changes, `detail` scrolls back to its top.
     Split {
         master: Vec<UiNode> = [],
@@ -62,15 +74,21 @@ pub enum UiNode {
         detail_title: str = "",
         detail_footer: Vec<UiNode> = [],
         detail_key: str = "",
+        detail_actions: Vec<UiNode> = [],
+        both: bool = false,
+        bare_footer: bool = false,
     },
-    /// Children under a heading.
-    Section { title: str, children: Vec<UiNode> = [] },
+    /// Children under a heading in small capitals with a line after it. One that `is_plain` has only small grey words as they are written.
+    Section { title: str, children: Vec<UiNode> = [], is_plain: bool = false },
     /// A row to press, which is a `Press` with its `id`. `thumb_url` is a picture like the `url` of an `Image`, and is shown instead of
     /// `leading_icon`. `trailing` and `trailing_sub` are at the end of the row, such as an amount and its status. With a `destructive_id`
     /// the row also has an action called `destructive_label`, such as a swipe, which is a `Press` with that id.
     ///
     /// `check` is `"on"` or `"off"` for a row with a checkmark, and `""` for one without. `type_icon` is a small icon beside `trailing`,
-    /// and `badge_icon` one in the corner of the picture, such as a warning.
+    /// and `badge_icon` one in the corner of the picture, such as a warning. With a `type_icon_2` both are small with a slash between them.
+    ///
+    /// `meta` is a third line in smaller words. `count` is a red number after the title, for what is still to do. `trailing_sub_icon` is a
+    /// small icon before `trailing_sub`. `menu` is a round button with three dots at the end of the row.
     PressRow {
         id: str,
         title: str,
@@ -90,7 +108,24 @@ pub enum UiNode {
         type_tone: UiTone = .Normal,
         badge_icon: str = "",
         badge_tone: UiTone = .Normal,
+        meta: str = "",
+        count: u32 = 0,
+        type_icon_2: str = "",
+        type_tone_2: UiTone = .Normal,
+        trailing_sub_icon: str = "",
+        menu: Vec<UiMenuItem> = [],
     },
+    /// A row for something that is still coming in, with a line under it that is `percent` full. A text that is empty is a grey bar that
+    /// pulses where it will be.
+    Arriving { title: str = "", subtitle: str = "", trailing: str = "", trailing_sub: str = "", thumb_url: str = "", percent: u32 = 0 },
+    /// How far something is, as a line of circles below each other. Those that are done are filled.
+    Steps { items: Vec<UiStep> },
+    /// Files as small pictures beside each other with their names below. Pressing one opens it, like a `Link`.
+    Files { items: Vec<UiFile> },
+    /// Something with its name before it on the same line, such as `To` in an email, and a thin line below unless it's the `last`.
+    Labelled { label: str, children: Vec<UiNode> = [], last: bool = false },
+    /// The first part of a `footer` that is over the bar and not on it: a thin line of small things across the whole width.
+    Strip { children: Vec<UiNode> = [] },
     /// One bar that is divided into parts, such as how a total is split.
     SplitBar { parts: Vec<UiBarPart> = [] },
     /// Takes files that are dropped on it, or on its `children`. It uploads them and sends `File` events in the same way as a `FilePicker`.
@@ -106,6 +141,28 @@ pub struct UiBarPart { pub label: str, pub percent: u32, pub tone: UiTone = .Acc
 @derive(std.Eq, std.Json)
 pub struct UiTab { pub id: str, pub label: str }
 
+/// A line of a menu. Pressing it is a `Press` with its `id`, or opens the `url` like a `Link`.
+@derive(std.Eq, std.Json)
+pub struct UiMenuItem { pub id: str = "", pub label: str, pub url: str = "", pub destructive: bool = false }
+
+@derive(std.Eq, std.Json)
+pub struct UiStep { pub title: str, pub text: str = "", pub done: bool = false }
+
+/// `thumb_url` is a small picture of it, and `icon` is there without one.
+@derive(std.Eq, std.Json)
+pub struct UiFile { pub label: str, pub url: str = "", pub thumb_url: str = "", pub icon: str = "doc" }
+
+/// How a `List` looks. A `Grouped` one is a card, and a `Plain` one has large titles and no card. The `Usual` one is a card on a phone, and
+/// has none on a computer.
+@derive(std.Eq, Copy, std.Json)
+pub enum UiList { Usual, Grouped, Plain }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiShape { Rounded, Capsule, Icon }
+
+@derive(std.Eq, Copy, std.Json)
+pub enum UiToggle { Switch, Check }
+
 /// A choice of a `Select`. Those next to each other with the same `group` are shown under it.
 @derive(std.Eq, std.Json)
 pub struct UiOption { pub value: str, pub label: str, pub group: str = "" }
@@ -117,14 +174,16 @@ pub enum UiInputMode { Text, Number, Decimal, Date, Multiline, Email }
 @derive(std.Eq, Copy, std.Json)
 pub enum UiAlign { Start, Center, End, Stretch }
 
+/// `Label` is the name of a field, and `Large` an amount or a name that stands out in a list.
 @derive(std.Eq, Copy, std.Json)
-pub enum UiSize { Caption, Body, Heading, Title, Display }
+pub enum UiSize { Caption, Body, Heading, Title, Display, Label, Large }
 
 @derive(std.Eq, Copy, std.Json)
-pub enum UiTone { Normal, Muted, Accent, Good, Warning, Bad }
+pub enum UiTone { Normal, Muted, Accent, Good, Warning, Bad, Purple }
 
+/// A `Ghost` has only its words, or its icon.
 @derive(std.Eq, Copy, std.Json)
-pub enum UiButton { Primary, Secondary, Destructive }
+pub enum UiButton { Primary, Secondary, Destructive, Ghost }
 
 /// Something that happened. It's one struct, because reading an enum with fields takes 40 KB more in every screen.
 @derive(std.Eq, std.Json)
