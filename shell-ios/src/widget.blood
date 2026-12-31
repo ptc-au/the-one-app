@@ -180,7 +180,7 @@ fn trouble_note(mut v: ui.View<Msg>, a: App, t: Tile, x: Trouble, room: f32, hig
     v.col("trouble", ui.Box { w: px(room), h: px(high), justify: .SpaceBetween }) { mut v =>
         words(mut v, "says", broken(mut v, x.says, room, 13.0, ui.FACE_MEDIUM, most), room, T1, 13.0, ui.FACE_MEDIUM)
         let opens = x.help is .Google && a.doing(GOOGLE_KEY)
-        if !x.word.is_empty() { small_button(mut v, "fix", if opens { "Opening Safari…" } else { x.word.clone() }, fix_msg(t, x), !opens, BLUE, true) }
+        if !x.word.is_empty() { small_button(mut v, "fix", if opens { a.opening() } else { x.word.clone() }, fix_msg(t, x), !opens, BLUE, true) }
     }
 }
 

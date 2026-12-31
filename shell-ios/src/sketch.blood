@@ -1,5 +1,5 @@
-/// One frame as lists of shapes: what the phone drew, with the parts of iOS around it added on top.
-namespace one.ios_preview
+/// One frame as lists of shapes, for hosts without SF Symbols: what the phone drew, with its icons as pictures and glyphs of a font.
+namespace one.shell_ios
 
 pub struct Sketch {
     quads: Vec<ui.engine.QuadInst> = []
@@ -44,10 +44,10 @@ pub fn Sketch.shift(mut s: Sketch, dx: f32, dy: f32) {
 
 /// The bit of the top layer in `QuadInst.flags`, with a band in it. A higher band lies over a lower one, and in each the text lies
 /// over the icons and those over the boxes. The phone counts its own up from 0 and never gets close to these.
-pub const BAR: u32 = 240
-pub const FIELD: u32 = 236
-pub const MENU: u32 = 244
-fn on_top(band: u32) -> u32 { ui.engine.QUAD_OVERLAY | (band << ui.engine.QUAD_DRAW_BAND_SHIFT) }
+pub const BAR_BAND: u32 = 240
+pub const FIELD_BAND: u32 = 236
+pub const MENU_BAND: u32 = 244
+pub fn on_top(band: u32) -> u32 { ui.engine.QUAD_OVERLAY | (band << ui.engine.QUAD_DRAW_BAND_SHIFT) }
 
 pub fn Sketch.fill(mut s: Sketch, at: ui.Rect, radius: f32, ink: ui.Color, band: u32, edge: ui.Color = ui.Color.clear(), edge_w: f32 = 0.0, clip: ui.Rect = ui.Rect.zero()) {
     s.quads.push(ui.engine.quad(at, clip, ui.engine.QUAD_RECT, on_top(band), radius, edge_w, ink, edge, 0.0, 0.0, 0.0, 1.0))
@@ -85,11 +85,11 @@ pub fn Sketch.symbol(mut s: Sketch, name: str, at: ui.Rect, size: f32, rgb: u32,
     s.icons.push(ui.engine.icon_symbol(at, ui.Rect.zero(), off, len, size, ui.FACE_REGULAR, true, c[0], c[1], c[2], 255u8).with_band(band))
 }
 
-/// Where the icon font is loaded. It is drawn after SF Symbols, which only a Mac has. The fonts of the text are swapped in `fonts.conf`.
+/// Where the icon font is loaded. It is drawn after SF Symbols, which only Apple's systems have.
 pub const ICONS: u8 = 24u8
 
 /// How much larger the icon font must be set to come out as large as an SF Symbol of the same size.
-const ICON_SCALE: f32 = 1.28
+pub const ICON_SCALE: f32 = 1.28
 
 /// The name of an SF Symbol in the icon font, which draws the whole name as one glyph.
 pub fn icon_word(symbol: str) -> str {
@@ -179,7 +179,7 @@ pub fn Sketch.show(s: Sketch, host: u64, active: bool) needs { ui.WindowHost } {
 }
 
 /// What the phone drew last.
-pub fn drawn(p: one.shell_ios.Phone) -> Sketch {
+pub fn drawn(p: Phone) -> Sketch {
     let fb = p.surface.shell.core.fb
     let text = if fb.text.is_empty() { p.surface.window.slab.v.decl.bytes.view_of() } else { fb.text.view_of() }
     Sketch { quads: fb.quads.clone(), tris: fb.tris.clone(), icons: fb.icons.clone(), runs: fb.runs.clone(), text: text.to_vec(), strokes: fb.strokes.clone(), images: fb.images.clone(), clips: fb.clips.clone() }

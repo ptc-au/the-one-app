@@ -32,8 +32,8 @@ fn use_fonts(root: str) needs { std.sys.Env, LibEnv } {
     }
 }
 
-const MARKS: [(str, str); 6] = [
-    ("one-agent", "agent"), ("one-provider-antigravity", "antigravity"), ("one-provider-claude", "claude")
+const MARKS: [(str, str); 7] = [
+    ("one-logo", "logo"), ("one-agent", "agent"), ("one-provider-antigravity", "antigravity"), ("one-provider-claude", "claude")
     ("one-provider-codex", "codex"), ("one-provider-opencode", "opencode"), ("one-provider-pi", "pi")
 ]
 
@@ -82,7 +82,7 @@ fn run(args: Args, root: str) -> u8 needs { ui.WindowHost, http.Client, std.sys.
     if swaps {
         for host in [window, glass] {
             for face in [one.shell_ios.FACE_ITALIC, one.shell_ios.FACE_BOLD_ITALIC] { let _ = ui.WindowHost.font(host, face.to_u64(), std.bytes.of_str("$root/shell/fonts/AlloUI-Italic.ttf").view_of(), 0) }
-            let _ = ui.WindowHost.font(host, ICONS.to_u64(), std.bytes.of_str("$root/shell-ios/preview/icons/Framework7Icons-Regular.ttf").view_of(), 0)
+            let _ = ui.WindowHost.font(host, one.shell_ios.ICONS.to_u64(), std.bytes.of_str("$root/shell-ios/preview/icons/Framework7Icons-Regular.ttf").view_of(), 0)
         }
     }
 

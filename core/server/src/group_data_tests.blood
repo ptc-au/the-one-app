@@ -135,7 +135,7 @@ priv fn at_google(token: str, more: str = "", host: str = "localhost") -> (str, 
     let start = http.call(.Get, "/api/oauth/google/start${more}", "Host: ${host}\r\nAuthorization: Bearer ${token}\r\n")
     let page = http.call(.Get, "/api/oauth/${text_or(object_of(body_text(start)), "url", "").split("/api/oauth/")[1]}", "Host: ${host}\r\n")
     assert page.status == 200
-    (body_text(page).split("href=\"")[1].split("\"")[0].replace("&amp;", "&"), (page.header("set-cookie") ?? "").split(";")[0].clone())
+    (body_text(page).split("<a ")[1].split("href=\"")[1].split("\"")[0].replace("&amp;", "&"), (page.header("set-cookie") ?? "").split(";")[0].clone())
 }
 
 priv fn state_in(url: str) -> str { url.split("&state=")[1].split("&")[0].clone() }

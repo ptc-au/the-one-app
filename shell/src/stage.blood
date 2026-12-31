@@ -1053,7 +1053,7 @@ fn toml_line(mut v: ui.View<Msg>, s: str) {
 }
 
 /// A system the way people write it.
-pub fn system_name(os: str) -> str { match os { "macos" | "darwin" => "macOS", "linux" => "Linux", "windows" => "Windows", "ios" => "iOS", "ipados" => "iPadOS", _ => os.clone() } }
+pub fn system_name(os: str) -> str { match os { "macos" | "darwin" => "macOS", "linux" => "Linux", "windows" => "Windows", "ios" => "iOS", "ipados" => "iPadOS", "android" => "Android", _ => os.clone() } }
 
 /// The way to a computer for agents, while there is none: letting in the one that asks, or else connecting one.
 pub fn App.to_connect(a: App) -> Option<(str, Msg)> {

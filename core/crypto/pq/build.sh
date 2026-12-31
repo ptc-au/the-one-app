@@ -4,22 +4,24 @@
 #   ./build.sh                 for this computer
 #   ./build.sh linux|macos     for that system, from either one
 #   ./build.sh --ios           also for iPhones and the iOS Simulator (lib/ios and lib/ios-sim)
+#   ./build.sh --android       also for Android phones (lib/android)
 #
 # Another system than this one needs its Rust target: `rustup target add <target>`.
 set -eu
 cd "$(dirname "$0")"
-usage() { echo "usage: build.sh [linux|macos] [--ios]" >&2; exit 2; }
+usage() { echo "usage: build.sh [linux|macos] [--ios] [--android]" >&2; exit 2; }
 
 case "$(uname -s)" in
     Linux) here=linux ;;
     Darwin) here=macos ;;
     *) echo "build.sh: only Linux and macOS" >&2; exit 1 ;;
 esac
-os=$here ios=
+os=$here ios= android=
 for arg in "$@"; do
     case "$arg" in
         linux|macos) os=$arg ;;
         --ios) ios=1 ;;
+        --android) android=1 ;;
         *) usage ;;
     esac
 done
@@ -48,3 +50,4 @@ if [ -n "$ios" ]; then
     build aarch64-apple-ios ios
     build aarch64-apple-ios-sim ios-sim
 fi
+if [ -n "$android" ]; then build aarch64-linux-android android; fi

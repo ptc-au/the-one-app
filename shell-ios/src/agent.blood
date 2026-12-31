@@ -283,7 +283,7 @@ fn sign_in_card(a: App, mut v: ui.View<Msg>, m: Message, w: f32) {
                 if !m.text.is_empty() { prose(mut v, "u", m.text, w - CARD * 2.0 - 34.0, T2, 14.0) }
             }
         }
-        if m.url.starts_with("https://") { v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Open in Safari", .Main, .Link { url: m.url.clone() }) } }
+        if m.url.starts_with("https://") { v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Open in ${a.browser()}", .Main, .Link { url: m.url.clone() }) } }
     }
 }
 

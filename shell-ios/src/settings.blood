@@ -40,7 +40,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
         if a.many_networks() { networks_card(a, mut v, w) }
         v.spacer("gap1", px(1.0), px(16.0))
         v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
+            switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { if a.is_android { "Off in Android Settings" } else { "Off in iPhone Settings" } } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
             rule(mut v, "r", FILL)
             detail(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w - CARD * 2.0)
         }
@@ -259,7 +259,7 @@ fn google_row(a: App, mut v: ui.View<Msg>, w: f32) {
         return
     }
     let opens = a.doing(GOOGLE_KEY)
-    let word = if opens { "Opening Safari…" } else if on { "Connected" } else { "Connect" }
+    let word = if opens { a.opening() } else if on { "Connected" } else { "Connect" }
     account_row(mut v, "google", "Google", if on { who } else { "Gmail and Calendar" }, word, if opens { T2 } else if on { GOOD } else { BLUE }, GOOGLE_TILE, !opens, w, if on { .GoogleMenu } else { .ConnectGoogle }, GOOGLE_SLOT)
 }
 
@@ -293,7 +293,7 @@ fn google_sheet(a: App, mut v: ui.View<Msg>) {
         v.spacer("gap1", px(1.0), px(10.0))
         v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
             wide_button(mut v, "Copy", .Plain, .CopyText { text: a.google_back() })
-            wide_button(mut v, "Google Cloud", .Main, .Link { url: "https://console.cloud.google.com/apis/credentials" }, true, "Open Google Cloud in Safari")
+            wide_button(mut v, "Google Cloud", .Main, .Link { url: "https://console.cloud.google.com/apis/credentials" }, true, "Open Google Cloud in ${a.browser()}")
         }
         v.spacer("gap2", px(1.0), px(20.0))
         say(mut v, "c1", CLIENT_ID, T2, 13.0, ui.FACE_MEDIUM)
@@ -373,7 +373,7 @@ const VALUE: str = "Value"
 
 const FINGERPRINT_HINT: str = "Check that this fingerprint matches the device."
 
-fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(os) } }
+fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", "android" => "Android", "linux" => "Linux", "windows" => "Windows", _ => plain_words(os) } }
 /// How a device does, and the colour of that.
 fn device_word(d: Device) -> str { if d.waits() { "Waiting for approval" } else if d.only_signs() { "Approved" } else if d.online { "Online" } else { "Offline" } }
 fn device_tone(d: Device) -> u32 { if d.waits() { BLUE } else if d.only_signs() || d.online { GOOD } else { T2 } }
@@ -411,12 +411,12 @@ fn device_row(mut v: ui.View<Msg>, d: Device, w: f32) {
     }
 }
 
-/// This iPhone, with the fingerprint that someone compares before they approve it.
+/// This phone, with the fingerprint that someone compares before they approve it.
 fn this_phone(a: App, mut v: ui.View<Msg>, w: f32) {
     let known = match a.world.device_ix(a.own.id) { .Some(i) => a.world.devices[i].status.clone(), .None => "" }
     let status = if a.own.status.is_empty() { known } else { a.own.status.clone() }
     let (word, rgb) = match status { "active" => ("Approved", GOOD), "pending" => ("Waiting for approval", BLUE), "revoked" => ("Revoked", BAD), _ => ("Not set up yet", T2) }
-    section(mut v, "own", "This iPhone", w)
+    section(mut v, "own", a.this_phone(), w)
     let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
     v.col("own-card", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
         v.row("status", ui.Box { w: .Fill, h: tall(v, 54.0), gap: 8.0, align: .Center }) { mut v => { say(mut v, "n", "Status", T1, BODY, ui.FACE_MEDIUM); v.space(); line(mut v, "w", word, w - CARD * 2.0 - 20.0 - v.measure_text("Status", font(v, BODY, ui.FACE_MEDIUM)), rgb, 15.0) } }
@@ -424,11 +424,11 @@ fn this_phone(a: App, mut v: ui.View<Msg>, w: f32) {
     }
     if status != "revoked" { return }
     v.spacer("gap-why", px(1.0), px(8.0))
-    prose(mut v, "why", REVOKED_WHY, w, T2, 14.0)
+    prose(mut v, "why", "${a.this_phone()} $REVOKED_WHY", w, T2, 14.0)
     v.spacer("gap-again", px(1.0), px(12.0))
     v.row("again", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "Request access again", .Main, .RequestAccess, a.link == .Live) }
 }
-const REVOKED_WHY: str = "This iPhone was removed. Ask for access again to reconnect."
+const REVOKED_WHY: str = "was removed. Ask for access again to reconnect."
 
 /// The page of a device: how it does, what it is, and what its owner can do with it.
 fn device(a: App, mut v: ui.View<Msg>, id: str) {

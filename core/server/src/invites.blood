@@ -4,7 +4,7 @@ namespace one.core.server
 // sign-in. The app takes the link itself, and without the app the page's form does. That works without JavaScript. Opening it never uses the invite up, because chat apps open links to preview them.
 
 /// Nothing but our own style and font, forms only to this server, and no other site may put the page in a frame.
-priv const INVITE_CSP: str = "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+priv const INVITE_CSP: str = "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 priv const INVITE_STYLE: str = "@font-face{font-family:'Allo UI';src:url(/fonts/AlloUI-Regular.ttf);font-display:swap}
 :root{color-scheme:dark}
@@ -12,6 +12,7 @@ priv const INVITE_STYLE: str = "@font-face{font-family:'Allo UI';src:url(/fonts/
 [hidden]{display:none}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#000000;color:#ededed;font:16px/1.5 'Allo UI',system-ui,sans-serif}
 main{width:100%;max-width:360px}
+.logo{display:block;margin:0 0 12px}
 h1{margin:0 0 8px;font-size:24px;line-height:1.25;font-weight:600;overflow-wrap:anywhere}
 p{margin:0 0 24px;color:#a1a1a1;overflow-wrap:anywhere}
 label{display:block;margin:0 0 16px;font-size:14px;color:#a1a1a1}
@@ -39,7 +40,7 @@ priv fn html_text(text: str) -> str {
 /// A page with `title` as plain text and `rest` as HTML. `more_csp` allows it more than `INVITE_CSP`.
 priv fn invite_html(status: u16, title: str, rest: str, more_csp: str = "") -> http.Response {
     let shown = html_text(title)
-    http.Response.text(status, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${shown}</title><style>${INVITE_STYLE}</style></head><body><main><h1>${shown}</h1>${rest}</main></body></html>")
+    http.Response.text(status, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">${LOGO_LINK}<title>${shown}</title><style>${INVITE_STYLE}</style></head><body><main><img class=\"logo\" src=\"/logo.png\" alt=\"\" width=\"64\" height=\"64\"><h1>${shown}</h1>${rest}</main></body></html>")
         .with_content_type("text/html; charset=utf-8")
         .with_header("Content-Security-Policy", "${INVITE_CSP}${more_csp}")
         .with_header("Cache-Control", "no-store")
@@ -89,7 +90,7 @@ priv fn Core.offer_invite(mut c: Core, address: str, code: str, filled: std.json
     let role = "<p>You're invited as ${if invite.role.starts_with("e") || invite.role.starts_with("a") { "an" } else { "a" }} ${html_text(invite.role)}.</p>"
     let (script, csp) = copy_script()
     let link = invite_link(address, invite.code)
-    let in_app = "<p>Copy this invite link, open the One App on your computer or iPhone, and paste it on the sign-in screen.</p>${copy_box("link", link, "Copy invite link", "")}"
+    let in_app = "<p>Copy this invite link, open the One App on your computer or phone, and paste it on the sign-in screen.</p>${copy_box("link", link, "Copy invite link", "")}"
     if has_provider(c.cfg) {
         let start: str = "/api/auth/oidc/start?invite="
         std.url.encode_component(mut start, invite.code)
@@ -148,7 +149,7 @@ pub fn Core.accept_on_page(mut c: Core, req: http.Request) -> http.Response need
 /// them into the app. The token is their only other way in, and it's shown once.
 priv fn joined_with_token_page(workspace: str, link: str, token: str) -> http.Response needs { one.core.crypto.Sodium } {
     let (script, csp) = copy_script()
-    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in link, open the One App on your computer or iPhone, and paste it on the sign-in screen. The link works once, for ${CONNECT_CODE_MS / 60_000} minutes.</p>${copy_box("link", link, "Copy sign-in link", "")}<p class=\"warning\">Don't close this tab before you're signed in. You won't see it again. Keep it to yourself: whoever has the link or the token is signed in as you.</p><details><summary>Use a sign-in token instead</summary><p>It goes in the same place in the app, and keeps working.</p>${copy_box("token", token, "Copy token", " class=\"second\"")}</details>${script}", csp)
+    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in link, open the One App on your computer or phone, and paste it on the sign-in screen. The link works once, for ${CONNECT_CODE_MS / 60_000} minutes.</p>${copy_box("link", link, "Copy sign-in link", "")}<p class=\"warning\">Don't close this tab before you're signed in. You won't see it again. Keep it to yourself: whoever has the link or the token is signed in as you.</p><details><summary>Use a sign-in token instead</summary><p>It goes in the same place in the app, and keeps working.</p>${copy_box("token", token, "Copy token", " class=\"second\"")}</details>${script}", csp)
 }
 
 /// Text to copy, with a button for it that shows once the script runs.

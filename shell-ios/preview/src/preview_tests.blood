@@ -255,13 +255,13 @@ test "without the server the app says so, and comes back by itself" {
 }
 
 test "every symbol of the screens has a word in the icon font" {
-    assert icon_word("chevron.down") == "chevron_down" && icon_word("gearshape.fill") == "gear_alt_fill" && icon_word("person.2.fill") == "person_2_fill"
-    let s = Sketch {}
-    s.symbol("gearshape", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, BAR)
-    s.symbol("no.such", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, BAR)
+    assert one.shell_ios.icon_word("chevron.down") == "chevron_down" && one.shell_ios.icon_word("gearshape.fill") == "gear_alt_fill" && one.shell_ios.icon_word("person.2.fill") == "person_2_fill"
+    let s = one.shell_ios.Sketch {}
+    s.symbol("gearshape", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, one.shell_ios.BAR_BAND)
+    s.symbol("no.such", ui.Rect.new(0.0, 0.0, 10.0, 10.0), 16.0, 0xffffff, one.shell_ios.BAR_BAND)
     s.set_icons({ word => word == "gear_alt" })
-    assert s.icons.is_empty() && [s.word(r.byte_off, r.byte_len) for r in s.runs] == ["gear_alt", "question_square"] && s.runs[0].face == ICONS
+    assert s.icons.is_empty() && [s.word(r.byte_off, r.byte_len) for r in s.runs] == ["gear_alt", "question_square"] && s.runs[0].face == one.shell_ios.ICONS
     // The word is as large as the symbol was.
-    let sized = ui.engine.text_run(ui.Rect.zero(), ui.Rect.zero(), 0, 0, 16.0 * ICON_SCALE, ICONS, 0, 0, 0, 0, 0)
+    let sized = ui.engine.text_run(ui.Rect.zero(), ui.Rect.zero(), 0, 0, 16.0 * one.shell_ios.ICON_SCALE, one.shell_ios.ICONS, 0, 0, 0, 0, 0)
     assert s.runs[0].size_milli == sized.size_milli
 }

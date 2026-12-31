@@ -1,0 +1,12 @@
+The phone shows photos of receipts at the full width of its screen. Blood's Android host keeps at most 16 MiB of pictures, which is two of those.
+--- a/pkg/ui/android/host/image_store.h
++++ b/pkg/ui/android/host/image_store.h
+@@ -7,7 +7,7 @@
+ // The activity owns the pixels, not the swapchain. Only its event thread accesses
+ // this table. Bound both the number of IDs and the packed copy per frame slot.
+ #define ANDROID_IMAGE_SLOTS 1024u
+-#define ANDROID_IMAGE_BYTES (16u * 1024u * 1024u)
++#define ANDROID_IMAGE_BYTES (96u * 1024u * 1024u)
+ 
+ typedef struct AndroidImage {
+     uint8_t *rgba;

@@ -1,0 +1,53 @@
+/// Shows on Android what the phone drew: without SF Symbols, and with every line of text by itself, as Blood's Vulkan host wants it.
+namespace one.shell_android
+
+pub fn open(saved: [u8]) -> u64 {
+    let handle = one.shell_ios.phone_open(saved)
+    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(handle) else { return 0 }
+    p.surface.path_breaks = true
+    std.hot.box_put<one.shell_ios.Phone>(handle, move p)
+    handle
+}
+
+/// The fonts in the app's assets, by the faces they are for. The Shell on a computer uses the same.
+pub fn fonts(handle: u64) -> bool needs { ui.WindowHost } {
+    let all: [(u8, str); 10] = [
+        (ui.FACE_REGULAR, "AlloUI-Regular"), (ui.FACE_MEDIUM, "AlloUI-Medium"), (ui.FACE_SEMIBOLD, "AlloUI-SemiBold"), (ui.FACE_BOLD, "AlloUI-SemiBold")
+        (ui.FACE_LIGHT, "AlloUI-Regular"), (ui.FACE_MONO, "GeistMono-Regular"), (ui.FACE_TABULAR_MONO, "GeistMono-Regular")
+        (one.shell_ios.FACE_ITALIC, "AlloUI-Italic"), (one.shell_ios.FACE_BOLD_ITALIC, "AlloUI-Italic"), (one.shell_ios.ICONS, "Framework7Icons-Regular")
+    ]
+    let good = true
+    for (face, name) in all { good = ui.android.font(handle, face, "fonts/$name.ttf", 0, false) && good }
+    good
+}
+
+/// `marks` has the images of the app itself, a line for each as `one-agent 12` with its number on the graphics card.
+fn marks_of(marks: [u8]) -> Vec<(str, u32)> {
+    let all: Vec<(str, u32)> = []
+    for line in std.text.from_utf8_lossy(marks).split("\n") {
+        let words = line.split(" ")
+        if words.len() == 2 { all.push((words[0].clone(), (std.num.parse_u64(words[1]) ?? 0).to_u32())) }
+    }
+    all
+}
+
+/// Presents the last frame.
+pub fn show(handle: u64, marks: [u8]) -> bool needs { ui.WindowHost } {
+    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(handle) else { return false }
+    let s = one.shell_ios.drawn(p)
+    std.hot.box_put<one.shell_ios.Phone>(handle, move p)
+    let metrics: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(handle, mut metrics) != 1 { return false }
+    let runs: Vec<ui.engine.TextRun> = []
+    let text: Vec<u8> = []
+    if provide { ui.engine.HostTextProbe.Live } { ui.engine.expand_frame_runs_with(ui.engine.HostText { handle, path_breaks: true }, s.runs.view_of(), s.text.view_of(), s.clips.view_of(), ui.android.max_text_run_dp_for_scale(metrics[0].scale), ui.android.MAX_TEXT_RUNS, true, mut runs, mut text) } {
+        s.runs = move runs
+        // It starts with all of the old text, so the names of the icons stay where they are.
+        if !text.is_empty() { s.text = move text }
+    }
+    s.set_marks(marks_of(marks))
+    let none: [u8; 0] = []
+    s.set_icons({ word => ui.WindowHost.measure_text(handle, std.bytes.of_str(word).view_of(), 100.0, one.shell_ios.ICONS.to_u64(), none) > 0.0 })
+    s.show(handle, true)
+    true
+}

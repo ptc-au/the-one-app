@@ -198,7 +198,7 @@ priv fn google_callback(app: AppServer, req: http.Request) -> http.Response need
     })?
     if !return_to.is_empty() { return http.Response.empty(302).with_header("Location", return_to).with_header("Cache-Control", "no-store") }
     let shown = std.text.from_utf8_lossy(std.bytes.of_str(email)).replace("&", "&amp;").replace("<", "&lt;")
-    http.Response.text(200, "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Google account connected</title><body style=\"font:16px system-ui;margin:20vh auto;max-width:24rem;padding:0 1rem;text-align:center\"><h1 style=\"font-size:1.25rem\">Google account connected</h1><p>${shown}</p><p>You can close this tab.</p></body></html>")
+    http.Response.text(200, "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">${LOGO_LINK}<title>Google account connected</title><body style=\"font:16px system-ui;margin:20vh auto;max-width:24rem;padding:0 1rem;text-align:center\"><h1 style=\"font-size:1.25rem\">Google account connected</h1><p>${shown}</p><p>You can close this tab.</p></body></html>")
         .with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")
 }
 

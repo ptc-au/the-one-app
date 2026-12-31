@@ -1,0 +1,32 @@
+<resources>
+    <color name="tile">#111113</color>
+    <color name="ink">#ededed</color>
+    <color name="sheet">#161616</color>
+    <style name="One" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:alertDialogTheme">@style/Box</item>
+        <item name="android:datePickerDialogTheme">@style/Day</item>
+    </style>
+    <style name="Box" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/box</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:colorBackgroundFloating">#222222</item>
+    </style>
+    <style name="Day" parent="Box">
+        <item name="android:datePickerStyle">@style/DayPicker</item>
+    </style>
+    <style name="DayPicker" parent="android:Widget.Material.DatePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+    </style>
+    <style name="Sheet" parent="Theme.Material3.Dark.BottomSheetDialog">
+        <item name="colorSurface">@color/sheet</item>
+        <item name="colorSurfaceContainerLow">@color/sheet</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="Menu">
+        <item name="android:windowEnterAnimation">@anim/menu_in</item>
+        <item name="android:windowExitAnimation">@anim/menu_out</item>
+    </style>
+</resources>

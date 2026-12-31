@@ -119,7 +119,7 @@ test "a card doesn't say that it is a widget" {
 }
 
 test "an iPhone has the icon of a phone and the name of its system as Apple writes it" {
-    assert device_icon("ios", "Andre's iPhone") == "device-mobile" && device_icon("ipados", "iPad") == "device-mobile"
+    assert device_icon("android", "Pixel 9") == "device-mobile" && device_icon("ios", "Andre's iPhone") == "device-mobile" && device_icon("ipados", "iPad") == "device-mobile"
     assert system_name("ios") == "iOS" && system_name("ipados") == "iPadOS" && system_name("macos") == "macOS"
     assert ICON_NAMES.to_vec().contains("device-mobile") && icon_pairs().contains(("device-mobile", T2))
     for rgb in [GOOD, BLUE, EDGE] { assert mark_pairs().contains(("device-mobile", rgb)) }

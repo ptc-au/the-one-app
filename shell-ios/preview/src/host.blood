@@ -51,7 +51,7 @@ pub struct Host {
     rest: f32 = 0.0
     coasted: u64 = 0
     /// The page that a finger moves away, and how far.
-    leaving: Option<Sketch> = Option.None
+    leaving: Option<one.shell_ios.Sketch> = Option.None
     pulled: f32 = 0.0
     typing: Option<Typing> = Option.None
     menu: Option<Menu> = Option.None
@@ -465,9 +465,9 @@ pub fn Host.is_settled(h: Host, now: u64) -> bool {
 
 // --- Drawing ---
 
-fn Host.phone_sketch(h: Host) -> Sketch {
-    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(h.phone) else { return Sketch {} }
-    let s = drawn(p)
+fn Host.phone_sketch(h: Host) -> one.shell_ios.Sketch {
+    let .Some(p) = std.hot.try_box_take<one.shell_ios.Phone>(h.phone) else { return one.shell_ios.Sketch {} }
+    let s = one.shell_ios.drawn(p)
     std.hot.box_put<one.shell_ios.Phone>(h.phone, move p)
     s
 }
@@ -476,20 +476,20 @@ fn Host.message(h: Host, a: Alert) -> Vec<str> needs { ui.WindowHost } { if a.me
 /// Whether the icon font has a glyph for the whole word. The letters by themselves draw nothing and have no width.
 fn Host.has_icon(h: Host, word: str) -> bool needs { ui.WindowHost } {
     let none: [u8; 0] = []
-    let w = ui.WindowHost.measure_text(h.glass, std.bytes.of_str(word).view_of(), 100.0, ICONS.to_u64(), none)
+    let w = ui.WindowHost.measure_text(h.glass, std.bytes.of_str(word).view_of(), 100.0, one.shell_ios.ICONS.to_u64(), none)
     w > 0.0
 }
 
 /// The whole screen.
-pub fn Host.sketch(h: Host) -> Sketch needs { ui.WindowHost } {
+pub fn Host.sketch(h: Host) -> one.shell_ios.Sketch needs { ui.WindowHost } {
     let (w, tall, top) = (h.args.w, h.args.h, h.ceiling())
     let s = match h.leaving { .Some(x) => x.clone(), .None => h.phone_sketch() }
     let (dx, dy): (f32, f32) = match h.finger { .Some(f) if f.drag == .Back => (h.pulled, 0.0), .Some(f) if f.drag == .Lower => (0.0, h.pulled), _ => (0.0, 0.0) }
-    if h.sheets > 0 { s.round_top(w) }
+    if h.sheets > 0 { round_top(mut s, w) }
     s.shift(dx, top + dy)
     if h.sheets > 0 { draw_behind(mut s, w, tall, h.args.top) }
     if h.leaving is .None && h.typing is .Some(t) { t.draw(mut s, top, { x => h.wide(x) }) }
-    if h.thumb_until != 0 { s.fill(ui.Rect.new(h.thumb.x, h.thumb.y + top, h.thumb.w, h.thumb.h), 1.5, tone(0xffffff, 0.35), FIELD) }
+    if h.thumb_until != 0 { s.fill(ui.Rect.new(h.thumb.x, h.thumb.y + top, h.thumb.w, h.thumb.h), 1.5, tone(0xffffff, 0.35), one.shell_ios.FIELD_BAND) }
     draw_bars(mut s, h.clock, w, tall, h.args.top, h.args.bottom, h.sheets > 0)
     if h.menu is .Some(m) { m.draw(mut s, w, tall, top, h.args.bottom) }
     if h.alert is .Some(a) { a.draw(mut s, h.message(a), w, tall) }

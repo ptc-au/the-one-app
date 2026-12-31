@@ -41,6 +41,9 @@ pub fn blood_ios_reads(handle: u64, mut out: [u8]) -> u64 { phone_reads(handle, 
 @export("blood_ios_slides")
 pub fn blood_ios_slides(handle: u64) -> bool { phone_slides(handle) }
 
+@export("blood_ios_edits")
+pub fn blood_ios_edits(handle: u64) -> bool { phone_edits(handle) }
+
 @export("blood_ios_lowers")
 pub fn blood_ios_lowers(handle: u64) -> bool { phone_lowers(handle) }
 

@@ -152,12 +152,18 @@ fn App.sign_in_title(a: App) -> str { match a.joining { .Some(j) => if j.workspa
 /// The word on the button that signs in.
 fn App.sign_in_word(a: App) -> str { if a.joining is .Some(_) { if a.signing { "Joining…" } else { "Join" } } else if a.signing { "Signing in…" } else { "Sign in" } }
 
+/// The gold ring of the One App, in its own assets.
+const LOGO: str = "one-logo"
+
 /// The first page before there is anything to show: where to sign in, with what, and the button. Nothing else.
 fn welcome(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - SIDE * 3.0, 340.0)
-    v.scroll("welcome", a.stretched(ui.Insets { left: 0.0, top: if a.h < LOW { 16.0 } else { a.h * 0.17 }, right: 0.0, bottom: 24.0 + a.home_room() })) { mut v =>
+    v.scroll("welcome", a.stretched(ui.Insets { left: 0.0, top: if a.h < LOW { 16.0 } else { a.h * 0.13 }, right: 0.0, bottom: 24.0 + a.home_room() })) { mut v =>
         v.row("in", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => v.col("form", ui.Box { w: px(w), h: .Hug }) { mut v =>
-            v.col("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => prose(mut v, "t", a.sign_in_title(), w, T1, up_to(v, 26.0, BAR_MOST), ui.FACE_SEMIBOLD) }
+            v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Center }) { mut v =>
+                v.system_symbol("logo", LOGO, 88.0, 88.0, ui.FACE_REGULAR, .Native {})
+                prose(mut v, "t", a.sign_in_title(), w, T1, up_to(v, 26.0, BAR_MOST), ui.FACE_SEMIBOLD)
+            }
             v.spacer("a", px(1.0), px(32.0))
             sign_in_fields(a, mut v, w)
             v.spacer("b", px(1.0), px(24.0))

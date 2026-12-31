@@ -296,7 +296,7 @@ test "the Dock holds four apps at the most, and an app only once" {
         t.update(.Back)
         t.frame()
         assert !t.shows("Add to Dock")
-        t.update(.EditDone)
+        t.update(.Back)
         assert t.asked().ends_with("{\"SetDock\":{\"ids\":[\"ptc/claims\",\"one/tasks\",\"one/google:mail\",\"one/google:calendar\"]}}],\"revision\":\"r1\"}")
     }
 }

@@ -1,0 +1,22 @@
+/// The Android library of the One App: the screens of `one.shell_ios`, drawn with Vulkan. `clients/android` hosts it.
+Package {
+    name: "one.shell_android"
+    entry: "one.shell_android"
+    src: "src"
+    caps: []
+    deps: [
+        Dep { name: "one.shell_ios", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.android", allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["JNI_OnLoad", "blood_android_*", "one_android_*"]
+        common: Link {
+            c_sources: ["native/bridge.c", "native/vulkan_android.c", "native/vulkan_text_android.c", "native/text_android.c", "native/text_atlas_android.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl", "one_pq"]
+            lib_dirs: ["lib"]
+        }
+    } }
+}

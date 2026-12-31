@@ -1,0 +1,37 @@
+/// The C exports `native/bridge.c` calls. Main thread only.
+namespace one.shell_android
+
+extern service Bridge { fn register(vm: u64) -> i32 = "one_android_register" }
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+// Blood's own Android host calls these four.
+@export("blood_android_open")
+pub fn blood_android_open(saved: [u8]) -> u64 { open(saved) }
+
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool { one.shell_ios.phone_close(handle) }
+
+@export("blood_android_event")
+pub fn blood_android_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 { provide { ui.WindowHost } { one.shell_ios.phone_event(handle, kind, mods, a, b, now_ns, reduce_motion, text) } }
+
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(handle: u64, mut out: [u8]) -> u64 { one.shell_ios.phone_snapshot(handle, mut out) }
+
+/// The glyph of an SF Symbol in the icon font; see `icon_word`.
+@export("one_android_icon")
+pub fn one_android_icon(symbol: [u8], mut out: [u8]) -> u64 {
+    let word = one.shell_ios.icon_word(std.text.from_utf8_lossy(symbol))
+    if word.len() <= out.len() { for i in 0..word.len() { out[i] = word.byte(i) } }
+    word.len()
+}
+
+@export("one_android_fonts")
+pub fn one_android_fonts(handle: u64) -> bool { provide { ui.WindowHost } { fonts(handle) } }
+
+@export("one_android_show")
+pub fn one_android_show(handle: u64, marks: [u8]) -> bool { provide { ui.WindowHost } { show(handle, marks) } }

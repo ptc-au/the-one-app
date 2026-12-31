@@ -1,6 +1,6 @@
 namespace one.core.server
 
-// Requests that a device signed, which so far only the iPhone app sends. `clients/ios/Sources/DeviceKeys.h` says what is signed.
+// Requests that a device signed, which so far only the phone apps send. `clients/ios/Sources/DeviceKeys.h` says what is signed.
 // The signature comes on top of the sign-in. A request without one is taken as before.
 
 priv const SIGNED_REQUEST: str = "one-request:v1"

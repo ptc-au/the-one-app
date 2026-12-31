@@ -1,8 +1,9 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 110] = [
+priv const ROUTES: [str; 111] = [
     "GET /health",
+    "GET /logo.png",
     "POST /api/auth/login",
     "POST /api/auth/logout",
     "GET /api/auth/me",
@@ -208,6 +209,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
     if route.split(" ")[1].starts_with("/things/") { return blood_ui(app, req)? }
     match route {
         "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)},\"commit\":${quoted(app.with_core(|mut c: Core| -> str { c.memory.commit.clone() }))}}"),
+        "GET /logo.png" => logo()?,
         "GET /fonts/{name}" => font(app, req)?,
         "GET /api/auth/oidc/start" => oidc_start(app, req)?,
         "GET /api/auth/oidc/callback" => oidc_callback(app, req)?,

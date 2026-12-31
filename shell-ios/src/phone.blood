@@ -760,6 +760,14 @@ pub fn phone_deep(handle: u64) -> bool {
     deep
 }
 
+/// Whether Home is being arranged, which Android's Back button ends.
+pub fn phone_edits(handle: u64) -> bool {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
+    let edits = p.app.edits()
+    std.hot.box_put<Phone>(handle, move p)
+    edits
+}
+
 /// Which way the pages moved in what isn't drawn yet, or 0. Answers once.
 pub fn phone_turn(handle: u64) -> u32 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0u32 }

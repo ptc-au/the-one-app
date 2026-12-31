@@ -27,7 +27,7 @@ test "an invite link opens a page that lets someone new in" {
                 assert html.contains("invited as an admin") && html.contains("action=\"/invite\"") && html.contains("value=\"${code}\"") && !html.contains("oidc")
                 assert !html.contains("curl") && html.contains("name=\"token\"") && html.contains("<details><summary>I already have an account here")
                 // The link goes in the app as it is.
-                assert html.contains("Copy invite link</button>") && html.contains("open the One App on your computer or iPhone") && html.contains("/invite?code=${code}</code>") && html.contains("<code id=\"link\">http")
+                assert html.contains("Copy invite link</button>") && html.contains("open the One App on your computer or phone") && html.contains("/invite?code=${code}</code>") && html.contains("<code id=\"link\">http")
                 // Looking doesn't use it up, and nor does a mistake.
                 assert http.call(.Get, "/invite?code=${code}").status == 200
                 let wrong = http.call(.Post, "/invite", BROWSER, "code=${code}&email=%22%3E%3Cb%3E&name=Sam")
@@ -119,7 +119,7 @@ priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { s
                 // Nobody gets in here with an email that no provider checked.
                 let typed = http.call(.Post, "/invite", BROWSER, "code=${code}&email=sam%40example.com")
                 assert body_text(typed).contains("Sign in to accept") && !body_text(typed).contains("joined")
-                let start = body_text(page).split("href=\"")[1].split("\"")[0].clone()
+                let start = body_text(page).split("<a ")[1].split("href=\"")[1].split("\"")[0].clone()
                 assert start == "/api/auth/oidc/start?invite=${code}"
 
                 let to = http.call(.Get, start).header("location") ?? ""

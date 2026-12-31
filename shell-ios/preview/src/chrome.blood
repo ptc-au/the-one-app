@@ -58,33 +58,33 @@ pub fn Menu.place(m: Menu, w: f32, h: f32, top: f32, bottom: f32) -> (ui.Rect, V
     (ui.Rect.new(x, y, MENU_W, tall), rows)
 }
 
-fn Menu.draw(m: Menu, mut s: Sketch, w: f32, h: f32, top: f32, bottom: f32) {
+fn Menu.draw(m: Menu, mut s: one.shell_ios.Sketch, w: f32, h: f32, top: f32, bottom: f32) {
     let (card, rows) = m.place(w, h, top, bottom)
-    s.shade(card, 22.0)
-    s.fill(card, 22.0, tone(CARD), MENU, tone(RIM), 0.7)
-    s.say(m.title, ui.Rect.new(card.x + 20.0, card.y + MENU_PAD, card.w - 40.0, 30.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, MENU)
+    shade(mut s, card, 22.0)
+    s.fill(card, 22.0, tone(CARD), one.shell_ios.MENU_BAND, tone(RIM), 0.7)
+    s.say(m.title, ui.Rect.new(card.x + 20.0, card.y + MENU_PAD, card.w - 40.0, 30.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, one.shell_ios.MENU_BAND)
     let ticks = m.choices.any({ c => c.on })
     let icons = m.choices.any({ c => !c.symbol.is_empty() })
     for i in 0..rows.len() {
         let c = m.choices[i].clone()
         let r = rows[i]
-        if i > 0 && c.apart && !m.choices[i - 1].apart { s.fill(ui.Rect.new(r.x + 20.0, r.y - 7.0, r.w - 40.0, 0.7), 0.0, tone(RIM), MENU) }
+        if i > 0 && c.apart && !m.choices[i - 1].apart { s.fill(ui.Rect.new(r.x + 20.0, r.y - 7.0, r.w - 40.0, 0.7), 0.0, tone(RIM), one.shell_ios.MENU_BAND) }
         let x = r.x + 18.0
         let ink = if c.danger { RED } else { INK }
-        if ticks { if c.on { s.symbol("checkmark", ui.Rect.new(x, r.y, 18.0, r.h), 15.0, ink, MENU) }; x += 26.0 }
-        if icons { s.symbol(c.symbol, ui.Rect.new(x, r.y + (r.h - 24.0) * 0.5, 24.0, 24.0), 17.0, ink, MENU); x += 34.0 }
+        if ticks { if c.on { s.symbol("checkmark", ui.Rect.new(x, r.y, 18.0, r.h), 15.0, ink, one.shell_ios.MENU_BAND) }; x += 26.0 }
+        if icons { s.symbol(c.symbol, ui.Rect.new(x, r.y + (r.h - 24.0) * 0.5, 24.0, 24.0), 17.0, ink, one.shell_ios.MENU_BAND); x += 34.0 }
         let room = r.x + r.w - 16.0 - x
-        if c.note.is_empty() { s.say(c.label, ui.Rect.new(x, r.y, room, r.h), 17.0, ui.FACE_REGULAR, 0u8, ink, MENU) }
+        if c.note.is_empty() { s.say(c.label, ui.Rect.new(x, r.y, room, r.h), 17.0, ui.FACE_REGULAR, 0u8, ink, one.shell_ios.MENU_BAND) }
         else {
-            s.say(c.label, ui.Rect.new(x, r.y + 8.0, room, 22.0), 17.0, ui.FACE_REGULAR, 0u8, ink, MENU)
-            s.say(c.note, ui.Rect.new(x, r.y + 29.0, room, 18.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, MENU)
+            s.say(c.label, ui.Rect.new(x, r.y + 8.0, room, 22.0), 17.0, ui.FACE_REGULAR, 0u8, ink, one.shell_ios.MENU_BAND)
+            s.say(c.note, ui.Rect.new(x, r.y + 29.0, room, 18.0), 13.0, ui.FACE_REGULAR, 0u8, SOFT, one.shell_ios.MENU_BAND)
         }
     }
 }
 
 /// A soft shadow under something that lies over the page.
-fn Sketch.shade(mut s: Sketch, at: ui.Rect, radius: f32) {
-    s.quads.push(ui.engine.quad(at, ui.Rect.zero(), ui.engine.QUAD_RECT, on_top(MENU - 1), radius, 0.0, tone(CARD), ui.Color.clear(), 18.0, 8.0, 0.5, 1.0))
+fn shade(mut s: one.shell_ios.Sketch, at: ui.Rect, radius: f32) {
+    s.quads.push(ui.engine.quad(at, ui.Rect.zero(), ui.engine.QUAD_RECT, one.shell_ios.on_top(one.shell_ios.MENU_BAND - 1), radius, 0.0, tone(CARD), ui.Color.clear(), 18.0, 8.0, 0.5, 1.0))
 }
 
 // --- Questions ---
@@ -100,17 +100,17 @@ pub fn Alert.place(_a: Alert, lines: u64, w: f32, h: f32) -> (ui.Rect, ui.Rect, 
     let half = (ALERT_W - 28.0 - 8.0) * 0.5
     (card, ui.Rect.new(card.x + 14.0, y, half, 48.0), ui.Rect.new(card.x + 22.0 + half, y, half, 48.0))
 }
-fn Alert.draw(a: Alert, mut s: Sketch, lines: Vec<str>, w: f32, h: f32) {
+fn Alert.draw(a: Alert, mut s: one.shell_ios.Sketch, lines: Vec<str>, w: f32, h: f32) {
     let (card, no, yes) = a.place(lines.len(), w, h)
-    s.fill(ui.Rect.new(0.0, 0.0, w, h), 0.0, tone(0, 0.45), MENU)
-    s.shade(card, 32.0)
-    s.fill(card, 32.0, tone(CARD), MENU, tone(RIM), 0.7)
-    s.say(a.title, ui.Rect.new(card.x + 22.0, card.y + 22.0, card.w - 44.0, 24.0), 17.0, ui.FACE_SEMIBOLD, 0u8, INK, MENU)
-    for i in 0..lines.len() { s.say(lines[i], ui.Rect.new(card.x + 22.0, card.y + 52.0 + i.to_f32() * 20.0, card.w - 44.0, 20.0), 15.0, ui.FACE_REGULAR, 0u8, SOFT, MENU) }
-    s.fill(no, 24.0, tone(0x3a3a3e), MENU)
-    s.fill(yes, 24.0, tone(if a.danger { 0x3a3a3eu32 } else { BLUE }), MENU)
-    s.say("Cancel", no, 17.0, ui.FACE_MEDIUM, 1u8, INK, MENU)
-    s.say(a.button, yes, 17.0, ui.FACE_MEDIUM, 1u8, if a.danger { RED } else { 0xffffffu32 }, MENU)
+    s.fill(ui.Rect.new(0.0, 0.0, w, h), 0.0, tone(0, 0.45), one.shell_ios.MENU_BAND)
+    shade(mut s, card, 32.0)
+    s.fill(card, 32.0, tone(CARD), one.shell_ios.MENU_BAND, tone(RIM), 0.7)
+    s.say(a.title, ui.Rect.new(card.x + 22.0, card.y + 22.0, card.w - 44.0, 24.0), 17.0, ui.FACE_SEMIBOLD, 0u8, INK, one.shell_ios.MENU_BAND)
+    for i in 0..lines.len() { s.say(lines[i], ui.Rect.new(card.x + 22.0, card.y + 52.0 + i.to_f32() * 20.0, card.w - 44.0, 20.0), 15.0, ui.FACE_REGULAR, 0u8, SOFT, one.shell_ios.MENU_BAND) }
+    s.fill(no, 24.0, tone(0x3a3a3e), one.shell_ios.MENU_BAND)
+    s.fill(yes, 24.0, tone(if a.danger { 0x3a3a3eu32 } else { BLUE }), one.shell_ios.MENU_BAND)
+    s.say("Cancel", no, 17.0, ui.FACE_MEDIUM, 1u8, INK, one.shell_ios.MENU_BAND)
+    s.say(a.button, yes, 17.0, ui.FACE_MEDIUM, 1u8, if a.danger { RED } else { 0xffffffu32 }, one.shell_ios.MENU_BAND)
 }
 
 // --- Typing ---
@@ -168,7 +168,7 @@ fn Typing.lines(t: Typing, wide: |str| -> f32) -> Vec<str> {
 /// The height that the phone must keep for it. A field of one line has its own.
 fn Typing.tall(t: Typing, wide: |str| -> f32) -> f32 { if t.is_long() { (t.lines(wide).len().to_f32() * LINE_H + FIELD_PAD * 2.0).ceil() } else { 0.0 } }
 
-fn Typing.draw(t: Typing, mut s: Sketch, dy: f32, wide: |str| -> f32) {
+fn Typing.draw(t: Typing, mut s: one.shell_ios.Sketch, dy: f32, wide: |str| -> f32) {
     let seen = t.seen()
     // The page draws a day itself.
     if seen.h <= 0.0 || t.kind == "date" { return }
@@ -180,27 +180,27 @@ fn Typing.draw(t: Typing, mut s: Sketch, dy: f32, wide: |str| -> f32) {
     for i in 0..lines.len() {
         let line = ui.Rect.new(t.at.x + FIELD_PAD, y + i.to_f32() * LINE_H, t.at.w - FIELD_PAD, LINE_H)
         if line.y < t.at.y + dy - 1.0 { continue }
-        s.say(lines[i], line, FIELD_SIZE, ui.FACE_REGULAR, 0u8, INK, FIELD, 1.0, clip)
-        if i + 1 == lines.len() { s.fill(ui.Rect.new(line.x + wide(lines[i]) + 0.5, line.y - 1.0, 2.0, LINE_H + 2.0), 1.0, tone(INK), FIELD, ui.Color.clear(), 0.0, clip) }
+        s.say(lines[i], line, FIELD_SIZE, ui.FACE_REGULAR, 0u8, INK, one.shell_ios.FIELD_BAND, 1.0, clip)
+        if i + 1 == lines.len() { s.fill(ui.Rect.new(line.x + wide(lines[i]) + 0.5, line.y - 1.0, 2.0, LINE_H + 2.0), 1.0, tone(INK), one.shell_ios.FIELD_BAND, ui.Color.clear(), 0.0, clip) }
     }
 }
 
 // --- The edges of the screen ---
 
 /// Everything above the safe area belongs to iOS, so a page that scrolls under it doesn't show there.
-fn draw_bars(mut s: Sketch, clock: str, w: f32, h: f32, top: f32, bottom: f32, sheet: bool) {
-    if !sheet { s.fill(ui.Rect.new(0.0, 0.0, w, top), 0.0, tone(0), BAR) }
+fn draw_bars(mut s: one.shell_ios.Sketch, clock: str, w: f32, h: f32, top: f32, bottom: f32, sheet: bool) {
+    if !sheet { s.fill(ui.Rect.new(0.0, 0.0, w, top), 0.0, tone(0), one.shell_ios.BAR_BAND) }
     if top >= 40.0 {
         let y = top * 0.5 + 2.0
-        s.say(clock, ui.Rect.new(w * 0.17 - 40.0, y - 11.0, 80.0, 22.0), 17.0, ui.FACE_SEMIBOLD, 1u8, 0xffffff, BAR)
+        s.say(clock, ui.Rect.new(w * 0.17 - 40.0, y - 11.0, 80.0, 22.0), 17.0, ui.FACE_SEMIBOLD, 1u8, 0xffffff, one.shell_ios.BAR_BAND)
         let x = w * 0.83 - 38.0
-        for i in 0..4 { let tall = 4.5 + i.to_f32() * 2.6; s.fill(ui.Rect.new(x + i.to_f32() * 5.0, y + 6.0 - tall, 3.2, tall), 1.0, tone(0xffffff), BAR) }
-        s.symbol("wifi", ui.Rect.new(x + 24.0, y - 9.0, 20.0, 18.0), 14.5, 0xffffff, BAR)
-        s.fill(ui.Rect.new(x + 49.0, y - 6.2, 25.0, 12.6), 4.0, ui.Color.clear(), BAR, tone(0xffffff, 0.4), 1.0)
-        s.fill(ui.Rect.new(x + 51.0, y - 4.2, 21.0, 8.6), 2.4, tone(0xffffff), BAR)
-        s.fill(ui.Rect.new(x + 75.2, y - 2.0, 1.6, 4.2), 0.8, tone(0xffffff, 0.45), BAR)
+        for i in 0..4 { let tall = 4.5 + i.to_f32() * 2.6; s.fill(ui.Rect.new(x + i.to_f32() * 5.0, y + 6.0 - tall, 3.2, tall), 1.0, tone(0xffffff), one.shell_ios.BAR_BAND) }
+        s.symbol("wifi", ui.Rect.new(x + 24.0, y - 9.0, 20.0, 18.0), 14.5, 0xffffff, one.shell_ios.BAR_BAND)
+        s.fill(ui.Rect.new(x + 49.0, y - 6.2, 25.0, 12.6), 4.0, ui.Color.clear(), one.shell_ios.BAR_BAND, tone(0xffffff, 0.4), 1.0)
+        s.fill(ui.Rect.new(x + 51.0, y - 4.2, 21.0, 8.6), 2.4, tone(0xffffff), one.shell_ios.BAR_BAND)
+        s.fill(ui.Rect.new(x + 75.2, y - 2.0, 1.6, 4.2), 0.8, tone(0xffffff, 0.45), one.shell_ios.BAR_BAND)
     }
-    if bottom >= 20.0 { s.fill(ui.Rect.new((w - 144.0) * 0.5, h - 13.0, 144.0, 5.0), 2.5, tone(0xffffff), BAR) }
+    if bottom >= 20.0 { s.fill(ui.Rect.new((w - 144.0) * 0.5, h - 13.0, 144.0, 5.0), 2.5, tone(0xffffff), one.shell_ios.BAR_BAND) }
 }
 
 /// How far below a page a sheet starts, the page that lies behind it, and the corners of both.
@@ -208,14 +208,14 @@ pub const SHEET_GAP: f32 = 10.0
 const SHRINK: f32 = 0.92
 const CORNER: f32 = 20.0
 /// The page behind a sheet. Of a page that shrank only the empty edge shows, so that is all there is.
-fn draw_behind(mut s: Sketch, w: f32, h: f32, top: f32) {
+fn draw_behind(mut s: one.shell_ios.Sketch, w: f32, h: f32, top: f32) {
     let page = ui.engine.quad(ui.Rect.new(w * (1.0 - SHRINK) * 0.5, top, w * SHRINK, h), ui.Rect.zero(), ui.engine.QUAD_RECT, 0, CORNER, 1.0, tone(0x0f0f0f), tone(0x292929), 0.0, 0.0, 0.0, 1.0)
     let all: Vec<ui.engine.QuadInst> = [page]
     for q in s.quads { all.push(q) }
     s.quads = move all
 }
 /// Rounds the corners at the top of a sheet, which UIKit does to the whole surface.
-fn Sketch.round_top(mut s: Sketch, w: f32) {
+fn round_top(mut s: one.shell_ios.Sketch, w: f32) {
     for i in 0..s.quads.len() {
         let q = s.quads[i]
         let r = std.simd.f32x4.to_array(q.rect)

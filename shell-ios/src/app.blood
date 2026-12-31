@@ -425,13 +425,14 @@ pub struct App {
     signing: bool = false
     trouble: str = ""
     joining: Option<Joining> = Option.None
-    /// Whether the phone says when a channel needs someone: "on", "off", or "denied" when iOS doesn't allow it.
+    /// Whether the phone says when a channel needs someone: "on", "off", or "denied" when the phone doesn't allow it.
     notify: str = "off"
     w: f32 = 390.0
     h: f32 = 760.0
     /// How high the page is without a keyboard, and how much of its end the home indicator lies over then.
     full_h: f32 = 0.0
     home_h: f32 = 0.0
+    is_android: bool = false
     actions: Vec<str> = []
     urls: Vec<str> = []
     /// What was read at least once, by its address without what is behind the "?", and why the last try failed.
@@ -559,6 +560,7 @@ fn App.why_not(a: App, path: str) -> str { a.failed.get_cloned(path) ?? "" }
 ///   networks    every network this phone is signed in to, as `[{"server":"..","name":"..","active":true}]`
 ///   device_id   which device this phone is, with its `fingerprint` and `device_status`
 ///   version     of this app
+///   os          "ios" or "android", which the words for this phone and its browser follow
 ///   now         the time, in milliseconds since 1970, and `zone` how many seconds the clock here is ahead of UTC
 ///   text_scale  how much larger than usual text should be
 ///   bold        whether text should be bold
@@ -620,6 +622,7 @@ fn App.hear(mut a: App, host: std.json.Value) {
     if flag_at(host, "signed_out") { a.forget(); a.link = .SignIn; a.token = false }
     if host.get_first_view("device_id") is .Some(_) { a.own = OwnDevice { id: text_at(host, "device_id"), fingerprint: text_at(host, "fingerprint"), status: text_at(host, "device_status") } }
     if host.get_first_view("signed_in") is .Some(_) { a.token = flag_at(host, "signed_in") }
+    if host.get_first_view("os") is .Some(_) { a.is_android = text_at(host, "os") == ANDROID }
     if host.get_first_view("version") is .Some(v) { a.version = v.as_str() ?? "" }
     if number_at(host, "now") is .Some(now) { a.clock = now }
     if number_at(host, "zone") is .Some(east) { a.zone = east }
@@ -969,6 +972,9 @@ fn App.here_group(a: App) -> str { if a.trail.is_empty() { "" } else { a.trail[a
 /// are turned with a finger instead; see `Phone.on_pages`.
 pub fn App.deep(a: App) -> bool { a.sheet != .Closed || !a.trail.is_empty() || a.searching }
 
+/// Whether Home is being arranged. Android's Back button ends that and saves it, as on its own home screen.
+pub fn App.edits(a: App) -> bool { !a.deep() && a.editing is .Some(_) }
+
 fn App.go(mut a: App, place: Place, id: str, group: str = "") {
     a.typing = .Nothing
     a.sheet = .Closed
@@ -1275,10 +1281,10 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.sheet = .Closed
             if server != a.server { a.urls.push("$NETWORK_URL{\"op\":\"switch\",\"server\":${quoted(server)}}") }
         }
-        .RemoveNetwork { server } => a.ask("Remove '${a.network_name(server)}'?", "This iPhone signs out of it. Nothing on the server is deleted.", "Remove", .RemoveNetworkNow { server })
+        .RemoveNetwork { server } => a.ask("Remove '${a.network_name(server)}'?", "${a.this_phone()} signs out of it. Nothing on the server is deleted.", "Remove", .RemoveNetworkNow { server })
         .RemoveNetworkNow { server } => { let _ = a.parted.remove(server); a.urls.push("$NETWORK_URL{\"op\":\"remove\",\"server\":${quoted(server)}}") }
         .AddServer => { a.open_sheet(.Server); a.adding = true; a.address = ""; a.typing = .Server }
-        .Back => a.back()
+        .Back => if a.edits() { a.end_edit() } else { a.back() }
         .LeaveForm => if a.here() == .App { a.leave_form() }
         .Latest => a.follow = true
         // What was tapped stays where it is.
@@ -1800,6 +1806,11 @@ fn App.tidy(mut a: App) {
     if a.sheet != .Google { a.client_id = ""; a.client_secret = "" }
     if a.screen is .None && a.pictures.len() > 0 { a.sync_pictures() }
 }
+
+/// What a person calls this phone, and the browser that it opens pages in.
+pub fn App.this_phone(a: App) -> str { if a.is_android { "This phone" } else { "This iPhone" } }
+pub fn App.browser(a: App) -> str { if a.is_android { "the browser" } else { "Safari" } }
+pub fn App.opening(a: App) -> str { "Opening ${a.browser()}…" }
 
 /// Whether the token and secrets may go to `server`: over https, or plain http that never leaves this phone.
 pub fn safe_for_secrets(server: str) -> bool {

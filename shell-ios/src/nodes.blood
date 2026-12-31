@@ -652,7 +652,7 @@ fn button_node(a: App, mut v: ui.View<Msg>, s: Screen, kind: str, x: std.json.Va
     if kind == "Link" { link_node(a, mut v, x, w); return }
     if text_at(x, "fix") == "connect_google" {
         let opens = a.doing(GOOGLE_KEY)
-        press_button(mut v, act_of(kind, x, if opens { "Opening Safari…" } else { "" }), w, if a.google_unset() && a.world.is_owner { .Open { sheet: .Google } } else { .ConnectGoogle })
+        press_button(mut v, act_of(kind, x, if opens { a.opening() } else { "" }), w, if a.google_unset() && a.world.is_owner { .Open { sheet: .Google } } else { .ConnectGoogle })
         return
     }
     press_button(mut v, act_of(kind, x), w, .Press { id: text_at(x, "id") })

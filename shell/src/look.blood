@@ -385,7 +385,7 @@ pub fn driver_mark(driver: str) -> Mark {
 pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os, t.name), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { GOOD } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
 /// The icon of a computer. Which kind of Mac it is only shows in its name, such as "Andre's Mac Studio" or "mac-mini.local".
 pub fn device_icon(os: str, name: str = "") -> str {
-    if os == "ios" || os == "ipados" { return "device-mobile" }
+    if os == "ios" || os == "ipados" || os == "android" { return "device-mobile" }
     let word = lower(name).replace(" ", "").replace("-", "").replace("_", "")
     let stands = !word.contains("macbook") && ["macstudio", "macmini", "imac", "macpro"].any({ x => word.contains(x) })
     if os == "macos" && !stands { "laptop" } else { "desktop-tower" }

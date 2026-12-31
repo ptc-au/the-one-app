@@ -95,7 +95,7 @@ priv fn screen_page(s: OpenedScreen, id: str, built: Result<str, Fault>) -> http
             // The title goes last, so nothing in it is taken for one of the others.
             (200, page.replace("{{nonce}}", nonce).replace("{{id}}", quoted(id)).replace("{{base}}", "${s.base}-${compiled_name(s.tools, s.code)[0..16]}/").replace("{{title}}", html_text(s.title)))
         },
-        .Err(f) => (f.status, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${html_text(s.title)}</title></head><body style=\"margin:0;padding:24px;background:#000000;color:#efeff1\"><pre style=\"white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace\">${html_text(f.message)}</pre></body></html>"),
+        .Err(f) => (f.status, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">${LOGO_LINK}<title>${html_text(s.title)}</title></head><body style=\"margin:0;padding:24px;background:#000000;color:#efeff1\"><pre style=\"white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace\">${html_text(f.message)}</pre></body></html>"),
     }
     http.Response.text(status, html).with_content_type("text/html; charset=utf-8")
         .with_header("Content-Security-Policy", "${SCREEN_CSP}; script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval'")

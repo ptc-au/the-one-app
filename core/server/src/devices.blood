@@ -6,11 +6,11 @@ namespace one.core.server
 /// How many devices of one person can wait for approval at once.
 priv const MAX_PENDING: u64 = 10
 
-/// The `os` of an iPhone or iPad, which only signs and opens.
-priv const PHONE_OS: str = "ios"
+/// The `os` of an iPhone or iPad and of an Android phone, which only sign and open.
+priv const PHONE_OS: [str; 2] = ["ios", "android"]
 
 /// Whether agents can run on a device.
-priv fn is_computer(d: one.core.store.Device) -> bool { d.os != PHONE_OS }
+priv fn is_computer(d: one.core.store.Device) -> bool { !PHONE_OS.any({ x => d.os == x }) }
 
 /// `POST /api/devices/enroll`: asks for a device to be let in. It stays `pending`, and can do nothing,
 /// until the network's owner approves it. Its Thing goes in the person's `home_of`, and

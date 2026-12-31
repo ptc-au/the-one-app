@@ -338,7 +338,7 @@ fn device_part(a: App, mut v: ui.View<Msg>, w: f32) {
     heading(mut v, "h2", "Connect")
     sheet(mut v, "connect") { mut v =>
         setting(mut v, "computer", "A Mac, Linux or Windows computer", true) { mut v => button(mut v, "go", "Connect", .Plain, .Connect { on: true }) }
-        if !a.world.user.is_empty() { sheet_line(mut v, 1); setting(mut v, "phone", if a.copied == ANOTHER { "Open the link on your iPhone within 10 minutes" } else { "An iPhone, or a browser" }, true) { mut v => button(mut v, "copy", if a.copied == ANOTHER { "Link copied" } else { "Copy link" }, .Plain, .CopySignIn { member: "" }) } }
+        if !a.world.user.is_empty() { sheet_line(mut v, 1); setting(mut v, "phone", if a.copied == ANOTHER { "Open the link on your phone within 10 minutes" } else { "A phone, or a browser" }, true) { mut v => button(mut v, "copy", if a.copied == ANOTHER { "Link copied" } else { "Copy link" }, .Plain, .CopySignIn { member: "" }) } }
     }
 }
 

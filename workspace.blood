@@ -21,6 +21,7 @@ Workspace {
         "pkg/tls/io"
         "pkg/toml"
         "pkg/ui"
+        "pkg/ui/android"
         "pkg/ui/app"
         "pkg/ui/authority"
         "pkg/ui/desktop"
@@ -48,5 +49,6 @@ Workspace {
         "shell"
         "shell-ios"
         "shell-ios/preview"
+        "shell-android"
     ]
 }

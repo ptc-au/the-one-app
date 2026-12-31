@@ -778,6 +778,15 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), side, side) }
         a.icons.insert("$name:0:16", id)
     }
+    if !a.icons.contains(LOGO_ICON) {
+        let side = (LOGO_W * a.scale).round().to_u64()
+        let px = try { icon_of(std.enc.base64_decode_vec(std.bytes.of_str(LOGO_PNG).view_of(), .Standard)?.view_of(), side) } catch { _ => [] }
+        if px.is_empty() { std.sys.Stdio.eprintln("one-shell: the logo could not be read") } else {
+            let id = ui.ImageId.none()
+            let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), side, side) }
+            a.icons.insert(LOGO_ICON.clone(), id)
+        }
+    }
     let all = icon_pairs()
     for x in mark_pairs() { all.push(x.clone()) }
     let sized: Vec<(str, u32, u64)> = a.toned.clone()

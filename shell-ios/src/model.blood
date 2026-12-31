@@ -10,8 +10,9 @@ pub struct Device { id: str, name: str, os: str, arch: str, status: str, online:
 pub fn Device.waits(d: Device) -> bool { d.status == "pending" }
 /// Whether it's a phone, which only signs what its person asks for and opens what is sealed to it. Nothing ever runs on one, so it
 /// isn't online or offline either.
-pub fn Device.only_signs(d: Device) -> bool { d.os == PHONE_OS }
-const PHONE_OS: str = "ios"
+pub fn Device.only_signs(d: Device) -> bool { d.os == IPHONE || d.os == ANDROID }
+const IPHONE: str = "ios"
+pub const ANDROID: str = "android"
 /// This very phone as a device on the network that is open. The host says it, since the keys are in its Keychain. `id` is empty until
 /// the server knows the phone, and `fingerprint` until someone is signed in. `status` is the server's word for how it stands.
 @derive(Eq) pub struct OwnDevice { id: str = "", fingerprint: str = "", status: str = "" }

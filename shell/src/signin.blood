@@ -213,6 +213,7 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - 40.0, 360.0)
     v.col("sign-in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
+            v.col("logo", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => logo(mut v, a, "ring") }
             if a.joining is .Some(j) { join_form(a, mut v, j, w); return }
             say(mut v, "t", if a.adding_server { "Add server" } else if a.picking_server { "Change server" } else if a.ended { "You were signed out" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
             prose(mut v, "hint", "Paste an invite link, a sign-in link or your sign-in token.", w, 13.0, SANS, T2)
