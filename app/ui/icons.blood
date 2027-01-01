@@ -1,0 +1,81 @@
+namespace app.ui
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Icon {
+    Plus, Search, Folder, FolderOpen, FileText, LayoutGrid, Layers, Settings, ArrowLeft, ArrowRight, ArrowUp, Terminal, X,
+    ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
+    Plug, ScrollText, CornerDownRight, RotateCw,
+}
+
+priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c =>
+        match icon {
+            .Plus => trace(mut c, size, color, PLUS),
+            .Search => trace(mut c, size, color, SEARCH),
+            .Folder => trace(mut c, size, color, FOLDER),
+            .FolderOpen => trace(mut c, size, color, FOLDER_OPEN),
+            .FileText => trace(mut c, size, color, FILE_TEXT),
+            .LayoutGrid => trace(mut c, size, color, LAYOUT_GRID),
+            .Layers => trace(mut c, size, color, LAYERS),
+            .Settings => trace(mut c, size, color, SETTINGS),
+            .ArrowLeft => trace(mut c, size, color, ARROW_LEFT),
+            .ArrowRight => trace(mut c, size, color, ARROW_RIGHT),
+            .ArrowUp => trace(mut c, size, color, ARROW_UP),
+            .Terminal => trace(mut c, size, color, TERMINAL),
+            .X => trace(mut c, size, color, X),
+            .ChevronRight => trace(mut c, size, color, CHEVRON_RIGHT),
+            .ChevronDown => trace(mut c, size, color, CHEVRON_DOWN),
+            .UserPlus => trace(mut c, size, color, USER_PLUS),
+            .Laptop => trace(mut c, size, color, LAPTOP),
+            .Monitor => trace(mut c, size, color, MONITOR),
+            .GitCompare => trace(mut c, size, color, GIT_COMPARE),
+            .Menu => trace(mut c, size, color, MENU),
+            .Circle => trace(mut c, size, color, CIRCLE),
+            .CircleDot => trace(mut c, size, color, CIRCLE_DOT),
+            .CircleAlert => trace(mut c, size, color, CIRCLE_ALERT),
+            .MessageSquare => trace(mut c, size, color, MESSAGE_SQUARE),
+            .Plug => trace(mut c, size, color, PLUG),
+            .ScrollText => trace(mut c, size, color, SCROLL_TEXT),
+            .CornerDownRight => trace(mut c, size, color, CORNER_DOWN_RIGHT),
+            .RotateCw => trace(mut c, size, color, ROTATE_CW),
+        }
+    }
+}
+
+/// Lucide draws lines 2 wide on a grid of 24, which is 4/3 on this one of 16.
+priv fn trace(mut c: ui.canvas.Ctx, size: f32, color: ui.Color, strokes: [[f32; 8]]) {
+    let k = size / 16.0
+    let style = ui.canvas.StrokeStyle { width: 4.0 / 3.0 * k, ink: color, caps: ui.CAP_ROUND }
+    for s in strokes { c.cubic_bezier(point(s[0], s[1], k), point(s[2], s[3], k), point(s[4], s[5], k), point(s[6], s[7], k), style) }
+}
+
+priv fn point(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * k, y: y * k } }
+
+priv fn thing_icon(kind: str) -> Icon {
+    if kind == "document" { .FileText }
+    else if kind == "instructions" { .ScrollText }
+    else if kind == "mcp" { .Plug }
+    else if kind == "app" { .LayoutGrid }
+    else if kind == "device" { .Laptop }
+    else { .Layers }
+}
+
+/// The kinds of Things that a person can make by hand, as the server calls them.
+priv const KINDS: [str; 3] = ["document", "instructions", "mcp"]
+
+priv fn kind_name(kind: str) -> str {
+    if kind == "document" { "Document" }
+    else if kind == "instructions" { "Agents Instructions" }
+    else if kind == "mcp" { "MCP Server" }
+    else if kind == "app" { "App" }
+    else if kind == "device" { "Device" }
+    else { kind.clone() }
+}
+
+priv fn tool_icon(tool: core.client.Tool) -> Icon {
+    match tool { .Files => .Folder, .Changes => .GitCompare, .Terminal => .Terminal }
+}
+
+priv fn tool_name(tool: core.client.Tool) -> str {
+    match tool { .Files => "Files", .Changes => "Changes", .Terminal => "Terminal" }
+}

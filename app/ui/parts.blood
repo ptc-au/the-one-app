@@ -26,6 +26,11 @@ priv fn cut(mut v: ui.View<Msg>, text: str, room: f32, font: ui.Font) -> str {
     shown
 }
 
+priv fn first_letter(text: str) -> Option<std.text.Char> {
+    for c in text.chars() { return .Some(c) }
+    .None
+}
+
 priv fn rule(mut v: ui.View<Msg>, key: str, color: ui.Color) {
     v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color) }) })
 }
@@ -57,7 +62,7 @@ priv fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, color
 }
 
 @derive(Copy)
-priv struct FieldLook { h: f32, size: f32, pad: f32 = 12.0, boxed: bool = true, ground: Option<ui.Color> = .None }
+priv struct FieldLook { h: f32, size: f32, pad: f32 = 12.0, boxed: bool = true }
 
 /// A field that shows `hint` while it is empty.
 priv fn typed(mut v: ui.View<Msg>, p: Palette, key: str, hint: str, value: str, look: FieldLook, send: |move str| -> Msg) {
@@ -65,7 +70,7 @@ priv fn typed(mut v: ui.View<Msg>, p: Palette, key: str, hint: str, value: str, 
     // The hint takes the color of the text.
     let color = if value.is_empty() { p.muted_foreground } else { p.foreground }
     let style = ui.Style { font, color: .Some(color), caret_ink: .Some(p.foreground), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(look.pad, 0.0) }
-    if look.boxed { style = ui.Style { border: .Some(over(look.ground ?? p.background, p.input)), border_w: 1.0, radius: if look.h > 44.0 { 10.0 } else { 8.0 }, ..style } }
+    if look.boxed { style = ui.Style { border: .Some(p.input), border_w: 1.0, radius: if look.h > 44.0 { 10.0 } else { 8.0 }, ..style } }
     v.field(key, hint, value, ui.FieldSpec { h: .Fixed(look.h), font: .Some(font), style: v.style(style) }, send)
 }
 
@@ -75,23 +80,147 @@ priv fn problem(mut v: ui.View<Msg>, p: Palette, text: Option<str>) {
 }
 
 /// Where a click landed, under the thing that was clicked.
-priv fn below(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 } }
+priv fn below(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x, y: e.rect.y + e.rect.h + 4.0, h: e.rect.h } }
 
-/// Puts `body` over the page at a spot, kept inside the window. A click beside it closes it.
-priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.Insets, radius: f32, body: |mut ui.View<Msg>| -> ()) {
-    let x = std.num.clamp(spot.x, 8.0, std.num.max(8.0, v.vp().w - w - 8.0))
-    let layer = v.style(ui.Style { overlay: true })
-    v.col("float", ui.Box { w: .Fill, h: .Fill, style: layer, pad: ui.Insets { left: x, top: spot.y } }) { mut v =>
+/// A control that opens a menu at itself.
+priv fn opener(mut v: ui.View<Msg>, key: str, box: ui.Box, label: str, picker: Picker, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, box) { mut v =>
+        // A screen reader activates it without saying where it is, so the menu opens in the middle.
+        v.on_click(.OpenPicker { picker, at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
+        v.describe_label(label)
+        body(mut v)
+    }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } => .Send(.OpenPicker { picker, at: below(e) }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv const BUTTON_H: f32 = 28.0
+
+/// A square button with only an icon.
+priv fn icon_button(mut v: ui.View<Msg>, p: Palette, key: str, icon: Icon, label: str, color: ui.Color, on: bool, move msg: Msg) {
+    let box = ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H), align: .Center, justify: .Center, style: row_style(mut v, p, on) }
+    v.row(key, box) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        draw_icon(mut v, "icon", icon, 16.0, color)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ButtonLook { Solid, Outline, Ghost }
+
+priv fn text_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, look: ButtonLook, move msg: Msg, icon: Option<Icon> = .None) {
+    let ground = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    let style = match look {
+        .Solid => ui.Style { radius: 6.0, bg: .Some(p.primary) },
+        .Outline => ui.Style { border: .Some(p.border), border_w: 1.0, ..ground },
+        .Ghost => ground,
+    }
+    let color = if look == .Solid { p.primary_foreground } else { p.foreground }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: v.style(style), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        if icon is .Some(one) { draw_icon(mut v, "icon", one, 16.0, color) }
+        say(mut v, "text", label, TEXT_SM, MEDIUM, color)
+    }
+}
+
+priv fn popover_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true, bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: 10.0,
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3,
+    })
+}
+
+/// A layer over the whole page. A click on it, beside what it holds, closes it.
+priv fn layer(mut v: ui.View<Msg>, dim: bool, box: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let style = ui.Style { overlay: true }
+    if dim { style.bg = .Some(ui.Color.from_rgb(0x000000, 0.6)) }
+    v.col("float", ui.Box { w: .Fill, h: .Fill, style: v.style(style), ..box }) { mut v =>
         v.on_click(.CloseFloating)
         v.describe_label("Close")
         v.key(.Escape, ui.Mods {}, .CloseFloating)
-        let style = v.style(ui.Style {
-            overlay: true, bg: .Some(p.popover), border: .Some(over(p.popover, p.border)), border_w: 1.0, radius,
-            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3,
-        })
-        v.col("popover", ui.Box { w: .Fixed(w), style, pad }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Puts `body` over the page at a spot, kept inside the window.
+priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let x = std.num.clamp(spot.x, 8.0, std.num.max(8.0, v.vp().w - w - 8.0))
+    let over = spot.h > 0.0 && spot.y > v.vp().h * 0.6
+    let box = if over {
+        ui.Box { justify: .End, pad: ui.Insets { left: x, bottom: v.vp().h - spot.y + spot.h + 8.0 } }
+    } else {
+        ui.Box { pad: ui.Insets { left: x, top: spot.y } }
+    }
+    layer(mut v, false, box) { mut v =>
+        v.col("popover", ui.Box { w: .Fixed(w), style: popover_style(mut v, p), pad }) { mut v =>
             v.on_click(.Ignore)
             body(mut v)
         }
+    }
+}
+
+/// A sheet that comes up from the bottom of a phone.
+priv fn sheet(mut v: ui.View<Msg>, app: App, p: Palette, title: str, body: |mut ui.View<Msg>| -> ()) {
+    layer(mut v, true, ui.Box { justify: .End }) { mut v =>
+        let style = v.style(ui.Style {
+            overlay: true, bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0,
+            radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 0.0, bl: 0.0 }),
+        })
+        v.col("popover", ui.Box { style, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 + app.bars.bottom } }) { mut v =>
+            v.on_click(.Ignore)
+            say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
+            v.describe_heading()
+            v.spacer("gap", .Fill, .Fixed(12.0))
+            body(mut v)
+        }
+    }
+}
+
+/// Puts `body` near the top of the window, over the dimmed page, where a phone's keyboard leaves it alone.
+priv fn dialog(mut v: ui.View<Msg>, app: App, p: Palette, w: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let top = if app.state.viewport == .Phone { app.bars.top + 8.0 } else { 64.0 }
+    layer(mut v, true, ui.Box { align: .Center, pad: ui.Insets { left: 12.0, top, right: 12.0 } }) { mut v =>
+        v.col("popover", ui.Box { w: .Fixed(std.num.min(w, v.vp().w - 24.0)), style: popover_style(mut v, p), pad }) { mut v =>
+            v.on_click(.Ignore)
+            body(mut v)
+        }
+    }
+}
+
+/// One choice in a menu, a picker or a list of what was found.
+priv fn menu_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, label: str, side: str, on: bool, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
+    let phone = app.state.viewport == .Phone
+    let size = body_size(app.state.viewport)
+    let style = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    if on { style.bg = .Some(p.accent) }
+    v.row_ix(ix, ui.Box { h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 8.0, align: .Center, style: v.style(style), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        mark(mut v)
+        say_within(mut v, "name", label, if phone { 220.0 } else { 440.0 }, size, REGULAR, p.popover_foreground)
+        v.space()
+        if !side.is_empty() { say_within(mut v, "side", side, 120.0, TEXT_XS, REGULAR, p.muted_foreground) }
+    }
+}
+
+priv fn menu_label(mut v: ui.View<Msg>, p: Palette, text: str) {
+    v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+        say(mut v, "text", text, TEXT_XS, MEDIUM, p.muted_foreground)
+    }
+}
+
+/// A page that has nothing on it but what it is.
+priv fn bare_page(mut v: ui.View<Msg>, p: Palette, icon: Icon, name: str, note: str) {
+    v.col("bare", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        draw_icon(mut v, "icon", icon, 24.0, p.muted_foreground)
+        say(mut v, "name", name, TEXT_XL, SEMIBOLD, p.foreground)
+        v.describe_heading()
+        say(mut v, "note", note, TEXT_SM, REGULAR, p.muted_foreground)
     }
 }

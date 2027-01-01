@@ -1,0 +1,95 @@
+namespace app.ui
+
+priv fn prompt_card(mut v: ui.View<Msg>, p: Palette, key: str, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    v.col(key, ui.Box { gap, style, pad: ui.Insets.all(16.0) }) { mut v => body(mut v) }
+}
+
+/// Whether the answers give or refuse leave to do something.
+priv fn is_approval(options: [str]) -> bool { options.find_index({ option => allows(option) }).is_some() }
+
+priv fn allows(option: str) -> bool {
+    let word = std.text.lower(option)
+    word.starts_with("allow") || word.starts_with("approve") || word.starts_with("yes") || word.starts_with("always")
+}
+
+priv fn allows_always(option: str) -> bool { allows(option) && std.text.lower(option).contains("always") }
+
+priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: f32) {
+    let approval = is_approval(q.options)
+    prompt_card(mut v, p, "question", 12.0) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
+            say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            say(mut v, "waiting", if approval { "Waiting for approval" } else { "Waiting for an answer" }, TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        // An agent puts what it asks on the first line, and the command under it.
+        let end = q.prompt.find("\n") ?? q.prompt.len()
+        v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, TEXT_BASE, SEMIBOLD, p.foreground))
+        let rest = q.prompt[end..q.prompt.len()].trim().clone()
+        if !rest.is_empty() {
+            v.col("detail", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+            }
+        }
+        if approval { approval_buttons(mut v, p, q.options, room) } else { answer_rows(mut v, p, q.options) }
+    }
+}
+
+priv fn answer_rows(mut v: ui.View<Msg>, p: Palette, options: [str]) {
+    if options.len() == 0 { return }
+    v.col("answers", ui.Box {}) { mut v =>
+        for i in 0..options.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+                v.on_click(.AnswerOption(options[i].clone()))
+                v.describe_label(options[i])
+                draw_icon(mut v, "icon", .Circle, 16.0, p.muted_foreground)
+                say(mut v, "text", options[i], TEXT_BASE, REGULAR, p.foreground)
+            }
+        }
+    }
+}
+
+/// The plain yes comes last and stands out, and a yes for good comes first and doesn't.
+priv fn approval_buttons(mut v: ui.View<Msg>, p: Palette, options: [str], room: f32) {
+    let order = [o.clone() for o in options if allows_always(o)]
+    let wide: f32 = 0.0
+    for o in options {
+        if !allows(o) { order.push(o.clone()) }
+        wide += v.measure_text(o, font_for(TEXT_SM, MEDIUM)) + 32.0
+    }
+    for o in options { if allows(o) && !allows_always(o) { order.push(o.clone()) } }
+    let stacked = wide > room - 32.0
+    if stacked {
+        v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
+    } else {
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
+    }
+}
+
+priv fn approval_button(mut v: ui.View<Msg>, p: Palette, option: str) {
+    let look: ButtonLook = if allows_always(option) { .Ghost } else if allows(option) { .Solid } else { .Outline }
+    text_button(mut v, p, option, option, look, .AnswerOption(option.clone()))
+}
+
+/// Says that the session's device is gone. With no name, no device at all can run it.
+priv fn draw_offline(mut v: ui.View<Msg>, p: Palette, device: str, failed: bool, phone: bool) {
+    let label = if device.is_empty() { "No usable device online" } else { "$device is offline" }
+    let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    v.col("offline", ui.Box { style, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            draw_icon(mut v, "icon", .Monitor, 16.0, p.muted_foreground)
+            say(mut v, "text", label, TEXT_SM, MEDIUM, p.foreground)
+            v.space()
+            if !phone { offline_actions(mut v, p, failed) }
+        }
+        if phone { v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v => offline_actions(mut v, p, failed) } }
+    }
+}
+
+priv fn offline_actions(mut v: ui.View<Msg>, p: Palette, failed: bool) {
+    let box = ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(12.0, 0.0) }
+    opener(mut v, "switch", box, "Switch device", .Device) { mut v => say(mut v, "text", "Switch device", TEXT_SM, MEDIUM, p.foreground) }
+    if failed { text_button(mut v, p, "retry", "Retry", .Outline, .RetrySession, .Some(.RotateCw)) }
+}

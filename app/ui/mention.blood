@@ -1,0 +1,76 @@
+namespace app.ui
+
+/// The list of Things under an `@` that is being typed.
+@derive(Copy)
+priv struct MentionList {
+    /// Which one Enter picks.
+    at: u64,
+    hidden: bool,
+}
+
+priv const MENTIONS_MAX: u64 = 6
+
+/// Where the mention that the draft ends in starts, past its `@`.
+priv fn mention_start(draft: str) -> Option<u64> {
+    let at = draft.rfind("@") catch { std.NotFound { .. } => return .None }
+    if at > 0 && !draft[0..at].ends_with(" ") && !draft[0..at].ends_with("\n") { return .None }
+    .Some(at + 1)
+}
+
+/// The Things on offer for the mention that the draft ends in.
+fn App.mentions(app: App) -> Vec<core.domain.Thing> {
+    if app.mention.hidden || !(app.state.view is .Workspace { .. } | .Session { .. }) { return [] }
+    let draft = app.draft()
+    let .Some(start) = mention_start(draft) else { return [] }
+    let .Some((net, id)) = app.open_workspace_or_session() else { return [] }
+    let text = draft[start..draft.len()].clone()
+    let found = core.client.mentionable(net, id, text, MENTIONS_MAX)
+    // Once there is a space, it is a name of more words, or the mention is over.
+    if text.contains(" ") || text.contains("\n") { found.retain { thing => std.text.lower(thing.name).starts_with(std.text.lower(text)) } }
+    found
+}
+
+fn App.pick_mention(mut app: App, name: str) {
+    let draft = app.draft()
+    let .Some(start) = mention_start(draft) else { return }
+    app.drafts.insert(app.draft_key(), "${draft[0..start]}$name ")
+    app.mention = MentionList { at: 0, hidden: true }
+    app.focus = .Some(.Composer)
+}
+
+fn App.start_mention(mut app: App) {
+    let draft = app.draft()
+    let gap = if draft.is_empty() || draft.ends_with(" ") || draft.ends_with("\n") { "" } else { " " }
+    if !draft.ends_with("@") { app.drafts.insert(app.draft_key(), "$draft$gap@") }
+    app.mention = MentionList { at: 0, hidden: false }
+    app.focus = .Some(.Composer)
+}
+
+/// The Things that a text mentions by their whole name.
+priv fn mentioned(net: core.client.NetworkSession, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
+    let out: Vec<core.domain.Thing> = []
+    for thing in core.domain.effective_things(net.snapshot(), id) {
+        let parts = text.split("@${thing.name}")
+        for i in 1..parts.len() {
+            // "@Road" isn't in "@Roadmap".
+            if first_letter(parts[i]) is .Some(c) && std.text.is_alphanumeric(c) { continue }
+            out.push(thing.clone())
+            break
+        }
+    }
+    out
+}
+
+priv fn draw_mentions(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let things = app.mentions()
+    if things.len() == 0 { return }
+    let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: 10.0 })
+    v.col("mentions", ui.Box { w: .Fixed(std.num.min(320.0, v.vp().w - 24.0)), style, pad: ui.Insets.all(4.0) }) { mut v =>
+        menu_label(mut v, p, "Things")
+        for i in 0..things.len() {
+            menu_row(mut v, app, p, i, things[i].name, kind_name(things[i].kind), i == app.mention.at, .PickMention(things[i].name.clone())) { mut v =>
+                draw_icon(mut v, "mark", thing_icon(things[i].kind), 16.0, p.muted_foreground)
+            }
+        }
+    }
+}

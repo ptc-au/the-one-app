@@ -10,11 +10,11 @@ pub struct Art {
     priv light: Marks,
 }
 
-priv struct Marks { harnesses: Vec<ui.ImageId>, send: ui.ImageId }
+priv struct Marks { harnesses: Vec<ui.ImageId> }
 
 pub fn Art.none() -> Art {
     let none = ui.ImageId.none()
-    Art { ring: none, ring_small: none, dark: Marks { harnesses: [], send: none }, light: Marks { harnesses: [], send: none } }
+    Art { ring: none, ring_small: none, dark: Marks { harnesses: [] }, light: Marks { harnesses: [] } }
 }
 
 @derive(Eq, Show)
@@ -50,9 +50,7 @@ priv fn load_marks_with(marks: image.Image, mode: core.client.ThemeMode, upload:
         let pixels = rasterize_mark_cell(marks, i, HARNESSES[i].id, mode)
         harnesses.push(upload(pixels.view_of(), CELL, CELL))
     }
-    let send_srgb: u32 = match mode { .Dark => 0x18181b, .Light => 0xfafafa }
-    let send_px = tinted_cell(marks, HARNESSES.len(), send_srgb)
-    Marks { harnesses, send: upload(send_px.view_of(), CELL, CELL) }
+    Marks { harnesses }
 }
 
 /// Exact sRGB hex for each provider icon (RGBA8 textures are sRGB, never linear `ui.Color` floats).
@@ -139,8 +137,6 @@ priv fn tinted_cell(marks: image.Image, cell: u64, tint: u32) -> Vec<u8> {
 priv fn Art.marks(art: Art, mode: core.client.ThemeMode) -> view Marks {
     match mode { .Dark => art.dark, .Light => art.light }
 }
-
-priv fn send_picture(app: App) -> ui.ImageId { app.art.marks(app.state.theme).send }
 
 priv fn draw_mark(mut v: ui.View<Msg>, app: App, harness: str, side: f32) {
     let marks = app.art.marks(app.state.theme)

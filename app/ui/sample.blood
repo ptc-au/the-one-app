@@ -7,7 +7,8 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
     app.state.join(acme()?)
     app.state.join(garden()?)
     for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }
-    app.state.show(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
+    app.go(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
+    let _ = app.take_effects()
     app
 }
 
@@ -149,6 +150,7 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     start(mut net, chat("s2"), ws("website"), "Rebuild the pricing page", "codex", .Working)?
     start(mut net, chat("s3"), ws("mobile"), "Fix the login crash", "opencode", .Idle)?
     start(mut net, chat("s4"), ws("mobile"), "Dark mode", "antigravity", .Working)?
+    start(mut net, chat("s6"), ws("website"), "Clean up old builds", "claude-code", .NeedsYou { summary: "Delete the old builds?" })?
     start(mut net, chat("s5"), ws("product"), "Release checklist", "cursor", .Failed { reason: "Cursor is signed out on Ada's laptop. Sign in there, then try again." })?
     write(mut net, "s1", 1, "user", 1_000_000i64, .Text { text: "Plan the spring release. What has to be done before we can announce it?" })
     write(mut net, "s1", 2, "assistant", 1_014_000i64, .ToolCall { call_id: "c1", name: "Read", status: "done", summary: "Roadmap", payload_json: "{}" })
@@ -170,6 +172,13 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     write(mut net, "s3", 5, "assistant", 3_024_000i64, .Checkpoint { checkpoint_id: "cp-2", label: "session_store.blood", added: 18u64, removed: 4u64 })
     write(mut net, "s5", 1, "user", 4_000_000i64, .Text { text: "Run the release checklist before tagging v2." })
     write(mut net, "s5", 2, "assistant", 4_006_000i64, .ToolCall { call_id: "e1", name: "Run", status: "failed", summary: "Check Cursor auth token", payload_json: "{}" })
+    write(mut net, "s6", 1, "user", 7_000_000i64, .Text { text: "Clear out the builds we don't use" })
+    write(mut net, "s6", 2, "assistant", 7_006_000i64, .ToolCall { call_id: "d1", name: "List", status: "done", summary: "build", payload_json: "{}" })
+    write(mut net, "s6", 3, "assistant", 7_006_000i64, .Text { text: "Three builds are older than a month. I'll delete them." })
+    write(mut net, "s6", 4, "assistant", 7_006_000i64, .Question {
+        prompt: "Delete 3 old builds?\nrm -rf build/old-*",
+        options: ["Allow once", "Always allow", "Reject"],
+    })
     net
 }
 

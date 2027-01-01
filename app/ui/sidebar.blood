@@ -1,39 +1,81 @@
 namespace app.ui
 
-/// Every joined network with its workspaces and sessions: the rail of a desktop, and the first page of a phone.
-priv fn draw_networks(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv const RAIL_W: f32 = 304.0
+/// How deep a row can be before the ones inside it stop moving to the right.
+priv const MAX_INDENT: u64 = 6
+
+/// Everything the person can go to: the side of a desktop, the drawer of a phone, and its first page. It is `w` wide.
+priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
     let phone = app.state.viewport == .Phone
-    for i in 0..app.state.networks.len() {
-        v.col_at("net", i, ui.Box { gap: if phone { 0.0 } else { 2.0 } }) { mut v =>
-            let net = app.state.networks[i]
-            if i > 0 { v.spacer("gap", .Fill, .Fixed(16.0)) }
-            network_row(mut v, app, p, net)
-            let rows = core.client.sidebar_rows(net)
-            for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n]) }
+    v.col("rail", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets { top: if phone { app.bars.top } else { 0.0 } } }) { mut v =>
+        v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("tree", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 16.0 } }) { mut v =>
+                opener(mut v, "new", rail_box(mut v, app, p, 0, false), "New", .New) { mut v =>
+                    draw_icon(mut v, "icon", .Plus, 16.0, p.muted_foreground)
+                    say(mut v, "text", "New", TEXT_BASE, REGULAR, p.muted_foreground)
+                }
+                v.row("search", rail_box(mut v, app, p, 0, false)) { mut v =>
+                    v.on_click(.Search)
+                    v.describe_label("Search")
+                    draw_icon(mut v, "icon", .Search, 16.0, p.muted_foreground)
+                    say(mut v, "text", "Search", TEXT_BASE, REGULAR, p.muted_foreground)
+                }
+                for i in 0..app.state.networks.len() {
+                    v.col_at("net", i, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
+                        let net = app.state.networks[i]
+                        network_row(mut v, app, p, net)
+                        let rows = core.client.sidebar_rows(net, app.state.all_things)
+                        for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n], w - 16.0) }
+                    }
+                }
+            }
         }
+        rule(mut v, "over", p.sidebar_border)
+        draw_foot(mut v, app, p)
     }
 }
 
-priv const RAIL_W: f32 = 280.0
+priv fn rail_box(mut v: ui.View<Msg>, app: App, p: Palette, depth: u64, on: bool) -> ui.Box {
+    ui.Box {
+        h: .Fixed(rail_row_h(app)), gap: 12.0, align: .Center, style: row_style(mut v, p, on),
+        pad: ui.Insets { left: indent(depth), right: 8.0 },
+    }
+}
 
-@derive(Copy)
-priv struct RowLook { h: f32, size: f32, side: f32, left: f32 }
+priv fn rail_row_h(app: App) -> f32 { if app.state.viewport == .Phone { 40.0 } else { 32.0 } }
 
-priv fn look(app: App, depth: u64) -> RowLook {
-    let left = 8.0 + depth.to_f32() * 12.0
-    if app.state.viewport == .Phone { RowLook { h: 39.0, size: TEXT_BASE, side: TEXT_SM, left } } else { RowLook { h: 28.0, size: TEXT_SM, side: TEXT_2XS, left } }
+priv fn indent(depth: u64) -> f32 { 14.0 + std.num.min(depth, MAX_INDENT).to_f32() * 28.0 }
+
+priv fn draw_foot(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let bottom = if app.state.viewport == .Phone { app.bars.bottom } else { 0.0 }
+    v.row("foot", ui.Box { h: .Fixed(56.0 + bottom), gap: 4.0, align: .Center, pad: ui.Insets { left: 20.0, right: 16.0, bottom } }) { mut v =>
+        v.image("ring", ui.Size.new(20.0, 20.0), app.art.ring_small)
+        v.describe_image("the One App")
+        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+        let on = app.state.view == .JoinNetwork
+        v.row("join", ui.Box { w: .Hug, h: .Fixed(BUTTON_H), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_click(.Show(.JoinNetwork))
+            v.describe_label("Join a network")
+            say(mut v, "text", "Join a network", TEXT_SM, REGULAR, if on { p.sidebar_foreground } else { p.muted_foreground })
+        }
+        v.space()
+        let all = app.state.all_things
+        icon_button(mut v, p, "things", .Layers, if all { "Hide inherited Things" } else { "All Things" }, if all { p.sidebar_foreground } else { p.muted_foreground }, all, .AllThings)
+        let set = app.state.view == .Settings
+        icon_button(mut v, p, "settings", .Settings, "Settings", if set { p.sidebar_foreground } else { p.muted_foreground }, set, .Show(.Settings))
+    }
 }
 
 priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
-    let l = look(app, 0)
     let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
-    let box = ui.Box { h: .Fixed(l.h), align: .Center, style: row_style(mut v, p, app.state.view == page), pad: ui.Insets { left: l.left, right: 8.0 } }
+    let on = app.state.view == page
+    let box = ui.Box { h: .Fixed(rail_row_h(app)), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }
     v.row("network", box) { mut v =>
         v.on_click(.Show(page.clone()))
         v.describe_label(net.info.name)
-        say(mut v, "name", net.info.name, l.size, SEMIBOLD, p.sidebar_foreground)
+        say(mut v, "name", net.info.name, TEXT_BASE, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
         v.space()
-        if !net.connected { say(mut v, "offline", "Offline", l.side, REGULAR, p.muted_foreground) }
+        if !net.connected { say(mut v, "offline", "Offline", TEXT_XS, REGULAR, p.muted_foreground) }
     }
     if !core.client.is_network_admin(net) { return }
     let id = net.id.clone()
@@ -50,38 +92,81 @@ priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
 
 priv fn menu_spot(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x + 40.0, y: e.rect.y + e.rect.h - 2.0 } }
 
-priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, row: core.client.TreeRow) {
+/// One row of a network, `w` wide.
+priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, row: core.client.TreeRow, w: f32) {
     match row {
-        .Workspace { id, name, private, depth } => {
+        .Workspace { id, name, private, depth, open, empty } => {
+            let side = if private { "Private" } else { "" }
             let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
             let on = app.state.view == page
-            let l = look(app, depth + 1)
-            v.row_ix(ix, ui.Box { h: .Fixed(l.h), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: l.left, right: 8.0 } }) { mut v =>
+            v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
                 v.on_click(.Show(page.clone()))
                 v.describe_label(name)
-                say(mut v, "name", name, l.size, if on { MEDIUM } else { REGULAR }, p.sidebar_foreground)
+                draw_icon(mut v, "icon", if open && !empty { .FolderOpen } else { .Folder }, 16.0, tint(p, on))
+                let room = w - indent(depth) - 28.0 - 8.0 - 40.0 - side_room(mut v, side)
+                say_within(mut v, "name", name, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
                 v.space()
-                if private { say(mut v, "private", "Private", l.side, REGULAR, p.muted_foreground) }
+                if private { say(mut v, "private", side, TEXT_XS, REGULAR, p.muted_foreground) }
+                if !empty {
+                    v.row("fold", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
+                        v.on_click(.Fold { network: net.id.clone(), id: id.clone() })
+                        v.describe_label(if open { "Fold $name" } else { "Unfold $name" })
+                        draw_icon(mut v, "icon", if open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
+                    }
+                }
             }
         },
-        .Session { session, depth } => session_row(mut v, app, p, net, ix, session, depth),
+        .Thing { thing, depth } => {
+            let page = core.client.ActiveView.Thing { network: net.id.clone(), id: thing.id.clone() }
+            let on = app.state.view == page
+            v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
+                v.on_click(.Show(page.clone()))
+                v.describe_label(thing.name)
+                draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, tint(p, on))
+                say_within(mut v, "name", thing.name, w - indent(depth) - 28.0 - 8.0, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+            }
+        },
+        .Session { session, depth } => session_row(mut v, app, p, net, ix, session, depth, w),
+        .Inherited { workspace, count, depth, open } => {
+            v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
+                v.on_click(.FoldInherited { network: net.id.clone(), id: workspace.clone() })
+                v.describe_label("Inherited")
+                draw_icon(mut v, "icon", .CornerDownRight, 16.0, p.muted_foreground)
+                say(mut v, "name", "Inherited", rail_size(app), REGULAR, p.muted_foreground)
+                v.space()
+                say(mut v, "count", "$count", TEXT_XS, REGULAR, p.muted_foreground)
+                draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
+            }
+        },
     }
 }
 
-priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, session: core.domain.Session, depth: u64) {
+priv fn rail_size(app: App) -> f32 { if app.state.viewport == .Phone { TEXT_BASE } else { TEXT_SM } }
+
+priv fn tint(p: Palette, on: bool) -> ui.Color { if on { p.sidebar_foreground } else { p.muted_foreground } }
+
+/// The room that a word at the end of a row takes, with the gaps around the space before it.
+priv fn side_room(mut v: ui.View<Msg>, word: str) -> f32 {
+    if word.is_empty() { 0.0 } else { v.measure_text(word, font_for(TEXT_XS, MEDIUM)) + 26.0 }
+}
+
+priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, session: core.domain.Session, depth: u64, w: f32) {
     let page = core.client.ActiveView.Session { network: net.id.clone(), id: session.id.clone() }
     let on = app.state.view == page
-    let l = look(app, depth + 1)
-    let box = ui.Box { h: .Fixed(l.h), gap: 8.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: l.left, right: 8.0 } }
-    v.row_ix(ix, box) { mut v =>
+    v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
         v.on_click(.Show(page.clone()))
         v.describe_label(session.title)
-        draw_mark(mut v, app, session.harness ?? "", ICON_SIZE)
-        let rail = if app.state.viewport == .Phone { v.vp().w } else { RAIL_W }
-        let room = rail - 24.0 - l.left - ICON_SIZE - 8.0 - 8.0 - 8.0 - v.measure_text(status_word(session.status), font_for(l.side, MEDIUM)) - 4.0
-        say_within(mut v, "title", session.title, room, l.size, if on { MEDIUM } else { REGULAR }, p.sidebar_foreground)
+        session_mark(mut v, app, session.harness, tint(p, on))
+        let word = status_word(session.status)
+        let room = w - indent(depth) - 28.0 - 8.0 - side_room(mut v, word)
+        say_within(mut v, "title", session.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
         v.space()
-        status(mut v, p, session.status, l.side)
+        let (face, color) = match session.status {
+            .NeedsYou { .. } => (MEDIUM, p.sidebar_foreground),
+            .Failed { .. } => (REGULAR, p.destructive),
+            _ => (REGULAR, p.muted_foreground),
+        }
+        if !word.is_empty() { say(mut v, "status", word, TEXT_XS, face, color) }
     }
 }
 
@@ -91,33 +176,5 @@ priv fn status_word(status: core.domain.SessionStatus) -> str {
         .NeedsYou { .. } => "Needs you",
         .Failed { .. } => "Failed",
         .Idle => "",
-    }
-}
-
-priv fn status(mut v: ui.View<Msg>, p: Palette, status: core.domain.SessionStatus, size: f32) {
-    if status == .Idle { return }
-    let (face, color) = match status {
-        .NeedsYou { .. } => (MEDIUM, p.primary),
-        .Failed { .. } => (REGULAR, p.destructive),
-        _ => (REGULAR, p.muted_foreground),
-    }
-    say(mut v, "status", status_word(status), size, face, color)
-}
-
-/// The menu of a network, which only its admins can open.
-priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let .Some(id) = app.state.admin_menu else { return }
-    let .Some(net) = app.state.network(id) else { return }
-    floating(mut v, p, app.spot, 192.0, ui.Insets.all(4.0), 8.0) { mut v =>
-        v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-            say(mut v, "text", "Admins only", TEXT_2XS, MEDIUM, p.muted_foreground)
-        }
-        let label = if net.show_private { "Hide private workspaces" } else { "Show private workspaces" }
-        let style = v.style(ui.Style { overlay: true, radius: 5.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) })
-        v.row("private", ui.Box { h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.on_click(.TogglePrivate(net.id.clone()))
-            v.describe_label(label)
-            say(mut v, "text", label, TEXT_SM, REGULAR, p.accent_foreground)
-        }
     }
 }

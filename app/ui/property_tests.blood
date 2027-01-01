@@ -235,6 +235,63 @@ test "what happens on one network never touches another" {
     }
 }
 
+/// A page of the sample app, or one that isn't there.
+priv fn any_page(mut t: std.Tape) -> core.client.ActiveView {
+    let network = net_id(t.pick(2))
+    match t.pick(6) {
+        0 => .Home,
+        1 => .Settings,
+        2 => .Workspace { network, id: ws(["product", "website", "nowhere"][t.pick(3)]) },
+        3 => .Thing { network, id: core.domain.ThingId.new(["roadmap", "tracker"][t.pick(2)]) },
+        4 => .Tool { network, workspace: ws("product"), session: .None, tool: [core.client.Tool.Files, .Changes, .Terminal][t.pick(3)] },
+        _ => .Session { network, id: chat(CHATS[t.pick(2)]) },
+    }
+}
+
+test "however someone moves around, each page has one tab, and Back undoes the last step" {
+    verify.property(seed: 96, trials: 300) { mut t =>
+        let made: Result<App, core.domain.DomainError> = try sample_app(.Dark, if t.bool() { .Desktop } else { .Phone })
+        if made is .Err(why) { dbg(why.clone()) }
+        let .Ok(app) = made else { return false }
+        for _ in 0..t.uint_span(1, 40) {
+            let before = app.state.view.clone()
+            let moves = false
+            match t.pick(7) {
+                0 | 1 => {
+                    app.update(.Show(any_page(mut t)))
+                    moves = true
+                },
+                2 => {
+                    app.update(.Open(any_page(mut t)))
+                    moves = true
+                },
+                3 => app.update(.CloseTab(t.pick(5))),
+                4 => app.update(.GoBack),
+                5 => app.update(.GoForward),
+                _ => { let _ = app.back() },
+            }
+            let nav = app.nav
+            if nav.tabs.len() == 0 || nav.front >= nav.tabs.len() || nav.visits[nav.at] != app.state.view { return false }
+            for i in 0..nav.tabs.len() {
+                if nav.tabs.find_index({ one => one == nav.tabs[i] }) != .Some(i) { return false }
+            }
+            let has_tab = !(app.state.view is .Home | .Settings)
+            if has_tab && nav.tabs[nav.front] != app.state.view { return false }
+            if moves && before != app.state.view && app.exists(before) {
+                let after = app.state.view.clone()
+                let there_and_back = app.clone()
+                there_and_back.update(.GoBack)
+                if there_and_back.state.view != before { return false }
+                if app.exists(after) {
+                    there_and_back.update(.GoForward)
+                    if there_and_back.state.view != after { return false }
+                }
+            }
+        }
+        true
+    }
+}
+
 /// Text made mostly of Markdown's own marks, cut anywhere, as a reply is while it streams.
 priv fn soup(mut t: std.Tape) -> str {
     let out = ""

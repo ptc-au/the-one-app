@@ -7,8 +7,10 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)
-        draw_picker(mut v, app, p)
+        draw_menu(mut v, app, p)
         draw_admin_menu(mut v, app, p)
+        draw_search(mut v, app, p)
+        draw_form(mut v, app, p)
     }
 }
 
@@ -19,73 +21,124 @@ priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
     v.col("window", ui.Box { h: .Fill }) { mut v =>
         title_bar(mut v, app, p)
-        rule(mut v, "line", over(p.background, p.border))
+        rule(mut v, "line", p.sidebar_border)
         v.row("body", ui.Box { h: .Fill }) { mut v =>
-            v.col("rail", ui.Box { w: .Fixed(RAIL_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
-                    v.col("tree", ui.Box { pad: ui.Insets.xy(12.0, 16.0) }) { mut v =>
-                        draw_networks(mut v, app, p)
-                        v.spacer("gap", .Fill, .Fixed(16.0))
-                        join_row(mut v, app, p)
-                    }
-                }
+            draw_rail(mut v, app, p, RAIL_W - 1.0)
+            upright(mut v, "edge", 1.0, p.sidebar_border)
+            v.col("page", ui.Box { h: .Fill }) { mut v =>
+                draw_tabs(mut v, app, p, v.vp().w - RAIL_W)
+                draw_page(mut v, app, p)
             }
-            upright(mut v, "edge", 1.0, over(p.background, p.sidebar_border))
-            v.col("page", ui.Box { h: .Fill }) { mut v => draw_page(mut v, app, p) }
         }
-    }
-}
-
-priv fn join_row(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let l = look(app, 0)
-    v.row("join", ui.Box { h: .Fixed(l.h), align: .Center, style: row_style(mut v, p, app.state.view == .JoinNetwork), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.on_click(.Show(.JoinNetwork))
-        v.describe_label("Join a network")
-        say(mut v, "text", "Join a network", l.size, REGULAR, p.muted_foreground)
     }
 }
 
 priv fn draw_page(mut v: ui.View<Msg>, app: App, p: Palette) {
-    if app.state.view == .JoinNetwork { draw_join(mut v, app, p) }
-    if app.open_workspace() is .Some((net, id)) { draw_workspace(mut v, app, p, net, id) }
-    if app.open_session() is .Some((net, session)) { draw_session(mut v, app, p, net, session) }
+    if !app.exists(app.state.view) {
+        bare_page(mut v, p, .CircleAlert, "Not available", "It was removed, or is no longer shared with you")
+        return
+    }
+    match app.state.view {
+        .Home => {},
+        .JoinNetwork => draw_join(mut v, app, p),
+        .Settings => bare_page(mut v, p, .Settings, "Settings", "Nothing here yet"),
+        .Workspace { .. } => if app.open_workspace() is .Some((net, id)) { draw_workspace(mut v, app, p, net, id) },
+        .Session { .. } => if app.open_session() is .Some((net, session)) { draw_session(mut v, app, p, net, session) },
+        .Thing { .. } => if app.open_page_thing() is .Some((net, thing)) { draw_thing(mut v, app, p, net, thing) },
+        .Tool { tool, .. } => bare_page(mut v, p, tool_icon(tool), tool_name(tool), "Nothing here yet"),
+    }
 }
 
 /// Where the page is, from the network down. The last one is the page itself.
 priv fn path(app: App) -> Vec<str> {
-    if app.open_workspace() is .Some((net, id)) { return workspace_path(net, id) }
-    if app.open_session() is .Some((net, session)) {
-        let out = workspace_path(net, session.workspace_id)
-        out.push(session.title.clone())
-        return out
-    }
-    ["the One App"]
-}
-
-priv fn workspace_path(net: core.client.NetworkSession, id: core.domain.WorkspaceId) -> Vec<str> {
     let out: Vec<str> = []
-    for up in core.domain.workspace_ancestors(net.snapshot(), id) { out.push(core.client.workspace_name(net, up)) }
-    out.reverse()
+    if app.open_workspace_or_session() is .Some((net, id)) {
+        for up in core.domain.workspace_ancestors(net.snapshot(), id) { out.push(core.client.workspace_name(net, up)) }
+        out.reverse()
+    }
+    if !(app.state.view is .Workspace { .. }) { out.push(page_name(app, app.state.view)) }
     out
 }
 
+priv fn title_height(app: App) -> f32 { std.num.max(44.0, app.bars.top) }
+
 priv fn title_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let bar_h = std.num.max(44.0, app.bars.top)
-    let pad = ui.Insets { left: std.num.max(16.0, app.bars.left + 8.0), right: std.num.max(16.0, app.bars.right) }
-    v.row("title", ui.Box { h: .Fixed(bar_h), gap: 8.0, align: .Center, pad }) { mut v =>
-        v.image("ring", ui.Size.new(20.0, 20.0), app.art.ring_small)
-        v.describe_image("the One App")
-        let steps = path(app)
-        for i in 0..steps.len() {
+    let left = std.num.max(16.0, app.bars.left + 8.0)
+    let pad = ui.Insets { left, right: std.num.max(20.0, app.bars.right) }
+    v.row("title", ui.Box { h: .Fixed(title_height(app)), gap: 16.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad }) { mut v =>
+        let pill = ui.Style { border: .Some(p.border), border_w: 1.0, radius: 16.0 }
+        v.row("history", ui.Box { w: .Fixed(72.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(pill) }) { mut v =>
+            history_button(mut v, app, p, "back", .ArrowLeft, "Back", false)
+            history_button(mut v, app, p, "forward", .ArrowRight, "Forward", true)
+        }
+        let person = person_name(app)
+        let sides = left + 72.0 + 20.0 + 180.0 + v.measure_text(person, font_for(TEXT_SM, MEDIUM))
+        network_pill(mut v, app, p, pill)
+        draw_path(mut v, app, p, v.vp().w - sides - 260.0)
+        v.space()
+        if app.open_workspace_or_session().is_some() { share_button(mut v, app, p) }
+        say(mut v, "person", person, TEXT_SM, MEDIUM, p.foreground)
+    }
+}
+
+priv fn history_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str, icon: Icon, label: str, forward: bool) {
+    let can = app.next_visit(forward).is_some()
+    let style = if can { row_style(mut v, p, false) } else { v.style(ui.Style {}) }
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(24.0), align: .Center, justify: .Center, style }) { mut v =>
+        if can { v.on_click(if forward { .GoForward } else { .GoBack }) }
+        v.describe_label(label)
+        draw_icon(mut v, "icon", icon, 16.0, if can { p.foreground } else { p.muted_foreground.with_alpha(0.5) })
+    }
+}
+
+/// The network of the page, or else the first one.
+priv fn App.near_network(app: App) -> Option<view core.client.NetworkSession> {
+    let i = match app.state.view.network() { .Some(id) => app.state.index_of(id) ?? 0u64, .None => 0u64 }
+    app.state.networks.get_view(i)
+}
+
+priv fn network_pill(mut v: ui.View<Msg>, app: App, p: Palette, look: ui.Style) {
+    let .Some(net) = app.near_network() else { return }
+    let style = v.style(ui.Style { hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent), ..look })
+    opener(mut v, "network", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style, pad: ui.Insets { left: 14.0, right: 10.0 } }, "Switch network", .Network) { mut v =>
+        dot(mut v, "online", if net.connected { p.success } else { p.muted_foreground })
+        say_within(mut v, "name", net.info.name, 180.0, TEXT_SM, MEDIUM, p.foreground)
+        draw_icon(mut v, "more", .ChevronDown, 14.0, p.muted_foreground)
+    }
+}
+
+/// As many of the last steps of the path as fit in `room`. The first one is the network, which the pill beside it says.
+priv fn draw_path(mut v: ui.View<Msg>, app: App, p: Palette, room: f32) {
+    let steps = path(app)
+    let first: u64 = if app.open_workspace_or_session().is_some() { 1 } else { 0 }
+    let from = steps.len()
+    let used: f32 = 0.0
+    while from > first {
+        let w = std.num.min(v.measure_text(steps[from - 1], font_for(TEXT_SM, MEDIUM)), 240.0) + 24.0
+        if used + w > room && from < steps.len() { break }
+        used += w
+        from -= 1
+    }
+    v.row("path", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        for i in from..steps.len() {
             let last = i + 1 == steps.len()
-            say(mut v, "step$i", steps[i], TEXT_SM, if last { SEMIBOLD } else { REGULAR }, if last { p.foreground } else { p.muted_foreground })
+            say_within(mut v, "step$i", steps[i], 240.0, TEXT_SM, if last { MEDIUM } else { REGULAR }, if last { p.foreground } else { p.muted_foreground })
             if !last { say(mut v, "slash$i", "/", TEXT_SM, REGULAR, p.muted_foreground) }
         }
-        v.space()
-        if app.open_workspace_or_session().is_some() {
-            quiet_button(mut v, "share", "Share", TEXT_XS, if app.state.share_open { p.foreground } else { p.muted_foreground }, p.foreground, .Share)
-        }
     }
+}
+
+priv fn share_button(mut v: ui.View<Msg>, app: App, p: Palette) {
+    v.row("share", ui.Box { w: .Hug, h: .Fixed(BUTTON_H), gap: 6.0, align: .Center, style: row_style(mut v, p, app.state.share_open), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Share)
+        v.describe_label("Share")
+        draw_icon(mut v, "icon", .UserPlus, 16.0, p.foreground)
+        if app.state.viewport == .Desktop { say(mut v, "text", "Share", TEXT_SM, MEDIUM, p.foreground) }
+    }
+}
+
+priv fn person_name(app: App) -> str {
+    match app.near_network() { .Some(net) => core.client.subject_name(net, .Person(net.person_id.clone())), .None => "" }
 }
 
 priv fn draw_phone(mut v: ui.View<Msg>, app: App, p: Palette) {
@@ -94,58 +147,54 @@ priv fn draw_phone(mut v: ui.View<Msg>, app: App, p: Palette) {
         return
     }
     v.col("window", ui.Box { h: .Fill }) { mut v =>
-        if app.state.view == .Home || path(app)[0] == "the One App" && app.state.view != .JoinNetwork {
-            phone_home(mut v, app, p)
+        if app.state.view == .Home {
+            draw_rail(mut v, app, p, v.vp().w)
             return
         }
-        phone_nav(mut v, app, p)
-        v.col("page", ui.Box { h: .Fill }) { mut v => draw_page(mut v, app, p) }
+        phone_bar(mut v, app, p)
+        rule(mut v, "line", p.sidebar_border)
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            draw_tabs(mut v, app, p, v.vp().w)
+            draw_page(mut v, app, p)
+        }
     }
+    if app.drawer { draw_drawer(mut v, app, p) }
 }
 
-priv fn phone_home(mut v: ui.View<Msg>, app: App, p: Palette) {
-    v.row("nav", ui.Box { h: .Fixed(44.0 + app.bars.top), gap: 10.0, align: .End, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 14.0 } }) { mut v =>
-        v.image("ring", ui.Size.new(24.0, 24.0), app.art.ring_small)
-        v.decorative()
-        say(mut v, "title", "the One App", TEXT_XL, SEMIBOLD, p.foreground)
-        v.describe_heading()
-    }
-    v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
-        v.col("tree", ui.Box { pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 40.0 } }) { mut v =>
-            draw_networks(mut v, app, p)
-            v.spacer("gap", .Fill, .Fixed(16.0))
-            join_row(mut v, app, p)
+priv fn draw_drawer(mut v: ui.View<Msg>, app: App, p: Palette) {
+    layer(mut v, true, ui.Box {}) { mut v =>
+        v.row("drawer", ui.Box { w: .Fixed(320.0), h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(p.sidebar) }) }) { mut v =>
+            v.on_click(.Ignore)
+            draw_rail(mut v, app, p, 319.0)
+            upright(mut v, "edge", 1.0, p.sidebar_border)
         }
     }
 }
 
-priv fn phone_nav(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let steps = path(app)
-    let (back, back_to) = phone_back(app)
-    let font = font_for(TEXT_BASE, MEDIUM)
-    let back_label = cut(mut v, "‹ $back", v.vp().w / 3.0, font)
-    // The title is centered, so both sides keep clear of the wider button.
-    let side = std.num.max(v.measure_text(back_label, font), 48.0) + 32.0
-    v.stack("nav", ui.Box { h: .Fixed(44.0 + app.bars.top) }) { mut v =>
-        v.row("title", ui.Box { h: .Fixed(44.0 + app.bars.top), gap: 6.0, align: .End, justify: .Center, pad: ui.Insets { left: side, right: side, bottom: 14.0 } }) { mut v =>
-            if app.state.view != .JoinNetwork { say_within(mut v, "text", steps[steps.len() - 1], v.vp().w - side * 2.0, TEXT_BASE, SEMIBOLD, p.foreground) }
-            if app.open_workspace() is .Some((net, id)) { private_tag(mut v, p, net, id) }
+priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let style = v.style(ui.Style { bg: .Some(p.sidebar) })
+    v.row("bar", ui.Box { h: .Fixed(52.0 + app.bars.top), gap: 8.0, align: .Center, style, pad: ui.Insets { left: 10.0, top: app.bars.top, right: 12.0 } }) { mut v =>
+        icon_button(mut v, p, "menu", .Menu, "Menu", p.foreground, false, .Drawer)
+        let steps = path(app)
+        let room = v.vp().w - 10.0 - 28.0 - 28.0 - 32.0 - 12.0 - 48.0
+        let last = steps[steps.len() - 1]
+        if steps.len() > 1 && !(app.state.view is .Workspace { .. }) {
+            let up = cut(mut v, steps[steps.len() - 2], room * 0.4, font_for(TEXT_BASE, REGULAR))
+            let used = v.measure_text("$up /", font_for(TEXT_BASE, REGULAR)) + 8.0
+            say(mut v, "up", "$up /", TEXT_BASE, REGULAR, p.muted_foreground)
+            say_within(mut v, "page", last, room - used, TEXT_BASE, SEMIBOLD, p.foreground)
+        } else {
+            say_within(mut v, "page", last, room, TEXT_BASE, SEMIBOLD, p.foreground)
         }
-        v.row("ends", ui.Box { h: .Fixed(44.0 + app.bars.top), align: .End, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
-            quiet_button(mut v, "back", back_label, TEXT_BASE, p.primary, p.primary, .Show(back_to.clone()))
-            v.space()
-            if app.open_workspace_or_session().is_some() { quiet_button(mut v, "share", "Share", TEXT_BASE, p.primary, p.primary, .Share) }
+        v.space()
+        if app.open_workspace_or_session().is_some() { share_button(mut v, app, p) }
+        let person = person_name(app)
+        v.row("person", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
+            if first_letter(person) is .Some(c) {
+                let first = ""
+                first.push_char(c)
+                say(mut v, "initial", first, TEXT_XS, SEMIBOLD, p.foreground)
+            }
         }
     }
-    rule(mut v, "line", over(p.background, p.border))
-}
-
-/// The page above the one on screen, and its name.
-priv fn phone_back(app: App) -> (str, core.client.ActiveView) {
-    if app.open_session() is .Some((net, session)) {
-        let name = core.client.workspace_name(net, session.workspace_id)
-        return (name, .Workspace { network: net.id.clone(), id: session.workspace_id.clone() })
-    }
-    if app.open_workspace() is .Some((net, id)) && !id.is_global() { return (net.info.name.clone(), .Home) }
-    ("Back", .Home)
 }

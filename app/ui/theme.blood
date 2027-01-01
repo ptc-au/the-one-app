@@ -110,39 +110,35 @@ pub fn palette(mode: core.client.ThemeMode) -> Palette {
     match mode { .Dark => dark(), .Light => light() }
 }
 
-/// A see-through token as it looks on `ground`. The renderer would blend it in linear light, which comes out brighter
-/// than the design.
-priv fn over(ground: ui.Color, token: ui.Color) -> ui.Color { ui.Color.over_srgb(ground, token.with_alpha(1.0), token.a) }
-
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 priv fn dark() -> Palette {
     Palette {
-        accent: rgb(0x27272a),
+        accent: rgb(0x141418),
         accent_foreground: rgb(0xfafafa),
         background: rgb(0x000000),
-        border: ui.Color.from_rgb(0xffffff, 26.0 / 255.0),
-        card: rgb(0x18181b),
+        border: rgb(0x26262e),
+        card: rgb(0x141418),
         card_foreground: rgb(0xfafafa),
         destructive: rgb(0xff6467),
         foreground: rgb(0xfafafa),
-        input: ui.Color.from_rgb(0xffffff, 38.0 / 255.0),
-        muted: rgb(0x27272a),
+        input: rgb(0x26262e),
+        muted: rgb(0x141418),
         muted_foreground: rgb(0x9f9fa9),
-        popover: rgb(0x18181b),
+        popover: rgb(0x050507),
         popover_foreground: rgb(0xfafafa),
         primary: rgb(0xe4e4e7),
         primary_foreground: rgb(0x18181b),
         ring: rgb(0x71717b),
-        secondary: rgb(0x27272a),
+        secondary: rgb(0x141418),
         secondary_foreground: rgb(0xfafafa),
-        sidebar: rgb(0x000000),
-        sidebar_accent: rgb(0x27272a),
+        sidebar: rgb(0x050507),
+        sidebar_accent: rgb(0x141418),
         sidebar_accent_foreground: rgb(0xfafafa),
-        sidebar_border: ui.Color.from_rgb(0xffffff, 26.0 / 255.0),
+        sidebar_border: rgb(0x18181d),
         sidebar_foreground: rgb(0xfafafa),
-        sidebar_primary: rgb(0x1447e6),
-        sidebar_primary_foreground: rgb(0xfafafa),
+        sidebar_primary: rgb(0xe4e4e7),
+        sidebar_primary_foreground: rgb(0x18181b),
         sidebar_ring: rgb(0x71717b),
         success: rgb(0x22c55e),
         provider_claude: rgb(0xd97757),
@@ -152,7 +148,7 @@ priv fn dark() -> Palette {
         provider_opencode_inner: rgb(0x4b4646),
         provider_cursor: rgb(0xedecec),
         provider_pi: rgb(0xf5f5f5),
-        code: rgb(0x18181b),
+        code: rgb(0x141418),
         code_keyword: rgb(0xc084fc),
         code_string: rgb(0x4ade80),
         code_number: rgb(0xfbbf24),
@@ -173,7 +169,7 @@ priv fn light() -> Palette {
         foreground: rgb(0x09090b),
         input: rgb(0xe4e4e7),
         muted: rgb(0xf4f4f5),
-        muted_foreground: rgb(0x71717b),
+        muted_foreground: rgb(0x6c6c76),
         popover: rgb(0xffffff),
         popover_foreground: rgb(0x09090b),
         primary: rgb(0x18181b),

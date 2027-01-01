@@ -1,0 +1,268 @@
+namespace app.ui
+
+priv fn session_page(id: str) -> core.client.ActiveView { .Session { network: acme_id(), id: chat(id) } }
+
+priv fn thing_page(id: str) -> core.client.ActiveView { .Thing { network: acme_id(), id: core.domain.ThingId.new(id) } }
+
+test "Back and Forward go through the pages, and a new page ends what was ahead" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.app.next_visit(false).is_none() && s.app.next_visit(true).is_none()
+    assert s.click("Back") && s.app.state.view == page(acme_id(), "product")
+
+    assert s.click("Fix the login crash") && s.click("Seeds")
+    assert s.click("Back") && s.app.state.view == session_page("s3")
+    assert s.click("Back") && s.app.state.view == page(acme_id(), "product")
+    assert s.click("Forward") && s.app.state.view == session_page("s3")
+
+    assert s.click("Dark mode") && s.app.next_visit(true).is_none()
+    assert s.click("Back") && s.app.state.view == session_page("s3")
+}
+
+test "Back skips a page that is gone" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(thing_page("roadmap")))
+    s.app.update(.Show(session_page("s3")))
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: .ThingArchived { id: core.domain.ThingId.new("roadmap") } }] })
+    s.app.update(.GoBack)
+    assert s.app.state.view == page(acme_id(), "product")
+}
+
+test "a page takes the front tab, a Thing in a reply gets its own, and drafts outlive both" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.click("Plan the spring release")
+    assert s.app.nav.tabs == [session_page("s1")]
+    s.app.update(.Draft("Not sent yet"))
+    s.redraw()
+    assert s.click("Open")
+    assert s.app.nav.tabs == [session_page("s1"), thing_page("roadmap")] && s.app.nav.front == 1
+
+    assert s.click("Plan the spring release tab")
+    assert s.app.nav.tabs.len() == 2 && s.app.draft() == "Not sent yet"
+    assert s.click("Close Plan the spring release")
+    assert s.app.state.view == thing_page("roadmap") && s.app.nav.tabs == [thing_page("roadmap")]
+    // The last tab stays.
+    assert !s.says("Close Roadmap")
+    s.app.update(.Show(session_page("s1")))
+    assert s.app.draft() == "Not sent yet"
+}
+
+test "the + menu opens a new session and the session's tools, each in a tab" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(session_page("s3")))
+        s.redraw()
+        for name in ["Files", "Changes", "Terminal"] {
+            assert s.click("Add a tab") && s.click(name)
+            assert s.app.state.view is .Tool { session, workspace, .. } && session == .Some(chat("s3")) && workspace == ws("mobile")
+            assert s.says("Nothing here yet")
+        }
+        assert s.click("Add a tab") && s.click("New session")
+        assert s.app.state.view == page(acme_id(), "mobile") && s.app.nav.tabs.len() == 5
+        assert s.scene.focused() == s.app.field_id(.Composer, ui.Id.root().child("root"))
+        s.point(.Commit { text: "Go" }, .Left)
+        assert s.app.draft() == "Go"
+    }
+}
+
+test "New makes a workspace and a Thing, and opens them once the server has them" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        if viewport == .Phone { assert s.click("Menu") }
+        assert s.click("New") && s.click("New workspace...")
+        // The caret is in the field already.
+        s.point(.Commit { text: "Launch" }, .Left)
+        assert s.click("Create") && s.says("Creating...")
+        let made = s.serve()?
+        assert made.len() == 1 && made[0] is .CreateWorkspace { parent_id, name: "Launch", private: false, .. } && parent_id == ws("product")
+        assert s.app.form.is_none() && s.app.open_workspace() is .Some((net, id)) && core.client.workspace_name(net, id) == "Launch"
+
+        s.app.update(.NewThing)
+        s.redraw()
+        assert s.type_in("Name", "House rules") && s.click("Agents Instructions") && s.click("Create")
+        let thing = s.serve()?
+        assert thing.len() == 1 && thing[0] is .CreateThing { kind: "instructions", name: "House rules", .. }
+        assert s.app.open_page_thing() is .Some((_, open)) && open.name == "House rules"
+    }
+}
+
+test "a refused or lost New stays open with the reason, and can be sent again" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.NewWorkspace)
+    s.app.update(.Create)
+    assert s.requests().len() == 0
+    s.app.update(.NewName("Launch"))
+    s.app.update(.Create)
+    s.app.update(.Create)
+    let asked = s.requests()
+    assert asked.len() == 1
+    s.refuse(asked[0], "You can't make workspaces here")
+    assert s.says("You can't make workspaces here") && s.app.state.networks[0].last_error.is_none()
+
+    s.app.update(.Create)
+    assert s.requests().len() == 1
+    s.app.disconnected(acme_id(), .None)
+    s.redraw()
+    assert s.says("The connection was lost before the server answered")
+    s.app.update(.Create)
+    s.redraw()
+    assert s.requests().len() == 0 && s.says("Can't reach the server")
+}
+
+test "search finds pages on every network, and Enter opens the chosen one" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        if viewport == .Phone { assert s.click("Menu") }
+        assert s.click("Search")
+        s.point(.Commit { text: "autumn" }, .Left)
+        assert s.app.found().len() == 1
+        s.point(.Key { key: .Enter }, .Left)
+        assert s.app.state.view == .Session { network: garden_id(), id: chat("s1") } && s.app.search.is_none()
+
+        s.app.update(.Search)
+        s.redraw()
+        assert s.type_in("Search everything", "xyzzy")
+        assert s.says("Nothing found")
+        s.app.update(.SearchText("re"))
+        s.redraw()
+        let found = s.app.found()
+        assert found.len() > 1
+        s.point(.Key { key: .Down }, .Left)
+        s.point(.Key { key: .Enter }, .Left)
+        assert s.app.state.view == found[1].page
+    }
+}
+
+test "a workspace folds, and All Things lists what is inherited" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.says("Mobile app") && s.says("Dark mode") && !s.says("Inherited")
+    assert s.click("Fold Product")
+    assert !s.says("Mobile app") && s.app.state.view == page(acme_id(), "product")
+    assert s.click("Unfold Product") && s.says("Mobile app")
+
+    assert s.click("Dark mode") && !s.says("Tracker")
+    assert s.click("All Things")
+    assert s.says("Inherited") && s.says("Tracker")
+    assert s.click("Hide inherited Things") && !s.says("Inherited")
+}
+
+test "the network menu goes to another network, or to joining one" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.click("Switch network") && s.click("Garden")
+    assert s.app.state.view == page(garden_id(), "global")
+    assert s.click("Switch network") && s.click("Join a network")
+    assert s.app.state.view == .JoinNetwork
+}
+
+test "a phone's drawer opens over the page and goes away with the next one" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    assert !s.says("Join a network")
+    assert s.click("Menu") && s.says("Join a network")
+    assert s.app.back() && !s.app.drawer
+    s.app.update(.Drawer)
+    s.redraw()
+    assert s.click("Dark mode")
+    assert s.app.state.view == session_page("s4") && !s.app.drawer
+}
+
+test "a mention picks a Thing, and the message refers to it" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(session_page("s4")))
+        s.redraw()
+        assert s.type_in("Message Antigravity...", "Add it to ")
+        assert s.click("Mention a Thing")
+        assert [t.name.clone() for t in s.app.mentions()] == ["Tracker", "Writing style", "Studio Mac mini", "Roadmap"]
+        s.point(.Key { key: .Down }, .Left)
+        s.point(.Key { key: .Enter }, .Left)
+        assert s.app.draft() == "Add it to @Writing style " && s.app.mentions().len() == 0
+        assert s.asked().len() == 0
+
+        s.app.update(.Draft("${s.app.draft()}and @road"))
+        s.redraw()
+        assert s.click("Roadmap")
+        assert s.app.draft() == "Add it to @Writing style and @Roadmap "
+        s.point(.Key { key: .Enter }, .Left)
+        let sent = s.serve()?
+        assert sent.len() == 1 && sent[0] is .AppendMessage { parts, .. } && parts.len() == 3
+            && parts[1] is .ThingRef { name: "Writing style", .. } && parts[2] is .ThingRef { name: "Roadmap", .. }
+        assert s.says("Open Writing style")
+        assert s.click("Open Roadmap") && s.app.state.view == thing_page("roadmap")
+    }
+}
+
+test "an @ inside a word, or one that was closed, offers nothing" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    for (text, offers) in [("ada@example", false), ("@", true), ("@Writing st", true), ("@Roadmap is good", false), ("@nothing like it", false)] {
+        s.app.update(.Draft(text.clone()))
+        assert (s.app.mentions().len() > 0) == offers
+    }
+    s.app.update(.Draft("@"))
+    assert s.app.back() && s.app.mentions().len() == 0 && s.app.state.view == page(acme_id(), "product")
+    assert mentioned(s.app.state.networks[0], ws("product"), "@Roadmaps or @Tracker.").len() == 1
+}
+
+test "a permission shows its command and its choices, and a click answers it" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(session_page("s6")))
+        s.redraw()
+        assert s.says("Waiting for approval") && s.says("Delete 3 old builds?") && s.says("rm -rf build/old-*")
+        assert s.says("Always allow") && s.says("Reject") && s.says("Stop")
+        assert s.click("Allow once")
+        let sent = s.serve()?
+        assert sent.len() == 1 && sent[0] is .AppendMessage { content: "Allow once", .. }
+        assert !s.says("Waiting for approval")
+    }
+}
+
+test "an open session changes its agent and device on the server, and the next session's choice stays" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(session_page("s3")))
+    s.redraw()
+    assert s.click("OpenCode") && s.click("Codex")
+    assert s.serve()? == [core.domain.Command.ConfigureSession {
+        session_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None,
+    }]
+    assert s.says("Message Codex...") && s.app.harness == "claude-code"
+    assert s.click("Ada's laptop") && s.click("Ada's laptop")
+    assert s.asked().len() == 0
+}
+
+test "an offline session moves to a device that can run it" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent { seq, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: false } },
+    ] })
+    s.app.update(.Show(session_page("s1")))
+    s.redraw()
+    assert s.says("Ada's laptop is offline")
+    assert s.click("Switch device") && s.click("Studio Mac mini")
+    assert s.serve()?.len() == 1
+    assert !s.says("Ada's laptop is offline") && s.says("Studio Mac mini")
+}
+
+test "a page whose Thing was removed says so" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(thing_page("gone")))
+    s.redraw()
+    assert s.says("Not available")
+    assert s.app.back() && s.app.state.view == .Home
+}

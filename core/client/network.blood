@@ -23,6 +23,10 @@ pub struct NetworkSession {
     pub messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
     pub plugins: core.plugins.UiRegistry,
     pub show_private: bool,
+    /// The workspaces that the sidebar shows closed.
+    pub folded: Set<core.domain.WorkspaceId>,
+    /// The workspaces whose inherited Things the sidebar lists.
+    pub inherited_open: Set<core.domain.WorkspaceId>,
     pub connected: bool,
     pub last_error: Option<str>,
     // Logs that may have missed messages, until the server's copy replaces them.
@@ -49,6 +53,8 @@ pub fn NetworkSession.new(
         messages: Map.new(),
         plugins: core.plugins.UiRegistry.new(),
         show_private: false,
+        folded: Set.new(),
+        inherited_open: Set.new(),
         connected: false,
         last_error: .None,
         stale: Set.new(),

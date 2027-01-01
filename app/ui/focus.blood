@@ -1,0 +1,59 @@
+namespace app.ui
+
+/// A field that the app puts the caret in by itself.
+@derive(Copy, Eq, Show)
+priv enum Focus { Search, Form, Composer }
+
+/// Takes a message, and puts the caret where it belongs. `base` is the container that the shell draws the app in.
+pub fn App.handle(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, base: ui.Id) {
+    app.update(msg)
+    let .Some(field) = std.mem.replace(mut app.focus, .None) else { return }
+    cmds.focus(app.field_id(field, base.child("root")))
+}
+
+/// The path of a field through the containers that `draw` opens.
+fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
+    let steps: Vec<str> = match field {
+        .Search => ["float", "popover", "bar", "text"],
+        .Form => ["float", "popover", "name"],
+        .Composer => {
+            let page: Vec<str> = if app.state.viewport == .Phone { ["window", "page"] } else { ["window", "body", "page"] }
+            page.append_move(move if app.state.view is .Session { .. } { ["session", "bottom", "column", "composer", "prompt"] } else { ["page", "outer", "column", "composer", "prompt"] })
+            page
+        },
+    }
+    let id = root
+    for step in steps { id = id.child(step) }
+    id
+}
+
+/// The text of the field that a phone's keyboard types in.
+pub fn App.field_text(app: App) -> str {
+    if app.state.share_open { return app.share.text.clone() }
+    if app.search is .Some(search) { return search.text.clone() }
+    if app.form is .Some(form) { return form.name.clone() }
+    if app.state.networks.is_empty() || app.state.view == .JoinNetwork { return app.join.text.clone() }
+    app.draft()
+}
+
+pub fn App.type_field(mut app: App, text: str) {
+    app.update(if app.state.share_open { .ShareText(text.clone()) }
+        else if app.search.is_some() { .SearchText(text.clone()) }
+        else if app.form.is_some() { .NewName(text.clone()) }
+        else if app.state.networks.is_empty() || app.state.view == .JoinNetwork { .JoinText(text.clone()) }
+        else { .Draft(text.clone()) })
+}
+
+/// What the keyboard's Done key does in that field. Says whether it does anything.
+pub fn App.submit_field(mut app: App) -> bool {
+    let msg: Msg = if app.state.share_open { return false }
+        else if app.search.is_some() { .SearchGo }
+        else if app.form.is_some() { .Create }
+        else if app.state.networks.is_empty() || app.state.view == .JoinNetwork { .Join }
+        else if app.open_workspace().is_some() || app.open_session().is_some() { .Enter }
+        else { return false }
+    app.update(msg)
+    // The keyboard is in the field already.
+    app.focus = .None
+    true
+}

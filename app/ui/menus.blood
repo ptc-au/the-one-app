@@ -1,0 +1,107 @@
+namespace app.ui
+
+/// The open menu: at its control on a desktop, and from the bottom on a phone.
+priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(picker) = app.picker else { return }
+    let (title, w): (str, f32) = match picker {
+        .Harness => ("Agent", 264.0),
+        .Device => ("Device", 264.0),
+        .Network => ("Networks", 224.0),
+        .New => ("New", 224.0),
+        .Add => ("Add", 224.0),
+    }
+    if app.state.viewport == .Phone {
+        sheet(mut v, app, p, title) { mut v => menu_body(mut v, app, p, picker) }
+    } else {
+        floating(mut v, p, app.spot, w, ui.Insets.all(4.0)) { mut v => menu_body(mut v, app, p, picker) }
+    }
+}
+
+priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
+    match picker {
+        .Harness => harness_rows(mut v, app, p),
+        .Device => device_rows(mut v, app, p),
+        .Network => network_rows(mut v, app, p),
+        .New => {
+            action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)
+            action_row(mut v, app, p, 1, .Folder, "New workspace...", .NewWorkspace)
+            action_row(mut v, app, p, 2, .Layers, "New thing...", .NewThing)
+        },
+        .Add => {
+            action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)
+            let .Some((net, workspace)) = app.open_workspace_or_session() else { return }
+            let session: Option<core.domain.SessionId> = match app.state.view {
+                .Session { id, .. } => .Some(id.clone()),
+                .Tool { session, .. } => session.clone(),
+                _ => .None,
+            }
+            let tools: [core.client.Tool; 3] = [.Files, .Changes, .Terminal]
+            for i in 0..tools.len() {
+                let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), session: session.clone(), tool: tools[i] }
+                action_row(mut v, app, p, i + 1, tool_icon(tools[i]), tool_name(tools[i]), .Open(page))
+            }
+        },
+    }
+}
+
+priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Icon, label: str, move msg: Msg) {
+    menu_row(mut v, app, p, ix, label, "", false, msg) { mut v => draw_icon(mut v, "icon", icon, 16.0, p.popover_foreground) }
+}
+
+priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let chosen = match app.open_session() { .Some((_, session)) => session.harness.clone() ?? "", .None => app.harness.clone() }
+    for i in 0..HARNESSES.len() {
+        let harness = HARNESSES[i]
+        menu_row(mut v, app, p, i, harness.name, "", harness.id == chosen, .PickHarness(harness.id.clone())) { mut v => draw_mark(mut v, app, harness.id, ICON_SIZE) }
+    }
+}
+
+priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some((net, id)) = app.open_workspace_or_session() else { return }
+    let chosen: Option<core.domain.DeviceId> = match app.open_session() {
+        .Some((_, session)) => session.device_id.clone(),
+        .None => app.run_device(net, id).map({ move device => device.id.clone() }),
+    }
+    let yours: Vec<core.domain.Device> = []
+    let shared: Vec<core.domain.Device> = []
+    for device in core.client.usable_devices_for_workspace(net, id) {
+        if device.owner_id == .Some(net.person_id.clone()) { yours.push(device.clone()) } else { shared.push(device.clone()) }
+    }
+    if yours.len() + shared.len() == 0 { menu_label(mut v, p, "No usable device online") }
+    device_group(mut v, app, p, "yours", "Yours", yours, chosen)
+    device_group(mut v, app, p, "shared", core.client.workspace_name(net, id), shared, chosen)
+}
+
+priv fn device_group(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, devices: [core.domain.Device], chosen: Option<core.domain.DeviceId>) {
+    if devices.len() == 0 { return }
+    v.col(key, ui.Box {}) { mut v =>
+        menu_label(mut v, p, label)
+        for i in 0..devices.len() {
+            menu_row(mut v, app, p, i, devices[i].name, "", chosen == .Some(devices[i].id.clone()), .PickDevice(devices[i].id.clone())) { mut v =>
+                v.row("mark", ui.Box { w: .Fixed(16.0), justify: .Center }) { mut v => dot(mut v, "online", p.success) }
+            }
+        }
+    }
+}
+
+priv fn network_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    for i in 0..app.state.networks.len() {
+        let net = app.state.networks[i]
+        let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
+        menu_row(mut v, app, p, i, net.info.name, if net.connected { "" } else { "Offline" }, app.state.view.network() == .Some(net.id.clone()), .Show(page)) { mut v =>
+            v.row("mark", ui.Box { w: .Fixed(16.0), justify: .Center }) { mut v => dot(mut v, "online", if net.connected { p.success } else { p.muted_foreground }) }
+        }
+    }
+    action_row(mut v, app, p, app.state.networks.len(), .Plus, "Join a network", .Show(.JoinNetwork))
+}
+
+/// The menu of a network, which only its admins can open.
+priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(id) = app.state.admin_menu else { return }
+    let .Some(net) = app.state.network(id) else { return }
+    floating(mut v, p, app.spot, 224.0, ui.Insets.all(4.0)) { mut v =>
+        menu_label(mut v, p, "Admins only")
+        let label = if net.show_private { "Hide private workspaces" } else { "Show private workspaces" }
+        menu_row(mut v, app, p, 0, label, "", false, .TogglePrivate(net.id.clone())) { _ => }
+    }
+}

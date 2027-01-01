@@ -140,7 +140,7 @@ priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
                 phone.surface.window.focused(),
                 whole_field(std.text.from_utf8_lossy(text), ev.t_ns),
                 app.ui.draw,
-                { mut m, move msg, move cmds => m.update(msg); cmds },
+                { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds },
             )
         },
         _ => {
@@ -148,7 +148,7 @@ priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
                 phone.model.update(.Resized { w: ev.a.to_f32() / 16.0 })
                 phone.surface.window.invalidate()
             }
-            ui.ios.route_with(mut phone.surface.window, mut phone.model, ev, app.ui.draw, { mut m, move msg, move cmds => m.update(msg); cmds })
+            ui.ios.route_with(mut phone.surface.window, mut phone.model, ev, app.ui.draw, { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds })
         },
     }
 }

@@ -1,13 +1,13 @@
 namespace app.ui
 
-/// The height of a row that stands for a Thing or a checkpoint in a reply.
-priv const CARD_ROW_H: f32 = 36.0
-/// The widest that a session's messages get.
-priv const COLUMN_W: f32 = 720.0
+/// The widest that a composer gets, and the text over it.
+priv const COLUMN_W: f32 = 800.0
+priv const TEXT_W: f32 = 768.0
 
+/// The device a session runs on, by name. Without one of its own, it waits for any that can run it.
 priv enum SessionDevice {
     Online(str),
-    Offline,
+    Offline(Option<str>),
 }
 
 priv fn session_device(net: core.client.NetworkSession, session: core.domain.Session) -> SessionDevice {
@@ -16,11 +16,11 @@ priv fn session_device(net: core.client.NetworkSession, session: core.domain.Ses
             && net.snapshot().devices.get_view(id) is .Some(device) {
             return .Online(device.name.clone())
         }
-        return .Offline
+        return .Offline(net.snapshot().devices.get_cloned(id).map({ move device => device.name.clone() }))
     }
     let usable = core.client.usable_devices_for_workspace(net, session.workspace_id)
     if usable.get_cloned(0) is .Some(device) { return .Online(device.name.clone()) }
-    .Offline
+    .Offline(.None)
 }
 
 pub fn session_has_online_device(net: core.client.NetworkSession, session: core.domain.Session) -> bool {
@@ -54,13 +54,17 @@ priv fn active_question(session: core.domain.Session, messages: [core.domain.Mes
 @derive(Hash)
 priv struct StepEntry {
     call_id: str,
+    tool: str,
     label: str,
     failed: bool,
 }
 
 @derive(Hash)
+priv struct Ref { thing_id: core.domain.ThingId, kind: str, name: str }
+
+@derive(Hash)
 priv enum StreamItem {
-    User { text: str },
+    User { text: str, things: Vec<Ref> },
     Steps { key: str, live: bool, duration_s: u64, steps: Vec<StepEntry> },
     Text { text: str },
     ThingRef { thing_id: core.domain.ThingId, kind: str, name: str },
@@ -94,7 +98,11 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
             turn_start_ms = msg.created_at_ms
             pending_end_ms = 0i64
             let text = message_plain_text(msg)
-            if !text.is_empty() { out.push(.User { text }) }
+            let things: Vec<Ref> = []
+            for part in msg.parts {
+                if part is .ThingRef { thing_id, kind, name } { things.push(Ref { thing_id: thing_id.clone(), kind: kind.clone(), name: name.clone() }) }
+            }
+            if !text.is_empty() || things.len() > 0 { out.push(.User { text, things }) }
             continue
         }
         if msg.created_at_ms > pending_end_ms { pending_end_ms = msg.created_at_ms }
@@ -113,13 +121,13 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
                     if !call_id.is_empty() {
                         for k in 0..pending_steps.len() {
                             if pending_steps[k].call_id == call_id {
-                                pending_steps[k] = StepEntry { call_id: call_id.clone(), label: label.clone(), failed }
+                                pending_steps[k] = StepEntry { call_id: call_id.clone(), tool: name.clone(), label: label.clone(), failed }
                                 updated = true
                                 break
                             }
                         }
                     }
-                    if !updated { pending_steps.push(StepEntry { call_id: call_id.clone(), label, failed }) }
+                    if !updated { pending_steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, failed }) }
                 },
                 .Text { text } => {
                     flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
@@ -183,12 +191,19 @@ pub fn format_duration(seconds: u64) -> str {
     if rem == 0 { "${mins}m" } else { "${mins}m ${rem}s" }
 }
 
+/// What a folded group of steps did: its tools, and how many steps it took.
+priv fn steps_label(steps: [StepEntry]) -> str {
+    let tools: Vec<str> = []
+    for step in steps { if !tools.contains(step.tool) { tools.push(step.tool.clone()) } }
+    let names = std.text.join(tools, ", ")
+    if steps.len() == 1 { "$names · 1 step" } else { "$names · ${steps.len()} steps" }
+}
+
 priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, session: core.domain.Session) {
     let phone = app.state.viewport == .Phone
-    let size = body_size(app.state.viewport)
-    let side: f32 = if phone { 20.0 } else { 32.0 }
-    let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W - 1.0 }
-    let room = std.num.min(page_w - side * 2.0, COLUMN_W)
+    let side: f32 = if phone { 12.0 } else { 32.0 }
+    let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
+    let room = std.num.min(page_w - side * 2.0, TEXT_W)
     let messages = net.messages_of(session.id)
     let stream = build_stream(session, messages)
     let dev = session_device(net, session)
@@ -197,212 +212,162 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
 
     v.col("session", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
-            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 20.0 } }) { mut v =>
-                v.col("column", ui.Box { max_w: COLUMN_W, gap: 16.0 }) { mut v =>
+            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 24.0 } }) { mut v =>
+                v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
                         // Until one of these changes, the item from the last frame is used again, so a long session costs
                         // no more to type in than a short one.
-                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size, room }.hash()
-                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, size, room, open, stream[i]) }
+                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room }.hash()
+                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, stream[i]) }
                     }
-                    if session.status is .Failed { reason } {
-                        draw_failed(mut v, p, size, reason, online)
-                    }
+                    if session.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
                 }
             }
         }
-        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: if phone { 8.0 + app.bars.bottom } else { 20.0 } } }) { mut v =>
-            v.col("column", ui.Box { max_w: COLUMN_W }) { mut v =>
-                rule(mut v, "edge", over(p.background, p.border))
+        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_W, gap: 8.0 }) { mut v =>
                 if net.last_error.is_some() {
-                    v.row("trouble", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v => problem(mut v, p, net.last_error) }
+                    v.row("trouble", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v => problem(mut v, p, net.last_error) }
                 }
-                draw_session_composer(mut v, app, p, session, dev, question, size, phone)
+                draw_mentions(mut v, app, p)
+                if dev is .Offline(name) {
+                    draw_offline(mut v, p, name.clone() ?? "", session.status is .Failed { .. }, phone)
+                } else if question is .Some(q) {
+                    draw_question(mut v, p, q, room)
+                }
+                session_composer(mut v, app, p, session, dev, question)
             }
         }
     }
 }
 
+priv fn session_composer(mut v: ui.View<Msg>, app: App, p: Palette, session: core.domain.Session, dev: SessionDevice, question: Option<ActiveQuestion>) {
+    let harness = session.harness.clone() ?? app.harness.clone()
+    let typed = !app.draft().trim().is_empty()
+    let (device, online): (str, bool) = match dev {
+        .Online(name) => (name.clone(), true),
+        .Offline(.Some(name)) => (name.clone(), false),
+        .Offline(.None) => ("No usable device online", false),
+    }
+    let hint = match question {
+        .Some(q) if online => if q.options.len() > 0 { "Or type your own answer..." } else { "Write your answer..." },
+        _ => "Message ${harness_name(harness)}...",
+    }
+    draw_composer(mut v, app, p, Composer {
+        hint,
+        harness,
+        device,
+        online,
+        ready: online && typed,
+        stops: session.status == .Working || session.status is .NeedsYou { .. } && !typed,
+    })
+}
+
 priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, open: bool, item: StreamItem) {
     match item {
-        .User { text } => {
-            v.row("item", ui.Box { gap: 14.0 }) { mut v =>
-                upright(mut v, "bar", 2.0, over(p.background, p.border))
-                v.col("body", ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
-                    v.text_box("content", text, .Fill, .Hug, ink(mut v, size, MEDIUM, p.foreground))
-                }
-            }
-        },
+        .User { text, things } => draw_bubble(mut v, p, size, room, text, things),
         .Steps { key, live, duration_s, steps } => {
             if live {
-                v.col("item", ui.Box { gap: 6.0 }) { mut v =>
-                    for s in 0..steps.len() {
-                        let color = if steps[s].failed { p.destructive } else { p.muted_foreground }
-                        v.item_styled(s, steps[s].label, ink(mut v, size, REGULAR, color))
-                    }
-                }
+                v.col("item", ui.Box { gap: 6.0 }) { mut v => step_lines(mut v, p, steps, true) }
                 return
             }
-            let label = if duration_s > 0 { "Worked for ${format_duration(duration_s)}" } else { "Worked" }
-            let arrow = if open { "⌄" } else { "›" }
             v.col("item", ui.Box { gap: 8.0 }) { mut v =>
-                let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.accent) })
-                v.row("toggle", ui.Box { w: .Hug, gap: 6.0, align: .Center, style, pad: ui.Insets.zero() }) { mut v =>
+                let label = steps_label(steps)
+                let failed = steps.find_index({ step => step.failed }).is_some()
+                v.row("toggle", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
                     v.on_click(.ToggleSteps(key.clone()))
-                    v.describe_label("$label $arrow")
-                    say(mut v, "worked", label, size, REGULAR, p.muted_foreground)
-                    say(mut v, "chev", arrow, size, REGULAR, p.muted_foreground)
+                    v.describe_label(label)
+                    let took = format_duration(duration_s)
+                    say_within(mut v, "did", label, room - 80.0, TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
+                    v.space()
+                    if !took.is_empty() { say(mut v, "took", took, TEXT_XS, MEDIUM, p.muted_foreground) }
+                    draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
                 }
                 if open {
-                    v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v =>
-                        for s in 0..steps.len() {
-                            let color = if steps[s].failed { p.destructive } else { p.muted_foreground }
-                            v.item_styled(s, steps[s].label, ink(mut v, size, REGULAR, color))
-                        }
-                    }
+                    v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, p, steps, false) }
                 }
             }
         },
-        .Text { text } => {
-            draw_markdown(mut v, p, size, room, text)
-        },
-        .ThingRef { thing_id, kind, name } => {
-            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_LG })
-            v.row("item", ui.Box { h: .Fixed(CARD_ROW_H), gap: SPACE_2, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
-                say(mut v, "name", name, size, MEDIUM, p.foreground)
-                say(mut v, "kind", kind, size, REGULAR, p.muted_foreground)
-                v.space()
-                quiet_button(mut v, "open", "Open", size, p.foreground, p.primary, .OpenThing(thing_id.clone()))
-            }
-        },
+        .Text { text } => draw_markdown(mut v, p, size, room, text),
+        .ThingRef { thing_id, kind, name } => draw_thing_card(mut v, p, size, room, thing_id, kind, name),
         .Checkpoint { label, added, removed } => {
-            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_MD })
-            v.row("item", ui.Box { h: .Fixed(CARD_ROW_H), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
-                say(mut v, "label", label, TEXT_XS, MONO_REGULAR, p.muted_foreground)
+            let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+            v.row("item", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
+                draw_icon(mut v, "icon", .GitCompare, 16.0, p.muted_foreground)
+                say_within(mut v, "label", label, room - 160.0, TEXT_SM, MONO_REGULAR, p.foreground)
                 v.space()
                 say(mut v, "added", "+$added", TEXT_XS, MONO_MEDIUM, p.success)
                 say(mut v, "removed", "-$removed", TEXT_XS, MONO_MEDIUM, p.destructive)
             }
         },
         .Mention { label } => {
-            v.row("item", ui.Box {}) { mut v =>
-                say(mut v, "mention", "@$label", size, MEDIUM, p.foreground)
-            }
+            v.row("item", ui.Box {}) { mut v => say(mut v, "mention", "@$label", size, MEDIUM, p.foreground) }
         },
     }
 }
 
-priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, size: f32, reason: str, online: bool) {
-    v.col("failed", ui.Box { gap: 14.0 }) { mut v =>
-        v.text_box("reason", reason, .Fill, .Hug, ink(mut v, size, REGULAR, p.foreground))
-        let btn = v.style(ui.Style {
-            border: .Some(over(p.background, p.border)),
-            border_w: 1.0,
-            radius: 8.0,
-            opacity: if online { 1.0 } else { 0.4 },
-            hover_bg: if online { .Some(p.accent) } else { .None },
-            pressed_bg: if online { .Some(p.accent) } else { .None },
-        })
-        v.row("retry", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, justify: .Center, style: btn, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            v.on_click(.RetrySession)
-            v.describe_label("Try again")
-            say(mut v, "label", "Try again", size, MEDIUM, if online { p.foreground } else { p.muted_foreground })
-        }
-    }
-}
-
-priv fn draw_session_composer(
-    mut v: ui.View<Msg>,
-    app: App,
-    p: Palette,
-    session: core.domain.Session,
-    dev: SessionDevice,
-    question: Option<ActiveQuestion>,
-    size: f32,
-    phone: bool,
-) {
-    let online = dev is .Online(_)
-    let working = session.status == .Working
-    v.col("composer", ui.Box { gap: if phone { 14.0 } else { 16.0 }, pad: ui.Insets { top: 16.0 } }) { mut v =>
-        if online && question is .Some(q) {
-            draw_question(mut v, p, q, size, phone)
-        }
-        let hint = if !online {
-            "Open the One App on one of your computers to carry on"
-        } else if question is .Some(q) && q.options.len() > 0 {
-            if phone { "Or type your own..." } else { "Or type your own answer..." }
-        } else if question.is_some() {
-            "Write your answer..."
-        } else {
-            "Write or @mention..."
-        }
-        if online {
-            typed(mut v, p, "prompt", hint, app.draft(), FieldLook { h: if phone { 36.0 } else { 28.0 }, size, pad: 0.0, boxed: false }) { move text => .Draft(text) }
-            v.key(.Enter, ui.Mods {}, .Send)
-        } else {
-            v.row("disabled_prompt", ui.Box { h: .Fixed(if phone { 36.0 } else { 28.0 }), align: .Center }) { mut v =>
-                say(mut v, "hint", hint, size, REGULAR, p.muted_foreground)
+/// What a person said, on the right.
+priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str, things: [Ref]) {
+    let font = font_for(size, REGULAR)
+    let widest: f32 = 0.0
+    for line in text.split("\n") { widest = std.num.max(widest, v.measure_text(line, font)) }
+    let w = std.num.min(std.f32.ceil(widest) + 1.0, room * 0.85 - 32.0)
+    v.col("item", ui.Box { gap: 8.0, align: .End }) { mut v =>
+        if !text.is_empty() {
+            v.col("bubble", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                v.text_box("content", text, .Fixed(w), .Hug, ink(mut v, size, REGULAR, p.foreground))
             }
         }
-        v.row("bar", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
-            if session.harness is .Some(harness) {
-                draw_mark(mut v, app, harness, ICON_SIZE)
-                say(mut v, "harness", harness_name(harness), TEXT_XS, MEDIUM, p.muted_foreground)
-                v.spacer("sep", .Fixed(4.0), .Fixed(1.0))
-            }
-            match dev {
-                .Online(name) => {
-                    dot(mut v, "online", p.success)
-                    say(mut v, "device", name, TEXT_XS, MEDIUM, p.muted_foreground)
-                },
-                .Offline => {
-                    dot(mut v, "offline", p.muted_foreground)
-                    say(mut v, "device", "No device online", TEXT_XS, MEDIUM, p.muted_foreground)
-                },
-            }
-            v.space()
-            if working {
-                stop_button(mut v, p)
-            } else {
-                send_button(mut v, app, p, online && !app.draft().trim().is_empty())
+        for i in 0..things.len() {
+            let one = things[i]
+            let style = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 14.0, hover_border: .Some(p.ring) })
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.OpenThing(one.thing_id.clone()))
+                v.describe_label("Open ${one.name}")
+                draw_icon(mut v, "icon", thing_icon(one.kind), 14.0, p.muted_foreground)
+                say_within(mut v, "name", one.name, room * 0.85 - 48.0, TEXT_SM, REGULAR, p.foreground)
             }
         }
     }
 }
 
-priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, size: f32, phone: bool) {
-    v.col("question", ui.Box { gap: 12.0 }) { mut v =>
-        v.text_box("prompt", q.prompt, .Fill, .Hug, ink(mut v, size, MEDIUM, p.foreground))
-        if q.options.len() > 0 {
-            let (row_h, gap): (f32, f32) = if phone { (48.0, 6.0) } else { (36.0, SPACE_1) }
-            v.col("answers", ui.Box { gap }) { mut v =>
-                for i in 0..q.options.len() {
-                    let option = q.options[i]
-                    let style = v.style(ui.Style {
-                        border: .Some(over(p.background, p.border)),
-                        border_w: 1.0,
-                        radius: 8.0,
-                        hover_bg: .Some(p.accent),
-                        pressed_bg: .Some(p.accent),
-                    })
-                    v.row_ix(i, ui.Box { h: .Fixed(row_h), align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
-                        v.on_click(.AnswerOption(option.clone()))
-                        v.describe_label(option)
-                        say(mut v, "text", option, size, REGULAR, p.foreground)
-                    }
+priv fn step_lines(mut v: ui.View<Msg>, p: Palette, steps: [StepEntry], live: bool) {
+    for i in 0..steps.len() {
+        let color = if steps[i].failed { p.destructive } else { p.muted_foreground }
+        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            if live {
+                v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 3.0 } }) { mut v =>
+                    draw_icon(mut v, "icon", if i + 1 == steps.len() { .CircleDot } else { .Circle }, 14.0, p.muted_foreground)
                 }
             }
+            v.text_box("text", steps[i].label, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, color))
         }
     }
 }
 
-priv fn stop_button(mut v: ui.View<Msg>, p: Palette) {
-    let outer = v.style(ui.Style { bg: .Some(p.primary), radius: 14.0 })
-    let inner = v.style(ui.Style { bg: .Some(p.primary_foreground), radius: 2.0 })
-    v.row("stop", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: outer }) { mut v =>
-        v.on_click(.StopSession)
-        v.describe_label("Stop")
-        v.rect("square", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: inner })
+priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, thing_id: core.domain.ThingId, kind: str, name: str) {
+    let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    v.row("item", ui.Box { h: .Fixed(68.0), gap: 12.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("tile", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }) }) { mut v =>
+            draw_icon(mut v, "icon", thing_icon(kind), 16.0, p.foreground)
+        }
+        v.col("about", ui.Box { w: .Hug }) { mut v =>
+            say_within(mut v, "name", name, room - 180.0, size, MEDIUM, p.foreground)
+            say(mut v, "kind", kind_name(kind), TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        v.space()
+        text_button(mut v, p, "open", "Open", .Outline, .OpenThing(thing_id.clone()))
+    }
+}
+
+/// Without its device, the card over the composer offers the retry.
+priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, reason: str, online: bool) {
+    v.col("failed", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("why", ui.Box { gap: 8.0 }) { mut v =>
+            v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => draw_icon(mut v, "icon", .CircleAlert, 16.0, p.destructive) }
+            v.text_box("reason", reason, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.destructive))
+        }
+        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetrySession, .Some(.RotateCw)) }
     }
 }

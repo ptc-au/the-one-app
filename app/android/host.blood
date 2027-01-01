@@ -152,7 +152,8 @@ priv fn draw_android(m: AndroidModel, mut v: ui.View<app.ui.Msg>) {
 }
 
 priv fn on_android(mut m: AndroidModel, move msg: app.ui.Msg, move cmds: ui.Cmds<app.ui.Msg>) -> ui.Cmds<app.ui.Msg> {
-    m.app.update(move msg)
+    let base = if m.bottom_inset > 0.0 { ui.Id.root().child("android-ime-pad") } else { ui.Id.root() }
+    m.app.handle(move msg, mut cmds, base)
     cmds
 }
 
@@ -394,7 +395,7 @@ priv fn sync_active_editor(mut host: AndroidHost, sync_value: bool) {
         },
         .Some((id, value, placeholder, sel)) => {
             let text_rgb: u32 = match host.state.app.state.theme { .Dark => 0xFAFAFAu32, .Light => 0x09090Bu32 }
-            let hint_rgb: u32 = match host.state.app.state.theme { .Dark => 0x9F9FA9u32, .Light => 0x71717Bu32 }
+            let hint_rgb: u32 = match host.state.app.state.theme { .Dark => 0x9F9FA9u32, .Light => 0x6C6C76u32 }
             let body = app.ui.body_size(host.state.app.state.viewport)
             if host.active_field_id != id {
                 host.active_field_id = id

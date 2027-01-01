@@ -1,0 +1,218 @@
+namespace app.ui
+
+/// The tabs over the page, and the pages the person went through.
+pub struct Nav {
+    pub tabs: Vec<core.client.ActiveView>,
+    /// The tab that is in front, or was before a page that has none.
+    pub front: u64,
+    priv visits: Vec<core.client.ActiveView>,
+    priv at: u64,
+}
+
+fn Nav.new() -> Nav { Nav { tabs: [], front: 0, visits: [], at: 0 } }
+
+/// Notes the page that is on screen now. It takes the place of the front tab, or gets its own `beside` it, unless it
+/// has one already.
+fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) {
+    if nav.visits.len() == 0 || nav.visits[nav.at] != page {
+        nav.visits.truncate(nav.at + 1)
+        nav.visits.push(page.clone())
+        nav.at = nav.visits.len() - 1
+    }
+    if page is .Home | .JoinNetwork | .Settings { return }
+    if nav.tabs.find_index({ one => one == page }) is .Some(i) {
+        nav.front = i
+    } else if beside || nav.tabs.len() == 0 {
+        nav.tabs.push(page.clone())
+        nav.front = nav.tabs.len() - 1
+    } else {
+        nav.tabs[nav.front] = page.clone()
+    }
+}
+
+fn App.go(mut app: App, page: core.client.ActiveView, beside: bool = false) {
+    app.state.show(page.clone())
+    app.arrived(beside)
+}
+
+/// Where Back or Forward leads, past pages that are gone.
+fn App.next_visit(app: App, forward: bool) -> Option<u64> {
+    let i = app.nav.at
+    loop {
+        if forward && i + 1 >= app.nav.visits.len() || !forward && i == 0 { return .None }
+        i = if forward { i + 1 } else { i - 1 }
+        if app.exists(app.nav.visits[i]) && app.nav.visits[i] != app.state.view { return .Some(i) }
+    }
+}
+
+fn App.revisit(mut app: App, forward: bool) {
+    let .Some(i) = app.next_visit(forward) else { return }
+    app.nav.at = i
+    app.go(app.nav.visits[i].clone())
+}
+
+fn App.close_tab(mut app: App, i: u64) {
+    if app.nav.tabs.len() < 2 || i >= app.nav.tabs.len() { return }
+    let shown = app.nav.tabs[i] == app.state.view
+    let closed = app.nav.tabs[i].clone()
+    app.nav.tabs.retain { one => one != closed }
+    if app.nav.front > i || app.nav.front == app.nav.tabs.len() { app.nav.front -= 1 }
+    if shown { app.go(app.nav.tabs[app.nav.front].clone()) }
+}
+
+/// Whether there is still something to show on a page.
+fn App.exists(app: App, page: core.client.ActiveView) -> bool {
+    let .Some(id) = page.network() else { return true }
+    let .Some(net) = app.state.network(id) else { return false }
+    match page {
+        .Workspace { id, .. } => net.snapshot().workspaces.contains(id),
+        .Session { id, .. } => net.snapshot().sessions.contains(id),
+        .Thing { id, .. } => net.snapshot().things.get_view(id) is .Some(thing) && !thing.archived,
+        .Tool { workspace, .. } => net.snapshot().workspaces.contains(workspace),
+        .Home | .JoinNetwork | .Settings => true,
+    }
+}
+
+/// The Thing on screen, with its network.
+pub fn App.open_page_thing(app: App) -> Option<(view core.client.NetworkSession, core.domain.Thing)> {
+    let .Thing { network, id } = app.state.view else { return .None }
+    let .Some(net) = app.state.network(network) else { return .None }
+    let .Some(thing) = net.snapshot().things.get_cloned(id) else { return .None }
+    if thing.archived { return .None }
+    .Some((net, thing))
+}
+
+priv fn page_name(app: App, page: core.client.ActiveView) -> str {
+    let gone = "Not available"
+    let name: Option<str> = match page {
+        .Home => .Some("the One App"),
+        .JoinNetwork => .Some("Join a network"),
+        .Settings => .Some("Settings"),
+        .Tool { tool, .. } => .Some(tool_name(tool)),
+        .Workspace { network, id } => match app.state.network(network) { .Some(net) => .Some(core.client.workspace_name(net, id)), .None => .None },
+        .Session { network, id } => match app.state.network(network) {
+            .Some(net) => net.snapshot().sessions.get_cloned(id).map({ move s => s.title.clone() }),
+            .None => .None,
+        },
+        .Thing { network, id } => match app.state.network(network) {
+            .Some(net) => net.snapshot().things.get_cloned(id).map({ move t => t.name.clone() }),
+            .None => .None,
+        },
+    }
+    name ?? gone
+}
+
+/// The page above the one on screen.
+fn App.page_above(app: App) -> core.client.ActiveView {
+    if app.state.view is .Tool { network, workspace, session, .. } {
+        return match session {
+            .Some(id) => .Session { network: network.clone(), id: id.clone() },
+            .None => .Workspace { network: network.clone(), id: workspace.clone() },
+        }
+    }
+    if app.state.view is .Workspace { .. } { return .Home }
+    match app.open_workspace_or_session() {
+        .Some((net, id)) => .Workspace { network: net.id.clone(), id },
+        .None => .Home,
+    }
+}
+
+priv const TABS_H: f32 = 40.0
+
+/// The tabs on top of the page. Those that don't fit beside the front one are left out.
+priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
+    let phone = app.state.viewport == .Phone
+    let tabs = app.nav.tabs
+    let fit = std.num.max(1u64, ((width - 40.0) / 88.0).to_u64())
+    let first = if app.nav.front >= fit { app.nav.front + 1 - fit } else { 0u64 }
+    let last = std.num.min(tabs.len(), first + fit)
+    let front = app.nav.front
+    let front_w = if front < tabs.len() { tab_width(mut v, app, tabs[front], tabs.len() > 1, width - 40.0) } else { 0.0 }
+    let most = (width - 40.0 - front_w) / std.num.max(1u64, last - first - std.num.min(last - first, 1u64)).to_f32()
+    v.row("tabs", ui.Box { h: .Fixed(TABS_H), style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+        for i in first..last {
+            let on = tabs[i] == app.state.view
+            let closes = tabs.len() > 1 && (on || !phone)
+            tab(mut v, app, p, i, on, closes, if i == front { width - 40.0 } else { most })
+        }
+        if app.open_workspace_or_session().is_some() {
+            v.col("more", ui.Box { w: .Fixed(40.0), h: .Fill }) { mut v =>
+                opener(mut v, "add", ui.Box { h: .Fill, align: .Center, justify: .Center }, "Add a tab", .Add) { mut v =>
+                    draw_icon(mut v, "icon", .Plus, 16.0, p.foreground)
+                }
+                rule(mut v, "under", p.border)
+            }
+        }
+        v.col("rest", ui.Box { h: .Fill, justify: .End }) { mut v => rule(mut v, "under", p.border) }
+    }
+}
+
+/// Room around a tab's name: the sides, its mark and the gaps, and what closes it.
+priv fn tab_frame(closes: bool) -> f32 { if closes { 89.0 } else { 65.0 } }
+
+priv const TAB_NAME_MAX: f32 = 180.0
+
+priv fn tab_width(mut v: ui.View<Msg>, app: App, page: core.client.ActiveView, closes: bool, most: f32) -> f32 {
+    let name = std.num.min(v.measure_text(page_name(app, page), font_for(TEXT_SM, MEDIUM)), TAB_NAME_MAX)
+    std.num.min(most, tab_frame(closes) + std.f32.ceil(name) + 1.0)
+}
+
+priv fn tab(mut v: ui.View<Msg>, app: App, p: Palette, i: u64, on: bool, closes: bool, most: f32) {
+    let page = app.nav.tabs[i]
+    let name = page_name(app, page)
+    let w = tab_width(mut v, app, page, closes, most)
+    let font = font_for(TEXT_SM, if on { MEDIUM } else { REGULAR })
+    let label = cut(mut v, name, w - tab_frame(closes), font)
+    let box = ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(if on { p.background } else { p.sidebar }) }) }
+    v.row_at("tab", i, box) { mut v =>
+        v.col("face", ui.Box { h: .Fill }) { mut v =>
+            rule(mut v, "over", if on { p.foreground } else { p.sidebar })
+            v.row("body", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                v.on_click(.Show(page.clone()))
+                v.describe_label("$name tab")
+                page_mark(mut v, app, page, if on { p.foreground } else { p.muted_foreground })
+                say(mut v, "name", label, TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
+                v.space()
+                if closes {
+                    v.row("close", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(p.accent) }) }) { mut v =>
+                        v.on_click(.CloseTab(i))
+                        v.describe_label("Close $name")
+                        draw_icon(mut v, "icon", .X, 16.0, if on { p.foreground } else { p.muted_foreground })
+                    }
+                }
+            }
+            rule(mut v, "under", if on { p.background } else { p.border })
+        }
+        upright(mut v, "side", 1.0, p.border)
+    }
+}
+
+priv fn page_mark(mut v: ui.View<Msg>, app: App, page: core.client.ActiveView, color: ui.Color) {
+    match page {
+        .Session { network, id } => {
+            let harness: Option<str> = match app.state.network(network) {
+                .Some(net) => match net.snapshot().sessions.get_cloned(id) { .Some(session) => session.harness.clone(), .None => .None },
+                .None => .None,
+            }
+            session_mark(mut v, app, harness, color)
+        },
+        .Thing { network, id } => {
+            let kind = match app.state.network(network) {
+                .Some(net) => match net.snapshot().things.get_cloned(id) { .Some(thing) => thing.kind.clone(), .None => "" },
+                .None => "",
+            }
+            draw_icon(mut v, "mark", thing_icon(kind), 16.0, color)
+        },
+        .Tool { tool, .. } => draw_icon(mut v, "mark", tool_icon(tool), 16.0, color),
+        _ => draw_icon(mut v, "mark", .Folder, 16.0, color),
+    }
+}
+
+/// A session goes by the mark of its agent, in the room of an icon.
+priv fn session_mark(mut v: ui.View<Msg>, app: App, harness: Option<str>, color: ui.Color) {
+    if harness is .Some(id) && harness_at(id).is_some() {
+        v.row("mark", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v => draw_mark(mut v, app, id, ICON_SIZE) }
+    } else {
+        draw_icon(mut v, "mark", .MessageSquare, 16.0, color)
+    }
+}

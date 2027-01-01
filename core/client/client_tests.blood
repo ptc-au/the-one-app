@@ -86,7 +86,35 @@ test "the menu and the toggle work for admins only, one network at a time" {
     assert state.admin_menu.is_none()
 }
 
-test "the sidebar lists sessions first, then the workspaces inside" {
+priv fn tree(net: NetworkSession, all_things: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in sidebar_rows(net, all_things) {
+        out.push(match row {
+            .Workspace { name, depth, empty, .. } => if empty { "$depth $name, empty" } else { "$depth $name" },
+            .Thing { thing, depth } => "$depth *${thing.name}",
+            .Session { session, depth } => "$depth #${session.title}",
+            .Inherited { count, depth, .. } => "$depth +$count",
+        })
+    }
+    out
+}
+
+priv fn document(id: str, place: str, name: str) -> core.domain.Command {
+    .CreateThing {
+        id: core.domain.ThingId.new(id),
+        workspace_id: ws(place),
+        kind: "document",
+        name: name.clone(),
+        payload_json: "{}",
+        override_of: .None,
+        disabled: false,
+    }
+}
+
+priv fn names_of(hits: [Hit]) -> Vec<str> { [hit.name.clone() for hit in hits] }
+
+/// Ada's network with a session and a Thing in Design, and a Thing of the network itself.
+priv fn furnished() -> NetworkSession fails { core.domain.DomainError } {
     let net = sample("https://a.example", "Acme", "ada")?
     commit(mut net, [
         .EnrollDevice {
@@ -101,15 +129,42 @@ test "the sidebar lists sessions first, then the workspaces inside" {
         },
         .SetDeviceOnline { id: core.domain.DeviceId.new("d-1"), online: true },
         .CreateSession { id: core.domain.SessionId.new("s-1"), workspace_id: ws("design"), actor_id: person("ada"), device_id: .None, title: "Logo" },
+        document("t-1", "design", "Brand guide"),
+        document("t-2", "global", "House style"),
+        document("t-3", "board", "Budget"),
     ])?
-    let seen: Vec<str> = []
-    for row in sidebar_rows(net) {
-        match row {
-            .Workspace { name, depth, .. } => seen.push("$depth $name"),
-            .Session { session, depth } => seen.push("$depth #${session.title}"),
-        }
-    }
-    assert seen == ["0 Design", "1 #Logo", "1 Ada's room"]
+    net
+}
+
+test "the sidebar lists a workspace's Things, its sessions, then the workspaces inside" {
+    let net = furnished()?
+    assert tree(net, false) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 Ada's room, empty"]
+    let _ = net.folded.insert(ws("design"))
+    assert tree(net, false) == ["0 Design"]
+}
+
+test "all Things adds what is inherited, and the network's own" {
+    let net = furnished()?
+    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +1", "1 Ada's room", "2 +2", "0 *House style"]
+    let _ = net.inherited_open.insert(ws("design"))
+    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +1", "2 *House style", "1 Ada's room", "2 +2", "0 *House style"]
+}
+
+test "a search is forgiving, and never finds what a private workspace hides" {
+    let net = furnished()?
+    let all = search([net.clone()], "", 10)
+    assert names_of(all.sessions) == ["Logo"] && names_of(all.things) == ["House style", "Brand guide"]
+    assert names_of(search([net.clone()], "brgu", 10).things) == ["Brand guide"]
+    assert names_of(search([net.clone()], "design", 10).workspaces) == ["Design"]
+    assert search([net.clone()], "budget", 10).things.len() == 0
+    net.show_private = true
+    assert names_of(search([net], "budget", 10).things) == ["Budget"]
+}
+
+test "a mention offers the Things that reach the workspace" {
+    let net = furnished()?
+    assert [t.name.clone() for t in mentionable(net, ws("design"), "", 10)] == ["House style", "Brand guide"]
+    assert [t.name.clone() for t in mentionable(net, ws("design"), "house", 10)] == ["House style"]
 }
 
 test "sharing says what comes from above, and only admins cross into a private workspace" {

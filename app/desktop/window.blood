@@ -21,7 +21,7 @@ priv fn run(args: Args, dir: str, workdir: str)
     let who = identity(args, dir)?
     let explicit_person = args.person is .Some(p) && !p.is_empty()
     let model = app.ui.App.new(if args.light { .Light } else { .Dark }, .Desktop, id_seed()?)
-    model.state.restore(core.client.load_networks()?)
+    model.restore(core.client.load_networks()?)
     if args.server is .Some(url) { join_from_args(mut model, url) }
 
     let (bell, rope) = app.links.new_bell() catch { _ => fail BadStart { why: "couldn't make a socket pair" } }
@@ -68,7 +68,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                     sh.fd(bell.fd, .Ignore)
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },
-                { mut s, move msg, mut _ => s.update(msg) },
+                { mut s, move msg, mut cmds => s.handle(msg, mut cmds, ui.Id.root()) },
             ) {
                 if runner.has_open_error(.Main) { fail BadStart { why: "there is no display to open a window on" } }
                 if !runner.is_open(.Main) { break }

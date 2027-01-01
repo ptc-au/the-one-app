@@ -1,29 +1,10 @@
 namespace app.android
 
-/// True when any floating overlay (`share_open`, `picker`, `admin_menu`) or a non-Home view can be dismissed by Back.
-pub fn can_go_back(model: app.ui.App) -> bool {
-    if model.state.share_open || model.picker.is_some() || model.state.admin_menu.is_some() { return true }
-    if model.state.networks.is_empty() { return false }
-    model.state.view != .Home
-}
+/// Whether Back can close something or go up a page.
+pub fn can_go_back(model: app.ui.App) -> bool { model.can_go_back() }
 
 /// Applies Android Back navigation to `model`. Returns `true` when the event was handled.
-pub fn apply_back(mut model: app.ui.App) -> bool {
-    if model.state.share_open || model.picker.is_some() || model.state.admin_menu.is_some() {
-        model.update(.CloseFloating)
-        return true
-    }
-    if model.state.networks.is_empty() { return false }
-    if model.open_session() is .Some((net, session)) {
-        model.update(.Show(.Workspace { network: net.id.clone(), id: session.workspace_id.clone() }))
-        return true
-    }
-    if model.state.view != .Home {
-        model.update(.Show(.Home))
-        return true
-    }
-    false
-}
+pub fn apply_back(mut model: app.ui.App) -> bool { model.back() }
 
 /// Converts a 1/16 dp wire resize width to logical dp and updates `model`'s viewport (`Phone` vs `Desktop`).
 pub fn apply_resize_width(mut model: app.ui.App, width_16th_dp: i32) {
@@ -53,38 +34,15 @@ pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.cl
 }
 
 /// Returns the model's current text value for whichever editable screen/sheet is active.
-priv fn active_model_text(model: app.ui.App) -> str {
-    if model.state.share_open { return model.share.text.clone() }
-    if model.state.networks.is_empty() || model.state.view == .JoinNetwork { return model.join.text.clone() }
-    model.draft()
-}
+priv fn active_model_text(model: app.ui.App) -> str { model.field_text() }
 
 /// Applies a full text snapshot from Android's `BloodEditor` directly to the active model field
 /// so rapid multi-keystroke `EV_EDIT` bursts between ticks never drop characters.
-priv fn apply_editor_text(mut model: app.ui.App, text: str) {
-    if model.state.share_open {
-        model.update(.ShareText(text.clone()))
-    } else if model.state.networks.is_empty() || model.state.view == .JoinNetwork {
-        model.update(.JoinText(text.clone()))
-    } else {
-        model.update(.Draft(text.clone()))
-    }
-}
+priv fn apply_editor_text(mut model: app.ui.App, text: str) { model.type_field(text) }
 
 /// Handles Android IME submit (keyboard ✓ / Enter) directly for the active editable field.
 /// Returns `true` when handled directly by the model.
-priv fn apply_editor_submit(mut model: app.ui.App) -> bool {
-    if model.state.share_open { return false }
-    if model.state.networks.is_empty() || model.state.view == .JoinNetwork {
-        model.update(.Join)
-        return true
-    }
-    if model.open_workspace_or_session().is_some() {
-        model.update(.Send)
-        return true
-    }
-    false
-}
+priv fn apply_editor_submit(mut model: app.ui.App) -> bool { model.submit_field() }
 
 /// Builds a `ui.FieldChange` that replaces the entire previous field value (`old_len` UTF-8 bytes) with `next_value`.
 priv fn replace_field_change(old_len: u64, next_value: str, now_ns: u64) -> ui.FieldChange {

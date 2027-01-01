@@ -1,0 +1,78 @@
+namespace app.ui
+
+@derive(Eq, Show)
+pub struct SearchForm {
+    pub text: str,
+    /// Which of the things found Enter opens.
+    pub at: u64,
+}
+
+priv const FOUND_MAX: u64 = 6
+
+priv fn App.hits(app: App) -> core.client.Hits {
+    let text = match app.search { .Some(search) => search.text.clone(), .None => "" }
+    core.client.search(app.state.networks, text, FOUND_MAX)
+}
+
+/// All that was found, in the order it is listed.
+fn App.found(app: App) -> Vec<core.client.Hit> {
+    let hits = app.hits()
+    let out = hits.sessions.clone()
+    out.append_cloned(hits.things)
+    out.append_cloned(hits.workspaces)
+    out
+}
+
+fn App.start_search(mut app: App) {
+    app.close_floating()
+    app.search = .Some(SearchForm { text: "", at: 0 })
+    app.focus = .Some(.Search)
+}
+
+fn App.move_search(mut app: App, down: bool) {
+    let .Some(search) = app.search.clone() else { return }
+    app.search = .Some(SearchForm { at: moved(search.at, app.found().len(), down), text: search.text })
+}
+
+priv fn draw_search(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(search) = app.search else { return }
+    dialog(mut v, app, p, 752.0, ui.Insets.zero()) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(48.0), gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, right: 10.0 } }) { mut v =>
+            draw_icon(mut v, "icon", .Search, 16.0, p.muted_foreground)
+            typed(mut v, p, "text", "Search everything", search.text, FieldLook { h: 32.0, size: TEXT_BASE, pad: 0.0, boxed: false }) { move text => .SearchText(text) }
+            v.on_key(.Down, ui.Mods {}, .SearchMove { down: true })
+            v.on_key(.Up, ui.Mods {}, .SearchMove { down: false })
+            v.key(.Enter, ui.Mods {}, .SearchGo)
+            icon_button(mut v, p, "close", .X, "Close search", p.foreground, false, .CloseFloating)
+        }
+        rule(mut v, "line", p.border)
+        let hits = app.hits()
+        let things = hits.sessions.len()
+        let workspaces = things + hits.things.len()
+        v.scroll("found", ui.Box { h: .Hug, max_h: v.vp().h - 180.0 }) { mut v =>
+            v.col("hits", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+                if workspaces + hits.workspaces.len() == 0 { menu_label(mut v, p, "Nothing found") }
+                hit_group(mut v, app, p, "Sessions", hits.sessions, 0, search.at)
+                hit_group(mut v, app, p, "Things", hits.things, things, search.at)
+                hit_group(mut v, app, p, "Workspaces", hits.workspaces, workspaces, search.at)
+            }
+        }
+    }
+}
+
+/// The hits of one sort. `from` is how many are listed before them.
+priv fn hit_group(mut v: ui.View<Msg>, app: App, p: Palette, name: str, hits: [core.client.Hit], from: u64, at: u64) {
+    if hits.len() == 0 { return }
+    v.col(name, ui.Box {}) { mut v =>
+        menu_label(mut v, p, name)
+        for i in 0..hits.len() {
+            menu_row(mut v, app, p, i, hits[i].name, hits[i].place, from + i == at, .Show(hits[i].page.clone())) { mut v =>
+                match hits[i].page {
+                    .Session { .. } => session_mark(mut v, app, .Some(hits[i].mark.clone()), p.popover_foreground),
+                    .Thing { .. } => draw_icon(mut v, "mark", thing_icon(hits[i].mark), 16.0, p.popover_foreground),
+                    _ => draw_icon(mut v, "mark", .Folder, 16.0, p.popover_foreground),
+                }
+            }
+        }
+    }
+}

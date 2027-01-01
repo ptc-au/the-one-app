@@ -1,0 +1,108 @@
+namespace app.ui
+
+/// What the person fills in to make a workspace or a Thing.
+@derive(Eq, Show)
+pub struct NewForm {
+    pub network: core.client.NetworkId,
+    pub parent: core.domain.WorkspaceId,
+    /// A Thing's kind, or nothing for a workspace.
+    pub kind: Option<str>,
+    pub name: str,
+    pub error: Option<str>,
+    /// The request that the server has, and the page that opens once it is done.
+    pub waiting: Option<(str, core.client.ActiveView)>,
+}
+
+/// Where something new goes: the workspace on screen, or else the first network.
+priv fn App.target(app: App) -> Option<(core.client.NetworkId, core.domain.WorkspaceId)> {
+    if app.open_workspace_or_session() is .Some((net, id)) { return .Some((net.id.clone(), id)) }
+    if app.state.networks.len() == 0 { return .None }
+    .Some((app.state.networks[0].id.clone(), core.domain.WorkspaceId.global()))
+}
+
+fn App.new_session(mut app: App) {
+    let .Some((network, id)) = app.target() else { return }
+    app.go(.Workspace { network, id }, app.state.view is .Session { .. } | .Thing { .. } | .Tool { .. })
+    app.focus = .Some(.Composer)
+}
+
+fn App.open_form(mut app: App, kind: Option<str>) {
+    let .Some((network, parent)) = app.target() else { return }
+    app.close_floating()
+    app.form = .Some(NewForm { network, parent, kind: kind.clone(), name: "", error: .None, waiting: .None })
+    app.focus = .Some(.Form)
+}
+
+fn App.create(mut app: App) {
+    let .Some(form) = app.form.clone() else { return }
+    let name = form.name.trim().clone()
+    if form.waiting.is_some() || name.is_empty() { return }
+    let network = form.network.clone()
+    if !(app.state.network(network) is .Some(net) && net.connected) {
+        app.form = .Some(NewForm { error: .Some("Can't reach the server"), ..form })
+        return
+    }
+    let (page, command): (core.client.ActiveView, core.domain.Command) = match form.kind {
+        .None => {
+            let id = core.domain.WorkspaceId.new(app.fresh_id("w"))
+            (.Workspace { network, id: id.clone() }, .CreateWorkspace { id, parent_id: form.parent.clone(), name, private: false })
+        },
+        .Some(kind) => {
+            let id = core.domain.ThingId.new(app.fresh_id("t"))
+            (.Thing { network, id: id.clone() }, .CreateThing {
+                id, workspace_id: form.parent.clone(), kind: kind.clone(), name, payload_json: "{}", override_of: .None, disabled: false,
+            })
+        },
+    }
+    let .Some(req_id) = app.run(form.network, command) else { return }
+    app.form = .Some(NewForm { error: .None, waiting: .Some((req_id, page)), ..form })
+}
+
+/// Shows in the form why the server refused it. Says whether the request was the form's.
+fn App.form_refused(mut app: App, network: core.client.NetworkId, req_id: str, msg: core.wire.ServerMsg) -> bool {
+    let .Some(form) = app.form.clone() else { return false }
+    let .Some((asked, _)) = form.waiting.clone() else { return false }
+    if form.network != network || asked != req_id { return false }
+    let why = match msg { .CommandErr { message, .. } => message.clone(), _ => "" }
+    app.form = .Some(NewForm { error: .Some(why), waiting: .None, ..form })
+    true
+}
+
+fn App.form_lost(mut app: App, network: core.client.NetworkId) {
+    let .Some(form) = app.form.clone() else { return }
+    if form.network != network || form.waiting.is_none() { return }
+    app.form = .Some(NewForm { error: .Some("The connection was lost before the server answered"), waiting: .None, ..form })
+}
+
+priv fn draw_form(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(form) = app.form else { return }
+    let .Some(net) = app.state.network(form.network) else { return }
+    dialog(mut v, app, p, 440.0, ui.Insets.all(20.0)) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+            say(mut v, "title", if form.kind.is_some() { "New thing" } else { "New workspace" }, TEXT_BASE, SEMIBOLD, p.popover_foreground)
+            v.describe_heading()
+            v.space()
+            draw_icon(mut v, "icon", .Folder, 16.0, p.muted_foreground)
+            say_within(mut v, "place", core.client.workspace_name(net, form.parent), 180.0, TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        typed(mut v, p, "name", "Name", form.name, FieldLook { h: 40.0, size: body_size(app.state.viewport) }) { move text => .NewName(text) }
+        v.key(.Enter, ui.Mods {}, .Create)
+        if form.kind is .Some(kind) {
+            v.col("kinds", ui.Box { pad: ui.Insets { top: 12.0 } }) { mut v =>
+                for i in 0..KINDS.len() {
+                    menu_row(mut v, app, p, i, kind_name(KINDS[i]), "", KINDS[i] == kind, .NewKind(KINDS[i].clone())) { mut v =>
+                        draw_icon(mut v, "mark", thing_icon(KINDS[i]), 16.0, p.popover_foreground)
+                    }
+                }
+            }
+        }
+        if form.error.is_some() {
+            v.col("trouble", ui.Box { pad: ui.Insets { top: 12.0 } }) { mut v => problem(mut v, p, form.error) }
+        }
+        v.row("ends", ui.Box { gap: 8.0, pad: ui.Insets { top: 20.0 } }) { mut v =>
+            v.space()
+            text_button(mut v, p, "cancel", "Cancel", .Ghost, .CloseFloating)
+            text_button(mut v, p, "create", if form.waiting.is_some() { "Creating..." } else { "Create" }, .Solid, .Create)
+        }
+    }
+}

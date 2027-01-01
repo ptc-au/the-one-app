@@ -6,20 +6,27 @@ pub enum ThemeMode { Dark, Light }
 @derive(Copy, Eq, Show)
 pub enum Viewport { Desktop, Phone }
 
+/// The parts of a workspace, or of a session in it, that open beside it.
+@derive(Copy, Eq, Show)
+pub enum Tool { Files, Changes, Terminal }
+
 /// What the person is looking at. A page always says which network it is in.
 @derive(Eq, Show)
 pub enum ActiveView {
     /// Nothing is open. On a phone this is the list of networks.
     Home,
     JoinNetwork,
+    Settings,
     Workspace { network: NetworkId, id: core.domain.WorkspaceId },
     Session { network: NetworkId, id: core.domain.SessionId },
+    Thing { network: NetworkId, id: core.domain.ThingId },
+    Tool { network: NetworkId, workspace: core.domain.WorkspaceId, session: Option<core.domain.SessionId>, tool: Tool },
 }
 
 pub fn ActiveView.network(view: ActiveView) -> Option<NetworkId> {
     match view {
-        .Workspace { network, .. } | .Session { network, .. } => .Some(network.clone()),
-        .Home | .JoinNetwork => .None,
+        .Workspace { network, .. } | .Session { network, .. } | .Thing { network, .. } | .Tool { network, .. } => .Some(network.clone()),
+        .Home | .JoinNetwork | .Settings => .None,
     }
 }
 
@@ -33,10 +40,12 @@ pub struct MultiNetworkState {
     pub share_open: bool,
     /// The network whose admin menu is open.
     pub admin_menu: Option<NetworkId>,
+    /// Whether the sidebar also lists the Things that workspaces inherit.
+    pub all_things: bool,
 }
 
 pub fn MultiNetworkState.new(theme: ThemeMode, viewport: Viewport) -> MultiNetworkState {
-    MultiNetworkState { networks: [], view: .JoinNetwork, theme, viewport, share_open: false, admin_menu: .None }
+    MultiNetworkState { networks: [], view: .JoinNetwork, theme, viewport, share_open: false, admin_menu: .None, all_things: false }
 }
 
 /// Shows networks from the cache.

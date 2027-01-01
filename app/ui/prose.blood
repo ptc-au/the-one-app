@@ -50,7 +50,7 @@ priv fn draw_margin(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block
     // However deep a list goes, half the width stays for its words.
     let quotes = std.num.min(block.quotes, (room / 4.0 / QUOTE_W).to_u64())
     for q in 0..quotes {
-        v.row_at("quote", q, ui.Box { w: .Fixed(QUOTE_W), h: .Fill }) { mut v => upright(mut v, "bar", 2.0, over(p.background, p.border)) }
+        v.row_at("quote", q, ui.Box { w: .Fixed(QUOTE_W), h: .Fill }) { mut v => upright(mut v, "bar", 2.0, p.border) }
     }
     let used = quotes.to_f32() * QUOTE_W
     if block.depth == 0 { return used }
@@ -73,7 +73,7 @@ priv fn draw_block(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block:
         },
         .Code { lang, text } => draw_code(mut v, p, room, lang, text),
         .Row { cells, head } => draw_cells(mut v, p, size, room, cells, head),
-        .Rule => rule(mut v, "rule", over(p.background, p.border)),
+        .Rule => rule(mut v, "rule", p.border),
     }
 }
 
@@ -94,7 +94,7 @@ priv fn draw_cells(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, cells:
             v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c]) }
         }
     }
-    rule(mut v, "under", over(p.background, p.border))
+    rule(mut v, "under", p.border)
 }
 
 // --- Words ---
@@ -245,7 +245,7 @@ priv fn is_wide(c: std.text.Char) -> bool { c >= 0x2e80 && c < 0xfe00 || c >= 0x
 priv struct Token { col: u64, text: str, cols: u64, tone: syntax.Tone }
 
 priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: str) {
-    let card = v.style(ui.Style { bg: .Some(p.code), border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_MD })
+    let card = v.style(ui.Style { bg: .Some(p.code), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD })
     let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
     let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
     let lines = code_lines(lang, code, cols)

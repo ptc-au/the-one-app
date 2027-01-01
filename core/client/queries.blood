@@ -53,15 +53,23 @@ pub fn workspace_is_private(net: NetworkSession, id: core.domain.WorkspaceId) ->
 
 @derive(Eq, Show)
 pub enum TreeRow {
-    Workspace { id: core.domain.WorkspaceId, name: str, private: bool, depth: u64 },
+    /// `empty` only says so while the workspace is open.
+    Workspace { id: core.domain.WorkspaceId, name: str, private: bool, depth: u64, open: bool, empty: bool },
+    Thing { thing: core.domain.Thing, depth: u64 },
     Session { session: core.domain.Session, depth: u64 },
+    /// The Things that a workspace gets from the ones above it. They follow while it is open.
+    Inherited { workspace: core.domain.WorkspaceId, count: u64, depth: u64, open: bool },
 }
 
-/// A network's sidebar, top to bottom: the sessions of each workspace, then the workspaces in it.
-pub fn sidebar_rows(net: NetworkSession) -> Vec<TreeRow> {
+/// A network's sidebar, top to bottom: each workspace's own Things, its sessions, then the workspaces in it. What is
+/// inherited, and the network's own Things, are only there with `all_things`.
+pub fn sidebar_rows(net: NetworkSession, all_things: bool) -> Vec<TreeRow> {
     let out: Vec<TreeRow> = []
-    let listed = visible_workspaces(net)
-    push_level(mut out, net, listed, core.domain.WorkspaceId.global(), 0)
+    let root = core.domain.WorkspaceId.global()
+    push_level(mut out, net, visible_workspaces(net), root, 0, all_things)
+    if all_things {
+        for thing in things_in(net, root) { out.push(.Thing { thing: thing.clone(), depth: 0 }) }
+    }
     out
 }
 
@@ -71,13 +79,40 @@ priv fn push_level(
     listed: [core.domain.Workspace],
     parent: core.domain.WorkspaceId,
     depth: u64,
+    all_things: bool,
 ) {
+    if !parent.is_global() {
+        for thing in things_in(net, parent) { out.push(.Thing { thing: thing.clone(), depth }) }
+    }
     for session in sessions_in(net, parent) { out.push(.Session { session: session.clone(), depth }) }
+    if all_things && !parent.is_global() { push_inherited(mut out, net, parent, depth) }
     for ws in listed {
         if listed_parent(net, listed, ws) != parent { continue }
-        out.push(.Workspace { id: ws.id.clone(), name: ws.name.clone(), private: ws.private, depth })
-        push_level(mut out, net, listed, ws.id, depth + 1)
+        let open = !net.folded.contains(ws.id)
+        let inside: Vec<TreeRow> = []
+        if open { push_level(mut inside, net, listed, ws.id, depth + 1, all_things) }
+        out.push(.Workspace { id: ws.id.clone(), name: ws.name.clone(), private: ws.private, depth, open, empty: open && inside.len() == 0 })
+        out.append_move(move inside)
     }
+}
+
+priv fn push_inherited(mut out: Vec<TreeRow>, net: NetworkSession, id: core.domain.WorkspaceId, depth: u64) {
+    let things = [t.clone() for t in core.domain.effective_things(net.snapshot(), id) if t.workspace_id != id]
+    if things.len() == 0 { return }
+    let open = net.inherited_open.contains(id)
+    out.push(.Inherited { workspace: id.clone(), count: things.len(), depth, open })
+    if !open { return }
+    for thing in things { out.push(.Thing { thing: thing.clone(), depth: depth + 1 }) }
+}
+
+/// The Things right inside a workspace that are on, by name.
+pub fn things_in(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
+    let out: Vec<core.domain.Thing> = []
+    for thing in net.snapshot().things.values_view() {
+        if thing.workspace_id == id && !thing.archived && !thing.disabled { out.push(thing.clone()) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
 }
 
 /// The nearest workspace above this one that the sidebar lists too.
