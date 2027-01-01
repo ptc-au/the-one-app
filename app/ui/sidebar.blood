@@ -129,7 +129,7 @@ priv fn phone_more_button(mut v: ui.View<Msg>, p: Palette, label: str, move targ
     }
 }
 
-priv const MAX_SUBAGENT_DEPTH: u64 = 8u64
+priv const MAX_SUBAGENT_INDENT: u64 = 7u64
 
 /// Pre-indexes all non-archived child subagents by `parent_thread_id` in a single O(N) pass per network.
 priv fn index_child_threads(snap: core.domain.Snapshot) -> Map<core.domain.ThreadId, Vec<core.domain.Thread>> {
@@ -242,7 +242,7 @@ priv fn tree_row(
                 return
             }
             let visited: Set<core.domain.ThreadId> = Set.new()
-            draw_thread_subtree(mut v, app, p, net, ix, thread, depth, w, children_by_parent, mut visited, 0u64)
+            draw_thread_subtree(mut v, app, p, net, ix, thread, depth, w, children_by_parent, mut visited)
         },
         .Inherited { workspace, count, depth, open } => {
             v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
@@ -278,20 +278,20 @@ priv fn draw_thread_subtree(
     w: f32,
     children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
     mut visited: Set<core.domain.ThreadId>,
-    sub_depth: u64,
 ) {
-    if sub_depth >= MAX_SUBAGENT_DEPTH || !visited.insert(thread.id.clone()) { return }
+    if !visited.insert(thread.id.clone()) { return }
+    let capped_depth = std.num.min(depth, MAX_SUBAGENT_INDENT)
     let children = children_by_parent.get_cloned(thread.id) ?? []
     if children.len() == 0 {
-        thread_row(mut v, app, p, net, ix, thread, depth, w, false, false)
+        thread_row(mut v, app, p, net, ix, thread, capped_depth, w, false, false)
         return
     }
     let open = !app.is_thread_folded(net.id, thread.id)
     v.col_at("tgrp", ix, ui.Box {}) { mut v =>
-        thread_row(mut v, app, p, net, 0u64, thread, depth, w, true, open)
+        thread_row(mut v, app, p, net, 0u64, thread, capped_depth, w, true, open)
         if open {
             for c_ix in 0..children.len() {
-                draw_thread_subtree(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, children_by_parent, mut visited, sub_depth + 1u64)
+                draw_thread_subtree(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, children_by_parent, mut visited)
             }
         }
     }

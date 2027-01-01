@@ -2118,3 +2118,58 @@ test "Slice 12B review fixes: split composer send, explicit NewInWorkspace picke
     s.redraw()
     assert s.says("Build slice 12B orchestration (archived)")
 }
+
+test "Slice 12B sign-off: split-pane Approval/Question and Retry target ONLY the side thread, and deep 9-level subagents stay visible" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let s1 = chat("s1") // NeedsYou question ("14 March" / "21 March")
+    let s6 = chat("s6") // NeedsYou approval ("Allow once" / "Always allow" / "Reject")
+    let s5 = chat("s5") // Failed ("Retry")
+
+    // 1. Both main (s1) and side (s6) are waiting for user response; clicking "Allow once" on side approves ONLY s6!
+    s.app.update(.Show(.Thread { network: acme_id(), id: s1.clone() }))
+    s.app.update(.OpenSplit(.Thread { network: acme_id(), id: s6.clone() }))
+    let _ = s.app.take_effects()
+    s.redraw()
+    assert s.click("Allow once")
+    let approval_cmds = s.asked()
+    assert approval_cmds.len() == 1
+    assert approval_cmds[0].1 is .AppendMessage { thread_id, content, .. }
+        && thread_id == s6 && content == "Allow once"
+
+    // 2. Main (s1) open, side (s5) failed; clicking "Retry" on side retries ONLY s5!
+    s.app.update(.OpenSplit(.Thread { network: acme_id(), id: s5.clone() }))
+    let _ = s.app.take_effects()
+    s.redraw()
+    assert s.click("Retry")
+    let retry_cmds = s.asked()
+    assert retry_cmds.len() == 1
+    assert retry_cmds[0].1 is .AppendMessage { thread_id, .. } && thread_id == s5
+
+    // 3. Deep 9-level subagent chain (d1 -> d2 -> ... -> d9) caps indent instead of dropping levels > 7.
+    let parent_id = chat("s-orch")
+    s.app.update(.CloseSplit)
+    s.app.update(.ToggleFoldThread { network: acme_id(), thread: parent_id.clone() })
+    let cur_parent = parent_id.clone()
+    for lvl in 1u64..10u64 {
+        let tid = chat("deep-$lvl")
+        let seq = s.app.state.networks[0].sync.last_seq + 1
+        let _ = s.app.receive(acme_id(), .EventBatch { events: [
+            core.domain.SequencedEvent {
+                seq,
+                event: .ThreadCreated {
+                    id: tid.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Deep level $lvl",
+                    at_ms: 7_800_000i64 + lvl.to_i64(),
+                    harness: .Some("codex"),
+                    parent_thread_id: .Some(cur_parent.clone()),
+                },
+            },
+        ] })
+        cur_parent = tid
+    }
+    s.redraw()
+    assert s.says("Deep level 9")
+}

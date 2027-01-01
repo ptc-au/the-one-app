@@ -537,9 +537,9 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                     if children.len() > 0 {
                         draw_subagents_card(mut v, app, p, net, thread, children, room)
                     }
-                    if thread.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
+                    if thread.status is .Failed { reason } { draw_failed(mut v, p, net.id, thread.id, reason, online) }
                     if !question_in_bottom && !(dev is .Offline(_)) && question is .Some(q) {
-                        draw_question(mut v, p, q, room, visible_h, max_q_from_vis)
+                        draw_question(mut v, p, net.id, thread.id, q, room, visible_h, max_q_from_vis)
                     }
                 }
             }
@@ -551,9 +551,9 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 }
                 draw_mentions_for(mut v, app, p, thread_page)
                 if dev is .Offline(name) {
-                    draw_offline(mut v, p, name.clone() ?? "", thread.status is .Failed { .. }, phone)
+                    draw_offline(mut v, p, net.id, thread.id, name.clone() ?? "", thread.status is .Failed { .. }, phone)
                 } else if question_in_bottom && question is .Some(q) {
-                    draw_question(mut v, p, q, room, visible_h, question_max_h)
+                    draw_question(mut v, p, net.id, thread.id, q, room, visible_h, question_max_h)
                 }
                 if !(phone && (ultra_tight || (compact_composer && question.is_some()))) {
                     draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
@@ -710,12 +710,12 @@ priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, t
 }
 
 /// Without its device, the card over the composer offers the retry.
-priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, reason: str, online: bool) {
+priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, network: core.client.NetworkId, thread: core.domain.ThreadId, reason: str, online: bool) {
     v.col("failed", ui.Box { gap: 12.0 }) { mut v =>
         v.row("why", ui.Box { gap: 8.0 }) { mut v =>
             v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => draw_icon(mut v, "icon", .CircleAlert, 16.0, p.destructive) }
             v.text_box("reason", reason, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.destructive))
         }
-        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThread, .Some(.RotateCw)) }
+        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThreadFor { network: network.clone(), thread: thread.clone() }, .Some(.RotateCw)) }
     }
 }
