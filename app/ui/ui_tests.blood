@@ -873,8 +873,27 @@ test "provider icons rasterize exact sRGB RGBA8 bytes" {
     let claude = rasterize_provider_mark(.Dark, "claude-code")?
     assert first_opaque_rgb(claude.view_of()) == .Some((0xd9u8, 0x77u8, 0x57u8))
 
+    // Codex uses T3 Code's OpenAI spiral flower (hollow center at 14,14), tinted white on dark / black on light.
+    let codex_dark = rasterize_provider_mark(.Dark, "codex")?
+    assert first_opaque_rgb(codex_dark.view_of()) == .Some((0xffu8, 0xffu8, 0xffu8))
+    let center_off: u64 = (14 * 28 + 14) * 4
+    assert codex_dark[center_off + 3] < 20u8
+    let codex_light = rasterize_provider_mark(.Light, "codex")?
+    assert first_opaque_rgb(codex_light.view_of()) == .Some((0x00u8, 0x00u8, 0x00u8))
+
+    // Antigravity uses T3 Code's full-color 4-color gradient PNG directly (not flat #5b87bf tint).
     let anti = rasterize_provider_mark(.Dark, "antigravity")?
-    assert first_opaque_rgb(anti.view_of()) == .Some((0x5bu8, 0x87u8, 0xbfu8))
+    let has_warm = false
+    let has_blue = false
+    let ai: u64 = 0
+    while ai + 3 < anti.len() {
+        if anti[ai + 3] > 200u8 {
+            if anti[ai] > 180u8 && anti[ai + 2] < 120u8 { has_warm = true }
+            if anti[ai + 2] > 180u8 && anti[ai] < 100u8 { has_blue = true }
+        }
+        ai += 4
+    }
+    assert has_warm && has_blue
 
     // OpenCode inner square sits at (14, 16) in the 28x28 cell.
     let oc_dark = rasterize_provider_mark(.Dark, "opencode")?

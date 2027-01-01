@@ -80,7 +80,9 @@ pub fn opencode_inner_srgb(mode: core.client.ThemeMode) -> u32 {
 }
 
 priv fn rasterize_mark_cell(marks: image.Image, cell: u64, id: str, mode: core.client.ThemeMode) -> Vec<u8> {
-    if id == "opencode" {
+    if id == "antigravity" {
+        raw_cell(marks, cell)
+    } else if id == "opencode" {
         opencode_cell(marks, cell, provider_srgb(mode, id), opencode_inner_srgb(mode))
     } else {
         tinted_cell(marks, cell, provider_srgb(mode, id))
@@ -117,6 +119,21 @@ priv fn decode(base64: str) -> image.Image fails { BadArt } {
         std.Malformed { .. } => fail BadArt { why: "a picture isn't base64" },
     }
     image.decode(png, image.Caps.default()) catch { _ => fail BadArt { why: "a picture isn't a PNG" } }
+}
+
+/// One cell of the sprite strip with its original full-color RGBA pixels preserved.
+priv fn raw_cell(marks: image.Image, cell: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(CELL * CELL * 4)
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let off = (y * marks.w.to_u64() + cell * CELL + x) * 4
+            out.push(marks.pixels[off])
+            out.push(marks.pixels[off + 1])
+            out.push(marks.pixels[off + 2])
+            out.push(marks.pixels[off + 3])
+        }
+    }
+    out
 }
 
 /// One cell of the white marks, in another color.
