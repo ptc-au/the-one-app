@@ -109,6 +109,20 @@ priv struct ChannelReadRow { channel_id: str, last_read_seq: i64 }
 priv struct PinnedThreadRow { thread_id: str }
 
 @derive(sql.Row)
+priv struct SavedNetworkRow {
+    network_id: str,
+    position: i64,
+    base_url: str,
+    invite_token: str,
+    name: str,
+    icon: str,
+    iroh_relay_url: str,
+    person_id: str,
+    device_id: str,
+    show_private: i64,
+}
+
+@derive(sql.Row)
 priv struct PrefRow { value: str }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
@@ -121,7 +135,52 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 6i64, name: "refetch_thread_schedules", up: MIGRATION_V6 },
         sql.Migration { version: 7i64, name: "comments_and_pinned_threads", up: MIGRATION_V7 },
     ]
-    let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
+    match try sql.migrate(migrations.view_of()) {
+        .Ok(_) => (),
+        .Err(sql.Error.MigrationMismatch { .. }) => rebuild_mismatched_cache(migrations.view_of())?,
+        .Err(e) => fail CacheError.Sql(e),
+    }
+}
+
+/// Rebuilds a client cache whose migration checksums changed (e.g. an alpha schema rename) while preserving joined networks.
+priv fn rebuild_mismatched_cache(migrations: [sql.Migration]) needs { sql.Db } fails { CacheError } {
+    let saved = match try sql"""
+        SELECT network_id, position, base_url, invite_token, name, icon, iroh_relay_url, person_id, device_id, show_private
+        FROM networks ORDER BY position ASC, network_id ASC
+    """.query_as<SavedNetworkRow>() {
+        .Ok(rows) => rows,
+        .Err(_) => [],
+    }
+    let saved_theme: Option<ThemeMode> = match try load_theme() {
+        .Ok(mode) => mode,
+        .Err(_) => .None,
+    }
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS pinned_threads")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS channel_reads")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS channel_messages")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS messages")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS prefs")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS networks")?
+        let _ = tx.exec(sql"DROP TABLE IF EXISTS schema_migrations")?
+    } catch { e => fail CacheError.Sql(e) }
+    let _ = sql.migrate(migrations) catch { e => fail CacheError.Sql(e) }
+    let empty_snap = std.json.encode(core.domain.Snapshot.empty())
+    sql.tx_write { mut tx =>
+        for row in saved {
+            let _ = tx.exec(sql"""
+                INSERT INTO networks (
+                    network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
+                    person_id, device_id, show_private, head_seq, server_epoch, snapshot_json
+                ) VALUES (
+                    ${row.network_id}, ${row.position}, ${row.base_url}, ${row.invite_token},
+                    ${row.name}, ${row.icon}, ${row.iroh_relay_url}, ${row.person_id},
+                    ${row.device_id}, ${row.show_private}, 0, '', ${empty_snap}
+                )
+            """)?
+        }
+    } catch { e => fail CacheError.Sql(e) }
+    if saved_theme is .Some(mode) { save_theme(mode)? }
 }
 
 /// Persists the chosen theme mode in the local client cache.

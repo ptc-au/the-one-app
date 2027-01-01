@@ -596,3 +596,48 @@ test "a thread's children are the ones it delegated, and a cache from before sch
         assert old.opened() is .Subscribe { after_seq: 0, .. }
     }
 }
+
+test "a pre-rename client cache with MigrationMismatch rebuilds cleanly and keeps joined networks" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let old_v1 = """
+CREATE TABLE networks (
+    network_id TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    base_url TEXT NOT NULL,
+    invite_token TEXT NOT NULL,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    iroh_relay_url TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    show_private INTEGER NOT NULL,
+    head_seq INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL
+);
+CREATE TABLE messages (
+    network_id TEXT NOT NULL REFERENCES networks (network_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    message_json TEXT NOT NULL,
+    PRIMARY KEY (network_id, session_id, seq)
+);
+"""
+        let old_migrations: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: old_v1 }]
+        let _ = sql.migrate(old_migrations.view_of())?
+        let _ = sql"""
+            INSERT INTO networks VALUES (
+                'https://one.example:8090', 1, 'https://one.example:8090', 'tok-secret', 'Andre', '', '', 'p-admin', 'desktop-1', 0, 42, '{}'
+            )
+        """.exec()?
+        migrate_cache()?
+        let nets = load_networks()?
+        assert nets.len() == 1
+        let kept = nets[0].clone()
+        assert kept.id == NetworkId.new("https://one.example:8090")
+        assert kept.base_url == "https://one.example:8090"
+        assert kept.invite_token == "tok-secret"
+        assert kept.person_id == person("p-admin")
+        assert kept.device_id == core.domain.DeviceId.new("desktop-1")
+        assert kept.opened() is .Subscribe { after_seq: 0, .. }
+    }
+}
