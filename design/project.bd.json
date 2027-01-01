@@ -16,7 +16,8 @@
     {"id":"n_1:1067","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"},
     {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
     {"id":"n_1:1485","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"},
-    {"id":"n_1:2968","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"}
+    {"id":"n_1:2968","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"},
+    {"id":"n_f3cbeb6963928b5e:3377","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"}
   ],
   "active_modes": [],
   "assets": {
@@ -25,5 +26,5 @@
   },
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798770579328
+  "updated_ms": 1798770829987
 }
