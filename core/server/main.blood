@@ -8,7 +8,7 @@ pub struct ServeArgs {
 }
 
 @derive(Eq, Show, cli.Command)
-@cli.Command(about: "Initialize or update a the One App network database headlessly")
+@cli.Command(about: "Initialize or update a One App network database headlessly")
 pub struct InitArgs {
     @cli.Command(value_name: "DB", help: "SQLite file path or a postgres:// URL (required)") pub db: str,
     @cli.Command(value_name: "NAME", help: "network display name") pub name: Option<str>,
@@ -92,18 +92,19 @@ priv fn validate_public_url(raw: str) -> str fails { BadInit } {
     if has_control_chars(raw) {
         fail BadInit { why: "--public-url must not contain control characters" }
     }
-    let trimmed = trim_trailing_slashes(raw.trim())
-    let rest = if trimmed.starts_with("https://") {
-        trimmed["https://".len()..trimmed.len()]
+    let trimmed = raw.trim()
+    let (scheme, after_scheme) = if trimmed.starts_with("https://") {
+        ("https://", trimmed["https://".len()..trimmed.len()].clone())
     } else if trimmed.starts_with("http://") {
-        trimmed["http://".len()..trimmed.len()]
+        ("http://", trimmed["http://".len()..trimmed.len()].clone())
     } else {
         fail BadInit { why: "--public-url must start with http:// or https://" }
     }
+    let rest = trim_trailing_slashes(after_scheme)
     if rest.is_empty() {
         fail BadInit { why: "--public-url must include a host" }
     }
-    trimmed
+    "$scheme$rest"
 }
 
 priv fn build_invite_link(public_url: Option<str>, token: str) -> str {
@@ -245,6 +246,22 @@ pub fn format_init_output(res: InitResult, json: bool) -> str {
     out.into_str_lossy()
 }
 
+priv fn sql_error_text(e: sql.Error) -> str {
+    match e {
+        sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
+        sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
+        sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.Usage
+        | sql.Error.Internal => "the database couldn't be set up, so it may not be a valid One App database",
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(.{}) } {
         let raw_args = std.os.args()
@@ -261,10 +278,12 @@ pub fn main() -> u8 {
             BadListen { text } => "--listen needs an IPv4 address and port such as 127.0.0.1:8080, not $text",
             BadInit { why } => why,
             core.store.StoreError.Domain(e) => "$e",
-            core.store.StoreError.Sql(e) => "database: $e",
+            core.store.StoreError.Sql(e) => sql_error_text(e),
             core.store.StoreError.Codec(e) | core.store.StoreError.Integrity(e) => "database: $e",
-            sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
-            sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
+            sql.Error.Connection => sql_error_text(sql.Error.Connection),
+            sql.Error.Timeout => sql_error_text(sql.Error.Timeout),
+            sql.Error.Busy => sql_error_text(sql.Error.Busy),
+            sql.Error.MigrationMismatch { version } => sql_error_text(sql.Error.MigrationMismatch { version }),
             sql.Error.UniqueViolation
             | sql.Error.ForeignKeyViolation
             | sql.Error.Constraint
@@ -273,7 +292,7 @@ pub fn main() -> u8 {
             | sql.Error.Decode
             | sql.Error.Transaction
             | sql.Error.Usage
-            | sql.Error.Internal => "the database couldn't be set up, so it may not be a valid One App database",
+            | sql.Error.Internal => sql_error_text(sql.Error.Internal),
             std.sys.IoError { path, kind } => "$path: ${kind.message()}",
             http.RouteConflict.Duplicate { .. }
             | http.RouteConflict.AmbiguousParam { .. }
@@ -292,9 +311,11 @@ priv fn run_init(args: InitArgs)
     fails { BadInit, core.store.StoreError, sql.Error, std.sys.IoError }
 {
     let db = args.db.trim().clone()
-    if db.is_empty() || db == "memory" {
+    let db_norm = core.store.normalize_email(db)
+    if db.is_empty() || db_norm == "memory" || db_norm == ":memory:" {
         fail BadInit { why: "--db must be a SQLite file path or postgres:// URL (not memory)" }
     }
+    let _ = validate_init_args(args)?
     let as_json = args.json
     let result = if db.starts_with("postgres://") || db.starts_with("postgresql://") {
         provide { crypto.Unaudited, tls.Disabled } {
