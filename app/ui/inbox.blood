@@ -1,17 +1,52 @@
 namespace app.ui
 
+/// Collects the first active network error to display on global pages like Inbox and Archive.
+priv fn first_network_error(app: App) -> Option<str> {
+    for net in app.state.networks {
+        if net.last_error is .Some(why) && !why.is_empty() {
+            return .Some(why.clone())
+        }
+    }
+    .None
+}
+
+/// Renders an error banner if any joined network has a `last_error`.
+priv fn draw_global_error_banner(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(why) = first_network_error(app) else { return }
+    let style = v.style(ui.Style {
+        bg: .Some(p.destructive.with_alpha(0.12)),
+        border: .Some(p.destructive.with_alpha(0.45)),
+        border_w: 1.0,
+        radius: RADIUS_MD,
+    })
+    v.row("error-banner", ui.Box { gap: 8.0, align: .Center, style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        draw_icon(mut v, "ic", .CircleAlert, 16.0, p.destructive)
+        v.text_box("problem", why, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.destructive))
+    }
+}
+
 /// Inbox ("Waiting for me"): lists every non-archived AI thread in `NeedsYou` state across all workspaces & networks.
 priv fn draw_inbox(mut v: ui.View<Msg>, app: App, p: Palette) {
     let items = core.client.inbox_threads(app.state.networks)
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 16.0 } else { 32.0 }
+    let pad_l = std.num.max(side, app.bars.left)
+    let pad_r = std.num.max(side, app.bars.right)
+    let vert: f32 = if phone { 20.0 } else { 32.0 }
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+    let col_w = std.num.max(200.0, std.num.min(page_w - pad_l - pad_r, TEXT_W))
     if items.len() == 0 {
-        bare_page(mut v, p, .Inbox, "Nothing waiting on you", "AI threads that need your approval or answer appear here")
+        v.col("inbox-empty", ui.Box { h: .Fill, pad: ui.Insets { left: pad_l, top: if first_network_error(app).is_some() { 16.0 } else { 0.0 }, right: pad_r, bottom: if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
+            draw_global_error_banner(mut v, app, p)
+            bare_page(mut v, p, .Inbox, "Nothing waiting on you", "AI threads that need your approval or answer appear here")
+        }
         return
     }
     v.scroll("inbox", ui.Box { h: .Fill }) { mut v =>
-        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 32.0 }) }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: vert, right: pad_r, bottom: vert + if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
             v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
+                draw_global_error_banner(mut v, app, p)
                 v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     draw_icon(mut v, "ic", .Inbox, 20.0, p.foreground)
                     say(mut v, "title", "Waiting for me", TEXT_2XL, SEMIBOLD, p.foreground)
@@ -21,54 +56,117 @@ priv fn draw_inbox(mut v: ui.View<Msg>, app: App, p: Palette) {
                 }
                 for i in 0..items.len() {
                     let item = items[i]
-                    draw_inbox_card(mut v, app, p, i, item)
+                    draw_inbox_card(mut v, app, p, item, col_w)
                 }
             }
         }
     }
 }
 
-priv fn draw_inbox_card(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, item: core.client.InboxItem) {
+priv fn draw_inbox_option_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    label: str,
+    look: ButtonLook,
+    max_w: f32,
+    move msg: Msg,
+) {
+    let ground = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    let style = match look {
+        .Solid => ui.Style { radius: 6.0, bg: .Some(p.primary) },
+        .Outline => ui.Style { border: .Some(p.border), border_w: 1.0, ..ground },
+        .Ghost => ground,
+    }
+    let color = if look == .Solid { p.primary_foreground } else { p.foreground }
+    let text_w = v.measure_text(label, font_for(TEXT_SM, MEDIUM))
+    let wraps = text_w + 24.0 > max_w
+    let box = if wraps {
+        ui.Box { w: .Fill, h: .Hug, min_h: 32.0, align: .Center, style: v.style(style), pad: ui.Insets.xy(12.0, 6.0) }
+    } else {
+        ui.Box { w: .Hug, h: .Hug, min_h: 32.0, align: .Center, style: v.style(style), pad: ui.Insets.xy(12.0, 6.0) }
+    }
+    v.row(key, box) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        if wraps {
+            v.text_box("text", label, .Fill, .Hug, ink(mut v, TEXT_SM, MEDIUM, color))
+        } else {
+            say(mut v, "text", label, TEXT_SM, MEDIUM, color)
+        }
+    }
+}
+
+priv fn draw_inbox_card(mut v: ui.View<Msg>, app: App, p: Palette, item: core.client.InboxItem, col_w: f32) {
     let .Some(net) = app.state.network(item.network) else { return }
     let thread = item.thread
+    let card_key = "${net.id.as_str()}:${thread.id.as_str()}"
     let ws_name = core.client.workspace_name(net, thread.workspace_id)
     let messages = net.messages_of(thread.id)
     let answering = app.is_answering(item.network, thread.id)
     let q = active_question(thread, messages, answering)
     let age = if app.now_ms > 0i64 { core.client.format_relative_age(app.now_ms, thread.updated_at_ms) } else { "" }
     let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
-    v.col_at("card", ix, ui.Box { gap: 10.0, style, pad: ui.Insets.all(16.0) }) { mut v =>
+    let inner_w = std.num.max(160.0, col_w - 32.0)
+    v.col(card_key, ui.Box { gap: 10.0, style, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("meta", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             thread_mark(mut v, app, thread.harness, p.foreground)
-            say_within(mut v, "where", "${net.info.name} / $ws_name", 340.0, TEXT_XS, MEDIUM, p.muted_foreground)
+            say_within(mut v, "where", "${net.info.name} / $ws_name", std.num.max(100.0, inner_w - 84.0), TEXT_XS, MEDIUM, p.muted_foreground)
             v.space()
             if !age.is_empty() { say(mut v, "age", age, TEXT_XS, REGULAR, p.muted_foreground) }
         }
-        say(mut v, "title", thread.title, TEXT_BASE, SEMIBOLD, p.foreground)
+        v.text_box("title", thread.title, .Fill, .Hug, ink(mut v, TEXT_BASE, SEMIBOLD, p.foreground))
         if q is .Some(question) {
             let end = question.prompt.find("\n") ?? question.prompt.len()
             v.text_box("prompt", question.prompt[0..end], .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.muted_foreground))
+            let rest = question.prompt[end..question.prompt.len()].trim().clone()
+            if !rest.is_empty() {
+                v.scroll("cmd-scroll", ui.Box { max_h: 160.0, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    v.text_box("cmd", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+                }
+            }
             if question.options.len() > 0 {
-                let shown = std.num.min(question.options.len(), 4u64)
                 if app.state.viewport == .Phone {
                     v.col("opts", ui.Box { gap: 8.0 }) { mut v =>
-                        for k in 0..shown {
+                        for k in 0..question.options.len() {
                             let opt = question.options[k]
                             let look: ButtonLook = if allows(opt) && !allows_always(opt) { .Solid } else { .Outline }
-                            text_button(mut v, p, "opt$k", opt, look, .AnswerInboxOption { network: item.network.clone(), thread: thread.id.clone(), answer: opt.clone() })
+                            draw_inbox_option_button(mut v, p, "opt$k", opt, look, inner_w, .AnswerInboxOption { network: item.network.clone(), thread: thread.id.clone(), answer: opt.clone() })
                         }
                     }
                     v.row("foot", ui.Box { justify: .End }) { mut v =>
                         text_button(mut v, p, "open", "Open thread", .Ghost, .Show(.Thread { network: item.network.clone(), id: thread.id.clone() }))
                     }
                 } else {
-                    v.row("opts", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        for k in 0..shown {
-                            let opt = question.options[k]
-                            let look: ButtonLook = if allows(opt) && !allows_always(opt) { .Solid } else { .Outline }
-                            text_button(mut v, p, "opt$k", opt, look, .AnswerInboxOption { network: item.network.clone(), thread: thread.id.clone(), answer: opt.clone() })
+                    // Wrap options across rows so every option stays reachable without overflowing or clipping.
+                    let rows: Vec<Vec<u64>> = []
+                    let cur_row: Vec<u64> = []
+                    let cur_w: f32 = 0.0
+                    for k in 0..question.options.len() {
+                        let btn_w = std.f32.ceil(v.measure_text(question.options[k], font_for(TEXT_SM, MEDIUM))) + 28.0
+                        let next_w = if cur_row.len() == 0 { btn_w } else { cur_w + 8.0 + btn_w }
+                        if cur_row.len() > 0 && next_w > inner_w {
+                            rows.push(std.mem.replace(mut cur_row, []))
+                            cur_w = btn_w
+                            cur_row.push(k)
+                        } else {
+                            cur_w = next_w
+                            cur_row.push(k)
                         }
-                        v.space()
+                    }
+                    if cur_row.len() > 0 { rows.push(move cur_row) }
+                    v.col("opts", ui.Box { gap: 8.0 }) { mut v =>
+                        for r in 0..rows.len() {
+                            v.row_at("orow", r, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                for k in rows[r] {
+                                    let opt = question.options[k]
+                                    let look: ButtonLook = if allows(opt) && !allows_always(opt) { .Solid } else { .Outline }
+                                    draw_inbox_option_button(mut v, p, "opt$k", opt, look, inner_w, .AnswerInboxOption { network: item.network.clone(), thread: thread.id.clone(), answer: opt.clone() })
+                                }
+                            }
+                        }
+                    }
+                    v.row("foot", ui.Box { justify: .End }) { mut v =>
                         text_button(mut v, p, "open", "Open thread", .Ghost, .Show(.Thread { network: item.network.clone(), id: thread.id.clone() }))
                     }
                 }

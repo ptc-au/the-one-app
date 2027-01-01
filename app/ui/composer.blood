@@ -15,10 +15,11 @@ priv fn active_model_label(harness: str, model: Option<str>) -> str {
     if model is .Some(id) && !id.is_empty() {
         return core.harness.model_label(harness, id)
     }
-    match core.harness.default_model(harness) {
-        .Some(spec) => spec.label,
-        .None => harness_name(harness),
-    }
+    harness_name(harness)
+}
+
+fn uses_multiline_composer(app: App) -> bool {
+    app.state.viewport == .Desktop || app.local_coding || app.draft().contains("\n")
 }
 
 priv fn device_display_name(net: core.client.JoinedNetwork, device: core.domain.Device) -> str {
@@ -30,12 +31,14 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
     let prompt_key = composer_prompt_key(app)
     v.col("composer", ui.Box { gap: 8.0, style, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+        if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
         let on_offer = app.mentions().len() > 0
-        if !phone && app.draft_docs.get_view(app.draft_key()) is .Some(entry) {
+        if uses_multiline_composer(app) && app.draft_docs.get_view(app.draft_key()) is .Some(entry) {
             let font = font_for(TEXT_BASE, REGULAR)
+            let text_color = if app.draft().is_empty() { p.muted_foreground } else { p.foreground }
             let ed_style = v.style(ui.Style {
                 font,
-                color: .Some(p.foreground),
+                color: .Some(text_color),
                 caret_ink: .Some(p.foreground),
                 bg: .Some(ui.Color.clear()),
                 pad: ui.Insets.xy(6.0, 2.0),

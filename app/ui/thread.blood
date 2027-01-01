@@ -232,9 +232,11 @@ priv fn steps_label(steps: [StepEntry]) -> str {
 priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thread: core.domain.Thread) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
+    let pad_l = std.num.max(side, app.bars.left)
+    let pad_r = std.num.max(side, app.bars.right)
     let avail_w = v.vp().w - effective_rail_w(app)
     let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
-    let room = std.num.max(200.0, std.num.min(page_w - side * 2.0, TEXT_W))
+    let room = std.num.max(200.0, std.num.min(page_w - pad_l - pad_r, TEXT_W))
     let messages = net.messages_of(thread.id)
     let stream = build_stream(net.id, thread, messages)
     let dev = thread_device(net, thread)
@@ -243,7 +245,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
 
     v.col("thread", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
-            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 24.0 } }) { mut v =>
+            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 24.0, right: pad_r, bottom: 24.0 } }) { mut v =>
                 v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
@@ -254,7 +256,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 }
             }
         }
-        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
+        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 6.0, right: pad_r, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
             v.col("column", ui.Box { max_w: COLUMN_W, gap: 6.0 }) { mut v =>
                 if net.last_error.is_some() {
                     v.row("trouble", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v => problem(mut v, p, net.last_error) }

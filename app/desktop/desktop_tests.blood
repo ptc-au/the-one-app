@@ -314,20 +314,126 @@ test "desktop leave network stops and removes its WS worker so rejoining starts 
     }
 }
 
-test "Slice 10C: corrupt networks.db is renamed to .corrupt and rebuilt cleanly" {
+test "Slice 10C: corrupt networks.db is renamed to .corrupt.<ts> and rebuilt cleanly" {
     provide { std.sys.Host } {
         let dir = "/tmp/one-corrupt-test-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(dir)?
         let db = "$dir/networks.db"
         std.sys.Fs.write(db, std.bytes.of_str("NOT A VALID SQLITE DATABASE AT ALL"))?
         ensure_healthy_cache_db(db)
-        assert std.sys.Fs.exists("$db.corrupt")?
         assert !std.sys.Fs.exists(db)?
+        let entries = std.sys.Fs.list(dir)?
+        let found_backup = false
+        for e in entries {
+            if e.name.starts_with("networks.db.corrupt.") { found_backup = true }
+        }
+        assert found_backup
         provide { sql.sqlite.Open(db, .{}) } {
             core.client.migrate_cache()?
             assert core.client.load_networks()?.len() == 0
         }
         std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "Wave 3: lock/busy error never renames networks.db or deletes WAL" {
+    assert is_sqlite_corruption_error("database disk image is malformed")
+    assert is_sqlite_corruption_error("file is not a database")
+    assert is_sqlite_corruption_error("SQLITE_CORRUPT")
+    assert is_sqlite_corruption_error("SQLITE_NOTADB")
+    assert !is_sqlite_corruption_error("database is locked")
+    assert !is_sqlite_corruption_error("Busy")
+    assert !is_sqlite_corruption_error("Timeout")
+    assert !is_sqlite_corruption_error("MigrationMismatch")
+
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-lock-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        let db = "$dir/networks.db"
+        // Create a valid migrated SQLite DB, hold an active write transaction (which locks the DB),
+        // and verify ensure_healthy_cache_db NEVER renames networks.db or deletes its -wal!
+        provide { sql.sqlite.Open(db, .{}) } {
+            core.client.migrate_cache()?
+            sql.tx_write { mut tx =>
+                let _ = tx.exec(sql"INSERT INTO prefs (key, value) VALUES ('lock_test', '1')")?
+                ensure_healthy_cache_db(db)
+            }?
+        }
+        assert std.sys.Fs.exists(db)?
+        let entries = std.sys.Fs.list(dir)?
+        for e in entries {
+            assert !e.name.starts_with("networks.db.corrupt.")
+        }
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert core.client.load_networks()?.len() == 0
+        }
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "Wave 3: git status -uall lists files inside new untracked folders and unquotes filenames with quotes" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-git-uall-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all("$dir/newdir")?
+        let _ = run_git_capture(dir, ["init"]) catch { _ => fail BadStart { why: "git init failed" } }
+        let _ = run_git_capture(dir, ["config", "user.email", "test@example.com"]) catch { _ => fail BadStart { why: "git config failed" } }
+        let _ = run_git_capture(dir, ["config", "user.name", "Test"]) catch { _ => fail BadStart { why: "git config failed" } }
+        let quoted_name = "say \"hi\".txt"
+        std.sys.Fs.write("$dir/$quoted_name", std.bytes.of_str("hello\n"))?
+        let _ = run_git_capture(dir, ["add", quoted_name.clone()]) catch { _ => fail BadStart { why: "git add failed" } }
+        let _ = run_git_capture(dir, ["commit", "-m", "init"]) catch { _ => fail BadStart { why: "git commit failed" } }
+        // Modify the quoted filename and add an untracked file inside a brand-new folder.
+        std.sys.Fs.write("$dir/$quoted_name", std.bytes.of_str("hello\nworld\n"))?
+        std.sys.Fs.write("$dir/newdir/nested.txt", std.bytes.of_str("inside newdir\n"))?
+        let (_, not_git, res) = collect_local_changes(dir)
+        assert !not_git
+        let .Ok(files) = res else { fail BadStart { why: "collect_local_changes failed" } }
+        let saw_nested = false
+        let saw_quoted = false
+        for f in files {
+            if f.path == "newdir/nested.txt" && f.status == "?" && f.added == 1u64 { saw_nested = true }
+            if f.path == quoted_name && f.status == "M" && f.added == 1u64 && f.hunks.len() > 0 { saw_quoted = true }
+        }
+        assert saw_nested && saw_quoted
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "Wave 3: 20 KB PTY write into cat does not deadlock and drains cleanly" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let p = pty.Pty.spawn("/bin/sh", ["-c", "cat"], pty.SpawnOptions {
+            cwd: "/tmp",
+            size: pty.WinSize.new(24u16, 80u16),
+            env: .Overlay { set: [("TERM", "xterm-256color")], unset: [] },
+        })?
+        defer { let _ = p.kill_and_close() }
+        set_pty_nonblocking(p)
+        // Queue 20 KB + EOF (Ctrl+D) and alternate non-blocking flush_pty_writes + read_within.
+        let payload = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n".repeat(320u64)
+        let out_q: Vec<u8> = []
+        enqueue_bytes(mut out_q, std.bytes.of_str(payload).view_of())
+        let out_off: u64 = 0u64
+        let buf = std.bytes.Bytes.with_capacity(4096u64)
+        let total_read: u64 = 0u64
+        let sent_eof = false
+        let deadline = std.sys.Clock.now() + 5_000_000_000u64
+        while std.sys.Clock.now() < deadline {
+            if out_off < out_q.len() {
+                assert flush_pty_writes(mut p, mut out_q, mut out_off).is_ok()
+            } else if !sent_eof {
+                // Send Ctrl+D twice so canonical tty EOF terminates `cat`.
+                enqueue_bytes(mut out_q, [4u8, 4u8])
+                sent_eof = true
+            }
+            buf.clear()
+            let n = p.read_within(mut buf, std.time.millis(10)) catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            total_read += n
+            if sent_eof && out_off >= out_q.len() && p.try_wait().is_some() { break }
+        }
+        assert sent_eof && out_off >= out_q.len()
+        assert total_read >= 20_000u64
     }
 }
 

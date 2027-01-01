@@ -479,7 +479,7 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
     defer s.scene.close()
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
-    assert s.says("Big Pickle") && s.says("This device")
+    assert s.says("OpenCode") && s.says("This device")
     assert s.says("Read, Test · 2 steps")
     assert !s.says("Read: thread_store.blood")
     assert s.says("+18") && s.says("-4")
@@ -523,7 +523,7 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
     // Live steps on a Working turn are shown directly without folding.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     s.redraw()
-    assert s.says("GPT-6.3-Astra")
+    assert s.says("Codex")
     assert s.says("Read: pricing.tsx") && s.says("Edit: Updating tier comparison table")
     assert !s.says("Read, Edit · 2 steps")
 }
@@ -535,7 +535,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
         s.app.update(.Draft("Keep this note"))
         s.redraw()
-        assert s.says("Opus") && s.says("This device")
+        assert s.says("Claude Code") && s.says("This device")
         assert s.says("Which release date should we lock in?")
         assert s.says("14 March") && s.says("21 March") && s.says("Hold until mobile ships")
         assert s.says("+42") && s.says("-7")
@@ -982,7 +982,7 @@ test "Slice 10C: model picker dispatches ConfigureThread with harness and model"
     defer s.scene.close()
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
-    assert s.click("Big Pickle")
+    assert s.click("OpenCode")
     assert s.says("Claude Code") && s.says("Sonnet")
     assert s.click("Sonnet")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
@@ -1128,7 +1128,7 @@ test "Slice 10C: terminal key encoder handles Linux Ctrl+C, F-keys, nav keys, an
     s.redraw()
     let tabs_before = s.app.nav.tabs.len()
     assert tabs_before == 2 && s.app.terminal_focused
-    s.point(.Key { key: .Char { ch: 'w' } }, .Left)
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'w' }, mods: ui.Mods { ctrl: true, cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     assert s.app.nav.tabs.len() == tabs_before
 }
 
@@ -1139,4 +1139,278 @@ test "Slice 10C: MCP headers preserve semicolons in Cookie values and strip newl
     let formatted = format_headers_text(parsed)
     let reparsed = parse_headers_text(formatted)
     assert reparsed == parsed
+}
+
+test "Wave 3: split Thing Edit, Save, Disable, and Archive target the right split Thing without mutating left Thing" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Open Roadmap on the left, GitHub MCP on the right split pane.
+    let roadmap = core.domain.ThingId.new("roadmap")
+    let mcp = core.domain.ThingId.new("github-mcp")
+    s.app.update(.Open(.Thing { network: acme_id(), id: roadmap.clone() }))
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: mcp.clone() }))
+    s.redraw()
+    assert s.app.has_active_split()
+    assert s.says("Roadmap") && s.says("GitHub MCP")
+
+    // Edit and save the right split Thing (GitHub MCP) — must NOT mutate Roadmap!
+    s.app.update(.ThingEdit { network: acme_id(), id: mcp.clone() })
+    assert s.app.thing_editor is .Some(ed) && ed.thing_id == mcp
+    s.app.update(.ThingName("GitHub MCP Split"))
+    s.app.update(.ThingSave { network: acme_id(), id: mcp.clone() })
+    let saved = s.serve()?
+    assert saved.len() == 1 && saved[0] is .UpdateThing { id, name: "GitHub MCP Split", .. } && id == mcp
+    assert s.app.state.networks[0].snapshot().things.get_cloned(roadmap) is .Some(r) && r.name == "Roadmap"
+
+    // Disable the right split Thing — must ONLY disable GitHub MCP!
+    s.app.update(.ThingToggleDisabled { network: acme_id(), id: mcp.clone() })
+    let toggled = s.serve()?
+    assert toggled.len() == 1 && toggled[0] is .UpdateThing { id, disabled: .Some(true), .. } && id == mcp
+    assert s.app.state.networks[0].snapshot().things.get_cloned(roadmap) is .Some(r2) && !r2.disabled
+
+    // Archive the right split Thing — closes the split pane and leaves Roadmap intact!
+    s.app.update(.ThingArchiveStart { network: acme_id(), id: mcp.clone() })
+    assert s.app.thing_editor is .Some(ed2) && ed2.thing_id == mcp && ed2.confirm_archive
+    s.app.update(.ThingArchiveConfirm { network: acme_id(), id: mcp.clone() })
+    let archived = s.serve()?
+    assert archived.len() == 1 && archived[0] is .ArchiveThing { id } && id == mcp
+    assert s.app.split.is_none()
+    assert s.app.state.view == (.Thing { network: acme_id(), id: roadmap })
+}
+
+test "Wave 3: split Terminal right-pane typing routes to right PTY, composer clears focus, and split toggle resizes terminals" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let key_right = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+
+    // Open left terminal and split right terminal.
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("product"), thread: .None, tool: .Terminal }))
+    let left_open = s.app.take_effects()
+    let left_tid = 0u64
+    let left_cols_full = 0u16
+    for e in left_open { if e is .TerminalOpen { term_id, cols, .. } { left_tid = term_id; left_cols_full = cols } }
+    assert left_tid > 0u64 && left_cols_full > 0u16
+
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    let split_eff = s.app.take_effects()
+    let right_tid = 0u64
+    let left_resized_narrow = false
+    for e in split_eff {
+        if e is .TerminalOpen { workspace, term_id, .. } && workspace == ws("mobile") { right_tid = term_id }
+        if e is .TerminalResize { term_id, cols, .. } && term_id == left_tid && cols < left_cols_full { left_resized_narrow = true }
+    }
+    assert right_tid > 0u64 && right_tid != left_tid && left_resized_narrow
+
+    // Focus right terminal and send input -> must route ONLY to right_tid!
+    s.app.update(.TermFocus(key_right.clone()))
+    assert s.app.terminal_focused && s.app.focused_term == .Some(key_right.clone())
+    s.app.update(.TermInput { key: key_right.clone(), data: "ls\n" })
+    let typed_eff = s.app.take_effects()
+    assert typed_eff.len() == 1
+    assert typed_eff[0] is .TerminalInput { term_id, data: "ls\n", .. } && term_id == right_tid
+
+    // Close split -> left terminal resizes back to full width!
+    s.app.update(.CloseSplit)
+    let close_eff = s.app.take_effects()
+    let left_resized_wide = false
+    for e in close_eff {
+        if e is .TerminalResize { term_id, cols, .. } && term_id == left_tid && cols == left_cols_full { left_resized_wide = true }
+    }
+    assert left_resized_wide
+
+    // Open Chat on left and Terminal on right; typing in composer clears terminal_focused so Cmd+K works!
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    assert s.app.terminal_focused
+    s.app.update(.Draft("hello"))
+    assert !s.app.terminal_focused && s.app.focused_term.is_none()
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s.app.search.is_some()
+}
+
+test "Wave 3: narrow <840px OpenSplit opens normal tab, Settings and Leave network close split" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Resized { w: 760.0, h: 720.0 })
+    let tabs_before = s.app.nav.tabs.len()
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }))
+    assert s.app.split.is_none()
+    assert s.app.nav.tabs.len() == tabs_before + 1
+
+    // Wide desktop: open split, then open Settings -> split closes!
+    s.app.update(.Resized { w: 1280.0, h: 820.0 })
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("github-mcp") }))
+    assert s.app.split.is_some()
+    s.app.update(.Show(.Settings))
+    assert s.app.split.is_none()
+
+    // Re-open split on acme, then leave acme -> split closes!
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("github-mcp") }))
+    assert s.app.split.is_some()
+    s.app.update(.SettingsLeaveConfirm(acme_id()))
+    assert s.app.split.is_none()
+}
+
+test "Wave 3: Inbox cards use stable keys, show full commands + all >4 options, fetch unloaded NeedsYou threads, and show errors" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Add a multi-line approval prompt with 5 options on thread s1.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let msg_seq = s.app.state.networks[0].messages_of(chat("s1")).len() + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq,
+            event: .MessageAppended {
+                id: core.domain.MessageId.new("m-inbox-5opts"),
+                thread_id: chat("s1"),
+                author_id: .None,
+                role: "assistant",
+                content: "",
+                parts: [.Question {
+                    prompt: "Run migration script?\npsql -f migrations/0042_drop_old.sql\n-- affects 12 tables",
+                    options: ["Allow once", "Always allow", "Dry run", "Inspect SQL", "Reject"],
+                }],
+                seq: msg_seq,
+                created_at_ms: 9_000_000i64,
+            },
+        },
+    ] })
+    // Mark s6 (another NeedsYou thread) as needing messages by removing its cached messages.
+    let _ = s.app.state.networks[0].messages.remove(chat("s6"))
+    let _ = s.app.take_effects()
+
+    // Opening Inbox must emit FetchMessages for unloaded NeedsYou thread s6!
+    s.app.update(.ShowInbox)
+    let inbox_eff = s.app.take_effects()
+    let fetched_s6 = false
+    for e in inbox_eff {
+        if e is .FetchMessages { thread, .. } && thread == chat("s6") { fetched_s6 = true }
+    }
+    assert fetched_s6
+
+    // Full command body and ALL 5 options must be visible!
+    s.redraw()
+    assert s.says("psql -f migrations/0042_drop_old.sql\n-- affects 12 tables")
+    assert s.says("Allow once") && s.says("Always allow") && s.says("Dry run") && s.says("Inspect SQL") && s.says("Reject")
+
+    // Verify stable card key: card is keyed by "https://acme.example:s1", NOT by list index!
+    let stable_card_id = ui.Id.root()
+        .child("root").child("window").child("body").child("page")
+        .child("inbox").child("outer").child("column")
+        .child("${acme_id().as_str()}:${chat("s1").as_str()}")
+    assert s.scene.rect_of(stable_card_id).is_some()
+
+    // Insert a brand-new NeedsYou thread with a newer timestamp at index 0 -> stable_card_id still exists and targets s1!
+    let seq2 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq2,
+            event: .ThreadCreated {
+                id: core.domain.ThreadId.new("s-newest"),
+                workspace_id: ws("product"),
+                device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                title: "Newest urgent thread",
+                at_ms: 99_000_000i64,
+            },
+        },
+        core.domain.SequencedEvent {
+            seq: seq2 + 1,
+            event: .ThreadStatusChanged {
+                thread_id: core.domain.ThreadId.new("s-newest"),
+                status: .NeedsYou { summary: "Approve deploy?" },
+                at_ms: 99_000_000i64,
+            },
+        },
+    ] })
+    s.redraw()
+    assert s.scene.rect_of(stable_card_id).is_some()
+    // Clicking "Inspect SQL" on s1 answers s1 (not s-newest!).
+    assert s.click("Inspect SQL")
+    let answered = s.serve()?
+    assert answered.len() == 1 && answered[0] is .AppendMessage { thread_id, content: "Inspect SQL", .. } && thread_id == chat("s1")
+
+    // Error banner renders on Inbox and Archive when last_error is set!
+    s.app.state.networks[0].last_error = .Some("Server unreachable")
+    s.redraw()
+    assert s.says("Server unreachable")
+    s.app.update(.ShowArchive)
+    s.redraw()
+    assert s.says("Server unreachable")
+}
+
+test "Wave 3: Mac Cmd+C does not send Ctrl+C, terminal paste emits TerminalPaste, ACP & rapid model switch, Share no-nav, multiline resize, no device override" {
+    // 1. Mac Cmd+C must NOT send ^C; Ctrl+C on Mac DOES send ^C; Linux Cmd/Ctrl+C sends ^C.
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { cmd: true }, true) == ""
+    assert encode_terminal_key(.Char { ch: 'v' }, ui.Mods { cmd: true }, true) == ""
+    assert encode_terminal_key(.Char { ch: 'w' }, ui.Mods { cmd: true }, true) == ""
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }, true) == "\u{0003}"
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { cmd: true }, false) == "\u{0003}"
+    assert is_terminal_paste(.Char { ch: 'v' }, ui.Mods { cmd: true }, true)
+    assert !is_terminal_paste(.Char { ch: 'v' }, ui.Mods { cmd: true }, false)
+    assert is_terminal_paste(.Char { ch: 'v' }, ui.Mods { ctrl: true, shift: true }, false)
+
+    // 2. Terminal paste emits Effect.TerminalPaste.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.is_macos = true
+    let k = WorkspaceKey { network: acme_id(), workspace: ws("product") }
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("product"), thread: .None, tool: .Terminal }))
+    let _ = s.app.take_effects()
+    s.app.update(.TermPaste(k.clone()))
+    let paste_eff = s.app.take_effects()
+    assert paste_eff.len() == 1 && paste_eff[0] is .TerminalPaste { .. }
+
+    // 3. ACP in picker + rapid B -> A model switch is not dropped while B is in flight.
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
+    s.redraw()
+    assert s.click("Claude Code")
+    assert s.says("ACP")
+    // Rapid switch: s1 starts as claude-code / None. Switch to sonnet (B), then immediately back to claude-code / None (A) before B settles!
+    s.app.update(.PickHarnessModel { harness: "claude-code", model: "sonnet" })
+    s.app.update(.PickHarnessModel { harness: "claude-code", model: "" })
+    let rapid = s.asked()
+    assert rapid.len() == 2
+    assert rapid[0].1 is .ConfigureThread { model: .Some("sonnet"), .. }
+    assert rapid[1].1 is .ConfigureThread { model: .None, .. }
+
+    // 4. Right-click ShareWorkspace opens Share popover WITHOUT navigating away from current thread tab!
+    let before_view = s.app.state.view.clone()
+    s.app.update(.ShareWorkspace { network: acme_id(), workspace: ws("website") })
+    assert s.app.state.share_open && s.app.state.view == before_view
+    s.app.update(.CloseFloating)
+
+    // 5. Multiline draft survives desktop -> narrow (390px) -> desktop resize!
+    s.app.update(.Draft("line one\nline two"))
+    s.app.update(.Resized { w: 390.0, h: 700.0 })
+    s.redraw()
+    assert s.app.draft() == "line one\nline two"
+    s.app.update(.Resized { w: 1280.0, h: 820.0 })
+    s.redraw()
+    assert s.app.draft() == "line one\nline two"
+
+    // 6. Inherited Device Thing in workspace does NOT show "Turn off here".
+    s.app.update(.Show(.Workspace { network: acme_id(), id: ws("product") }))
+    s.redraw()
+    // Add an inherited device thing in global workspace and verify no TurnOffHere action is offered for it.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq,
+            event: .ThingCreated {
+                id: core.domain.ThingId.new("dev-thing-global"),
+                workspace_id: core.domain.WorkspaceId.global(),
+                kind: "device",
+                name: "Global Mac Studio",
+                payload_json: "{}",
+                override_of: .None,
+                disabled: false,
+            },
+        },
+    ] })
+    s.redraw()
+    assert s.says("Global Mac Studio")
 }

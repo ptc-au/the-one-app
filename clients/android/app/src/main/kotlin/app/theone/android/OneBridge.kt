@@ -16,6 +16,7 @@ internal object OneBridge {
         personExplicit: Boolean,
         device: ByteArray?,
         demo: Boolean,
+        isPhone: Boolean,
     ): Long
 
     @JvmStatic
@@ -31,6 +32,7 @@ internal object OneBridge {
         personExplicit: Boolean,
         device: String,
         demo: Boolean,
+        isPhone: Boolean,
     ): Long = nativeConfigure(
         dataDir.toByteArray(Charsets.UTF_8),
         serverUrl?.toByteArray(Charsets.UTF_8),
@@ -38,5 +40,6 @@ internal object OneBridge {
         personExplicit,
         device.toByteArray(Charsets.UTF_8),
         demo,
+        isPhone,
     )
 }

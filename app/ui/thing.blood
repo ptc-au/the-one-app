@@ -208,7 +208,8 @@ fn App.sync_thing_editor(mut app: App) {
         if !ed.confirm_archive {
             app.thing_drafts.insert(key, ed.clone())
         }
-        if app.state.view != (.Thing { network: ed.network.clone(), id: ed.thing_id.clone() }) {
+        let target = core.client.ActiveView.Thing { network: ed.network.clone(), id: ed.thing_id.clone() }
+        if app.state.view != target && app.split != .Some(target) {
             app.thing_editor = .None
         }
     }
@@ -223,10 +224,22 @@ fn App.sync_thing_editor(mut app: App) {
     }
 }
 
-fn App.start_thing_edit(mut app: App) {
-    let .Some((net, thing)) = app.open_page_thing() else { return }
+priv fn App.lookup_thing(app: App, network: core.client.NetworkId, id: core.domain.ThingId) -> Option<(view core.client.JoinedNetwork, core.domain.Thing)> {
+    let .Some(net) = app.state.network(network) else { return .None }
+    let .Some(thing) = net.snapshot().things.get_cloned(id) else { return .None }
+    if thing.archived { return .None }
+    .Some((net, thing))
+}
+
+fn App.start_thing_edit(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let (net_id, thing) = match app.lookup_thing(network, id) {
+        .Some((net, t)) => (net.id.clone(), t),
+        .None => return,
+    }
     if thing.kind == "device" { return }
-    let key = thing_draft_key(net.id, thing.id)
+    // Persist any other open Thing draft before switching the active editor to `(network, id)`.
+    app.store_active_editor()
+    let key = thing_draft_key(net_id, thing.id)
     if app.thing_drafts.get_cloned(key) is .Some(draft) {
         let ed = ThingEditor { confirm_archive: false, ..draft }
         if ed.kind == "document" || ed.kind == "instructions" {
@@ -239,7 +252,7 @@ fn App.start_thing_edit(mut app: App) {
     let body = doc_content_of(thing.payload_json)
     let mcp = mcp_payload_of(thing.payload_json)
     let ed = ThingEditor {
-        network: net.id.clone(),
+        network: net_id.clone(),
         thing_id: thing.id.clone(),
         kind: thing.kind.clone(),
         name: thing.name.clone(),
@@ -261,13 +274,13 @@ fn App.start_thing_edit(mut app: App) {
     app.thing_editor = .Some(ed)
 }
 
-fn App.cancel_thing_edit(mut app: App) {
-    if app.thing_editor.clone() is .Some(ed) {
-        let key = thing_draft_key(ed.network, ed.thing_id)
-        let _ = app.thing_drafts.remove(key)
-        let _ = app.thing_docs.remove(key)
+fn App.cancel_thing_edit(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    let _ = app.thing_drafts.remove(key)
+    let _ = app.thing_docs.remove(key)
+    if app.thing_editor is .Some(ed) && ed.network == network && ed.thing_id == id {
+        app.thing_editor = .None
     }
-    app.thing_editor = .None
 }
 
 fn App.update_thing_body_text(mut app: App, body: str) {
@@ -291,10 +304,14 @@ fn App.apply_thing_body_change(mut app: App, change: ui.EditorChange) {
     app.thing_editor = .Some(next)
 }
 
-fn App.save_thing_edit(mut app: App) {
-    let .Some(ed) = app.thing_editor.clone() else { return }
+fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    let ed_opt: Option<ThingEditor> = match app.thing_editor.clone() {
+        .Some(active) if active.network == network && active.thing_id == id => .Some(active),
+        _ => app.thing_drafts.get_cloned(key),
+    }
+    let .Some(ed) = ed_opt else { return }
     if ed.saving_req.is_some() { return }
-    let key = thing_draft_key(ed.network, ed.thing_id)
     let name = ed.name.trim().clone()
     if name.is_empty() {
         let next = ThingEditor { error: .Some("Name can't be empty"), ..ed }
@@ -438,11 +455,11 @@ fn App.clear_thing_drafts_for_network(mut app: App, network: core.client.Network
     if app.thing_editor is .Some(ed) && ed.network == network { app.thing_editor = .None }
 }
 
-fn App.toggle_open_thing_disabled(mut app: App) {
-    let .Some((net, thing)) = app.open_page_thing() else { return }
+fn App.toggle_thing_disabled(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
     if thing.kind == "device" { return }
-    let network = net.id.clone()
-    let _ = app.run(network, .UpdateThing {
+    let net_id = net.id.clone()
+    let _ = app.run(net_id, .UpdateThing {
         id: thing.id,
         name: thing.name,
         payload_json: thing.payload_json,
@@ -450,13 +467,17 @@ fn App.toggle_open_thing_disabled(mut app: App) {
     })
 }
 
-fn App.start_thing_archive(mut app: App) {
-    let .Some((net, thing)) = app.open_page_thing() else { return }
+fn App.start_thing_archive(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let (net_id, thing) = match app.lookup_thing(network, id) {
+        .Some((net, t)) => (net.id.clone(), t),
+        .None => return,
+    }
     if thing.kind == "device" { return }
+    app.store_active_editor()
     let ed = match app.thing_editor.clone() {
-        .Some(existing) => ThingEditor { confirm_archive: true, ..existing },
-        .None => ThingEditor {
-            network: net.id.clone(),
+        .Some(existing) if existing.network == net_id && existing.thing_id == thing.id => ThingEditor { confirm_archive: true, ..existing },
+        _ => ThingEditor {
+            network: net_id.clone(),
             thing_id: thing.id.clone(),
             kind: thing.kind.clone(),
             name: thing.name.clone(),
@@ -475,8 +496,8 @@ fn App.start_thing_archive(mut app: App) {
     app.thing_editor = .Some(ed)
 }
 
-fn App.cancel_thing_archive(mut app: App) {
-    if app.thing_editor.clone() is .Some(ed) {
+fn App.cancel_thing_archive(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.thing_id == id {
         let key = thing_draft_key(ed.network, ed.thing_id)
         if app.thing_drafts.get_cloned(key) is .Some(draft) {
             app.thing_editor = .Some(ThingEditor { confirm_archive: false, ..draft })
@@ -486,19 +507,21 @@ fn App.cancel_thing_archive(mut app: App) {
     }
 }
 
-fn App.confirm_thing_archive(mut app: App) {
-    let .Some((net, thing)) = app.open_page_thing() else { return }
+fn App.confirm_thing_archive(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
     if thing.kind == "device" { return }
-    let network = net.id.clone()
+    let net_id = net.id.clone()
     let thing_id = thing.id.clone()
-    let key = thing_draft_key(network, thing_id)
-    let _ = app.run(network, .ArchiveThing { id: thing_id })
+    let key = thing_draft_key(net_id, thing_id)
+    let _ = app.run(net_id, .ArchiveThing { id: thing_id })
     let _ = app.thing_drafts.remove(key)
     let _ = app.thing_docs.remove(key)
-    app.thing_editor = .None
+    if app.thing_editor is .Some(ed) && ed.network == network && ed.thing_id == id {
+        app.thing_editor = .None
+    }
 }
 
-/// Closes or navigates away from a Thing tab when that Thing is archived.
+/// Closes or navigates away from a Thing tab (or split pane) when that Thing is archived.
 fn App.handle_thing_archived(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
     let key = thing_draft_key(network, id)
     let _ = app.thing_drafts.remove(key)
@@ -507,6 +530,9 @@ fn App.handle_thing_archived(mut app: App, network: core.client.NetworkId, id: c
         app.thing_editor = .None
     }
     let page = core.client.ActiveView.Thing { network: network.clone(), id: id.clone() }
+    if app.split == .Some(page.clone()) {
+        app.close_split()
+    }
     let was_shown = app.state.view == page
     if app.nav.tabs.find_index({ one => one == page }) is .Some(i) {
         app.nav.tabs.retain { one => one != page }
@@ -592,7 +618,7 @@ priv fn draw_thing_header(
             }
             if thing.kind != "device" {
                 v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    draw_thing_actions(mut v, p, thing, editing, saving, confirming_archive)
+                    draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
                 }
             }
         } else {
@@ -609,7 +635,7 @@ priv fn draw_thing_header(
                 }
                 v.space()
                 if thing.kind != "device" {
-                    draw_thing_actions(mut v, p, thing, editing, saving, confirming_archive)
+                    draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
                 }
             }
         }
@@ -620,25 +646,26 @@ priv fn draw_thing_header(
 priv fn draw_thing_actions(
     mut v: ui.View<Msg>,
     p: Palette,
+    network: core.client.NetworkId,
     thing: core.domain.Thing,
     editing: bool,
     saving: bool,
     confirming_archive: bool,
 ) {
     if editing {
-        text_button(mut v, p, "cancel", "Cancel", .Ghost, .ThingCancel)
-        text_button(mut v, p, "save", if saving { "Saving..." } else { "Save" }, .Solid, .ThingSave)
+        text_button(mut v, p, "cancel", "Cancel", .Ghost, .ThingCancel { network: network.clone(), id: thing.id.clone() })
+        text_button(mut v, p, "save", if saving { "Saving..." } else { "Save" }, .Solid, .ThingSave { network: network.clone(), id: thing.id.clone() })
     } else if confirming_archive {
-        text_button(mut v, p, "keep", "Cancel", .Ghost, .ThingArchiveCancel)
+        text_button(mut v, p, "keep", "Cancel", .Ghost, .ThingArchiveCancel { network: network.clone(), id: thing.id.clone() })
         v.row("archive-ok", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            v.on_click(.ThingArchiveConfirm)
+            v.on_click(.ThingArchiveConfirm { network: network.clone(), id: thing.id.clone() })
             v.describe_label("Confirm archive ${thing.name}")
             say(mut v, "lbl", "Archive", TEXT_SM, MEDIUM, p.primary_foreground)
         }
     } else {
-        text_button(mut v, p, "edit", "Edit", .Outline, .ThingEdit)
-        text_button(mut v, p, "toggle", if thing.disabled { "Enable" } else { "Disable" }, .Ghost, .ThingToggleDisabled)
-        quiet_button(mut v, "archive", "Archive", TEXT_SM, p.muted_foreground, p.destructive, .ThingArchiveStart)
+        text_button(mut v, p, "edit", "Edit", .Outline, .ThingEdit { network: network.clone(), id: thing.id.clone() })
+        text_button(mut v, p, "toggle", if thing.disabled { "Enable" } else { "Disable" }, .Ghost, .ThingToggleDisabled { network: network.clone(), id: thing.id.clone() })
+        quiet_button(mut v, "archive", "Archive", TEXT_SM, p.muted_foreground, p.destructive, .ThingArchiveStart { network: network.clone(), id: thing.id.clone() })
     }
 }
 

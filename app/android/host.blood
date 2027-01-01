@@ -79,25 +79,30 @@ priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Clock, std.sys.Random
     let person_explicit = false
     let device = ""
     let demo = false
+    let is_phone = true
     with_hub_blocking(owner) { h =>
         server_url = h.server_url.clone()
         person = h.person.clone()
         person_explicit = h.person_explicit
         device = h.device.clone()
         demo = h.demo
+        is_phone = h.is_phone
     }
     let seed = make_id_seed()
+    let initial_vp: core.client.Viewport = if is_phone { .Phone } else { .Desktop }
     let model = if demo {
-        match try app.ui.sample_app(.Dark, .Phone) {
+        match try app.ui.sample_app(.Dark, initial_vp) {
             .Ok(sample) => {
                 sample.update(.Show(.Home))
                 sample
             },
-            .Err(_) => app.ui.App.new(.Dark, .Phone, seed),
+            .Err(_) => app.ui.App.new(.Dark, initial_vp, seed),
         }
     } else {
-        app.ui.App.new(.Dark, .Phone, seed)
+        app.ui.App.new(.Dark, initial_vp, seed)
     }
+    model.lock_phone = is_phone
+    model.bars = ui.Insets.zero()
     if server_url is .Some(url) && !url.is_empty() {
         model.default_server = .Some(url.clone())
         model.update(.Show(.JoinNetwork))
@@ -362,7 +367,7 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
             },
             .SaveTheme { mode } => send_cmd(host.owner, .SaveTheme(mode)),
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
-            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } => {},
+            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }
     }
     for id in changed {
@@ -438,6 +443,45 @@ priv fn sync_active_editor(mut host: AndroidHost, sync_value: bool) {
     }
 }
 
+priv fn apply_android_edges(mut host: AndroidHost, text: [u8]) -> bool {
+    if ui.android.Edges.decode(text) is .Some(edges) {
+        let combined = edges.combined()
+        host.state.nav_bottom = edges.navigation.bottom
+        let changed = host.surface.set_insets(combined)
+        // Bottom inset is applied ONCE on `android-ime-pad` (`host.state.bottom_inset`), never duplicated in `app.bars.bottom`.
+        let next_bars = ui.Insets { top: combined.top, left: combined.left, right: combined.right, bottom: 0.0 }
+        if host.state.app.bars != next_bars {
+            host.state.app.bars = next_bars
+            changed = true
+        }
+        if host.state.bottom_inset != combined.bottom {
+            host.state.bottom_inset = combined.bottom
+            changed = true
+        }
+        if changed { host.surface.inner.window.invalidate() }
+        return changed
+    }
+    false
+}
+
+priv fn apply_android_submit(mut host: AndroidHost, now_ns: u64) {
+    if apply_editor_submit(mut host.state.app) {
+        host.surface.inner.window.invalidate()
+    } else {
+        let enter = ui.engine.HostEvent {
+            kind: ui.engine.EV_KEY,
+            mods: 0u32,
+            a: ui.engine.HOST_KEY_ENTER,
+            b: 0i32,
+            t_ns: now_ns,
+        }
+        ui.android.route_with(mut host.surface.inner.window, mut host.state, enter, draw_android, on_android)
+    }
+    // Immediately bump the active editor revision so any late `EV_EDIT` arriving before the next frame tick
+    // is rejected as a conflict instead of resurrecting sent text.
+    sync_active_editor(mut host, true)
+}
+
 priv fn step_event(
     mut host: AndroidHost,
     handle: u64,
@@ -448,8 +492,14 @@ priv fn step_event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
+) -> u32 needs { ui.WindowHost, ui.AndroidViewHost, Bridge, std.sys.Clock } {
     load_assets_once(mut host, handle)
+    let wall = std.sys.Clock.wall()
+    let tz_min = match try std.sys.Clock.zone_offset(wall) {
+        .Ok(secs) => secs / 60i64,
+        .Err(_) => 0i64,
+    }
+    host.state.app.set_clock(wall.ns / 1_000_000i64, tz_min)
     let _ = drain_worker(mut host)
 
     host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
@@ -460,21 +510,7 @@ priv fn step_event(
             let _ = drain_worker(mut host)
         }
     } else if kind == ui.android.EV_EDGES {
-        if ui.android.Edges.decode(text) is .Some(edges) {
-            let combined = edges.combined()
-            host.state.nav_bottom = edges.navigation.bottom
-            let changed = host.surface.set_insets(combined)
-            let next_bars = ui.Insets { top: combined.top, left: combined.left, right: combined.right, bottom: combined.bottom }
-            if host.state.app.bars != next_bars {
-                host.state.app.bars = next_bars
-                changed = true
-            }
-            if host.state.bottom_inset != combined.bottom {
-                host.state.bottom_inset = combined.bottom
-                changed = true
-            }
-            if changed { host.surface.inner.window.invalidate() }
-        }
+        let _ = apply_android_edges(mut host, text)
     } else if kind == ui.android.EV_IME {
         // `a` is the animated keyboard height above navigation in 1/16 dp.
         let ime_dp = if a > 0i32 { a.to_f32() / 16.0 } else { 0.0 }
@@ -511,20 +547,9 @@ priv fn step_event(
             }
         }
     } else if kind == ui.android.EV_SUBMIT {
-        if apply_editor_submit(mut host.state.app) {
-            host.surface.inner.window.invalidate()
-        } else {
-            let enter = ui.engine.HostEvent {
-                kind: ui.engine.EV_KEY,
-                mods: 0u32,
-                a: ui.engine.HOST_KEY_ENTER,
-                b: 0i32,
-                t_ns: now_ns,
-            }
-            ui.android.route_with(mut host.surface.inner.window, mut host.state, enter, draw_android, on_android)
-        }
+        apply_android_submit(mut host, now_ns)
     } else if kind == ui.engine.EV_RESIZE {
-        apply_resize_width(mut host.state.app, a)
+        apply_resize(mut host.state.app, a, b)
         ui.android.route_with(mut host.surface.inner.window, mut host.state, ev, draw_android, on_android)
     } else if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
         if apply_back(mut host.state.app) {
@@ -542,8 +567,8 @@ priv fn step_event(
     ensure_network_workers(mut host)
     carry_out_effects(mut host)
 
-    if host.state.app.take_scroll_to_bottom(android_base_id(host.state)) is .Some(scroll_id) {
-        let _ = host.surface.inner.window.set_host_scroll(scroll_id, 1_000_000.0, .Settled, now_ns)
+    if host.state.app.take_scroll_request(android_base_id(host.state)) is .Some((scroll_id, force)) {
+        let _ = app.ui.apply_scroll_request(mut host.surface.inner.window, scroll_id, force, now_ns)
     }
 
     if kind == ui.engine.EV_TICK {

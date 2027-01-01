@@ -105,10 +105,11 @@ static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
         utf8(ownID(@"device")), utf8(argument(@"join") ?: @""),
     };
     BOOL personExplicit = argument(@"person") != nil;
+    BOOL isPhone = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
     uint64_t made[2] = {0, 0};
     uint64_t phone = one_ios_open(parts[0].bytes, parts[0].length, parts[1].bytes, parts[1].length,
                                   parts[2].bytes, parts[2].length, parts[3].bytes, parts[3].length, personExplicit,
-                                  parts[4].bytes, parts[4].length, parts[5].bytes, parts[5].length, made, 2);
+                                  parts[4].bytes, parts[4].length, parts[5].bytes, parts[5].length, isPhone, made, 2);
     if (!phone) return 0;
     uint64_t desk = made[0];
     NSThread *worker = [[NSThread alloc] initWithBlock:^{

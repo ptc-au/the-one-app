@@ -9,12 +9,12 @@ priv fn open(invite: str = "") -> (Phone, Desk) needs { std.os.Libc } fails { st
     open_phone(Start { fonts: "", person: "person-1", person_explicit: false, device: "ios-1", invite: invite.clone(), id_seed: "t" }, "")?
 }
 
-priv fn Phone.take(mut phone: Phone, kind: u32, mods: u32, a: i32, b: i32, text: str) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+priv fn Phone.take(mut phone: Phone, kind: u32, mods: u32, a: i32, b: i32, text: str) -> u32 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     phone.event(0, ui.engine.HostEvent { kind, mods, a, b, t_ns: phone.surface.window.now_ns + 50_000_000 }, text, true)
 }
 
 /// Sends an event about a place or a size as `BloodViewController` does: in sixteenths of a point.
-priv fn Phone.send(mut phone: Phone, kind: u32, x: f32, y: f32) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+priv fn Phone.send(mut phone: Phone, kind: u32, x: f32, y: f32) -> u32 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     phone.take(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
 }
 
@@ -31,7 +31,7 @@ priv fn Phone.find(phone: Phone, label: str) -> Option<ui.Rect> {
     .None
 }
 
-priv fn Phone.tap(mut phone: Phone, label: str) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+priv fn Phone.tap(mut phone: Phone, label: str) -> u32 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     let .Some(rect) = phone.find(label) else { return 0 }
     let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
     let _ = phone.send(ui.engine.EV_DOWN, x, y)
@@ -39,7 +39,7 @@ priv fn Phone.tap(mut phone: Phone, label: str) -> u32 needs { ui.WindowHost, st
 }
 
 /// A phone that shows the sample networks.
-priv fn sample(mut phone: Phone) needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } fails { core.domain.DomainError } {
+priv fn sample(mut phone: Phone) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { core.domain.DomainError } {
     let networks = app.ui.sample_app(.Dark, .Phone)?.state.networks.clone()
     let _ = phone.cached.send(Cached { networks: .Ok(networks) })
     let _ = phone.send(ui.engine.EV_RESIZE, W, H)
@@ -268,5 +268,30 @@ test "Slice 10C: iOS phone keeps Phone form factor in landscape rotation" {
         let _ = phone.send(ui.engine.EV_RESIZE, 844.0, 390.0)
         assert phone.model.lock_phone
         assert phone.model.state.viewport == .Phone
+        assert phone.model.now_ms > 0i64
+    }
+}
+
+test "Wave 3: iPad keyboard shrinking height below 600 never locks iPad to Phone layout" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (ipad, desk) = open_phone(Start {
+            fonts: "",
+            person: "person-1",
+            person_explicit: false,
+            device: "ipad-1",
+            invite: "",
+            id_seed: "t-ipad",
+            is_phone: false,
+        }, "")?
+        defer close_desk(move desk)
+        defer ipad.close()
+        let _ = ipad.send(ui.engine.EV_RESIZE, 1024.0, 768.0)
+        assert !ipad.model.lock_phone && ipad.model.state.viewport == .Desktop
+        // Simulate on-screen keyboard shrinking viewport height below 600pt on iPad.
+        let _ = ipad.send(ui.engine.EV_RESIZE, 1024.0, 380.0)
+        assert !ipad.model.lock_phone && ipad.model.state.viewport == .Desktop
+        // Dismiss keyboard -> still Desktop!
+        let _ = ipad.send(ui.engine.EV_RESIZE, 1024.0, 768.0)
+        assert !ipad.model.lock_phone && ipad.model.state.viewport == .Desktop
     }
 }

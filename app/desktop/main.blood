@@ -68,26 +68,75 @@ priv fn start(args: Args)
     }
 }
 
-/// Checks if `db_path` opens and migrates cleanly; if corrupt, renames it to `.corrupt` so startup rebuilds a clean cache.
+@derive(sql.Row)
+priv struct QuickCheckRow {
+    res: str,
+}
+
+/// Returns true ONLY when a SQLite error message indicates genuine database file corruption,
+/// never for transient lock (`Busy`), timeout, migration, or I/O errors.
+pub fn is_sqlite_corruption_error(msg: str) -> bool {
+    let lower = msg.lower()
+    lower.contains("malformed")
+        || lower.contains("not a database")
+        || lower.contains("corrupt")
+        || lower.contains("sqlite_corrupt")
+        || lower.contains("sqlite_notadb")
+}
+
+/// Checks if a non-empty file lacks the 16-byte SQLite 3 magic header (`"SQLite format 3\0"`).
+priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(db_path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if bytes.len() == 0u64 { return false }
+    let magic = std.bytes.of_str("SQLite format 3\u{0000}")
+    if bytes.len() < magic.len() { return true }
+    for i in 0..magic.len() {
+        if bytes[i] != magic[i] { return true }
+    }
+    false
+}
+
+/// Checks if `db_path` opens and migrates cleanly; ONLY on genuine SQLite corruption renames it
+/// to `networks.db.corrupt.<ts>` so startup rebuilds a clean cache. Never touches the DB or WAL on lock/busy/IO errors.
 pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let present = std.sys.Fs.exists(db_path) catch {
         std.sys.IoError { .. } => false,
     }
     if !present { return }
-    let bad: Option<str> = .None
-    probe_cache_db(db_path) catch {
-        core.client.CacheError.Sql(e) => { bad = .Some("$e") },
-        sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
-        | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
-        | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => { bad = .Some("corrupt sqlite cache") },
+    let corrupt_why: Option<str> = if has_invalid_sqlite_header(db_path) {
+        .Some("file is not a database")
+    } else {
+        let found: Option<str> = .None
+        probe_cache_db(db_path) catch {
+            BadStart { why } => {
+                if is_sqlite_corruption_error(why) { found = .Some(why) }
+            },
+            core.client.CacheError.Sql(e) => {
+                if e is .Internal | .Decode { found = .Some("corrupt sqlite cache ($e)") }
+            },
+            sql.Error.Internal | sql.Error.Decode => {
+                found = .Some("corrupt sqlite cache")
+            },
+            sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
+            | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
+            | sql.Error.Transaction | sql.Error.Usage => {
+                // Never treat Busy/lock/migration/generic errors as corruption.
+                found = .None
+            },
+        }
+        found
     }
-    if bad is .Some(why) {
-        std.sys.Fs.rename(db_path, "$db_path.corrupt") catch {
+    if corrupt_why is .Some(why) {
+        let ts = std.sys.Clock.wall().ns / 1_000_000_000i64
+        let backup = "$db_path.corrupt.$ts"
+        std.sys.Fs.rename(db_path, backup) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move corrupt cache: ${kind.message()}"),
         }
         remove_if_exists("$db_path-wal")
         remove_if_exists("$db_path-shm")
-        std.sys.Stdio.eprintln("one: moved corrupt cache $db_path ($why) to $db_path.corrupt and rebuilt a clean cache")
+        std.sys.Stdio.eprintln("one: moved corrupt cache $db_path ($why) to $backup and rebuilt a clean cache")
     }
 }
 
@@ -102,8 +151,12 @@ priv fn remove_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, core.client.CacheError } {
+priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { BadStart, sql.Error, core.client.CacheError } {
     provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
+        if rows.get_view(0) is .Some(r) && r.res.lower() != "ok" {
+            fail BadStart { why: "sqlite quick_check malformed: ${r.res}" }
+        }
         core.client.migrate_cache()?
         let _ = core.client.load_networks()?
     }

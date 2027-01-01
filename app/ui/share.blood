@@ -8,14 +8,21 @@ priv struct ShareLook { field_h: f32, size: f32, row_h: f32, gap: f32 }
 /// Who the open workspace is shared with: a popover on a desktop, and a sheet on a phone.
 priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
     if !app.state.share_open { return }
-    let .Some((net, id)) = app.open_workspace_or_thread() else { return }
+    let .Some((net, id)) = app.share_target() else { return }
     if app.state.viewport == .Phone {
         sheet(mut v, app, p, "Share ${core.client.workspace_name(net, id)}") { mut v =>
             share_body(mut v, app, p, net, id, ShareLook { field_h: 48.0, size: TEXT_BASE, row_h: 46.0, gap: 8.0 })
         }
         return
     }
-    let spot = Spot { x: v.vp().w - 352.0, y: std.num.max(title_height(app) + 8.0, v.vp().h - 420.0) }
+    let x = if app.has_active_split() {
+        let rail_w = effective_rail_w(app)
+        let main_right = rail_w + (v.vp().w - rail_w) * 0.5
+        std.num.max(rail_w + 8.0, main_right - 344.0)
+    } else {
+        v.vp().w - 352.0
+    }
+    let spot = Spot { x, y: std.num.max(title_height(app) + 8.0, v.vp().h - 420.0) }
     floating(mut v, p, spot, 336.0, ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 12.0 }) { mut v =>
         share_body(mut v, app, p, net, id, ShareLook { field_h: 36.0, size: TEXT_SM, row_h: 32.0, gap: 8.0 })
     }

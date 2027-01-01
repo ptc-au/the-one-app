@@ -109,6 +109,7 @@ class MainActivity : Activity() {
             persistedDevice
         }
         val demo = if (BuildConfig.DEBUG) launchIntent?.getBooleanExtra("demo", false) ?: false else false
+        val isPhone = resources.configuration.smallestScreenWidthDp < 600
 
         val nextOwner = OneBridge.configure(
             dataDir = filesDir.absolutePath,
@@ -117,6 +118,7 @@ class MainActivity : Activity() {
             personExplicit = personExplicit,
             device = device,
             demo = demo,
+            isPhone = isPhone,
         )
         ownerId = nextOwner
 

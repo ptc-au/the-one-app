@@ -6,11 +6,12 @@ pub fn can_go_back(model: app.ui.App) -> bool { model.can_go_back() }
 /// Applies Android Back navigation to `model`. Returns `true` when the event was handled.
 pub fn apply_back(mut model: app.ui.App) -> bool { model.back() }
 
-/// Converts a 1/16 dp wire resize width to logical dp and updates `model`'s viewport (`Phone` vs `Desktop`).
-pub fn apply_resize_width(mut model: app.ui.App, width_16th_dp: i32) {
+/// Converts 1/16 dp wire resize dimensions to logical dp and updates `model`'s viewport (`Phone` vs `Desktop`).
+pub fn apply_resize(mut model: app.ui.App, width_16th_dp: i32, height_16th_dp: i32 = 0i32) {
     if width_16th_dp <= 0i32 { return }
     let w = width_16th_dp.to_f32() / 16.0
-    model.update(.Resized { w })
+    let h = if height_16th_dp > 0i32 { height_16th_dp.to_f32() / 16.0 } else { 0.0 }
+    model.update(.Resized { w, h })
 }
 
 /// Merges restored cached networks into `model` without discarding them during an active join.

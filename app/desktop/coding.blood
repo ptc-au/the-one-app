@@ -494,7 +494,7 @@ priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.Cha
             .Err(_) => "",
         },
     }
-    let status_out = match run_git_capture_bytes(workdir, ["-c", "core.quotePath=false", "status", "--porcelain", "-z"]) {
+    let status_out = match run_git_capture_bytes(workdir, ["-c", "core.quotePath=false", "status", "--porcelain", "-z", "-uall"]) {
         .Ok(s) => s,
         .Err(e) => return (branch, false, .Err(git_err_message(e))),
     }
@@ -549,16 +549,64 @@ priv fn parse_u64_prefix(s: str) -> u64 {
     acc
 }
 
+/// Unescapes a git C-quoted path (e.g. `"b/say \"hi\".txt"` -> `b/say "hi".txt`) if wrapped in `"..."`.
+priv fn unquote_git_path(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() < 2 || !trimmed.starts_with("\"") || !trimmed.ends_with("\"") {
+        return trimmed.clone()
+    }
+    let inner = trimmed[1..trimmed.len() - 1]
+    let bytes = std.bytes.of_str(inner)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 92u8 && i + 1 < bytes.len() {
+            let next = bytes[i + 1]
+            if next == 34u8 { out.push(34u8); i += 2u64 } // \"
+            else if next == 92u8 { out.push(92u8); i += 2u64 } // \\
+            else if next == 116u8 { out.push(9u8); i += 2u64 } // \t
+            else if next == 110u8 { out.push(10u8); i += 2u64 } // \n
+            else if next == 114u8 { out.push(13u8); i += 2u64 } // \r
+            else if next >= 48u8 && next <= 55u8 && i + 3 < bytes.len()
+                && bytes[i + 2] >= 48u8 && bytes[i + 2] <= 55u8
+                && bytes[i + 3] >= 48u8 && bytes[i + 3] <= 55u8
+            {
+                let v = ((next - 48u8).to_u64() * 64u64) + ((bytes[i + 2] - 48u8).to_u64() * 8u64) + (bytes[i + 3] - 48u8).to_u64()
+                out.push((v & 255u64).to_u8())
+                i += 4u64
+            } else {
+                out.push(next)
+                i += 2u64
+            }
+        } else {
+            out.push(bytes[i])
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn strip_diff_prefix(raw: str, prefix: str) -> str {
+    let s = raw.clone()
+    if s.ends_with("\t") { s = s[0..s.len() - 1].clone() }
+    let unq = unquote_git_path(s)
+    if unq.starts_with(prefix) { unq[prefix.len()..unq.len()].clone() } else { unq }
+}
+
 priv fn parse_diff_git_fallback(raw: str) -> str {
     let rest = raw[11..raw.len()].clone()
+    if rest.contains(" \"b/") {
+        let parts = rest.split(" \"b/")
+        let tail = parts[parts.len() - 1]
+        return strip_diff_prefix("\"b/$tail", "b/")
+    }
     if rest.contains(" b/") {
         let parts = rest.split(" b/")
-        return parts[parts.len() - 1].clone()
+        return unquote_git_path(parts[parts.len() - 1])
     }
     let parts = raw.split(" ")
     if parts.len() >= 4 {
-        let b = parts[parts.len() - 1]
-        if b.starts_with("b/") { b[2..b.len()].clone() } else { b.clone() }
+        strip_diff_prefix(parts[parts.len() - 1], "b/")
     } else {
         ""
     }
@@ -633,13 +681,11 @@ priv fn parse_unified_diff(diff_text: str) -> Vec<app.ui.ChangedFile> {
             rem_old = 0
             rem_new = 0
             has_file = true
-        } else if has_file && raw.starts_with("--- a/") {
-            let p = raw[6..raw.len()].clone()
-            if p.ends_with("\t") { p = p[0..p.len() - 1].clone() }
+        } else if has_file && raw.starts_with("--- ") && raw != "--- /dev/null" {
+            let p = strip_diff_prefix(raw[4..raw.len()], "a/")
             if !p.is_empty() { cur_path = p }
-        } else if has_file && raw.starts_with("+++ b/") {
-            let p = raw[6..raw.len()].clone()
-            if p.ends_with("\t") { p = p[0..p.len() - 1].clone() }
+        } else if has_file && raw.starts_with("+++ ") && raw != "+++ /dev/null" {
+            let p = strip_diff_prefix(raw[4..raw.len()], "b/")
             if !p.is_empty() { cur_path = p }
         } else if raw.starts_with("@@ ") && has_file {
             if has_hunk {
@@ -727,6 +773,42 @@ priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
 
 priv const TERM_SNAP_MIN_NS: u64 = 16_000_000u64
 
+priv fn set_pty_nonblocking(p: pty.Pty) needs { std.os.Libc } {
+    if p.wait_handle().as_raw_fd() is .Some(fd) && fd >= 0i32 {
+        let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0i32) catch { std.os.Errno { .. } => return }
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => 0i32 }
+    }
+}
+
+priv fn enqueue_bytes(mut q: Vec<u8>, bytes: [u8]) {
+    for b in bytes { q.push(b) }
+}
+
+/// Flushes as many queued stdin bytes as the PTY accepts without blocking the stdout reader loop.
+priv fn flush_pty_writes(mut p: pty.Pty, mut q: Vec<u8>, mut off: u64) -> Result<(), str> needs { pty.PtySys, std.os.Libc } {
+    let rounds: u64 = 0u64
+    while off < q.len() && rounds < 8u64 {
+        rounds += 1u64
+        let end = std.num.min(q.len(), off + 4096u64)
+        let n = p.write_some(q[off..end]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break,
+            std.sys.IoError { kind, .. } => return .Err("Terminal write failed: ${kind.message()}"),
+        }
+        if n == 0u64 { break }
+        off += n
+    }
+    if off >= q.len() {
+        q.clear()
+        off = 0u64
+    } else if off >= 4096u64 {
+        let rest: Vec<u8> = []
+        for i in off..q.len() { rest.push(q[i]) }
+        q = move rest
+        off = 0u64
+    }
+    .Ok(())
+}
+
 priv fn run_terminal_worker(
     starts: std.sync.Channel<TermStart>,
     out: std.sync.Sink<CodingEvent>,
@@ -751,6 +833,7 @@ priv fn run_terminal_worker(
         return
     } }
     defer { let _ = p.kill_and_close() }
+    set_pty_nonblocking(p)
     let term = vt.Terminal.new(rows.to_u64(), cols.to_u64())
     let _ = out.send(.TermSnap {
         network: network.clone(),
@@ -761,6 +844,8 @@ priv fn run_terminal_worker(
     app.links.Wake.wake()
 
     let buf = std.bytes.Bytes.with_capacity(4096u64)
+    let out_q: Vec<u8> = []
+    let out_off: u64 = 0u64
     let replies: Vec<vt.Event> = []
     let keep_going = true
     let dirty = false
@@ -770,20 +855,7 @@ priv fn run_terminal_worker(
         let _ = cmds.drain(mut pending)
         for cmd in pending {
             match cmd {
-                .Input(data) => {
-                    p.write_all(std.bytes.of_str(data).view_of()) catch {
-                        std.sys.IoError { kind, .. } => {
-                            let _ = out.send(.TermError {
-                                network: network.clone(),
-                                workspace: workspace.clone(),
-                                term_id,
-                                why: "Terminal write failed: ${kind.message()}",
-                            })
-                            app.links.Wake.wake()
-                            keep_going = false
-                        },
-                    }
-                },
+                .Input(data) => enqueue_bytes(mut out_q, std.bytes.of_str(data).view_of()),
                 .Resize { rows: r, cols: c } => {
                     p.resize(pty.WinSize.new(r, c)) catch {
                         std.sys.IoError { kind, .. } => {
@@ -809,8 +881,22 @@ priv fn run_terminal_worker(
             }
         }
         if !keep_going { break }
+        if out_off < out_q.len() {
+            if flush_pty_writes(mut p, mut out_q, mut out_off) is .Err(why) {
+                let _ = out.send(.TermError {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    term_id,
+                    why,
+                })
+                app.links.Wake.wake()
+                keep_going = false
+            }
+        }
+        if !keep_going { break }
         buf.clear()
-        let n = p.read_within(mut buf, std.time.millis(30)) catch {
+        let wait_ms = if out_off < out_q.len() { 2i64 } else { 30i64 }
+        let n = p.read_within(mut buf, std.time.millis(wait_ms)) catch {
             std.sys.IoError { .. } => 0u64,
         }
         if n > 0u64 {
@@ -819,9 +905,7 @@ priv fn run_terminal_worker(
             term.drain_events(mut replies)
             for ev in replies {
                 if ev is .Reply(reply_bytes) {
-                    p.write_all(reply_bytes.view_of()) catch {
-                        std.sys.IoError { .. } => { keep_going = false },
-                    }
+                    enqueue_bytes(mut out_q, reply_bytes.view_of())
                 }
             }
             dirty = true

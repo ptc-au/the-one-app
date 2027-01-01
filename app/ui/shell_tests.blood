@@ -115,10 +115,10 @@ test "Thing views and editors submit UpdateThing and ArchiveThing for Document, 
     s.app.update(.Open(thing_page("roadmap")))
     s.redraw()
     assert s.says("Roadmap") && s.says("Spring release goals")
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("roadmap") })
     s.app.update(.ThingName("Q2 Roadmap"))
     s.app.update(.ThingBody("## Updated\n\nShip Slice 10B."))
-    s.app.update(.ThingSave)
+    s.app.update(.ThingSave { network: acme_id(), id: core.domain.ThingId.new("roadmap") })
     let saved = s.serve()?
     assert saved.len() == 1 && saved[0] is .UpdateThing { name: "Q2 Roadmap", .. }
     assert s.app.thing_editor.is_none()
@@ -127,9 +127,9 @@ test "Thing views and editors submit UpdateThing and ArchiveThing for Document, 
     s.app.update(.Open(thing_page("github-mcp")))
     s.redraw()
     assert s.says("GitHub MCP") && s.says("https://mcp.acme.example/github")
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("github-mcp") })
     s.app.update(.ThingMcpUrl("https://mcp.acme.example/v2"))
-    s.app.update(.ThingSave)
+    s.app.update(.ThingSave { network: acme_id(), id: core.domain.ThingId.new("github-mcp") })
     let mcp_saved = s.serve()?
     assert mcp_saved.len() == 1 && mcp_saved[0] is .UpdateThing { payload_json, .. } && payload_json.contains("https://mcp.acme.example/v2")
 
@@ -383,7 +383,7 @@ test "an open thread changes its agent and device on the server, and the next th
     defer s.scene.close()
     s.app.update(.Show(thread_page("s3")))
     s.redraw()
-    assert s.click("Big Pickle") && s.click("GPT-6.3-Astra")
+    assert s.click("OpenCode") && s.click("GPT-6.3-Astra")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
         thread_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("gpt-6.3-astra"),
     }]
@@ -571,7 +571,7 @@ test "Document and Agents Instructions editors support multi-line editing, draft
     }] })
 
     s.app.update(.Open(thing_page("notes-doc")))
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("notes-doc") })
     s.redraw()
     // Edit multi-line text via the multi-line SharedDocument editor and verify Enter inserts a newline.
     let body_id = s.app.thing_field_id(.Body)
@@ -589,7 +589,7 @@ test "Document and Agents Instructions editors support multi-line editing, draft
 
     // Save -> stays open until CommandOk; CommandErr keeps draft open with error!
     s.app.update(.ThingBody("First line\nSecond line"))
-    s.app.update(.ThingSave)
+    s.app.update(.ThingSave { network: acme_id(), id: core.domain.ThingId.new("notes-doc") })
     let save_eff = s.app.take_effects()
     let req_id = ""
     let saved_payload = ""
@@ -610,7 +610,7 @@ test "Document and Agents Instructions editors support multi-line editing, draft
     assert s.app.thing_editor is .Some(ed) && ed.saving_req.is_none() && ed.error == .Some("Read-only workspace") && ed.body == "First line\nSecond line"
 
     // Retry save and confirm with CommandOk -> closes cleanly
-    s.app.update(.ThingSave)
+    s.app.update(.ThingSave { network: acme_id(), id: core.domain.ThingId.new("notes-doc") })
     let _ = s.serve()?
     assert s.app.thing_editor.is_none()
 }
@@ -633,11 +633,11 @@ test "MCP Server save preserves unknown JSON keys and args with spaces" {
     }] })
 
     s.app.update(.Open(thing_page("local-mcp")))
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("local-mcp") })
     assert s.app.thing_editor is .Some(ed) && ed.mcp_args == "[\"-y\",\"my server dir\"]"
     // Also test newline-separated args with spaces
     s.app.update(.ThingMcpArgs("--root\n/Users/Ada/My Folder"))
-    s.app.update(.ThingSave)
+    s.app.update(.ThingSave { network: acme_id(), id: core.domain.ThingId.new("local-mcp") })
     let cmds = s.serve()?
     assert cmds.len() == 1
     assert cmds[0] is .UpdateThing { payload_json, .. }
@@ -651,7 +651,7 @@ test "focus.blood routes every Thing field to its exact target field" {
     defer s.scene.close()
     // 1. Document: Name and Body
     s.app.update(.Open(thing_page("roadmap")))
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("roadmap") })
     let name_id = s.app.thing_field_id(.Name)
     let body_id = s.app.thing_field_id(.Body)
     s.app.type_field("New Doc Title", name_id)
@@ -662,7 +662,7 @@ test "focus.blood routes every Thing field to its exact target field" {
 
     // 2. MCP Server: Name, URL, Command, Args, Headers
     s.app.update(.Open(thing_page("github-mcp")))
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("github-mcp") })
     let url_id = s.app.thing_field_id(.McpUrl)
     let cmd_id = s.app.thing_field_id(.McpCommand)
     let args_id = s.app.thing_field_id(.McpArgs)
@@ -691,7 +691,7 @@ test "focus.blood routes every Thing field to its exact target field" {
         },
     }] })
     s.app.update(.Open(thing_page("custom-thing")))
-    s.app.update(.ThingEdit)
+    s.app.update(.ThingEdit { network: acme_id(), id: core.domain.ThingId.new("custom-thing") })
     let raw_id = s.app.thing_field_id(.RawJson)
     s.app.type_field("{\"k\":2}", raw_id)
     assert s.app.field_text(raw_id) == "{\"k\":2}"
@@ -789,7 +789,7 @@ test "Phone Back in Settings returns to index first, shortcuts open coding tabs,
     // 4. Archiving a Thing closes its tab instead of leaving "Not available"
     s.app.update(.Open(thing_page("roadmap")))
     assert s.app.state.view == thing_page("roadmap")
-    s.app.update(.ThingArchiveConfirm)
+    s.app.update(.ThingArchiveConfirm { network: acme_id(), id: core.domain.ThingId.new("roadmap") })
     let _ = s.serve()?
     assert s.app.state.view != thing_page("roadmap")
     for tab in s.app.nav.tabs { assert tab != thing_page("roadmap") }

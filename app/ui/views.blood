@@ -1,7 +1,7 @@
 namespace app.ui
 
 fn App.has_active_split(app: App) -> bool {
-    if app.state.viewport == .Phone || app.special_page != .None || app.win_w < 840.0 { return false }
+    if app.state.viewport == .Phone || app.special_page != .None || app.win_w < SPLIT_MIN_W { return false }
     if app.split is .Some(side) { app.exists(side) } else { false }
 }
 
@@ -63,12 +63,16 @@ priv fn draw_split_panes(mut v: ui.View<Msg>, app: App, p: Palette, side_page: c
     let side_name = page_name(app, side_page)
     v.row("panes", ui.Box { h: .Fill }) { mut v =>
         v.col("main", ui.Box { h: .Fill }) { mut v =>
-            if app.split_focused { v.on_click(.FocusSplit(false)) }
+            if app.split_focused || (app.terminal_focused && !(app.state.view is .Tool { tool: .Terminal, .. })) {
+                v.on_click(.FocusSplit(false))
+            }
             draw_page(mut v, app, p)
         }
         upright(mut v, "split-sep", 1.0, p.border)
         v.col("side", ui.Box { h: .Fill }) { mut v =>
-            if !app.split_focused { v.on_click(.FocusSplit(true)) }
+            if !app.split_focused || (app.terminal_focused && !(side_page is .Tool { tool: .Terminal, .. })) {
+                v.on_click(.FocusSplit(true))
+            }
             let bar_bg = if app.split_focused { p.sidebar } else { p.background }
             v.row("side-bar", ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(bar_bg) }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 page_mark(mut v, app, side_page, if app.split_focused { p.foreground } else { p.muted_foreground })
@@ -278,7 +282,6 @@ priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
             say_within(mut v, "page", last, room, TEXT_BASE, SEMIBOLD, p.foreground)
         }
         v.space()
-        if app.special_page == .None && app.open_workspace_or_thread().is_some() { share_button(mut v, app, p) }
         let person = person_name(app)
         v.row("person", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
             if first_letter(person) is .Some(c) {

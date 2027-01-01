@@ -1,8 +1,8 @@
 namespace app.ui
 
-priv fn prompt_card(mut v: ui.View<Msg>, p: Palette, key: str, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+priv fn prompt_card(mut v: ui.View<Msg>, p: Palette, key: str, gap: f32, pad_pt: f32, body: |mut ui.View<Msg>| -> ()) {
     let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
-    v.col(key, ui.Box { gap, style, pad: ui.Insets.all(16.0) }) { mut v => body(mut v) }
+    v.col(key, ui.Box { gap, style, pad: ui.Insets.all(pad_pt) }) { mut v => body(mut v) }
 }
 
 /// Whether the answers give or refuse leave to do something.
@@ -17,7 +17,15 @@ priv fn allows_always(option: str) -> bool { allows(option) && std.text.lower(op
 
 priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: f32) {
     let approval = is_approval(q.options)
-    prompt_card(mut v, p, "question", 12.0) { mut v =>
+    // On short viewports (landscape phones or phones with an open keyboard), keep the question card compact
+    // so the composer input below it remains visible.
+    let compact = v.vp().h > 0.0 && v.vp().h <= 380.0
+    let gap: f32 = if compact { 6.0 } else { 12.0 }
+    let pad_pt: f32 = if compact { 10.0 } else { 16.0 }
+    let detail_max_h: f32 = if compact { 56.0 } else { 160.0 }
+    let opts_max_h: f32 = if compact { 68.0 } else { 180.0 }
+    let approval_max_h: f32 = if compact { 68.0 } else { 150.0 }
+    prompt_card(mut v, p, "question", gap, pad_pt) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
             say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
@@ -26,20 +34,20 @@ priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: 
         }
         // An agent puts what it asks on the first line, and the command under it.
         let end = q.prompt.find("\n") ?? q.prompt.len()
-        v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, TEXT_BASE, SEMIBOLD, p.foreground))
+        v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, if compact { TEXT_SM } else { TEXT_BASE }, SEMIBOLD, p.foreground))
         let rest = q.prompt[end..q.prompt.len()].trim().clone()
         if !rest.is_empty() {
-            v.scroll("detail-scroll", ui.Box { max_h: 160.0, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+            v.scroll("detail-scroll", ui.Box { max_h: detail_max_h, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
                 v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
             }
         }
-        if approval { approval_buttons(mut v, p, q.options, room) } else { answer_rows(mut v, p, q.options) }
+        if approval { approval_buttons(mut v, p, q.options, room, approval_max_h) } else { answer_rows(mut v, p, q.options, opts_max_h) }
     }
 }
 
-priv fn answer_rows(mut v: ui.View<Msg>, p: Palette, options: [str]) {
+priv fn answer_rows(mut v: ui.View<Msg>, p: Palette, options: [str], max_h: f32) {
     if options.len() == 0 { return }
-    v.scroll("answers-scroll", ui.Box { max_h: 180.0 }) { mut v =>
+    v.scroll("answers-scroll", ui.Box { max_h }) { mut v =>
         v.col("answers", ui.Box {}) { mut v =>
             for i in 0..options.len() {
                 v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
@@ -54,7 +62,7 @@ priv fn answer_rows(mut v: ui.View<Msg>, p: Palette, options: [str]) {
 }
 
 /// The plain yes comes last and stands out, and a yes for good comes first and doesn't.
-priv fn approval_buttons(mut v: ui.View<Msg>, p: Palette, options: [str], room: f32) {
+priv fn approval_buttons(mut v: ui.View<Msg>, p: Palette, options: [str], room: f32, max_h: f32) {
     let order = [o.clone() for o in options if allows_always(o)]
     let wide: f32 = 0.0
     for o in options {
@@ -64,7 +72,7 @@ priv fn approval_buttons(mut v: ui.View<Msg>, p: Palette, options: [str], room: 
     for o in options { if allows(o) && !allows_always(o) { order.push(o.clone()) } }
     let stacked = wide > room - 32.0
     if stacked {
-        v.scroll("approvals-scroll", ui.Box { max_h: 150.0 }) { mut v =>
+        v.scroll("approvals-scroll", ui.Box { max_h }) { mut v =>
             v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
         }
     } else {

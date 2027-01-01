@@ -29,6 +29,7 @@ pub fn one_android_configure(
     person_explicit: bool,
     device: [u8],
     demo: bool,
+    is_phone: bool,
 ) -> u64 {
     let url_str = std.text.from_utf8_lossy(server_url)
     let cmds_rx = std.sync.Channel.unbounded<NetCmd>()
@@ -43,6 +44,7 @@ pub fn one_android_configure(
         person_explicit,
         device: std.text.from_utf8_lossy(device),
         demo,
+        is_phone,
         cmds_sink: move cmds_sink,
         cmds_rx: .Some(move cmds_rx),
         said_rx: move said_rx,
@@ -136,7 +138,7 @@ pub fn blood_android_event(
     text: [u8],
 ) -> u32 {
     let .Some(host) = std.hot.try_box_take<AndroidHost>(handle) else { return 0u32 }
-    let reply = provide { Bridge, ui.WindowHost, ui.AndroidViewHost } {
+    let reply = provide { Bridge, std.sys.Host, ui.WindowHost, ui.AndroidViewHost } {
         step_event(mut host, handle, kind, mods, a, b, now_ns, reduce_motion, text)
     }
     let _ = std.hot.try_box_put<AndroidHost>(handle, move host)

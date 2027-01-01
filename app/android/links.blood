@@ -74,6 +74,7 @@ priv linear struct NetHub {
     person_explicit: bool,
     device: str,
     demo: bool,
+    is_phone: bool,
     cmds_sink: std.sync.Sink<NetCmd>,
     cmds_rx: Option<std.sync.Channel<NetCmd>>,
     said_rx: std.sync.Channel<Said>,

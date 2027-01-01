@@ -10,6 +10,8 @@ priv struct Start {
     /// A link to join at once, or empty.
     invite: str,
     id_seed: str,
+    /// True on iPhone (`UIUserInterfaceIdiomPhone`), false on iPad so transient keyboard resizes never lock iPad to Phone layout.
+    is_phone: bool = true,
 }
 
 /// The app's window. It lives on the main thread, and its `Desk` on another.
@@ -31,7 +33,9 @@ priv linear struct Phone {
 /// A new window, and the work that goes to another thread.
 priv fn open_phone(move start: Start, data: str, ca_path: str = "") -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
     let (bell, rope) = app.links.new_bell()?
-    let model = app.ui.App.new(.Dark, .Phone, start.id_seed)
+    let initial_vp: core.client.Viewport = if start.is_phone { .Phone } else { .Desktop }
+    let model = app.ui.App.new(.Dark, initial_vp, start.id_seed)
+    model.lock_phone = start.is_phone
     // `BloodViewController` keeps its surface inside the safe area, and paints the rest in the page's color.
     model.bars = ui.Insets { top: 0.0, bottom: 0.0 }
     if !start.invite.is_empty() {
@@ -71,19 +75,25 @@ pub fn Phone.close(move phone: Phone) needs { std.os.Libc } {
 priv const EDITOR_BYTES: u32 = 65_536
 
 /// Takes one event from `BloodViewController`, draws, and says what the window wants next.
-pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text: [u8], still: bool) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text: [u8], still: bool) -> u32 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     phone.surface.window.prefer(if still { .Reduced } else { .Full })
     if !phone.dressed {
         phone.dressed = true
         phone.dress(handle)
     }
+    let wall = std.sys.Clock.wall()
+    let tz_min = match try std.sys.Clock.zone_offset(wall) {
+        .Ok(secs) => secs / 60i64,
+        .Err(_) => 0i64,
+    }
+    phone.model.set_clock(wall.ns / 1_000_000i64, tz_min)
     phone.listen()
     phone.route(ev, text)
     phone.carry_out()
     // Every event, as the keyboard's copy of a field's text follows the frame.
     let waiting = phone.waiting
-    if phone.model.take_scroll_to_bottom() is .Some(scroll_id) {
-        let _ = phone.surface.window.set_host_scroll(scroll_id, 1_000_000.0, .Settled, 0u64)
+    if phone.model.take_scroll_request() is .Some((scroll_id, force)) {
+        let _ = app.ui.apply_scroll_request(mut phone.surface.window, scroll_id, force, ev.t_ns)
     }
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
     phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
@@ -151,9 +161,6 @@ priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
             if ev.kind == ui.engine.EV_RESIZE {
                 let w = ev.a.to_f32() / 16.0
                 let h = ev.b.to_f32() / 16.0
-                if h > 0.0 && std.num.min(w, h) < app.ui.PHONE_W {
-                    phone.model.lock_phone = true
-                }
                 phone.model.update(.Resized { w, h })
                 phone.surface.window.invalidate()
             }
@@ -240,7 +247,7 @@ priv fn Phone.carry_out(mut phone: Phone) {
             },
             .SaveTheme { mode } => phone.ask(.SaveTheme(mode)),
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
-            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } => {},
+            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }
     }
     for id in changed {

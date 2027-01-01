@@ -71,7 +71,7 @@ priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
             section(mut v, p, if here { "Things" } else { "From ${group.from_name}" })
             for n in 0..group.things.len() {
                 let thing = group.things[n]
-                let action: Option<(str, Msg)> = if here { .None } else { .Some(("Turn off here", Msg.TurnOffHere(thing.id.clone()))) }
+                let action: Option<(str, Msg)> = if here || thing.kind == "device" { .None } else { .Some(("Turn off here", Msg.TurnOffHere(thing.id.clone()))) }
                 thing_row(mut v, app, p, net, n, thing, action)
             }
         }

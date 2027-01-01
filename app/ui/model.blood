@@ -2,6 +2,11 @@ namespace app.ui
 
 /// Below this width the window is laid out as a phone.
 pub const PHONE_W: f32 = 600.0
+/// Minimum desktop window width for side-by-side split panes.
+pub const SPLIT_MIN_W: f32 = 840.0
+
+@derive(Copy, Eq, Show)
+pub enum ScrollRequest { None, Force, IfNearBottom }
 
 @derive(Copy, Eq, Show)
 pub enum Picker { Harness, Device, Network, New, Add }
@@ -95,9 +100,9 @@ pub enum Msg {
     SettingsToggleThing { network: core.client.NetworkId, id: core.domain.ThingId },
     SettingsShortcutsQuery(str),
 
-    ThingEdit,
-    ThingCancel,
-    ThingSave,
+    ThingEdit { network: core.client.NetworkId, id: core.domain.ThingId },
+    ThingCancel { network: core.client.NetworkId, id: core.domain.ThingId },
+    ThingSave { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingName(str),
     ThingBody(str),
     ThingBodyEdit(ui.EditorChange),
@@ -106,21 +111,23 @@ pub enum Msg {
     ThingMcpArgs(str),
     ThingMcpHeaders(str),
     ThingRawJson(str),
-    ThingToggleDisabled,
-    ThingArchiveStart,
-    ThingArchiveConfirm,
-    ThingArchiveCancel,
+    ThingToggleDisabled { network: core.client.NetworkId, id: core.domain.ThingId },
+    ThingArchiveStart { network: core.client.NetworkId, id: core.domain.ThingId },
+    ThingArchiveConfirm { network: core.client.NetworkId, id: core.domain.ThingId },
+    ThingArchiveCancel { network: core.client.NetworkId, id: core.domain.ThingId },
 
     FilesRefresh,
     FilesToggleDir(str),
     FilesOpen(str),
     ChangesRefresh,
     ChangesSelect(str),
-    TermFocus,
-    TermRestart,
-    TermInput(str),
-    TermKey { key: ui.KeyIn, mods: ui.Mods },
-    TermResize { rows: u16, cols: u16 },
+    TermFocus(WorkspaceKey),
+    TermRestart(WorkspaceKey),
+    TermInput { key: WorkspaceKey, data: str },
+    TermKey { key: WorkspaceKey, key_in: ui.KeyIn, mods: ui.Mods },
+    TermResize { key: WorkspaceKey, rows: u16, cols: u16 },
+    TermPaste(WorkspaceKey),
+    ClearTerminalFocus,
 
     Draft(str),
     DraftEdit(ui.EditorChange),
@@ -188,6 +195,8 @@ pub enum Effect {
     TerminalResize { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: close the workspace's PTY.
     TerminalClose { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64 },
+    /// Desktop-only: read the system clipboard and paste its text into the workspace's PTY.
+    TerminalPaste { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64 },
 }
 
 /// Text on its way to a thread, kept until the server has it.
@@ -216,6 +225,8 @@ pub struct ShareForm {
     /// The role that the next person or group gets.
     pub role: core.domain.Role,
     pub editing: Option<core.domain.GrantSubject>,
+    /// Explicit target workspace when opened from a sidebar context menu without navigating away.
+    pub target: Option<(core.client.NetworkId, core.domain.WorkspaceId)> = .None,
 }
 
 /// One plugin slot of one network, with the state the app keeps for it and what the plugin last drew. The plugin
@@ -264,7 +275,10 @@ pub struct App {
     pub coding: CodingState,
     /// True on desktop shells that have a local workspace checkout and PTY.
     pub local_coding: bool,
+    /// True on macOS so `Cmd` is kept for app shortcuts/paste and never mapped to terminal `Ctrl`.
+    pub is_macos: bool,
     pub terminal_focused: bool,
+    pub focused_term: Option<WorkspaceKey>,
     pub lock_phone: bool,
     pub now_ms: i64,
     pub tz_offset_min: i64,
@@ -272,10 +286,11 @@ pub struct App {
     pub win_h: f32,
     priv mention: MentionList,
     priv focus: Option<Focus>,
-    priv scroll_bottom: bool,
+    priv scroll_bottom: ScrollRequest,
     priv retrying: Vec<Waiting>,
     priv answering: Vec<Waiting>,
     priv cancelling: Vec<Waiting>,
+    priv configuring: Vec<Waiting>,
     /// The server that a link without one is for.
     pub default_server: Option<str>,
     priv spot: Spot,
@@ -319,7 +334,9 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         thing_docs: Map.new(),
         coding: CodingState.new(),
         local_coding: false,
+        is_macos: false,
         terminal_focused: false,
+        focused_term: .None,
         lock_phone: false,
         now_ms: 0i64,
         tz_offset_min: 0i64,
@@ -327,10 +344,11 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         win_h: if viewport == .Phone { 844.0 } else { 820.0 },
         mention: MentionList { at: 0, hidden: false },
         focus: .None,
-        scroll_bottom: false,
+        scroll_bottom: .None,
         retrying: [],
         answering: [],
         cancelling: [],
+        configuring: [],
         default_server: .None,
         spot: Spot { x: 0.0, y: 0.0 },
         pressed_ns: 0,
@@ -476,7 +494,9 @@ pub fn App.restore(mut app: App, move networks: Vec<core.client.JoinedNetwork>) 
 pub fn App.connected(mut app: App, network: core.client.NetworkId) -> Option<core.wire.ClientMsg> {
     let .Some(i) = app.state.index_of(network) else { return .None }
     if app.state.view.network() == .Some(network.clone()) { app.tell_presence() }
-    .Some(app.state.networks[i].opened())
+    let first = app.state.networks[i].opened()
+    if app.special_page == .Inbox { app.fetch_inbox_messages_for(network) }
+    .Some(first)
 }
 
 /// The network's server stopped answering. What the app knows of it stays readable.
@@ -486,6 +506,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.retrying.retain { one => one.network != network }
     app.answering.retain { one => one.network != network }
     app.cancelling.retain { one => one.network != network }
+    app.configuring.retain { one => one.network != network }
     app.form_lost(network)
     app.thing_save_lost(network, why)
     let k = app.sent.len()
@@ -563,7 +584,7 @@ pub fn App.fetched(mut app: App, network: core.client.NetworkId, thread: core.do
     app.state.networks[i].set_messages(thread, messages)
     app.effects.push(.SaveLog { network: network.clone(), thread: thread.clone() })
     if app.state.view == (.Thread { network: network.clone(), id: thread.clone() }) {
-        app.scroll_bottom = true
+        app.scroll_bottom = .Force
     }
 }
 
@@ -582,18 +603,24 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.retrying.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.answering.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.cancelling.retain { one => one.network != network || !one.req_ids.contains(req_id) }
+            app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
         },
         .CommandOk { req_id, events } => {
+            app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
             for item in events {
                 if item.event is .MessageAppended { id, thread_id, .. } {
-                    if app.sent_message(network, id) is .Some(k) { app.settle(k) }
-                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) { app.scroll_bottom = true }
+                    let was_sent = app.sent_message(network, id)
+                    if was_sent is .Some(k) { app.settle(k) }
+                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) {
+                        if was_sent.is_some() { app.scroll_bottom = .Force }
+                        else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                    }
                 }
                 if item.event is .ThreadStatusChanged { thread_id, .. } {
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
@@ -608,13 +635,20 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
             for item in events {
                 if item.event is .MessageAppended { id, thread_id, .. } {
-                    if app.sent_message(network, id) is .Some(k) { app.settle(k) }
-                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) { app.scroll_bottom = true }
+                    let was_sent = app.sent_message(network, id)
+                    if was_sent is .Some(k) { app.settle(k) }
+                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) {
+                        if was_sent.is_some() { app.scroll_bottom = .Force }
+                        else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                    }
                 }
                 if item.event is .ThreadStatusChanged { thread_id, .. } {
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
+                }
+                if item.event is .ThreadConfigured { thread_id, .. } {
+                    app.configuring.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
                 if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
@@ -625,6 +659,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.retrying.retain { one => one.network != network }
             app.answering.retain { one => one.network != network }
             app.cancelling.retain { one => one.network != network }
+            app.configuring.retain { one => one.network != network }
         },
         .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
@@ -641,6 +676,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         app.go(page)
     } else if app.state.view is .Thread { network: open, id } && open == network && app.state.networks[i].needs_messages(id) {
         app.effects.push(.FetchMessages { network: network.clone(), thread: id.clone() })
+    }
+    if app.special_page == .Inbox && msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
+        app.fetch_inbox_messages_for(network)
     }
     action
 }
@@ -681,12 +719,13 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ShowInbox => {
             app.close_floating()
-            app.terminal_focused = false
+            app.clear_terminal_focus()
             app.special_page = if app.special_page == .Inbox { .None } else { .Inbox }
+            if app.special_page == .Inbox { app.fetch_inbox_messages() }
         },
         .ShowArchive => {
             app.close_floating()
-            app.terminal_focused = false
+            app.clear_terminal_focus()
             app.special_page = if app.special_page == .Archive { .None } else { .Archive }
         },
         .RestoreWorkspace { network, id } => {
@@ -703,7 +742,14 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .CloseSplit => app.close_split(),
         .FocusSplit(on) => {
             app.split_focused = on
-            app.terminal_focused = if on { app.split is .Some(.Tool { tool: .Terminal, .. }) } else { app.state.view is .Tool { tool: .Terminal, .. } }
+            let active_page: Option<core.client.ActiveView> = if on { app.split.clone() } else { .Some(app.state.view.clone()) }
+            match active_page {
+                .Some(.Tool { network, workspace, tool: .Terminal, .. }) => {
+                    app.terminal_focused = true
+                    app.focused_term = .Some(WorkspaceKey { network, workspace })
+                },
+                _ => app.clear_terminal_focus(),
+            }
         },
         .ContextMenu { target, at } => {
             app.close_floating()
@@ -738,8 +784,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ShareWorkspace { network, workspace } => {
             app.close_floating()
-            app.go(.Workspace { network, id: workspace })
-            app.share = ShareForm { text: "", role: .Editor, editing: .None }
+            app.share = ShareForm { text: "", role: .Editor, editing: .None, target: .Some((network, workspace)) }
             app.state.share_open = true
         },
         .CloseFloating => app.close_floating(),
@@ -766,7 +811,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .FoldInherited { network, id } => if app.state.index_of(network) is .Some(i) { flip(mut app.state.networks[i].inherited_open, id) },
         .AllThings => { app.state.all_things = !app.state.all_things },
 
-        .Search => app.start_search(),
+        .Search => {
+            app.clear_terminal_focus()
+            app.start_search()
+        },
         .SearchText(text) => { app.search = .Some(SearchForm { text, at: 0 }) },
         .SearchMove { down } => app.move_search(down),
         .SearchGo => if app.search is .Some(search) && app.found().get_cloned(search.at) is .Some(hit) { app.go(hit.page) },
@@ -799,9 +847,12 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SettingsToggleThing { network, id } => app.settings_toggle_thing(network, id),
         .SettingsShortcutsQuery(query) => { app.settings.shortcuts_query = query },
 
-        .ThingEdit => app.start_thing_edit(),
-        .ThingCancel => app.cancel_thing_edit(),
-        .ThingSave => app.save_thing_edit(),
+        .ThingEdit { network, id } => {
+            app.clear_terminal_focus()
+            app.start_thing_edit(network, id)
+        },
+        .ThingCancel { network, id } => app.cancel_thing_edit(network, id),
+        .ThingSave { network, id } => app.save_thing_edit(network, id),
         .ThingName(name) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { name, error: .None, ..ed }); app.store_active_editor() },
         .ThingBody(body) => app.update_thing_body_text(body),
         .ThingBodyEdit(change) => app.apply_thing_body_change(change),
@@ -810,35 +861,47 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .ThingMcpArgs(args) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_args: args, error: .None, ..ed }); app.store_active_editor() },
         .ThingMcpHeaders(headers) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_headers: headers, error: .None, ..ed }); app.store_active_editor() },
         .ThingRawJson(raw) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { raw_json: raw, error: .None, ..ed }); app.store_active_editor() },
-        .ThingToggleDisabled => app.toggle_open_thing_disabled(),
-        .ThingArchiveStart => app.start_thing_archive(),
-        .ThingArchiveConfirm => app.confirm_thing_archive(),
-        .ThingArchiveCancel => app.cancel_thing_archive(),
+        .ThingToggleDisabled { network, id } => app.toggle_thing_disabled(network, id),
+        .ThingArchiveStart { network, id } => app.start_thing_archive(network, id),
+        .ThingArchiveConfirm { network, id } => app.confirm_thing_archive(network, id),
+        .ThingArchiveCancel { network, id } => app.cancel_thing_archive(network, id),
 
         .FilesRefresh => app.refresh_files(),
         .FilesToggleDir(path) => app.toggle_files_dir(path),
         .FilesOpen(path) => app.open_local_file(path),
         .ChangesRefresh => app.refresh_changes(),
         .ChangesSelect(path) => app.select_changed_file(path),
-        .TermFocus => {
-            app.terminal_focused = true
-            app.focus = .Some(.Terminal)
-        },
-        .TermRestart => app.restart_terminal(),
-        .TermInput(data) => app.send_terminal_input(data),
-        .TermKey { key, mods } => app.send_terminal_key(key, mods),
-        .TermResize { rows, cols } => app.resize_terminal(rows, cols),
+        .TermFocus(key) => app.focus_terminal(key),
+        .TermRestart(key) => app.restart_terminal(key),
+        .TermInput { key, data } => app.send_terminal_input(key, data),
+        .TermKey { key, key_in, mods } => app.send_terminal_key(key, key_in, mods),
+        .TermResize { key, rows, cols } => app.resize_terminal(key, rows, cols),
+        .TermPaste(key) => app.paste_terminal(key),
+        .ClearTerminalFocus => app.clear_terminal_focus(),
 
         .Draft(text) => {
+            app.clear_terminal_focus()
             app.mention = MentionList { at: 0, hidden: false }
             app.set_draft(app.draft_key(), text)
         },
-        .DraftEdit(change) => app.apply_draft_change(change),
-        .Enter => if app.mentions().get_cloned(app.mention.at) is .Some(thing) { app.pick_mention(thing.name) } else { app.send() },
-        .StartMention => app.start_mention(),
+        .DraftEdit(change) => {
+            app.clear_terminal_focus()
+            app.apply_draft_change(change)
+        },
+        .Enter => {
+            app.clear_terminal_focus()
+            if app.mentions().get_cloned(app.mention.at) is .Some(thing) { app.pick_mention(thing.name) } else { app.send() }
+        },
+        .StartMention => {
+            app.clear_terminal_focus()
+            app.start_mention()
+        },
         .MoveMention { down } => { app.mention.at = moved(app.mention.at, app.mentions().len(), down) },
         .PickMention(name) => app.pick_mention(name),
-        .Send => app.send(),
+        .Send => {
+            app.clear_terminal_focus()
+            app.send()
+        },
         .AnswerOption(answer) => app.send_answer(answer),
         .StopThread => app.stop_thread(),
         .RetryThread => app.retry_thread(),
@@ -866,7 +929,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .Share => {
             let open = !app.state.share_open
             app.close_floating()
-            app.share = ShareForm { text: "", role: .Editor, editing: .None }
+            app.share = ShareForm { text: "", role: .Editor, editing: .None, target: .None }
             app.state.share_open = open
         },
         .ShareText(text) => { app.share.text = text },
@@ -877,7 +940,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .EditRole(subject) => { app.share.editing = if app.share.editing == .Some(subject.clone()) { .None } else { .Some(subject) } },
         .SetPrivate(private) => {
-            if app.open_workspace_or_thread() is .Some((net, id)) { let _ = app.run(net.id.clone(), .SetWorkspacePrivate { id, private }) }
+            if app.share_target() is .Some((net, id)) { let _ = app.run(net.id.clone(), .SetWorkspacePrivate { id, private }) }
         },
 
         .TurnOffHere(id) => app.turn_off_here(id),
@@ -973,11 +1036,56 @@ fn App.close_floating(mut app: App) {
     app.mention.hidden = true
 }
 
+/// Clears terminal keyboard focus so global shortcuts work immediately in non-terminal panes.
+fn App.clear_terminal_focus(mut app: App) {
+    app.terminal_focused = false
+    app.focused_term = .None
+}
+
+/// Emits `Effect.FetchMessages` for every `NeedsYou` thread across all connected networks whose messages are unloaded or stale.
+priv fn App.fetch_inbox_messages(mut app: App) {
+    let items = core.client.inbox_threads(app.state.networks)
+    for item in items {
+        if app.state.network(item.network) is .Some(net) && net.connected && net.needs_messages(item.thread.id) {
+            app.effects.push(.FetchMessages { network: item.network.clone(), thread: item.thread.id.clone() })
+        }
+    }
+}
+
+/// Emits `Effect.FetchMessages` for every `NeedsYou` thread in `network` whose messages are unloaded or stale.
+priv fn App.fetch_inbox_messages_for(mut app: App, network: core.client.NetworkId) {
+    let .Some(net) = app.state.network(network) else { return }
+    if !net.connected { return }
+    let items = core.client.inbox_threads(app.state.networks)
+    for item in items {
+        if item.network == network && net.needs_messages(item.thread.id) {
+            app.effects.push(.FetchMessages { network: item.network.clone(), thread: item.thread.id.clone() })
+        }
+    }
+}
+
+/// Target workspace for the Share popover/sheet: explicit context-menu target if set, else the open workspace/thread.
+fn App.share_target(app: App) -> Option<(view core.client.JoinedNetwork, core.domain.WorkspaceId)> {
+    if app.share.target is .Some((net_id, ws_id)) && app.state.network(net_id) is .Some(net) {
+        return .Some((net, ws_id.clone()))
+    }
+    app.open_workspace_or_thread()
+}
+
 /// Something else is on screen now: say where the person is, and get what the page needs.
 fn App.arrived(mut app: App, beside: bool = false) {
     app.special_page = .None
     app.split_focused = false
-    app.terminal_focused = app.state.view is .Tool { tool: .Terminal, .. }
+    if app.state.view == .Settings && app.split.is_some() {
+        app.close_split()
+    }
+    match app.state.view {
+        .Tool { network, workspace, tool: .Terminal, .. } => {
+            app.terminal_focused = true
+            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+        },
+        _ => app.clear_terminal_focus(),
+    }
     let replaced = app.nav.arrive(app.state.view, beside)
     if replaced is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
         app.close_terminal_if_unused(network, workspace)
@@ -991,7 +1099,7 @@ fn App.arrived(mut app: App, beside: bool = false) {
         app.ensure_draft_doc(key, app.draft())
     }
     if app.state.view.clone() is .Thread { network, id } {
-        app.scroll_bottom = true
+        app.scroll_bottom = .Force
         if app.state.network(network) is .Some(net) && net.needs_messages(id) {
             app.effects.push(.FetchMessages { network, thread: id })
         }
@@ -1000,29 +1108,43 @@ fn App.arrived(mut app: App, beside: bool = false) {
 
 priv fn App.open_split(mut app: App, page: core.client.ActiveView) {
     app.close_floating()
-    if app.state.viewport == .Phone {
+    if app.state.viewport == .Phone || app.win_w < SPLIT_MIN_W {
         app.go(page, true)
         return
     }
     let prev = app.split.clone()
     app.split = .Some(page.clone())
     app.split_focused = true
-    app.terminal_focused = page is .Tool { tool: .Terminal, .. }
+    match page {
+        .Tool { network, workspace, tool: .Terminal, .. } => {
+            app.terminal_focused = true
+            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+        },
+        _ => app.clear_terminal_focus(),
+    }
     if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
         app.close_terminal_if_unused(network, workspace)
     }
     if page is .Tool { network, workspace, tool, .. } {
         app.ensure_tool_loaded(network, workspace, tool)
     }
+    app.resize_open_terminals()
 }
 
-priv fn App.close_split(mut app: App) {
+fn App.close_split(mut app: App) {
     let prev = std.mem.replace(mut app.split, .None)
     app.split_focused = false
-    app.terminal_focused = app.state.view is .Tool { tool: .Terminal, .. }
+    match app.state.view {
+        .Tool { network, workspace, tool: .Terminal, .. } => {
+            app.terminal_focused = true
+            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+        },
+        _ => app.clear_terminal_focus(),
+    }
     if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
         app.close_terminal_if_unused(network, workspace)
     }
+    app.resize_open_terminals()
 }
 
 priv fn App.tell_presence(mut app: App) {
@@ -1082,7 +1204,7 @@ priv fn App.send(mut app: App) {
         if needs_answer && req_ids.len() > 0 {
             app.answering.push(Waiting { network, thread: thread.id.clone(), req_ids })
         }
-        app.scroll_bottom = true
+        app.scroll_bottom = .Force
     } else if app.open_workspace() is .Some((net, workspace)) {
         let .Some(device) = app.run_device(net, workspace) else { return }
         let things = mentioned(net, workspace, text)
@@ -1111,10 +1233,18 @@ priv fn App.send_answer(mut app: App, answer: str) {
 priv fn App.send_answer_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, answer: str) {
     let text = answer.trim().clone()
     if text.is_empty() { return }
-    let .Some(net) = app.state.network(network) else { return }
-    let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
-    if app.is_answering(network, thread_id) || !thread_has_online_device(net, thread) { return }
-    let author = net.person_id.clone()
+    let .Some(i) = app.state.index_of(network) else { return }
+    if !app.state.networks[i].connected {
+        app.state.networks[i].last_error = .Some("Can't reach the server")
+        return
+    }
+    let .Some(thread) = app.state.networks[i].snapshot().threads.get_cloned(thread_id) else { return }
+    if app.is_answering(network, thread_id) { return }
+    if !thread_has_online_device(app.state.networks[i], thread) {
+        app.state.networks[i].last_error = .Some("No device online to answer this AI thread")
+        return
+    }
+    let author = app.state.networks[i].person_id.clone()
     let message = core.domain.MessageId.new(app.fresh_id("m"))
     let req_ids = app.submit(network, thread_id, message, text, [said(message, thread_id, author, text, [])], false)
     if req_ids.len() > 0 { app.answering.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids }) }
@@ -1129,8 +1259,15 @@ priv fn App.pick_harness_model(mut app: App, harness: str, model: str) {
         return
     }
     let network = net.id.clone()
-    if thread.harness == .Some(harness.clone()) && thread.model == model_opt { return }
-    let _ = app.run(network, .ConfigureThread { thread_id: thread.id.clone(), actor_id: .None, device_id: .None, harness: .Some(harness.clone()), model: model_opt })
+    if !is_waiting(app.configuring, network, thread.id)
+        && thread.harness == .Some(harness.clone())
+        && thread.model == model_opt
+    {
+        return
+    }
+    if app.run(network, .ConfigureThread { thread_id: thread.id.clone(), actor_id: .None, device_id: .None, harness: .Some(harness.clone()), model: model_opt }) is .Some(req_id) {
+        app.configuring.push(Waiting { network, thread: thread.id.clone(), req_ids: [req_id] })
+    }
 }
 
 /// Moves the open thread to a device, or else chooses where the next one runs.
@@ -1140,8 +1277,10 @@ priv fn App.pick_device(mut app: App, id: core.domain.DeviceId) {
         return
     }
     let (network, person) = (net.id.clone(), net.person_id.clone())
-    if thread.device_id == .Some(id.clone()) { return }
-    let _ = app.run(network, .ConfigureThread { thread_id: thread.id.clone(), actor_id: .Some(person), device_id: .Some(id.clone()), harness: .None, model: .None })
+    if !is_waiting(app.configuring, network, thread.id) && thread.device_id == .Some(id.clone()) { return }
+    if app.run(network, .ConfigureThread { thread_id: thread.id.clone(), actor_id: .Some(person), device_id: .Some(id.clone()), harness: .None, model: .None }) is .Some(req_id) {
+        app.configuring.push(Waiting { network, thread: thread.id.clone(), req_ids: [req_id] })
+    }
 }
 
 priv fn App.stop_thread(mut app: App) {
@@ -1295,7 +1434,7 @@ priv fn App.pick_role(mut app: App, role: core.domain.Role) {
 }
 
 priv fn App.set_role(mut app: App, subject: core.domain.GrantSubject, role: core.domain.Role) {
-    if app.open_workspace_or_thread() is .Some((net, id)) {
+    if app.share_target() is .Some((net, id)) {
         let _ = app.run(net.id.clone(), .SetRoleGrant { target: .Workspace(id), subject: subject.clone(), role })
     }
 }

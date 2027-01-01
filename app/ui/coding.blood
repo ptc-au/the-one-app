@@ -438,10 +438,11 @@ fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspac
                 st.running = true
                 st.rows = rows.to_u64()
                 st.cols = cols.to_u64()
-                app.coding.terms.insert(key, st)
+                app.coding.terms.insert(key.clone(), st)
                 app.effects.push(.TerminalOpen { network: network.clone(), workspace: workspace.clone(), term_id, rows, cols })
             }
             app.terminal_focused = true
+            app.focused_term = .Some(key.clone())
             app.focus = .Some(.Terminal)
         },
     }
@@ -523,9 +524,23 @@ fn App.select_changed_file(mut app: App, path: str) {
     app.coding.changes.insert(key, st)
 }
 
-fn App.restart_terminal(mut app: App) {
+fn App.focus_terminal(mut app: App, key: WorkspaceKey) {
+    app.terminal_focused = true
+    app.focused_term = .Some(key.clone())
+    let in_main = app.state.view is .Tool { network, workspace, tool: .Terminal, .. }
+        && network == key.network && workspace == key.workspace
+    let in_side = app.split is .Some(.Tool { network, workspace, tool: .Terminal, .. })
+        && network == key.network && workspace == key.workspace
+    if in_side && !in_main {
+        app.split_focused = true
+    } else if in_main && !in_side {
+        app.split_focused = false
+    }
+    app.focus = .Some(.Terminal)
+}
+
+fn App.restart_terminal(mut app: App, key: WorkspaceKey) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
     if app.coding.terms.get_view(key) is .Some(prev) && prev.open {
         app.effects.push(.TerminalClose {
             network: key.network.clone(),
@@ -541,42 +556,67 @@ fn App.restart_terminal(mut app: App) {
     st.rows = rows.to_u64()
     st.cols = cols.to_u64()
     app.coding.terms.insert(key.clone(), st)
-    app.effects.push(.TerminalOpen { network: key.network, workspace: key.workspace, term_id, rows, cols })
-    app.focus = .Some(.Terminal)
+    app.effects.push(.TerminalOpen { network: key.network.clone(), workspace: key.workspace.clone(), term_id, rows, cols })
+    app.focus_terminal(key)
 }
 
-fn App.send_terminal_input(mut app: App, data: str) {
+fn App.send_terminal_input(mut app: App, key: WorkspaceKey, data: str) {
     if !app.local_coding || data.is_empty() { return }
-    let .Some(key) = app.active_tool_key() else { return }
     let .Some(st) = app.coding.terms.get_view(key) else { return }
     if !st.open { return }
     app.effects.push(.TerminalInput {
-        network: key.network,
-        workspace: key.workspace,
+        network: key.network.clone(),
+        workspace: key.workspace.clone(),
         term_id: st.term_id,
         data: data.clone(),
     })
 }
 
-fn App.send_terminal_key(mut app: App, key: ui.KeyIn, mods: ui.Mods) {
-    let seq = encode_terminal_key(key, mods)
-    if !seq.is_empty() { app.send_terminal_input(seq) }
+fn App.send_terminal_key(mut app: App, key: WorkspaceKey, key_in: ui.KeyIn, mods: ui.Mods) {
+    let seq = encode_terminal_key(key_in, mods, app.is_macos)
+    if !seq.is_empty() { app.send_terminal_input(key, seq) }
 }
 
-fn App.resize_terminal(mut app: App, rows: u16, cols: u16) {
+fn App.paste_terminal(mut app: App, key: WorkspaceKey) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
+    let .Some(st) = app.coding.terms.get_view(key) else { return }
+    if !st.open { return }
+    app.effects.push(.TerminalPaste {
+        network: key.network.clone(),
+        workspace: key.workspace.clone(),
+        term_id: st.term_id,
+    })
+}
+
+fn App.resize_terminal(mut app: App, key: WorkspaceKey, rows: u16, cols: u16) {
+    if !app.local_coding { return }
     let .Some(st) = app.coding.terms.get_cloned(key) else { return }
     if !st.open { return }
     st.rows = rows.to_u64()
     st.cols = cols.to_u64()
     let term_id = st.term_id
     app.coding.terms.insert(key.clone(), st)
-    app.effects.push(.TerminalResize { network: key.network, workspace: key.workspace, term_id, rows, cols })
+    app.effects.push(.TerminalResize { network: key.network.clone(), workspace: key.workspace.clone(), term_id, rows, cols })
 }
 
-pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
-    let ctrl = mods.ctrl || mods.cmd
+/// True when the keystroke should paste clipboard contents into the focused terminal
+/// (`Cmd+V` on macOS, `Ctrl+Shift+V` on Linux/Windows).
+pub fn is_terminal_paste(key: ui.KeyIn, mods: ui.Mods, is_macos: bool = false) -> bool {
+    let is_v = match key {
+        .Char { ch } => ch == 'v' || ch == 'V',
+        _ => false,
+    }
+    if !is_v || mods.opt { return false }
+    if is_macos {
+        mods.cmd && !mods.ctrl
+    } else {
+        (mods.ctrl || mods.cmd) && mods.shift
+    }
+}
+
+pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods, is_macos: bool = false) -> str {
+    // On macOS, `Cmd` is reserved for app shortcuts / clipboard and must NEVER send terminal `Ctrl` (e.g. `^C`).
+    let ctrl = if is_macos { mods.ctrl } else { mods.ctrl || mods.cmd }
     match key {
         .Enter => "\r",
         .Backspace => if mods.opt { "\u{001b}\u{007f}" } else { "\u{007f}" },
@@ -1010,15 +1050,17 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Worksp
             v.space()
             dot(mut v, "dot", if st.running { p.success } else { p.muted_foreground })
             say(mut v, "st", if st.running { "Running" } else { "Exited" }, TEXT_XS, MEDIUM, p.muted_foreground)
-            text_button(mut v, p, "restart", "Restart", .Ghost, .TermRestart)
+            text_button(mut v, p, "restart", "Restart", .Ghost, .TermRestart(key.clone()))
         }
         rule(mut v, "r0", p.border)
         if st.error is .Some(why) {
             v.row("err", ui.Box { pad: ui.Insets.xy(16.0, 8.0) }) { mut v => problem(mut v, p, .Some(why.clone())) }
         }
+        let is_macos = app.is_macos
+        let term_key = key.clone()
         v.col("viewport", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.background) }), pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
             // Make the terminal container pointer- and keyboard-focusable so clicking or opening focuses it.
-            v.on_click(.TermFocus)
+            v.on_click(.TermFocus(key.clone()))
             v.describe_label("Terminal viewport")
             if st.lines.len() == 0 {
                 say(mut v, "wait", "Starting shell...", TEXT_XS, MONO_REGULAR, p.muted_foreground)
@@ -1063,10 +1105,14 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Worksp
         // Attach input handler AFTER the container closes so `mark_input_last` targets `viewport`.
         v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
             match e.kind {
-                .Text { text } => .Send(.TermInput(text)),
+                .Text { text } => .Send(.TermInput { key: term_key.clone(), data: text }),
                 .Key { key: k, .. } => {
-                    let seq = encode_terminal_key(k, e.mods)
-                    if !seq.is_empty() { .Send(.TermKey { key: k, mods: e.mods }) } else { .Pass }
+                    if is_terminal_paste(k, e.mods, is_macos) {
+                        .Send(.TermPaste(term_key.clone()))
+                    } else {
+                        let seq = encode_terminal_key(k, e.mods, is_macos)
+                        if !seq.is_empty() { .Send(.TermKey { key: term_key.clone(), key_in: k, mods: e.mods }) } else { .Pass }
+                    }
                 },
                 _ => .Pass,
             }

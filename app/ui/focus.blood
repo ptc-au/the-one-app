@@ -30,13 +30,13 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
                 ["window", "body", "page"]
             }
             if app.state.view is .Thread { .. } {
-                if app.state.viewport == .Desktop && app.draft_docs.contains(app.draft_key()) {
+                if uses_multiline_composer(app) && app.draft_docs.contains(app.draft_key()) {
                     page.append_move(move ["thread", "bottom", "column", "composer", "prompt-scroll", prompt_key])
                 } else {
                     page.append_move(move ["thread", "bottom", "column", "composer", prompt_key])
                 }
             } else {
-                if app.state.viewport == .Desktop && app.draft_docs.contains(app.draft_key()) {
+                if uses_multiline_composer(app) && app.draft_docs.contains(app.draft_key()) {
                     page.append_move(move ["page", "outer", "column", "composer", "prompt-scroll", prompt_key])
                 } else {
                     page.append_move(move ["page", "outer", "column", "composer", prompt_key])
@@ -45,9 +45,17 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
             page
         },
         .Terminal => {
+            let in_side = app.has_active_split() && match (app.focused_term, app.split) {
+                (.Some(k), .Some(.Tool { network, workspace, tool: .Terminal, .. })) if k.network == network && k.workspace == workspace => {
+                    // If the same terminal is in both panes, use `split_focused`; otherwise it's uniquely in the side pane.
+                    let in_main = app.state.view is .Tool { network: mn, workspace: mw, tool: .Terminal, .. } && mn == k.network && mw == k.workspace
+                    !in_main || app.split_focused
+                },
+                _ => app.split_focused,
+            }
             let page: Vec<str> = if app.state.viewport == .Phone {
                 ["window", "page"]
-            } else if app.has_active_split() && app.split_focused {
+            } else if in_side {
                 ["window", "body", "page", "panes", "side", "side-body"]
             } else if app.has_active_split() {
                 ["window", "body", "page", "panes", "main"]
@@ -63,13 +71,14 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
     id
 }
 
-/// Returns the `messages` scroll container ID when an open AI thread wants to auto-scroll to the bottom.
-pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Option<ui.Id> {
-    if !app.scroll_bottom || app.special_page != .None || !(app.state.view is .Thread { .. }) {
-        app.scroll_bottom = false
+/// Returns `(messages_scroll_id, force)` when an open AI thread wants to auto-scroll to the bottom.
+/// `force == true` always scrolls (opening thread / sending message); `force == false` scrolls only if near the bottom.
+pub fn App.take_scroll_request(mut app: App, base: ui.Id = ui.Id.root()) -> Option<(ui.Id, bool)> {
+    let req = app.scroll_bottom
+    app.scroll_bottom = .None
+    if req == .None || app.special_page != .None || !(app.state.view is .Thread { .. }) {
         return .None
     }
-    app.scroll_bottom = false
     let id = base.child("root")
     let steps: Vec<str> = if app.state.viewport == .Phone {
         ["window", "page", "thread", "messages"]
@@ -79,7 +88,24 @@ pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Op
         ["window", "body", "page", "thread", "messages"]
     }
     for step in steps { id = id.child(step) }
-    .Some(id)
+    .Some((id, req == .Force))
+}
+
+/// Applies a pending thread auto-scroll request to `scene`. When `force` is false (live incoming message),
+/// leaves the scroll offset untouched if the user has scrolled up to read earlier history.
+pub fn apply_scroll_request<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, force: bool, now_ns: u64 = 0u64) -> bool {
+    if !force {
+        if scene.scroll_range_of(scroll_id) is .Some(range) && range.most > 0.0 {
+            let cur = scene.scroll_of(scroll_id)
+            if cur < range.most - 48.0 { return false }
+        }
+    }
+    scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, now_ns)
+}
+
+/// Returns the `messages` scroll container ID when an open AI thread wants to auto-scroll to the bottom.
+pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Option<ui.Id> {
+    app.take_scroll_request(base).map({ move pair => pair.0 })
 }
 
 fn composer_prompt_key(app: App) -> str { "prompt-${app.draft_key()}" }

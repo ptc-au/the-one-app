@@ -82,6 +82,9 @@ fn App.leave_network(mut app: App, id: core.client.NetworkId) {
     app.settings.confirm_leave = .None
     app.settings.editing_person = .None
     if app.settings.network == .Some(id.clone()) { app.settings.network = .None }
+    if app.split is .Some(side) && side.network() == .Some(id.clone()) {
+        app.close_split()
+    }
     app.clear_thing_drafts_for_network(id)
     app.close_coding_for_network(id)
     app.state.remove_network(id)

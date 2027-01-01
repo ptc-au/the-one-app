@@ -29,7 +29,8 @@ extern uint64_t one_android_configure(
     const uint8_t *person, uint64_t person_len,
     bool person_explicit,
     const uint8_t *device, uint64_t device_len,
-    bool demo
+    bool demo,
+    bool is_phone
 );
 extern void one_android_drop_hub(uint64_t hub_id);
 extern void one_android_worker_run(uint64_t owner_id);
@@ -406,7 +407,8 @@ static jlong jni_configure(
     jbyteArray data_dir, jbyteArray server_url,
     jbyteArray person, jboolean person_explicit,
     jbyteArray device,
-    jboolean demo
+    jboolean demo,
+    jboolean is_phone
 ) {
     (void)cls;
     OwnerSlot *slot = calloc(1, sizeof(*slot));
@@ -461,7 +463,8 @@ static jlong jni_configure(
         (const uint8_t *)p.ptr, (uint64_t)p.len,
         person_explicit == JNI_TRUE,
         (const uint8_t *)dev.ptr, (uint64_t)dev.len,
-        demo == JNI_TRUE
+        demo == JNI_TRUE,
+        is_phone == JNI_TRUE
     );
     jbytes_unpin(env, dev);
     jbytes_unpin(env, p);
@@ -549,7 +552,7 @@ int32_t one_android_register(uint64_t java_vm) {
         return JNI_ERR;
     }
     const JNINativeMethod methods[] = {
-        {"nativeConfigure", "([B[B[BZ[BZ)J", jni_configure},
+        {"nativeConfigure", "([B[B[BZ[BZZ)J", jni_configure},
         {"nativeStartWorker", "(JLorg/bloodlang/ui/BloodView;)V", jni_start_worker},
         {"nativeStopWorker", "(J)V", jni_stop_worker},
     };

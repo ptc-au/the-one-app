@@ -36,14 +36,14 @@ test "resize width switches between phone and desktop viewports" {
     let model = app.ui.App.new(.Dark, .Phone, "test-seed")
     assert(model.state.viewport == .Phone)
 
-    apply_resize_width(mut model, 900 * 16)
+    apply_resize(mut model, 900 * 16)
     assert(model.state.viewport == .Desktop)
 
-    apply_resize_width(mut model, 412 * 16)
+    apply_resize(mut model, 412 * 16)
     assert(model.state.viewport == .Phone)
 
     // Zero / negative resize widths are ignored
-    apply_resize_width(mut model, 0)
+    apply_resize(mut model, 0)
     assert(model.state.viewport == .Phone)
 }
 
@@ -302,7 +302,7 @@ test "Android Thing editor routing maps each focused field to its exact model fi
     let model = app.ui.sample_app(.Dark, .Phone)?
     let acme = core.client.NetworkId.new("https://acme.example")
     model.update(.Open(.Thing { network: acme.clone(), id: core.domain.ThingId.new("github-mcp") }))
-    model.update(.ThingEdit)
+    model.update(.ThingEdit { network: acme.clone(), id: core.domain.ThingId.new("github-mcp") })
     let base = ui.Id.root().child("android-ime-pad")
     let name_id = model.thing_field_id(.Name, base)
     let cmd_id = model.thing_field_id(.McpCommand, base)
@@ -318,4 +318,83 @@ test "Slice 10C: Android base id is always android-ime-pad regardless of bottom 
     let st1 = AndroidModel { app: app.ui.sample_app(.Dark, .Phone)?, bottom_inset: 280.0, nav_bottom: 24.0 }
     assert(android_base_id(st0) == ui.Id.root().child("android-ime-pad"))
     assert(android_base_id(st1) == ui.Id.root().child("android-ime-pad"))
+}
+
+test "Wave 3: Android applies bottom inset ONCE (no double pad) and bumps editor revision immediately on EV_SUBMIT" {
+    provide { std.sys.Host } {
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        model.bars = ui.Insets.zero()
+        model.update(.Show(.Thread { network: core.client.NetworkId.new("https://acme.example"), id: core.domain.ThreadId.new("s1") }))
+        let host = AndroidHost {
+            owner: 0u64,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+        }
+        // 1. EV_EDGES with 24dp status top and 36dp nav bottom must set bottom_inset == 36.0 and app.bars.bottom == 0.0 (never doubled!).
+        let encoded: Vec<u8> = []
+        for _ in 0u64..64u64 { encoded.push(0u8) }
+        // status.top (offset 4) = 24 * 16 = 384 (0x0180)
+        encoded[4u64] = 0x80u8
+        encoded[5u64] = 0x01u8
+        // navigation.bottom (offset 16 + 12 = 28) = 36 * 16 = 576 (0x0240)
+        encoded[28u64] = 0x40u8
+        encoded[29u64] = 0x02u8
+        assert apply_android_edges(mut host, encoded.view_of())
+        assert host.state.bottom_inset == 36.0
+        assert host.state.app.bars.bottom == 0.0
+        assert host.state.app.bars.top == 24.0
+
+        // 2. EV_SUBMIT immediately bumps active_editor.revision so a late EV_EDIT before the next tick cannot resurrect sent text!
+        apply_resize(mut host.state.app, 6240i32, 13504i32)
+        host.surface.inner.window.input_with(mut host.state, ui.Input.Resize { width: 390.0, height: 844.0 }, draw_android, on_android)
+        host.surface.inner.window.invalidate()
+        let _ = host.surface.inner.window.step_with(host.state, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+        let base = android_base_id(host.state)
+        let composer_id = base.child("root").child("window").child("page").child("thread").child("bottom").child("column").child("composer").child("prompt-${host.state.app.state.view}")
+        host.surface.inner.window.input_with(mut host.state, ui.Input.Focus { id: composer_id }, draw_android, on_android)
+        host.state.app.update(.Draft("Hello Android"))
+        sync_active_editor(mut host, true)
+        let rev_before_submit = host.active_editor.revision
+        assert host.active_editor.value == "Hello Android"
+
+        // Send EV_SUBMIT -> draft clears AND active_editor.revision bumps IMMEDIATELY (before any EV_TICK)!
+        apply_android_submit(mut host, 4_000u64)
+        assert host.state.app.draft().is_empty()
+        assert host.active_editor.value.is_empty()
+        assert host.active_editor.revision > rev_before_submit
+
+        // A late EV_EDIT carrying the old revision and old text must be rejected as Conflict!
+        let stale_ev = ui.engine.HostEvent {
+            kind: ui.android.EV_EDIT,
+            mods: 0u32,
+            a: 13i32,
+            b: 13i32,
+            t_ns: 4_500u64,
+        }
+        let stale_payload: Vec<u8> = []
+        let id_bits = host.active_field_id.bits
+        for shift in [0u64, 8u64, 16u64, 24u64, 32u64, 40u64, 48u64, 56u64] {
+            stale_payload.push(((id_bits >> shift) & 0xFFu64).to_u8())
+        }
+        for shift in [0u64, 8u64, 16u64, 24u64, 32u64, 40u64, 48u64, 56u64] {
+            stale_payload.push(((rev_before_submit >> shift) & 0xFFu64).to_u8())
+        }
+        for b in std.bytes.of_str("Hello Android").view_of() { stale_payload.push(b) }
+        let res = host.active_editor.receive_checked(host.active_field_id, stale_ev, stale_payload.view_of())
+        assert res is .Conflict { .. }
+        assert host.state.app.draft().is_empty()
+    }
+}
+
+test "Wave 3: Android phone stays Phone in landscape while Android tablet stays Desktop when keyboard shrinks height" {
+    let phone = app.ui.App.new(.Dark, .Phone, "seed-p")
+    phone.lock_phone = true
+    apply_resize(mut phone, 13504i32, 6240i32)
+    assert phone.state.viewport == .Phone
+
+    let tablet = app.ui.App.new(.Dark, .Desktop, "seed-t")
+    tablet.lock_phone = false
+    apply_resize(mut tablet, 16384i32, 5760i32)
+    assert tablet.state.viewport == .Desktop && !tablet.lock_phone
 }

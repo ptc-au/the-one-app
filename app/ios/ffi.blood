@@ -5,7 +5,7 @@ namespace app.ios
 /// join at once, or empty. Fills `out` with what to run `one_ios_work` with, and a socket that can be read whenever the
 /// window should take `EV_WAKE`. The socket is open for as long as the window is.
 @export("one_ios_open")
-pub fn one_ios_open(fonts: [u8], ca_path: [u8], data: [u8], person: [u8], person_explicit: bool, device: [u8], invite: [u8], mut out: [u64]) -> u64 {
+pub fn one_ios_open(fonts: [u8], ca_path: [u8], data: [u8], person: [u8], person_explicit: bool, device: [u8], invite: [u8], is_phone: bool, mut out: [u64]) -> u64 {
     if out.len() != 2 { return 0 }
     provide { std.sys.Host, std.os.Libc } {
         // A server that hangs up must not end the app.
@@ -18,6 +18,7 @@ pub fn one_ios_open(fonts: [u8], ca_path: [u8], data: [u8], person: [u8], person
             invite: std.text.from_utf8_lossy(invite),
             // Without random numbers, IDs could repeat those of another run.
             id_seed: id_seed() catch { std.os.Errno { .. } => return 0 },
+            is_phone,
         }
         let (phone, desk) = open_phone(start, std.text.from_utf8_lossy(data), std.text.from_utf8_lossy(ca_path)) catch { std.os.Errno { .. } => return 0 }
         out[1] = phone.bell.fd.to_u64()

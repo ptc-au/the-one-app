@@ -1,6 +1,6 @@
 namespace app.ui
 
-priv const PICKER_HARNESSES: [str; 6] = ["claude-code", "codex", "opencode", "cursor", "antigravity", "pi"]
+priv const PICKER_HARNESSES: [str; 7] = ["claude-code", "codex", "opencode", "cursor", "antigravity", "pi", "acp"]
 
 /// The open menu: at its control on a desktop, and from the bottom on a phone.
 priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
@@ -62,27 +62,26 @@ priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Ico
 }
 
 priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let (chosen_harness, chosen_model): (str, str) = match app.open_thread() {
+    let (chosen_harness, chosen_model): (str, Option<str>) = match app.open_thread() {
         .Some((_, thread)) => {
             let h = thread.harness.clone() ?? app.harness.clone()
-            let m = thread.model.clone() ?? (core.harness.default_model(h).map({ move s => s.id }) ?? "")
-            (h, m)
+            (h, thread.model.clone())
         },
-        .None => {
-            let m = app.model.clone() ?? (core.harness.default_model(app.harness).map({ move s => s.id }) ?? "")
-            (app.harness.clone(), m)
-        },
+        .None => (app.harness.clone(), app.model.clone()),
     }
     if app.state.viewport == .Phone {
         harness_rows_inner(mut v, app, p, chosen_harness, chosen_model)
     } else {
-        v.scroll("models-scroll", ui.Box { max_h: 400.0 }) { mut v =>
+        let over = app.spot.h > 0.0 && app.spot.y > v.vp().h * 0.6
+        let avail_h = if over { app.spot.y - app.spot.h - 24.0 } else { v.vp().h - app.spot.y - 24.0 }
+        let max_h = std.num.clamp(avail_h - 16.0, 140.0, 400.0)
+        v.scroll("models-scroll", ui.Box { max_h }) { mut v =>
             v.col("models", ui.Box {}) { mut v => harness_rows_inner(mut v, app, p, chosen_harness, chosen_model) }
         }
     }
 }
 
-priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_harness: str, chosen_model: str) {
+priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_harness: str, chosen_model: Option<str>) {
     for h_ix in 0..PICKER_HARNESSES.len() {
         let hid = PICKER_HARNESSES[h_ix]
         let models = core.harness.models_for_harness(hid)
@@ -94,9 +93,18 @@ priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_har
             draw_mark(mut v, app, hid, ICON_SIZE)
             say(mut v, "name", harness_name(hid), TEXT_XS, SEMIBOLD, p.muted_foreground)
         }
+        if models.len() == 0 {
+            let on = hid == chosen_harness && (chosen_model.is_none() || chosen_model == .Some(""))
+            let ix = h_ix * 16
+            menu_row(mut v, app, p, ix, "Default", "", on, .PickHarnessModel { harness: hid.clone(), model: "" }) { mut v =>
+                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                }
+            }
+        }
         for m_ix in 0..models.len() {
             let spec = models[m_ix]
-            let on = hid == chosen_harness && spec.id == chosen_model
+            let on = hid == chosen_harness && chosen_model == .Some(spec.id.clone())
             let ix = h_ix * 16 + m_ix
             menu_row(mut v, app, p, ix, spec.label, "", on, .PickHarnessModel { harness: hid.clone(), model: spec.id.clone() }) { mut v =>
                 v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>

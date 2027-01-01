@@ -4,6 +4,14 @@ namespace app.ui
 priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 16.0 } else { 32.0 }
+    let pad_l = std.num.max(side, app.bars.left)
+    let pad_r = std.num.max(side, app.bars.right)
+    let vert: f32 = if phone { 20.0 } else { 32.0 }
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+    let col_w = std.num.max(200.0, std.num.min(page_w - pad_l - pad_r, TEXT_W))
+    // Room inside each card row for the title/subtitle column (minus card padding, icon, gaps, and Restore button).
+    let title_room = std.num.max(120.0, col_w - 32.0 - 16.0 - 20.0 - 84.0)
     let total: u64 = 0
     for net in app.state.networks {
         total += core.client.archived_workspaces(net).len()
@@ -11,12 +19,16 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
         total += core.client.archived_things(net).len()
     }
     if total == 0 {
-        bare_page(mut v, p, .Archive, "Archive is empty", "Archived workspaces, AI threads, and Things can be restored here")
+        v.col("archive-empty", ui.Box { h: .Fill, pad: ui.Insets { left: pad_l, top: if first_network_error(app).is_some() { 16.0 } else { 0.0 }, right: pad_r, bottom: if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
+            draw_global_error_banner(mut v, app, p)
+            bare_page(mut v, p, .Archive, "Archive is empty", "Archived workspaces, AI threads, and Things can be restored here")
+        }
         return
     }
     v.scroll("archive", ui.Box { h: .Fill }) { mut v =>
-        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 32.0 }) }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: vert, right: pad_r, bottom: vert + if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
             v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
+                draw_global_error_banner(mut v, app, p)
                 v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     draw_icon(mut v, "ic", .Archive, 20.0, p.foreground)
                     say(mut v, "title", "Archive", TEXT_2XL, SEMIBOLD, p.foreground)
@@ -42,8 +54,9 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                                     if i > 0 { rule(mut v, "wr$i", p.border) }
                                     v.row_at("ws", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
                                         draw_icon(mut v, "ic", .Folder, 16.0, p.muted_foreground)
-                                        say_within(mut v, "name", ws.name, 380.0, TEXT_SM, MEDIUM, p.foreground)
-                                        v.space()
+                                        v.col("meta", ui.Box { w: .Fill }) { mut v =>
+                                            say_within(mut v, "name", ws.name, title_room, TEXT_SM, MEDIUM, p.foreground)
+                                        }
                                         text_button(mut v, p, "restore", "Restore", .Outline, .RestoreWorkspace { network: net.id.clone(), id: ws.id.clone() })
                                     }
                                 }
@@ -58,11 +71,10 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                                     let ws_name = core.client.workspace_name(net, t.workspace_id)
                                     v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
                                         thread_mark(mut v, app, t.harness, p.muted_foreground)
-                                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                                            say_within(mut v, "name", t.title, 360.0, TEXT_SM, MEDIUM, p.foreground)
-                                            say(mut v, "sub", ws_name, TEXT_XS, REGULAR, p.muted_foreground)
+                                        v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                            say_within(mut v, "name", t.title, title_room, TEXT_SM, MEDIUM, p.foreground)
+                                            say_within(mut v, "sub", ws_name, title_room, TEXT_XS, REGULAR, p.muted_foreground)
                                         }
-                                        v.space()
                                         text_button(mut v, p, "restore", "Restore", .Outline, .RestoreThread { network: net.id.clone(), id: t.id.clone() })
                                     }
                                 }
@@ -77,11 +89,10 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                                     let ws_name = core.client.workspace_name(net, thing.workspace_id)
                                     v.row_at("thing", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
                                         draw_icon(mut v, "ic", thing_icon(thing.kind), 16.0, p.muted_foreground)
-                                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                                            say_within(mut v, "name", thing.name, 360.0, TEXT_SM, MEDIUM, p.foreground)
-                                            say(mut v, "sub", "${kind_name(thing.kind)} · $ws_name", TEXT_XS, REGULAR, p.muted_foreground)
+                                        v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                            say_within(mut v, "name", thing.name, title_room, TEXT_SM, MEDIUM, p.foreground)
+                                            say_within(mut v, "sub", "${kind_name(thing.kind)} · $ws_name", title_room, TEXT_XS, REGULAR, p.muted_foreground)
                                         }
-                                        v.space()
                                         text_button(mut v, p, "restore", "Restore", .Outline, .RestoreThing { network: net.id.clone(), id: thing.id.clone() })
                                     }
                                 }
