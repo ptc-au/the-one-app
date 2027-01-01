@@ -1,0 +1,89 @@
+namespace core.domain
+
+/// The private workspaces "office" and "attic" in Global. Ada runs the network, Ed edits the office, Pat takes part in it,
+/// Vic only looks, and Out has no role. In the office are the document "spec" and the secret "key".
+priv fn guarded_office() -> Snapshot fails { DomainError } {
+    let snap = Snapshot.empty()
+    for id in ["ada", "ed", "pat", "vic", "out"] {
+        decide_and_apply(mut snap, .CreatePerson { id: PersonId.new(id), name: id.clone(), email: "$id@example.com" })?
+    }
+    for id in ["office", "attic"] {
+        decide_and_apply(mut snap, .CreateWorkspace { id: WorkspaceId.new(id), parent_id: WorkspaceId.global(), name: id.clone(), private: true })?
+    }
+    for (who, place, role) in [
+        ("ada", "global", Role.Admin), ("ed", "office", .Editor), ("pat", "office", .Participant), ("vic", "office", .Viewer),
+    ] {
+        decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.new(place)), subject: .Person(PersonId.new(who)), role })?
+    }
+    decide_and_apply(mut snap, make_thing("spec", "office", .None))?
+    decide_and_apply(mut snap, new_secret("{}"))?
+    snap
+}
+
+priv fn new_secret(payload: str) -> Command {
+    .CreateThing {
+        id: ThingId.new("key"), workspace_id: WorkspaceId.new("office"), kind: SECRET_KIND, name: "Key", payload_json: payload.clone(),
+        override_of: .None, disabled: false,
+    }
+}
+
+test "a masked secret shows four characters at most, and never all of it" {
+    let cases: Vec<(str, str)> = [
+        ("", ""), ("1234567", ""), ("12345678", "5678"), ("sk-live-abcdef", "cdef"), ("éééé", ""), ("ééééééé", ""), ("passwordé€😀z", "é€😀z"),
+    ]
+    for (raw, tail) in cases { assert mask_secret(raw) == "••••••••$tail" }
+}
+
+test "only an Editor or Admin of the workspace reaches a secret" {
+    let snap = guarded_office()?
+    let key = ThingId.new("key")
+    for who in ["ed", "ada"] { assert require_secret(snap, PersonId.new(who), key) is .Ok(thing) && thing.id == key }
+    for who in ["pat", "vic"] { assert require_secret(snap, PersonId.new(who), key) is .Err(.EditorRequired { .. }) }
+    for who in ["out", "nobody", ""] {
+        assert require_secret(snap, PersonId.new(who), key) == .Err(.ThingNotFound { id: key.clone() })
+        assert require_secret(snap, PersonId.new(who), ThingId.new("spec")) is .Err(.ThingNotFound { .. })
+    }
+    let ed = PersonId.new("ed")
+    assert require_secret(snap, ed, ThingId.new("spec")) is .Err(.InvalidPayload { .. })
+    // A role on the Thing alone isn't one in its workspace.
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Thing(key.clone()), subject: .Person(PersonId.new("out")), role: .Admin })?
+    assert require_secret(snap, PersonId.new("out"), key) is .Err(.ThingNotFound { .. })
+
+    for cmd in [Command.ArchiveThing { id: key.clone() }, .ArchiveWorkspace { id: WorkspaceId.new("office") }] {
+        let gone = snap.clone()
+        decide_and_apply(mut gone, cmd)?
+        assert require_secret(gone, ed, key) is .Err(.ThingNotFound { .. })
+    }
+}
+
+test "rotating a secret changes only what everyone may see" {
+    let snap = guarded_office()?
+    let key = snap.things.get_cloned(ThingId.new("key")) ?? fail DomainError.ScheduleNotFound
+    assert parse_secret_meta(key).is_none()
+    let value = "sk-live-0123456789"
+    let first = rotate_secret(key, value, .Some(["deploy"]), .Some("Ask Ed"), 5)?
+    assert !std.json.encode(first).contains(value)
+    decide_and_apply(mut snap, first)?
+    let kept = snap.things.get_cloned(key.id) ?? fail DomainError.ScheduleNotFound
+    assert parse_secret_meta(kept) == .Some(SecretMeta { masked_tail: "••••••••6789", rotated_at_ms: 5, used_by: ["deploy"], notes: "Ask Ed" })
+    assert parse_secret_meta(Thing { kind: "doc", ..kept.clone() }).is_none()
+
+    decide_and_apply(mut snap, rotate_secret(kept, "short", .None, .None, 6)?)?
+    let again = snap.things.get_cloned(key.id) ?? fail DomainError.ScheduleNotFound
+    assert parse_secret_meta(again) == .Some(SecretMeta { masked_tail: "••••••••", rotated_at_ms: 6, used_by: ["deploy"], notes: "Ask Ed" })
+    assert rotate_secret(key, "x".repeat(MAX_SECRET_BYTES), .None, .None, 7) is .Ok(_)
+    for bad in ["", "a\0b", "x".repeat(MAX_SECRET_BYTES + 1)] { assert rotate_secret(key, bad, .None, .None, 7) is .Err(_) }
+    assert rotate_secret(key, value, .Some(["a\0b"]), .None, 7) is .Err(_) && rotate_secret(key, value, .None, .Some("a\0b"), 7) is .Err(_)
+}
+
+test "a secret's value can't be put in its payload" {
+    let snap = guarded_office()?
+    decide_and_apply(mut snap, .ArchiveThing { id: ThingId.new("spec") })?
+    for bad in ["{\"value\":\"sk-live\"}", "{\"masked_tail\":\"\",\"rotated_at_ms\":1,\"token\":\"sk-live\"}", "\"sk-live\"", "[1]"] {
+        assert decide(snap, .UpdateThing { id: ThingId.new("key"), name: "Key", payload_json: bad.clone(), disabled: .None }) is .Err(.InvalidPayload { .. })
+        assert decide(Snapshot.empty(), .CreateThing {
+            id: ThingId.new("other"), workspace_id: WorkspaceId.global(), kind: SECRET_KIND, name: "Key", payload_json: bad.clone(), override_of: .None, disabled: false,
+        }) is .Err(.InvalidPayload { .. })
+    }
+    assert decide(snap, .UpdateThing { id: ThingId.new("key"), name: "New name", payload_json: "{}", disabled: .None }) is .Ok(_)
+}

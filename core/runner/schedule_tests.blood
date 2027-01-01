@@ -120,6 +120,20 @@ test "NUL bytes of an agent never reach the server, and a mention has the agent'
     assert end.contains(.Post(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "nope" } }))
 }
 
+test "an agent bound to a personal computer never asks for a run that the server would refuse" {
+    let w = World.with_agent(briefed(.Some(general())))?
+    let fire = core.domain.Command.FireSchedule {
+        target: .Agent { thing_id: core.domain.ThingId.new("campus"), schedule_id: "s" }, window_minute: 0, device_id: core.domain.DeviceId.new(LAPTOP),
+    }
+    assert core.domain.decide(w.snapshot, fire) is .Err(.DeviceNotAccessible { .. })
+    for minute in [0i64, 60, 120] { assert w.c.fire_due(w.snapshot, [at(minute)]).len() == 0 }
+    let _ = w.run(share())?
+    let claims = w.c.fire_due(w.snapshot, [at(0)])
+    assert claims.len() == 1 && claims[0] is .Post(.FireSchedule { .. })
+    let _ = w.run(.UnshareDevice { device_id: core.domain.DeviceId.new(LAPTOP) })?
+    assert w.c.fire_due(w.snapshot, [at(0)]).len() == 0
+}
+
 /// The machine's clock, with a time of day that stands still, half an hour off UTC.
 priv layer WallClock(wall_ns: i64): std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 { std.sys.Clock.now() }

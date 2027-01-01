@@ -256,6 +256,20 @@ pub struct ChannelMessage {
     pub created_at_ms: i64 = 0i64,
 }
 
+/// A comment on a Thing, such as a document.
+@derive(Eq, Show, std.Json)
+pub struct ThingComment {
+    pub id: ThingCommentId,
+    pub thing_id: ThingId,
+    pub workspace_id: WorkspaceId,
+    /// The words of the Thing that it is about. Without them it is about the whole Thing.
+    pub quote: Option<str> = .None,
+    pub author_id: PersonId,
+    pub body: str,
+    pub resolved: bool = false,
+    pub created_at_ms: i64,
+}
+
 @derive(Copy, Eq, Show)
 pub enum ParentMessage { Missing, TopLevel, Reply }
 
@@ -289,6 +303,7 @@ pub struct Snapshot {
     pub channels: Map<ChannelId, Channel>,
     /// The latest minute, counted from 1970, that each schedule ran for.
     pub schedule_fires: Map<ScheduleTarget, i64>,
+    pub thing_comments: Map<ThingCommentId, ThingComment> = Map.new(),
 }
 
 pub fn Snapshot.empty() -> Snapshot {

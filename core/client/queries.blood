@@ -150,6 +150,15 @@ pub fn child_threads(snap: core.domain.Snapshot, parent_id: core.domain.ThreadId
     out
 }
 
+/// The comments on a Thing, resolved ones included, oldest first.
+pub fn thing_comments(snap: core.domain.Snapshot, thing_id: core.domain.ThingId) -> Vec<core.domain.ThingComment> {
+    core.domain.comments_on(snap, thing_id)
+}
+
+pub fn unresolved_comment_count(snap: core.domain.Snapshot, thing_id: core.domain.ThingId) -> u64 {
+    [c.id.clone() for c in snap.thing_comments.values_view() if c.thing_id == thing_id && !c.resolved].len()
+}
+
 pub fn usable_devices_for_workspace(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Device> {
     core.domain.usable_devices(net.snapshot(), .Some(net.person_id.clone()), id)
 }

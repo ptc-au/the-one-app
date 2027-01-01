@@ -171,3 +171,21 @@ pub fn ChannelMessageId.as_str(id: ChannelMessageId) -> view str {
 pub fn ChannelMessageId.is_empty(id: ChannelMessageId) -> bool {
     id.raw.len() == 0
 }
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct ThingCommentId {
+    priv raw: str,
+}
+
+pub fn ThingCommentId.new(raw: str) -> ThingCommentId {
+    ThingCommentId { raw: raw.clone() }
+}
+
+pub fn ThingCommentId.as_str(id: ThingCommentId) -> view str {
+    id.raw
+}
+
+pub fn ThingCommentId.is_empty(id: ThingCommentId) -> bool {
+    id.raw.len() == 0
+}

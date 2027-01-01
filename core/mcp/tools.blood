@@ -143,6 +143,38 @@ priv struct ChannelPostArgs {
     agent_thing_id: Option<str> = .None,
 }
 
+@derive(std.Json, std.JsonSchema)
+priv struct SecretReadArgs {
+    thing_id: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct ThingCommentsListArgs {
+    thing_id: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct ThingCommentAddArgs {
+    id: str,
+    thing_id: str,
+    quote: Option<str> = .None,
+    body: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct ThingCommentResolveArgs {
+    comment_id: str,
+    resolved: bool = true,
+}
+
+@derive(std.Json)
+priv struct SecretReply { value: str }
+
+@derive(std.Json)
+priv struct ThingCommentsListReply {
+    comments: Vec<core.domain.ThingComment>,
+}
+
 @derive(Copy, std.Json)
 priv struct AppliedReply {
     seq: u64,
@@ -276,6 +308,26 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             "channel_post",
             "Post a message in a channel, or a reply in the thread of the message parent_id. An AI Agent sets agent_thing_id to its own Thing ID.",
             schema<ChannelPostArgs>()?,
+        ),
+        mcp.Tool.new(
+            "secret_read",
+            "Read the value of a secret Thing. Needs the role Editor or Admin in its workspace.",
+            schema<SecretReadArgs>()?,
+        ),
+        mcp.Tool.new(
+            "thing_comments_list",
+            "List the comments on a Thing, oldest first.",
+            schema<ThingCommentsListArgs>()?,
+        ),
+        mcp.Tool.new(
+            "thing_comment_add",
+            "Comment on a Thing. quote is the text of the Thing that the comment is about.",
+            schema<ThingCommentAddArgs>()?,
+        ),
+        mcp.Tool.new(
+            "thing_comment_resolve",
+            "Resolve a comment on a Thing, or reopen it with resolved false.",
+            schema<ThingCommentResolveArgs>()?,
         ),
     ]
 }
@@ -782,6 +834,54 @@ pub fn dispatch_tool(
             agent_thing_id: move agent,
             content: args.content,
             parts: [],
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "secret_read" {
+        let args = std.json.decode<SecretReadArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let value = core.store.read_secret(actor, core.domain.ThingId.new(args.thing_id)) catch { e => return err_store(e) }
+        return ok_json(SecretReply { value })
+    }
+
+    if name == "thing_comments_list" {
+        let args = std.json.decode<ThingCommentsListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let thing_id = core.domain.ThingId.new(args.thing_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thing(snap, actor, thing_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
+        return ok_json(ThingCommentsListReply { comments: core.domain.comments_on(snap, thing_id) })
+    }
+
+    if name == "thing_comment_add" {
+        let args = std.json.decode<ThingCommentAddArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let res = core.store.apply(core.domain.Command.AddThingComment {
+            id: core.domain.ThingCommentId.new(args.id),
+            thing_id: core.domain.ThingId.new(args.thing_id),
+            actor_id: actor,
+            quote: args.quote,
+            body: args.body,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "thing_comment_resolve" {
+        let args = std.json.decode<ThingCommentResolveArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let res = core.store.apply(core.domain.Command.ResolveThingComment {
+            comment_id: core.domain.ThingCommentId.new(args.comment_id),
+            actor_id: actor,
+            resolved: args.resolved,
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }

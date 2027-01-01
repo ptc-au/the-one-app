@@ -60,6 +60,10 @@ priv fn require_name(value: str, field: str) -> Result<(), DomainError> {
     require_short_text(value, field, MAX_NAME_BYTES)
 }
 
+priv fn require_text_if_any(value: str, field: str) -> Result<(), DomainError> {
+    if value.is_empty() { .Ok(()) } else { require_name(value, field) }
+}
+
 /// A network that has a Global Admin always keeps one. Without one, nobody could make anyone an Admin again.
 priv fn require_admin_left(snap: Snapshot, events: [Event]) -> Result<(), DomainError> {
     if !has_global_admin(snap) { return .Ok(()) }
@@ -124,7 +128,7 @@ priv fn require_active_workspace(snap: Snapshot, id: WorkspaceId) -> Result<(), 
 
 priv fn require_channel_text(name: str, topic: str) -> Result<(), DomainError> {
     require_name(name, "name")?
-    if topic.is_empty() { .Ok(()) } else { require_name(topic, "topic") }
+    require_text_if_any(topic, "topic")
 }
 
 /// The channel, when people can write in it.
@@ -396,6 +400,7 @@ pub fn decide_with_message_context(
             if snap.things.contains(id) {
                 return .Err(DomainError.ThingAlreadyExists { id: id.clone() })
             }
+            require_secret_payload(kind, payload_json)?
             // Only sharing or enrolling a device makes one.
             if kind == "device" { return .Err(DomainError.ReservedDeviceThing { id: id.clone() }) }
             require_active_workspace(snap, workspace_id)?
@@ -450,6 +455,7 @@ pub fn decide_with_message_context(
             if is_device_thing(snap, id) {
                 return .Err(DomainError.ReservedDeviceThing { id: id.clone() })
             }
+            require_secret_payload(existing.kind, payload_json)?
             let ws_id = existing.workspace_id.clone()
             let next_disabled = disabled ?? existing.disabled
             require_active_workspace(snap, ws_id)?
@@ -1128,5 +1134,8 @@ pub fn decide_with_message_context(
                 OutboxEffect.NotifyChannelMessage { channel_id: channel_id.clone(), message_id: message_id.clone() },
             ]))
         },
+
+        Command.AddThingComment { id, thing_id, actor_id, quote, body } => add_thing_comment(snap, id, thing_id, actor_id, quote, body, now_ms),
+        Command.ResolveThingComment { comment_id, actor_id, resolved } => resolve_thing_comment(snap, comment_id, actor_id, resolved),
     }
 }

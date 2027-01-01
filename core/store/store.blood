@@ -220,7 +220,25 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
         snap.schedule_fires.insert(target, r.window_minute)
     }
 
+    for comment in load_thing_comments_in(tx)? { snap.thing_comments.insert(comment.id.clone(), comment.clone()) }
+
     snap
+}
+
+priv fn load_thing_comments_in(tx: sql.Tx) -> Vec<core.domain.ThingComment> needs { sql.Db } fails { StoreError } {
+    let rows = tx.query_as<ThingCommentRow>(sql"""
+        SELECT id, thing_id, workspace_id, quote, author_id, body, resolved, created_at_ms FROM thing_comments ORDER BY id
+    """) catch { e => fail StoreError.Sql(e) }
+    [core.domain.ThingComment {
+        id: core.domain.ThingCommentId.new(r.id),
+        thing_id: core.domain.ThingId.new(r.thing_id),
+        workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
+        quote: r.quote.clone(),
+        author_id: core.domain.PersonId.new(r.author_id),
+        body: r.body.clone(),
+        resolved: i64_to_bool(r.resolved),
+        created_at_ms: r.created_at_ms,
+    } for r in rows]
 }
 
 // Only forward, the same as `core.domain.apply_event`.
@@ -548,6 +566,24 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
         | core.domain.Event.ChannelUnarchived { .. }
         | core.domain.Event.ChannelMessagePosted { .. }
         | core.domain.Event.ReactionToggled { .. } => project_channel_event(tx, ev)?,
+
+        core.domain.Event.ThingCommentAdded { id, thing_id, workspace_id, quote, author_id, body, created_at_ms } => {
+            let n = tx.exec(sql"""
+                INSERT INTO thing_comments (id, thing_id, workspace_id, quote, author_id, body, resolved, created_at_ms)
+                VALUES (
+                    ${id.as_str().to_owned()}, ${thing_id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${quote},
+                    ${author_id.as_str().to_owned()}, ${body}, 0, ${created_at_ms}
+                )
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "insert thing comment")?
+        },
+
+        core.domain.Event.ThingCommentResolved { id, resolved } => {
+            let n = tx.exec(sql"""
+                UPDATE thing_comments SET resolved = ${bool_to_i64(resolved)} WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "resolve thing comment")?
+        },
     }
 }
 

@@ -11,7 +11,9 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ThreadNotFound { .. }
         | .ChannelNotFound { .. }
         | .ChannelMessageNotFound { .. }
-        | .ScheduleNotFound => 404,
+        | .ScheduleNotFound
+        | .SecretNotSet { .. }
+        | .ThingCommentNotFound { .. } => 404,
         .WorkspaceAlreadyExists { .. }
         | .CannotModifyGlobal
         | .WorkspaceCycle { .. }
@@ -40,8 +42,9 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ChannelArchived { .. }
         | .ChannelMessageAlreadyExists { .. }
         | .ReplyToReply { .. }
-        | .ScheduleAlreadyFired { .. } => 409,
-        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } => 403,
+        | .ScheduleAlreadyFired { .. }
+        | .ThingCommentAlreadyExists { .. } => 409,
+        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } | .EditorRequired { .. } => 403,
         .MissingMessageContext => 500,
     }
 }

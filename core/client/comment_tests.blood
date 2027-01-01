@@ -1,0 +1,77 @@
+namespace core.client
+
+priv fn remark(id: str, thing: str, at: i64, resolved: bool) -> core.domain.ThingComment {
+    core.domain.ThingComment {
+        id: core.domain.ThingCommentId.new(id), thing_id: core.domain.ThingId.new(thing), workspace_id: ws("design"), author_id: person("ada"),
+        body: "Hi", resolved, created_at_ms: at,
+    }
+}
+
+/// A network whose snapshot has comments on two documents.
+priv fn discussed() -> JoinedNetwork fails { core.domain.DomainError } {
+    let net = sample("https://a.example", "Acme", "ada")?
+    let snap = net.snapshot().to_owned()
+    for c in [remark("b", "spec", 5, false), remark("a", "spec", 5, true), remark("z", "spec", 1, false), remark("o", "other", 1, false)] {
+        snap.thing_comments.insert(c.id.clone(), c.clone())
+    }
+    let _ = net.receive(.Snapshot { seq: net.sync.last_seq, snapshot: snap, epoch: "old" })
+    net
+}
+
+test "a Thing's comments come oldest first, and the open ones are counted" {
+    let net = discussed()?
+    let spec = core.domain.ThingId.new("spec")
+    assert [c.id.as_str().to_owned() for c in thing_comments(net.snapshot(), spec)] == ["z", "a", "b"]
+    assert unresolved_comment_count(net.snapshot(), spec) == 2 && unresolved_comment_count(net.snapshot(), core.domain.ThingId.new("none")) == 0
+}
+
+test "the cache keeps comments until the server has a new database, and one from before them asks for a whole snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = discussed()?
+        save_network(net)?
+        let back = load_networks()?[0].clone()
+        assert back.snapshot().thing_comments.len() == 4 && back.snapshot() == net.snapshot()
+
+        sql"DROP TABLE pinned_threads".exec()?
+        sql"DELETE FROM schema_migrations WHERE version = 7".exec()?
+        sql"UPDATE networks SET head_seq = 7".exec()?
+        migrate_cache()?
+        let old = load_networks()?[0].clone()
+        assert old.opened() is .Subscribe { after_seq: 0, .. }
+
+        let _ = net.receive(.Snapshot { seq: 1, snapshot: core.domain.Snapshot.empty(), epoch: "new" })
+        save_network(net)?
+        let fresh = load_networks()?[0].clone()
+        assert fresh.snapshot().thing_comments.is_empty()
+    }
+}
+
+priv fn pins(net: JoinedNetwork) -> Vec<str> needs { sql.Db } fails { CacheError } {
+    [id.as_str().to_owned() for id in load_pinned_threads(net.id)?]
+}
+
+test "pinned threads keep their order, belong to one network, and go with it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let (a, b) = (sample("https://a.example", "Acme", "ada")?, sample("https://b.example", "Home", "ada")?)
+        for net in [a.clone(), b.clone()] { save_network(net)? }
+        for (id, at) in [("s-2", 10i64), ("s-1", 20), ("s-2", 30)] { pin_thread(a.id, core.domain.ThreadId.new(id), at)? }
+        pin_thread(b.id, core.domain.ThreadId.new("s-1"), 5)?
+        save_network(a)?
+        assert pins(a)? == ["s-2", "s-1"] && pins(b)? == ["s-1"]
+        unpin_thread(a.id, core.domain.ThreadId.new("s-2"))?
+        unpin_thread(a.id, core.domain.ThreadId.new("none"))?
+        assert pins(a)? == ["s-1"]
+        forget_network(a.id)?
+        assert pins(a)?.is_empty() && pins(b)? == ["s-1"]
+
+        // Threads of another database aren't the ones that were pinned.
+        let _ = b.receive(.Snapshot { seq: 1, snapshot: core.domain.Snapshot.empty(), epoch: "old" })
+        save_network(b)?
+        assert pins(b)? == ["s-1"]
+        let _ = b.receive(.Snapshot { seq: 1, snapshot: core.domain.Snapshot.empty(), epoch: "new" })
+        save_network(b)?
+        assert pins(b)?.is_empty()
+    }
+}

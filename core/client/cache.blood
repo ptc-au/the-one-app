@@ -65,6 +65,18 @@ UPDATE networks SET head_seq = 0;
 // Older snapshots miss what threads have since: effort, schedules and delegation.
 priv const MIGRATION_V6: str = "UPDATE networks SET head_seq = 0;"
 
+// Snapshots from before comments have none, so this asks for a whole new one.
+priv const MIGRATION_V7: str = """
+CREATE TABLE pinned_threads (
+    network_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    pinned_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (network_id, thread_id)
+);
+
+UPDATE networks SET head_seq = 0;
+"""
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -94,6 +106,9 @@ priv struct ChannelMessageRow { channel_id: str, message_json: str }
 priv struct ChannelReadRow { channel_id: str, last_read_seq: i64 }
 
 @derive(sql.Row)
+priv struct PinnedThreadRow { thread_id: str }
+
+@derive(sql.Row)
 priv struct PrefRow { value: str }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
@@ -104,6 +119,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 4i64, name: "server_epoch", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "client_channels", up: MIGRATION_V5 },
         sql.Migration { version: 6i64, name: "refetch_thread_schedules", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "comments_and_pinned_threads", up: MIGRATION_V7 },
     ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
 }
@@ -128,7 +144,7 @@ pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
 }
 
 /// Keeps a network, its snapshot and what was read in its channels. A new one goes last in the order. When its server has
-/// a new database, the messages and read marks from the old one are dropped.
+/// a new database, the messages, read marks and pins from the old one are dropped.
 pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
     let id = net.id.as_str().to_owned()
     let show_private = if net.show_private { 1i64 } else { 0i64 }
@@ -237,6 +253,7 @@ priv fn drop_logs(mut tx: sql.Tx, network: str) needs { sql.Db } fails { sql.Err
     let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${network}")?
     let _ = tx.exec(sql"DELETE FROM channel_messages WHERE network_id = ${network}")?
     let _ = tx.exec(sql"DELETE FROM channel_reads WHERE network_id = ${network}")?
+    let _ = tx.exec(sql"DELETE FROM pinned_threads WHERE network_id = ${network}")?
 }
 
 pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
@@ -245,6 +262,29 @@ pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
         drop_logs(mut tx, raw)?
         let _ = tx.exec(sql"DELETE FROM networks WHERE network_id = ${raw}")?
     } catch { e => fail CacheError.Sql(e) }
+}
+
+/// The threads that this person pinned on this device, in the order they were pinned.
+pub fn load_pinned_threads(network: NetworkId) -> Vec<core.domain.ThreadId> needs { sql.Db } fails { CacheError } {
+    let rows = sql"""
+        SELECT thread_id FROM pinned_threads WHERE network_id = ${network.as_str().to_owned()} ORDER BY pinned_at_ms, thread_id
+    """.query_as<PinnedThreadRow>() catch { e => fail CacheError.Sql(e) }
+    [core.domain.ThreadId.new(r.thread_id) for r in rows]
+}
+
+/// Pins a thread. One that is pinned already keeps its place.
+pub fn pin_thread(network: NetworkId, thread: core.domain.ThreadId, pinned_at_ms: i64) needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        INSERT INTO pinned_threads (network_id, thread_id, pinned_at_ms)
+        VALUES (${network.as_str().to_owned()}, ${thread.as_str().to_owned()}, ${pinned_at_ms})
+        ON CONFLICT (network_id, thread_id) DO NOTHING
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+pub fn unpin_thread(network: NetworkId, thread: core.domain.ThreadId) needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        DELETE FROM pinned_threads WHERE network_id = ${network.as_str().to_owned()} AND thread_id = ${thread.as_str().to_owned()}
+    """.exec() catch { e => fail CacheError.Sql(e) }
 }
 
 /// Every joined network as it was last seen, offline and in the order they were joined. One whose

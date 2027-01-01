@@ -363,6 +363,24 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
 
         // Reactions live on messages, which are queried per channel.
         Event.ReactionToggled { .. } => {},
+
+        Event.ThingCommentAdded { id, thing_id, workspace_id, quote, author_id, body, created_at_ms } => {
+            snap.thing_comments.insert(id.clone(), ThingComment {
+                id: id.clone(),
+                thing_id: thing_id.clone(),
+                workspace_id: workspace_id.clone(),
+                quote: quote.clone(),
+                author_id: author_id.clone(),
+                body: body.clone(),
+                created_at_ms,
+            })
+        },
+
+        Event.ThingCommentResolved { id, resolved } => {
+            if snap.thing_comments.get_cloned(id) is .Some(c) {
+                snap.thing_comments.insert(id.clone(), ThingComment { resolved, ..c })
+            }
+        },
     }
 }
 

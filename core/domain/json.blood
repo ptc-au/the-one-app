@@ -16,6 +16,7 @@ priv struct SnapshotJson {
     threads: Vec<Thread>,
     channels: Vec<Channel> = [],
     schedule_fires: Vec<ScheduleFire> = [],
+    thing_comments: Vec<ThingComment> = [],
 }
 
 priv fn snapshot_to_json(s: Snapshot) -> SnapshotJson {
@@ -29,11 +30,12 @@ priv fn snapshot_to_json(s: Snapshot) -> SnapshotJson {
         threads: s.threads.values_view().to_vec(),
         channels: s.channels.values_view().to_vec(),
         schedule_fires: [ScheduleFire { target: t.clone(), window_minute: s.schedule_fires.get_cloned(t) ?? 0 } for t in s.schedule_fires.keys_view()],
+        thing_comments: s.thing_comments.values_view().to_vec(),
     }
 }
 
 priv fn snapshot_from_json(move j: SnapshotJson) -> Snapshot {
-    let SnapshotJson { workspaces, things, people, groups, grants, devices, threads, channels, schedule_fires } = move j
+    let SnapshotJson { workspaces, things, people, groups, grants, devices, threads, channels, schedule_fires, thing_comments } = move j
     let snap = Snapshot {
         workspaces: Map.new(),
         things: Map.new(),
@@ -53,6 +55,7 @@ priv fn snapshot_from_json(move j: SnapshotJson) -> Snapshot {
     for x in move threads { snap.threads.insert(x.id.clone(), move x) }
     for x in move channels { snap.channels.insert(x.id.clone(), move x) }
     for x in schedule_fires { snap.schedule_fires.insert(x.target.clone(), x.window_minute) }
+    for x in move thing_comments { snap.thing_comments.insert(x.id.clone(), move x) }
     snap
 }
 

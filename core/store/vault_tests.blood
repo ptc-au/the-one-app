@@ -1,0 +1,184 @@
+namespace core.store
+
+priv const FIRST_VALUE: str = "sk-first-0123456789"
+priv const NEXT_VALUE: str = "sk-next'; --é-9876"
+
+priv fn key() -> core.domain.ThingId { core.domain.ThingId.new("vault-key") }
+
+priv fn zoe() -> core.domain.PersonId { core.domain.PersonId.new("zoe") }
+
+priv fn note(id: str, quote: Option<str>, body: str) -> core.domain.Command {
+    .AddThingComment { id: core.domain.ThingCommentId.new(id), thing_id: core.domain.ThingId.new("handbook"), actor_id: zoe(), quote: quote.clone(), body: body.clone() }
+}
+
+/// Zoe edits the workspace "vault", which has a secret and a document. Ash only looks.
+priv fn furnish_vault() needs { sql.Db, std.Log } fails { StoreError } {
+    let vault = core.domain.WorkspaceId.new("vault")
+    for id in ["zoe", "ash"] {
+        let _ = apply_at(.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@example.com" }, 1)?
+    }
+    let _ = apply_at(.CreateWorkspace { id: vault.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Vault", private: true }, 1)?
+    for (who, role) in [("zoe", core.domain.Role.Editor), ("ash", .Viewer)] {
+        let _ = apply_at(.SetRoleGrant { target: .Workspace(vault.clone()), subject: .Person(core.domain.PersonId.new(who)), role }, 1)?
+    }
+    for (id, kind) in [(key(), core.domain.SECRET_KIND), (core.domain.ThingId.new("handbook"), "doc")] {
+        let _ = apply_at(.CreateThing {
+            id: id.clone(), workspace_id: vault.clone(), kind: kind.clone(), name: "Thing", payload_json: "{}", override_of: .None, disabled: false,
+        }, 1)?
+    }
+}
+
+/// Everything that is logged, sent or shown, as text.
+priv fn public_text() -> str needs { sql.Db } fails { StoreError, sql.Error } {
+    let rows = sql"SELECT seq, payload_json FROM events ORDER BY seq".query_as<EventRow>()?
+    let effects = sql"SELECT id AS seq, payload_json FROM outbox_effects ORDER BY id".query_as<EventRow>()?
+    let things = sql"SELECT payload_json FROM things".query_as<PayloadRow>()?
+    "${[r.payload_json.clone() for r in rows]} ${[r.payload_json.clone() for r in effects]} ${[r.payload_json.clone() for r in things]} ${std.json.encode(load_snapshot()?)}"
+}
+
+@derive(sql.Row)
+priv struct PayloadRow { payload_json: str }
+
+priv fn check_secrets() needs { sql.Db, std.Log } fails { StoreError, sql.Error } {
+    let ash = core.domain.PersonId.new("ash")
+    assert (try read_secret(zoe(), key())) is .Err(.Domain(.SecretNotSet { .. }))
+    let first = set_secret_at(zoe(), key(), FIRST_VALUE, .Some(["deploy"]), .Some("Ask Zoe"), 10)?
+    assert first.events.len() == 1 && read_secret(zoe(), key())? == FIRST_VALUE
+    let _ = set_secret_at(zoe(), key(), NEXT_VALUE, .None, .None, 20)?
+    assert read_secret(zoe(), key())? == NEXT_VALUE
+    assert sql"SELECT rotated_at_ms FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 20
+    let snap = load_snapshot()?
+    let .Some(thing) = snap.things.get_cloned(key()) else { assert false }
+    assert core.domain.parse_secret_meta(thing) == .Some(core.domain.SecretMeta {
+        masked_tail: "••••••••9876", rotated_at_ms: 20, used_by: ["deploy"], notes: "Ask Zoe",
+    })
+
+    // A refused change leaves the value, what everyone sees, and the log alone.
+    let head = head_seq()?
+    for (who, value) in [(ash.clone(), FIRST_VALUE), (core.domain.PersonId.new("nobody"), FIRST_VALUE), (zoe(), ""), (zoe(), "a\0b")] {
+        assert (try set_secret_at(who, key(), value, .None, .None, 30)) is .Err(.Domain(_))
+    }
+    assert (try set_secret_at(zoe(), core.domain.ThingId.new("handbook"), FIRST_VALUE, .None, .None, 30)) is .Err(.Domain(.InvalidPayload { .. }))
+    assert (try read_secret(ash, key())) is .Err(.Domain(.EditorRequired { .. }))
+    assert head_seq()? == head && load_snapshot()? == snap && read_secret(zoe(), key())? == NEXT_VALUE
+
+    let _ = apply_at(.ArchiveThing { id: key() }, 40)?
+    assert (try read_secret(zoe(), key())) is .Err(.Domain(.ThingNotFound { .. }))
+    assert (try set_secret_at(zoe(), key(), FIRST_VALUE, .None, .None, 40)) is .Err(.Domain(.ThingNotFound { .. }))
+    let _ = apply_at(.UnarchiveThing { id: key() }, 50)?
+    assert read_secret(zoe(), key())? == NEXT_VALUE
+    let text = public_text()?
+    assert text.contains("9876") && !text.contains("sk-first") && !text.contains("sk-next") && load_snapshot()? == replayed()?
+}
+
+priv fn check_comments() needs { sql.Db, std.Log } fails { StoreError } {
+    for (id, quote, at) in [("n-2", Option<str>.Some("page 1"), 5i64), ("n-1", .None, 6)] { let _ = apply_at(note(id, quote, "It's é"), at)? }
+    let first = core.domain.ThingCommentId.new("n-2")
+    let _ = apply_at(.ResolveThingComment { comment_id: first.clone(), actor_id: zoe(), resolved: true }, 7)?
+    assert (try apply_at(note("n-1", .None, "Again"), 8)) is .Err(.Domain(.ThingCommentAlreadyExists { .. }))
+    assert (try apply_at(note("n\0", .None, "Hi"), 8)) is .Err(.Domain(.InvalidPayload { .. }))
+    let snap = load_snapshot()?
+    assert snap == replayed()?
+    let found = core.domain.comments_on(snap, core.domain.ThingId.new("handbook"))
+    assert [(c.id.as_str().to_owned(), c.resolved) for c in found] == [("n-2", true), ("n-1", false)]
+    assert found[0].quote == .Some("page 1") && found[1].quote.is_none() && found[1].created_at_ms == 6 && found[1].body == "It's é"
+    let _ = apply_at(.ResolveThingComment { comment_id: first.clone(), actor_id: zoe(), resolved: false }, 9)?
+    assert load_snapshot()?.thing_comments.get_cloned(first) is .Some(c) && !c.resolved
+    assert load_snapshot()? == replayed()?
+}
+
+test "a secret's value stays in its own table, and comments are stored" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_vault()?
+        check_secrets()?
+        check_comments()?
+    }
+}
+
+test "a secret's masked end and its value change together or not at all" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_vault()?
+        let _ = set_secret_at(zoe(), key(), FIRST_VALUE, .None, .None, 10)?
+        let before = load_snapshot()?
+        sql"CREATE TRIGGER no_rotation BEFORE UPDATE ON thing_secrets BEGIN SELECT RAISE(ABORT, 'no'); END".exec()?
+        assert (try set_secret_at(zoe(), key(), NEXT_VALUE, .None, .None, 20)) is .Err(.Sql(_))
+        assert load_snapshot()? == before && replayed()? == before && read_secret(zoe(), key())? == FIRST_VALUE
+    }
+}
+
+/// A network at v9, with threads, messages and a schedule's runs.
+priv fn furnish_v9() needs { sql.Db } fails { sql.Error } {
+    furnish_v8()?
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let migrations: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
+    ]
+    let _ = sql.migrate(migrations.view_of())?
+}
+
+/// Upgrades what `furnish_v9` made, and keeps secrets and comments in it.
+priv fn check_v10_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError } {
+    for table in ["thing_secrets", "thing_comments"] { assert !has_table(table)? }
+    let epoch = db_epoch()?
+    migrate()?
+    migrate()?
+    assert db_epoch()? == epoch && has_table("thing_secrets")? && has_table("thing_comments")?
+    let before = load_snapshot()?
+    assert before.threads.len() == 2 && before.thing_comments.is_empty() && replayed()? == before
+    furnish_vault()?
+    check_secrets()?
+    check_comments()?
+}
+
+priv fn has_table(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let count = if sql.Db.dialect() == sql.Dialect.Postgres {
+        sql"SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = ${name}".scalar<i64>()?
+    } else {
+        sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ${name}".scalar<i64>()?
+    }
+    count == 1
+}
+
+test "v9 database upgrades to v10 on SQLite, keeps its threads and takes secrets and comments" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v9()?
+        check_v10_upgrade()?
+    }
+}
+
+@tag("pg")
+test "v9 database upgrades to v10 on Postgres, keeps its threads and takes secrets and comments" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v9_to_v10_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v9_to_v10_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v9_to_v10_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v9()?
+                check_v10_upgrade()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v9_to_v10_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}

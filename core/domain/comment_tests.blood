@@ -1,0 +1,68 @@
+namespace core.domain
+
+priv fn comment(id: str, who: str, quote: Option<str>, body: str) -> Command {
+    .AddThingComment { id: ThingCommentId.new(id), thing_id: ThingId.new("spec"), actor_id: PersonId.new(who), quote: quote.clone(), body: body.clone() }
+}
+
+priv fn resolve(id: str, who: str, resolved: bool) -> Command {
+    .ResolveThingComment { comment_id: ThingCommentId.new(id), actor_id: PersonId.new(who), resolved }
+}
+
+test "an Editor comments on a Thing, resolves that and opens it again" {
+    let snap = guarded_office()?
+    let first = decide(snap, comment("c-2", "ed", .Some("the plan"), "Which one?"), 5)?
+    apply_events(mut snap, first.events)
+    decide_and_apply(mut snap, comment("c-1", "ada", .None, "Looks good"))?
+    let spec = ThingId.new("spec")
+    assert [c.id.as_str().to_owned() for c in comments_on(snap, spec)] == ["c-1", "c-2"]
+    assert snap.thing_comments.get_cloned(ThingCommentId.new("c-2")) == .Some(ThingComment {
+        id: ThingCommentId.new("c-2"), thing_id: spec, workspace_id: WorkspaceId.new("office"), quote: .Some("the plan"),
+        author_id: PersonId.new("ed"), body: "Which one?", created_at_ms: 5,
+    })
+    for resolved in [true, false] {
+        assert decide(snap, resolve("c-2", "ada", !resolved))?.events.is_empty()
+        decide_and_apply(mut snap, resolve("c-2", "ada", resolved))?
+        assert snap.thing_comments.get_cloned(ThingCommentId.new("c-2")) is .Some(c) && c.resolved == resolved
+    }
+    assert std.json.decode<Snapshot>(std.json.encode(snap))? == snap
+}
+
+test "a snapshot from before comments has none" {
+    let old = std.json.encode(Snapshot.empty()).replace(",\"thing_comments\":[]", "")
+    assert !old.contains("thing_comments") && std.json.decode<Snapshot>(old)? == Snapshot.empty()
+}
+
+test "comments need the role Editor, words, and a Thing that isn't archived" {
+    let snap = guarded_office()?
+    decide_and_apply(mut snap, comment("c-1", "ed", .None, "Hi"))?
+    for who in ["pat", "vic"] {
+        assert decide(snap, comment("c-2", who, .None, "Hi")) is .Err(.EditorRequired { .. })
+        assert decide(snap, resolve("c-1", who, true)) is .Err(.EditorRequired { .. })
+    }
+    for who in ["out", "nobody"] {
+        assert decide(snap, comment("c-2", who, .None, "Hi")) is .Err(.ThingNotFound { .. })
+        // Nor does the ID of a comment say that it is there.
+        assert decide(snap, comment("c-1", who, .None, "Hi")) is .Err(.ThingNotFound { .. })
+        assert decide(snap, resolve("c-1", who, true)) is .Err(.ThingCommentNotFound { .. })
+    }
+    assert decide(snap, comment("c-1", "ed", .None, "Again")) is .Err(.ThingCommentAlreadyExists { .. })
+    assert decide(snap, resolve("none", "ed", true)) is .Err(.ThingCommentNotFound { .. })
+    let missing = Command.AddThingComment { id: ThingCommentId.new("c-2"), thing_id: ThingId.new("none"), actor_id: PersonId.new("ed"), body: "Hi" }
+    assert decide(snap, missing) is .Err(.ThingNotFound { .. })
+
+    let long = "x".repeat(MAX_COMMENT_BYTES + 1)
+    let texts: Vec<(str, Option<str>, str)> = [
+        ("", .None, "Hi"), ("c\0", .None, "Hi"), ("c-2", .None, ""), ("c-2", .None, "a\0b"), ("c-2", .None, long.clone()), ("c-2", .Some("a\0b"), "Hi"),
+        ("c-2", .Some(""), "Hi"), ("c-2", .Some(long), "Hi"),
+    ]
+    for (id, quote, body) in texts { assert decide(snap, comment(id, "ed", quote, body)) is .Err(.EmptyField { .. } | .InvalidPayload { .. }) }
+
+    for (cmd, archived) in [(Command.ArchiveThing { id: ThingId.new("spec") }, true), (.ArchiveWorkspace { id: WorkspaceId.new("office") }, false)] {
+        let gone = snap.clone()
+        decide_and_apply(mut gone, cmd)?
+        for next in [comment("c-2", "ed", .None, "Hi"), resolve("c-1", "ed", true)] {
+            let refused = decide(gone, next)
+            assert if archived { refused is .Err(.ThingArchived { .. }) } else { refused is .Err(.WorkspaceArchived { .. }) }
+        }
+    }
+}

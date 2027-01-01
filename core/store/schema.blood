@@ -236,6 +236,26 @@ CREATE TABLE schedule_fires (
 );
 """
 
+// Secret values are in no event, so replaying the log doesn't bring them back.
+priv const MIGRATION_V10: str = """
+CREATE TABLE thing_secrets (
+    thing_id TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    rotated_at_ms BIGINT NOT NULL
+);
+
+CREATE TABLE thing_comments (
+    id TEXT PRIMARY KEY,
+    thing_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    quote TEXT,
+    author_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    resolved INTEGER NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -388,6 +408,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
         sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
         sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
+        sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

@@ -45,6 +45,10 @@ pub enum DomainError {
     LastAdminRequired,
     ScheduleNotFound,
     ScheduleAlreadyFired { window_minute: i64 },
+    EditorRequired { workspace_id: WorkspaceId },
+    SecretNotSet { id: ThingId },
+    ThingCommentNotFound { id: ThingCommentId },
+    ThingCommentAlreadyExists { id: ThingCommentId },
 }
 
 pub fn DomainError.describe(e: DomainError) -> str {
@@ -92,6 +96,10 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .AgentNotAccessible { id, workspace_id } => "AI Agent ${id.as_str()} isn't available in workspace ${workspace_id.as_str()}",
         .ScheduleNotFound => "This schedule doesn't exist or is off",
         .ScheduleAlreadyFired { .. } => "Another device already took this run",
+        .EditorRequired { workspace_id } => "Only an Editor or Admin of workspace ${workspace_id.as_str()} can do this",
+        .SecretNotSet { id } => "Secret ${id.as_str()} has no value yet",
+        .ThingCommentNotFound { id } => "Comment ${id.as_str()} doesn't exist",
+        .ThingCommentAlreadyExists { id } => "Comment ${id.as_str()} already exists",
     }
 }
 
@@ -205,6 +213,9 @@ pub enum Command {
     },
     /// Adds the person's reaction, or takes it back when it is there.
     ToggleReaction { channel_id: ChannelId, message_id: ChannelMessageId, emoji: str, person_id: PersonId },
+
+    AddThingComment { id: ThingCommentId, thing_id: ThingId, actor_id: PersonId, quote: Option<str> = .None, body: str },
+    ResolveThingComment { comment_id: ThingCommentId, actor_id: PersonId, resolved: bool },
 }
 
 @derive(Eq, Show, std.Json)
@@ -324,6 +335,17 @@ pub enum Event {
     },
     /// Says what the toggle did, so that seeing it twice changes nothing.
     ReactionToggled { channel_id: ChannelId, message_id: ChannelMessageId, emoji: str, person_id: PersonId, added: bool },
+
+    ThingCommentAdded {
+        id: ThingCommentId,
+        thing_id: ThingId,
+        workspace_id: WorkspaceId,
+        quote: Option<str>,
+        author_id: PersonId,
+        body: str,
+        created_at_ms: i64,
+    },
+    ThingCommentResolved { id: ThingCommentId, resolved: bool },
 }
 
 @derive(Eq, Show, std.Json)

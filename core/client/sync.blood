@@ -109,13 +109,20 @@ pub fn fetch_snapshot(base_url: str, token: str) -> core.wire.ServerMsg needs { 
 /// `Refused`. When events before it are missing, the whole snapshot is taken.
 pub fn send_command(mut net: JoinedNetwork, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
     let (status, reply) = request_command(net.base_url, net.invite_token, cmd)?
+    take_reply(mut net, status, reply)?
+}
+
+priv fn take_reply(mut net: JoinedNetwork, status: u16, reply: core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
     let action = net.receive(reply)
     if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
     if action is .NeedResync { .. } { take_snapshot(mut net)? }
 }
 
 priv fn request_command(base_url: str, token: str, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
-    let response = execute(http.ClientRequest.post("$base_url/api/commands").with_json(cmd), token)?
+    command_reply(execute(http.ClientRequest.post("$base_url/api/commands").with_json(cmd), token)?)?
+}
+
+priv fn command_reply(response: http.ClientResponse) -> (u16, core.wire.ServerMsg) fails { LinkError } {
     let reply = response.json<core.wire.ServerMsg>() catch {
         _ => if response.is_ok() {
             fail LinkError.BadReply { why: "HTTP ${response.status} for a command" }
@@ -124,6 +131,46 @@ priv fn request_command(base_url: str, token: str, cmd: core.domain.Command) -> 
         },
     }
     (response.status, reply)
+}
+
+@derive(std.Json)
+priv struct SetSecretRequest { value: str, used_by: Option<Vec<str>>, notes: Option<str> }
+
+@derive(std.Json)
+priv struct SecretReply { value: str }
+
+/// Gives a secret Thing its value, or a new one, and applies what everyone sees of it. Without `used_by` or `notes`, the
+/// secret keeps what it has.
+pub fn set_secret(
+    mut net: JoinedNetwork,
+    thing: core.domain.ThingId,
+    value: str,
+    used_by: Option<Vec<str>> = .None,
+    notes: Option<str> = .None,
+) needs { http.Client } fails { LinkError } {
+    let body = SetSecretRequest { value: value.clone(), used_by: used_by.clone(), notes: notes.clone() }
+    let request = as_actor(http.ClientRequest.put(secret_url(net, thing)).with_json(body), net.person_id)?
+    let (status, reply) = command_reply(execute(request, net.invite_token)?)?
+    take_reply(mut net, status, reply)?
+}
+
+/// Reads a secret's value. It isn't kept anywhere on this device.
+pub fn read_secret(net: JoinedNetwork, thing: core.domain.ThingId) -> str needs { http.Client } fails { LinkError } {
+    let response = execute(as_actor(http.ClientRequest.get(secret_url(net, thing)), net.person_id)?, net.invite_token)?
+    if !response.is_ok() {
+        let (status, reply) = command_reply(response)?
+        fail if reply is .CommandErr { message, .. } { LinkError.Refused { status, why: message.clone() } } else { refused(status) }
+    }
+    let reply = response.json<SecretReply>() catch { _ => fail LinkError.BadReply { why: "the secret's value is missing" } }
+    reply.value
+}
+
+priv fn secret_url(net: JoinedNetwork, thing: core.domain.ThingId) -> str { "${net.base_url}/api/things/${encoded(thing.as_str())}/secret" }
+
+priv fn as_actor(move request: http.ClientRequest, person: core.domain.PersonId) -> http.ClientRequest fails { LinkError } {
+    request.with_header("X-Actor-Id", person.as_str()) catch {
+        _ => fail LinkError.Refused { status: 400, why: "This person's ID can't be sent" },
+    }
 }
 
 /// All of a thread's messages.

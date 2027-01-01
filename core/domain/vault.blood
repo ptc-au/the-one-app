@@ -1,0 +1,82 @@
+namespace core.domain
+
+/// The `kind` of a Thing that stands for a secret. The value itself is never part of the Thing: the store keeps it in a
+/// table of its own, outside events and snapshots.
+pub const SECRET_KIND: str = "secret"
+
+/// The longest secret value, in bytes.
+pub const MAX_SECRET_BYTES: u64 = 65_536
+
+priv const MASK: str = "••••••••"
+priv const MASKED_FROM_CHARS: u64 = 8
+priv const TAIL_CHARS: u64 = 4
+
+/// What everyone who sees the Thing may know about its secret. A secret without a value yet has the payload "{}".
+@derive(Eq, Show, std.Json)
+pub struct SecretMeta {
+    pub masked_tail: str,
+    pub rotated_at_ms: i64,
+    pub used_by: Vec<str> = [],
+    pub notes: str = "",
+}
+
+/// Nothing when the Thing isn't a secret, or has no value yet.
+pub fn parse_secret_meta(thing: Thing) -> Option<SecretMeta> {
+    if thing.kind != SECRET_KIND { return .None }
+    match try std.json.decode<SecretMeta>(thing.payload_json) {
+        .Ok(meta) => .Some(meta),
+        .Err(_) => .None,
+    }
+}
+
+/// Counts characters, not bytes, so that a short secret in another script isn't shown whole.
+pub fn mask_secret(raw: str) -> str {
+    if std.text.char_count(raw) < MASKED_FROM_CHARS { return MASK }
+    let start = raw.len()
+    for _ in 0..TAIL_CHARS { start = std.text.char_start_before(raw, start) }
+    "$MASK${raw[start..raw.len()]}"
+}
+
+/// The secret Thing, when `actor` may read and change its value. Whoever can't see it, or asks for one that is archived, is
+/// told that it doesn't exist.
+pub fn require_secret(snap: Snapshot, actor: PersonId, id: ThingId) -> Result<Thing, DomainError> {
+    let missing = DomainError.ThingNotFound { id: id.clone() }
+    let .Some(thing) = snap.things.get_cloned(id) else { return .Err(missing) }
+    require_editor(snap, actor, thing.workspace_id, missing)?
+    if thing.archived || is_effectively_archived(snap, thing.workspace_id) { return .Err(missing) }
+    if thing.kind != SECRET_KIND { return .Err(DomainError.InvalidPayload { reason: "Thing ${id.as_str()} isn't a secret" }) }
+    .Ok(thing)
+}
+
+/// The command that shows everyone a secret's new value, masked. Keeps `used_by` and `notes` when they aren't given.
+pub fn rotate_secret(
+    thing: Thing,
+    value: str,
+    used_by: Option<Vec<str>>,
+    notes: Option<str>,
+    now_ms: i64,
+) -> Result<Command, DomainError> {
+    require_short_text(value, "value", MAX_SECRET_BYTES)?
+    for name in used_by ?? [] { require_name(name, "used_by")? }
+    if notes is .Some(text) { require_text_if_any(text, "notes")? }
+    let old = parse_secret_meta(thing) ?? SecretMeta { masked_tail: "", rotated_at_ms: 0 }
+    let meta = SecretMeta {
+        masked_tail: mask_secret(value),
+        rotated_at_ms: now_ms,
+        used_by: used_by.clone() ?? old.used_by,
+        notes: notes.clone() ?? old.notes,
+    }
+    .Ok(.UpdateThing { id: thing.id.clone(), name: thing.name.clone(), payload_json: std.json.encode(meta), disabled: .None })
+}
+
+/// A payload goes to every client, so a value that someone puts in it under any other name is turned down.
+priv fn require_secret_payload(kind: str, payload_json: str) -> Result<(), DomainError> {
+    if kind != SECRET_KIND { return .Ok(()) }
+    let fields: Vec<str> = ["masked_tail", "rotated_at_ms", "used_by", "notes"]
+    if (try std.json.Value.parse(payload_json)) is .Ok(.Object { keys, .. }) {
+        let known = true
+        for i in 0..keys.len() { known = known && fields.contains(keys[i]) }
+        if known { return .Ok(()) }
+    }
+    .Err(DomainError.InvalidPayload { reason: "A secret's payload can't hold its value. Set the value on its own" })
+}

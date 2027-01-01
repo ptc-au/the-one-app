@@ -11,6 +11,8 @@ priv const ROUTE_MCP: u32 = 8
 priv const ROUTE_MCP_GET: u32 = 9
 priv const ROUTE_NETWORK: u32 = 10
 priv const ROUTE_CHANNEL_MESSAGES: u32 = 11
+priv const ROUTE_SECRET_SET: u32 = 12
+priv const ROUTE_SECRET_GET: u32 = 13
 
 /// Says whether a thread or channel goes on after the messages in the answer.
 priv const HAS_MORE: str = "X-Has-More"
@@ -30,6 +32,16 @@ priv struct SnapshotBody {
     epoch: str,
 }
 
+@derive(std.Json)
+priv struct SetSecretBody {
+    value: str,
+    used_by: Option<Vec<str>> = .None,
+    notes: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SecretBody { value: str }
+
 /// REST routes, plus the `/ws` handshake that hands the socket to the hub.
 pub layer ControlPlane(inbox: view HubInbox, on_loopback: bool): http.Exchange needs { sql.Db, std.Log, std.sys.Net, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -44,6 +56,8 @@ pub layer ControlPlane(inbox: view HubInbox, on_loopback: bool): http.Exchange n
         b.add(.Get, "/mcp", ROUTE_MCP_GET)?
         b.add(.Get, "/api/network", ROUTE_NETWORK)?
         b.add(.Get, "/api/channels/{id}/messages", ROUTE_CHANNEL_MESSAGES)?
+        b.add(.Put, "/api/things/{id}/secret", ROUTE_SECRET_SET)?
+        b.add(.Get, "/api/things/{id}/secret", ROUTE_SECRET_GET)?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -183,6 +197,7 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
                     .with_content_type("application/json")
             }
         },
+        ROUTE_SECRET_SET | ROUTE_SECRET_GET => use_secret(req, inbox)?,
         ROUTE_MCP_GET => http.Response.wrong_method("POST"),
         ROUTE_NETWORK => http.Response.json(200, core.store.load_network_config()?.info()),
         // The router matches no route to a path with an encoded NUL byte in it.
@@ -199,6 +214,33 @@ priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs 
         bad => return http.Response.error_json(400, "bad_command", bad.format()),
     }
     match try core.store.apply(cmd) {
+        .Ok(done) => {
+            inbox.wake()
+            http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events: done.events.clone() })
+        },
+        .Err(core.store.StoreError.Domain(e)) => domain_error(e),
+        .Err(e) => fail e,
+    }
+}
+
+priv fn use_secret(req: http.Request, inbox: HubInbox) -> http.Response needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
+    let .Some(raw) = path_id(req) else { return bad_path() }
+    let id = core.domain.ThingId.new(raw)
+    let sender = (req.header("X-Actor-Id") ?? "").trim().clone()
+    if sender.is_empty() { return http.Response.error_json(403, "no_actor", "This needs to know who is asking, in X-Actor-Id") }
+    let actor = core.domain.PersonId.new(sender)
+    if req.route_id() == ROUTE_SECRET_GET {
+        return match try core.store.read_secret(actor, id) {
+            .Ok(value) => http.Response.json(200, SecretBody { value }).with_header("Cache-Control", "no-store"),
+            .Err(core.store.StoreError.Domain(e)) => domain_error(e),
+            .Err(e) => fail e,
+        }
+    }
+    // What is wrong with the JSON isn't said, because that could repeat part of the value.
+    let body = std.json.decode_bytes<SetSecretBody>(req.body_bytes()) catch {
+        std.json.Bad { .. } => return http.Response.error_json(400, "bad_secret", "The body needs a value, and can have used_by and notes"),
+    }
+    match try core.store.set_secret(actor, id, body.value, body.used_by, body.notes) {
         .Ok(done) => {
             inbox.wake()
             http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events: done.events.clone() })

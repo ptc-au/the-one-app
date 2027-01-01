@@ -588,7 +588,8 @@ test "a thread's children are the ones it delegated, and a cache from before sch
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate_cache()?
         save_network(net)?
-        sql"DELETE FROM schema_migrations WHERE version = 6".exec()?
+        sql"DROP TABLE pinned_threads".exec()?
+        sql"DELETE FROM schema_migrations WHERE version >= 6".exec()?
         sql"UPDATE networks SET head_seq = 7".exec()?
         migrate_cache()?
         let old = load_networks()?[0].clone()

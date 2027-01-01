@@ -1,0 +1,69 @@
+namespace core.domain
+
+/// The longest comment, and the longest text it quotes, in bytes.
+priv const MAX_COMMENT_BYTES: u64 = 65_536
+
+/// Whoever can't see the workspace gets `missing`, so they don't learn what is in it.
+priv fn require_editor(snap: Snapshot, actor: PersonId, ws_id: WorkspaceId, missing: DomainError) -> Result<(), DomainError> {
+    let role = effective_workspace_role(snap, actor, ws_id)
+    if !can_read(role) { return .Err(missing.clone()) }
+    if !can_write(role) { return .Err(DomainError.EditorRequired { workspace_id: ws_id.clone() }) }
+    .Ok(())
+}
+
+priv fn require_open_thing(snap: Snapshot, thing: Thing) -> Result<(), DomainError> {
+    if thing.archived { return .Err(DomainError.ThingArchived { id: thing.id.clone() }) }
+    require_active_workspace(snap, thing.workspace_id)
+}
+
+priv fn add_thing_comment(
+    snap: Snapshot,
+    id: ThingCommentId,
+    thing_id: ThingId,
+    actor_id: PersonId,
+    quote: Option<str>,
+    body: str,
+    now_ms: i64,
+) -> Result<Decision, DomainError> {
+    require_id(id.as_str(), "id")?
+    require_short_text(body, "body", MAX_COMMENT_BYTES)?
+    if quote is .Some(text) { require_short_text(text, "quote", MAX_COMMENT_BYTES)? }
+    let missing = DomainError.ThingNotFound { id: thing_id.clone() }
+    let .Some(thing) = snap.things.get_view(thing_id) else { return .Err(missing) }
+    require_editor(snap, actor_id, thing.workspace_id, missing)?
+    require_open_thing(snap, thing)?
+    if snap.thing_comments.contains(id) { return .Err(DomainError.ThingCommentAlreadyExists { id: id.clone() }) }
+    .Ok(decision_new([
+        Event.ThingCommentAdded {
+            id: id.clone(),
+            thing_id: thing_id.clone(),
+            workspace_id: thing.workspace_id.clone(),
+            quote: quote.clone(),
+            author_id: actor_id.clone(),
+            body: body.clone(),
+            created_at_ms: now_ms,
+        },
+    ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thing.workspace_id.clone() }]))
+}
+
+priv fn resolve_thing_comment(snap: Snapshot, id: ThingCommentId, actor_id: PersonId, resolved: bool) -> Result<Decision, DomainError> {
+    let missing = DomainError.ThingCommentNotFound { id: id.clone() }
+    let .Some(comment) = snap.thing_comments.get_view(id) else { return .Err(missing) }
+    require_editor(snap, actor_id, comment.workspace_id, missing)?
+    let .Some(thing) = snap.things.get_view(comment.thing_id) else {
+        return .Err(DomainError.ThingNotFound { id: comment.thing_id.clone() })
+    }
+    require_open_thing(snap, thing)?
+    // Two people can press Resolve.
+    if comment.resolved == resolved { return .Ok(decision_new([], [])) }
+    .Ok(decision_new([
+        Event.ThingCommentResolved { id: id.clone(), resolved },
+    ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: comment.workspace_id.clone() }]))
+}
+
+/// The comments on a Thing, resolved ones included, oldest first.
+pub fn comments_on(snap: Snapshot, thing_id: ThingId) -> Vec<ThingComment> {
+    let out = [c.clone() for c in snap.thing_comments.values_view() if c.thing_id == thing_id]
+    out.sort_by { a, b => a.created_at_ms.cmp(b.created_at_ms).then(a.id.cmp(b.id)) }
+    out
+}

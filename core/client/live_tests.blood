@@ -302,8 +302,37 @@ priv fn read_long_thread(url: str) needs { http.Client } fails { LinkError } {
     for i in 0..20u64 { assert all[i].id.as_str() == "m-$i" && all[i].content.len() == 900_000 }
 }
 
+/// Ada sets a secret and reads it. Ben, who takes part in the workspace, sees only its masked end.
+priv fn keep_a_secret(url: str) needs { http.Client } fails { LinkError } {
+    let (ada, ben) = (core.domain.PersonId.new("ada"), core.domain.PersonId.new("ben"))
+    let (root, key) = (core.domain.WorkspaceId.global(), core.domain.ThingId.new("deploy key 50%"))
+    let net = join_network(url, "token-Acme", ada, core.domain.DeviceId.new("ada-laptop"))?
+    for who in ["ada", "ben"] {
+        send_command(mut net, .CreatePerson { id: core.domain.PersonId.new(who), name: who.clone(), email: "$who@example.com" })?
+    }
+    for (who, role) in [("ada", core.domain.Role.Editor), ("ben", .Participant)] {
+        send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(core.domain.PersonId.new(who)), role })?
+    }
+    send_command(mut net, .CreateThing {
+        id: key.clone(), workspace_id: root, kind: core.domain.SECRET_KIND, name: "Deploy key", payload_json: "{}", override_of: .None, disabled: false,
+    })?
+    assert (try read_secret(net, key)) is .Err(.Refused { status: 404, why }) && why.contains("has no value yet")
+    set_secret(mut net, key, "sk-live-0123456789", .Some(["deploy"]), .Some("Ask Ada"))?
+    set_secret(mut net, key, "sk-live-9876543210")?
+    assert read_secret(net, key)? == "sk-live-9876543210"
+    assert net.snapshot().things.get_cloned(key) is .Some(thing) && core.domain.parse_secret_meta(thing) is .Some(meta)
+        && meta.masked_tail.ends_with("3210") && meta.used_by == ["deploy"] && meta.notes == "Ask Ada"
+    assert !std.json.encode(net.snapshot()).contains("sk-live")
+
+    let other = join_network(url, "token-Acme", ben, core.domain.DeviceId.new("ben-phone"))?
+    assert !std.json.encode(other.snapshot()).contains("sk-live") && std.json.encode(other.snapshot()).contains("3210")
+    assert (try read_secret(other, key)) is .Err(.Refused { status: 403, why }) && why.contains("Editor")
+    assert (try set_secret(mut other, key, "mine")) is .Err(.Refused { status: 403, .. })
+    assert read_secret(net, key)? == "sk-live-9876543210"
+}
+
 @derive(Copy)
-priv enum Scene { Apart, Missed, NewDatabase, Unshared, Long }
+priv enum Scene { Apart, Missed, NewDatabase, Unshared, Long, Secret }
 
 /// Waits for both servers, uses them, and stops them whatever happened.
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_path: str)
@@ -323,6 +352,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_pat
         .NewDatabase => change_database(acme, personal)?,
         .Unshared => unshare(acme)?,
         .Long => read_long_thread(acme)?,
+        .Secret => keep_a_secret(acme)?,
     }
 }
 
@@ -407,6 +437,15 @@ test "a live client reads a thread that is longer than one answer may be" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Long)?
+    }
+}
+
+test "a live client sets a secret and reads it back, and someone who can't edit gets neither" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Secret)?
     }
 }
 

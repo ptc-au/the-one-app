@@ -3,7 +3,7 @@ namespace core.server
 priv const WAIT_MS: u64 = 5_000
 
 @derive(Copy)
-priv enum Script { Rest, LiveSync, Guarded, Rebound }
+priv enum Script { Rest, LiveSync, Guarded, Rebound, Secrets }
 
 @derive(Show)
 priv struct ScriptFailed { why: str }
@@ -44,6 +44,7 @@ priv fn play(script: Script, port: u16)
             .LiveSync => use_live_sync(port)?,
             .Guarded => use_guarded(port)?,
             .Rebound => use_rebound(port)?,
+            .Secrets => use_secrets(port)?,
         }
     } catch {
         ScriptFailed { why } => fail ScriptFailed { why: why.clone() },
@@ -781,7 +782,7 @@ priv fn use_guarded(port: u16)
     let config = core.store.load_network_config()?
     config.invite_token = "secret"
     core.store.save_network_config(config)?
-    for path in ["/api/snapshot", "/api/events", "/api/workspaces/global/things", "/api/threads/none/messages", "/api/channels/none/messages", "/mcp", "/ws"] {
+    for path in ["/api/snapshot", "/api/events", "/api/workspaces/global/things", "/api/threads/none/messages", "/api/channels/none/messages", "/api/things/none/secret", "/mcp", "/ws"] {
         for wrong in ["", "secre", "secret2"] { assert status_of(http.ClientRequest.get("$base$path"), wrong, "")? == 401 }
         assert status_of(http.ClientRequest.get("$base$path"), "secret", "")? != 401
     }
@@ -855,5 +856,88 @@ test "only an address or localhost is out of a website's reach" {
     for host in ["localhost", "localhost:8080", "127.0.0.1:8080", "10.0.2.2:8080", "[::1]", "[::1]:8080"] { assert is_own_address(host) }
     for host in ["", "evil.example", "evil.example:8080", "127.0.0.1.evil.example", "localhost.evil.example", "[evil.example]", "[::1"] {
         assert !is_own_address(host)
+    }
+}
+
+/// Asks for a secret as a person, or as nobody. With a body it sets the secret.
+priv fn ask_secret(base: str, who: str, body: Option<str>) -> http.ClientResponse needs { http.Client } fails { http.ClientError, ScriptFailed } {
+    let request = match body {
+        .Some(json) => http.ClientRequest.put(base).with_json_body(json),
+        .None => http.ClientRequest.get(base),
+    }
+    let ready = if who.is_empty() { request } else {
+        request.with_header("X-Actor-Id", who) catch { _ => fail ScriptFailed { why: "a header wasn't valid" } }
+    }
+    http.Client.execute(ready)?
+}
+
+priv fn use_secrets(port: u16)
+    needs { sql.Db, std.Log, http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { http.WsConnError, http.ClientError, std.json.Bad, std.NotFound, core.store.StoreError, ScriptFailed }
+{
+    let base = "http://127.0.0.1:$port"
+    let office = core.domain.WorkspaceId.new("office")
+    let key = core.domain.ThingId.new("key")
+    for id in ["ed", "pat", "vic", "out"] {
+        let _ = core.store.apply(.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@example.com" })?
+    }
+    let _ = core.store.apply(.CreateWorkspace { id: office.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Office", private: true })?
+    for (who, role) in [("ed", core.domain.Role.Editor), ("pat", .Participant), ("vic", .Viewer)] {
+        let _ = core.store.apply(.SetRoleGrant { target: .Workspace(office.clone()), subject: .Person(core.domain.PersonId.new(who)), role })?
+    }
+    for (id, kind) in [("key", core.domain.SECRET_KIND), ("spec", "doc")] {
+        let _ = core.store.apply(.CreateThing {
+            id: core.domain.ThingId.new(id), workspace_id: office.clone(), kind: kind.clone(), name: id.clone(), payload_json: "{}", override_of: .None, disabled: false,
+        })?
+    }
+    let watcher = dial(port, core.wire.ClientSync.new())?
+    defer watcher.hang_up()
+    watcher.subscribe("vic")?
+    watcher.reach(core.store.head_seq()?)?
+
+    let url = "$base/api/things/key/secret"
+    let value = "sk-live-0123456789"
+    let body = "{\"value\":\"$value\",\"used_by\":[\"deploy\"],\"notes\":\"Ask Ed\"}"
+    let refusals: Vec<(str, u16)> = [("pat", 403), ("vic", 403), ("out", 404), ("nobody", 404), ("", 403)]
+    for (who, status) in refusals { assert ask_secret(url, who, .Some(body.clone()))?.status == status && ask_secret(url, who, .None)?.status == status }
+    assert ask_secret(url, "ed", .None)?.status == 404
+
+    let done = ask_secret(url, "ed", .Some(body.clone()))?
+    let said = done.text()?
+    assert done.status == 200 && !said.contains(value) && std.json.decode<core.wire.ServerMsg>(said)? is .CommandOk { .. }
+    let got = ask_secret(url, "ed", .None)?
+    assert got.status == 200 && got.header("Cache-Control") == .Some("no-store") && got.json<SecretBody>()?.value == value
+    for (who, status) in refusals {
+        let refused = ask_secret(url, who, .None)?
+        assert refused.status == status && !refused.text()?.contains("6789")
+    }
+    // Everyone who is connected sees the masked end at once, and nobody the value.
+    watcher.reach(core.store.head_seq()?)?
+    assert watcher.sync.snapshot.things.get_cloned(key) is .Some(thing)
+        && core.domain.parse_secret_meta(thing) is .Some(meta) && meta.masked_tail.ends_with("6789") && meta.notes == "Ask Ed" && meta.used_by == ["deploy"]
+    assert !std.json.encode(watcher.sync.snapshot).contains(value)
+    for path in ["snapshot", "events", "workspaces/office/things"] { assert !http.Client.get("$base/api/$path")?.text()?.contains(value) }
+
+    let longest = "\\u0001".repeat(core.domain.MAX_SECRET_BYTES)
+    for bad in [
+        "{\"value\":\"\"}", "{\"value\":\"a\\u0000b\"}", "{\"value\":\"x$longest\"}", "{}", "{\"value\":\"$value\",\"used_by\":7}", "$value",
+    ] {
+        let refused = ask_secret(url, "ed", .Some(bad.clone()))?
+        assert refused.status == 400 && !refused.text()?.contains(value)
+    }
+    assert ask_secret(url, "ed", .None)?.json<SecretBody>()?.value == value
+    assert ask_secret(url, "ed", .Some("{\"value\":\"$longest\"}"))?.status == 200
+    assert ask_secret(url, "ed", .None)?.json<SecretBody>()?.value == "\u{1}".repeat(core.domain.MAX_SECRET_BYTES)
+    for (id, status) in [("spec", 400u16), ("none", 404), ("a%00b", 400)] {
+        assert ask_secret("$base/api/things/$id/secret", "ed", .Some(body.clone()))?.status == status
+        assert ask_secret("$base/api/things/$id/secret", "ed", .None)?.status == status
+    }
+    let _ = core.store.apply(.ArchiveThing { id: key })?
+    assert ask_secret(url, "ed", .Some(body.clone()))?.status == 404 && ask_secret(url, "ed", .None)?.status == 404
+}
+
+test "a secret's value goes only to those who can edit its workspace, while everyone there sees that it changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        serve_script(.Secrets)?
     }
 }

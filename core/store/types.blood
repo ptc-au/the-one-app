@@ -222,6 +222,23 @@ priv struct ChannelMessageRow {
 }
 
 @derive(sql.Row)
+priv struct ThingCommentRow {
+    id: str,
+    thing_id: str,
+    workspace_id: str,
+    quote: Option<str>,
+    author_id: str,
+    body: str,
+    resolved: i64,
+    created_at_ms: i64,
+}
+
+@derive(sql.Row)
+priv struct SecretRow {
+    value: str,
+}
+
+@derive(sql.Row)
 priv struct EventRow {
     seq: i64,
     payload_json: str,
