@@ -140,6 +140,38 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
         options: [PermissionOption { id: "allow_once", name: "Allow once", kind: "allow_once" }],
     }
 
+    // Lenient per-entry decoding: malformed configOptions entry, wrong-typed irrelevant field on session/update,
+    // mixed valid+malformed permission options, and malformed permission params returning InvalidRequest (never dropped).
+    let mixed_cfg = parse_session_new_result("""
+        {"sessionId":"ses_mixed","configOptions":[{"id":123,"category":true},{"id":"llm_model","category":"model"}]}
+        """)?
+    assert mixed_cfg.session_id == "ses_mixed" && mixed_cfg.model_config_id == .Some("llm_model")
+
+    let chunk_with_bad_title = decode_frame(
+        """
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_mixed","update":{"sessionUpdate":"agent_message_chunk","title":123,"content":{"type":"text","text":"still works"}}}}
+        """
+    )?
+    assert chunk_with_bad_title == AcpFrame.Event { event: HarnessEvent.TextDelta { text: "still works" } }
+
+    let mixed_perm = decode_frame(
+        """
+        {"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{"toolCall":{"title":"Deploy"},"options":[{"optionId":2,"name":"Bad"},{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}]}}
+        """
+    )?
+    assert mixed_perm == AcpFrame.PermissionRequest {
+        id: jsonrpc.Id.int(100i64),
+        summary: "Deploy",
+        options: [PermissionOption { id: "allow_once", name: "Allow once", kind: "allow_once" }],
+    }
+
+    let bad_perm = decode_frame(
+        """
+        {"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{"options":"not-an-array"}}
+        """
+    )?
+    assert bad_perm is AcpFrame.InvalidRequest { id, .. } && id == jsonrpc.Id.int(101i64)
+
     assert (try decode_frame("{not-json")) is .Err(HarnessError.MalformedFrame(_))
     assert (try decode_frame("   ")) is .Err(HarnessError.MalformedFrame(_))
 
@@ -218,6 +250,15 @@ while True:
             reply = json.loads(sys.stdin.readline())
             chosen = reply["result"]["outcome"]["optionId"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "perm=" + chosen}}}}), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        elif mode == "permission_malformed":
+            print(json.dumps({"jsonrpc": "2.0", "id": 78, "method": "session/request_permission", "params": {"toolCall": {"title": "Mixed"}, "options": [{"optionId": 2, "name": "Bad"}, {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}]}}), flush=True)
+            reply1 = json.loads(sys.stdin.readline())
+            chosen1 = reply1["result"]["outcome"]["optionId"]
+            print(json.dumps({"jsonrpc": "2.0", "id": 79, "method": "session/request_permission", "params": {"options": "not-an-array"}}), flush=True)
+            reply2 = json.loads(sys.stdin.readline())
+            assert reply2["error"]["code"] == -32602
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "mixed=" + chosen1 + ",bad=-32602"}}}}), flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
         elif mode == "crash":
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}}}), flush=True)
@@ -395,6 +436,25 @@ while True:
         assert ref_res.events[ref_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
             && reason.contains("refusal")
 
+        // 6. Mixed valid+malformed permission options keep valid option; completely malformed permission request replies -32602 (never hangs).
+        let mixed_perm_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "permission_malformed")],
+            },
+            "Malformed perms",
+            { _ev => true },
+            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
+            { => false },
+        )?
+        assert mixed_perm_res.exit_code == .Some(0i32)
+        assert mixed_perm_res.events.contains(HarnessEvent.TextDelta { text: "mixed=allow_once,bad=-32602" })
+        assert mixed_perm_res.events[mixed_perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
+
         // 7. Mid-turn crash preserves streamed events, exit code, and stderr.
         let crash_res = run_acp_prompt(
             driver,
@@ -505,7 +565,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         })
         assert fail_cp is .Err(HarnessError.Git(_))
         let git_dir = run_shell("git -C '$wt' rev-parse --absolute-git-dir")?.trim().clone()
-        let leaked = run_shell("ls '$git_dir' | grep 'one-cp-idx-' || true")?.trim().clone()
+        let leaked = run_shell("ls '$git_dir' | grep 'one-cp-' || true")?.trim().clone()
         assert leaked == ""
 
         remove_worktree(repo, wt)?

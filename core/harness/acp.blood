@@ -54,6 +54,7 @@ pub enum AcpFrame {
     Event { event: HarnessEvent },
     ToolCallUpdate { delta: ToolCallDelta },
     PermissionRequest { id: jsonrpc.Id, summary: str, options: Vec<PermissionOption> },
+    InvalidRequest { id: jsonrpc.Id, message: str },
     UnknownRequest { id: jsonrpc.Id, method: str },
     IgnoredNotification { method: str },
 }
@@ -148,7 +149,7 @@ priv struct AcpConfigOptionWire {
 @std.Json(rename_all: "camelCase")
 priv struct AcpSessionNewResultWire {
     session_id: Option<str> = .None,
-    config_options: Option<Vec<AcpConfigOptionWire>> = .None,
+    config_options: Option<Vec<std.json.Value>> = .None,
 }
 
 @derive(std.Json)
@@ -165,11 +166,11 @@ priv struct AcpMessageContentWire {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct AcpSessionUpdateWire {
-    session_update: Option<str> = .None,
-    tool_call_id: Option<str> = .None,
-    title: Option<str> = .None,
-    kind: Option<str> = .None,
-    status: Option<str> = .None,
+    session_update: Option<std.json.Value> = .None,
+    tool_call_id: Option<std.json.Value> = .None,
+    title: Option<std.json.Value> = .None,
+    kind: Option<std.json.Value> = .None,
+    status: Option<std.json.Value> = .None,
     content: Option<std.json.Value> = .None,
     raw_output: Option<std.json.Value> = .None,
     raw_input: Option<std.json.Value> = .None,
@@ -196,8 +197,8 @@ priv struct AcpPermissionOptionWire {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct AcpPermissionParamsWire {
-    tool_call: Option<AcpPermissionToolCallWire> = .None,
-    options: Option<Vec<AcpPermissionOptionWire>> = .None,
+    tool_call: Option<std.json.Value> = .None,
+    options: Option<Vec<std.json.Value>> = .None,
 }
 
 /// Encodes an ACP v1 `initialize` JSON-RPC request.
@@ -345,6 +346,17 @@ pub fn encode_method_not_found(id: jsonrpc.Id, method: str) -> str fails { Harne
     }
 }
 
+/// Encodes a JSON-RPC `-32602 Invalid params` error response for malformed agent-to-client requests.
+pub fn encode_invalid_params(id: jsonrpc.Id, message: str) -> str fails { HarnessError } {
+    let resp = jsonrpc.Response.err(
+        id.clone(),
+        jsonrpc.RpcError { code: -32602, message: "Invalid params: $message", data: .None },
+    )
+    jsonrpc.encode_response(resp) catch {
+        e => fail HarnessError.Protocol("encode invalid_params: $e"),
+    }
+}
+
 /// Parses an ACP v1 `session/new` result for `sessionId` and the actual config option `id`
 /// advertising `category == "model"` (or `id == "model"`).
 pub fn parse_session_new_result(result_json: str) -> SessionNewInfo fails { HarnessError } {
@@ -359,7 +371,8 @@ pub fn parse_session_new_result(result_json: str) -> SessionNewInfo fails { Harn
     }
     let model_config_id: Option<str> = .None
     if wire.config_options is .Some(items) {
-        for opt in items {
+        for entry in items {
+            let .Ok(opt) = try std.json.decode<AcpConfigOptionWire>(std.json.encode(entry)) else { continue }
             if opt.category == .Some("model") {
                 if opt.id is .Some(real_id) && real_id.len() > 0 {
                     model_config_id = .Some(real_id.clone())
@@ -420,6 +433,13 @@ priv fn extract_stop_reason(result_json: Option<str>) -> Option<str> {
     wire.stop_reason
 }
 
+priv fn as_opt_str(val: Option<std.json.Value>) -> Option<str> {
+    match val {
+        .Some(std.json.Value.Str { value }) => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
 priv fn non_null_json(val: Option<std.json.Value>) -> Option<str> {
     match val {
         .Some(std.json.Value.Null) | .None => .None,
@@ -428,7 +448,7 @@ priv fn non_null_json(val: Option<std.json.Value>) -> Option<str> {
 }
 
 priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFrame> {
-    let .Some(kind) = update.session_update else { return .None }
+    let .Some(kind) = as_opt_str(update.session_update) else { return .None }
     if kind == "agent_message_chunk" {
         if update.content is .Some(content) {
             if (try std.json.decode<AcpMessageContentWire>(std.json.encode(content))) is .Ok(msg) {
@@ -440,10 +460,10 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
         return .None
     }
     if kind == "tool_call" || kind == "tool_call_update" {
-        let call_id = update.tool_call_id ?? ""
-        let summary = update.title
-        let name = update.kind
-        let status = update.status
+        let call_id = as_opt_str(update.tool_call_id) ?? ""
+        let summary = as_opt_str(update.title)
+        let name = as_opt_str(update.kind)
+        let status = as_opt_str(update.status)
         let payload_json: Option<str> = match non_null_json(update.raw_output) {
             .Some(s) => .Some(move s),
             .None => match non_null_json(update.content) {
@@ -461,20 +481,26 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
 priv fn decode_permission_request(
     id: jsonrpc.Id,
     params_raw: Option<str>,
-) -> AcpFrame fails { HarnessError } {
+) -> AcpFrame {
     let summary = "Agent requested permission"
     let options: Vec<PermissionOption> = []
     if params_raw is .Some(raw) {
         let wire = std.json.decode<AcpPermissionParamsWire>(raw) catch {
-            bad => fail HarnessError.MalformedFrame("session/request_permission params: ${bad.format()}"),
+            bad => return AcpFrame.InvalidRequest {
+                id: id.clone(),
+                message: "session/request_permission params: ${bad.format()}",
+            },
         }
-        if wire.tool_call is .Some(tc) {
-            if tc.title is .Some(title) && title.len() > 0 {
-                summary = title.clone()
+        if wire.tool_call is .Some(tc_val) {
+            if (try std.json.decode<AcpPermissionToolCallWire>(std.json.encode(tc_val))) is .Ok(tc) {
+                if tc.title is .Some(title) && title.len() > 0 {
+                    summary = title.clone()
+                }
             }
         }
         if wire.options is .Some(items) {
-            for item in items {
+            for entry in items {
+                let .Ok(item) = try std.json.decode<AcpPermissionOptionWire>(std.json.encode(entry)) else { continue }
                 if item.option_id is .Some(oid) {
                     let name = match item.name { .Some(n) => n.clone(), .None => oid.clone() }
                     let kind = match item.kind { .Some(k) => k.clone(), .None => "" }
@@ -535,7 +561,7 @@ pub fn decode_frame(line: str) -> AcpFrame fails { HarnessError } {
         },
         jsonrpc.Message.Request { request } => {
             if request.method == "session/request_permission" {
-                decode_permission_request(request.id, request.params)?
+                decode_permission_request(request.id, request.params)
             } else {
                 AcpFrame.UnknownRequest { id: request.id.clone(), method: request.method.clone() }
             }
@@ -714,6 +740,10 @@ priv fn wait_for_response(
                 }
             },
             AcpFrame.PermissionRequest { id, summary, options } => {
+                if options.len() == 0 {
+                    write_line(mut child, encode_permission_response(id, .None)?)?
+                    continue
+                }
                 let keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
                 let choice: Option<str> = if keep_going && !cancel.sent {
                     on_permission(summary, options.view_of())
@@ -724,6 +754,9 @@ priv fn wait_for_response(
                 if !keep_going {
                     trigger_cancel(mut child, acp_sid, mut cancel)?
                 }
+            },
+            AcpFrame.InvalidRequest { id, message } => {
+                write_line(mut child, encode_invalid_params(id, message)?)?
             },
             AcpFrame.UnknownRequest { id, method } => {
                 write_line(mut child, encode_method_not_found(id, method)?)?

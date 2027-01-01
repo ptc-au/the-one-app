@@ -40,7 +40,7 @@ pub enum DomainError {
 pub fn DomainError.describe(e: DomainError) -> str {
     match e {
         .EmptyField { field } => "$field can't be empty",
-        .InvalidPayload { reason } => "Payload isn't valid JSON: $reason",
+        .InvalidPayload { reason } => "Invalid payload: $reason",
         .WorkspaceNotFound { id } => "Workspace ${id.as_str()} doesn't exist",
         .WorkspaceAlreadyExists { id } => "Workspace ${id.as_str()} already exists",
         .CannotModifyGlobal => "The Global workspace can't be changed",
