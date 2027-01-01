@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 43488,
-  "next_local_id": 5596,
+  "next_seq": 46777,
+  "next_local_id": 7201,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:3","name":"Foundations","order_key":"a0Q0w","file":"pages/01-foundations.jsonl"},
@@ -24,5 +24,5 @@
   "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798788717240
+  "updated_ms": 1798793706088
 }
