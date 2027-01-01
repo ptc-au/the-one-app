@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 1234,
-  "next_local_id": 854,
+  "next_seq": 1483,
+  "next_local_id": 989,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
@@ -14,7 +14,8 @@
     {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"},
     {"id":"n_1:863","name":"Devices","order_key":"a0Q0x","file":"pages/04-devices.jsonl"},
     {"id":"n_1:1067","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"},
-    {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"}
+    {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
+    {"id":"n_1:1234","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"}
   ],
   "active_modes": [],
   "assets": {
@@ -23,5 +24,5 @@
   },
   "snapshots": [],
   "created_ms": 0,
-  "updated_ms": 1798767562615
+  "updated_ms": 1798767720612
 }
