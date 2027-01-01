@@ -1,0 +1,149 @@
+namespace core.client
+
+priv const CONNECT_MS: u64 = 10_000
+priv const SEND_MS: u64 = 10_000
+
+/// Why the server couldn't be used. The network stays readable from the cache.
+@derive(Eq, Show)
+pub enum LinkError {
+    Unreachable { why: str },
+    Refused { status: u16, why: str },
+    BadReply { why: str },
+    /// The server closed the connection.
+    Closed,
+}
+
+pub fn LinkError.describe(err: LinkError) -> str {
+    match err {
+        .Unreachable { .. } | .Closed => "Can't reach the server",
+        .Refused { why, .. } => why.clone(),
+        .BadReply { .. } => "The server sent something this app can't read",
+    }
+}
+
+@derive(std.Json)
+priv struct SnapshotReply { seq: u64, snapshot: core.domain.Snapshot }
+
+/// Meets a server and takes its snapshot, without touching any other network.
+pub fn join_network(
+    base_url: str,
+    invite_token: str,
+    person_id: core.domain.PersonId,
+    device_id: core.domain.DeviceId,
+) -> NetworkSession needs { http.Client } fails { LinkError } {
+    let info = get_json<core.store.NetworkInfo>("$base_url/api/network")?
+    let reply = get_json<SnapshotReply>("$base_url/api/snapshot")?
+    let net = NetworkSession.new(base_url, invite_token, move info, person_id, device_id)
+    let _ = net.receive(.Snapshot { seq: reply.seq, snapshot: reply.snapshot.clone() })
+    net
+}
+
+/// Runs a command over HTTP and applies what it changed. The server's own "no" comes back as
+/// `Refused`, and events that are still missing are fetched.
+pub fn send_command(mut net: NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
+    let request = http.ClientRequest.post("${net.base_url}/api/commands").with_json(cmd)
+    let response = http.Client.execute(request) catch { e => fail unreachable(e) }
+    let reply = response.json<core.wire.ServerMsg>() catch {
+        _ => fail LinkError.BadReply { why: "HTTP ${response.status} for a command" },
+    }
+    let action = net.receive(reply)
+    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status: response.status, why: message.clone() } }
+    if action is .NeedResync { after_seq } { catch_up(mut net, after_seq)? }
+}
+
+/// Applies the events after `after_seq`, for a network that has no live connection.
+pub fn catch_up(mut net: NetworkSession, after_seq: u64) needs { http.Client } fails { LinkError } {
+    let events = get_json<Vec<core.domain.SequencedEvent>>("${net.base_url}/api/events?after=$after_seq")?
+    let _ = net.receive(.EventBatch { events })
+}
+
+pub fn fetch_messages(base_url: str, session: core.domain.SessionId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
+    let id = std.enc.percent_encode(std.bytes.of_str(session.as_str()), .Component)
+    get_json<Vec<core.domain.Message>>("$base_url/api/sessions/$id/messages")?
+}
+
+priv fn get_json<T: std.Json>(url: str) -> T needs { http.Client } fails { LinkError } {
+    let response = http.Client.get(url) catch { e => fail unreachable(e) }
+    if !response.is_ok() { fail LinkError.Refused { status: response.status, why: "The server said ${response.status}" } }
+    response.json<T>() catch { e => fail LinkError.BadReply { why: e.describe() } }
+}
+
+priv fn unreachable(e: http.ClientError) -> LinkError { .Unreachable { why: e.describe() } }
+
+/// A live connection to one network's server.
+pub struct Link { priv conn: http.WsConn }
+
+pub fn connect_ws(base_url: str) -> Link
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { LinkError }
+{
+    // `http` becomes `ws`, and `https` becomes `wss`.
+    let url = "ws${base_url["http".len()..base_url.len()]}/ws"
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_MS }
+    let conn = http.WsConn.connect(url, [], .None, config) catch { e => fail link_error(e) }
+    Link { conn }
+}
+
+pub fn Link.send(mut link: Link, msg: core.wire.ClientMsg)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LinkError }
+{
+    let until = http.read_deadline(std.sys.Clock.now(), SEND_MS)
+    link.conn.send_text(std.json.encode(msg), until) catch { e => fail link_error(e) }
+}
+
+/// Waits up to `wait_ms` for the server's next message. `.None` means that nothing came.
+pub fn Link.poll(mut link: Link, wait_ms: u64) -> Option<core.wire.ServerMsg>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LinkError }
+{
+    let until = http.read_deadline(std.sys.Clock.now(), wait_ms)
+    while true {
+        let event = link.conn.next_event(until) catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => return .None,
+            e => fail link_error(e),
+        }
+        match event {
+            .Some(.Message(.Text(text))) => {
+                let msg = std.json.decode<core.wire.ServerMsg>(text) catch { bad => fail LinkError.BadReply { why: bad.format() } }
+                return .Some(msg)
+            },
+            .Some(.Closed(_)) | .None => fail LinkError.Closed,
+            .Some(_) => {},
+        }
+    }
+    .None
+}
+
+pub fn Link.close(move link: Link) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let Link { conn } = move link
+    conn.abort()
+}
+
+/// Connects a network and asks for what it missed.
+pub fn open_link(mut net: NetworkSession) -> Link
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { LinkError }
+{
+    let link = connect_ws(net.base_url)?
+    link.send(net.opened()) catch {
+        e => {
+            link.close()
+            fail e
+        },
+    }
+    link
+}
+
+/// Applies the next message to the network, and asks again when events are missing. Says whether one came.
+pub fn poll_ws(mut net: NetworkSession, mut link: Link, wait_ms: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LinkError }
+{
+    let was_ready = net.sync.action() == .Ready
+    let .Some(msg) = link.poll(wait_ms)? else { return false }
+    if net.receive(msg) is .NeedResync { .. } && was_ready { link.send(net.subscribe_msg())? }
+    true
+}
+
+priv fn link_error(e: http.WsConnError) -> LinkError { .Unreachable { why: "$e" } }

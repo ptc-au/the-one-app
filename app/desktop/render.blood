@@ -1,0 +1,83 @@
+namespace app.desktop
+
+@derive(Eq, Show)
+priv struct BadRender { why: str }
+
+/// What one picture shows.
+priv struct Shot { name: str, theme: core.client.ThemeMode, phone: bool, msgs: Vec<app.ui.Msg> }
+
+priv fn on(network: str) -> core.client.NetworkId { core.client.NetworkId.new(network) }
+
+priv fn workspace(id: str) -> app.ui.Msg {
+    .Show(.Workspace { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new(id) })
+}
+
+priv fn session(id: str) -> app.ui.Msg {
+    .Show(.Session { network: on(app.ui.ACME_URL), id: core.domain.SessionId.new(id) })
+}
+
+priv fn shots() -> Vec<Shot> {
+    let spot = app.ui.Spot { x: 52.0, y: 88.0 }
+    [
+        Shot { name: "desktop-dark", theme: .Dark, phone: false, msgs: [] },
+        Shot { name: "desktop-light", theme: .Light, phone: false, msgs: [] },
+        Shot { name: "desktop-dark-share", theme: .Dark, phone: false, msgs: [.Share] },
+        Shot { name: "desktop-dark-share-private", theme: .Dark, phone: false, msgs: [workspace("board"), .Share] },
+        Shot { name: "desktop-dark-admin-menu", theme: .Dark, phone: false, msgs: [.AdminMenu { network: on(app.ui.ACME_URL), at: spot }] },
+        Shot { name: "desktop-dark-private-shown", theme: .Dark, phone: false, msgs: [.TogglePrivate(on(app.ui.ACME_URL)), workspace("hiring")] },
+        Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), .OpenPicker { picker: .Harness, at: app.ui.Spot { x: 436.0, y: 182.0 } }] },
+        Shot { name: "desktop-dark-device", theme: .Dark, phone: false, msgs: [.OpenPicker { picker: .Device, at: app.ui.Spot { x: 560.0, y: 182.0 } }] },
+        Shot { name: "desktop-dark-no-device", theme: .Dark, phone: false, msgs: [
+            .Show(.Workspace { network: on(app.ui.GARDEN_URL), id: core.domain.WorkspaceId.new("product") }),
+        ] },
+        Shot { name: "desktop-dark-session", theme: .Dark, phone: false, msgs: [session("s1")] },
+        Shot { name: "desktop-dark-join", theme: .Dark, phone: false, msgs: [.Show(.JoinNetwork)] },
+        Shot { name: "desktop-light-share", theme: .Light, phone: false, msgs: [.Share] },
+        Shot { name: "iphone-dark", theme: .Dark, phone: true, msgs: [.Show(.Home)] },
+        Shot { name: "iphone-dark-workspace", theme: .Dark, phone: true, msgs: [] },
+        Shot { name: "iphone-dark-share", theme: .Dark, phone: true, msgs: [.Share] },
+        Shot { name: "iphone-dark-session", theme: .Dark, phone: true, msgs: [session("s1")] },
+        Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
+        Shot { name: "iphone-light", theme: .Light, phone: true, msgs: [.Show(.Home)] },
+    ]
+}
+
+/// Draws the sample app off screen and saves one PNG per screen into `dir`.
+priv fn render_all(dir: str) -> Vec<str>
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process }
+    fails { BadRender, app.ui.BadArt, std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(dir)?
+    let out: Vec<str> = []
+    for shot in shots() {
+        let path = "$dir/${shot.name}.png"
+        render(shot, path)?
+        out.push(path)
+    }
+    out
+}
+
+priv fn render(shot: Shot, path: str)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process }
+    fails { BadRender, app.ui.BadArt }
+{
+    let (w, h): (f32, f32) = if shot.phone { (390.0, 844.0) } else { (1280.0, 800.0) }
+    let model = app.ui.sample_app(shot.theme, if shot.phone { .Phone } else { .Desktop }) catch {
+        e => fail BadRender { why: "the sample data is wrong: $e" },
+    }
+    for msg in shot.msgs { model.update(msg.clone()) }
+    let window = ui.Window.open(w, h, "the One App", ui_theme(shot.theme), .Headless { scale: .Retina2x })
+    if !window.is_open() { fail BadRender { why: "this computer can't draw off screen (wgpu-native and a graphics driver are needed)" } }
+    defer window.close()
+    load_fonts(mut window)?
+    model.art = app.ui.Art.load(mut window)?
+    let scene = ui.Scene.open<app.ui.Msg>(4096, w, h)
+    defer scene.close()
+    // Text is measured while the first frames are drawn, and later ones use it.
+    for _ in 0..4 {
+        scene.invalidate()
+        let kind = scene.step_host_with(model, mut window, app.ui.draw)
+        let _ = window.present_offscreen(mut scene, kind, true)
+    }
+    if !window.screenshot(path) { fail BadRender { why: "couldn't write $path" } }
+}

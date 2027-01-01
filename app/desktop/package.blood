@@ -1,0 +1,21 @@
+/// The app's window on a desktop.
+Package {
+    name: "app.desktop"
+    entry: "app.desktop.main"
+    ffi: Ffi {}
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "app.ui", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "core.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "core.domain" }
+        Dep { name: "core.store", caps: [.Clock] }
+        Dep { name: "core.wire" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

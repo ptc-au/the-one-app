@@ -1,0 +1,98 @@
+namespace core.client
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ThemeMode { Dark, Light }
+
+@derive(Copy, Eq, Show)
+pub enum Viewport { Desktop, Phone }
+
+/// What the person is looking at. A page always says which network it is in.
+@derive(Eq, Show)
+pub enum ActiveView {
+    /// Nothing is open. On a phone this is the list of networks.
+    Home,
+    JoinNetwork,
+    Workspace { network: NetworkId, id: core.domain.WorkspaceId },
+    Session { network: NetworkId, id: core.domain.SessionId },
+}
+
+pub fn ActiveView.network(view: ActiveView) -> Option<NetworkId> {
+    match view {
+        .Workspace { network, .. } | .Session { network, .. } => .Some(network.clone()),
+        .Home | .JoinNetwork => .None,
+    }
+}
+
+pub struct MultiNetworkState {
+    /// In the order the person joined them.
+    pub networks: Vec<NetworkSession>,
+    pub view: ActiveView,
+    pub theme: ThemeMode,
+    pub viewport: Viewport,
+    /// Whether the open workspace shows who it is shared with.
+    pub share_open: bool,
+    /// The network whose admin menu is open.
+    pub admin_menu: Option<NetworkId>,
+}
+
+pub fn MultiNetworkState.new(theme: ThemeMode, viewport: Viewport) -> MultiNetworkState {
+    MultiNetworkState { networks: [], view: .JoinNetwork, theme, viewport, share_open: false, admin_menu: .None }
+}
+
+/// Shows networks from the cache.
+pub fn MultiNetworkState.restore(mut state: MultiNetworkState, move networks: Vec<NetworkSession>) {
+    state.networks = networks
+    if state.networks.len() == 0 { state.show(.JoinNetwork) } else { state.show_first() }
+}
+
+/// Adds a network and opens it. Joining it again keeps its place and replaces what was known.
+pub fn MultiNetworkState.join(mut state: MultiNetworkState, move net: NetworkSession) {
+    let id = net.id.clone()
+    match state.index_of(id) {
+        .Some(i) => state.networks[i] = net,
+        .None => state.networks.push(net),
+    }
+    state.show(.Workspace { network: id, id: core.domain.WorkspaceId.global() })
+}
+
+pub fn MultiNetworkState.index_of(state: MultiNetworkState, id: NetworkId) -> Option<u64> {
+    for i in 0..state.networks.len() {
+        if state.networks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn MultiNetworkState.network(state: MultiNetworkState, id: NetworkId) -> Option<view NetworkSession> {
+    match state.index_of(id) {
+        .Some(i) => state.networks.get_view(i),
+        .None => .None,
+    }
+}
+
+/// Opens a page and closes whatever floated over the last one.
+pub fn MultiNetworkState.show(mut state: MultiNetworkState, move view: ActiveView) {
+    state.view = view
+    state.share_open = false
+    state.admin_menu = .None
+}
+
+priv fn MultiNetworkState.show_first(mut state: MultiNetworkState) {
+    if state.viewport == .Phone {
+        state.show(.Home)
+        return
+    }
+    state.show(.Workspace { network: state.networks[0].id.clone(), id: core.domain.WorkspaceId.global() })
+}
+
+/// Opens the admin menu of a network, for its admins only.
+pub fn MultiNetworkState.open_admin_menu(mut state: MultiNetworkState, id: NetworkId) {
+    if state.network(id) is .Some(net) && is_network_admin(net) { state.admin_menu = .Some(id.clone()) }
+}
+
+/// Shows or hides private workspaces the person only reaches as an admin.
+pub fn MultiNetworkState.toggle_private(mut state: MultiNetworkState, id: NetworkId) {
+    state.admin_menu = .None
+    let .Some(i) = state.index_of(id) else { return }
+    if !is_network_admin(state.networks[i]) { return }
+    state.networks[i].show_private = !state.networks[i].show_private
+}

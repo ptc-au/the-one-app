@@ -1,0 +1,62 @@
+namespace app.ui
+
+priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, session: core.domain.Session) {
+    let side = if app.state.viewport == .Phone { 16.0 } else { 56.0 }
+    v.col("session", ui.Box { h: .Fill }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            session_facts(mut v, app, p, net, session)
+        }
+        rule(mut v, "line", over(p.background, p.border))
+        v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 24.0, pad: ui.Insets { left: side, top: 32.0, right: side, bottom: 24.0 } }) { mut v =>
+                let messages = net.messages_of(session.id)
+                for i in 0..messages.len() { draw_message(mut v, p, i, messages[i]) }
+            }
+        }
+        rule(mut v, "edge", over(p.background, p.border))
+        if net.last_error.is_some() {
+            v.row("trouble", ui.Box { pad: ui.Insets { left: side, top: 8.0, right: side } }) { mut v => problem(mut v, p, net.last_error) }
+        }
+        v.row("composer", ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            typed(mut v, p, "prompt", "Write or @mention...", app.draft(), FieldLook { h: 28.0, size: 14.0, pad: 0.0, boxed: false }) { move text => .Draft(text) }
+            v.key(.Enter, ui.Mods {}, .Send)
+            send_button(mut v, app, p, !app.draft().trim().is_empty())
+        }
+    }
+}
+
+priv fn session_facts(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, session: core.domain.Session) {
+    if session.harness is .Some(harness) {
+        draw_mark(mut v, app, harness, 14.0)
+        say(mut v, "harness", harness_name(harness), 12.0, MEDIUM, p.muted_foreground)
+    }
+    if session.device_id is .Some(id) && net.snapshot().devices.get_view(id) is .Some(device) {
+        v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
+        dot(mut v, "online", if device.online { p.success } else { p.muted_foreground })
+        say(mut v, "device", device.name, 12.0, MEDIUM, p.muted_foreground)
+    }
+    v.space()
+    status(mut v, p, session.status, 12.0)
+}
+
+priv fn draw_message(mut v: ui.View<Msg>, p: Palette, ix: u64, message: core.domain.Message) {
+    let mine = message.role == "user"
+    v.row_ix(ix, ui.Box { gap: if mine { 14.0 } else { 0.0 } }) { mut v =>
+        if mine { upright(mut v, "bar", 2.0, over(p.background, p.border)) }
+        v.col("parts", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, if mine { 4.0 } else { 0.0 }) }) { mut v =>
+            let body = if mine { ink(mut v, 14.0, MEDIUM, p.foreground) } else { ink(mut v, 14.0, REGULAR, p.muted_foreground) }
+            if message.parts.len() == 0 { v.text_box("content", message.content, .Fill, .Hug, body) }
+            for i in 0..message.parts.len() { v.item_styled(i, part_text(message.parts[i]), body) }
+        }
+    }
+}
+
+priv fn part_text(part: core.domain.MessagePart) -> str {
+    match part {
+        .Text { text } => text.clone(),
+        .ThingRef { name, .. } => name.clone(),
+        .Checkpoint { label, added, removed, .. } => "$label +$added -$removed",
+        .ToolCall { name, summary, .. } => if summary.is_empty() { name.clone() } else { "$name: $summary" },
+        .Mention { label, .. } => "@$label",
+    }
+}

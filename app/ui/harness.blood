@@ -1,0 +1,30 @@
+namespace app.ui
+
+/// A coding agent that can run a session. `id` is what the server calls it.
+@derive(Eq, Show)
+pub struct Harness { pub id: str, pub name: str }
+
+/// In the order of the cells of `MARKS_PNG`.
+pub const HARNESSES: [Harness; 7] = [
+    Harness { id: "claude-code", name: "Claude Code" },
+    Harness { id: "codex", name: "Codex" },
+    Harness { id: "antigravity", name: "Antigravity" },
+    Harness { id: "pi", name: "Pi" },
+    Harness { id: "opencode", name: "OpenCode" },
+    Harness { id: "cursor", name: "Cursor" },
+    Harness { id: "acp", name: "ACP" },
+]
+
+priv fn harness_at(id: str) -> Option<u64> {
+    for i in 0..HARNESSES.len() {
+        if HARNESSES[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn harness_name(id: str) -> str {
+    match harness_at(id) {
+        .Some(i) => HARNESSES[i].name.clone(),
+        .None => id.clone(),
+    }
+}

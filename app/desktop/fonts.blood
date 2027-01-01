@@ -1,0 +1,27 @@
+namespace app.desktop
+
+priv const FILES: [(u8, str, u8); 3] = [
+    (app.ui.REGULAR, "AlloUI-Regular.ttf", 0u8),
+    (app.ui.MEDIUM, "AlloUI-Medium.ttf", 1u8),
+    (app.ui.SEMIBOLD, "AlloUI-SemiBold.ttf", 2u8),
+]
+
+/// The folder with the app's fonts: beside the program, in its bundle, or in the source tree.
+priv fn font_dir() -> str needs { std.sys.Fs, std.sys.Process } fails { BadRender } {
+    let own = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    for dir in ["$own/fonts", "$own/../Resources/fonts", "$own/../share/the-one-app/fonts", "app/fonts"] {
+        if (std.sys.Fs.exists("$dir/${FILES[0].1}") ?? false) { return dir.clone() }
+    }
+    fail BadRender { why: "the app's fonts are missing" }
+}
+
+priv fn load_fonts(mut window: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } fails { BadRender } {
+    let dir = font_dir()?
+    for (face, file, weight) in FILES {
+        if !window.font(face, "$dir/$file", weight) { fail BadRender { why: "couldn't load $dir/$file" } }
+    }
+}
+
+priv fn ui_theme(mode: core.client.ThemeMode) -> ui.tokens.Theme {
+    match mode { .Dark => .Dark, .Light => .Light }
+}

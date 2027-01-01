@@ -1,0 +1,393 @@
+namespace app.ui
+
+/// The app in a window of a test, used the way a person uses it: by what it says and where that is.
+priv struct Screen { scene: ui.Scene<Msg>, app: App, clock_ns: u64 }
+
+priv fn screen(theme: core.client.ThemeMode, viewport: core.client.Viewport) -> Screen fails { core.domain.DomainError } {
+    showing(sample_app(theme, viewport)?)
+}
+
+priv fn showing(move app: App) -> Screen {
+    let (w, h): (f32, f32) = if app.state.viewport == .Phone { (390.0, 844.0) } else { (1280.0, 800.0) }
+    let s = Screen { scene: ui.Scene.open<Msg>(1024, w, h), app, clock_ns: 1_000_000_000 }
+    s.redraw()
+    s
+}
+
+priv fn Screen.redraw(mut s: Screen) {
+    s.scene.invalidate()
+    let _ = s.scene.step_with(s.app, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+}
+
+priv struct Spoken { text: str, x: f32, y: f32, on: bool }
+
+/// Everything on screen that a screen reader can reach, in the order it is drawn.
+priv fn Screen.spoken(s: Screen) -> Vec<Spoken> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = s.scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    // A node's place is given inside its parent, which comes first.
+    let corners: Map<u64, (f32, f32)> = Map.new()
+    let out: Vec<Spoken> = []
+    for node in nodes {
+        let (left, top) = corners.get_cloned(node.parent) ?? (0.0, 0.0)
+        let (x, y) = (left + node.x, top + node.y)
+        corners.insert(node.id, (x, y))
+        let from = node.label_at.to_u64()
+        let text = std.text.from_utf8_lossy(bytes[from..from + node.label_len.to_u64()])
+        out.push(Spoken { text, x: x + node.w / 2.0, y: y + node.h / 2.0, on: (node.flags & ui.CHECKED) != 0u8 })
+    }
+    out
+}
+
+/// The last one is the one in front.
+priv fn Screen.find(s: Screen, text: str) -> Option<Spoken> {
+    let found: Option<Spoken> = .None
+    for one in s.spoken() {
+        if one.text == text { found = .Some(Spoken { text: one.text.clone(), x: one.x, y: one.y, on: one.on }) }
+    }
+    found
+}
+
+priv fn Screen.says(s: Screen, text: str) -> bool { s.find(text).is_some() }
+
+priv fn Screen.point(mut s: Screen, move event: ui.Input, button: ui.Button) {
+    let meta = ui.engine.InputMeta { button, time_ns: s.clock_ns }
+    let (driver, first) = ui.engine.InputDriver.begin_input_with_meta(mut s.scene, event, 0, meta)
+    let pump = first
+    loop {
+        match move pump {
+            .Done => break,
+            .Draw => {
+                draw(s.app, mut s.scene.draft)
+                pump = driver.after_draw(mut s.scene)
+            },
+            .On { msg } => {
+                let commands = ui.dispatch_prepare(mut s.scene)
+                s.app.update(msg)
+                ui.dispatch_enqueue(mut s.scene, move commands)
+                pump = driver.after_on(mut s.scene)
+            },
+        }
+    }
+    s.redraw()
+}
+
+/// Presses what says `text` for `held_ns`. Returns false when nothing says it.
+priv fn Screen.press(mut s: Screen, text: str, button: ui.Button, held_ns: u64) -> bool {
+    let .Some(at) = s.find(text) else { return false }
+    s.point(.Down { x: at.x, y: at.y }, button)
+    s.clock_ns += held_ns
+    s.point(.Up { x: at.x, y: at.y }, button)
+    s.clock_ns += 1_000_000_000
+    true
+}
+
+priv fn Screen.click(mut s: Screen, text: str) -> bool { s.press(text, .Left, 50_000_000) }
+
+/// Clicks the field that shows `hint`, and types.
+priv fn Screen.type_in(mut s: Screen, hint: str, text: str) -> bool {
+    if !s.click(hint) { return false }
+    s.point(.Commit { text: text.clone() }, .Left)
+    true
+}
+
+priv fn acme_id() -> core.client.NetworkId { core.client.NetworkId.new(ACME_URL) }
+
+priv fn garden_id() -> core.client.NetworkId { core.client.NetworkId.new(GARDEN_URL) }
+
+priv fn page(network: core.client.NetworkId, id: str) -> core.client.ActiveView { .Workspace { network: network.clone(), id: ws(id) } }
+
+/// The commands the app wants to run, with the network they are for.
+priv fn Screen.asked(mut s: Screen) -> Vec<(core.client.NetworkId, core.domain.Command)> {
+    let out: Vec<(core.client.NetworkId, core.domain.Command)> = []
+    for effect in s.app.take_effects() {
+        if effect is .Run { network, commands } { for command in commands { out.push((network.clone(), command.clone())) } }
+    }
+    out
+}
+
+/// Runs them as the server would, so that the screen shows the result.
+priv fn Screen.serve(mut s: Screen) -> Vec<core.domain.Command> fails { core.domain.DomainError } {
+    let out: Vec<core.domain.Command> = []
+    for (network, command) in s.asked() {
+        let .Some(i) = s.app.state.index_of(network) else { continue }
+        let next_seq = match command {
+            .AppendMessage { session_id, .. } => s.app.state.networks[i].messages_of(session_id).len() + 1,
+            _ => 1,
+        }
+        let place = core.domain.MessageContext { message_exists: false, next_seq }
+        let decision = match core.domain.decide_with_message_context(s.app.state.networks[i].snapshot(), command, .Some(place)) {
+            .Ok(done) => done,
+            .Err(e) => fail e,
+        }
+        for event in decision.events {
+            let seq = s.app.state.networks[i].sync.last_seq + 1
+            let _ = s.app.receive(network, .EventBatch { events: [core.domain.SequencedEvent { seq, event: event.clone() }] })
+        }
+        out.push(command.clone())
+    }
+    s.redraw()
+    out
+}
+
+test "every theme and window size shows both networks by their own names" {
+    for theme in [core.client.ThemeMode.Dark, core.client.ThemeMode.Light] {
+        for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+            let s = screen(theme, viewport)?
+            defer s.scene.close()
+            s.app.update(.Show(.Home))
+            s.redraw()
+            assert s.says("Acme") && s.says("Garden")
+            assert s.says("Product") && s.says("Seeds")
+            assert s.says("Needs you") && s.says("Working") && s.says("Failed")
+            assert !s.says("Global")
+            assert !s.says("Search") && !s.says("Show all")
+        }
+    }
+}
+
+test "the palettes are the design's" {
+    assert palette(.Dark).background == ui.Color.from_rgb(0x000000, 1.0)
+    assert palette(.Dark).sidebar == ui.Color.from_rgb(0x000000, 1.0)
+    assert palette(.Dark).primary == ui.Color.from_rgb(0xe4e4e7, 1.0)
+    assert palette(.Light).background == ui.Color.from_rgb(0xffffff, 1.0)
+    assert palette(.Light).sidebar == ui.Color.from_rgb(0xfafafa, 1.0)
+}
+
+test "the same workspace ID on two networks is two pages" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.app.state.view == page(acme_id(), "product")
+    assert s.says("Roadmap")
+
+    assert s.click("Seeds")
+    assert s.app.state.view == page(garden_id(), "product")
+    assert !s.says("Roadmap")
+
+    assert s.click("Product")
+    assert s.app.state.view == page(acme_id(), "product")
+    assert s.says("Roadmap")
+}
+
+test "an unsent draft stays on the page it was typed on" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.type_in("Start a session...", "Ship it")
+    assert s.app.draft() == "Ship it"
+    assert s.click("Seeds")
+    assert s.app.draft() == ""
+    assert s.click("Product")
+    assert s.app.draft() == "Ship it"
+}
+
+test "an admin shows and hides private workspaces, one network at a time" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.says("Board") && !s.says("Hiring")
+
+    assert s.press("Acme", .Right, 50_000_000)
+    assert s.says("Admins only")
+    assert s.click("Show private workspaces")
+    assert s.says("Hiring") && !s.says("Admins only")
+    assert !s.says("Surprise party")
+    assert s.app.state.networks[0].show_private && !s.app.state.networks[1].show_private
+
+    assert s.press("Acme", .Right, 50_000_000)
+    assert s.click("Hide private workspaces")
+    assert !s.says("Hiring")
+}
+
+test "someone who isn't an admin never gets the menu, or the private workspaces" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.press("Garden", .Right, 50_000_000)
+    assert !s.says("Admins only") && !s.says("Show private workspaces")
+
+    // Not even when asked for by name.
+    s.app.update(.AdminMenu { network: garden_id(), at: Spot { x: 0.0, y: 0.0 } })
+    s.app.update(.TogglePrivate(garden_id()))
+    s.redraw()
+    assert !s.says("Show private workspaces") && !s.says("Surprise party")
+    assert !s.app.state.networks[1].show_private
+}
+
+test "on a phone, a long press opens the admin menu and a tap opens the network" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    s.app.update(.Show(.Home))
+    s.redraw()
+    assert s.press("Acme", .Left, 700_000_000)
+    assert s.says("Show private workspaces")
+    assert s.click("Close")
+    assert s.app.state.view == .Home
+
+    assert s.press("Garden", .Left, 700_000_000)
+    assert !s.says("Show private workspaces")
+    assert s.app.state.view == page(garden_id(), "global")
+}
+
+test "sharing says who is in, and where the others come from" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        assert s.click("Share")
+        assert s.says("Ben Okoro") && s.says("Designers")
+        assert s.says("From Acme") && s.says("Ada Lin") && s.says("Dev Anand")
+        assert s.find("Private") is .Some(switch) && !switch.on
+        assert s.says("Share Product") == (viewport == .Phone)
+
+        // Once it is private, the network's viewer is out and its admin is still in.
+        assert s.click("Private")
+        assert s.serve()? == [core.domain.Command.SetWorkspacePrivate { id: ws("product"), private: true }]
+        assert s.find("Private") is .Some(switch) && switch.on
+        assert s.says("From Acme") && s.says("Ada Lin") && !s.says("Dev Anand")
+    }
+}
+
+test "someone is added with the chosen role" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.click("Share")
+    assert s.type_in("Add a person or group", "cleo")
+    assert s.click("Viewer")
+    assert s.click("Add Cleo Marsh")
+    assert s.serve()? == [core.domain.Command.SetRoleGrant {
+        target: .Workspace(ws("product")), subject: .Person(who("cleo")), role: .Viewer,
+    }]
+    assert s.says("Cleo Marsh")
+}
+
+test "a session starts on a usable device, and opens once the server has it" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.says("Claude Code") && s.says("Ada's laptop")
+
+    assert s.click("Claude Code")
+    assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor") && s.says("ACP")
+    assert s.click("Codex")
+    assert s.click("Ada's laptop")
+    assert s.says("Yours")
+    assert s.click("Studio Mac mini")
+
+    assert s.click("Send")
+    assert s.asked().len() == 0
+
+    assert s.type_in("Start a session...", "Write the release notes")
+    assert s.click("Send")
+    let commands = s.serve()?
+    assert commands.len() == 3
+    assert commands[0] is .CreateSession { workspace_id, device_id, title, .. }
+        && workspace_id == ws("product") && device_id == .Some(core.domain.DeviceId.new("studio")) && title == "Write the release notes"
+    assert commands[1] is .ConfigureSession { harness, .. } && harness == .Some("codex")
+    assert commands[2] is .AppendMessage { content, .. } && content == "Write the release notes"
+
+    assert s.app.open_session() is .Some((net, session)) && net.id == acme_id() && session.title == "Write the release notes"
+    assert s.says("Write or @mention...")
+}
+
+test "without a usable device the composer says so, and sends nothing" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert !s.says("No usable device online")
+    assert s.click("Seeds")
+    assert s.says("No usable device online")
+    assert s.type_in("Start a session...", "Plant the beans")
+    assert s.click("Send")
+    assert s.asked().len() == 0
+    assert s.app.draft() == "Plant the beans"
+}
+
+test "a server that can't be reached keeps the draft, and the other network working" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.disconnected(acme_id(), .None)
+    s.redraw()
+    assert s.says("Offline") && s.says("Roadmap")
+    assert s.type_in("Start a session...", "Later")
+    assert s.click("Send")
+    assert s.says("Can't reach the server")
+    assert s.app.draft() == "Later"
+    assert s.app.state.networks[1].connected && s.app.state.networks[1].last_error.is_none()
+
+    assert s.app.connected(acme_id()) is .Some(.Subscribe { .. })
+    s.redraw()
+    assert !s.says("Offline")
+}
+
+test "an inherited Thing is turned off in one workspace, and on again" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.says("Tracker") && s.says("Writing style") && !s.says("Off here")
+    assert s.click("Turn off here")
+    let commands = s.serve()?
+    assert commands.len() == 1
+    assert commands[0] is .CreateThing { workspace_id, override_of, disabled, .. } && workspace_id == ws("product") && override_of.is_some() && disabled
+    assert s.says("Off here")
+    assert s.click("Turn on")
+    assert s.serve()?.len() == 1
+    assert !s.says("Off here")
+}
+
+test "a session shows its harness, device, status and messages" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+        s.redraw()
+        assert s.says("Claude Code") && s.says("Ada's laptop") && s.says("Needs you")
+        assert s.says("Would 14 March or 21 March suit you better?") && s.says("Read: Roadmap")
+        assert s.type_in("Write or @mention...", "The 21st")
+        assert s.click("Send")
+        let commands = s.serve()?
+        assert commands.len() == 1
+        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "The 21st"
+        assert s.says("The 21st")
+    }
+}
+
+test "joining takes a link, says what is wrong with it, and opens the network" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = showing(App.new(.Dark, viewport, "t"))
+        defer s.scene.close()
+        assert s.says("the One App") && s.says("Join") && !s.says("Start a network")
+
+        assert s.type_in("Paste an invite link", "not a link")
+        assert s.click("Join")
+        assert s.app.join.error.is_some() && s.app.take_effects().len() == 0
+
+        s.app.update(.JoinText("${ACME_URL}/join?token=abc"))
+        s.redraw()
+        assert s.app.join.error.is_none()
+        assert s.click("Join")
+        assert s.app.take_effects() == [Effect.Join { base_url: ACME_URL, token: "abc" }]
+        assert s.says("Joining...")
+
+        s.app.joined(.Err("Can't reach the server"))
+        s.redraw()
+        assert s.says("Can't reach the server") && s.says("Join")
+
+        s.app.joined(.Ok(acme()?))
+        s.redraw()
+        assert s.app.state.view == page(acme_id(), "global")
+        assert s.says("Acme")
+    }
+}
+
+test "a live plugin is drawn on its own network, and keeps its state" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let plugin = fixtures.counter.v1()
+    s.app.mount(acme_id(), fixtures.counter.pane(), plugin, "{\"count\":41,\"note\":\"\"}")?
+    s.redraw()
+    assert s.says("Count: 41")
+    assert s.click("Add")
+    for effect in s.app.take_effects() {
+        if effect is .Plugin { slot, event } { s.app.plugin_event(slot, event, plugin) }
+    }
+    s.redraw()
+    assert s.says("Count: 42")
+    assert s.click("Seeds")
+    assert !s.says("Count: 42")
+}

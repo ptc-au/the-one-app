@@ -1,0 +1,16 @@
+/// The app's screens: a pure model, and the views that draw it. What the model wants done comes out as `Effect`s.
+Package {
+    name: "app.ui"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "core.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "core.domain" }
+        Dep { name: "core.plugin_ui", allow_ffi: true }
+        Dep { name: "core.plugins" }
+        Dep { name: "core.store", caps: [.Clock] }
+        Dep { name: "core.wire" }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    test_deps: [Dep { name: "fixtures.counter" }]
+}

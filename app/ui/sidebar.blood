@@ -1,0 +1,123 @@
+namespace app.ui
+
+/// Every joined network with its workspaces and sessions: the rail of a desktop, and the first page of a phone.
+priv fn draw_networks(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let phone = app.state.viewport == .Phone
+    for i in 0..app.state.networks.len() {
+        v.col_at("net", i, ui.Box { gap: if phone { 0.0 } else { 2.0 } }) { mut v =>
+            let net = app.state.networks[i]
+            if i > 0 { v.spacer("gap", .Fill, .Fixed(16.0)) }
+            network_row(mut v, app, p, net)
+            let rows = core.client.sidebar_rows(net)
+            for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n]) }
+        }
+    }
+}
+
+priv const RAIL_W: f32 = 280.0
+
+@derive(Copy)
+priv struct RowLook { h: f32, size: f32, side: f32, left: f32 }
+
+priv fn look(app: App, depth: u64) -> RowLook {
+    let left = 8.0 + depth.to_f32() * 12.0
+    if app.state.viewport == .Phone { RowLook { h: 39.0, size: 16.0, side: 14.0, left } } else { RowLook { h: 28.0, size: 13.0, side: 11.0, left } }
+}
+
+priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
+    let l = look(app, 0)
+    let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
+    let box = ui.Box { h: .Fixed(l.h), align: .Center, style: row_style(mut v, p, app.state.view == page), pad: ui.Insets { left: l.left, right: 8.0 } }
+    v.row("network", box) { mut v =>
+        v.on_click(.Show(page.clone()))
+        v.describe_label(net.info.name)
+        say(mut v, "name", net.info.name, l.size, SEMIBOLD, p.sidebar_foreground)
+        v.space()
+        if !net.connected { say(mut v, "offline", "Offline", l.side, REGULAR, p.muted_foreground) }
+    }
+    if !core.client.is_network_admin(net) { return }
+    let id = net.id.clone()
+    let phone = app.state.viewport == .Phone
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Up)) { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.AdminMenu { network: id.clone(), at: menu_spot(e) }),
+            .Down { button: .Left, .. } if phone => .Send(.HeadDown { at_ns: e.time_ns }),
+            .Up { button: .Left } if phone => .Send(.HeadUp { network: id.clone(), at: menu_spot(e), at_ns: e.time_ns }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn menu_spot(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x + 40.0, y: e.rect.y + e.rect.h - 2.0 } }
+
+priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, row: core.client.TreeRow) {
+    match row {
+        .Workspace { id, name, private, depth } => {
+            let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
+            let on = app.state.view == page
+            let l = look(app, depth + 1)
+            v.row_ix(ix, ui.Box { h: .Fixed(l.h), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: l.left, right: 8.0 } }) { mut v =>
+                v.on_click(.Show(page.clone()))
+                v.describe_label(name)
+                say(mut v, "name", name, l.size, if on { MEDIUM } else { REGULAR }, p.sidebar_foreground)
+                v.space()
+                if private { say(mut v, "private", "Private", l.side, REGULAR, p.muted_foreground) }
+            }
+        },
+        .Session { session, depth } => session_row(mut v, app, p, net, ix, session, depth),
+    }
+}
+
+priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, session: core.domain.Session, depth: u64) {
+    let page = core.client.ActiveView.Session { network: net.id.clone(), id: session.id.clone() }
+    let on = app.state.view == page
+    let l = look(app, depth + 1)
+    let box = ui.Box { h: .Fixed(l.h), gap: 8.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: l.left, right: 8.0 } }
+    v.row_ix(ix, box) { mut v =>
+        v.on_click(.Show(page.clone()))
+        v.describe_label(session.title)
+        draw_mark(mut v, app, session.harness ?? "", 14.0)
+        let rail = if app.state.viewport == .Phone { v.vp().w } else { RAIL_W }
+        let room = rail - 24.0 - l.left - 14.0 - 8.0 - 8.0 - 8.0 - v.measure_text(status_word(session.status), ui.Font.sized(l.side, MEDIUM)) - 4.0
+        say_within(mut v, "title", session.title, room, l.size, if on { MEDIUM } else { REGULAR }, p.sidebar_foreground)
+        v.space()
+        status(mut v, p, session.status, l.side)
+    }
+}
+
+priv fn status_word(status: core.domain.SessionStatus) -> str {
+    match status {
+        .Working => "Working",
+        .NeedsYou { .. } => "Needs you",
+        .Failed { .. } => "Failed",
+        .Idle => "",
+    }
+}
+
+priv fn status(mut v: ui.View<Msg>, p: Palette, status: core.domain.SessionStatus, size: f32) {
+    if status == .Idle { return }
+    let (face, color) = match status {
+        .NeedsYou { .. } => (MEDIUM, p.primary),
+        .Failed { .. } => (REGULAR, p.destructive),
+        _ => (REGULAR, p.muted_foreground),
+    }
+    say(mut v, "status", status_word(status), size, face, color)
+}
+
+/// The menu of a network, which only its admins can open.
+priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(id) = app.state.admin_menu else { return }
+    let .Some(net) = app.state.network(id) else { return }
+    floating(mut v, p, app.spot, 192.0, ui.Insets.all(4.0), 8.0) { mut v =>
+        v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            say(mut v, "text", "Admins only", 11.0, MEDIUM, p.muted_foreground)
+        }
+        let label = if net.show_private { "Hide private workspaces" } else { "Show private workspaces" }
+        let style = v.style(ui.Style { overlay: true, radius: 5.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) })
+        v.row("private", ui.Box { h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_click(.TogglePrivate(net.id.clone()))
+            v.describe_label(label)
+            say(mut v, "text", label, 13.0, REGULAR, p.accent_foreground)
+        }
+    }
+}

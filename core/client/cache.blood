@@ -1,0 +1,158 @@
+namespace core.client
+
+priv const MIGRATION_V1: str = """
+CREATE TABLE networks (
+    network_id TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    base_url TEXT NOT NULL,
+    invite_token TEXT NOT NULL,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    iroh_relay_url TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    show_private INTEGER NOT NULL,
+    head_seq INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL
+);
+
+CREATE TABLE messages (
+    network_id TEXT NOT NULL REFERENCES networks (network_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    message_json TEXT NOT NULL,
+    PRIMARY KEY (network_id, session_id, seq)
+);
+"""
+
+@derive(Eq, Show)
+pub enum CacheError {
+    Sql(sql.Error),
+    /// A cached row can't be read back.
+    Corrupt { what: str },
+}
+
+@derive(sql.Row)
+priv struct NetworkRow {
+    network_id: str,
+    base_url: str,
+    invite_token: str,
+    name: str,
+    icon: str,
+    iroh_relay_url: str,
+    person_id: str,
+    device_id: str,
+    show_private: i64,
+    head_seq: i64,
+    snapshot_json: str,
+}
+
+@derive(sql.Row)
+priv struct MessageRow { session_id: str, message_json: str }
+
+pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
+    let migrations: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
+    let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
+}
+
+/// Keeps a network and its snapshot. A new one goes last in the order.
+pub fn save_network(net: NetworkSession) needs { sql.Db } fails { CacheError } {
+    let id = net.id.as_str().to_owned()
+    let show_private = if net.show_private { 1i64 } else { 0i64 }
+    let snapshot_json = std.json.encode(net.snapshot())
+    let _ = sql"""
+        INSERT INTO networks (
+            network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
+            person_id, device_id, show_private, head_seq, snapshot_json
+        )
+        VALUES (
+            ${id}, (SELECT COALESCE(MAX(position), 0) + 1 FROM networks), ${net.base_url}, ${net.invite_token},
+            ${net.info.name}, ${net.info.icon}, ${net.info.iroh_relay_url},
+            ${net.person_id.as_str().to_owned()}, ${net.device_id.as_str().to_owned()},
+            ${show_private}, ${net.sync.last_seq.to_i64()}, ${snapshot_json}
+        )
+        ON CONFLICT (network_id) DO UPDATE SET
+            base_url = excluded.base_url,
+            invite_token = excluded.invite_token,
+            name = excluded.name,
+            icon = excluded.icon,
+            iroh_relay_url = excluded.iroh_relay_url,
+            person_id = excluded.person_id,
+            device_id = excluded.device_id,
+            show_private = excluded.show_private,
+            head_seq = excluded.head_seq,
+            snapshot_json = excluded.snapshot_json
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// Replaces what the cache has of one session's messages.
+pub fn save_messages(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
+    let id = net.id.as_str().to_owned()
+    let session_id = session.as_str().to_owned()
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${id} AND session_id = ${session_id}")?
+        for message in net.messages_of(session) {
+            let _ = tx.exec(sql"""
+                INSERT INTO messages (network_id, session_id, seq, message_json)
+                VALUES (${id}, ${session_id}, ${message.seq.to_i64()}, ${std.json.encode(message)})
+            """)?
+        }
+    } catch { e => fail CacheError.Sql(e) }
+}
+
+pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
+    let raw = id.as_str().to_owned()
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${raw}")?
+        let _ = tx.exec(sql"DELETE FROM networks WHERE network_id = ${raw}")?
+    } catch { e => fail CacheError.Sql(e) }
+}
+
+/// Every joined network as it was last seen, offline and in the order they were joined.
+pub fn load_networks() -> Vec<NetworkSession> needs { sql.Db } fails { CacheError } {
+    let rows = sql"""
+        SELECT network_id, base_url, invite_token, name, icon, iroh_relay_url,
+            person_id, device_id, show_private, head_seq, snapshot_json
+        FROM networks
+        ORDER BY position
+    """.query_as<NetworkRow>() catch { e => fail CacheError.Sql(e) }
+    let out: Vec<NetworkSession> = []
+    for row in rows {
+        let snapshot = std.json.decode<core.domain.Snapshot>(row.snapshot_json) catch {
+            std.json.Bad { .. } => fail CacheError.Corrupt { what: "snapshot of ${row.network_id}" },
+        }
+        let info = core.store.NetworkInfo {
+            name: row.name.clone(),
+            icon: row.icon.clone(),
+            iroh_relay_url: row.iroh_relay_url.clone(),
+        }
+        let net = NetworkSession.new(
+            row.base_url,
+            row.invite_token,
+            move info,
+            core.domain.PersonId.new(row.person_id),
+            core.domain.DeviceId.new(row.device_id),
+        )
+        net.show_private = row.show_private != 0i64
+        net.restore(core.wire.ClientSync.restore(row.head_seq.to_u64(), move snapshot), load_messages(row.network_id)?)
+        out.push(move net)
+    }
+    out
+}
+
+priv fn load_messages(network_id: str) -> Map<core.domain.SessionId, Vec<core.domain.Message>> needs { sql.Db } fails { CacheError } {
+    let rows = sql"""
+        SELECT session_id, message_json
+        FROM messages
+        WHERE network_id = ${network_id}
+        ORDER BY session_id, seq
+    """.query_as<MessageRow>() catch { e => fail CacheError.Sql(e) }
+    let out: Map<core.domain.SessionId, Vec<core.domain.Message>> = Map.new()
+    for row in rows {
+        let message = std.json.decode<core.domain.Message>(row.message_json) catch {
+            std.json.Bad { .. } => fail CacheError.Corrupt { what: "a message in ${row.session_id}" },
+        }
+        out.push_entry(core.domain.SessionId.new(row.session_id), move message)
+    }
+    out
+}

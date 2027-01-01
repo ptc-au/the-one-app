@@ -1,0 +1,92 @@
+namespace app.ui
+
+priv fn ink(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+/// A line of text in one color.
+priv fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.text(key, text, ink(mut v, size, face, color))
+}
+
+/// One line of text that ends in an ellipsis when it is wider than `room`.
+priv fn say_within(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32, face: u8, color: ui.Color) {
+    let font = ui.Font.sized(size, face)
+    let shown = text.clone()
+    let end = text.len()
+    while end > 0 && v.measure_text(shown, font) > room {
+        end = text.floor_char_boundary(end - 1)
+        shown = "${text[0..end].trim()}…"
+    }
+    say(mut v, key, shown, size, face, color)
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(color) }) })
+}
+
+priv fn upright(mut v: ui.View<Msg>, key: str, w: f32, color: ui.Color) {
+    v.rect(key, ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(color) }) })
+}
+
+priv fn dot(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.rect(key, ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(color), radius: 3.0 }) })
+}
+
+/// A row that does something when clicked.
+priv fn row_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
+    let style = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    if on { style.bg = .Some(p.accent) }
+    v.style(style)
+}
+
+priv fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, color: ui.Color, hover: ui.Color, move msg: Msg) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(size, MEDIUM),
+        color: .Some(color),
+        hover_color: .Some(hover),
+        bg: .Some(ui.Color.clear()),
+        pad: ui.Insets.zero(),
+    })
+    v.button_box(key, label, .Hug, .Hug, style, msg)
+}
+
+@derive(Copy)
+priv struct FieldLook { h: f32, size: f32, pad: f32 = 12.0, boxed: bool = true, ground: Option<ui.Color> = .None }
+
+/// A field that shows `hint` while it is empty.
+priv fn typed(mut v: ui.View<Msg>, p: Palette, key: str, hint: str, value: str, look: FieldLook, send: |move str| -> Msg) {
+    let font = ui.Font.sized(look.size, REGULAR)
+    // The hint takes the color of the text.
+    let color = if value.is_empty() { p.muted_foreground } else { p.foreground }
+    let style = ui.Style { font, color: .Some(color), caret_ink: .Some(p.foreground), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(look.pad, 0.0) }
+    if look.boxed { style = ui.Style { border: .Some(over(look.ground ?? p.background, p.input)), border_w: 1.0, radius: if look.h > 44.0 { 10.0 } else { 8.0 }, ..style } }
+    v.field(key, hint, value, ui.FieldSpec { h: .Fixed(look.h), font: .Some(font), style: v.style(style) }, send)
+}
+
+/// The one line that says what went wrong.
+priv fn problem(mut v: ui.View<Msg>, p: Palette, text: Option<str>) {
+    if text is .Some(why) { say(mut v, "problem", why, 13.0, REGULAR, p.destructive) }
+}
+
+/// Where a click landed, under the thing that was clicked.
+priv fn below(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 } }
+
+/// Puts `body` over the page at a spot, kept inside the window. A click beside it closes it.
+priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.Insets, radius: f32, body: |mut ui.View<Msg>| -> ()) {
+    let x = std.num.clamp(spot.x, 8.0, std.num.max(8.0, v.vp().w - w - 8.0))
+    let layer = v.style(ui.Style { overlay: true })
+    v.col("float", ui.Box { w: .Fill, h: .Fill, style: layer, pad: ui.Insets { left: x, top: spot.y } }) { mut v =>
+        v.on_click(.CloseFloating)
+        v.describe_label("Close")
+        v.key(.Escape, ui.Mods {}, .CloseFloating)
+        let style = v.style(ui.Style {
+            overlay: true, bg: .Some(p.popover), border: .Some(over(p.popover, p.border)), border_w: 1.0, radius,
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3,
+        })
+        v.col("popover", ui.Box { w: .Fixed(w), style, pad }) { mut v =>
+            v.on_click(.Ignore)
+            body(mut v)
+        }
+    }
+}

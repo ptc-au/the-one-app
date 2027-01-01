@@ -1,0 +1,225 @@
+namespace core.client
+
+/// The workspaces this person's sidebar lists, without the network's own root. An admin reaches every
+/// private workspace, so the ones that nobody shared with them stay out until they ask.
+pub fn visible_workspaces(net: NetworkSession) -> Vec<core.domain.Workspace> {
+    let snap = net.snapshot()
+    let out: Vec<core.domain.Workspace> = []
+    for ws in snap.workspaces.values_view() {
+        if !ws.id.is_global() && is_listed(net, ws.id) { out.push(ws.clone()) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}
+
+priv fn is_listed(net: NetworkSession, id: core.domain.WorkspaceId) -> bool {
+    let snap = net.snapshot()
+    if core.domain.is_effectively_archived(snap, id) { return false }
+    if core.domain.is_inherited_admin_only(snap, net.person_id, id) { return net.show_private }
+    !is_inside_private(snap, id) || core.domain.can_read(core.domain.effective_workspace_role(snap, net.person_id, id))
+}
+
+priv fn is_inside_private(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> bool {
+    for up in core.domain.workspace_ancestors(snap, id) {
+        if snap.workspaces.get_view(up) is .Some(ws) && ws.private { return true }
+    }
+    false
+}
+
+/// Whether the person runs this network, or reaches a private workspace in it only as an admin.
+pub fn is_network_admin(net: NetworkSession) -> bool {
+    let snap = net.snapshot()
+    if core.domain.can_manage(core.domain.effective_workspace_role(snap, net.person_id, core.domain.WorkspaceId.global())) {
+        return true
+    }
+    for id in snap.workspaces.keys_view() {
+        if core.domain.is_inherited_admin_only(snap, net.person_id, id) { return true }
+    }
+    false
+}
+
+/// What to call a workspace. The root goes by the network's name.
+pub fn workspace_name(net: NetworkSession, id: core.domain.WorkspaceId) -> str {
+    if id.is_global() { return net.info.name.clone() }
+    match net.snapshot().workspaces.get_view(id) {
+        .Some(ws) => ws.name.clone(),
+        .None => "",
+    }
+}
+
+pub fn workspace_is_private(net: NetworkSession, id: core.domain.WorkspaceId) -> bool {
+    net.snapshot().workspaces.get_view(id) is .Some(ws) && ws.private
+}
+
+@derive(Eq, Show)
+pub enum TreeRow {
+    Workspace { id: core.domain.WorkspaceId, name: str, private: bool, depth: u64 },
+    Session { session: core.domain.Session, depth: u64 },
+}
+
+/// A network's sidebar, top to bottom: the sessions of each workspace, then the workspaces in it.
+pub fn sidebar_rows(net: NetworkSession) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    let listed = visible_workspaces(net)
+    push_level(mut out, net, listed, core.domain.WorkspaceId.global(), 0)
+    out
+}
+
+priv fn push_level(
+    mut out: Vec<TreeRow>,
+    net: NetworkSession,
+    listed: [core.domain.Workspace],
+    parent: core.domain.WorkspaceId,
+    depth: u64,
+) {
+    for session in sessions_in(net, parent) { out.push(.Session { session: session.clone(), depth }) }
+    for ws in listed {
+        if listed_parent(net, listed, ws) != parent { continue }
+        out.push(.Workspace { id: ws.id.clone(), name: ws.name.clone(), private: ws.private, depth })
+        push_level(mut out, net, listed, ws.id, depth + 1)
+    }
+}
+
+/// The nearest workspace above this one that the sidebar lists too.
+priv fn listed_parent(net: NetworkSession, listed: [core.domain.Workspace], ws: core.domain.Workspace) -> core.domain.WorkspaceId {
+    for up in core.domain.workspace_ancestors(net.snapshot(), ws.id) {
+        if up == ws.id { continue }
+        for candidate in listed {
+            if candidate.id == up { return up.clone() }
+        }
+    }
+    core.domain.WorkspaceId.global()
+}
+
+/// The sessions right inside a workspace, newest ID first.
+pub fn sessions_in(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Session> {
+    let out: Vec<core.domain.Session> = []
+    for session in net.snapshot().sessions.values_view() {
+        if session.workspace_id == id && !session.archived { out.push(session.clone()) }
+    }
+    out.sort_by { a, b => b.id.cmp(a.id) }
+    out
+}
+
+pub fn usable_devices_for_workspace(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Device> {
+    core.domain.usable_devices(net.snapshot(), .Some(net.person_id.clone()), id)
+}
+
+/// The Things a workspace has, from one place: itself, or a workspace above it.
+@derive(Eq, Show)
+pub struct ThingGroup {
+    pub from: core.domain.WorkspaceId,
+    pub from_name: str,
+    pub things: Vec<core.domain.Thing>,
+}
+
+/// The workspace's own Things first, then what it inherits, nearest first.
+pub fn thing_groups(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<ThingGroup> {
+    let snap = net.snapshot()
+    let effective = core.domain.effective_things(snap, id)
+    let out: Vec<ThingGroup> = []
+    for up in core.domain.workspace_ancestors(snap, id) {
+        let things = [t.clone() for t in effective if t.workspace_id == up]
+        if things.len() == 0 { continue }
+        out.push(ThingGroup { from: up.clone(), from_name: workspace_name(net, up), things })
+    }
+    out
+}
+
+/// The inherited Things that this workspace turned off, as the overrides that do it.
+pub fn things_off_here(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
+    let out: Vec<core.domain.Thing> = []
+    for thing in net.snapshot().things.values_view() {
+        if thing.workspace_id == id && thing.disabled && !thing.archived && thing.override_of.is_some() { out.push(thing.clone()) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+@derive(Eq, Show)
+pub struct ShareRow {
+    pub subject: core.domain.GrantSubject,
+    pub name: str,
+    pub role: core.domain.Role,
+}
+
+/// The access that a workspace gets from one above it.
+@derive(Eq, Show)
+pub struct InheritedShare {
+    pub from: core.domain.WorkspaceId,
+    pub from_name: str,
+    pub rows: Vec<ShareRow>,
+}
+
+@derive(Eq, Show)
+pub struct WorkspaceShareView {
+    pub private: bool,
+    pub people: Vec<ShareRow>,
+    pub groups: Vec<ShareRow>,
+    /// Nearest first. Above a private workspace, only admins are inherited.
+    pub inherited: Vec<InheritedShare>,
+}
+
+pub fn workspace_share_view(net: NetworkSession, id: core.domain.WorkspaceId) -> WorkspaceShareView {
+    let share = WorkspaceShareView { private: workspace_is_private(net, id), people: [], groups: [], inherited: [] }
+    for row in grants_on(net, id, false) {
+        if row.subject is .Person(_) { share.people.push(row.clone()) } else { share.groups.push(row.clone()) }
+    }
+    let admins_only = share.private
+    for up in core.domain.workspace_ancestors(net.snapshot(), id) {
+        if up == id { continue }
+        let rows = grants_on(net, up, admins_only)
+        if rows.len() > 0 {
+            share.inherited.push(InheritedShare { from: up.clone(), from_name: workspace_name(net, up), rows })
+        }
+        admins_only = admins_only || workspace_is_private(net, up)
+    }
+    share
+}
+
+priv fn grants_on(net: NetworkSession, id: core.domain.WorkspaceId, admins_only: bool) -> Vec<ShareRow> {
+    let target = core.domain.GrantTarget.Workspace(id.clone())
+    let out: Vec<ShareRow> = []
+    for grant in net.snapshot().grants {
+        if grant.target != target || grant.role == .None { continue }
+        if admins_only && grant.role != .Admin { continue }
+        out.push(ShareRow { subject: grant.subject.clone(), name: subject_name(net, grant.subject), role: grant.role })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+pub fn subject_name(net: NetworkSession, subject: core.domain.GrantSubject) -> str {
+    let snap = net.snapshot()
+    match subject {
+        .Person(id) => match snap.people.get_view(id) {
+            .Some(person) => person.name.clone(),
+            .None => id.as_str().to_owned(),
+        },
+        .Group(id) => match snap.groups.get_view(id) {
+            .Some(group) => group.name.clone(),
+            .None => id.as_str().to_owned(),
+        },
+    }
+}
+
+/// The people and groups a workspace isn't shared with directly, whose name contains `text`.
+pub fn share_candidates(net: NetworkSession, id: core.domain.WorkspaceId, text: str) -> Vec<ShareRow> {
+    let wanted = std.text.lower(text.trim())
+    let out: Vec<ShareRow> = []
+    if wanted.is_empty() { return out }
+    let taken = [row.subject.clone() for row in grants_on(net, id, false)]
+    let snap = net.snapshot()
+    let subjects: Vec<core.domain.GrantSubject> = []
+    for person in snap.people.values_view() {
+        if person.active { subjects.push(.Person(person.id.clone())) }
+    }
+    for group in snap.groups.values_view() { subjects.push(.Group(group.id.clone())) }
+    for subject in subjects {
+        let name = subject_name(net, subject)
+        if taken.contains(subject) || !std.text.lower(name).contains(wanted) { continue }
+        out.push(ShareRow { subject: subject.clone(), name, role: .None })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}

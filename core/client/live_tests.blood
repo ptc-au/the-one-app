@@ -1,0 +1,225 @@
+namespace core.client
+
+priv const WAIT_MS: u64 = 5_000
+
+@derive(Eq, Show)
+priv struct LiveFailed { why: str }
+
+/// Where a server listens, and how to stop it.
+priv struct Started { name: str, port: u16, handle: http.ServerHandle }
+
+priv fn release(move late: Started) {
+    let Started { handle, .. } = move late
+    handle.shutdown()
+    handle.release()
+}
+
+/// Runs a real server with a database of its own until its handle stops it.
+priv fn run_server(name: str, started: std.sync.Channel<Started>)
+    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { LiveFailed }
+{
+    try {
+        provide { sql.sqlite.Memory } {
+            core.store.migrate()?
+            let _ = core.store.init_network(core.store.InitNetworkRequest {
+                name: .Some(name.clone()),
+                icon: .None,
+                iroh_relay_url: .None,
+                new_invite_token: "token-$name",
+                rotate_invite: false,
+                updated_at_ms: 1i64,
+                admin_name: .None,
+                admin_email: .None,
+                fallback_admin_id: "admin",
+            })?
+            let signals = std.sys.Signals.open([.Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
+            match started.send(Started { name: name.clone(), port: server.port(), handle }) {
+                .Ok(_) => {},
+                .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
+            }
+            core.server.serve(move server, signals)?
+        }
+    } catch {
+        _ => fail LiveFailed { why: "$name stopped with an error" },
+    }
+}
+
+/// Reads until `done`, or fails when the server goes quiet.
+priv fn reach(mut net: NetworkSession, mut link: Link, seq: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LinkError, LiveFailed }
+{
+    while net.sync.last_seq < seq || net.sync.action() != .Ready {
+        if !poll_ws(mut net, mut link, WAIT_MS)? { fail LiveFailed { why: "${net.info.name} went quiet before event $seq" } }
+    }
+}
+
+priv fn create(id: str, name: str) -> core.domain.Command {
+    .CreateWorkspace { id: core.domain.WorkspaceId.new(id), parent_id: core.domain.WorkspaceId.global(), name: name.clone(), private: false }
+}
+
+priv fn enroll(me: core.domain.PersonId, device: core.domain.DeviceId) -> core.domain.Command {
+    .EnrollDevice {
+        id: device.clone(),
+        owner_id: .Some(me.clone()),
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Ada's laptop",
+        platform: .Linux,
+        capabilities: core.domain.DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-ada",
+    }
+}
+
+/// Two joined networks, one state, one cache.
+priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { LinkError, LiveFailed, CacheError, sql.Error }
+{
+    let me = core.domain.PersonId.new("ada")
+    let device = core.domain.DeviceId.new("ada-laptop")
+    let same = core.domain.WorkspaceId.new("design")
+    let session = core.domain.SessionId.new("s-1")
+
+    let state = MultiNetworkState.new(.Dark, .Desktop)
+    for url in [acme_url.clone(), personal_url.clone()] { state.join(join_network(url, "token", me, device)?) }
+    assert [n.info.name.clone() for n in state.networks] == ["Acme", "Personal"]
+    assert state.networks[0].id != state.networks[1].id
+
+    // The same workspace ID and name on both servers.
+    for i in 0..2 {
+        send_command(mut state.networks[i], create("design", "Design"))?
+        send_command(mut state.networks[i], .CreatePerson { id: me.clone(), name: "Ada", email: "ada@example.com" })?
+        send_command(mut state.networks[i], enroll(me, device))?
+        send_command(mut state.networks[i], .SetDeviceOnline { id: device.clone(), online: true })?
+        send_command(mut state.networks[i], .CreateSession { id: session.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .None, title: "Plan" })?
+    }
+    send_command(mut state.networks[0], .AppendMessage {
+        id: core.domain.MessageId.new("m-1"), session_id: session.clone(), author_id: .Some(me.clone()), role: "user", content: "Hello Acme", parts: [],
+    })?
+    assert (try send_command(mut state.networks[1], create("design", "Design"))) is .Err(.Refused { status, .. }) && status == 409
+    assert state.networks[1].last_error.is_some() && state.networks[0].last_error.is_none()
+
+    // Events arrive live, and only on the network they belong to.
+    let acme_link = open_link(mut state.networks[0])?
+    defer acme_link.close()
+    let personal_link = open_link(mut state.networks[1])?
+    defer personal_link.close()
+    let (acme_seq, personal_seq) = (state.networks[0].sync.last_seq, state.networks[1].sync.last_seq)
+    reach(mut state.networks[0], mut acme_link, acme_seq)?
+    reach(mut state.networks[1], mut personal_link, personal_seq)?
+
+    acme_link.send(.Command { req_id: "r", cmd: .RenameWorkspace { id: same.clone(), name: "Studio" } })?
+    reach(mut state.networks[0], mut acme_link, acme_seq + 1)?
+    while poll_ws(mut state.networks[1], mut personal_link, 100)? {}
+    assert workspace_name(state.networks[0], same) == "Studio"
+    assert workspace_name(state.networks[1], same) == "Design"
+    assert state.networks[1].sync.last_seq == personal_seq
+    assert state.networks[0].presence().len() == 1 && state.networks[1].presence().len() == 1
+
+    for i in 0..2 {
+        state.networks[i].set_messages(session, fetch_messages(state.networks[i].base_url, session)?)
+    }
+    assert state.networks[0].messages_of(session).len() == 1 && state.networks[1].messages_of(session).len() == 0
+
+    provide { sql.sqlite.Open(cache_path, .{}) } {
+        migrate_cache()?
+        for net in state.networks {
+            save_network(net)?
+            save_messages(net, session)?
+        }
+    }
+
+    // Someone else keeps working while this device is off.
+    let other = join_network(acme_url, "token", core.domain.PersonId.new("ben"), core.domain.DeviceId.new("ben-phone"))?
+    send_command(mut other, create("later", "Later"))?
+    send_command(mut other, .AppendMessage {
+        id: core.domain.MessageId.new("m-2"), session_id: session.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
+    })?
+
+    restart(cache_path, state.networks[1].snapshot())?
+}
+
+/// Starts over from the cache: readable offline first, then caught up over a new connection.
+priv fn restart(cache_path: str, personal: core.domain.Snapshot)
+    needs { http.HostLookup, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { LinkError, LiveFailed, CacheError, sql.Error }
+{
+    let same = core.domain.WorkspaceId.new("design")
+    let session = core.domain.SessionId.new("s-1")
+    let state = MultiNetworkState.new(.Dark, .Desktop)
+    provide { sql.sqlite.Open(cache_path, .{}) } {
+        migrate_cache()?
+        state.restore(load_networks()?)
+    }
+    assert [n.info.name.clone() for n in state.networks] == ["Acme", "Personal"]
+    assert workspace_name(state.networks[0], same) == "Studio"
+    assert state.networks[1].snapshot() == personal
+    assert state.networks[0].messages_of(session)[0].content == "Hello Acme"
+
+    let link = open_link(mut state.networks[0])?
+    defer link.close()
+    let seen = state.networks[0].sync.last_seq
+    reach(mut state.networks[0], mut link, seen + 2)?
+    assert workspace_name(state.networks[0], core.domain.WorkspaceId.new("later")) == "Later"
+    assert [m.content.clone() for m in state.networks[0].messages_of(session)] == ["Hello Acme", "Hi"]
+    assert state.networks[1].snapshot() == personal
+}
+
+/// Waits for both servers, uses them, and stops them whatever happened.
+priv fn with_servers(started: std.sync.Channel<Started>, cache_path: str)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { LinkError, LiveFailed, CacheError, sql.Error }
+{
+    let first = next_server(started)?
+    defer release(move first)
+    let second = next_server(started)?
+    defer release(move second)
+    let first_url = "http://127.0.0.1:${first.port}"
+    let second_url = "http://127.0.0.1:${second.port}"
+    if first.name == "Acme" {
+        use_two_servers(first_url, second_url, cache_path)?
+    } else {
+        use_two_servers(second_url, first_url, cache_path)?
+    }
+}
+
+priv fn next_server(started: std.sync.Channel<Started>) -> Started fails { LiveFailed } {
+    match started.recv_timeout(WAIT_MS * 1_000_000) {
+        .Ok(server) => move server,
+        .Err(_) => fail LiveFailed { why: "a server didn't start" },
+    }
+}
+
+test "two live servers with the same IDs stay apart, live, offline, and after a restart" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let dir = std.test.TempDir.with_prefix("one-client")?
+        defer dir.close_quiet()
+        let cache_path = dir.join("cache.db")?
+        let started = std.sync.Channel.new<Started>(2)
+        defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
+        scope {
+            let acme = fork { run_server("Acme", started)? }
+            let personal = fork { run_server("Personal", started)? }
+            let used: Result<(), LiveFailed> = try {
+                with_servers(started, cache_path) catch {
+                    LiveFailed { why } => fail LiveFailed { why: why.clone() },
+                    LinkError.Unreachable { why } | LinkError.BadReply { why } | LinkError.Refused { why, .. } => fail LiveFailed { why: why.clone() },
+                    LinkError.Closed => fail LiveFailed { why: "a server hung up" },
+                    _ => fail LiveFailed { why: "the cache failed" },
+                }
+            }
+            let acme_ended = acme.join()
+            let personal_ended = personal.join()
+            assert used == .Ok(())
+            acme_ended?
+            personal_ended?
+        }
+    }
+}

@@ -1,0 +1,134 @@
+namespace app.ui
+
+priv const ROLES: [core.domain.Role; 4] = [.Viewer, .Participant, .Editor, .Admin]
+
+@derive(Copy)
+priv struct ShareLook { field_h: f32, size: f32, row_h: f32, gap: f32 }
+
+/// Who the open workspace is shared with: a popover on a desktop, and a sheet on a phone.
+priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
+    if !app.state.share_open { return }
+    let .Some((net, id)) = app.open_workspace() else { return }
+    if app.state.viewport == .Desktop {
+        let spot = Spot { x: v.vp().w - 352.0, y: 52.0 }
+        floating(mut v, p, spot, 336.0, ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 12.0 }, 10.0) { mut v =>
+            share_body(mut v, app, p, net, id, ShareLook { field_h: 36.0, size: 13.0, row_h: 32.0, gap: 8.0 })
+        }
+        return
+    }
+    let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.6)) })
+    v.col("float", ui.Box { h: .Fill, justify: .End, style: dim }) { mut v =>
+        v.on_click(.CloseFloating)
+        v.describe_label("Close")
+        v.key(.Escape, ui.Mods {}, .CloseFloating)
+        let sheet = v.style(ui.Style {
+            overlay: true, bg: .Some(p.popover), border: .Some(over(p.popover, p.border)), border_w: 1.0,
+            radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 0.0, bl: 0.0 }),
+        })
+        v.col("popover", ui.Box { style: sheet, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 40.0 } }) { mut v =>
+            v.on_click(.Ignore)
+            say(mut v, "title", "Share ${core.client.workspace_name(net, id)}", 17.0, SEMIBOLD, p.popover_foreground)
+            v.describe_heading()
+            v.spacer("gap", .Fill, .Fixed(16.0))
+            share_body(mut v, app, p, net, id, ShareLook { field_h: 48.0, size: 16.0, row_h: 46.0, gap: 8.0 })
+        }
+    }
+}
+
+priv fn share_body(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId, l: ShareLook) {
+    typed(mut v, p, "who", "Add a person or group", app.share.text, FieldLook { h: l.field_h, size: l.size, ground: .Some(p.popover) }) { move text => .ShareText(text) }
+    if !app.share.text.trim().is_empty() {
+        v.col("found", ui.Box { pad: ui.Insets { top: l.gap } }) { mut v =>
+            role_picker(mut v, p, app.share.role, false)
+            let found = core.client.share_candidates(net, id, app.share.text)
+            if found.len() == 0 { say(mut v, "none", "No one to add by that name", l.size, REGULAR, p.muted_foreground) }
+            for i in 0..found.len() {
+                v.row_ix(i, ui.Box { h: .Fixed(l.row_h), align: .Center, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                    v.on_click(.ShareWith(found[i].subject.clone()))
+                    v.describe_label("Add ${found[i].name}")
+                    say(mut v, "name", found[i].name, l.size, MEDIUM, p.popover_foreground)
+                    v.space()
+                    say(mut v, "add", "Add", l.size, MEDIUM, p.primary)
+                }
+            }
+        }
+        return
+    }
+    let share = core.client.workspace_share_view(net, id)
+    v.spacer("under", .Fill, .Fixed(l.gap))
+    v.col("people", ui.Box {}) { mut v => direct_rows(mut v, app, p, share.people, l) }
+    v.col("groups", ui.Box {}) { mut v => direct_rows(mut v, app, p, share.groups, l) }
+    for i in 0..share.inherited.len() {
+        v.col_at("from", i, ui.Box {}) { mut v =>
+            v.row("label", ui.Box { pad: ui.Insets { top: 12.0, bottom: 4.0 } }) { mut v =>
+                say(mut v, "text", "From ${share.inherited[i].from_name}", if l.size > 14.0 { 13.0 } else { 11.0 }, MEDIUM, p.muted_foreground)
+            }
+            let rows = share.inherited[i].rows
+            for n in 0..rows.len() {
+                v.row_ix(n, ui.Box { h: .Fixed(l.row_h), align: .Center }) { mut v =>
+                    say(mut v, "name", rows[n].name, l.size, REGULAR, p.muted_foreground)
+                    v.space()
+                    say(mut v, "role", role_name(rows[n].role), l.size, REGULAR, p.muted_foreground)
+                }
+            }
+        }
+    }
+    if !id.is_global() { private_row(mut v, app, p, share.private, l) }
+}
+
+priv fn direct_rows(mut v: ui.View<Msg>, app: App, p: Palette, rows: [core.client.ShareRow], l: ShareLook) {
+    for i in 0..rows.len() {
+        v.col_ix(i, ui.Box {}) { mut v =>
+            v.row("row", ui.Box { h: .Fixed(l.row_h), align: .Center }) { mut v =>
+                say(mut v, "name", rows[i].name, l.size, MEDIUM, p.popover_foreground)
+                v.space()
+                quiet_button(mut v, "role", role_name(rows[i].role), l.size, p.popover_foreground, p.primary, .EditRole(rows[i].subject.clone()))
+            }
+            if app.share.editing == .Some(rows[i].subject.clone()) { role_picker(mut v, p, rows[i].role, true) }
+        }
+    }
+}
+
+priv fn role_picker(mut v: ui.View<Msg>, p: Palette, chosen: core.domain.Role, can_remove: bool) {
+    v.row("roles", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center }) { mut v =>
+        for role in ROLES { role_chip(mut v, p, role_name(role), role == chosen, role) }
+        if can_remove { role_chip(mut v, p, "Remove", false, .None) }
+    }
+}
+
+priv fn role_chip(mut v: ui.View<Msg>, p: Palette, label: str, on: bool, role: core.domain.Role) {
+    let style = ui.Style {
+        overlay: true, font: ui.Font.sized(11.0, MEDIUM), color: .Some(if on { p.accent_foreground } else { p.muted_foreground }),
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(p.accent), radius: 6.0, pad: ui.Insets.xy(6.0, 4.0),
+    }
+    if on { style.bg = .Some(p.accent) }
+    v.button_box(label, label, .Hug, .Hug, v.style(style), .ShareRole(role))
+}
+
+priv fn role_name(role: core.domain.Role) -> str {
+    match role {
+        .None => "None",
+        .Viewer => "Viewer",
+        .Participant => "Participant",
+        .Editor => "Editor",
+        .Admin => "Admin",
+    }
+}
+
+priv fn private_row(mut v: ui.View<Msg>, app: App, p: Palette, private: bool, l: ShareLook) {
+    v.spacer("above", .Fill, .Fixed(12.0))
+    rule(mut v, "line", over(p.popover, p.border))
+    v.row("private", ui.Box { h: .Fixed(l.row_h + 8.0), align: .Center }) { mut v =>
+        say(mut v, "label", "Private", l.size, MEDIUM, p.popover_foreground)
+        v.space()
+        let track = v.style(ui.Style { overlay: true, bg: .Some(if private { p.primary } else { over(p.popover, p.input) }), radius: 9.0 })
+        let off = if app.state.theme == .Dark { p.foreground } else { p.background }
+        let knob = v.style(ui.Style { overlay: true, bg: .Some(if private { p.primary_foreground } else { off }), radius: 7.0 })
+        v.row("switch", ui.Box { w: .Fixed(32.0), h: .Fixed(18.0), align: .Center, justify: if private { .End } else { .Start }, style: track, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            v.on_click(.SetPrivate(!private))
+            v.describe_label("Private")
+            v.describe_switch(private)
+            v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: knob })
+        }
+    }
+}

@@ -1,0 +1,158 @@
+namespace core.client
+
+/// Names one joined network on this device. It is the server's address, because a server doesn't
+/// know which IDs other servers use.
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct NetworkId { priv raw: str }
+
+pub fn NetworkId.new(raw: str) -> NetworkId { NetworkId { raw: raw.clone() } }
+
+pub fn NetworkId.as_str(id: NetworkId) -> view str { id.raw }
+
+/// Everything this device knows about one joined network. Networks share none of it.
+pub struct NetworkSession {
+    pub id: NetworkId,
+    pub base_url: str,
+    pub invite_token: str,
+    pub info: core.store.NetworkInfo,
+    pub person_id: core.domain.PersonId,
+    pub device_id: core.domain.DeviceId,
+    /// The replica of the server's snapshot, and who is online.
+    pub sync: core.wire.ClientSync,
+    pub messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
+    pub plugins: core.plugins.UiRegistry,
+    pub show_private: bool,
+    pub connected: bool,
+    pub last_error: Option<str>,
+    // Logs that may have missed messages, until the server's copy replaces them.
+    priv stale: Set<core.domain.SessionId>,
+}
+
+pub fn NetworkSession.new(
+    base_url: str,
+    invite_token: str,
+    move info: core.store.NetworkInfo,
+    person_id: core.domain.PersonId,
+    device_id: core.domain.DeviceId,
+) -> NetworkSession {
+    NetworkSession {
+        id: NetworkId.new(base_url),
+        base_url: base_url.clone(),
+        invite_token: invite_token.clone(),
+        info,
+        person_id: person_id.clone(),
+        device_id: device_id.clone(),
+        sync: core.wire.ClientSync.new(),
+        messages: Map.new(),
+        plugins: core.plugins.UiRegistry.new(),
+        show_private: false,
+        connected: false,
+        last_error: .None,
+        stale: Set.new(),
+    }
+}
+
+/// Puts back what the cache had. The logs count as stale, because the server may have moved on.
+pub fn NetworkSession.restore(
+    mut net: NetworkSession,
+    move sync: core.wire.ClientSync,
+    move messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
+) {
+    net.sync = sync
+    net.messages = messages
+    net.mark_logs_stale()
+}
+
+pub fn NetworkSession.snapshot(net: NetworkSession) -> view core.domain.Snapshot { net.sync.snapshot }
+
+pub fn NetworkSession.presence(net: NetworkSession) -> [core.wire.PresenceEntry] from { net } {
+    net.sync.presence.view_of()
+}
+
+/// The first message on a new connection: everything after what this device already has.
+pub fn NetworkSession.opened(mut net: NetworkSession) -> core.wire.ClientMsg {
+    net.connected = true
+    net.last_error = .None
+    net.subscribe_msg()
+}
+
+pub fn NetworkSession.closed(mut net: NetworkSession, why: Option<str>) {
+    net.connected = false
+    net.last_error = why.clone()
+    net.sync.disconnected()
+}
+
+pub fn NetworkSession.subscribe_msg(net: NetworkSession) -> core.wire.ClientMsg {
+    .Subscribe {
+        after_seq: net.sync.last_seq,
+        person_id: .Some(net.person_id.clone()),
+        device_id: .Some(net.device_id.clone()),
+    }
+}
+
+/// Applies one message from this network's server.
+pub fn NetworkSession.receive(mut net: NetworkSession, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
+    let before = net.sync.last_seq
+    let action = net.sync.receive(msg)
+    match msg {
+        .Snapshot { .. } => net.mark_logs_stale(),
+        .EventBatch { events } | .CommandOk { events, .. } => net.append_messages(events, before),
+        .CommandErr { message, .. } | .ProtocolError { message } => { net.last_error = .Some(message.clone()) },
+        .PresenceUpdate { .. } | .Pong { .. } => {},
+    }
+    action
+}
+
+/// Whether the server's copy of a session's messages has to be fetched.
+pub fn NetworkSession.needs_messages(net: NetworkSession, id: core.domain.SessionId) -> bool {
+    net.stale.contains(id) || !net.messages.contains(id)
+}
+
+/// Replaces a session's log with the server's copy, keeping anything newer that arrived meanwhile.
+pub fn NetworkSession.set_messages(mut net: NetworkSession, id: core.domain.SessionId, move fetched: Vec<core.domain.Message>) {
+    let last = last_message_seq(fetched)
+    for message in net.messages.get_cloned(id) ?? [] {
+        if message.seq == last + 1 {
+            last = message.seq
+            fetched.push(message.clone())
+        }
+    }
+    net.messages.insert(id.clone(), fetched)
+    let _ = net.stale.remove(id)
+}
+
+pub fn NetworkSession.messages_of(net: NetworkSession, id: core.domain.SessionId) -> Vec<core.domain.Message> {
+    net.messages.get_cloned(id) ?? []
+}
+
+priv fn NetworkSession.mark_logs_stale(mut net: NetworkSession) {
+    for id in net.messages.keys() { let _ = net.stale.insert(id.clone()) }
+}
+
+priv fn NetworkSession.append_messages(mut net: NetworkSession, events: [core.domain.SequencedEvent], before: u64) {
+    for item in events {
+        // The replica skipped this one: it is a repeat, or comes after a gap.
+        if item.seq <= before || item.seq > net.sync.last_seq { continue }
+        let .MessageAppended { id, session_id, author_id, role, content, parts, seq } = item.event else { continue }
+        let log = net.messages.get_cloned(session_id) ?? []
+        if seq != last_message_seq(log) + 1 {
+            if net.messages.contains(session_id) { let _ = net.stale.insert(session_id.clone()) }
+            continue
+        }
+        log.push(core.domain.Message {
+            id: id.clone(),
+            session_id: session_id.clone(),
+            author_id: author_id.clone(),
+            role: role.clone(),
+            content: content.clone(),
+            parts: parts.clone(),
+            seq,
+        })
+        net.messages.insert(session_id.clone(), log)
+    }
+}
+
+priv fn last_message_seq(log: [core.domain.Message]) -> u64 {
+    if log.len() == 0 { 0 } else { log[log.len() - 1].seq }
+}

@@ -1,0 +1,153 @@
+namespace app.ui
+
+/// A made-up app with two networks, for tests and for rendering without a server. Ada runs Acme and is a
+/// member of Garden, and both networks use some of the same IDs.
+pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) -> App fails { core.domain.DomainError } {
+    let app = App.new(theme, viewport, "sample")
+    app.state.join(acme()?)
+    app.state.join(garden()?)
+    for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }
+    app.state.show(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
+    app
+}
+
+pub const ACME_URL: str = "https://acme.example"
+pub const GARDEN_URL: str = "https://garden.example"
+
+priv fn ws(id: str) -> core.domain.WorkspaceId { core.domain.WorkspaceId.new(id) }
+
+priv fn who(id: str) -> core.domain.PersonId { core.domain.PersonId.new(id) }
+
+priv fn chat(id: str) -> core.domain.SessionId { core.domain.SessionId.new(id) }
+
+priv fn network(url: str, name: str) -> core.client.NetworkSession {
+    let info = core.store.NetworkInfo { name: name.clone(), icon: "ring", iroh_relay_url: "" }
+    core.client.NetworkSession.new(url, "token", move info, who("ada"), core.domain.DeviceId.new("ada-laptop"))
+}
+
+/// Runs commands on a network the way its server would.
+priv fn commit(mut net: core.client.NetworkSession, commands: [core.domain.Command]) fails { core.domain.DomainError } {
+    for command in commands {
+        let decision = match core.domain.decide(net.snapshot(), command) {
+            .Ok(done) => done,
+            .Err(e) => fail e,
+        }
+        for event in decision.events {
+            let seq = net.sync.last_seq + 1
+            let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: event.clone() }] })
+        }
+    }
+}
+
+priv fn person(id: str, name: str) -> core.domain.Command {
+    .CreatePerson { id: who(id), name: name.clone(), email: "$id@example.com" }
+}
+
+priv fn space(id: str, parent: str, name: str, private: bool = false) -> core.domain.Command {
+    .CreateWorkspace { id: ws(id), parent_id: ws(parent), name: name.clone(), private }
+}
+
+priv fn grant(id: str, subject: str, role: core.domain.Role) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(ws(id)), subject: .Person(who(subject)), role }
+}
+
+priv fn thing(id: str, workspace: core.domain.WorkspaceId, kind: str, name: str) -> core.domain.Command {
+    .CreateThing {
+        id: core.domain.ThingId.new(id), workspace_id: workspace.clone(), kind: kind.clone(), name: name.clone(),
+        payload_json: "{}", override_of: .None, disabled: false,
+    }
+}
+
+priv fn device(id: str, name: str, owner: Option<core.domain.PersonId>, shared_in: Option<core.domain.WorkspaceId>) -> core.domain.Command {
+    .EnrollDevice {
+        id: core.domain.DeviceId.new(id),
+        owner_id: owner.clone(),
+        workspace_id: shared_in.clone(),
+        thing_id: if shared_in.is_some() { .Some(core.domain.ThingId.new("device-$id")) } else { .None },
+        name: name.clone(),
+        platform: .MacOS,
+        capabilities: core.domain.DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-$id",
+    }
+}
+
+priv fn online(id: str, online: bool) -> core.domain.Command { .SetDeviceOnline { id: core.domain.DeviceId.new(id), online } }
+
+priv fn start(mut net: core.client.NetworkSession, id: core.domain.SessionId, workspace: core.domain.WorkspaceId, title: str, harness: str, status: core.domain.SessionStatus) fails { core.domain.DomainError } {
+    commit(mut net, [
+        .CreateSession { id: id.clone(), workspace_id: workspace.clone(), actor_id: who("ada"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: title.clone() },
+        .ConfigureSession { session_id: id.clone(), actor_id: .None, device_id: .None, harness: .Some(harness.clone()), model: .None },
+        .SetSessionStatus { session_id: id.clone(), status: status.clone() },
+    ])?
+}
+
+priv fn write(mut net: core.client.NetworkSession, session: str, n: u64, role: str, move part: core.domain.MessagePart) {
+    let event = core.domain.Event.MessageAppended {
+        id: core.domain.MessageId.new("$session-$n"),
+        session_id: chat(session),
+        author_id: if role == "user" { .Some(who("ada")) } else { .None },
+        role: role.clone(),
+        content: "",
+        parts: [move part],
+        seq: n,
+    }
+    let seq = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
+}
+
+priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
+    let net = network(ACME_URL, "Acme")
+    commit(mut net, [
+        person("ada", "Ada Lin"),
+        person("ben", "Ben Okoro"),
+        person("cleo", "Cleo Marsh"),
+        person("dev", "Dev Anand"),
+        .CreateGroup { id: core.domain.GroupId.new("design"), name: "Designers" },
+        .AddGroupMember { group_id: core.domain.GroupId.new("design"), person_id: who("cleo") },
+        grant("global", "ada", .Admin),
+        grant("global", "dev", .Viewer),
+        space("product", "global", "Product"),
+        space("website", "product", "Website"),
+        space("mobile", "product", "Mobile app"),
+        space("hiring", "global", "Hiring", true),
+        grant("hiring", "ben", .Admin),
+        space("board", "global", "Board", true),
+        grant("board", "ada", .Editor),
+        grant("product", "ben", .Editor),
+        .SetRoleGrant { target: .Workspace(ws("product")), subject: .Group(core.domain.GroupId.new("design")), role: .Participant },
+        device("ada-laptop", "Ada's laptop", .Some(who("ada")), .None),
+        device("studio", "Studio Mac mini", .None, .Some(ws("product"))),
+        online("ada-laptop", true),
+        online("studio", true),
+        thing("voice", ws("global"), "instructions", "Writing style"),
+        thing("tracker", ws("global"), "app", "Tracker"),
+        thing("roadmap", ws("product"), "document", "Roadmap"),
+    ])?
+    start(mut net, chat("s1"), ws("product"), "Plan the spring release", "claude-code", .NeedsYou { summary: "Pick a date" })?
+    start(mut net, chat("s2"), ws("website"), "Rebuild the pricing page", "codex", .Working)?
+    start(mut net, chat("s3"), ws("mobile"), "Fix the login crash", "opencode", .Idle)?
+    start(mut net, chat("s4"), ws("mobile"), "Dark mode", "antigravity", .Working)?
+    write(mut net, "s1", 1, "user", .Text { text: "Plan the spring release. What has to be done before we can announce it?" })
+    write(mut net, "s1", 2, "assistant", .Text { text: "Three things are open: the pricing page, the login crash, and a release date. The first two have sessions running." })
+    write(mut net, "s1", 3, "assistant", .ToolCall { call_id: "c1", name: "Read", status: "done", summary: "Roadmap", payload_json: "{}" })
+    write(mut net, "s1", 4, "assistant", .Text { text: "Would 14 March or 21 March suit you better?" })
+    net
+}
+
+priv fn garden() -> core.client.NetworkSession fails { core.domain.DomainError } {
+    let net = network(GARDEN_URL, "Garden")
+    commit(mut net, [
+        person("ada", "Ada Lin"),
+        person("eli", "Eli Frost"),
+        grant("global", "eli", .Admin),
+        grant("global", "ada", .Editor),
+        space("product", "global", "Seeds"),
+        space("secret", "global", "Surprise party", true),
+        device("ada-laptop", "Ada's laptop", .Some(who("ada")), .None),
+        online("ada-laptop", true),
+    ])?
+    start(mut net, chat("s1"), ws("product"), "Order list for autumn", "pi", .Idle)?
+    start(mut net, chat("s5"), ws("product"), "Label printer script", "cursor", .Failed { reason: "No printer" })?
+    commit(mut net, [online("ada-laptop", false)])?
+    net
+}

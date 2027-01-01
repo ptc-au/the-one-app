@@ -1,0 +1,83 @@
+namespace app.ui
+
+priv const CELL: u64 = 28
+priv const CLAUDE_ORANGE: u32 = 0xd97757
+
+/// The pictures of one window. Empty in a test, where nothing is painted.
+pub struct Art {
+    priv ring: ui.ImageId,
+    priv ring_small: ui.ImageId,
+    priv dark: Marks,
+    priv light: Marks,
+}
+
+priv struct Marks { harnesses: Vec<ui.ImageId>, send: ui.ImageId }
+
+pub fn Art.none() -> Art {
+    let none = ui.ImageId.none()
+    Art { ring: none, ring_small: none, dark: Marks { harnesses: [], send: none }, light: Marks { harnesses: [], send: none } }
+}
+
+@derive(Eq, Show)
+pub struct BadArt { pub why: str }
+
+pub fn Art.load(mut window: ui.Window) -> Art needs { ui.WindowHost } fails { BadArt } {
+    let marks = decode(MARKS_PNG)?
+    Art {
+        ring: upload(mut window, decode(RING_PNG)?),
+        ring_small: upload(mut window, decode(RING_SMALL_PNG)?),
+        dark: load_marks(mut window, marks, 0xfafafa, 0x18181b),
+        light: load_marks(mut window, marks, 0x09090b, 0xfafafa),
+    }
+}
+
+priv fn load_marks(mut window: ui.Window, marks: image.Image, ink: u32, send_ink: u32) -> Marks needs { ui.WindowHost } {
+    let harnesses: Vec<ui.ImageId> = []
+    for i in 0..HARNESSES.len() {
+        let tint = if HARNESSES[i].id == "claude-code" { CLAUDE_ORANGE } else { ink }
+        harnesses.push(window.upload_image(tinted_cell(marks, i, tint), CELL, CELL))
+    }
+    Marks { harnesses, send: window.upload_image(tinted_cell(marks, HARNESSES.len(), send_ink), CELL, CELL) }
+}
+
+priv fn decode(base64: str) -> image.Image fails { BadArt } {
+    let png = std.enc.base64_decode_vec(std.bytes.of_str(base64), .Standard) catch {
+        std.Malformed { .. } => fail BadArt { why: "a picture isn't base64" },
+    }
+    image.decode(png, image.Caps.default()) catch { _ => fail BadArt { why: "a picture isn't a PNG" } }
+}
+
+priv fn upload(mut window: ui.Window, picture: image.Image) -> ui.ImageId needs { ui.WindowHost } {
+    window.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
+}
+
+/// One cell of the white marks, in another color.
+priv fn tinted_cell(marks: image.Image, cell: u64, tint: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(CELL * CELL * 4)
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let alpha = marks.pixels[(y * marks.w.to_u64() + cell * CELL + x) * 4 + 3]
+            out.push((tint >> 16 & 0xff).to_u8())
+            out.push((tint >> 8 & 0xff).to_u8())
+            out.push((tint & 0xff).to_u8())
+            out.push(alpha)
+        }
+    }
+    out
+}
+
+priv fn Art.marks(art: Art, mode: core.client.ThemeMode) -> view Marks {
+    match mode { .Dark => art.dark, .Light => art.light }
+}
+
+priv fn send_picture(app: App) -> ui.ImageId { app.art.marks(app.state.theme).send }
+
+priv fn draw_mark(mut v: ui.View<Msg>, app: App, harness: str, side: f32) {
+    let marks = app.art.marks(app.state.theme)
+    let picture = match harness_at(harness) {
+        .Some(i) if i < marks.harnesses.len() => marks.harnesses[i],
+        _ => ui.ImageId.none(),
+    }
+    v.image("mark", ui.Size.new(side, side), picture)
+    if !harness.is_empty() { v.describe_image(harness_name(harness)) }
+}

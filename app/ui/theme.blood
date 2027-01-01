@@ -1,0 +1,112 @@
+namespace app.ui
+
+/// The app's own faces, which the shell loads before the first frame.
+pub const REGULAR: u8 = ui.FACE_USER
+pub const MEDIUM: u8 = ui.FACE_USER + 1
+pub const SEMIBOLD: u8 = ui.FACE_USER + 2
+
+/// The design's tokens, by the same names.
+@derive(Eq)
+pub struct Palette {
+    pub accent: ui.Color,
+    pub accent_foreground: ui.Color,
+    pub background: ui.Color,
+    pub border: ui.Color,
+    pub card: ui.Color,
+    pub card_foreground: ui.Color,
+    pub destructive: ui.Color,
+    pub foreground: ui.Color,
+    pub input: ui.Color,
+    pub muted: ui.Color,
+    pub muted_foreground: ui.Color,
+    pub popover: ui.Color,
+    pub popover_foreground: ui.Color,
+    pub primary: ui.Color,
+    pub primary_foreground: ui.Color,
+    pub ring: ui.Color,
+    pub secondary: ui.Color,
+    pub secondary_foreground: ui.Color,
+    pub sidebar: ui.Color,
+    pub sidebar_accent: ui.Color,
+    pub sidebar_accent_foreground: ui.Color,
+    pub sidebar_border: ui.Color,
+    pub sidebar_foreground: ui.Color,
+    pub sidebar_primary: ui.Color,
+    pub sidebar_primary_foreground: ui.Color,
+    pub sidebar_ring: ui.Color,
+    pub success: ui.Color,
+}
+
+pub fn palette(mode: core.client.ThemeMode) -> Palette {
+    match mode { .Dark => dark(), .Light => light() }
+}
+
+/// A see-through token as it looks on `ground`. The renderer would blend it in linear light, which comes out brighter
+/// than the design.
+priv fn over(ground: ui.Color, token: ui.Color) -> ui.Color { ui.Color.over_srgb(ground, token.with_alpha(1.0), token.a) }
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn dark() -> Palette {
+    Palette {
+        accent: rgb(0x27272a),
+        accent_foreground: rgb(0xfafafa),
+        background: rgb(0x000000),
+        border: ui.Color.from_rgb(0xffffff, 26.0 / 255.0),
+        card: rgb(0x18181b),
+        card_foreground: rgb(0xfafafa),
+        destructive: rgb(0xff6467),
+        foreground: rgb(0xfafafa),
+        input: ui.Color.from_rgb(0xffffff, 38.0 / 255.0),
+        muted: rgb(0x27272a),
+        muted_foreground: rgb(0x9f9fa9),
+        popover: rgb(0x18181b),
+        popover_foreground: rgb(0xfafafa),
+        primary: rgb(0xe4e4e7),
+        primary_foreground: rgb(0x18181b),
+        ring: rgb(0x71717b),
+        secondary: rgb(0x27272a),
+        secondary_foreground: rgb(0xfafafa),
+        sidebar: rgb(0x000000),
+        sidebar_accent: rgb(0x27272a),
+        sidebar_accent_foreground: rgb(0xfafafa),
+        sidebar_border: ui.Color.from_rgb(0xffffff, 26.0 / 255.0),
+        sidebar_foreground: rgb(0xfafafa),
+        sidebar_primary: rgb(0x1447e6),
+        sidebar_primary_foreground: rgb(0xfafafa),
+        sidebar_ring: rgb(0x71717b),
+        success: rgb(0x22c55e),
+    }
+}
+
+priv fn light() -> Palette {
+    Palette {
+        accent: rgb(0xf4f4f5),
+        accent_foreground: rgb(0x18181b),
+        background: rgb(0xffffff),
+        border: rgb(0xe4e4e7),
+        card: rgb(0xffffff),
+        card_foreground: rgb(0x09090b),
+        destructive: rgb(0xe7000b),
+        foreground: rgb(0x09090b),
+        input: rgb(0xe4e4e7),
+        muted: rgb(0xf4f4f5),
+        muted_foreground: rgb(0x71717b),
+        popover: rgb(0xffffff),
+        popover_foreground: rgb(0x09090b),
+        primary: rgb(0x18181b),
+        primary_foreground: rgb(0xfafafa),
+        ring: rgb(0x9f9fa9),
+        secondary: rgb(0xf4f4f5),
+        secondary_foreground: rgb(0x18181b),
+        sidebar: rgb(0xfafafa),
+        sidebar_accent: rgb(0xf4f4f5),
+        sidebar_accent_foreground: rgb(0x18181b),
+        sidebar_border: rgb(0xe4e4e7),
+        sidebar_foreground: rgb(0x09090b),
+        sidebar_primary: rgb(0x18181b),
+        sidebar_primary_foreground: rgb(0xfafafa),
+        sidebar_ring: rgb(0x9f9fa9),
+        success: rgb(0x15803d),
+    }
+}

@@ -1,0 +1,53 @@
+namespace core.client
+
+/// Where an invite link leads.
+@derive(Eq, Show)
+pub struct Invite { pub base_url: str, pub token: str }
+
+@derive(Copy, Eq, Show)
+pub enum BadInvite { Empty, NotALink, NoServer }
+
+pub fn BadInvite.describe(bad: BadInvite) -> str {
+    match bad {
+        .Empty => "Paste an invite link",
+        .NotALink => "That isn't an invite link",
+        .NoServer => "That link doesn't say which server to join",
+    }
+}
+
+/// Reads `https://host/join?token=...`, a bare server address, or `one://join?token=...`. The last one
+/// names no server, so it joins `default_server`.
+pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { BadInvite } {
+    let link = text.trim().clone()
+    if link.is_empty() { fail BadInvite.Empty }
+    let parts = link.split("?")
+    let address = parts[0].clone()
+    let query = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let token = query_value(query, "token") ?? ""
+    if address == "one://join" || address == "one://join/" {
+        let .Some(server) = default_server else { fail BadInvite.NoServer }
+        return Invite { base_url: normal_base(server)?, token }
+    }
+    Invite { base_url: normal_base(address)?, token }
+}
+
+/// One spelling per server, so the same one is never joined twice.
+priv fn normal_base(address: str) -> str fails { BadInvite } {
+    let url = http.parse_url(address) catch { http.BadUrl { .. } => fail BadInvite.NotALink }
+    let scheme = if url.scheme == .Https { "https" } else { "http" }
+    let host = std.text.lower(url.host)
+    let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+    let path = trim_slash(url.target)
+    let path = trim_slash(path.strip_suffix("/join") ?? path)
+    "$scheme://$host$port$path"
+}
+
+priv fn query_value(query: str, name: str) -> Option<str> {
+    let pairs: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
+    for (key, value) in pairs ?? [] {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+priv fn trim_slash(path: str) -> str { (path.strip_suffix("/") ?? path).clone() }

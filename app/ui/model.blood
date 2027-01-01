@@ -1,0 +1,480 @@
+namespace app.ui
+
+/// Below this width the window is laid out as a phone.
+pub const PHONE_W: f32 = 600.0
+
+@derive(Copy, Eq, Show)
+pub enum Picker { Harness, Device }
+
+/// What floats over the page, other than what `MultiNetworkState` knows of.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f32, pub y: f32 }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Resized { w: f32 },
+    Show(core.client.ActiveView),
+    /// Closes whatever floats over the page.
+    CloseFloating,
+    /// A click on a popover itself, which must not reach what is behind it.
+    Ignore,
+
+    JoinText(str),
+    Join,
+
+    AdminMenu { network: core.client.NetworkId, at: Spot },
+    TogglePrivate(core.client.NetworkId),
+    /// A finger on a network's name. Held long enough, it opens the admin menu.
+    HeadDown { at_ns: u64 },
+    HeadUp { network: core.client.NetworkId, at: Spot, at_ns: u64 },
+
+    Draft(str),
+    Send,
+    OpenPicker { picker: Picker, at: Spot },
+    PickHarness(str),
+    PickDevice(core.domain.DeviceId),
+
+    Share,
+    ShareText(str),
+    ShareRole(core.domain.Role),
+    ShareWith(core.domain.GrantSubject),
+    /// Opens or closes the roles under a person or group that already has access.
+    EditRole(core.domain.GrantSubject),
+    SetPrivate(bool),
+
+    TurnOffHere(core.domain.ThingId),
+    TurnOnHere(core.domain.ThingId),
+    Plugin { slot: u64, event: core.plugins.PluginUiEvent },
+}
+
+/// What the model wants from the outside. The shell does it, and answers through the model's methods.
+@derive(Eq, Show)
+pub enum Effect {
+    Join { base_url: str, token: str },
+    /// Commands for one network, in order.
+    Run { network: core.client.NetworkId, commands: Vec<core.domain.Command> },
+    FetchMessages { network: core.client.NetworkId, session: core.domain.SessionId },
+    /// Tell the network where this person is.
+    Presence { network: core.client.NetworkId, workspace: Option<core.domain.WorkspaceId>, session: Option<core.domain.SessionId> },
+    /// A plugin's own button or field was used. Answer with `plugin_event`.
+    Plugin { slot: u64, event: core.plugins.PluginUiEvent },
+    /// Something about the network that the cache keeps has changed.
+    Save { network: core.client.NetworkId },
+}
+
+pub struct JoinForm { pub text: str, pub error: Option<str>, pub busy: bool }
+
+pub struct ShareForm {
+    pub text: str,
+    /// The role that the next person or group gets.
+    pub role: core.domain.Role,
+    pub editing: Option<core.domain.GrantSubject>,
+}
+
+/// One plugin slot of one network, with the state the app keeps for it and what the plugin last drew. The plugin
+/// itself stays with the shell.
+pub struct MountedSlot {
+    pub network: core.client.NetworkId,
+    pub slot: core.plugins.SlotId,
+    pub plugin_id: core.plugins.PluginId,
+    pub state_json: str,
+    pub drawn: Result<core.plugins.PluginUiNode, str>,
+}
+
+pub struct App {
+    pub state: core.client.MultiNetworkState,
+    pub art: Art,
+    pub join: JoinForm,
+    pub share: ShareForm,
+    /// Unsent text, by the page it was typed on.
+    pub drafts: Map<str, str>,
+    pub harness: str,
+    /// The device to run the next session on, if the person chose one.
+    pub device: Option<core.domain.DeviceId>,
+    pub picker: Option<Picker>,
+    pub slots: Vec<MountedSlot>,
+    pub effects: Vec<Effect>,
+    /// The server that a link without one is for.
+    pub default_server: Option<str>,
+    priv spot: Spot,
+    priv pressed_ns: u64,
+    // A session that was asked for, to open once the server has it.
+    priv awaited: Option<core.client.ActiveView>,
+    priv id_seed: str,
+    priv id_count: u64,
+}
+
+/// `id_seed` makes the IDs from this run unlike any others. Seeds of later runs should sort later.
+pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_seed: str) -> App {
+    App {
+        state: core.client.MultiNetworkState.new(theme, viewport),
+        art: Art.none(),
+        join: JoinForm { text: "", error: .None, busy: false },
+        share: ShareForm { text: "", role: .Editor, editing: .None },
+        drafts: Map.new(),
+        harness: HARNESSES[0].id.clone(),
+        device: .None,
+        picker: .None,
+        slots: [],
+        effects: [],
+        default_server: .None,
+        spot: Spot { x: 0.0, y: 0.0 },
+        pressed_ns: 0,
+        awaited: .None,
+        id_seed: id_seed.clone(),
+        id_count: 0,
+    }
+}
+
+pub fn App.take_effects(mut app: App) -> Vec<Effect> { std.mem.replace(mut app.effects, []) }
+
+/// The workspace on screen, with its network.
+pub fn App.open_workspace(app: App) -> Option<(view core.client.NetworkSession, core.domain.WorkspaceId)> {
+    let .Workspace { network, id } = app.state.view else { return .None }
+    let .Some(net) = app.state.network(network) else { return .None }
+    if !net.snapshot().workspaces.contains(id) { return .None }
+    .Some((net, id.clone()))
+}
+
+/// The session on screen, with its network.
+pub fn App.open_session(app: App) -> Option<(view core.client.NetworkSession, core.domain.Session)> {
+    let .Session { network, id } = app.state.view else { return .None }
+    let .Some(net) = app.state.network(network) else { return .None }
+    let .Some(session) = net.snapshot().sessions.get_cloned(id) else { return .None }
+    .Some((net, session))
+}
+
+/// The device the next session runs on: the chosen one while it can, or else the first that can.
+pub fn App.run_device(app: App, net: core.client.NetworkSession, workspace: core.domain.WorkspaceId) -> Option<core.domain.Device> {
+    let usable = core.client.usable_devices_for_workspace(net, workspace)
+    for device in usable {
+        if app.device == .Some(device.id.clone()) { return .Some(device.clone()) }
+    }
+    usable.get_cloned(0)
+}
+
+pub fn App.draft(app: App) -> str { app.drafts.get_cloned(app.draft_key()) ?? "" }
+
+priv fn App.draft_key(app: App) -> str { "${app.state.view}" }
+
+/// The Join screen's answer from the server.
+pub fn App.joined(mut app: App, move result: Result<core.client.NetworkSession, str>) {
+    app.join.busy = false
+    match move result {
+        .Ok(net) => {
+            let id = net.id.clone()
+            app.state.join(move net)
+            app.join.text = ""
+            app.effects.push(.Save { network: id })
+            app.arrived()
+        },
+        .Err(why) => { app.join.error = .Some(why) },
+    }
+}
+
+/// The network's server answers. Returns what to tell it first.
+pub fn App.connected(mut app: App, network: core.client.NetworkId) -> Option<core.wire.ClientMsg> {
+    let .Some(i) = app.state.index_of(network) else { return .None }
+    if app.state.view.network() == .Some(network.clone()) { app.tell_presence() }
+    .Some(app.state.networks[i].opened())
+}
+
+/// The network's server stopped answering. What the app knows of it stays readable.
+pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Option<str>) {
+    if app.state.index_of(network) is .Some(i) { app.state.networks[i].closed(why) }
+}
+
+/// Puts a session's messages in place, as its network's server has them.
+pub fn App.fetched(mut app: App, network: core.client.NetworkId, session: core.domain.SessionId, move messages: Vec<core.domain.Message>) {
+    let .Some(i) = app.state.index_of(network) else { return }
+    app.state.networks[i].set_messages(session, messages)
+    app.effects.push(.Save { network: network.clone() })
+}
+
+/// Applies a message from a network's server.
+pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
+    let .Some(i) = app.state.index_of(network) else { return .Ready }
+    let action = app.state.networks[i].receive(msg)
+    if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
+    if app.awaited is .Some(page) && app.exists(page) {
+        app.state.show(page.clone())
+        app.awaited = .None
+        app.arrived()
+    } else if app.state.view is .Session { network: open, id } && open == network && app.state.networks[i].needs_messages(id) {
+        app.effects.push(.FetchMessages { network: network.clone(), session: id.clone() })
+    }
+    action
+}
+
+priv fn App.exists(app: App, page: core.client.ActiveView) -> bool {
+    page is .Session { network, id } && app.state.network(network) is .Some(net) && net.snapshot().sessions.contains(id)
+}
+
+/// Draws a plugin's slot on the network's workspace pages.
+pub fn App.mount(
+    mut app: App,
+    network: core.client.NetworkId,
+    slot: core.plugins.SlotId,
+    plugin: core.plugins.Plugin,
+    state_json: str,
+) fails { core.plugins.BadManifest } {
+    let .Some(i) = app.state.index_of(network) else { return }
+    let manifest = (plugin.manifest)()
+    let plugin_id = manifest.id.clone()
+    app.state.networks[i].plugins.register(manifest)?
+    let drawn = render_slot(plugin, slot, state_json)
+    app.slots.push(MountedSlot { network: network.clone(), slot: slot.clone(), plugin_id, state_json: state_json.clone(), drawn })
+}
+
+pub fn App.update(mut app: App, move msg: Msg) {
+    match move msg {
+        .Resized { w } => app.resize(w),
+        .Show(page) => {
+            app.state.show(page)
+            app.arrived()
+        },
+        .CloseFloating => app.close_floating(),
+        .Ignore => {},
+
+        .JoinText(text) => {
+            app.join.text = text
+            app.join.error = .None
+        },
+        .Join => app.start_join(),
+
+        .AdminMenu { network, at } => {
+            app.close_floating()
+            app.spot = at
+            app.state.open_admin_menu(network)
+        },
+        .TogglePrivate(network) => {
+            app.state.toggle_private(network)
+            app.effects.push(.Save { network })
+        },
+        .HeadDown { at_ns } => { app.pressed_ns = at_ns },
+        .HeadUp { network, at, at_ns } => app.release_head(network, at, at_ns),
+
+        .Draft(text) => app.drafts.insert(app.draft_key(), text),
+        .Send => app.send(),
+        .OpenPicker { picker, at } => {
+            app.close_floating()
+            app.spot = at
+            app.picker = .Some(picker)
+        },
+        .PickHarness(id) => {
+            app.harness = id
+            app.picker = .None
+        },
+        .PickDevice(id) => {
+            app.device = .Some(id)
+            app.picker = .None
+        },
+
+        .Share => {
+            let open = !app.state.share_open
+            app.close_floating()
+            app.share = ShareForm { text: "", role: .Editor, editing: .None }
+            app.state.share_open = open
+        },
+        .ShareText(text) => { app.share.text = text },
+        .ShareRole(role) => app.pick_role(role),
+        .ShareWith(subject) => {
+            app.set_role(subject, app.share.role)
+            app.share.text = ""
+        },
+        .EditRole(subject) => { app.share.editing = if app.share.editing == .Some(subject.clone()) { .None } else { .Some(subject) } },
+        .SetPrivate(private) => {
+            if app.open_workspace() is .Some((net, id)) { let _ = app.run(net.id.clone(), [.SetWorkspacePrivate { id, private }]) }
+        },
+
+        .TurnOffHere(id) => app.turn_off_here(id),
+        .TurnOnHere(id) => {
+            if app.open_workspace() is .Some((net, _)) { let _ = app.run(net.id.clone(), [.ArchiveThing { id }]) }
+        },
+        .Plugin { slot, event } => app.effects.push(.Plugin { slot, event }),
+    }
+}
+
+priv const HOLD_NS: u64 = 500_000_000
+
+priv fn App.release_head(mut app: App, network: core.client.NetworkId, at: Spot, at_ns: u64) {
+    if at_ns >= app.pressed_ns + HOLD_NS {
+        app.spot = at
+        app.state.open_admin_menu(network)
+        if app.state.admin_menu.is_some() { return }
+    }
+    app.update(.Show(.Workspace { network: network.clone(), id: core.domain.WorkspaceId.global() }))
+}
+
+priv fn App.resize(mut app: App, w: f32) {
+    app.state.viewport = if w < PHONE_W { .Phone } else { .Desktop }
+}
+
+priv fn App.close_floating(mut app: App) {
+    app.picker = .None
+    app.state.share_open = false
+    app.state.admin_menu = .None
+}
+
+/// Something else is on screen now: say where the person is, and get what the page needs.
+priv fn App.arrived(mut app: App) {
+    app.picker = .None
+    app.tell_presence()
+    if app.state.view.clone() is .Session { network, id } && app.state.network(network) is .Some(net) && net.needs_messages(id) {
+        app.effects.push(.FetchMessages { network, session: id })
+    }
+}
+
+priv fn App.tell_presence(mut app: App) {
+    match app.state.view.clone() {
+        .Workspace { network, id } => app.effects.push(.Presence { network, workspace: .Some(id), session: .None }),
+        .Session { network, id } => {
+            let workspace: Option<core.domain.WorkspaceId> = match app.open_session() { .Some((_, session)) => .Some(session.workspace_id.clone()), .None => .None }
+            app.effects.push(.Presence { network, workspace, session: .Some(id) })
+        },
+        .Home | .JoinNetwork => {},
+    }
+}
+
+priv fn App.start_join(mut app: App) {
+    if app.join.busy { return }
+    let invite = core.client.parse_invite(app.join.text, app.default_server) catch {
+        bad => {
+            app.join.error = .Some(bad.describe())
+            return
+        },
+    }
+    app.join.busy = true
+    app.join.error = .None
+    app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone() })
+}
+
+/// Asks the network's server for a change. Returns false while the server can't be reached.
+priv fn App.run(mut app: App, network: core.client.NetworkId, move commands: Vec<core.domain.Command>) -> bool {
+    let .Some(i) = app.state.index_of(network) else { return false }
+    if !app.state.networks[i].connected {
+        app.state.networks[i].last_error = .Some("Can't reach the server")
+        return false
+    }
+    app.state.networks[i].last_error = .None
+    app.effects.push(.Run { network: network.clone(), commands })
+    true
+}
+
+priv fn App.fresh_id(mut app: App, kind: str) -> str {
+    app.id_count += 1
+    "$kind-${app.id_seed}-${app.id_count}"
+}
+
+priv fn App.send(mut app: App) {
+    let text = app.draft().trim().clone()
+    if text.is_empty() { return }
+    if app.open_session() is .Some((net, session)) {
+        let network = net.id.clone()
+        let author = net.person_id.clone()
+        let id = core.domain.MessageId.new(app.fresh_id("m"))
+        if !app.run(network, [said(id, session.id, author, text)]) { return }
+    } else if app.open_workspace() is .Some((net, workspace)) {
+        let .Some(device) = app.run_device(net, workspace) else { return }
+        let network = net.id.clone()
+        let actor = net.person_id.clone()
+        let session = core.domain.SessionId.new(app.fresh_id("s"))
+        let message = core.domain.MessageId.new(app.fresh_id("m"))
+        let asked = app.run(network, [
+            .CreateSession { id: session.clone(), workspace_id: workspace, actor_id: actor.clone(), device_id: .Some(device.id.clone()), title: title_of(text) },
+            .ConfigureSession { session_id: session.clone(), actor_id: .Some(actor.clone()), device_id: .None, harness: .Some(app.harness.clone()), model: .None },
+            said(message, session, actor, text),
+        ])
+        // The draft stays until it could be sent.
+        if !asked { return }
+        app.awaited = .Some(.Session { network, id: session })
+    } else {
+        return
+    }
+    let _ = app.drafts.remove(app.draft_key())
+}
+
+priv fn said(id: core.domain.MessageId, session: core.domain.SessionId, author: core.domain.PersonId, text: str) -> core.domain.Command {
+    .AppendMessage {
+        id: id.clone(),
+        session_id: session.clone(),
+        author_id: .Some(author.clone()),
+        role: "user",
+        content: text.clone(),
+        parts: [.Text { text: text.clone() }],
+    }
+}
+
+priv const TITLE_CHARS: u64 = 60
+
+/// The first line of what the person asked for.
+priv fn title_of(text: str) -> str {
+    let line = text.split("\n")[0].trim().clone()
+    let out = ""
+    let n: u64 = 0
+    for c in line.chars() {
+        if n == TITLE_CHARS { return "${out.trim()}..." }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+priv fn App.pick_role(mut app: App, role: core.domain.Role) {
+    let .Some(subject) = app.share.editing else {
+        app.share.role = role
+        return
+    }
+    app.set_role(subject.clone(), role)
+    app.share.editing = .None
+}
+
+priv fn App.set_role(mut app: App, subject: core.domain.GrantSubject, role: core.domain.Role) {
+    if app.open_workspace() is .Some((net, id)) {
+        let _ = app.run(net.id.clone(), [.SetRoleGrant { target: .Workspace(id), subject: subject.clone(), role }])
+    }
+}
+
+/// Covers an inherited Thing with one that is off, in this workspace only.
+priv fn App.turn_off_here(mut app: App, id: core.domain.ThingId) {
+    let .Some((net, workspace)) = app.open_workspace() else { return }
+    let .Some(thing) = net.snapshot().things.get_cloned(id) else { return }
+    let network = net.id.clone()
+    let override_id = core.domain.ThingId.new(app.fresh_id("t"))
+    let _ = app.run(network, [.CreateThing {
+        id: override_id,
+        workspace_id: workspace,
+        kind: thing.kind.clone(),
+        name: thing.name.clone(),
+        payload_json: thing.payload_json.clone(),
+        override_of: .Some(id.clone()),
+        disabled: true,
+    }])
+}
+
+priv fn render_slot(plugin: core.plugins.Plugin, slot: core.plugins.SlotId, state_json: str) -> Result<core.plugins.PluginUiNode, str> {
+    match (plugin.render)(slot, state_json) {
+        .Ok(node) => .Ok(node.clone()),
+        .Err(fault) => .Err(fault.message.clone()),
+    }
+}
+
+/// Gives an event to the plugin of a slot, and draws the slot again when its state changed.
+pub fn App.plugin_event(mut app: App, slot: u64, event: core.plugins.PluginUiEvent, plugin: core.plugins.Plugin) {
+    if slot >= app.slots.len() { return }
+    let mounted = app.slots[slot].slot.clone()
+    match (plugin.on_event)(mounted, app.slots[slot].state_json.clone(), std.json.encode(event)) {
+        .Ok(.SetState { state_json }) => {
+            let state = state_json.clone()
+            app.slots[slot].drawn = render_slot(plugin, mounted, state)
+            app.slots[slot].state_json = state
+        },
+        .Ok(.Nothing) => {},
+        .Ok(.Command { .. } | .OpenPane { .. }) => app.plugin_failed(slot, "This plugin needs something the app can't do yet"),
+        .Err(fault) => app.plugin_failed(slot, fault.message),
+    }
+}
+
+priv fn App.plugin_failed(mut app: App, slot: u64, why: str) {
+    if app.state.index_of(app.slots[slot].network) is .Some(i) { app.state.networks[i].last_error = .Some(why.clone()) }
+}

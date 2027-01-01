@@ -1,0 +1,202 @@
+namespace app.desktop
+
+@derive(Eq, Show, Copy)
+priv enum Win { Main }
+
+/// One network's worker, and the way to reach it.
+priv linear struct Worker {
+    network: core.client.NetworkId,
+    asks: std.sync.Sink<Ask>,
+    task: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv fn run(args: Args)
+    needs {
+        ui.WindowHost, sql.Db, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.os.Libc, std.sys.Fs,
+        std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { BadStart, BadRender, app.ui.BadArt, core.client.CacheError }
+{
+    core.client.migrate_cache()?
+    let model = app.ui.App.new(if args.light { .Light } else { .Dark }, .Desktop, id_seed()?)
+    model.state.restore(core.client.load_networks()?)
+    if args.server is .Some(url) { join_from_args(mut model, url) }
+
+    let (ear, hand) = std.os.unix_pair_nonblocking() catch { _ => fail BadStart { why: "couldn't make a socket pair" } }
+    let lines = std.sync.Channel.unbounded<Line>()
+    defer std.sync.Channel.close_drain(move lines) { move line => drop_line(move line) }
+    let bell = Bell { fd: std.os.into_raw(move ear) }
+    let rope = Bell { fd: std.os.into_raw(move hand) }
+    defer { for end in [bell, rope] { std.os.close_quiet(std.os.from_raw(end.fd)) } }
+    let joins = std.sync.Channel.new<JoinAsk>(8)
+    defer std.sync.Channel.release(move joins)
+    let said = std.sync.Channel.unbounded<Said>()
+    defer std.sync.Channel.release(move said)
+    scope {
+        let joiner = fork { join_loop(joins, said, rope) }
+        let workers = Vec.new_linear<Worker>()
+        defer {
+            joins.close()
+            std.tasks.Task.cancel(move joiner)
+            Vec.drain_with(move workers) { move worker =>
+                let Worker { asks, task, .. } = move worker
+                asks.close()
+                std.sync.Sink.release(move asks)
+                std.tasks.Task.cancel(move task)
+            }
+        }
+        let runner = ui.app.Runner.open<Win, app.ui.Msg>()
+        defer runner.close()
+        let ready = false
+        while runner.next(
+            mut model,
+            { s, mut sh =>
+                sh.window_with(.Main, "the One App", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.Size.new(1280.0, 800.0), min: .Some(ui.Size.new(360.0, 480.0)) },
+                    theme: ui_theme(s.state.theme),
+                    capacity: 4096,
+                })
+                sh.on_change { info => app.ui.Msg.Resized { w: info.w } }
+                sh.fd(bell.fd, .Ignore)
+            },
+            { _, s, mut v => app.ui.draw(s, mut v) },
+            { mut s, move msg, mut _ => s.update(msg) },
+        ) {
+            if runner.has_open_error(.Main) { fail BadStart { why: "there is no display to open a window on" } }
+            if !runner.is_open(.Main) { break }
+            if !ready {
+                ready = true
+                dress(mut runner, mut model)?
+            }
+            hush(bell)
+            let heard: Vec<Said> = []
+            if said.drain(mut heard) > 0 { runner.invalidate(.Main) }
+            for news in heard { take(mut model, workers.view_linear(), news) }
+            for i in 0..model.state.networks.len() {
+                let net = model.state.networks[i]
+                if worker_of(workers.view_linear(), net.id).is_some() { continue }
+                let inbox = std.sync.Channel.unbounded<Ask>()
+                let asks = inbox.sink()
+                let line = Line { base_url: net.base_url.clone(), network: net.id.clone(), asks: move inbox }
+                match lines.try_send(move line) {
+                    .Ok(_) => {},
+                    .Err(.Full { item } | .Closed { item }) => drop_line(move item),
+                }
+                let task = fork { work(lines, said, rope) }
+                workers.push_linear(Worker { network: net.id.clone(), asks, task })
+            }
+            carry_out(mut model, workers.view_linear(), joins, args)?
+        }
+    }
+}
+
+priv fn id_seed() -> str needs { std.sys.Clock, std.sys.Random } fails { BadStart } {
+    let noise = std.sys.Random.bytes(4) catch { _ => fail BadStart { why: "this computer gives no random numbers" } }
+    "${std.sys.Clock.wall().ns / 1_000_000}-${std.enc.hex_str(noise)}"
+}
+
+/// Goes to the server named on the command line: its page when it is joined, and else straight to joining.
+priv fn join_from_args(mut model: app.ui.App, url: str) {
+    model.default_server = .Some(url.clone())
+    for i in 0..model.state.networks.len() {
+        if model.state.networks[i].base_url == url {
+            model.update(.Show(.Workspace { network: model.state.networks[i].id.clone(), id: core.domain.WorkspaceId.global() }))
+            return
+        }
+    }
+    model.update(.Show(.JoinNetwork))
+    model.update(.JoinText(url.clone()))
+    model.update(.Join)
+}
+
+/// Gives the new window its fonts and pictures.
+priv fn dress(mut runner: ui.app.Runner<Win, app.ui.Msg>, mut model: app.ui.App)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Process }
+    fails { BadRender, app.ui.BadArt }
+{
+    let fonts: Result<(), BadRender> = .Ok(())
+    let art: Result<app.ui.Art, app.ui.BadArt> = .Ok(app.ui.Art.none())
+    let _ = runner.with_window(.Main) { mut window =>
+        fonts = try load_fonts(mut window)
+        art = try app.ui.Art.load(mut window)
+    }
+    fonts?
+    model.art = art?
+    runner.invalidate(.Main)
+}
+
+priv fn drop_line(move line: Line) {
+    let Line { asks, .. } = move line
+    std.sync.Channel.release(move asks)
+}
+
+priv fn worker_of(workers: [Worker], network: core.client.NetworkId) -> Option<u64> {
+    for i in 0..workers.len() {
+        if workers[i].network == network { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ask(workers: [Worker], network: core.client.NetworkId, move what: Ask) {
+    if worker_of(workers, network) is .Some(i) { let _ = workers[i].asks.send(move what) }
+}
+
+/// Puts what a worker said into the app's state.
+priv fn take(mut model: app.ui.App, workers: [Worker], news: Said) {
+    match news {
+        .Joined(result) => model.joined(result.clone()),
+        .Up(network) => {
+            if model.connected(network) is .Some(first) { ask(workers, network, .Send(first)) }
+        },
+        .Down { network, why } => model.disconnected(network, why),
+        .Heard { network, msg } => {
+            let was_ready = match model.state.network(network) { .Some(net) => net.sync.action() == .Ready, .None => false }
+            if model.receive(network, msg) is .NeedResync { .. } && was_ready && model.state.network(network) is .Some(net) {
+                ask(workers, network, .Send(net.subscribe_msg()))
+            }
+        },
+        .Fetched { network, session, messages } => model.fetched(network, session, messages.clone()),
+    }
+}
+
+/// Does what the app asked for: the workers talk to the servers, and the cache is written here.
+priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Channel<JoinAsk>, args: Args)
+    needs { sql.Db }
+    fails { core.client.CacheError }
+{
+    let changed: Vec<core.client.NetworkId> = []
+    for effect in model.take_effects() {
+        match effect {
+            .Join { base_url, token } => {
+                let (person, device) = (args.person.clone() ?? "", args.device.clone() ?? "")
+                if person.is_empty() || device.is_empty() {
+                    model.joined(.Err("Start the app with --person and --device to join"))
+                    continue
+                }
+                let _ = joins.send(JoinAsk {
+                    base_url: base_url.clone(),
+                    token: token.clone(),
+                    person: core.domain.PersonId.new(person),
+                    device: core.domain.DeviceId.new(device),
+                })
+            },
+            .Run { network, commands } => {
+                for cmd in commands { ask(workers, network, .Send(.Command { req_id: "", cmd: cmd.clone() })) }
+            },
+            .FetchMessages { network, session } => ask(workers, network, .Fetch(session.clone())),
+            .Presence { network, workspace, session } => {
+                if model.state.network(network) is .Some(net) && net.connected {
+                    ask(workers, network, .Send(.Presence { workspace_id: workspace.clone(), session_id: session.clone() }))
+                }
+            },
+            // Plugin bundles aren't downloaded yet, so the window mounts none.
+            .Plugin { .. } => {},
+            .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
+        }
+    }
+    for id in changed {
+        let .Some(net) = model.state.network(id) else { continue }
+        core.client.save_network(net)?
+        if model.state.view is .Session { network, id: session } && network == id { core.client.save_messages(net, session)? }
+    }
+}

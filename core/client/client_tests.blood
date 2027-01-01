@@ -1,0 +1,212 @@
+namespace core.client
+
+priv fn ws(id: str) -> core.domain.WorkspaceId { core.domain.WorkspaceId.new(id) }
+
+priv fn person(id: str) -> core.domain.PersonId { core.domain.PersonId.new(id) }
+
+priv fn info(name: str) -> core.store.NetworkInfo {
+    core.store.NetworkInfo { name: name.clone(), icon: "ring", iroh_relay_url: "" }
+}
+
+priv fn new_ws(id: str, parent: str, name: str, private: bool) -> core.domain.Command {
+    .CreateWorkspace { id: ws(id), parent_id: ws(parent), name: name.clone(), private }
+}
+
+priv fn grant(id: str, who: str, role: core.domain.Role) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(ws(id)), subject: .Person(person(who)), role }
+}
+
+/// Runs commands against a network in memory, the way its server would.
+priv fn commit(mut net: NetworkSession, commands: [core.domain.Command]) fails { core.domain.DomainError } {
+    for command in commands {
+        let decision = match core.domain.decide(net.snapshot(), command) {
+            .Ok(done) => done,
+            .Err(e) => fail e,
+        }
+        for event in decision.events {
+            let seq = net.sync.last_seq + 1
+            let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: event.clone() }] })
+        }
+    }
+}
+
+/// Admin Ada, member Ben, and two private workspaces: Ada is only in the first.
+priv fn sample(url: str, name: str, me: str) -> NetworkSession fails { core.domain.DomainError } {
+    let net = NetworkSession.new(url, "token", info(name), person(me), core.domain.DeviceId.new("d-$me"))
+    commit(mut net, [
+        .CreatePerson { id: person("ada"), name: "Ada", email: "ada@example.com" },
+        .CreatePerson { id: person("ben"), name: "Ben", email: "ben@example.com" },
+        grant("global", "ada", .Admin),
+        grant("global", "ben", .Editor),
+        new_ws("design", "global", "Design", false),
+        new_ws("ada-room", "design", "Ada's room", true),
+        grant("ada-room", "ada", .Editor),
+        new_ws("board", "design", "Board", true),
+        grant("board", "ben", .Viewer),
+        new_ws("minutes", "board", "Minutes", false),
+        new_ws("old", "global", "Old", false),
+        .ArchiveWorkspace { id: ws("old") },
+    ])?
+    net
+}
+
+priv fn names(net: NetworkSession) -> Vec<str> { [w.name.clone() for w in visible_workspaces(net)] }
+
+test "private workspaces an admin only inherits stay out until they ask" {
+    let net = sample("https://a.example", "Acme", "ada")?
+    assert is_network_admin(net)
+    assert names(net) == ["Ada's room", "Design"]
+    net.show_private = true
+    assert names(net) == ["Ada's room", "Board", "Design", "Minutes"]
+
+    // Ben is a member of the board, and never learns that Ada's room exists.
+    let ben = sample("https://a.example", "Acme", "ben")?
+    assert !is_network_admin(ben)
+    assert names(ben) == ["Board", "Design", "Minutes"]
+    ben.show_private = true
+    assert names(ben) == ["Board", "Design", "Minutes"]
+}
+
+test "the menu and the toggle work for admins only, one network at a time" {
+    let state = MultiNetworkState.new(.Dark, .Desktop)
+    state.join(sample("https://a.example", "Acme", "ada")?)
+    state.join(sample("https://b.example", "Personal", "ben")?)
+    let a = NetworkId.new("https://a.example")
+    let b = NetworkId.new("https://b.example")
+
+    state.open_admin_menu(b)
+    assert state.admin_menu.is_none()
+    state.toggle_private(b)
+    assert !state.networks[1].show_private
+
+    state.open_admin_menu(a)
+    assert state.admin_menu == .Some(a.clone())
+    state.toggle_private(a)
+    assert state.networks[0].show_private && !state.networks[1].show_private
+    assert state.admin_menu.is_none()
+}
+
+test "the sidebar lists sessions first, then the workspaces inside" {
+    let net = sample("https://a.example", "Acme", "ada")?
+    commit(mut net, [
+        .EnrollDevice {
+            id: core.domain.DeviceId.new("d-1"),
+            owner_id: .Some(person("ada")),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Laptop",
+            platform: .Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "iroh-1",
+        },
+        .SetDeviceOnline { id: core.domain.DeviceId.new("d-1"), online: true },
+        .CreateSession { id: core.domain.SessionId.new("s-1"), workspace_id: ws("design"), actor_id: person("ada"), device_id: .None, title: "Logo" },
+    ])?
+    let seen: Vec<str> = []
+    for row in sidebar_rows(net) {
+        match row {
+            .Workspace { name, depth, .. } => seen.push("$depth $name"),
+            .Session { session, depth } => seen.push("$depth #${session.title}"),
+        }
+    }
+    assert seen == ["0 Design", "1 #Logo", "1 Ada's room"]
+}
+
+test "sharing says what comes from above, and only admins cross into a private workspace" {
+    let net = sample("https://a.example", "Acme", "ada")?
+    let open = workspace_share_view(net, ws("design"))
+    assert !open.private && open.people.len() == 0
+    assert open.inherited.len() == 1 && open.inherited[0].from_name == "Acme"
+    assert [r.name.clone() for r in open.inherited[0].rows] == ["Ada", "Ben"]
+
+    let board = workspace_share_view(net, ws("board"))
+    assert board.private && [r.name.clone() for r in board.people] == ["Ben"]
+    assert [r.name.clone() for r in board.inherited[0].rows] == ["Ada"]
+
+    // Below the private workspace its own members are inherited, and above it only admins.
+    let minutes = workspace_share_view(net, ws("minutes"))
+    assert [i.from_name.clone() for i in minutes.inherited] == ["Board", "Acme"]
+    assert [r.name.clone() for r in minutes.inherited[1].rows] == ["Ada"]
+
+    assert [r.name.clone() for r in share_candidates(net, ws("board"), " AD")] == ["Ada"]
+    assert share_candidates(net, ws("board"), "ben").len() == 0
+}
+
+test "invite links lead to one address per server" {
+    assert parse_invite(" https://One.Example.com/join?token=abc ", .None)? == Invite { base_url: "https://one.example.com", token: "abc" }
+    assert parse_invite("https://one.example.com/", .None)? == Invite { base_url: "https://one.example.com", token: "" }
+    assert parse_invite("http://localhost:8080/join?token=a", .None)?.base_url == "http://localhost:8080"
+    assert parse_invite("https://example.com/one/join?token=a", .None)?.base_url == "https://example.com/one"
+    assert parse_invite("one://join?token=abc", .Some("https://one.example.com"))? == Invite { base_url: "https://one.example.com", token: "abc" }
+    assert (try parse_invite("one://join?token=abc", .None)) is .Err(.NoServer)
+    assert (try parse_invite("hello", .None)) is .Err(.NotALink)
+    assert (try parse_invite("  ", .None)) is .Err(.Empty)
+}
+
+priv fn said(seq: u64, n: u64) -> core.domain.SequencedEvent {
+    core.domain.SequencedEvent {
+        seq,
+        event: .MessageAppended {
+            id: core.domain.MessageId.new("m-$n"),
+            session_id: core.domain.SessionId.new("s-1"),
+            author_id: .None,
+            role: "user",
+            content: "$n",
+            parts: [],
+            seq: n,
+        },
+    }
+}
+
+test "live messages extend a log once, and a missed one asks for the server's copy" {
+    let net = NetworkSession.new("https://a.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
+    let session = core.domain.SessionId.new("s-1")
+    assert net.needs_messages(session)
+    let _ = net.receive(.EventBatch { events: [said(1, 1), said(2, 2)] })
+    let _ = net.receive(.EventBatch { events: [said(1, 1), said(2, 2)] })
+    assert [m.content.clone() for m in net.messages_of(session)] == ["1", "2"] && !net.needs_messages(session)
+
+    // A snapshot jumps over events, so the log may have a hole.
+    let server_log = net.messages_of(session)
+    let _ = net.receive(.Snapshot { seq: 9, snapshot: core.domain.Snapshot.empty() })
+    assert net.needs_messages(session)
+    let _ = net.receive(.EventBatch { events: [said(10, 5)] })
+    assert net.messages_of(session).len() == 2
+    net.set_messages(session, move server_log)
+    assert !net.needs_messages(session)
+}
+
+priv fn keep(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
+    save_network(net)?
+    save_messages(net, session)?
+}
+
+test "verify cache: the same IDs on two networks never mix, and order survives" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        migrate_cache()?
+        let a = sample("https://a.example", "Acme", "ada")?
+        let b = sample("https://b.example", "Personal", "ben")?
+        let session = core.domain.SessionId.new("s-1")
+        let _ = a.receive(.EventBatch { events: [said(a.sync.last_seq + 1, 1)] })
+        commit(mut b, [.RenameWorkspace { id: ws("design"), name: "Garden" }])?
+        a.show_private = true
+        keep(a, session)?
+        keep(b, session)?
+        // Saving again changes the row and not its place.
+        save_network(a)?
+
+        let back = load_networks()?
+        assert [n.info.name.clone() for n in back] == ["Acme", "Personal"]
+        assert back[0].sync.last_seq == a.sync.last_seq && back[0].snapshot() == a.snapshot()
+        assert back[1].snapshot() == b.snapshot()
+        assert back[0].show_private && !back[1].show_private
+        assert workspace_name(back[0], ws("design")) == "Design" && workspace_name(back[1], ws("design")) == "Garden"
+        assert back[0].messages_of(session).len() == 1 && back[1].messages_of(session).len() == 0
+        assert back[0].needs_messages(session) && !back[0].connected
+
+        forget_network(a.id)?
+        let left = load_networks()?
+        assert left.len() == 1 && left[0].id == b.id
+    }
+}

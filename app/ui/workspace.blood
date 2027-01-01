@@ -1,0 +1,192 @@
+namespace app.ui
+
+priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+    let phone = app.state.viewport == .Phone
+    let pad = if phone { ui.Insets { left: 16.0, top: 20.0, right: 16.0, bottom: 32.0 } } else { ui.Insets { left: 32.0, top: 40.0, right: 32.0, bottom: 40.0 } }
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad }) { mut v =>
+            v.col("column", ui.Box { max_w: 720.0 }) { mut v =>
+                if !phone {
+                    v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        say(mut v, "title", core.client.workspace_name(net, id), 20.0, SEMIBOLD, p.foreground)
+                        v.describe_heading()
+                        private_tag(mut v, p, net, id)
+                    }
+                    v.spacer("gap", .Fill, .Fixed(8.0))
+                }
+                start_composer(mut v, app, p, net, id)
+                if net.last_error.is_some() {
+                    v.row("trouble", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v => problem(mut v, p, net.last_error) }
+                }
+                draw_slots(mut v, app, p, net)
+                draw_things(mut v, app, p, net, id)
+            }
+        }
+    }
+}
+
+priv fn private_tag(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+    if core.client.workspace_is_private(net, id) { say(mut v, "private", "Private", 11.0, REGULAR, p.muted_foreground) }
+}
+
+/// Starts a session: what to do, what does it, and where it runs.
+priv fn start_composer(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+    let style = v.style(ui.Style { border: .Some(over(p.background, p.input)), border_w: 1.0, radius: 12.0 })
+    let device = app.run_device(net, id)
+    v.col("composer", ui.Box { gap: 16.0, style, pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        typed(mut v, p, "prompt", "Start a session...", app.draft(), FieldLook { h: 28.0, size: 14.0, pad: 0.0, boxed: false }) { move text => .Draft(text) }
+        v.key(.Enter, ui.Mods {}, .Send)
+        v.row("bar", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            chip(mut v, app, p, "harness", harness_name(app.harness), .Harness)
+            match device {
+                .Some(d) => chip(mut v, app, p, "device", d.name, .Device),
+                .None => say(mut v, "device", "No usable device online", 12.0, MEDIUM, p.muted_foreground),
+            }
+            v.space()
+            send_button(mut v, app, p, device.is_some() && !app.draft().trim().is_empty())
+        }
+    }
+}
+
+priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, picker: Picker) {
+    let style = v.style(ui.Style { radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style }) { mut v =>
+        v.on_click(.OpenPicker { picker, at: Spot { x: v.vp().w / 2.0 - 132.0, y: 180.0 } })
+        v.describe_label(label)
+        if picker == .Harness { draw_mark(mut v, app, app.harness, 14.0) } else { dot(mut v, "online", p.success) }
+        say(mut v, "name", label, 12.0, MEDIUM, p.muted_foreground)
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.OpenPicker { picker, at: below(e) }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn send_button(mut v: ui.View<Msg>, app: App, p: Palette, ready: bool) {
+    let style = v.style(ui.Style { bg: .Some(p.primary), radius: 14.0, opacity: if ready { 1.0 } else { 0.4 } })
+    v.row("send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(.Send)
+        v.describe_label("Send")
+        v.image("arrow", ui.Size.new(14.0, 14.0), send_picture(app))
+        v.decorative()
+    }
+}
+
+priv fn draw_picker(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(picker) = app.picker else { return }
+    let .Some((net, id)) = app.open_workspace() else { return }
+    floating(mut v, p, app.spot, 264.0, ui.Insets.all(8.0), 10.0) { mut v =>
+        if picker == .Harness {
+            for i in 0..HARNESSES.len() {
+                let harness = HARNESSES[i]
+                option_row(mut v, p, i, harness.name, harness.id == app.harness, .PickHarness(harness.id.clone())) { mut v =>
+                    draw_mark(mut v, app, harness.id, 14.0)
+                }
+            }
+            return
+        }
+        let chosen = app.run_device(net, id)
+        let yours: Vec<core.domain.Device> = []
+        let shared: Vec<core.domain.Device> = []
+        for device in core.client.usable_devices_for_workspace(net, id) {
+            if device.owner_id == .Some(net.person_id.clone()) { yours.push(device.clone()) } else { shared.push(device.clone()) }
+        }
+        device_group(mut v, p, "yours", "Yours", yours, chosen)
+        device_group(mut v, p, "shared", core.client.workspace_name(net, id), shared, chosen)
+    }
+}
+
+priv fn device_group(mut v: ui.View<Msg>, p: Palette, key: str, label: str, devices: [core.domain.Device], chosen: Option<core.domain.Device>) {
+    if devices.len() == 0 { return }
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            say(mut v, "text", label, 11.0, MEDIUM, p.muted_foreground)
+        }
+        for i in 0..devices.len() {
+            option_row(mut v, p, i, devices[i].name, chosen == .Some(devices[i].clone()), .PickDevice(devices[i].id.clone())) { mut v =>
+                dot(mut v, "online", p.success)
+            }
+        }
+    }
+}
+
+priv fn option_row(mut v: ui.View<Msg>, p: Palette, ix: u64, label: str, on: bool, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
+    let style = ui.Style { overlay: true, radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    if on { style.bg = .Some(p.accent) }
+    v.row_ix(ix, ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, style: v.style(style), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        mark(mut v)
+        say(mut v, "name", label, 13.0, REGULAR, p.popover_foreground)
+    }
+}
+
+priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
+    for i in 0..app.slots.len() {
+        let mounted = app.slots[i]
+        if mounted.network != net.id || mounted.slot.kind != .Pane { continue }
+        // Another plugin may have taken the slot since.
+        if net.plugins.owner(mounted.slot) != .Some(mounted.plugin_id.clone()) { continue }
+        v.col_at("slot", i, ui.Box { pad: ui.Insets { top: 24.0 }, style: v.style(ui.Style { color: .Some(p.foreground) }) }) { mut v =>
+            match mounted.drawn {
+                .Ok(node) => core.plugin_ui.draw(mut v, node, { move event => .Plugin { slot: i, event } }) { mut v, name, _ =>
+                    say(mut v, "missing", "This app has no $name", 13.0, REGULAR, p.muted_foreground)
+                },
+                .Err(why) => problem(mut v, p, .Some(why.clone())),
+            }
+        }
+    }
+}
+
+priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+    let groups = core.client.thing_groups(net, id)
+    for i in 0..groups.len() {
+        let group = groups[i]
+        let here = group.from == id
+        v.col_at("things", i, ui.Box {}) { mut v =>
+            section(mut v, p, if here { "Things" } else { "From ${group.from_name}" })
+            for n in 0..group.things.len() {
+                let thing = group.things[n]
+                let action: Option<(str, Msg)> = if here { .None } else { .Some(("Turn off here", Msg.TurnOffHere(thing.id.clone()))) }
+                thing_row(mut v, p, net, n, thing, action)
+            }
+        }
+    }
+    let off = core.client.things_off_here(net, id)
+    if off.len() == 0 { return }
+    v.col("off", ui.Box {}) { mut v =>
+        section(mut v, p, "Off here")
+        for n in 0..off.len() { thing_row(mut v, p, net, n, off[n], .Some(("Turn on", Msg.TurnOnHere(off[n].id.clone())))) }
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, p: Palette, label: str) {
+    v.row("label", ui.Box { pad: ui.Insets { top: 32.0, bottom: 8.0 } }) { mut v =>
+        say(mut v, "text", label, 11.0, MEDIUM, p.muted_foreground)
+    }
+}
+
+priv fn thing_row(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "name", thing.name, 14.0, MEDIUM, if thing.disabled { p.muted_foreground } else { p.foreground })
+            if device_is_online(net, thing) { dot(mut v, "online", p.success) }
+            v.space()
+            if action is .Some((label, msg)) {
+                quiet_button(mut v, "toggle", label, 12.0, p.muted_foreground, p.foreground, msg.clone())
+                v.spacer("between", .Fixed(0.0), .Fixed(1.0))
+            }
+            say(mut v, "kind", thing.kind, 13.0, REGULAR, p.muted_foreground)
+        }
+        rule(mut v, "line", over(p.background, p.border))
+    }
+}
+
+priv fn device_is_online(net: core.client.NetworkSession, thing: core.domain.Thing) -> bool {
+    for device in net.snapshot().devices.values_view() {
+        if device.thing_id == .Some(thing.id.clone()) { return device.online }
+    }
+    false
+}
