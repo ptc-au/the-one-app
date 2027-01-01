@@ -7,6 +7,7 @@ priv const ROUTE_THINGS: u32 = 4
 priv const ROUTE_MESSAGES: u32 = 5
 priv const ROUTE_EVENTS: u32 = 6
 priv const ROUTE_WS: u32 = 7
+priv const ROUTE_MCP: u32 = 8
 
 @derive(Copy, std.Json)
 priv struct HealthBody {
@@ -30,6 +31,7 @@ pub layer ControlPlane(inbox: view HubInbox): http.Exchange needs { sql.Db, std.
         b.add(.Get, "/api/sessions/{id}/messages", ROUTE_MESSAGES)?
         b.add(.Get, "/api/events", ROUTE_EVENTS)?
         b.add(.Get, "/ws", ROUTE_WS)?
+        b.add(.Post, "/mcp", ROUTE_MCP)?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -78,6 +80,16 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
                 return http.Response.error_json(400, "bad_after", "after must be an event sequence number")
             }
             http.Response.json(200, core.store.events_since(after)?)
+        },
+        ROUTE_MCP => {
+            let out = core.mcp.handle_jsonrpc(req.body_bytes())
+            if out.len() == 0 {
+                http.Response.empty(202)
+            } else {
+                inbox.wake()
+                http.Response.bytes(200, out.into_vec())
+                    .with_content_type("application/json")
+            }
         },
         _ => http.Response.status_json(404),
     }

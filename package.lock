@@ -38,6 +38,15 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
+      name: "jsonrpc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:245700435de6d6a1007a35778e382963ac56afad661491534338b2658ca22230"
+      path: "pkg/jsonrpc"
+    }
+    LockedDep {
       name: "log"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -46,6 +55,16 @@ Lock {
       hash: "blake3:0ae7797c14be79232df55cdc83f6677f893ed8da6acac93282450dc6b39554ef"
       path: "pkg/log"
       caps: [.Clock, .Env, .Fs, .Stdio]
+    }
+    LockedDep {
+      name: "mcp"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:8c4e894021eb561499cf65c1eea1940252637fd6d082d6ea37338be80ce6444e"
+      path: "pkg/mcp"
+      deps: ["jsonrpc"]
     }
     LockedDep {
       name: "pg"

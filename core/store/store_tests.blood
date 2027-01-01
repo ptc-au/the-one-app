@@ -81,8 +81,11 @@ test "apply rolls back earlier writes when a later SQL write in the same transac
         // Seed an orphan device row with the same `thing_id` that `EnrollDevice` will emit
         // as its SECOND event (after `ThingCreated` has already inserted into `things` and `events`).
         let _ = sql"""
-            INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online)
-            VALUES ('dev-pre', 't-dev-conflict', 'global', 'p-andre', 'Pre', 'linux', 'iroh-pre', 0)
+            INSERT INTO devices (
+                id, owner_id, workspace_id, thing_id, name, platform,
+                cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+            )
+            VALUES ('dev-pre', 'p-andre', 'global', 't-dev-conflict', 'Pre', 'linux', 1, 1, 1, 'iroh-pre', 0)
         """.exec()?
 
         let before_events = events_since(0)?.len()
@@ -92,11 +95,12 @@ test "apply rolls back earlier writes when a later SQL write in the same transac
         // (`DeviceEnrolled` -> `devices`) hits UNIQUE(thing_id) and must roll back Event 1 completely.
         let res = try apply(core.domain.Command.EnrollDevice {
             id: core.domain.DeviceId.new("dev-new"),
-            thing_id: core.domain.ThingId.new("t-dev-conflict"),
-            workspace_id: core.domain.WorkspaceId.global(),
-            owner_id: owner.clone(),
+            owner_id: .Some(owner.clone()),
+            workspace_id: .Some(core.domain.WorkspaceId.global()),
+            thing_id: .Some(core.domain.ThingId.new("t-dev-conflict")),
             name: "New Mac",
-            platform: "macos",
+            platform: core.domain.DevicePlatform.MacOS,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
             iroh_endpoint_id: "iroh-new",
         })
         assert res is .Err(StoreError.Sql(sql.Error.UniqueViolation))
@@ -215,13 +219,52 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.Viewer },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.None },
-            core.domain.Command.EnrollDevice { id: dev.clone(), thing_id: dev_thing.clone(), workspace_id: ws1.clone(), owner_id: andre.clone(), name: "Mac", platform: "macos", iroh_endpoint_id: "iroh-1" },
+            core.domain.Command.EnrollDevice {
+                id: dev.clone(),
+                owner_id: .Some(andre.clone()),
+                workspace_id: .None,
+                thing_id: .None,
+                name: "Mac",
+                platform: core.domain.DevicePlatform.MacOS,
+                capabilities: core.domain.DeviceCapabilities.desktop(),
+                iroh_endpoint_id: "iroh-1",
+            },
+            core.domain.Command.ShareDevice { device_id: dev.clone(), workspace_id: ws1.clone(), thing_id: dev_thing.clone() },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
             core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), device_id: .Some(dev.clone()), title: "Build" },
-            core.domain.Command.AppendMessage { id: core.domain.MessageId.new("m-1"), session_id: sess.clone(), author_id: .Some(andre.clone()), role: "user", content: "Hello" },
-            core.domain.Command.AppendMessage { id: core.domain.MessageId.new("m-2"), session_id: sess.clone(), author_id: .None, role: "assistant", content: "Done" },
+            core.domain.Command.ConfigureSession {
+                session_id: sess.clone(),
+                actor_id: .Some(andre.clone()),
+                device_id: .Some(dev.clone()),
+                harness: .Some("claude-code"),
+                model: .Some("claude-sonnet"),
+            },
+            core.domain.Command.SetSessionStatus {
+                session_id: sess.clone(),
+                status: core.domain.SessionStatus.Working,
+            },
+            core.domain.Command.AppendMessage {
+                id: core.domain.MessageId.new("m-1"),
+                session_id: sess.clone(),
+                author_id: .Some(andre.clone()),
+                role: "user",
+                content: "Hello",
+                parts: [],
+            },
+            core.domain.Command.AppendMessage {
+                id: core.domain.MessageId.new("m-2"),
+                session_id: sess.clone(),
+                author_id: .None,
+                role: "assistant",
+                content: "Done",
+                parts: [
+                    core.domain.MessagePart.ThingRef { thing_id: t1.clone(), kind: "doc", name: "Spec v2" },
+                    core.domain.MessagePart.Checkpoint { checkpoint_id: "cp-1", label: "Turn 1", added: 12u64, removed: 3u64 },
+                ],
+            },
             core.domain.Command.ArchiveSession { id: sess.clone() },
+            core.domain.Command.UnshareDevice { device_id: dev.clone() },
             core.domain.Command.ArchiveThing { id: t1.clone() },
             core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: andre.clone() },
             core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
@@ -243,6 +286,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         assert msgs.len() == 2
         assert msgs[0].seq == 1
         assert msgs[1].seq == 2
+        assert msgs[1].parts.len() == 2
 
         let pending = pending_outbox(100)?
         assert pending.len() > 0

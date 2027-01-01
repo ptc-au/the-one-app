@@ -1,0 +1,9 @@
+Package {
+    name: "core.harness"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Random]
+    deps: [
+        Dep { name: "core.domain" }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

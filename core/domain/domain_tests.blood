@@ -355,11 +355,12 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Andre", email: "andre@ptc.com" })?
     let dec = run_cmd(mut snap, Command.EnrollDevice {
         id: dev_id.clone(),
-        thing_id: dev_thing.clone(),
-        workspace_id: WorkspaceId.global(),
-        owner_id: owner.clone(),
+        owner_id: .Some(owner.clone()),
+        workspace_id: .Some(WorkspaceId.global()),
+        thing_id: .Some(dev_thing.clone()),
         name: "Andre MacBook",
-        platform: "macos",
+        platform: DevicePlatform.MacOS,
+        capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-ep-mac-001",
     })?
     assert dec.events.len() == 2
@@ -384,11 +385,12 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     // Duplicate Iroh EndpointId is rejected.
     assert decide(snap, Command.EnrollDevice {
         id: DeviceId.new("dev-mac-2"),
-        thing_id: ThingId.new("t-dev-mac-2"),
-        workspace_id: WorkspaceId.global(),
-        owner_id: owner.clone(),
+        owner_id: .Some(owner.clone()),
+        workspace_id: .Some(WorkspaceId.global()),
+        thing_id: .Some(ThingId.new("t-dev-mac-2")),
         name: "Clone",
-        platform: "macos",
+        platform: DevicePlatform.MacOS,
+        capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-ep-mac-001",
     }) == .Err(DomainError.DuplicateIrohEndpoint { endpoint_id: "iroh-ep-mac-001" })
 
@@ -406,6 +408,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
             author_id: .Some(owner.clone()),
             role: "user",
             content: "hello",
+            parts: [],
         },
         .Some(MessageContext { message_exists: false, next_seq: 1u64 }),
     )?
@@ -417,6 +420,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         author_id: .Some(owner.clone()),
         role: "user",
         content: "missing context",
+        parts: [],
     }) == .Err(DomainError.MissingMessageContext)
 
     // Archived target gaps: non-None grant on archived workspace/thing is rejected, while
@@ -429,11 +433,12 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     let _ = run_cmd(mut snap, Command.CreateThing { id: arch_thing.clone(), workspace_id: arch_ws.clone(), kind: "note", name: "N", payload_json: "{}", override_of: .None, disabled: false })?
     let _ = run_cmd(mut snap, Command.EnrollDevice {
         id: arch_dev.clone(),
-        thing_id: arch_dev_thing.clone(),
-        workspace_id: arch_ws.clone(),
-        owner_id: owner.clone(),
+        owner_id: .Some(owner.clone()),
+        workspace_id: .Some(arch_ws.clone()),
+        thing_id: .Some(arch_dev_thing.clone()),
         name: "Old Box",
-        platform: "linux",
+        platform: DevicePlatform.Linux,
+        capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-arch-1",
     })?
     let _ = run_cmd(mut snap, Command.SetRoleGrant {
@@ -466,6 +471,154 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         device_id: .Some(arch_dev.clone()),
         title: "Blocked",
     }) == .Err(DomainError.WorkspaceArchived { id: arch_ws.clone() })
+}
+
+test "personal vs shared devices, usability rules, private inheritance, and session configuration" {
+    let snap = Snapshot.empty()
+    let andre = PersonId.new("p-andre")
+    let sam = PersonId.new("p-sam")
+    let team_ws = WorkspaceId.new("ws-team")
+    let priv_ws = WorkspaceId.new("ws-priv")
+    let disabled_ws = WorkspaceId.new("ws-disabled")
+
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam.clone(), name: "Sam", email: "sam@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: team_ws.clone(), parent_id: WorkspaceId.global(), name: "Team", private: false })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: priv_ws.clone(), parent_id: team_ws.clone(), name: "Private", private: true })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: disabled_ws.clone(), parent_id: team_ws.clone(), name: "OffHere", private: false })?
+
+    // Personal Mac (workspace_id: None) never leaks a Thing into Global.
+    let mac = DeviceId.new("dev-personal-mac")
+    let phone = DeviceId.new("dev-iphone")
+    let shared_box = DeviceId.new("dev-shared-linux")
+    let shared_thing = ThingId.new("t-dev-shared")
+
+    let _ = run_cmd(mut snap, Command.EnrollDevice {
+        id: mac.clone(),
+        owner_id: .Some(andre.clone()),
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Andre Personal Mac",
+        platform: DevicePlatform.MacOS,
+        capabilities: DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-personal-mac",
+    })?
+    assert snap.things.len() == 0
+
+    // Phone has run_harness == false.
+    let _ = run_cmd(mut snap, Command.EnrollDevice {
+        id: phone.clone(),
+        owner_id: .Some(andre.clone()),
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Andre iPhone",
+        platform: DevicePlatform.IOS,
+        capabilities: DevicePlatform.IOS.default_capabilities(),
+        iroh_endpoint_id: "iroh-iphone",
+    })?
+
+    // Shared Linux box starts personal, then is shared into `team_ws`.
+    let _ = run_cmd(mut snap, Command.EnrollDevice {
+        id: shared_box.clone(),
+        owner_id: .None,
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Lab Linux",
+        platform: DevicePlatform.Linux,
+        capabilities: DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-lab-linux",
+    })?
+    let _ = run_cmd(mut snap, Command.ShareDevice {
+        device_id: shared_box.clone(),
+        workspace_id: team_ws.clone(),
+        thing_id: shared_thing.clone(),
+    })?
+    assert decide(snap, Command.ShareDevice {
+        device_id: shared_box.clone(),
+        workspace_id: team_ws.clone(),
+        thing_id: ThingId.new("t-dup"),
+    }) == .Err(DomainError.DeviceAlreadyShared { id: shared_box.clone() })
+
+    // Offline devices are rejected as DeviceOffline.
+    assert is_device_usable(snap, mac, .Some(andre.clone()), team_ws)
+        == .Err(DomainError.DeviceOffline { id: mac.clone() })
+
+    // Bring all three online.
+    let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: mac.clone(), online: true })?
+    let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: phone.clone(), online: true })?
+    let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: shared_box.clone(), online: true })?
+
+    // Phone cannot run a harness even when online and owned by the actor.
+    assert is_device_usable(snap, phone, .Some(andre.clone()), team_ws)
+        == .Err(DomainError.DeviceCannotRunHarness { id: phone.clone() })
+
+    // Andre can use both his personal Mac and the shared Linux box in `priv_ws` (Private still inherits Things).
+    let andre_priv = usable_devices(snap, .Some(andre.clone()), priv_ws)
+    assert andre_priv.len() == 2
+    assert andre_priv[0].id == mac
+    assert andre_priv[1].id == shared_box
+
+    // Sam cannot use Andre's personal Mac, but CAN use the shared Linux box in `priv_ws`.
+    assert is_device_usable(snap, mac, .Some(sam.clone()), priv_ws)
+        == .Err(DomainError.DeviceNotAccessible { id: mac.clone(), workspace_id: priv_ws.clone() })
+    let sam_priv = usable_devices(snap, .Some(sam.clone()), priv_ws)
+    assert sam_priv.len() == 1
+    assert sam_priv[0].id == shared_box
+
+    // "Turn off here" disabled override on `disabled_ws` blocks the shared device there.
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: ThingId.new("t-dev-shared-off"),
+        workspace_id: disabled_ws.clone(),
+        kind: "device",
+        name: "Lab Linux",
+        payload_json: "{}",
+        override_of: .Some(shared_thing.clone()),
+        disabled: true,
+    })?
+    assert is_device_usable(snap, shared_box, .Some(sam.clone()), disabled_ws)
+        == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: disabled_ws.clone() })
+
+    // ConfigureSession validates device usability and updates harness/model; SetSessionStatus updates status.
+    let sess = SessionId.new("s-v3")
+    let _ = run_cmd(mut snap, Command.CreateSession {
+        id: sess.clone(),
+        workspace_id: priv_ws.clone(),
+        device_id: .None,
+        title: "Harness Test",
+    })?
+    assert decide(snap, Command.ConfigureSession {
+        session_id: sess.clone(),
+        actor_id: .Some(andre.clone()),
+        device_id: .Some(phone.clone()),
+        harness: .Some("codex"),
+        model: .Some("gpt-5"),
+    }) == .Err(DomainError.DeviceCannotRunHarness { id: phone.clone() })
+
+    let _ = run_cmd(mut snap, Command.ConfigureSession {
+        session_id: sess.clone(),
+        actor_id: .Some(sam.clone()),
+        device_id: .Some(shared_box.clone()),
+        harness: .Some("claude-code"),
+        model: .Some("claude-sonnet"),
+    })?
+    let _ = run_cmd(mut snap, Command.SetSessionStatus {
+        session_id: sess.clone(),
+        status: SessionStatus.NeedsInput { summary: "Confirm deployment" },
+    })?
+    let .Some(s_after) = snap.sessions.get_cloned(sess) else { assert false }
+    assert s_after.device_id == .Some(shared_box.clone())
+    assert s_after.harness == .Some("claude-code")
+    assert s_after.model == .Some("claude-sonnet")
+    assert s_after.status == SessionStatus.NeedsInput { summary: "Confirm deployment" }
+
+    // UnshareDevice archives the Device Thing and detaches workspace_id/thing_id.
+    let _ = run_cmd(mut snap, Command.UnshareDevice { device_id: shared_box.clone() })?
+    let .Some(d_unshared) = snap.devices.get_cloned(shared_box) else { assert false }
+    assert d_unshared.workspace_id == .None
+    assert d_unshared.thing_id == .None
+    assert snap.things.get_cloned(shared_thing) is .Some(t) && t.archived
+    assert is_device_usable(snap, shared_box, .Some(sam.clone()), team_ws)
+        == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: team_ws.clone() })
 }
 
 // --- pkg/verify model-checking & property tests ---

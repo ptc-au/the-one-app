@@ -1,0 +1,61 @@
+namespace core.domain
+
+/// Validates whether `device_id` can run a coding harness for `actor` in `session_ws`.
+/// Requires `run_harness` capability, `online == true`, and either personal ownership or
+/// visibility as an active (non-disabled) shared Device Thing in `effective_things`.
+pub fn is_device_usable(
+    snap: Snapshot,
+    device_id: DeviceId,
+    actor: Option<PersonId>,
+    session_ws: WorkspaceId,
+) -> Result<(), DomainError> {
+    if !snap.workspaces.contains(session_ws) {
+        return .Err(DomainError.WorkspaceNotFound { id: session_ws.clone() })
+    }
+    if is_effectively_archived(snap, session_ws) {
+        return .Err(DomainError.WorkspaceArchived { id: session_ws.clone() })
+    }
+    let .Some(dev) = snap.devices.get_view(device_id) else {
+        return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
+    }
+    if !dev.capabilities.run_harness {
+        return .Err(DomainError.DeviceCannotRunHarness { id: device_id.clone() })
+    }
+    if !dev.online {
+        return .Err(DomainError.DeviceOffline { id: device_id.clone() })
+    }
+    if actor is .Some(p) && dev.owner_id is .Some(owner) && owner == p {
+        return .Ok(())
+    }
+    if dev.thing_id is .Some(tid) {
+        let visible = effective_things(snap, session_ws)
+        for t in visible {
+            if t.id == tid || root_thing_id(snap, t.id) == tid {
+                return .Ok(())
+            }
+        }
+    }
+    .Err(DomainError.DeviceNotAccessible {
+        id: device_id.clone(),
+        workspace_id: session_ws.clone(),
+    })
+}
+
+/// Returns all online, harness-capable devices accessible to `actor` in `session_ws`,
+/// sorted deterministically by `DeviceId`.
+pub fn usable_devices(
+    snap: Snapshot,
+    actor: Option<PersonId>,
+    session_ws: WorkspaceId,
+) -> Vec<Device> {
+    let out: Vec<Device> = []
+    for did in snap.devices.keys_view() {
+        if is_device_usable(snap, did, actor, session_ws) is .Ok(()) {
+            if snap.devices.get_cloned(did) is .Some(dev) {
+                out.push(move dev)
+            }
+        }
+    }
+    out.sort_by { (a: Device, b: Device) -> std.Ordering => a.id.cmp(b.id) }
+    out
+}

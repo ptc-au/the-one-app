@@ -108,6 +108,43 @@ priv const MIGRATION_V2: str = """
 CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_effects (done, id);
 """
 
+priv const MIGRATION_V3: str = """
+CREATE TABLE devices_v3 (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT,
+    workspace_id TEXT,
+    thing_id TEXT UNIQUE,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    cap_run_harness INTEGER NOT NULL,
+    cap_terminal INTEGER NOT NULL,
+    cap_worktrees INTEGER NOT NULL,
+    iroh_endpoint_id TEXT NOT NULL UNIQUE,
+    online INTEGER NOT NULL
+);
+
+INSERT INTO devices_v3 (
+    id, owner_id, workspace_id, thing_id, name, platform,
+    cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+)
+SELECT
+    id, owner_id, workspace_id, thing_id, name, platform,
+    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
+    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
+    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
+    iroh_endpoint_id, online
+FROM devices;
+
+DROP TABLE devices;
+ALTER TABLE devices_v3 RENAME TO devices;
+
+ALTER TABLE sessions ADD COLUMN harness TEXT;
+ALTER TABLE sessions ADD COLUMN model TEXT;
+ALTER TABLE sessions ADD COLUMN status_json TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]';
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
@@ -121,6 +158,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

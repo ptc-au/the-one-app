@@ -1,0 +1,159 @@
+namespace core.mcp
+
+priv fn send_json(mut srv: McpServer, raw: str) -> str needs { sql.Db, std.Log } fails { std.Malformed } {
+    let replies = srv.handle_message(std.bytes.of_str(raw).view_of())
+    if replies.len() == 0 { return "" }
+    std.bytes.to_str(replies[0].view_of())?
+}
+
+test "MCP server end-to-end initialize, tools/list, and tools/call persist in core.store" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+
+        // Seed a person, an online Mac, an online iPhone (run_harness: false), and a session.
+        let andre = core.domain.PersonId.new("p-andre")
+        let mac = core.domain.DeviceId.new("dev-mac")
+        let iphone = core.domain.DeviceId.new("dev-iphone")
+        let sess = core.domain.SessionId.new("s-mcp")
+        let _ = core.store.apply(core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+        let _ = core.store.apply(core.domain.Command.EnrollDevice {
+            id: mac.clone(),
+            owner_id: .Some(andre.clone()),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Andre Mac",
+            platform: core.domain.DevicePlatform.MacOS,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "iroh-mcp-mac",
+        })?
+        let _ = core.store.apply(core.domain.Command.EnrollDevice {
+            id: iphone.clone(),
+            owner_id: .Some(andre.clone()),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Andre iPhone",
+            platform: core.domain.DevicePlatform.IOS,
+            capabilities: core.domain.DevicePlatform.IOS.default_capabilities(),
+            iroh_endpoint_id: "iroh-mcp-iphone",
+        })?
+        let _ = core.store.apply(core.domain.Command.SetDeviceOnline { id: mac.clone(), online: true })?
+        let _ = core.store.apply(core.domain.Command.SetDeviceOnline { id: iphone.clone(), online: true })?
+
+        let srv = McpServer.new()?
+
+        // 1. initialize -> notifications/initialized
+        let init_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-harness","version":"1.0"}}}
+            """,
+        )?
+        assert init_resp.contains("ptc-roam")
+        let _ = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","method":"notifications/initialized"}
+            """,
+        )?
+
+        // 2. tools/list
+        let list_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+            """,
+        )?
+        assert list_resp.contains("workspaces_list")
+        assert list_resp.contains("things_list")
+        assert list_resp.contains("devices_list")
+        assert list_resp.contains("session_configure")
+        assert list_resp.contains("session_post_part")
+
+        // 3. workspace_create + workspaces_list
+        let ws_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_create","arguments":{"id":"ws-eng","parent_id":"global","name":"Engineering","private":false}}}
+            """,
+        )?
+        assert !ws_resp.contains("\"isError\":true")
+
+        // 4. thing_create in Global, then things_list in ws-eng confirms inheritance
+        let t_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"thing_create","arguments":{"id":"t-spec","workspace_id":"global","kind":"doc","name":"Architecture","payload_json":"{\\"v\\":1}"}}}
+            """,
+        )?
+        assert !t_resp.contains("\"isError\":true")
+        let tl_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"things_list","arguments":{"workspace_id":"ws-eng"}}}
+            """,
+        )?
+        assert tl_resp.contains("t-spec")
+        assert tl_resp.contains("Architecture")
+
+        // 5. devices_list returns Andre's Mac and excludes Andre's iPhone (run_harness: false)
+        let dev_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"devices_list","arguments":{"workspace_id":"ws-eng","actor_id":"p-andre"}}}
+            """,
+        )?
+        assert dev_resp.contains("dev-mac")
+        assert !dev_resp.contains("dev-iphone")
+
+        // 6. Create session, then session_configure via MCP
+        let _ = core.store.apply(core.domain.Command.CreateSession {
+            id: sess.clone(),
+            workspace_id: core.domain.WorkspaceId.new("ws-eng"),
+            device_id: .None,
+            title: "MCP Session",
+        })?
+        let cfg_resp = send_json(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"session_configure","arguments":{"session_id":"s-mcp","actor_id":"p-andre","device_id":"dev-mac","harness":"claude-code","model":"claude-sonnet"}}}
+            """,
+        )?
+        assert !cfg_resp.contains("\"isError\":true")
+
+        // 7. session_post_part persists a structured ThingRef MessagePart
+        let part_json = std.json.encode(core.domain.MessagePart.ThingRef {
+            thing_id: core.domain.ThingId.new("t-spec"),
+            kind: "doc",
+            name: "Architecture",
+        })
+        let post_req = """
+            {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"session_post_part","arguments":{"message_id":"m-part-1","session_id":"s-mcp","role":"assistant","content":"Referenced spec","part":$part_json}}}
+            """
+        let post_resp = send_json(mut srv, post_req)?
+        assert !post_resp.contains("\"isError\":true")
+
+        // Verify real persistence in core.store!
+        let snap = core.store.load_snapshot()?
+        let .Some(saved_sess) = snap.sessions.get_cloned(sess) else { assert false }
+        assert saved_sess.device_id == .Some(mac)
+        assert saved_sess.harness == .Some("claude-code")
+        assert saved_sess.model == .Some("claude-sonnet")
+
+        let msgs = core.store.session_messages(sess)?
+        assert msgs.len() == 1
+        assert msgs[0].parts.len() == 1
+        assert msgs[0].parts[0] == core.domain.MessagePart.ThingRef {
+            thing_id: core.domain.ThingId.new("t-spec"),
+            kind: "doc",
+            name: "Architecture",
+        }
+
+        // Stateless handle_jsonrpc helper works directly for HTTP POST /mcp.
+        let stat_req = """
+            {"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}
+            """
+        let stat_bytes = handle_jsonrpc(std.bytes.of_str(stat_req).view_of())
+        let stat_str = std.bytes.to_str(stat_bytes.view_of())?
+        assert stat_str.contains("session_post_part")
+    }
+}

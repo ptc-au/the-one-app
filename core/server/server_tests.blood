@@ -183,6 +183,7 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
         author_id: .None,
         role: "user",
         content: "Hello",
+        parts: [],
     })?
 
     let things = http.Client.get("$base/api/workspaces/ws-1/things")?.json<Vec<core.domain.Thing>>()?
@@ -204,6 +205,14 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
         core.domain.apply_event(mut replayed, e.event)
     }
     assert body.seq == 4 && body.snapshot == replayed
+
+    // POST /mcp exposes the injected PTC Roam MCP tool surface over HTTP.
+    let mcp_req = """
+        {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+        """
+    let mcp_res = http.Client.post("$base/mcp", http.ClientBody.Text(mcp_req))?
+    assert mcp_res.status == 200
+    assert mcp_res.text()?.contains("things_list")
 }
 
 test "REST routes read and write the store and report errors cleanly" {

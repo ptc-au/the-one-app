@@ -130,26 +130,49 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             snap.grants = kept
         },
 
-        Event.DeviceEnrolled { id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id } => {
+        Event.DeviceEnrolled { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } => {
             let dev = Device {
                 id: id.clone(),
-                thing_id: thing_id.clone(),
-                workspace_id: workspace_id.clone(),
                 owner_id: owner_id.clone(),
+                workspace_id: workspace_id.clone(),
+                thing_id: thing_id.clone(),
                 name: name.clone(),
-                platform: platform.clone(),
+                platform,
+                capabilities,
                 iroh_endpoint_id: iroh_endpoint_id.clone(),
                 online: false,
             }
             snap.devices.insert(id.clone(), move dev)
         },
 
+        Event.DeviceShared { device_id, workspace_id, thing_id } => {
+            if snap.devices.get_cloned(device_id) is .Some(d) {
+                snap.devices.insert(
+                    device_id.clone(),
+                    Device {
+                        workspace_id: .Some(workspace_id.clone()),
+                        thing_id: .Some(thing_id.clone()),
+                        ..d
+                    },
+                )
+            }
+        },
+
+        Event.DeviceUnshared { device_id, thing_id: _ } => {
+            if snap.devices.get_cloned(device_id) is .Some(d) {
+                snap.devices.insert(
+                    device_id.clone(),
+                    Device { workspace_id: .None, thing_id: .None, ..d },
+                )
+            }
+        },
+
         Event.DeviceRenamed { id, thing_id, name } => {
             if snap.devices.get_cloned(id) is .Some(d) {
                 snap.devices.insert(id.clone(), Device { name: name.clone(), ..d })
             }
-            if snap.things.get_cloned(thing_id) is .Some(t) {
-                snap.things.insert(thing_id.clone(), Thing { name: name.clone(), ..t })
+            if thing_id is .Some(tid) && snap.things.get_cloned(tid) is .Some(t) {
+                snap.things.insert(tid.clone(), Thing { name: name.clone(), ..t })
             }
         },
 
@@ -164,10 +187,36 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                 id: id.clone(),
                 workspace_id: workspace_id.clone(),
                 device_id: device_id.clone(),
+                harness: .None,
+                model: .None,
+                status: SessionStatus.Idle,
                 title: title.clone(),
                 archived: false,
             }
             snap.sessions.insert(id.clone(), move s)
+        },
+
+        Event.SessionConfigured { session_id, device_id, harness, model } => {
+            if snap.sessions.get_cloned(session_id) is .Some(s) {
+                snap.sessions.insert(
+                    session_id.clone(),
+                    Session {
+                        device_id: device_id.clone(),
+                        harness: harness.clone(),
+                        model: model.clone(),
+                        ..s
+                    },
+                )
+            }
+        },
+
+        Event.SessionStatusChanged { session_id, status } => {
+            if snap.sessions.get_cloned(session_id) is .Some(s) {
+                snap.sessions.insert(
+                    session_id.clone(),
+                    Session { status: status.clone(), ..s },
+                )
+            }
         },
 
         Event.MessageAppended { .. } => {

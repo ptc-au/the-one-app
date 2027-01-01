@@ -80,6 +80,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                             author_id: .None,
                             role: "user",
                             content: "worker1-$i",
+                            parts: [],
                         })?
                     }
                     count
@@ -106,6 +107,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                             author_id: .None,
                             role: "user",
                             content: "worker2-$i",
+                            parts: [],
                         })?
                     }
                     count

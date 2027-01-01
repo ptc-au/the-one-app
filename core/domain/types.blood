@@ -97,16 +97,75 @@ pub struct Group {
     pub member_ids: Vec<PersonId>,
 }
 
+@derive(Copy, Eq, Hash, Ord, Show, std.Json)
+pub enum DevicePlatform {
+    MacOS,
+    Windows,
+    Linux,
+    IOS,
+    Android,
+}
+
+pub fn DevicePlatform.as_str(p: DevicePlatform) -> str {
+    match p {
+        DevicePlatform.MacOS => "macos",
+        DevicePlatform.Windows => "windows",
+        DevicePlatform.Linux => "linux",
+        DevicePlatform.IOS => "ios",
+        DevicePlatform.Android => "android",
+    }
+}
+
+pub fn DevicePlatform.from_str(s: str) -> Option<DevicePlatform> {
+    if s == "macos" { .Some(DevicePlatform.MacOS) }
+    else if s == "windows" { .Some(DevicePlatform.Windows) }
+    else if s == "linux" { .Some(DevicePlatform.Linux) }
+    else if s == "ios" { .Some(DevicePlatform.IOS) }
+    else if s == "android" { .Some(DevicePlatform.Android) }
+    else { .None }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct DeviceCapabilities {
+    pub run_harness: bool,
+    pub terminal: bool,
+    pub worktrees: bool,
+}
+
+pub fn DeviceCapabilities.desktop() -> DeviceCapabilities {
+    DeviceCapabilities { run_harness: true, terminal: true, worktrees: true }
+}
+
+pub fn DeviceCapabilities.mobile() -> DeviceCapabilities {
+    DeviceCapabilities { run_harness: false, terminal: false, worktrees: false }
+}
+
+pub fn DevicePlatform.default_capabilities(p: DevicePlatform) -> DeviceCapabilities {
+    match p {
+        DevicePlatform.IOS | DevicePlatform.Android => DeviceCapabilities.mobile(),
+        DevicePlatform.MacOS | DevicePlatform.Windows | DevicePlatform.Linux => DeviceCapabilities.desktop(),
+    }
+}
+
 @derive(Eq, Show, std.Json)
 pub struct Device {
     pub id: DeviceId,
-    pub thing_id: ThingId,
-    pub workspace_id: WorkspaceId,
-    pub owner_id: PersonId,
+    pub owner_id: Option<PersonId>,
+    pub workspace_id: Option<WorkspaceId>,
+    pub thing_id: Option<ThingId>,
     pub name: str,
-    pub platform: str,
+    pub platform: DevicePlatform,
+    pub capabilities: DeviceCapabilities,
     pub iroh_endpoint_id: str,
     pub online: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub enum SessionStatus {
+    Idle,
+    Working,
+    NeedsInput { summary: str },
+    Failed { reason: str },
 }
 
 @derive(Eq, Show, std.Json)
@@ -114,8 +173,20 @@ pub struct Session {
     pub id: SessionId,
     pub workspace_id: WorkspaceId,
     pub device_id: Option<DeviceId>,
+    pub harness: Option<str>,
+    pub model: Option<str>,
+    pub status: SessionStatus,
     pub title: str,
     pub archived: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub enum MessagePart {
+    Text { text: str },
+    ThingRef { thing_id: ThingId, kind: str, name: str },
+    Checkpoint { checkpoint_id: str, label: str, added: u64, removed: u64 },
+    ToolCall { call_id: str, name: str, status: str, summary: str, payload_json: str },
+    Mention { kind: str, id: str, label: str },
 }
 
 @derive(Eq, Show, std.Json)
@@ -125,6 +196,7 @@ pub struct Message {
     pub author_id: Option<PersonId>,
     pub role: str,
     pub content: str,
+    pub parts: Vec<MessagePart>,
     pub seq: u64,
 }
 

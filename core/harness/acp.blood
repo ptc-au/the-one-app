@@ -1,0 +1,409 @@
+namespace core.harness
+
+@derive(Eq, Show)
+pub struct AcpSessionConfig {
+    pub cwd: str,
+    pub mcp_url: Option<str>,
+    pub session_id: Option<str>,
+    pub model: Option<str>,
+    pub extra_env: Vec<(str, str)>,
+}
+
+@derive(Eq, Show)
+pub enum AcpFrame {
+    Response { id: jsonrpc.Id, result_json: Option<str>, error: Option<jsonrpc.RpcError> },
+    Event { event: HarnessEvent },
+    IgnoredNotification { method: str },
+}
+
+@derive(std.Json)
+priv struct ClientInfo {
+    name: str,
+    version: str,
+}
+
+@derive(std.Json)
+priv struct InitializeParams {
+    protocolVersion: u64,
+    clientInfo: ClientInfo,
+}
+
+@derive(std.Json)
+priv struct McpServerEntry {
+    name: str,
+    transport: str,
+    url: str,
+}
+
+@derive(std.Json)
+priv struct SessionNewParams {
+    cwd: str,
+    mcpServers: Vec<McpServerEntry>,
+}
+
+@derive(std.Json)
+priv struct PromptBlock {
+    kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct SessionPromptParams {
+    sessionId: str,
+    prompt: Vec<PromptBlock>,
+}
+
+@derive(std.Json)
+priv struct SessionCancelParams {
+    sessionId: str,
+}
+
+@derive(std.Json)
+priv struct SessionNewResult {
+    sessionId: str,
+}
+
+@derive(std.Json)
+priv struct UpdatePayload {
+    kind: str,
+    text: Option<str> = .None,
+    summary: Option<str> = .None,
+    reason: Option<str> = .None,
+    call_id: Option<str> = .None,
+    name: Option<str> = .None,
+    status: Option<str> = .None,
+    payload_json: Option<str> = .None,
+    thing_id: Option<str> = .None,
+    thing_kind: Option<str> = .None,
+    checkpoint_id: Option<str> = .None,
+    label: Option<str> = .None,
+    added: Option<u64> = .None,
+    removed: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct SessionUpdateParams {
+    sessionId: Option<str> = .None,
+    update: UpdatePayload,
+}
+
+pub fn encode_initialize(
+    id: jsonrpc.Id,
+    client_name: str = "ptc-roam",
+    client_version: str = "0.1.0",
+) -> str fails { HarnessError } {
+    let params = InitializeParams {
+        protocolVersion: 1u64,
+        clientInfo: ClientInfo { name: client_name.clone(), version: client_version.clone() },
+    }
+    let req = jsonrpc.Request.with_params(id.clone(), "initialize", params) catch {
+        e => fail HarnessError.Protocol("encode initialize: $e"),
+    }
+    jsonrpc.encode_request(req) catch {
+        e => fail HarnessError.Protocol("encode initialize: $e"),
+    }
+}
+
+pub fn encode_session_new(
+    id: jsonrpc.Id,
+    cwd: str,
+    mcp_url: Option<str>,
+) -> str fails { HarnessError } {
+    let servers: Vec<McpServerEntry> = []
+    if mcp_url is .Some(url) {
+        servers.push(McpServerEntry { name: "ptc-roam", transport: "http", url: url.clone() })
+    }
+    let params = SessionNewParams { cwd: cwd.clone(), mcpServers: move servers }
+    let req = jsonrpc.Request.with_params(id.clone(), "session/new", params) catch {
+        e => fail HarnessError.Protocol("encode session/new: $e"),
+    }
+    jsonrpc.encode_request(req) catch {
+        e => fail HarnessError.Protocol("encode session/new: $e"),
+    }
+}
+
+pub fn encode_session_prompt(
+    id: jsonrpc.Id,
+    acp_session_id: str,
+    prompt: str,
+) -> str fails { HarnessError } {
+    let params = SessionPromptParams {
+        sessionId: acp_session_id.clone(),
+        prompt: [PromptBlock { kind: "text", text: prompt.clone() }],
+    }
+    let req = jsonrpc.Request.with_params(id.clone(), "session/prompt", params) catch {
+        e => fail HarnessError.Protocol("encode session/prompt: $e"),
+    }
+    jsonrpc.encode_request(req) catch {
+        e => fail HarnessError.Protocol("encode session/prompt: $e"),
+    }
+}
+
+pub fn encode_session_cancel(acp_session_id: str) -> str fails { HarnessError } {
+    let params = SessionCancelParams { sessionId: acp_session_id.clone() }
+    let note = jsonrpc.Notification.with_params("session/cancel", params) catch {
+        e => fail HarnessError.Protocol("encode session/cancel: $e"),
+    }
+    jsonrpc.encode_notification(note) catch {
+        e => fail HarnessError.Protocol("encode session/cancel: $e"),
+    }
+}
+
+pub fn extract_session_id(result_json: str) -> str fails { HarnessError } {
+    let parsed = std.json.decode<SessionNewResult>(result_json) catch {
+        bad => fail HarnessError.MalformedFrame("session/new result: ${bad.format()}"),
+    }
+    if parsed.sessionId.len() == 0 {
+        fail HarnessError.MalformedFrame("session/new returned empty sessionId")
+    }
+    parsed.sessionId
+}
+
+priv fn opt_str(v: Option<str>, fallback: str) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+priv fn decode_update(u: UpdatePayload) -> Option<HarnessEvent> {
+    if u.kind == "agent_message_chunk" || u.kind == "text_delta" {
+        return .Some(HarnessEvent.TextDelta { text: opt_str(u.text, "") })
+    }
+    if u.kind == "tool_call" || u.kind == "tool_call_update" {
+        return .Some(HarnessEvent.Part {
+            part: core.domain.MessagePart.ToolCall {
+                call_id: opt_str(u.call_id, ""),
+                name: opt_str(u.name, ""),
+                status: opt_str(u.status, "running"),
+                summary: opt_str(u.summary, ""),
+                payload_json: opt_str(u.payload_json, "{}"),
+            },
+        })
+    }
+    if u.kind == "thing_ref" {
+        return .Some(HarnessEvent.Part {
+            part: core.domain.MessagePart.ThingRef {
+                thing_id: core.domain.ThingId.new(opt_str(u.thing_id, "")),
+                kind: opt_str(u.thing_kind, "thing"),
+                name: opt_str(u.name, ""),
+            },
+        })
+    }
+    if u.kind == "checkpoint" {
+        return .Some(HarnessEvent.Part {
+            part: core.domain.MessagePart.Checkpoint {
+                checkpoint_id: opt_str(u.checkpoint_id, ""),
+                label: opt_str(u.label, ""),
+                added: u.added ?? 0u64,
+                removed: u.removed ?? 0u64,
+            },
+        })
+    }
+    if u.kind == "needs_input" {
+        return .Some(HarnessEvent.NeedsInput { summary: opt_str(u.summary, "") })
+    }
+    if u.kind == "turn_started" {
+        return .Some(HarnessEvent.TurnStarted)
+    }
+    if u.kind == "turn_completed" {
+        return .Some(HarnessEvent.TurnCompleted)
+    }
+    if u.kind == "turn_failed" {
+        return .Some(HarnessEvent.TurnFailed { reason: opt_str(u.reason, "unknown error") })
+    }
+    .None
+}
+
+pub fn decode_frame(line: str) -> AcpFrame fails { HarnessError } {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 {
+        fail HarnessError.MalformedFrame("empty JSON-RPC frame")
+    }
+    let msg = jsonrpc.parse_message(trimmed) catch {
+        e => fail HarnessError.MalformedFrame("invalid JSON-RPC frame: $e"),
+    }
+    match msg {
+        jsonrpc.Message.Response { response } => {
+            if response.is_err() {
+                AcpFrame.Response {
+                    id: response.id.clone(),
+                    result_json: .None,
+                    error: response.error(),
+                }
+            } else {
+                let val = response.decode_result<std.json.Value>() catch {
+                    e => fail HarnessError.MalformedFrame("decode response result: $e"),
+                }
+                AcpFrame.Response {
+                    id: response.id.clone(),
+                    result_json: .Some(std.json.encode(val)),
+                    error: .None,
+                }
+            }
+        },
+        jsonrpc.Message.Notification { notification } => {
+            if notification.method == "session/update" {
+                let p = notification.decode_params<SessionUpdateParams>() catch {
+                    e => fail HarnessError.MalformedFrame("bad session/update params: $e"),
+                }
+                match decode_update(p.update) {
+                    .Some(ev) => AcpFrame.Event { event: move ev },
+                    .None => AcpFrame.IgnoredNotification { method: notification.method.clone() },
+                }
+            } else {
+                AcpFrame.IgnoredNotification { method: notification.method.clone() }
+            }
+        },
+        jsonrpc.Message.Request { request } => {
+            fail HarnessError.Protocol("unexpected server-to-client request: ${request.method}")
+        },
+    }
+}
+
+priv fn write_line(mut child: std.sys.IoChild, line: str) fails { HarnessError } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(line)
+    buf.push_byte(10u8)
+    child.write_all(buf.view_of()) catch {
+        e => fail HarnessError.Process("write stdin: $e"),
+    }
+}
+
+priv fn read_next_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> fails { HarnessError } {
+    while true {
+        let view_bytes = pending.view_of()
+        let nl: Option<u64> = .None
+        for i in 0..view_bytes.len() {
+            if view_bytes[i] == 10u8 {
+                nl = .Some(i)
+                break
+            }
+        }
+        if nl is .Some(idx) {
+            let line_bytes = view_bytes[0..idx].to_vec()
+            pending.consume(idx + 1)
+            let line = std.bytes.to_str(line_bytes.view_of()) catch {
+                _ => fail HarnessError.MalformedFrame("non-UTF-8 ACP frame"),
+            }
+            return .Some(line)
+        }
+        let n = child.read_stdout_some(mut pending) catch {
+            e => fail HarnessError.Process("read stdout: $e"),
+        }
+        if n == 0u64 {
+            if pending.len() == 0u64 {
+                return .None
+            }
+            let tail = std.bytes.to_str(pending.view_of()) catch {
+                _ => fail HarnessError.MalformedFrame("non-UTF-8 ACP tail"),
+            }
+            pending.clear()
+            return .Some(tail)
+        }
+    }
+    .None
+}
+
+priv fn wait_for_response(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    expected_id: jsonrpc.Id,
+    mut events: Vec<HarnessEvent>,
+) -> (Option<str>, Option<jsonrpc.RpcError>) fails { HarnessError } {
+    while true {
+        let .Some(line) = read_next_line(mut child, mut pending)? else {
+            fail HarnessError.Protocol("ACP process closed stdout before response")
+        }
+        if line.trim().len() == 0 { continue }
+        match decode_frame(line)? {
+            AcpFrame.Event { event } => events.push(move event),
+            AcpFrame.IgnoredNotification { .. } => {},
+            AcpFrame.Response { id, result_json, error } => {
+                if id == expected_id {
+                    return (move result_json, move error)
+                }
+            },
+        }
+    }
+    (.None, .None)
+}
+
+/// Spawns an ACP stdio harness process with injected MCP environment, drives
+/// `initialize` -> `session/new` -> `session/prompt`, collects streamed events,
+/// and shuts the child down cleanly.
+pub fn run_acp_prompt(
+    driver: DriverSpec,
+    config: AcpSessionConfig,
+    prompt: str,
+) -> Vec<HarnessEvent> needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let cmd = std.sys.command(driver.command)
+    for a in driver.args {
+        std.sys.arg(mut cmd, a)
+    }
+    if config.cwd.len() > 0 {
+        std.sys.in_dir(mut cmd, config.cwd)
+    }
+
+    let overrides: Vec<(str, str)> = []
+    if config.mcp_url is .Some(url) {
+        overrides.push(("PTC_ROAM_MCP_URL", url.clone()))
+    }
+    if config.session_id is .Some(sid) {
+        overrides.push(("PTC_ROAM_SESSION_ID", sid.clone()))
+    }
+    if config.model is .Some(m) {
+        overrides.push(("PTC_ROAM_MODEL", m.clone()))
+    }
+    for pair in config.extra_env {
+        overrides.push((pair.0.clone(), pair.1.clone()))
+    }
+    cmd.env = .Some(merged_env(overrides.view_of()))
+
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn ${driver.command}: $e"),
+    }
+
+    let events: Vec<HarnessEvent> = []
+    let pending = std.bytes.Bytes.new()
+
+    let run_res = try {
+        let init_id = jsonrpc.Id.int(1i64)
+        write_line(mut child, encode_initialize(init_id)?)?
+        let (_, init_err) = wait_for_response(mut child, mut pending, init_id, mut events)?
+        if init_err is .Some(err) {
+            fail HarnessError.Protocol("initialize failed: ${err.message}")
+        }
+
+        let new_id = jsonrpc.Id.int(2i64)
+        write_line(mut child, encode_session_new(new_id, config.cwd, config.mcp_url)?)?
+        let (new_res, new_err) = wait_for_response(mut child, mut pending, new_id, mut events)?
+        if new_err is .Some(err) {
+            fail HarnessError.Protocol("session/new failed: ${err.message}")
+        }
+        let acp_sid = extract_session_id(new_res ?? "{}")?
+
+        events.push(HarnessEvent.TurnStarted)
+        let prompt_id = jsonrpc.Id.int(3i64)
+        write_line(mut child, encode_session_prompt(prompt_id, acp_sid, prompt)?)?
+        let (_, prompt_err) = wait_for_response(mut child, mut pending, prompt_id, mut events)?
+        match prompt_err {
+            .Some(err) => events.push(HarnessEvent.TurnFailed { reason: err.message.clone() }),
+            .None => events.push(HarnessEvent.TurnCompleted),
+        }
+    }
+
+    child.close_stdin()
+    match run_res {
+        .Ok(()) => {
+            let _ = child.close_exit() catch {
+                e => fail HarnessError.Process("close child: $e"),
+            }
+            events
+        },
+        .Err(e) => {
+            child.abort()
+            fail e
+        },
+    }
+}

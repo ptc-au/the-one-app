@@ -22,10 +22,16 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .PersonAlreadyExists { .. }
         | .GroupAlreadyExists { .. }
         | .DeviceAlreadyExists { .. }
+        | .DeviceAlreadyShared { .. }
+        | .DeviceNotShared { .. }
+        | .DeviceCannotRunHarness { .. }
+        | .DeviceOffline { .. }
+        | .NoUsableDeviceOnline { .. }
         | .DuplicateIrohEndpoint { .. }
         | .SessionAlreadyExists { .. }
         | .SessionArchived { .. }
         | .MessageAlreadyExists { .. } => 409,
+        .DeviceNotAccessible { .. } => 403,
         .MissingMessageContext => 500,
     }
 }
@@ -52,6 +58,12 @@ pub fn domain_error_message(e: core.domain.DomainError) -> str {
         .GroupAlreadyExists { id } => "Group ${id.as_str()} already exists",
         .DeviceNotFound { id } => "Device ${id.as_str()} doesn't exist",
         .DeviceAlreadyExists { id } => "Device ${id.as_str()} already exists",
+        .DeviceAlreadyShared { id } => "Device ${id.as_str()} is already shared in a workspace",
+        .DeviceNotShared { id } => "Device ${id.as_str()} isn't shared in a workspace",
+        .DeviceCannotRunHarness { id } => "Device ${id.as_str()} can't run coding harnesses",
+        .DeviceOffline { id } => "Device ${id.as_str()} is offline",
+        .DeviceNotAccessible { id, workspace_id } => "Device ${id.as_str()} isn't accessible in workspace ${workspace_id.as_str()}",
+        .NoUsableDeviceOnline { workspace_id } => "No usable device is online for workspace ${workspace_id.as_str()}",
         .DuplicateIrohEndpoint { endpoint_id } => "Another Device already uses endpoint $endpoint_id",
         .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
         .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",

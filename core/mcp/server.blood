@@ -1,0 +1,75 @@
+namespace core.mcp
+
+@sealed
+pub struct McpServer {
+    priv session: mcp.Session,
+}
+
+pub fn McpServer.new() -> McpServer fails { mcp.Error } {
+    let config = mcp.Session.Config.new("ptc-roam", "0.1.0")
+    let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: builtin_tools()? })?
+    let session = mcp.Session.new(move config, move catalog)?
+    McpServer { session }
+}
+
+/// Feeds one raw MCP JSON-RPC message into the session, executes any tool calls
+/// against `core.store`, and returns all outbound JSON-RPC frames.
+pub fn McpServer.handle_message(
+    mut s: McpServer,
+    body: [u8],
+) -> Vec<std.bytes.Bytes> needs { sql.Db, std.Log } {
+    if s.session.feed(body) is .Some(ev) {
+        if ev is mcp.Event.CallTool { call } {
+            let result = dispatch_tool(call.name, call.arguments_raw)
+            let _ = s.session.reply_tool(call.id, move result)
+        }
+    }
+    let outbound = s.session.take_outbound()
+    let frames: Vec<std.bytes.Bytes> = []
+    for out in move outbound {
+        frames.push(move out.bytes)
+    }
+    frames
+}
+
+priv const SYNTHETIC_INIT: str = """
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"http-stateless","version":"0.1.0"}}}
+"""
+priv const SYNTHETIC_INITIALIZED: str = """
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+"""
+
+priv fn is_handshake_method(body: [u8]) -> bool {
+    match try jsonrpc.parse_message_bytes(body) {
+        .Ok(jsonrpc.Message.Request { request }) => request.method == "initialize",
+        .Ok(jsonrpc.Message.Notification { notification }) => notification.method == "notifications/initialized",
+        _ => false,
+    }
+}
+
+priv const MCP_INIT_ERR_JSON: str = """
+{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"mcp server initialization failed"}}
+"""
+
+/// Stateless HTTP entry point for `POST /mcp`. Handles `initialize` directly and
+/// auto-primes a fresh `mcp.Session` for stateless `tools/list` and `tools/call` requests.
+pub fn handle_jsonrpc(body: [u8]) -> std.bytes.Bytes needs { sql.Db, std.Log } {
+    let srv = McpServer.new() catch {
+        e => {
+            std.Log.error("core.mcp.init_failed", [.Str("error", e.message)])
+            let out = std.bytes.Bytes.new()
+            out.push_str(MCP_INIT_ERR_JSON)
+            return out
+        },
+    }
+    if !is_handshake_method(body) {
+        let _ = srv.handle_message(std.bytes.of_str(SYNTHETIC_INIT).view_of())
+        let _ = srv.handle_message(std.bytes.of_str(SYNTHETIC_INITIALIZED).view_of())
+    }
+    let replies = srv.handle_message(body)
+    if replies.len() > 0 {
+        replies[0].clone()
+    } else {
+        std.bytes.Bytes.new()
+    }
+}

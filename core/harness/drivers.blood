@@ -1,0 +1,114 @@
+namespace core.harness
+
+/// Built-in registry of external coding-agent harnesses with honest capability flags.
+pub fn builtin_drivers() -> Vec<DriverSpec> {
+    [
+        DriverSpec {
+            id: "claude-code",
+            name: "Claude Code",
+            command: "claude-code-acp",
+            args: [],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: true,
+                rollback: true,
+                steer: true,
+                plan: true,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "codex",
+            name: "Codex",
+            command: "codex-acp",
+            args: [],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: true,
+                rollback: true,
+                steer: true,
+                plan: true,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "antigravity",
+            name: "Antigravity",
+            command: "antigravity-acp",
+            args: [],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: true,
+                rollback: false,
+                steer: true,
+                plan: true,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "pi",
+            name: "Pi CLI",
+            command: "pi",
+            args: ["--mode", "rpc"],
+            protocol: ProtocolKind.CliJson,
+            capabilities: HarnessCapabilities {
+                fork: true,
+                rollback: true,
+                steer: true,
+                plan: false,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "opencode",
+            name: "OpenCode",
+            command: "opencode",
+            args: ["acp"],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: false,
+                rollback: false,
+                steer: false,
+                plan: true,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "cursor",
+            name: "Cursor",
+            command: "cursor-agent",
+            args: ["acp"],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: false,
+                rollback: false,
+                steer: false,
+                plan: true,
+                checkpoints: true,
+            },
+        },
+        DriverSpec {
+            id: "acp",
+            name: "Generic ACP",
+            command: "acp",
+            args: [],
+            protocol: ProtocolKind.AcpStdio,
+            capabilities: HarnessCapabilities {
+                fork: false,
+                rollback: false,
+                steer: false,
+                plan: false,
+                checkpoints: true,
+            },
+        },
+    ]
+}
+
+pub fn lookup_driver(id: str) -> Result<DriverSpec, HarnessError> {
+    for spec in builtin_drivers() {
+        if spec.id == id {
+            return .Ok(spec.clone())
+        }
+    }
+    .Err(HarnessError.UnknownDriver { id: id.clone() })
+}

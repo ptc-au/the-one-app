@@ -89,11 +89,14 @@ priv struct RoleGrantRow {
 @derive(sql.Row)
 priv struct DeviceRow {
     id: str,
-    thing_id: str,
-    workspace_id: str,
-    owner_id: str,
+    owner_id: Option<str>,
+    workspace_id: Option<str>,
+    thing_id: Option<str>,
     name: str,
     platform: str,
+    cap_run_harness: i64,
+    cap_terminal: i64,
+    cap_worktrees: i64,
     iroh_endpoint_id: str,
     online: i64,
 }
@@ -103,6 +106,9 @@ priv struct SessionRow {
     id: str,
     workspace_id: str,
     device_id: Option<str>,
+    harness: Option<str>,
+    model: Option<str>,
+    status_json: str,
     title: str,
     archived: i64,
 }
@@ -114,6 +120,7 @@ priv struct MessageRow {
     author_id: Option<str>,
     role: str,
     content: str,
+    parts_json: str,
     seq: i64,
 }
 

@@ -1,0 +1,304 @@
+namespace core.mcp
+
+@derive(std.Json)
+priv struct WorkspacesListArgs {
+    parent_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct WorkspaceCreateArgs {
+    id: str,
+    parent_id: str,
+    name: str,
+    private: bool = false,
+}
+
+@derive(std.Json)
+priv struct ThingsListArgs {
+    workspace_id: str,
+}
+
+@derive(std.Json)
+priv struct ThingCreateArgs {
+    id: str,
+    workspace_id: str,
+    kind: str,
+    name: str,
+    payload_json: str = "{}",
+    override_of: Option<str> = .None,
+    disabled: bool = false,
+}
+
+@derive(std.Json)
+priv struct ThingUpdateArgs {
+    id: str,
+    name: str,
+    payload_json: str,
+    disabled: bool = false,
+}
+
+@derive(std.Json)
+priv struct DevicesListArgs {
+    workspace_id: str,
+    actor_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SessionConfigureArgs {
+    session_id: str,
+    actor_id: Option<str> = .None,
+    device_id: Option<str> = .None,
+    harness: Option<str> = .None,
+    model: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SessionPostPartArgs {
+    message_id: str,
+    session_id: str,
+    author_id: Option<str> = .None,
+    role: str = "assistant",
+    content: str = "",
+    part: core.domain.MessagePart,
+}
+
+@derive(Copy, std.Json)
+priv struct AppliedReply {
+    seq: u64,
+    events_count: u64,
+}
+
+priv fn schema(raw: str) -> mcp.Schema fails { mcp.Error } {
+    mcp.Schema.parse(raw)?
+}
+
+pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    [
+        mcp.Tool.new(
+            "workspaces_list",
+            "List active workspaces, optionally filtered by parent_id.",
+            schema(
+                """
+                {"type":"object","properties":{"parent_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "workspace_create",
+            "Create a child workspace.",
+            schema(
+                """
+                {"type":"object","required":["id","parent_id","name"],"properties":{"id":{"type":"string"},"parent_id":{"type":"string"},"name":{"type":"string"},"private":{"type":"boolean"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "things_list",
+            "List effective inherited Things visible in a workspace.",
+            schema(
+                """
+                {"type":"object","required":["workspace_id"],"properties":{"workspace_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "thing_create",
+            "Create a Thing or override in a workspace.",
+            schema(
+                """
+                {"type":"object","required":["id","workspace_id","kind","name"],"properties":{"id":{"type":"string"},"workspace_id":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"},"payload_json":{"type":"string"},"override_of":{"type":"string"},"disabled":{"type":"boolean"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "thing_update",
+            "Update an existing Thing.",
+            schema(
+                """
+                {"type":"object","required":["id","name","payload_json"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"payload_json":{"type":"string"},"disabled":{"type":"boolean"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "devices_list",
+            "List online, harness-capable devices usable by an actor in a workspace.",
+            schema(
+                """
+                {"type":"object","required":["workspace_id"],"properties":{"workspace_id":{"type":"string"},"actor_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "session_configure",
+            "Configure a session's target device, harness, and model.",
+            schema(
+                """
+                {"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"actor_id":{"type":"string"},"device_id":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "session_post_part",
+            "Append a structured MessagePart (ThingRef, Checkpoint, ToolCall, etc.) to a session.",
+            schema(
+                """
+                {"type":"object","required":["message_id","session_id","part"],"properties":{"message_id":{"type":"string"},"session_id":{"type":"string"},"author_id":{"type":"string"},"role":{"type":"string"},"content":{"type":"string"},"part":{"type":"object"}}}
+                """
+            )?,
+        ),
+    ]
+}
+
+priv fn ok_json<T: std.Json>(value: T) -> mcp.Tool.Result {
+    mcp.Tool.Result.structured(value) catch {
+        e => mcp.Tool.Result.error("encode tool result: ${e.message}"),
+    }
+}
+
+priv fn err_store(e: core.store.StoreError) -> mcp.Tool.Result {
+    mcp.Tool.Result.error("$e")
+}
+
+pub fn dispatch_tool(
+    name: str,
+    arguments_raw: str,
+) -> mcp.Tool.Result needs { sql.Db, std.Log } {
+    let raw = if arguments_raw.trim().len() == 0 { "{}" } else { arguments_raw }
+
+    if name == "workspaces_list" {
+        let args = std.json.decode<WorkspacesListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        match args.parent_id {
+            .Some(pid) => {
+                let kids = core.store.workspace_children(core.domain.WorkspaceId.new(pid)) catch {
+                    e => return err_store(e),
+                }
+                return ok_json(kids)
+            },
+            .None => {
+                let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+                let out: Vec<core.domain.Workspace> = []
+                for wid in snap.workspaces.keys_view() {
+                    if snap.workspaces.get_cloned(wid) is .Some(ws) && !ws.archived {
+                        out.push(move ws)
+                    }
+                }
+                out.sort_by { (a: core.domain.Workspace, b: core.domain.Workspace) -> std.Ordering => a.id.cmp(b.id) }
+                return ok_json(out)
+            },
+        }
+    }
+
+    if name == "workspace_create" {
+        let args = std.json.decode<WorkspaceCreateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let res = core.store.apply(core.domain.Command.CreateWorkspace {
+            id: core.domain.WorkspaceId.new(args.id),
+            parent_id: core.domain.WorkspaceId.new(args.parent_id),
+            name: args.name,
+            private: args.private,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "things_list" {
+        let args = std.json.decode<ThingsListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let things = core.store.effective_things(core.domain.WorkspaceId.new(args.workspace_id)) catch {
+            e => return err_store(e),
+        }
+        return ok_json(things)
+    }
+
+    if name == "thing_create" {
+        let args = std.json.decode<ThingCreateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let ov: Option<core.domain.ThingId> = match args.override_of {
+            .Some(tid) => .Some(core.domain.ThingId.new(tid)),
+            .None => .None,
+        }
+        let res = core.store.apply(core.domain.Command.CreateThing {
+            id: core.domain.ThingId.new(args.id),
+            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+            kind: args.kind,
+            name: args.name,
+            payload_json: args.payload_json,
+            override_of: move ov,
+            disabled: args.disabled,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "thing_update" {
+        let args = std.json.decode<ThingUpdateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let res = core.store.apply(core.domain.Command.UpdateThing {
+            id: core.domain.ThingId.new(args.id),
+            name: args.name,
+            payload_json: args.payload_json,
+            disabled: args.disabled,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "devices_list" {
+        let args = std.json.decode<DevicesListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        let actor: Option<core.domain.PersonId> = match args.actor_id {
+            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
+            .None => .None,
+        }
+        let devs = core.domain.usable_devices(snap, actor, core.domain.WorkspaceId.new(args.workspace_id))
+        return ok_json(devs)
+    }
+
+    if name == "session_configure" {
+        let args = std.json.decode<SessionConfigureArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor: Option<core.domain.PersonId> = match args.actor_id {
+            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
+            .None => .None,
+        }
+        let dev: Option<core.domain.DeviceId> = match args.device_id {
+            .Some(did) => .Some(core.domain.DeviceId.new(did)),
+            .None => .None,
+        }
+        let res = core.store.apply(core.domain.Command.ConfigureSession {
+            session_id: core.domain.SessionId.new(args.session_id),
+            actor_id: move actor,
+            device_id: move dev,
+            harness: args.harness,
+            model: args.model,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "session_post_part" {
+        let args = std.json.decode<SessionPostPartArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let author: Option<core.domain.PersonId> = match args.author_id {
+            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
+            .None => .None,
+        }
+        let res = core.store.apply(core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new(args.message_id),
+            session_id: core.domain.SessionId.new(args.session_id),
+            author_id: move author,
+            role: args.role,
+            content: args.content,
+            parts: [args.part],
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    mcp.Tool.Result.error("unknown tool: $name")
+}

@@ -126,35 +126,69 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
     }
 
     let dev_rows = tx.query_as<DeviceRow>(
-        sql"SELECT id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online FROM devices ORDER BY id"
+        sql"""
+            SELECT id, owner_id, workspace_id, thing_id, name, platform,
+                   cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+            FROM devices ORDER BY id
+        """
     ) catch { e => fail StoreError.Sql(e) }
     for r in dev_rows {
+        let .Some(platform) = core.domain.DevicePlatform.from_str(r.platform) else {
+            fail StoreError.Codec("unknown device platform: ${r.platform}")
+        }
+        let owner_id: Option<core.domain.PersonId> = match r.owner_id {
+            .Some(p) => .Some(core.domain.PersonId.new(p)),
+            .None => .None,
+        }
+        let workspace_id: Option<core.domain.WorkspaceId> = match r.workspace_id {
+            .Some(w) => .Some(core.domain.WorkspaceId.new(w)),
+            .None => .None,
+        }
+        let thing_id: Option<core.domain.ThingId> = match r.thing_id {
+            .Some(t) => .Some(core.domain.ThingId.new(t)),
+            .None => .None,
+        }
         let id = core.domain.DeviceId.new(r.id)
         snap.devices.insert(id.clone(), core.domain.Device {
             id,
-            thing_id: core.domain.ThingId.new(r.thing_id),
-            workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
-            owner_id: core.domain.PersonId.new(r.owner_id),
+            owner_id: move owner_id,
+            workspace_id: move workspace_id,
+            thing_id: move thing_id,
             name: r.name.clone(),
-            platform: r.platform.clone(),
+            platform,
+            capabilities: core.domain.DeviceCapabilities {
+                run_harness: i64_to_bool(r.cap_run_harness),
+                terminal: i64_to_bool(r.cap_terminal),
+                worktrees: i64_to_bool(r.cap_worktrees),
+            },
             iroh_endpoint_id: r.iroh_endpoint_id.clone(),
             online: i64_to_bool(r.online),
         })
     }
 
     let sess_rows = tx.query_as<SessionRow>(
-        sql"SELECT id, workspace_id, device_id, title, archived FROM sessions ORDER BY id"
+        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived FROM sessions ORDER BY id"
     ) catch { e => fail StoreError.Sql(e) }
     for r in sess_rows {
         let dev: Option<core.domain.DeviceId> = match r.device_id {
             .Some(d) => .Some(core.domain.DeviceId.new(d)),
             .None => .None,
         }
+        let status = if r.status_json.len() == 0 {
+            core.domain.SessionStatus.Idle
+        } else {
+            std.json.decode<core.domain.SessionStatus>(r.status_json) catch {
+                _ => fail StoreError.Codec("failed to decode session status for ${r.id}"),
+            }
+        }
         let id = core.domain.SessionId.new(r.id)
         snap.sessions.insert(id.clone(), core.domain.Session {
             id,
             workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
             device_id: move dev,
+            harness: r.harness.clone(),
+            model: r.model.clone(),
+            status: move status,
             title: r.title.clone(),
             archived: i64_to_bool(r.archived),
         })
@@ -283,12 +317,49 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             }
         },
 
-        core.domain.Event.DeviceEnrolled { id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id } => {
+        core.domain.Event.DeviceEnrolled { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } => {
+            let owner: Option<str> = match owner_id {
+                .Some(p) => .Some(p.as_str().to_owned()),
+                .None => .None,
+            }
+            let ws: Option<str> = match workspace_id {
+                .Some(w) => .Some(w.as_str().to_owned()),
+                .None => .None,
+            }
+            let tid: Option<str> = match thing_id {
+                .Some(t) => .Some(t.as_str().to_owned()),
+                .None => .None,
+            }
             let n = tx.exec(sql"""
-                INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online)
-                VALUES (${id.as_str().to_owned()}, ${thing_id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${owner_id.as_str().to_owned()}, ${name}, ${platform}, ${iroh_endpoint_id}, 0)
+                INSERT INTO devices (
+                    id, owner_id, workspace_id, thing_id, name, platform,
+                    cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+                )
+                VALUES (
+                    ${id.as_str().to_owned()}, ${owner}, ${ws}, ${tid}, ${name}, ${platform.as_str()},
+                    ${bool_to_i64(capabilities.run_harness)}, ${bool_to_i64(capabilities.terminal)},
+                    ${bool_to_i64(capabilities.worktrees)}, ${iroh_endpoint_id}, 0
+                )
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert device")?
+        },
+
+        core.domain.Event.DeviceShared { device_id, workspace_id, thing_id } => {
+            let n = tx.exec(sql"""
+                UPDATE devices
+                SET workspace_id = ${workspace_id.as_str().to_owned()},
+                    thing_id = ${thing_id.as_str().to_owned()}
+                WHERE id = ${device_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "share device")?
+        },
+
+        core.domain.Event.DeviceUnshared { device_id, thing_id: _ } => {
+            let n = tx.exec(sql"""
+                UPDATE devices SET workspace_id = NULL, thing_id = NULL
+                WHERE id = ${device_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "unshare device")?
         },
 
         core.domain.Event.DeviceRenamed { id, thing_id, name } => {
@@ -296,10 +367,12 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 UPDATE devices SET name = ${name} WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(dn, 1i64, "rename device")?
-            let tn = tx.exec(sql"""
-                UPDATE things SET name = ${name} WHERE id = ${thing_id.as_str().to_owned()}
-            """) catch { e => fail StoreError.Sql(e) }
-            require_affected(tn, 1i64, "rename device thing")?
+            if thing_id is .Some(tid) {
+                let tn = tx.exec(sql"""
+                    UPDATE things SET name = ${name} WHERE id = ${tid.as_str().to_owned()}
+                """) catch { e => fail StoreError.Sql(e) }
+                require_affected(tn, 1i64, "rename device thing")?
+            }
         },
 
         core.domain.Event.DeviceOnlineChanged { id, online } => {
@@ -315,21 +388,45 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
+            let status_json = std.json.encode(core.domain.SessionStatus.Idle)
             let n = tx.exec(sql"""
-                INSERT INTO sessions (id, workspace_id, device_id, title, archived)
-                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, ${title}, 0)
+                INSERT INTO sessions (id, workspace_id, device_id, harness, model, status_json, title, archived)
+                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, NULL, NULL, ${status_json}, ${title}, 0)
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert session")?
         },
 
-        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, seq } => {
+        core.domain.Event.SessionConfigured { session_id, device_id, harness, model } => {
+            let dev: Option<str> = match device_id {
+                .Some(d) => .Some(d.as_str().to_owned()),
+                .None => .None,
+            }
+            let n = tx.exec(sql"""
+                UPDATE sessions
+                SET device_id = ${dev}, harness = ${harness}, model = ${model}
+                WHERE id = ${session_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "configure session")?
+        },
+
+        core.domain.Event.SessionStatusChanged { session_id, status } => {
+            let status_json = std.json.encode(status)
+            let n = tx.exec(sql"""
+                UPDATE sessions SET status_json = ${status_json}
+                WHERE id = ${session_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "set session status")?
+        },
+
+        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, parts, seq } => {
             let author: Option<str> = match author_id {
                 .Some(a) => .Some(a.as_str().to_owned()),
                 .None => .None,
             }
+            let parts_json = std.json.encode(parts)
             let n = tx.exec(sql"""
-                INSERT INTO messages (id, session_id, author_id, role, content, seq)
-                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${seq.to_i64()})
+                INSERT INTO messages (id, session_id, author_id, role, content, parts_json, seq)
+                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert message")?
         },
@@ -501,7 +598,7 @@ pub fn session_exists(id: core.domain.SessionId) -> bool needs { sql.Db } fails 
 
 pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Message> needs { sql.Db } fails { StoreError } {
     let rows = sql"""
-        SELECT id, session_id, author_id, role, content, seq
+        SELECT id, session_id, author_id, role, content, parts_json, seq
         FROM messages
         WHERE session_id = ${session_id.as_str().to_owned()}
         ORDER BY seq
@@ -512,12 +609,16 @@ pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Me
             .Some(a) => .Some(core.domain.PersonId.new(a)),
             .None => .None,
         }
+        let parts = std.json.decode<Vec<core.domain.MessagePart>>(r.parts_json) catch {
+            _ => fail StoreError.Codec("failed to decode message parts for ${r.id}"),
+        }
         out.push(core.domain.Message {
             id: core.domain.MessageId.new(r.id),
             session_id: core.domain.SessionId.new(r.session_id),
             author_id: move author,
             role: r.role.clone(),
             content: r.content.clone(),
+            parts: move parts,
             seq: r.seq.to_u64(),
         })
     }

@@ -1,0 +1,103 @@
+namespace core.harness
+
+@sealed
+@derive(Copy, Eq, Show, std.Json)
+pub struct HarnessCapabilities {
+    pub fork: bool,
+    pub rollback: bool,
+    pub steer: bool,
+    pub plan: bool,
+    pub checkpoints: bool,
+}
+
+pub fn HarnessCapabilities.minimal() -> HarnessCapabilities {
+    HarnessCapabilities {
+        fork: false,
+        rollback: false,
+        steer: false,
+        plan: false,
+        checkpoints: true,
+    }
+}
+
+pub fn HarnessCapabilities.full() -> HarnessCapabilities {
+    HarnessCapabilities {
+        fork: true,
+        rollback: true,
+        steer: true,
+        plan: true,
+        checkpoints: true,
+    }
+}
+
+priv fn merged_env(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let overridden = for ov in overrides {
+            if ov.0 == pair.0 { break true }
+        } else {
+            false
+        }
+        if !overridden {
+            entries.push("${pair.0}=${pair.1}")
+        }
+    }
+    for ov in overrides {
+        entries.push("${ov.0}=${ov.1}")
+    }
+    entries
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProtocolKind {
+    AcpStdio,
+    CliJson,
+}
+
+@sealed
+@derive(Eq, Show, std.Json)
+pub struct DriverSpec {
+    pub id: str,
+    pub name: str,
+    pub command: str,
+    pub args: Vec<str>,
+    pub protocol: ProtocolKind,
+    pub capabilities: HarnessCapabilities,
+}
+
+pub fn DriverSpec.new(
+    id: str,
+    name: str,
+    command: str,
+    args: Vec<str>,
+    protocol: ProtocolKind,
+    capabilities: HarnessCapabilities,
+) -> DriverSpec {
+    DriverSpec {
+        id: id.clone(),
+        name: name.clone(),
+        command: command.clone(),
+        args: args.clone(),
+        protocol,
+        capabilities,
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub enum HarnessEvent {
+    TurnStarted,
+    TextDelta { text: str },
+    Part { part: core.domain.MessagePart },
+    NeedsInput { summary: str },
+    TurnCompleted,
+    TurnFailed { reason: str },
+}
+
+@derive(Eq, Show)
+pub enum HarnessError {
+    UnknownDriver { id: str },
+    Protocol(str),
+    Process(str),
+    Git(str),
+    MalformedFrame(str),
+}

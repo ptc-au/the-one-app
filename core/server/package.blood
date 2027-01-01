@@ -4,6 +4,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "core.domain" }
+        Dep { name: "core.mcp", caps: [.Clock] }
         Dep { name: "core.store", caps: [.Clock] }
         Dep { name: "core.wire" }
         Dep { name: "crypto", source: .Blood }
