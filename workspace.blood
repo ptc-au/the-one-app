@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.30"
-    members: ["core/domain", "core/store", "core/wire", "core/client", "core/native", "core/mesh", "core/harness", "core/runner", "core/mcp", "core/server", "core/plugins", "core/plugin_host", "core/plugin_ui", "core/plugin_server", "core/plugin_worker", "app/ui", "app/links", "app/desktop", "app/android", "app/ios", "fixtures/counter", "fixtures/counter_worker", "fixtures/parity"]
+    members: ["core/domain", "core/store", "core/wire", "core/client", "core/native", "core/mesh", "core/harness", "core/runner", "core/runner_cli", "core/mcp", "core/server", "core/plugins", "core/plugin_host", "core/plugin_ui", "core/plugin_server", "core/plugin_worker", "app/ui", "app/links", "app/desktop", "app/android", "app/ios", "fixtures/counter", "fixtures/counter_worker", "fixtures/parity"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }

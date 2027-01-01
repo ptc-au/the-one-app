@@ -282,30 +282,6 @@ test "the outbox keeps a command until it is answered, and sends it again after 
     assert o.is_empty()
 }
 
-test "the command line names each network once, with its device and the agents to use" {
-    let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", [
-        "--server", "https://one.example.com/join?token=t", "--device", "laptop",
-        "--server", "http://127.0.0.1:8080", "--device", "box",
-        "--driver-override", "codex=/opt/codex-acp --fast",
-    ])?
-    let configs = configs_from(args, "/work")?
-    assert [c.base_url.clone() for c in configs] == ["https://one.example.com", "http://127.0.0.1:8080"]
-    assert [c.device_id.as_str().to_owned() for c in configs] == ["laptop", "box"]
-    assert configs[1].workdir == "/work" && configs[1].drivers[0].name == "Codex"
-    assert configs[1].drivers[0].command == "/opt/codex-acp" && configs[1].drivers[0].args == ["--fast"]
-
-    assert is_bad(["http://a"], ["x", "y"], "a=b")
-    assert is_bad(["http://a", "http://a"], ["x", "y"], "a=b")
-    assert is_bad(["nonsense"], ["x"], "a=b")
-    assert is_bad(["http://a"], [" "], "a=b")
-    assert is_bad(["http://a"], ["x"], "claude-code")
-    assert is_bad(["http://a"], ["x"], "claude-code= ")
-}
-
-priv fn is_bad(move server: Vec<str>, move device: Vec<str>, agent: str) -> bool {
-    (try configs_from(RunnerArgs { server, device, workdir: ".", driver_override: [agent.clone()] }, "/work")) is .Err(_)
-}
-
 priv fn sim_owns_chat(w: World) -> bool {
     w.snapshot.sessions.get_view(chat()) is .Some(s)
         && !s.archived

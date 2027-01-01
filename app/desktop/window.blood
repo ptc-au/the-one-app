@@ -10,10 +10,10 @@ priv linear struct Worker {
     task: std.tasks.Task<(), std.tasks.NoError>,
 }
 
-priv fn run(args: Args, dir: str)
+priv fn run(args: Args, dir: str, workdir: str)
     needs {
-        ui.WindowHost, sql.Db, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.os.Libc, std.sys.Fs,
-        std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        ui.WindowHost, sql.Db, http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.os.Libc, std.sys.Env,
+        std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
     fails { BadStart, BadRender, app.ui.BadArt, core.client.CacheError, std.sys.IoError }
 {
@@ -30,6 +30,8 @@ priv fn run(args: Args, dir: str)
     defer std.sync.Channel.close_drain(move lines) { move line => app.links.drop_line(move line) }
     let joins = std.sync.Channel.new<app.links.JoinAsk>(8)
     defer std.sync.Channel.release(move joins)
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+    defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
     let said = std.sync.Channel.unbounded<app.links.Said>()
     defer std.sync.Channel.release(move said)
     let mouth = said.sink()
@@ -48,6 +50,9 @@ priv fn run(args: Args, dir: str)
                     std.tasks.Task.cancel(move task)
                 }
             }
+            let runners = Vec.new_linear<LocalRunner>()
+            // Runs before the workers are cancelled, which would cut the runners off too.
+            defer stop_runners(move runners, CLOSE_MS)
             let runner = ui.app.Runner.open<Win, app.ui.Msg>()
             defer runner.close()
             let ready = false
@@ -88,6 +93,15 @@ priv fn run(args: Args, dir: str)
                     }
                     let task = fork { app.links.work(lines, mouth) }
                     workers.push_linear(Worker { network: net.id.clone(), asks, task })
+                }
+                if !args.no_runner {
+                    for i in 0..model.state.networks.len() {
+                        let net = model.state.networks[i]
+                        if has_runner(runners.view_linear(), net) { continue }
+                        let job = post_job(jobs, net, workdir)
+                        let task = fork { run_job(jobs) }
+                        runners.push_linear(LocalRunner { job, task })
+                    }
                 }
                 carry_out(mut model, workers.view_linear(), joins, who, explicit_person)?
             }

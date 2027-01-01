@@ -29,7 +29,7 @@ priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: st
 {
     let harness = turn.harness ?? DEFAULT_HARNESS
     let driver = match find_driver(config.drivers, harness) {
-        .Some(found) => found,
+        .Some(found) => installed(found),
         .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
     }
     let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
@@ -72,6 +72,13 @@ priv fn find_driver(own: [core.harness.DriverSpec], id: str) -> Option<core.harn
         if driver.id == id { return .Some(driver.clone()) }
     }
     match core.harness.lookup_driver(id) { .Ok(known) => .Some(known), .Err(_) => .None }
+}
+
+/// The driver with the full path of its command. Starting a bare name would look through the PATH that this process was
+/// started with, and not the one in `std.sys.Env`.
+priv fn installed(driver: core.harness.DriverSpec) -> core.harness.DriverSpec needs { std.sys.Env, std.sys.Fs } {
+    let command = std.sys.which(driver.command, .BinaryOnly) ?? driver.command.clone()
+    core.harness.DriverSpec.new(driver.id, driver.name, command, driver.args, driver.protocol, driver.capabilities)
 }
 
 priv fn outcome_of(result: core.harness.AcpTurnResult) -> Outcome {

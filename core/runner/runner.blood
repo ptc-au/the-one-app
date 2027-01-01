@@ -54,7 +54,6 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
-    defer go_offline(config)
     let turns = std.sync.Channel.unbounded<Turn>()
     defer std.sync.Channel.release(move turns)
     let reports = std.sync.Channel.unbounded<(core.domain.SessionId, Report)>()
@@ -70,6 +69,8 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
         for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, turns, signals, reports) }) }
         keep_connected(config, turns, signals, reports, stopping)
     }
+    // Not in a `defer`, where cancelling the runner wouldn't end the wait for a server that doesn't answer.
+    go_offline(config)
 }
 
 priv fn go_offline(config: RunnerConfig) needs { http.Client, std.Log } {

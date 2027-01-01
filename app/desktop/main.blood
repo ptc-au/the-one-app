@@ -7,9 +7,13 @@ priv struct Args {
     @cli.Command(value_name: "ID", help: "who you are on servers you join, in place of this install's own ID") priv person: Option<str>,
     @cli.Command(value_name: "ID", help: "which device this is on servers you join, in place of this install's own ID") priv device: Option<str>,
     @cli.Command(value_name: "DIR", help: "where the joined networks are kept") priv data: Option<str>,
+    @cli.Command(value_name: "DIR", help: "where this computer's agents work") priv workdir: Option<str>,
+    @cli.Command(help: "only show the networks, and run no agents on this computer") priv no_runner: bool,
     @cli.Command(help: "use the light theme") priv light: bool,
     @cli.Command(value_name: "DIR", help: "save a picture of every screen with sample data, and quit") priv headless_render: Option<str>,
 }
+
+priv const MAX_LOG_BYTES: u64 = 1_048_576
 
 @derive(Eq, Show)
 priv struct BadStart { why: str }
@@ -23,7 +27,7 @@ priv fn data_dir(args: Args) -> str needs { std.sys.Env } fails { BadStart } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, ui.WindowHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, ui.WindowHost, std.Log.Null } {
         let args = cli.parse_versioned<Args>("one", "0.1.0", std.os.args()) catch { usage => return cli.report(move usage) }
         start(args) catch {
             BadStart { why } | BadRender { why } | app.ui.BadArt { why } => return complain(why),
@@ -40,8 +44,8 @@ pub fn main() -> u8 {
 
 priv fn start(args: Args)
     needs {
-        ui.WindowHost, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net,
-        std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        ui.WindowHost, std.Log, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio,
+        std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
     fails { BadStart, BadRender, app.ui.BadArt, std.sys.IoError, core.client.CacheError, sql.Error }
 {
@@ -51,10 +55,15 @@ priv fn start(args: Args)
     }
     let dir = data_dir(args)?
     std.sys.Fs.make_dir_all(dir)?
+    let started_in = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => "/" }
+    let workdir = resolve_workdir(args.workdir, started_in, dir)?
     std.sys.Process.ignore_sigpipe()
-    provide { sql.sqlite.Open("$dir/networks.db", .{}), http.DnsLookup, tls.Unaudited } {
+    provide {
+        log.File(.{ path: "$dir/desktop.log", max_bytes: MAX_LOG_BYTES, keep: 1 }), std.sys.Env.Fixed(agent_env()?),
+        sql.sqlite.Open("$dir/networks.db", .{}), http.DnsLookup, tls.Unaudited,
+    } {
         // A server on this computer or at home is often plain http.
-        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args, dir)? }
+        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args, dir, workdir)? }
     }
 }
 

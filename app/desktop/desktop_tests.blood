@@ -1,7 +1,7 @@
 namespace app.desktop
 
 priv fn args(person: Option<str>, device: Option<str>) -> Args {
-    Args { server: .None, person: person.clone(), device: device.clone(), data: .None, light: false, headless_render: .None }
+    Args { server: .None, person: person.clone(), device: device.clone(), data: .None, workdir: .None, no_runner: false, light: false, headless_render: .None }
 }
 
 test "an install makes its identity once and keeps it" {

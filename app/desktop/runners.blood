@@ -1,0 +1,118 @@
+namespace app.desktop
+
+/// How long a closing app waits for its runners to stop their agents and tell the servers. Longer than a runner's own
+/// goodbye, and short enough that the app can be opened again soon.
+priv const CLOSE_MS: i64 = 8_000
+priv const CLOSE_STEP_MS: i64 = 20
+
+/// What a runner's task shares with the window.
+priv struct Job { config: core.runner.RunnerConfig, stopping: std.sync.Atomic<bool> }
+
+/// This computer's runner in one network.
+priv linear struct LocalRunner { job: std.sync.Shared<Job>, task: std.tasks.Task<(), std.tasks.NoError> }
+
+priv fn new_job(net: core.client.NetworkSession, workdir: str) -> std.sync.Shared<Job> {
+    std.sync.Shared.new(Job {
+        config: core.runner.RunnerConfig { base_url: net.base_url.clone(), device_id: net.device_id.clone(), workdir: workdir.clone() },
+        stopping: std.sync.Atomic.new<bool>(false),
+    })
+}
+
+/// Puts a job up for `run_job`, and returns the window's share of it.
+priv fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, net: core.client.NetworkSession, workdir: str) -> std.sync.Shared<Job> {
+    let job = new_job(net, workdir)
+    match jobs.try_send(job.share()) {
+        .Ok(_) => {},
+        .Err(.Full { item } | .Closed { item }) => std.sync.Shared.release(move item),
+    }
+    job
+}
+
+/// Whether this computer already runs the network's sessions. A runner for a device that the network was joined with
+/// before is told to stop.
+priv fn has_runner(runners: [LocalRunner], net: core.client.NetworkSession) -> bool {
+    let found = false
+    for i in 0..runners.len() {
+        let current = runners[i].job.with { job =>
+            if job.config.base_url != net.base_url || job.stopping.load(.Acquire) { return false }
+            if job.config.device_id != net.device_id { job.stopping.store(true, .Release) }
+            job.config.device_id == net.device_id
+        }
+        if current { found = true }
+    }
+    found
+}
+
+/// Takes one job and runs it until it is told to stop.
+priv fn run_job(jobs: std.sync.Channel<std.sync.Shared<Job>>)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+    job.with { it => core.runner.run_network(it.config, it.stopping) }
+    std.sync.Shared.release(move job)
+}
+
+/// Stops every runner. One that isn't done after `wait_ms` is cut off, and with it every other task of its scope.
+priv fn stop_runners(move runners: Vec<LocalRunner>, wait_ms: i64) needs { std.tasks.Tasks, std.sys.Clock } {
+    for i in 0..runners.len() { runners[i].job.with { job => job.stopping.store(true, .Release) } }
+    let until = std.sys.Clock.now() + wait_ms.to_u64() * 1_000_000
+    while !all_finished(runners.view_linear()) && std.sys.Clock.now() < until {
+        std.tasks.sleep(std.time.millis(CLOSE_STEP_MS)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    Vec.drain_with(move runners) { move runner =>
+        let LocalRunner { job, task } = move runner
+        std.sync.Shared.release(move job)
+        if task.is_finished() { task.join_ok() } else { std.tasks.Task.cancel(move task) }
+    }
+}
+
+priv fn all_finished(runners: [LocalRunner]) -> bool {
+    for i in 0..runners.len() { if !runners[i].task.is_finished() { return false } }
+    true
+}
+
+/// Where the agents work: the folder from the command line, or else the one the app was started in. Finder and the Dock
+/// start apps in `/`, and then it is the home folder, or one of the app's own.
+priv fn resolve_workdir(chosen: Option<str>, started_in: str, data_dir: str) -> str
+    needs { std.sys.Env, std.sys.Fs }
+    fails { BadStart, std.sys.IoError }
+{
+    if chosen is .Some(dir) {
+        let full = std.sys.Fs.resolve(dir)?
+        if !is_dir(full) { fail BadStart { why: "--workdir $full isn't a folder" } }
+        return full
+    }
+    if started_in != "/" { return started_in.clone() }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) && home != "/" && is_dir(home) { return home.clone() }
+    let own = "$data_dir/work"
+    std.sys.Fs.make_dir_all(own)?
+    own
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(path)) is .Ok(found) && found.kind == .Dir
+}
+
+/// `path` and the folders where agents are usually installed. Finder and the Dock start apps with the system's own
+/// folders only.
+priv fn search_path(path: str, home: Option<str>) -> str {
+    let dirs = [d.clone() for d in path.split(":") if !d.is_empty()]
+    let usual: Vec<str> = []
+    if home is .Some(at) {
+        for sub in [".local/bin", ".cargo/bin", ".opencode/bin", ".bun/bin"] { usual.push("$at/$sub") }
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] { usual.push(dir.clone()) }
+    for dir in usual { if !dirs.contains(dir) { dirs.push(dir.clone()) } }
+    std.text.join(dirs, ":")
+}
+
+/// The environment for agents. It is a copy, because tasks on other threads can't read the live one.
+priv fn agent_env() -> std.sys.EnvMap needs { std.sys.Env } fails { BadStart } {
+    let env = std.sys.Env.snapshot()
+    if std.os.target() is .Windows { return env }
+    let path = search_path(std.sys.Env.var_non_empty("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin", std.sys.Env.var_non_empty("HOME"))
+    env.set("PATH", path) catch { _ => fail BadStart { why: "PATH can't be read" } }
+}

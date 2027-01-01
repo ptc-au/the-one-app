@@ -1,0 +1,271 @@
+namespace app.desktop
+
+priv const WAIT_MS: u64 = 10_000
+priv const TOKEN: str = "token"
+
+/// Answers every prompt, and says which folder it works in.
+priv const AGENT: str = """
+import json, os, sys
+
+def send(**msg):
+    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, mid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1, "agentCapabilities": {}})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "ses"})
+    elif method == "session/prompt":
+        text = msg["params"]["prompt"][0]["text"]
+        send(method="session/update", params={"sessionId": "ses", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text + " from " + os.path.basename(os.getcwd())}}})
+        send(id=mid, result={"stopReason": "end_turn"})
+"""
+
+@derive(Eq, Show)
+priv struct LiveFailed { why: str }
+
+priv fn broken(e: core.client.LinkError) -> LiveFailed { LiveFailed { why: "$e" } }
+
+priv struct Started { port: u16, handle: http.ServerHandle }
+
+priv fn release(move server: Started) {
+    let Started { handle, .. } = move server
+    handle.shutdown()
+    handle.release()
+}
+
+/// Runs a real server with a database of its own until its handle stops it.
+priv fn run_server(started: std.sync.Channel<Started>)
+    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { LiveFailed }
+{
+    try {
+        provide { sql.sqlite.Memory } {
+            core.store.migrate()?
+            let _ = core.store.init_network(core.store.InitNetworkRequest {
+                name: .Some("Home"), icon: .None, iroh_relay_url: .None, new_invite_token: TOKEN, rotate_invite: false,
+                updated_at_ms: 1i64, admin_name: .None, admin_email: .None, fallback_admin_id: "admin",
+            })?
+            let signals = std.sys.Signals.open([.Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
+            match started.send(Started { port: server.port(), handle }) {
+                .Ok(_) => {},
+                .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
+            }
+            core.server.serve(move server, signals)?
+        }
+    } catch {
+        _ => fail LiveFailed { why: "the server stopped with an error" },
+    }
+}
+
+/// A home folder with Claude Code's agent where its installer puts it, and a folder to work in.
+priv fn furnish(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFailed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/home/.local/bin")?
+    std.sys.Fs.make_dir_all("$dir/work")?
+    let agent = "$dir/home/.local/bin/claude-code-acp"
+    std.sys.Fs.write_atomic(agent, std.bytes.of_str("#!/usr/bin/env python3\n$AGENT").view_of())?
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "+x")
+    std.sys.arg(mut chmod, agent)
+    let _ = std.sys.Process.run(chmod) catch { _ => fail LiveFailed { why: "couldn't make the agent a program" } }
+}
+
+/// Joins a network the way the app does.
+priv fn join(url: str, device: str) -> core.client.NetworkSession needs { http.Client } fails { LiveFailed } {
+    let who = Identity { person: "ada", device: device.clone() }
+    let net = core.client.join_network(url, TOKEN, core.domain.PersonId.new(who.person), core.domain.DeviceId.new(device)) catch { e => fail broken(e) }
+    core.client.introduce(mut net, newcomer(who, this_platform())) catch { e => fail broken(e) }
+    net
+}
+
+priv fn usable(net: core.client.NetworkSession) -> Vec<str> {
+    [d.id.as_str().to_owned() for d in core.client.usable_devices_for_workspace(net, core.domain.WorkspaceId.global())]
+}
+
+priv fn wait_usable(mut net: core.client.NetworkSession, mut link: core.client.Link, devices: [str])
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    while usable(net).view_of() != devices { hear(mut net, mut link)? }
+}
+
+priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    let heard = core.client.poll_ws(mut net, mut link, WAIT_MS) catch { e => fail broken(e) }
+    if !heard {
+        let devices = usable(net)
+        fail LiveFailed { why: "the server went quiet, with $devices usable" }
+    }
+}
+
+priv fn send(mut net: core.client.NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
+    core.client.send_command(mut net, cmd) catch { e => fail broken(e) }
+}
+
+/// Sends a prompt in a new session, and returns what the agent answers.
+priv fn chat(mut net: core.client.NetworkSession, mut link: core.client.Link, device: str, text: str) -> str
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    let id = core.domain.SessionId.new("chat-$device")
+    send(mut net, .CreateSession {
+        id: id.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(),
+        device_id: .Some(core.domain.DeviceId.new(device)), title: "Chat",
+    })?
+    send(mut net, .AppendMessage {
+        id: core.domain.MessageId.new("m-$device"), session_id: id.clone(), author_id: .Some(net.person_id.clone()),
+        role: "user", content: text.clone(), parts: [],
+    })?
+    loop {
+        // The server's own copy, so this is what every other device sees too.
+        for message in core.client.fetch_messages(net.base_url, id) catch { e => fail broken(e) } {
+            if message.role == "assistant" { return message.content.clone() }
+        }
+        if net.snapshot().sessions.get_view(id) is .Some(s) && s.status is .Failed { reason } { fail LiveFailed { why: reason.clone() } }
+        hear(mut net, mut link)?
+    }
+}
+
+/// Opens the app's runner on a network, uses it, joins again as another device, and closes it.
+priv fn live_desktop(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    let net = join(url, "desk-1")?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    assert usable(net).len() == 0
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+    defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+    scope {
+        let runners = Vec.new_linear<LocalRunner>()
+        let played = try {
+            assert !has_runner(runners.view_linear(), net)
+            let job = post_job(jobs, net, "$dir/work")
+            let task = fork { run_job(jobs) }
+            runners.push_linear(LocalRunner { job, task })
+            assert has_runner(runners.view_linear(), net)
+            wait_usable(mut net, mut link, ["desk-1"])?
+            assert chat(mut net, mut link, "desk-1", "Hello")? == "Hello from work"
+
+            let again = join(url, "desk-2")?
+            assert !has_runner(runners.view_linear(), again)
+            wait_usable(mut net, mut link, [])?
+            let next_job = post_job(jobs, again, "$dir/work")
+            let next_task = fork { run_job(jobs) }
+            runners.push_linear(LocalRunner { job: next_job, task: next_task })
+            assert has_runner(runners.view_linear(), again)
+            wait_usable(mut net, mut link, ["desk-2"])?
+            assert chat(mut net, mut link, "desk-2", "Hi")? == "Hi from work"
+        }
+        stop_runners(move runners, CLOSE_MS)
+        played?
+    }
+    // The goodbye was sent before the runner ended, so a new look at the server has it.
+    let after = join(url, "desk-2")?
+    assert usable(after).len() == 0
+    for id in ["desk-1", "desk-2"] {
+        assert after.snapshot().devices.get_view(core.domain.DeviceId.new(id)) is .Some(device) && !device.online
+    }
+}
+
+test "the open app runs sessions on this computer, and says when it closes" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let temp = std.test.TempDir.with_prefix("one-desktop")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        // What an app opened from the Dock gets, so the agent is only found in the home folder.
+        let env = std.sys.Env.snapshot().set("HOME", "$dir/home")?.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")?
+        let agents = provide { std.sys.Env.Fixed(env) } { agent_env()? }
+        let started = std.sync.Channel.new<Started>(1)
+        defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
+        provide { std.sys.Env.Fixed(agents) } {
+            scope {
+                let serving = fork { run_server(started)? }
+                let played = try {
+                    let server = match started.recv_timeout(WAIT_MS * 1_000_000) {
+                        .Ok(one) => move one,
+                        .Err(_) => fail LiveFailed { why: "the server didn't start" },
+                    }
+                    defer release(move server)
+                    live_desktop("http://127.0.0.1:${server.port}", dir)?
+                }
+                let ended = serving.join()
+                assert played == .Ok(())
+                ended?
+            }
+        }
+    }
+}
+
+test "the app closes soon when a server never answers" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        // The system takes the connection, and nobody reads it.
+        let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move silent)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
+        let info = core.store.NetworkInfo { name: "Home", icon: "", iroh_relay_url: "" }
+        let net = core.client.NetworkSession.new(url, TOKEN, info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk"))
+        let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+        defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+        let started_ns = std.sys.Clock.now()
+        provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+            scope {
+                let runners = Vec.new_linear<LocalRunner>()
+                let job = post_job(jobs, net, "/")
+                let task = fork { run_job(jobs) }
+                runners.push_linear(LocalRunner { job, task })
+                let taken = try std.sys.Net.accept(silent)
+                stop_runners(move runners, 300)
+                std.sys.Net.close_quiet(move taken?)
+            }
+        }
+        assert std.sys.Clock.now() - started_ns < 5_000_000_000
+    }
+}
+
+test "agents work in the chosen folder, or where the app was started, but never in the root" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for dir in ["/home/ada", "/code", "/data"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("/data/notes.txt", b"hi")?
+        std.sys.Env.Test.set("HOME", "/home/ada")
+        assert resolve_workdir(.Some("/code"), "/", "/data")? == "/code"
+        assert resolve_workdir(.None, "/code", "/data")? == "/code"
+        assert resolve_workdir(.None, "/", "/data")? == "/home/ada"
+        for bad in ["/data/notes.txt", "/nowhere"] {
+            let found: Option<str> = try resolve_workdir(.Some(bad.clone()), "/code", "/data")
+            assert found.is_none()
+        }
+        assert !std.sys.Fs.exists("/data/work")?
+        for home in ["", "/", "/gone"] {
+            std.sys.Env.Test.set("HOME", home)
+            assert resolve_workdir(.None, "/", "/data")? == "/data/work"
+        }
+        assert is_dir("/data/work")
+    }
+}
+
+test "agents are looked for where they are usually installed, after the folders of PATH" {
+    let home = "/Users/ada"
+    let found = search_path("/usr/bin:/bin", .Some(home.clone()))
+    assert found == "/usr/bin:/bin:$home/.local/bin:$home/.cargo/bin:$home/.opencode/bin:$home/.bun/bin:/opt/homebrew/bin:/usr/local/bin"
+    assert search_path(found, .Some(home)) == found
+    assert search_path("/usr/local/bin::/bin", .None) == "/usr/local/bin:/bin:/opt/homebrew/bin"
+}

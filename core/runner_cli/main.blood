@@ -1,4 +1,4 @@
-namespace core.runner
+namespace core.runner_cli
 
 @derive(Eq, Show, cli.Command)
 @cli.Command(
@@ -49,7 +49,7 @@ priv fn start(args: RunnerArgs)
         // A server on this computer or at home is often plain http.
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             scope {
-                let networks = fork { run_networks(configs, stopping) }
+                let networks = fork { core.runner.run_networks(configs, stopping) }
                 let quit = try { while std.sys.Signals.wait(signals, .None)?.is_none() {} }
                 stopping.store(true, .Release)
                 networks.join_ok()
@@ -60,12 +60,12 @@ priv fn start(args: RunnerArgs)
 }
 
 /// Reads the arguments into one config for each network.
-pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<RunnerConfig> fails { BadArgs } {
+pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<core.runner.RunnerConfig> fails { BadArgs } {
     if args.server.len() == 0 { fail BadArgs { why: "say which network to serve with --server" } }
     if args.server.len() != args.device.len() { fail BadArgs { why: "each --server needs a --device" } }
     let drivers: Vec<core.harness.DriverSpec> = []
     for text in args.driver_override { drivers.push(parse_driver(text)?) }
-    let out: Vec<RunnerConfig> = []
+    let out: Vec<core.runner.RunnerConfig> = []
     for i in 0..args.server.len() {
         let invite = core.client.parse_invite(args.server[i], .None) catch {
             bad => fail BadArgs { why: "--server ${args.server[i]}: ${bad.describe()}" },
@@ -74,7 +74,7 @@ pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<RunnerConfig> fails {
         for other in out {
             if other.base_url == invite.base_url { fail BadArgs { why: "--server ${invite.base_url} is there twice" } }
         }
-        out.push(RunnerConfig {
+        out.push(core.runner.RunnerConfig {
             base_url: invite.base_url.clone(),
             device_id: core.domain.DeviceId.new(args.device[i].trim()),
             workdir: workdir.clone(),
