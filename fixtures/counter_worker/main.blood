@@ -1,9 +1,28 @@
 namespace fixtures.counter_worker
 
-/// With `stubborn` as its argument it doesn't end when it's asked to.
+/// As `stubborn` it doesn't end when it's asked to. As `hasty` or `vague` it gives one bad answer.
 pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError, core.plugins.PluginFault } {
+    let args = std.os.args()
+    if args.contains("hasty") { return answer_badly(true)? }
+    if args.contains("vague") { return answer_badly(false)? }
     provide { CounterServer } { core.plugin_server.serve()? }
-    if std.os.args().contains("stubborn") { std.sys.Clock.sleep(std.time.seconds(300)) }
+    if args.contains("stubborn") { std.sys.Clock.sleep(std.time.seconds(300)) }
+}
+
+/// Answers the first call before reading it, or without the tool's output.
+priv fn answer_badly(hasty: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut input)?
+    let manifest = std.json.encode((fixtures.counter.v1().manifest)())
+    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":$manifest}\n")?
+    let result = "{\"output_json\":\"{}\"}"
+    if !hasty {
+        let _ = std.sys.Stdio.read_in(mut input)?
+        std.sys.Stdio.eprintln("what was the question")
+        result = "null"
+    }
+    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$result}\n")?
+    std.sys.Clock.sleep(std.time.seconds(300))
 }
 
 priv layer CounterServer: core.plugin_server.ServerPlugin needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {

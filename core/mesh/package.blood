@@ -1,18 +1,8 @@
 /// Peer-to-peer QUIC between enrolled devices, over iroh.
-/// Run `native/build.sh` once per platform to produce the static library linked here.
 Package {
     name: "core.mesh"
     caps: []
+    deps: [Dep { name: "core.native", allow_ffi: true }]
     test_deps: [Dep { name: "verify", source: .Blood }]
-    ffi: Ffi {
-        symbols: ["ptc_iroh_*"]
-        links: [
-            Link { target: "linux", lib_dirs: ["lib/linux"], libs: ["ptc_iroh", "gcc_s", "m"] }
-            Link { target: "macos", lib_dirs: ["lib/macos"], libs: ["ptc_iroh", "objc", "iconv"], frameworks: ["CoreFoundation", "Foundation", "Security", "SystemConfiguration"] }
-            Link { target: "ios-arm64", lib_dirs: ["lib/ios"], libs: ["ptc_iroh", "objc", "iconv", "resolv"], frameworks: ["CoreFoundation", "Foundation", "Network", "Security", "SystemConfiguration"] }
-            Link { target: "ios-sim-arm64", lib_dirs: ["lib/ios-sim"], libs: ["ptc_iroh", "objc", "iconv", "resolv"], frameworks: ["CoreFoundation", "Foundation", "Network", "Security", "SystemConfiguration"] }
-            Link { target: "android", lib_dirs: ["lib/android"], libs: ["ptc_iroh"] }
-            Link { target: "windows", lib_dirs: ["lib/windows"], libs: ["ptc_iroh", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "iphlpapi", "crypt32", "secur32", "ncrypt"] }
-        ]
-    }
+    ffi: Ffi { symbols: ["one_mesh_*", "one_native_*"] }
 }

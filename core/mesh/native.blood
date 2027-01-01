@@ -1,36 +1,30 @@
 namespace core.mesh
 
-// Relay modes from `native/src/mesh.rs`.
+// Relay modes from `core/native/src/mesh/transport.rs`.
 priv const RELAY_PUBLIC: u8 = 0
 priv const RELAY_DIRECT: u8 = 1
 priv const RELAY_CUSTOM: u8 = 2
 
-// Codes from `native/src/error.rs`.
-priv const CODE_TIMEOUT: i32 = -2
-priv const CODE_CLOSED: i32 = -3
-priv const CODE_NOT_FOUND: i32 = -4
-priv const CODE_PROTOCOL: i32 = -5
-
-/// C ABI of `native/`. Provide it next to `Mesh.Live`.
+/// C ABI of `core/native/src/mesh.rs`. Provide it next to `Mesh.Live`.
 pub shareable extern service Iroh {
-    priv fn last_error_code() -> i32 = "ptc_iroh_last_error_code"
-    priv fn last_error(mut out: [u8]) -> i32 = "ptc_iroh_last_error"
-    priv fn start(secret_hex: [u8], relay_mode: u8, relay_url: [u8], alpn: [u8]) -> u64 = "ptc_iroh_start"
-    priv fn stop(ep: u64) = "ptc_iroh_stop"
-    priv fn endpoint_id(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_endpoint_id"
-    priv fn secret_hex(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_secret_hex"
-    priv fn addr_json(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_addr_json"
-    priv fn network_change(ep: u64) -> i32 = "ptc_iroh_network_change"
-    priv fn connect(ep: u64, addr_json: [u8], alpn: [u8], timeout_ms: u64) -> u64 = "ptc_iroh_connect"
-    priv fn accept(ep: u64, timeout_ms: u64) -> u64 = "ptc_iroh_accept"
-    priv fn conn_close(conn: u64) = "ptc_iroh_conn_close"
-    priv fn open_bi(conn: u64, timeout_ms: u64) -> u64 = "ptc_iroh_open_bi"
-    priv fn accept_bi(conn: u64, timeout_ms: u64) -> u64 = "ptc_iroh_accept_bi"
-    priv fn stream_write(stream: u64, data: [u8]) -> i32 = "ptc_iroh_stream_write"
-    priv fn stream_finish(stream: u64) -> i32 = "ptc_iroh_stream_finish"
-    priv fn stream_read(stream: u64, mut out: [u8], timeout_ms: u64) -> i32 = "ptc_iroh_stream_read"
-    priv fn stream_close(stream: u64) = "ptc_iroh_stream_close"
-    priv fn live_handles() -> u64 = "ptc_iroh_live_handles"
+    priv fn last_error_code() -> i32 = "one_native_last_error_code"
+    priv fn last_error(mut out: [u8]) -> i32 = "one_native_last_error"
+    priv fn start(secret_hex: [u8], relay_mode: u8, relay_url: [u8], alpn: [u8]) -> u64 = "one_mesh_start"
+    priv fn stop(ep: u64) = "one_mesh_stop"
+    priv fn endpoint_id(ep: u64, mut out: [u8]) -> i32 = "one_mesh_endpoint_id"
+    priv fn secret_hex(ep: u64, mut out: [u8]) -> i32 = "one_mesh_secret_hex"
+    priv fn addr_json(ep: u64, mut out: [u8]) -> i32 = "one_mesh_addr_json"
+    priv fn network_change(ep: u64) -> i32 = "one_mesh_network_change"
+    priv fn connect(ep: u64, addr_json: [u8], alpn: [u8], timeout_ms: u64) -> u64 = "one_mesh_connect"
+    priv fn accept(ep: u64, timeout_ms: u64) -> u64 = "one_mesh_accept"
+    priv fn conn_close(conn: u64) = "one_mesh_conn_close"
+    priv fn open_bi(conn: u64, timeout_ms: u64) -> u64 = "one_mesh_open_bi"
+    priv fn accept_bi(conn: u64, timeout_ms: u64) -> u64 = "one_mesh_accept_bi"
+    priv fn stream_write(stream: u64, data: [u8]) -> i32 = "one_mesh_stream_write"
+    priv fn stream_finish(stream: u64) -> i32 = "one_mesh_stream_finish"
+    priv fn stream_read(stream: u64, mut out: [u8], timeout_ms: u64) -> i32 = "one_mesh_stream_read"
+    priv fn stream_close(stream: u64) = "one_mesh_stream_close"
+    priv fn live_handles() -> u64 = "one_mesh_live_handles"
 }
 
 @derive(Copy)
@@ -57,10 +51,10 @@ priv fn read_text(ep: u64, field: TextField) -> str needs { Iroh } fails { MeshE
 
 priv fn last_error() -> MeshError needs { Iroh } {
     match Iroh.last_error_code() {
-        CODE_TIMEOUT => .Timeout,
-        CODE_NOT_FOUND => .NotFound,
-        CODE_CLOSED => .Closed { message: last_message() },
-        CODE_PROTOCOL => .Protocol { message: last_message() },
+        core.native.TIMEOUT => .Timeout,
+        core.native.NOT_FOUND => .NotFound,
+        core.native.CLOSED => .Closed { message: last_message() },
+        core.native.INVALID => .Protocol { message: last_message() },
         _ => .Native { message: last_message() },
     }
 }

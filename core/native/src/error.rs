@@ -1,15 +1,17 @@
 use std::cell::RefCell;
 
-/// Failure codes returned across the C ABI. Blood maps them in `wasm.blood`.
+/// Failure codes returned across the C ABI. Blood has them in `codes.blood`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Code {
     Native = -1,
-    NotFound = -2,
-    Invalid = -3,
-    Trapped = -4,
-    OutOfFuel = -5,
-    OutOfMemory = -6,
+    Timeout = -2,
+    Closed = -3,
+    NotFound = -4,
+    Invalid = -5,
+    Trapped = -6,
+    OutOfFuel = -7,
+    OutOfMemory = -8,
 }
 
 #[derive(Debug)]
@@ -30,6 +32,14 @@ impl Error {
 
     pub fn native(message: impl ToString) -> Self {
         Self::new(Code::Native, message)
+    }
+
+    pub fn timeout() -> Self {
+        Self::new(Code::Timeout, "timed out")
+    }
+
+    pub fn closed(message: impl ToString) -> Self {
+        Self::new(Code::Closed, message)
     }
 
     pub fn invalid(message: impl ToString) -> Self {

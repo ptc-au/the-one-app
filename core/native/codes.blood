@@ -1,0 +1,10 @@
+namespace core.native
+
+// The codes of `src/error.rs` that need an error of their own. Any other failure is -1.
+pub const TIMEOUT: i32 = -2
+pub const CLOSED: i32 = -3
+pub const NOT_FOUND: i32 = -4
+pub const INVALID: i32 = -5
+pub const TRAPPED: i32 = -6
+pub const OUT_OF_FUEL: i32 = -7
+pub const OUT_OF_MEMORY: i32 = -8

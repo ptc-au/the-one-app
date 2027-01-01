@@ -1,7 +1,8 @@
 use std::ptr::{null, null_mut};
 
 use super::*;
-use error::Code;
+use crate::abi::{one_native_last_error, one_native_last_error_code};
+use crate::error::Code;
 
 const PAGE: u64 = 65_536;
 
@@ -56,10 +57,10 @@ fn call(instance: u64, name: &str, input: &[u8], out: &mut [u8]) -> i64 {
 }
 
 fn last_error() -> String {
-    let len = unsafe { one_wasm_last_error(null_mut(), 0) };
+    let len = unsafe { one_native_last_error(null_mut(), 0) };
     let mut out = vec![0; len as usize];
     assert_eq!(
-        unsafe { one_wasm_last_error(out.as_mut_ptr(), out.len()) },
+        unsafe { one_native_last_error(out.as_mut_ptr(), out.len()) },
         len
     );
     String::from_utf8(out).unwrap()
@@ -108,7 +109,7 @@ fn limits_apply_from_the_start() {
 #[test]
 fn unusable_modules_are_refused() {
     assert_eq!(unsafe { one_wasm_engine_new(b"not wasm".as_ptr(), 8) }, 0);
-    assert_eq!(one_wasm_last_error_code(), Code::Invalid as i32);
+    assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
     assert_eq!(engine(r#"(module (import "env" "now" (func)))"#), 0);
     assert!(last_error().contains("env.now"));
     let empty = engine("(module)");
@@ -135,7 +136,7 @@ fn freed_handles_are_refused() {
     assert_eq!(call(guest, "echo", b"", &mut []), Code::NotFound as i64);
     one_wasm_engine_free(engine);
     assert_eq!(one_wasm_instance_new(engine, PAGE, 1), 0);
-    assert_eq!(one_wasm_last_error_code(), Code::NotFound as i32);
+    assert_eq!(one_native_last_error_code(), Code::NotFound as i32);
 }
 
 #[test]
@@ -146,16 +147,9 @@ fn bad_pointers_are_refused() {
     assert_eq!(unsafe { one_wasm_engine_new(byte.as_ptr(), usize::MAX) }, 0);
     assert_eq!(last_error(), "length is too large");
     assert_eq!(
-        unsafe { one_wasm_last_error(null_mut(), 1) },
+        unsafe { one_native_last_error(null_mut(), 1) },
         Code::Invalid as i32
     );
-}
-
-#[test]
-fn a_panic_becomes_an_error() {
-    assert_eq!(handle(|| panic!("boom")), 0);
-    assert_eq!(one_wasm_last_error_code(), Code::Native as i32);
-    assert_eq!(last_error(), "panic: boom");
 }
 
 #[test]

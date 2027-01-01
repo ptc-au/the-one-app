@@ -3,15 +3,16 @@ use std::time::Duration;
 
 use iroh::{EndpointAddr, TransportAddr};
 
+use super::*;
+use crate::abi::{one_native_last_error, one_native_last_error_code};
 use crate::error::Code;
-use crate::*;
 
-const ALPN: &[u8] = b"ptc-test/1";
+const ALPN: &[u8] = b"one-test/1";
 const WAIT_MS: u64 = 10_000;
 
 fn start(secret: &str, relay_mode: u8, relay: &str) -> u64 {
     unsafe {
-        ptc_iroh_start(
+        one_mesh_start(
             secret.as_ptr(),
             secret.len(),
             relay_mode,
@@ -29,7 +30,7 @@ fn start_direct() -> u64 {
 
 fn connect(ep: u64, addr: &str, alpn: &[u8], timeout_ms: u64) -> u64 {
     unsafe {
-        ptc_iroh_connect(
+        one_mesh_connect(
             ep,
             addr.as_ptr(),
             addr.len(),
@@ -41,11 +42,11 @@ fn connect(ep: u64, addr: &str, alpn: &[u8], timeout_ms: u64) -> u64 {
 }
 
 fn write(stream: u64, data: &[u8]) -> i32 {
-    unsafe { ptc_iroh_stream_write(stream, data.as_ptr(), data.len()) }
+    unsafe { one_mesh_stream_write(stream, data.as_ptr(), data.len()) }
 }
 
 fn read(stream: u64, out: &mut [u8], timeout_ms: u64) -> i32 {
-    unsafe { ptc_iroh_stream_read(stream, out.as_mut_ptr(), out.len(), timeout_ms) }
+    unsafe { one_mesh_stream_read(stream, out.as_mut_ptr(), out.len(), timeout_ms) }
 }
 
 fn read_to_end(stream: u64) -> Vec<u8> {
@@ -68,11 +69,11 @@ fn get_text(get: impl Fn(*mut u8, usize) -> i32) -> String {
 }
 
 fn last_error() -> String {
-    get_text(|ptr, cap| unsafe { ptc_iroh_last_error(ptr, cap) })
+    get_text(|ptr, cap| unsafe { one_native_last_error(ptr, cap) })
 }
 
 fn addr(ep: u64) -> String {
-    get_text(|ptr, cap| unsafe { ptc_iroh_addr_json(ep, ptr, cap) })
+    get_text(|ptr, cap| unsafe { one_mesh_addr_json(ep, ptr, cap) })
 }
 
 /// Two endpoints and both ends of one connection between them.
@@ -88,7 +89,7 @@ impl Pair {
         let (a, b) = (start_direct(), start_direct());
         let a_conn = connect(a, &addr(b), ALPN, WAIT_MS);
         assert_ne!(a_conn, 0, "{}", last_error());
-        let b_conn = ptc_iroh_accept(b, WAIT_MS);
+        let b_conn = one_mesh_accept(b, WAIT_MS);
         assert_ne!(b_conn, 0, "{}", last_error());
         Self {
             a,
@@ -99,9 +100,9 @@ impl Pair {
     }
 
     fn streams(&self) -> (u64, u64) {
-        let a = ptc_iroh_open_bi(self.a_conn, WAIT_MS);
+        let a = one_mesh_open_bi(self.a_conn, WAIT_MS);
         assert_eq!(write(a, b"!"), 0);
-        let b = ptc_iroh_accept_bi(self.b_conn, WAIT_MS);
+        let b = one_mesh_accept_bi(self.b_conn, WAIT_MS);
         assert_ne!(b, 0, "{}", last_error());
         assert_eq!(read(b, &mut [0], WAIT_MS), 1);
         (a, b)
@@ -110,26 +111,26 @@ impl Pair {
 
 impl Drop for Pair {
     fn drop(&mut self) {
-        ptc_iroh_stop(self.a);
-        ptc_iroh_stop(self.b);
+        one_mesh_stop(self.a);
+        one_mesh_stop(self.b);
     }
 }
 
 #[test]
 fn a_secret_key_keeps_its_endpoint_id_across_restarts() {
     let first = start_direct();
-    let id = get_text(|ptr, cap| unsafe { ptc_iroh_endpoint_id(first, ptr, cap) });
-    let secret = get_text(|ptr, cap| unsafe { ptc_iroh_secret_hex(first, ptr, cap) });
+    let id = get_text(|ptr, cap| unsafe { one_mesh_endpoint_id(first, ptr, cap) });
+    let secret = get_text(|ptr, cap| unsafe { one_mesh_secret_hex(first, ptr, cap) });
     assert_eq!(secret.len(), 64);
-    ptc_iroh_stop(first);
+    one_mesh_stop(first);
 
     let second = start(&secret, 1, "");
     assert_ne!(second, first);
     assert_eq!(
-        get_text(|ptr, cap| unsafe { ptc_iroh_endpoint_id(second, ptr, cap) }),
+        get_text(|ptr, cap| unsafe { one_mesh_endpoint_id(second, ptr, cap) }),
         id
     );
-    ptc_iroh_stop(second);
+    one_mesh_stop(second);
 }
 
 #[test]
@@ -141,10 +142,10 @@ fn both_directions_carry_more_than_one_receive_window() {
         let echo = scope.spawn(|| {
             let data = read_to_end(b);
             assert_eq!(write(b, &data), 0);
-            assert_eq!(ptc_iroh_stream_finish(b), 0);
+            assert_eq!(one_mesh_stream_finish(b), 0);
         });
         assert_eq!(write(a, &sent), 0);
-        assert_eq!(ptc_iroh_stream_finish(a), 0);
+        assert_eq!(one_mesh_stream_finish(a), 0);
         assert!(read_to_end(a) == sent);
         echo.join().unwrap();
     });
@@ -154,7 +155,7 @@ fn both_directions_carry_more_than_one_receive_window() {
 fn traffic_continues_after_a_network_change() {
     let pair = Pair::new();
     let (a, b) = pair.streams();
-    assert_eq!(ptc_iroh_network_change(pair.a), 0);
+    assert_eq!(one_mesh_network_change(pair.a), 0);
     assert_eq!(write(a, b"after"), 0);
     assert_eq!(read(b, &mut [0; 8], WAIT_MS), 5);
 }
@@ -220,22 +221,22 @@ fn endpoints_on_different_relays_work_side_by_side() {
             scope.spawn(move || {
                 let a_conn = connect(a, &to_json(addr), ALPN, WAIT_MS);
                 assert_ne!(a_conn, 0, "{}", last_error());
-                let b_conn = ptc_iroh_accept(b, WAIT_MS);
+                let b_conn = one_mesh_accept(b, WAIT_MS);
                 let sent = vec![i as u8 + 1; 100_000];
-                let a_stream = ptc_iroh_open_bi(a_conn, WAIT_MS);
+                let a_stream = one_mesh_open_bi(a_conn, WAIT_MS);
                 assert_eq!(write(a_stream, &sent), 0);
-                assert_eq!(ptc_iroh_stream_finish(a_stream), 0);
-                let b_stream = ptc_iroh_accept_bi(b_conn, WAIT_MS);
+                assert_eq!(one_mesh_stream_finish(a_stream), 0);
+                let b_stream = one_mesh_accept_bi(b_conn, WAIT_MS);
                 assert!(read_to_end(b_stream) == sent);
                 assert_eq!(write(b_stream, &sent), 0);
-                assert_eq!(ptc_iroh_stream_finish(b_stream), 0);
+                assert_eq!(one_mesh_stream_finish(b_stream), 0);
                 assert!(read_to_end(a_stream) == sent);
             });
         }
     });
     for (a, b) in pairs {
-        ptc_iroh_stop(a);
-        ptc_iroh_stop(b);
+        one_mesh_stop(a);
+        one_mesh_stop(b);
     }
 }
 
@@ -245,19 +246,19 @@ fn streams_on_one_connection_run_in_parallel() {
     thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                let stream = ptc_iroh_accept_bi(pair.b_conn, WAIT_MS);
+                let stream = one_mesh_accept_bi(pair.b_conn, WAIT_MS);
                 let data = read_to_end(stream);
                 assert_eq!(write(stream, &data), 0);
-                assert_eq!(ptc_iroh_stream_finish(stream), 0);
+                assert_eq!(one_mesh_stream_finish(stream), 0);
             });
         }
         for i in 0..8 {
             let conn = pair.a_conn;
             scope.spawn(move || {
-                let stream = ptc_iroh_open_bi(conn, WAIT_MS);
+                let stream = one_mesh_open_bi(conn, WAIT_MS);
                 let sent = vec![i; 200_000];
                 assert_eq!(write(stream, &sent), 0);
-                assert_eq!(ptc_iroh_stream_finish(stream), 0);
+                assert_eq!(one_mesh_stream_finish(stream), 0);
                 assert!(read_to_end(stream) == sent);
             });
         }
@@ -268,10 +269,10 @@ fn streams_on_one_connection_run_in_parallel() {
 fn opening_past_the_stream_limit_times_out() {
     let pair = Pair::new();
     let opened = (0..1000)
-        .take_while(|_| ptc_iroh_open_bi(pair.a_conn, 50) != 0)
+        .take_while(|_| one_mesh_open_bi(pair.a_conn, 50) != 0)
         .count();
     assert!((1..1000).contains(&opened));
-    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
+    assert_eq!(one_native_last_error_code(), Code::Timeout as i32);
 }
 
 #[test]
@@ -284,54 +285,54 @@ fn peers_past_the_accept_backlog_wait_and_stop_lets_them_go() {
         assert_ne!(connect(a, &b_addr, ALPN, WAIT_MS), 0, "{}", last_error());
     }
     assert_eq!(connect(a, &b_addr, ALPN, 200), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
-    assert_ne!(ptc_iroh_accept(b, WAIT_MS), 0);
+    assert_eq!(one_native_last_error_code(), Code::Timeout as i32);
+    assert_ne!(one_mesh_accept(b, WAIT_MS), 0);
     assert_ne!(connect(a, &b_addr, ALPN, WAIT_MS), 0, "{}", last_error());
 
-    ptc_iroh_stop(b);
-    assert_eq!(ptc_iroh_accept_bi(first, WAIT_MS), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Closed as i32);
-    ptc_iroh_stop(a);
+    one_mesh_stop(b);
+    assert_eq!(one_mesh_accept_bi(first, WAIT_MS), 0);
+    assert_eq!(one_native_last_error_code(), Code::Closed as i32);
+    one_mesh_stop(a);
 }
 
 #[test]
 fn stopping_an_endpoint_wakes_its_accept() {
     let ep = start_direct();
     thread::scope(|scope| {
-        let accept = scope.spawn(|| (ptc_iroh_accept(ep, WAIT_MS), ptc_iroh_last_error_code()));
+        let accept = scope.spawn(|| (one_mesh_accept(ep, WAIT_MS), one_native_last_error_code()));
         thread::sleep(Duration::from_millis(50));
-        ptc_iroh_stop(ep);
+        one_mesh_stop(ep);
         assert_eq!(accept.join().unwrap(), (0, Code::Closed as i32));
     });
 }
 
 #[test]
-fn null_and_oversized_buffers_are_protocol_errors() {
+fn null_and_oversized_buffers_are_refused() {
     let pair = Pair::new();
     let (a, _) = pair.streams();
-    let protocol = Code::Protocol as i32;
+    let invalid = Code::Invalid as i32;
     let (null, null_mut) = (std::ptr::null(), std::ptr::null_mut());
     let mut byte = 0u8;
     unsafe {
-        assert_eq!(ptc_iroh_stream_write(a, null, 1), protocol);
-        assert_eq!(ptc_iroh_stream_write(a, &byte, usize::MAX), protocol);
-        assert_eq!(ptc_iroh_stream_write(a, null, 0), 0);
-        assert_eq!(ptc_iroh_stream_read(a, null_mut, 1, 0), protocol);
-        assert_eq!(ptc_iroh_stream_read(a, &mut byte, usize::MAX, 0), protocol);
-        assert_eq!(ptc_iroh_endpoint_id(pair.a, null_mut, 64), protocol);
-        assert_eq!(ptc_iroh_endpoint_id(pair.a, null_mut, 0), 64);
-        assert_eq!(ptc_iroh_start(null, 64, 1, null, 0, null, 0), 0);
-        assert_eq!(ptc_iroh_last_error_code(), protocol);
+        assert_eq!(one_mesh_stream_write(a, null, 1), invalid);
+        assert_eq!(one_mesh_stream_write(a, &byte, usize::MAX), invalid);
+        assert_eq!(one_mesh_stream_write(a, null, 0), 0);
+        assert_eq!(one_mesh_stream_read(a, null_mut, 1, 0), invalid);
+        assert_eq!(one_mesh_stream_read(a, &mut byte, usize::MAX, 0), invalid);
+        assert_eq!(one_mesh_endpoint_id(pair.a, null_mut, 64), invalid);
+        assert_eq!(one_mesh_endpoint_id(pair.a, null_mut, 0), 64);
+        assert_eq!(one_mesh_start(null, 64, 1, null, 0, null, 0), 0);
+        assert_eq!(one_native_last_error_code(), invalid);
     }
 }
 
 #[test]
 fn a_timed_out_wait_loses_nothing() {
     let pair = Pair::new();
-    assert_eq!(ptc_iroh_accept(pair.b, 20), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
-    assert_eq!(ptc_iroh_accept_bi(pair.b_conn, 20), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
+    assert_eq!(one_mesh_accept(pair.b, 20), 0);
+    assert_eq!(one_native_last_error_code(), Code::Timeout as i32);
+    assert_eq!(one_mesh_accept_bi(pair.b_conn, 20), 0);
+    assert_eq!(one_native_last_error_code(), Code::Timeout as i32);
 
     let (a, b) = pair.streams();
     let mut out = [0; 8];
@@ -348,7 +349,7 @@ fn closing_a_stream_wakes_its_reader() {
     thread::scope(|scope| {
         let reader = scope.spawn(|| read(b, &mut [0; 8], WAIT_MS));
         thread::sleep(Duration::from_millis(50));
-        ptc_iroh_stream_close(b);
+        one_mesh_stream_close(b);
         assert_eq!(reader.join().unwrap(), Code::Closed as i32);
     });
 }
@@ -358,7 +359,7 @@ fn closing_a_stream_ends_it_cleanly_only_when_it_was_finished() {
     let pair = Pair::new();
     let (a, b) = pair.streams();
     assert_eq!(write(a, b"part"), 0);
-    ptc_iroh_stream_close(a);
+    one_mesh_stream_close(a);
     let mut out = [0; 8];
     let mut status = read(b, &mut out, WAIT_MS);
     if status > 0 {
@@ -368,8 +369,8 @@ fn closing_a_stream_ends_it_cleanly_only_when_it_was_finished() {
 
     let (a, b) = pair.streams();
     assert_eq!(write(a, b"whole"), 0);
-    assert_eq!(ptc_iroh_stream_finish(a), 0);
-    ptc_iroh_stream_close(a);
+    assert_eq!(one_mesh_stream_finish(a), 0);
+    one_mesh_stream_close(a);
     assert_eq!(read_to_end(b), b"whole");
 }
 
@@ -377,16 +378,16 @@ fn closing_a_stream_ends_it_cleanly_only_when_it_was_finished() {
 fn stopping_an_endpoint_releases_its_connections_and_tells_peers() {
     let pair = Pair::new();
     let (a, b) = pair.streams();
-    ptc_iroh_stop(pair.a);
+    one_mesh_stop(pair.a);
     for status in [
         write(a, b"x"),
-        ptc_iroh_network_change(pair.a),
+        one_mesh_network_change(pair.a),
         read(a, &mut [0; 8], 0),
     ] {
         assert_eq!(status, Code::NotFound as i32);
     }
-    assert_eq!(ptc_iroh_open_bi(pair.a_conn, 0), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::NotFound as i32);
+    assert_eq!(one_mesh_open_bi(pair.a_conn, 0), 0);
+    assert_eq!(one_native_last_error_code(), Code::NotFound as i32);
     assert_eq!(read(b, &mut [0; 8], WAIT_MS), Code::Closed as i32);
 }
 
@@ -394,37 +395,37 @@ fn stopping_an_endpoint_releases_its_connections_and_tells_peers() {
 fn a_peer_with_another_alpn_is_refused_and_the_next_one_gets_in() {
     let (a, b) = (start_direct(), start_direct());
     assert_eq!(connect(a, &addr(b), b"other/1", WAIT_MS), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Native as i32);
+    assert_eq!(one_native_last_error_code(), Code::Native as i32);
     assert_ne!(connect(a, &addr(b), ALPN, WAIT_MS), 0);
-    assert_ne!(ptc_iroh_accept(b, WAIT_MS), 0);
-    ptc_iroh_stop(a);
-    ptc_iroh_stop(b);
+    assert_ne!(one_mesh_accept(b, WAIT_MS), 0);
+    one_mesh_stop(a);
+    one_mesh_stop(b);
 }
 
 #[test]
-fn bad_input_is_a_protocol_error() {
+fn bad_input_is_refused() {
     assert_eq!(start("not hex", 1, ""), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
+    assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
     for (mode, url) in [(2, ""), (2, "none"), (2, "not a url"), (3, "")] {
         assert_eq!(start("", mode, url), 0);
-        assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
+        assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
     }
 
     let ep = start_direct();
     assert_eq!(connect(ep, "{}", ALPN, WAIT_MS), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
+    assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
     assert!(last_error().starts_with("bad endpoint address"));
-    ptc_iroh_stop(ep);
+    one_mesh_stop(ep);
 }
 
 #[test]
 fn handles_that_were_never_issued_are_not_found() {
     for bad in [0, u64::MAX] {
-        assert_eq!(ptc_iroh_network_change(bad), Code::NotFound as i32);
+        assert_eq!(one_mesh_network_change(bad), Code::NotFound as i32);
         assert_eq!(write(bad, b"x"), Code::NotFound as i32);
-        ptc_iroh_stream_close(bad);
-        ptc_iroh_conn_close(bad);
-        ptc_iroh_stop(bad);
+        one_mesh_stream_close(bad);
+        one_mesh_conn_close(bad);
+        one_mesh_stop(bad);
     }
 }
 
@@ -433,11 +434,11 @@ fn a_short_buffer_gets_the_length_and_no_bytes() {
     let ep = start_direct();
     let mut out = [7; 8];
     assert_eq!(
-        unsafe { ptc_iroh_endpoint_id(ep, out.as_mut_ptr(), out.len()) },
+        unsafe { one_mesh_endpoint_id(ep, out.as_mut_ptr(), out.len()) },
         64
     );
     assert_eq!(out, [7; 8]);
-    ptc_iroh_stop(ep);
+    one_mesh_stop(ep);
 }
 
 #[test]

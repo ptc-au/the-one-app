@@ -85,10 +85,21 @@ pub fn call(image: u64, input: &[u8], out: &mut [u8]) -> Result<u64> {
     if let Some(runtime) = image.runtime
         && unsafe { (runtime.trapped)() } != 0
     {
-        let message = unsafe { CStr::from_ptr((runtime.trap_message)()) };
-        return Err(Error::new(Code::Trapped, message.to_string_lossy()));
+        let message = unsafe { trap_text((runtime.trap_message)()) };
+        return Err(Error::new(Code::Trapped, message));
     }
     Ok(len)
+}
+
+/// # Safety
+/// `message` must be a C string, unless it is null.
+unsafe fn trap_text(message: *const c_char) -> String {
+    if message.is_null() {
+        return "trapped".into();
+    }
+    unsafe { CStr::from_ptr(message) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn close(image: u64) {
@@ -102,4 +113,10 @@ pub fn close(image: u64) {
 
 pub fn live_handles() -> usize {
     IMAGES.len()
+}
+
+#[test]
+fn a_trap_without_a_message_is_still_a_trap() {
+    assert_eq!(unsafe { trap_text(std::ptr::null()) }, "trapped");
+    assert_eq!(unsafe { trap_text(c"overflow".as_ptr()) }, "overflow");
 }

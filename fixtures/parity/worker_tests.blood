@@ -118,6 +118,47 @@ test "a server worker has to be the right program, and ends when it's told to" {
     }
 }
 
+test "an answer that came too early or has no output ends the server worker" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let program = build(dir.path(), "fixtures.counter_worker.main", .Program)?
+
+        // The worker doesn't read this, and a pipe doesn't hold it all.
+        let note = "x".repeat(1_000_000)
+        let long = std.json.encode(fixtures.counter.CounterState { count: 1, note })
+        let hasty_config = config(program)
+        hasty_config.command.args = ["hasty"]
+        let hasty = core.plugin_worker.PluginWorker.start(move hasty_config)?
+        defer { let _ = hasty.stop() }
+        assert (try hasty.tool_call("add", long)) == .Err(.BadReply { message: "the worker answered before it had the whole request", stderr: "" })
+        assert hasty.pid() == .None
+
+        let vague_config = config(program)
+        vague_config.command.args = ["vague"]
+        let vague = core.plugin_worker.PluginWorker.start(move vague_config)?
+        defer { let _ = vague.stop() }
+        let .Err(.BadReply { stderr, .. }) = try add(mut vague, 1) else { assert false; return }
+        assert stderr == "what was the question\n"
+        assert vague.pid() == .None
+    }
+}
+
+test "a server worker with no time to answer times out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let program = build(dir.path(), "fixtures.counter_worker.main", .Program)?
+        for timeout in [std.time.seconds(0), std.time.seconds(-1)] {
+            let hurried = config(program)
+            hurried.call_timeout = timeout
+            let worker = core.plugin_worker.PluginWorker.start(move hurried)?
+            defer { let _ = worker.stop() }
+            assert (try add(mut worker, 1)) == .Err(.TimedOut { stderr: "" })
+        }
+    }
+}
+
 priv fn start_error(move config: core.plugin_worker.WorkerConfig) -> Option<core.plugin_worker.WorkerError>
     needs { std.sys.Process, std.sys.Clock }
 {

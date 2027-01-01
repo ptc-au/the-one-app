@@ -59,7 +59,7 @@ pub fn start(secret_hex: &str, relay_mode: u8, relay_url: &str, alpn: &[u8]) -> 
         "" => SecretKey::generate(),
         hex => hex
             .parse()
-            .map_err(|e| Error::protocol(format!("bad secret key: {e}")))?,
+            .map_err(|e| Error::invalid(format!("bad secret key: {e}")))?,
     };
     // The N0 preset adds the public relays and DNS lookup by endpoint ID. Otherwise peers are
     // reachable only through the addresses in their `EndpointAddr`.
@@ -69,10 +69,10 @@ pub fn start(secret_hex: &str, relay_mode: u8, relay_url: &str, alpn: &[u8]) -> 
         RELAY_CUSTOM => {
             let relay: RelayUrl = relay_url
                 .parse()
-                .map_err(|e| Error::protocol(format!("bad relay URL: {e}")))?;
+                .map_err(|e| Error::invalid(format!("bad relay URL: {e}")))?;
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([relay]))
         }
-        mode => return Err(Error::protocol(format!("unknown relay mode {mode}"))),
+        mode => return Err(Error::invalid(format!("unknown relay mode {mode}"))),
     };
     RUNTIME.block_on(async {
         let endpoint = builder
@@ -138,7 +138,7 @@ pub fn network_change(ep: u64) -> Result<()> {
 pub fn connect(ep: u64, addr_json: &str, alpn: &[u8], timeout_ms: u64) -> Result<u64> {
     let entry = ENDPOINTS.get(ep)?;
     let addr: EndpointAddr = serde_json::from_str(addr_json)
-        .map_err(|e| Error::protocol(format!("bad endpoint address: {e}")))?;
+        .map_err(|e| Error::invalid(format!("bad endpoint address: {e}")))?;
     let connection = RUNTIME.block_on(with_timeout(timeout_ms, async {
         entry
             .endpoint
@@ -254,7 +254,7 @@ pub fn stream_finish(stream: u64) -> Result<()> {
 /// Returns 0 at the end of the stream.
 pub fn stream_read(stream: u64, out: &mut [u8], timeout_ms: u64) -> Result<usize> {
     if out.is_empty() {
-        return Err(Error::protocol("read into an empty buffer"));
+        return Err(Error::invalid("read into an empty buffer"));
     }
     let entry = STREAMS.get(stream)?;
     entry.run(with_timeout(timeout_ms, async {

@@ -1,19 +1,13 @@
 namespace core.plugin_host
 
-// Codes from `native/src/error.rs`.
-priv const CODE_INVALID: i32 = -3
-priv const CODE_TRAPPED: i32 = -4
-priv const CODE_OUT_OF_FUEL: i32 = -5
-priv const CODE_OUT_OF_MEMORY: i32 = -6
-
 /// Room for the first answer of each call. A plugin with a longer one is asked again.
 priv const FIRST_REPLY_BYTES: u64 = 16_384
 priv const MAX_REPLY_BYTES: u64 = 16_777_216
 
-/// C ABI of `native/`. An app provides it once, whatever number of networks it's on.
+/// C ABI of `core/native/src/plugin.rs`. An app provides it once, whatever number of networks it's on.
 pub shareable extern service PluginNative {
-    priv fn last_error_code() -> i32 = "one_wasm_last_error_code"
-    priv fn last_error(mut out: [u8]) -> i32 = "one_wasm_last_error"
+    priv fn last_error_code() -> i32 = "one_native_last_error_code"
+    priv fn last_error(mut out: [u8]) -> i32 = "one_native_last_error"
     priv fn engine_new(wasm: [u8]) -> u64 = "one_wasm_engine_new"
     priv fn engine_free(engine: u64) = "one_wasm_engine_free"
     priv fn instance_new(engine: u64, max_memory: u64, fuel: u64) -> u64 = "one_wasm_instance_new"
@@ -119,10 +113,10 @@ priv fn check_handle(raw: u64) -> u64 needs { PluginNative } fails { PluginError
 
 priv fn last_error() -> PluginError needs { PluginNative } {
     match PluginNative.last_error_code() {
-        CODE_OUT_OF_FUEL => .OutOfFuel,
-        CODE_OUT_OF_MEMORY => .OutOfMemory,
-        CODE_TRAPPED => .Crashed { message: last_message() },
-        CODE_INVALID => .Unusable { message: last_message() },
+        core.native.OUT_OF_FUEL => .OutOfFuel,
+        core.native.OUT_OF_MEMORY => .OutOfMemory,
+        core.native.TRAPPED => .Crashed { message: last_message() },
+        core.native.INVALID => .Unusable { message: last_message() },
         _ => .Native { message: last_message() },
     }
 }

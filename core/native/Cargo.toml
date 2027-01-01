@@ -1,5 +1,5 @@
 [package]
-name = "one_wasm"
+name = "one_native"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -8,11 +8,17 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+data-encoding = "2"
+iroh = "1.7"
 libloading = "0.9"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
 # An interpreter, since iOS allows no JIT. Blood's own WebAssembly uses SIMD.
 wasmi = { version = "2.0", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
 
 [dev-dependencies]
+iroh-relay = { version = "1.7", features = ["server"] }
 wat = "1"
 
 [profile.release]
@@ -20,4 +26,6 @@ wat = "1"
 opt-level = 3
 lto = true
 codegen-units = 1
+# `abi::guard` turns a panic into an error, which it can't do when a panic ends the app.
+panic = "unwind"
 strip = "debuginfo"

@@ -20,7 +20,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { core.plugin_host.PluginE
         }
         assert core.plugin_host.live_handles() == 0
     }
-    // An app links the mesh's native library too, and both have to work in one program.
+    // An app runs the mesh and its plugins in one program, from one native library.
     provide { core.mesh.Iroh, core.mesh.Mesh.Live } {
         let endpoint = core.mesh.Mesh.start(core.mesh.EndpointConfig { alpn: "parity", secret_hex: .None, relay: .Direct })?
         core.mesh.Mesh.stop(move endpoint)

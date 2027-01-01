@@ -75,7 +75,7 @@ pub fn PluginWorker.tool_call(mut worker: PluginWorker, name: str, input_json: s
     let call = core.plugins.ToolCall { name: name.clone(), input_json: input_json.clone() }
     let response = worker.call(core.plugins.WORKER_TOOL_CALL, std.json.encode(call))?
     let output = response.decode_result<core.plugins.ToolOutput>() catch {
-        jsonrpc.Error { message, .. } => fail .BadReply { message, stderr: "" },
+        jsonrpc.Error { message, .. } => fail worker.discard(message),
     }
     output.output_json
 }
@@ -104,6 +104,14 @@ pub fn PluginWorker.stop(move worker: PluginWorker) -> Option<std.sys.Exit> need
     let exit = wait_exit(mut io, config.stop_timeout)
     io.abort()
     exit
+}
+
+/// Kills a worker whose answer makes no sense.
+priv fn PluginWorker.discard(mut worker: PluginWorker, message: str) -> WorkerError needs { std.sys.Process } {
+    match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) {
+        .Some(process) => process.end(.BadReply { message: message.clone() }),
+        .None => .BadReply { message: message.clone(), stderr: "" },
+    }
 }
 
 priv fn PluginWorker.call(mut worker: PluginWorker, method: str, move params_json: str) -> jsonrpc.Response

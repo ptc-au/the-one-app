@@ -1,7 +1,7 @@
 namespace core.plugin_worker
 
 /// Why a process is of no more use.
-priv enum Ending {
+enum Ending {
     Closed,
     TimedOut,
     BadReply { message: str },
@@ -73,10 +73,15 @@ priv fn WorkerProcess.ask(mut process: WorkerProcess, request: jsonrpc.Request, 
 priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], timeout: std.time.Duration)
     -> std.bytes.Bytes needs { std.sys.Clock } fails { Ending }
 {
+    if timeout.ns <= 0 { fail .TimedOut }
     let deadline = std.sys.Clock.now() + timeout.ns.to_u64()
     let sent: u64 = 0
     loop {
-        if process.reader.take() is .Some(line) { return line }
+        if process.reader.take() is .Some(line) {
+            // The rest of the request would run into the next one.
+            if sent < message.len() { fail .BadReply { message: "the worker answered before it had the whole request" } }
+            return line
+        }
         if process.reader.bytes.len() > MAX_ANSWER_BYTES { fail .BadReply { message: "the answer is too long" } }
         let now = std.sys.Clock.now()
         if now >= deadline { fail .TimedOut }
@@ -125,7 +130,7 @@ fn WorkerProcess.kill(move process: WorkerProcess) needs { std.sys.Process } {
 }
 
 /// Ends the process and everything it started, and says what happened.
-priv fn WorkerProcess.end(move process: WorkerProcess, ending: Ending) -> WorkerError needs { std.sys.Process } {
+fn WorkerProcess.end(move process: WorkerProcess, ending: Ending) -> WorkerError needs { std.sys.Process } {
     let exit: Option<std.sys.Exit> = match ending {
         .Closed => wait_exit(mut process.io, EXIT_WAIT),
         _ => .None,
