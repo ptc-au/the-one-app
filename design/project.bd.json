@@ -5,24 +5,21 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 4749,
-  "next_local_id": 2827,
+  "next_seq": 7475,
+  "next_local_id": 3150,
   "color_space": "srgb",
   "pages": [
-    {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
-    {"id":"n_1:2","name":"iPhone","order_key":"a0Q0v","file":"pages/02-iphone.jsonl"},
-    {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"},
-    {"id":"n_1:863","name":"Devices","order_key":"a0Q0x","file":"pages/04-devices.jsonl"},
-    {"id":"n_1:1067","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"},
-    {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
-    {"id":"n_1:1485","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"},
-    {"id":"n_1:2968","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"},
-    {"id":"n_f3cbeb6963928b5e:4092","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"},
-    {"id":"n_f3cbeb6963928b5e:4579","name":"Icons","order_key":"a0Q13","file":"pages/10-icons.jsonl"}
+    {"id":"n_1:3","name":"Foundations","order_key":"a0Q0w","file":"pages/01-foundations.jsonl"},
+    {"id":"n_1:4814","name":"Components","order_key":"a0Q14","file":"pages/02-components.jsonl"},
+    {"id":"n_1:5321","name":"Workspaces","order_key":"a0Q15","file":"pages/03-workspaces.jsonl"},
+    {"id":"n_1:5759","name":"Sessions","order_key":"a0Q16","file":"pages/04-sessions.jsonl"},
+    {"id":"n_1:6612","name":"Sharing","order_key":"a0Q17","file":"pages/05-sharing.jsonl"},
+    {"id":"n_1:6921","name":"Join & devices","order_key":"a0Q18","file":"pages/06-join-devices.jsonl"},
+    {"id":"n_1:7106","name":"Drafts","order_key":"a0Q19","file":"pages/07-drafts.jsonl"}
   ],
   "active_modes": [],
   "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798774543952
+  "updated_ms": 1798777040642
 }
