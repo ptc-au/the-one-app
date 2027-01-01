@@ -10,6 +10,7 @@ priv struct MemoryEndpoint {
 priv struct MemoryConnection {
     endpoint: u64,
     peer: u64,
+    peer_id: str,
     incoming: std.VecDeque<u64>,
 }
 
@@ -78,7 +79,7 @@ priv fn MemoryNet.stop(mut net: MemoryNet, ep: u64) {
 }
 
 priv fn MemoryNet.connect(mut net: MemoryNet, ep: u64, addr: str, alpn: str) -> u64 fails { MeshError } {
-    let _ = net.endpoint(ep)?
+    let near_id = net.endpoint(ep)?.id.clone()
     let target = 0u64
     for key in net.endpoints.keys_view() {
         if net.endpoints.get_view(key) is .Some(e) && e.id == addr { target = key }
@@ -88,8 +89,8 @@ priv fn MemoryNet.connect(mut net: MemoryNet, ep: u64, addr: str, alpn: str) -> 
 
     let near = net.next_key()
     let far = net.next_key()
-    net.connections.insert(near, MemoryConnection { endpoint: ep, peer: far, incoming: std.VecDeque.new() })
-    net.connections.insert(far, MemoryConnection { endpoint: target, peer: near, incoming: std.VecDeque.new() })
+    net.connections.insert(near, MemoryConnection { endpoint: ep, peer: far, peer_id: addr.clone(), incoming: std.VecDeque.new() })
+    net.connections.insert(far, MemoryConnection { endpoint: target, peer: near, peer_id: near_id, incoming: std.VecDeque.new() })
     let _ = net.endpoints.modify(target) { mut e => e.incoming.push_back(far) }
     near
 }
@@ -219,6 +220,10 @@ pub layer Mesh.Memory: Mesh {
         Connection { raw: net.with { mut n => n.accept(ep.raw)? } }
     }
 
+    fn peer_endpoint_id(conn: Connection) -> str fails { MeshError } {
+        net.with { mut n => (n.connections.get_view(conn.raw) ?? fail MeshError.NotFound).peer_id.clone() }
+    }
+
     fn close_connection(move conn: Connection) {
         let Connection { raw } = move conn
         net.with { mut n => n.close_connection(raw) }
@@ -232,7 +237,7 @@ pub layer Mesh.Memory: Mesh {
         BiStream { raw: net.with { mut n => n.accept_bi(conn.raw)? } }
     }
 
-    fn write(stream: BiStream, data: [u8]) fails { MeshError } {
+    fn write(stream: BiStream, data: [u8], _timeout_ms: u64) fails { MeshError } {
         net.with { mut n => n.write(stream.raw, data)? }
     }
 

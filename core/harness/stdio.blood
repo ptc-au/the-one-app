@@ -1,0 +1,102 @@
+namespace core.harness
+
+priv const WRITE_POLL_NS: u64 = 5_000_000
+
+/// Writes one line to an agent that may be slow to read it, and returns whether the agent got all of it. Once the turn
+/// is cancelled it keeps trying for `patience_ns`. An agent that closed its input says why on its way out, so the
+/// caller reads on to find out.
+priv fn write_line(
+    mut child: std.sys.IoChild,
+    line: str,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+    patience_ns: u64,
+    should_cancel: || -> bool,
+) -> bool fails { HarnessError } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(line)
+    buf.push_byte(10u8)
+    let done = 0u64
+    let give_up_at: Option<u64> = .None
+    while done < buf.len() {
+        if give_up_at.is_none() && should_cancel() { give_up_at = .Some(std.perf.now_ns() + patience_ns) }
+        if give_up_at is .Some(at) && std.perf.now_ns() >= at { return false }
+        match try child.write_some(buf.view_of()[done..buf.len()]) {
+            .Ok(n) => { done += n },
+            .Err(std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. }) => return true,
+            .Err(std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. }) => keep_reading(mut child, mut pending, mut stderr_buf)?,
+            .Err(e) => fail HarnessError.Process("write stdin: $e"),
+        }
+    }
+    true
+}
+
+/// Takes in what the agent says while its input is full. It may be waiting for that before it reads on.
+priv fn keep_reading(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+) fails { HarnessError } {
+    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
+    let n = child.read_stdout_within(mut pending, WRITE_POLL_NS) catch {
+        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => return,
+        e => fail HarnessError.Process("read stdout: $e"),
+    }
+    if n == 0u64 {
+        // A closed output answers at once, so this is what keeps the loop from spinning.
+        let _ = child.wait_within(WRITE_POLL_NS) catch { e => fail HarnessError.Process("wait for the agent: $e") }
+    }
+}
+
+priv fn has_exited(mut child: std.sys.IoChild) -> bool {
+    (try child.try_wait()) is .Ok(.Some(_))
+}
+
+priv fn drain_stderr_bounded(
+    mut child: std.sys.IoChild,
+    mut stderr_buf: std.bytes.Bytes,
+    max_reads: u64,
+) {
+    for _ in 0..max_reads {
+        match try child.read_stderr_within(mut stderr_buf, 1_000_000u64) {
+            .Ok(0) => break,
+            .Ok(_) => {},
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn exit_to_code(ex: std.sys.Exit) -> i32 {
+    match ex {
+        std.sys.Exit.Code { code } => code.to_i32(),
+        std.sys.Exit.Signal { number } => -(number.to_i32()),
+        std.sys.Exit.Unknown => -1i32,
+    }
+}
+
+/// The next whole line. One that isn't UTF-8 is skipped, like one that isn't JSON.
+priv fn pop_pending_line(mut pending: std.bytes.Bytes) -> Option<str> {
+    while std.bytes.find_byte_opt(pending.view_of(), 10u8) is .Some(end) {
+        let line = try std.bytes.to_str(pending.view_of()[0..end])
+        pending.consume(end + 1)
+        if line is .Ok(text) { return .Some(text) }
+    }
+    .None
+}
+
+/// What is left once the output has ended without a last newline.
+priv fn take_tail(mut pending: std.bytes.Bytes) -> Option<str> {
+    let tail = try std.bytes.to_str(pending.view_of())
+    pending.clear()
+    if tail is .Ok(text) && text.len() > 0 { .Some(text) } else { .None }
+}
+
+/// Asks a person, and stops waiting for them once the agent is gone.
+priv fn ask_person(
+    mut child: std.sys.IoChild,
+    summary: str,
+    options: [PermissionOption],
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+) -> Option<str> {
+    on_permission(summary, options, { => has_exited(mut child) })
+}

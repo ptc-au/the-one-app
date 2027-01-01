@@ -28,6 +28,12 @@ priv fn is_tool_error(resp: std.json.Value) -> bool {
     obj_get(res, "isError") == .Some(std.json.Value.Bool { value: true })
 }
 
+priv fn grant(ws: core.domain.WorkspaceId, person: str, role: core.domain.Role) needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
+    let _ = core.store.apply(.SetRoleGrant {
+        target: .Workspace(ws.clone()), subject: .Person(core.domain.PersonId.new(person)), role,
+    })?
+}
+
 test "MCP server returns object structuredContent, respects per-thread identity, and persists cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
@@ -37,6 +43,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         let iphone = core.domain.DeviceId.new("dev-iphone")
         let thread = core.domain.ThreadId.new("s-mcp")
         let _ = core.store.apply(core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
+        grant(core.domain.WorkspaceId.global(), "p-alice", .Editor)?
         let _ = core.store.apply(core.domain.Command.EnrollDevice {
             id: mac.clone(),
             owner_id: .Some(alice.clone()),
@@ -248,5 +255,154 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         assert saved_sess.device_id == .Some(mac)
         assert saved_sess.harness == .Some("claude-code")
         assert saved_sess.model == .Some("claude-sonnet")
+    }
+}
+
+/// What a tool answers to `who`, or why it doesn't. An empty name stands for a connection that gives none.
+priv fn call(who: str, tool: str, args: str) -> Result<std.json.Value, str> needs { sql.Db, std.Log, std.sys.Clock } {
+    let result = dispatch_tool(tool, args, McpContext { thread_id: .None, actor_id: if who.is_empty() { .None } else { .Some(who.clone()) } })
+    if result.status != .Ok { return .Err("$result") }
+    let .Some(reply) = result.structured else { return .Err("no structured reply") }
+    .Ok(std.json.Value.parse(reply.as_str()) ?? std.json.Value.Null)
+}
+
+priv fn ids(who: str, tool: str, args: str, list: str) -> Vec<str> needs { sql.Db, std.Log, std.sys.Clock } {
+    let .Ok(reply) = call(who, tool, args) else { return ["refused"] }
+    let .Some(std.json.Value.List { items }) = obj_get(reply, list) else { return ["no list"] }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let id = obj_get(items[i], "id") ?? std.json.Value.Null
+        if obj_get(id, "raw") is .Some(std.json.Value.Str { value }) { out.push(value.clone()) }
+    }
+    out
+}
+
+/// Ed edits the office, Pat takes part in it, Vic only looks, and Out has no role. Ed and Out each have a computer.
+priv fn furnish() needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
+    core.store.migrate() catch { e => fail core.store.StoreError.Sql(e) }
+    let office = core.domain.WorkspaceId.new("office")
+    for id in ["ed", "pat", "vic", "out"] {
+        let _ = core.store.apply(.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@example.com" })?
+    }
+    for id in ["office", "attic"] {
+        let _ = core.store.apply(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new(id), parent_id: core.domain.WorkspaceId.global(), name: id.clone(), private: true,
+        })?
+    }
+    grant(office, "ed", .Editor)?
+    grant(office, "pat", .Participant)?
+    grant(office, "vic", .Viewer)?
+    for id in ["ed", "out"] {
+        let device = core.domain.DeviceId.new("$id-pc")
+        let _ = core.store.apply(.EnrollDevice {
+            id: device.clone(), owner_id: .Some(core.domain.PersonId.new(id)), workspace_id: .None, thing_id: .None, name: id.clone(),
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-$id",
+        })?
+        let _ = core.store.apply(.SetDeviceOnline { id: device, online: true })?
+    }
+    let _ = core.store.apply(.CreateThing {
+        id: core.domain.ThingId.new("spec"), workspace_id: office.clone(), kind: "doc", name: "Spec", payload_json: "{}", override_of: .None, disabled: false,
+    })?
+    let _ = core.store.apply(.CreateThread {
+        id: core.domain.ThreadId.new("plan"), workspace_id: office, actor_id: core.domain.PersonId.new("ed"),
+        device_id: .Some(core.domain.DeviceId.new("ed-pc")), title: "Plan",
+    })?
+}
+
+priv const TEXT_PART: str = "{\"Text\":{\"text\":\"hi\"}}"
+
+test "a person's agent reads only what they can read" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let here = "{\"workspace_id\":\"office\"}"
+        for who in ["ed", "pat", "vic"] {
+            assert ids(who, "workspaces_list", "{}", "workspaces") == ["office"]
+            assert ids(who, "things_list", here, "things") == ["spec"]
+            assert ids(who, "threads_list", here, "threads") == ["plan"]
+            assert call(who, "thread_get", "{\"thread_id\":\"plan\"}") is .Ok(_)
+        }
+        assert ids("ed", "devices_list", here, "devices") == ["ed-pc"]
+
+        // Someone without a role learns nothing, not even that there is something.
+        assert ids("out", "workspaces_list", "{}", "workspaces") == []
+        for tool in ["things_list", "threads_list", "devices_list"] {
+            assert call("out", tool, here) is .Err(why) && why.contains("Workspace office doesn't exist")
+        }
+        assert call("out", "workspaces_list", "{\"parent_id\":\"office\"}") is .Err(_)
+        assert call("out", "thread_get", "{\"thread_id\":\"plan\"}") is .Err(why) && why.contains("AI thread plan doesn't exist")
+        // Neither does a connection that doesn't say whose it is.
+        for (tool, args) in [("workspaces_list", "{}"), ("things_list", here.clone()), ("threads_list", here.clone()), ("thread_get", "{\"thread_id\":\"plan\"}")] {
+            assert call("", tool, args) is .Err(why) && why.contains("who is asking")
+        }
+
+        let _ = core.store.apply(.ArchiveWorkspace { id: core.domain.WorkspaceId.new("office") })?
+        assert ids("ed", "threads_list", here, "threads") == []
+    }
+}
+
+test "a person's agent changes only what they can change" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let edits: Vec<(str, str)> = [
+            ("workspace_create", "{\"id\":\"desk\",\"parent_id\":\"office\",\"name\":\"Desk\"}"),
+            ("thing_create", "{\"id\":\"note\",\"workspace_id\":\"office\",\"kind\":\"doc\",\"name\":\"Note\"}"),
+            ("thing_update", "{\"id\":\"spec\",\"name\":\"Spec 2\",\"payload_json\":\"{}\"}"),
+            ("device_share", "{\"device_id\":\"ed-pc\",\"workspace_id\":\"office\",\"thing_id\":\"pc\"}"),
+            ("device_unshare", "{\"device_id\":\"ed-pc\"}"),
+        ]
+        let talks: Vec<(str, str)> = [
+            ("thread_configure", "{\"thread_id\":\"plan\",\"model\":\"big\"}"),
+            ("thread_post_part", "{\"message_id\":\"m-1\",\"thread_id\":\"plan\",\"part\":$TEXT_PART}"),
+        ]
+        let before = core.store.load_snapshot()?
+        for (tool, args) in edits {
+            for who in ["pat", "vic", "out"] { assert call(who, tool, args) is .Err(_) }
+            assert call("", tool, args) is .Err(_)
+        }
+        for (tool, args) in talks {
+            for who in ["vic", "out"] { assert call(who, tool, args) is .Err(_) }
+        }
+        let new_thread = "{\"id\":\"idea\",\"workspace_id\":\"office\",\"title\":\"Idea\"}"
+        for who in ["vic", "out"] { assert call(who, "thread_create", new_thread) is .Err(_) }
+        // Ed may edit the office, but not put somebody else's computer in it.
+        assert call("ed", "device_share", "{\"device_id\":\"out-pc\",\"workspace_id\":\"office\",\"thing_id\":\"pc\"}") is .Err(why)
+            && why.contains("Device out-pc doesn't exist")
+        assert core.store.load_snapshot()? == before
+
+        for (tool, args) in edits { assert call("ed", tool, args) is .Ok(_) }
+        assert call("ed", "thread_create", new_thread) is .Ok(_)
+        let _ = core.store.apply(.SetDeviceOnline { id: core.domain.DeviceId.new("out-pc"), online: false })?
+        for (tool, args) in talks { assert call("ed", tool, args) is .Ok(_) }
+        assert call("pat", "thread_post_part", "{\"message_id\":\"m-2\",\"thread_id\":\"plan\",\"part\":$TEXT_PART}") is .Ok(_)
+    }
+}
+
+priv fn post_as_ed(id: str, role: str) -> str {
+    "{\"message_id\":\"$id\",\"thread_id\":\"plan\",\"author_id\":\"ed\",\"role\":\"$role\",\"part\":$TEXT_PART}"
+}
+
+test "a call can't speak for someone else, or as the system" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let plan = core.domain.ThreadId.new("plan")
+        assert call("pat", "thread_post_part", post_as_ed("m-1", "assistant")) is .Ok(_)
+        assert core.store.thread_messages(plan)?[0].author_id == .Some(core.domain.PersonId.new("pat"))
+        // Naming someone with a role doesn't lend it.
+        assert call("out", "thread_post_part", post_as_ed("m-2", "user")) is .Err(_)
+        assert call("vic", "thread_create", "{\"id\":\"idea\",\"workspace_id\":\"office\",\"actor_id\":\"ed\",\"title\":\"Idea\"}") is .Err(_)
+        assert ids("pat", "devices_list", "{\"workspace_id\":\"office\",\"actor_id\":\"ed\"}", "devices") == []
+        for role in ["system", "System", " system", ""] {
+            assert call("ed", "thread_post_part", post_as_ed("m-3", role)) is .Err(why) && why.contains("role must be")
+        }
+        assert core.store.thread_messages(plan)?.len() == 1
+    }
+}
+
+test "a misspelled field doesn't make a workspace" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        assert call("ed", "workspace_create", "{\"id\":\"desk\",\"parent_id\":\"office\",\"name\":\"Desk\",\"Private\":true}") is .Err(why)
+            && why.contains("Private")
+        assert !core.store.load_snapshot()?.workspaces.contains(core.domain.WorkspaceId.new("desk"))
     }
 }

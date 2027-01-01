@@ -253,6 +253,33 @@ test "live messages extend a log once, and a missed one asks for the server's co
     assert !net.needs_messages(thread)
 }
 
+test "a live message that was fetched already changes nothing" {
+    let net = JoinedNetwork.new("https://a.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
+    let thread = core.domain.ThreadId.new("s-1")
+    let server = JoinedNetwork.new("https://b.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
+    let _ = server.receive(.EventBatch { events: [said(1, 1), said(2, 2), said(3, 3)] })
+
+    let _ = net.receive(.EventBatch { events: [said(1, 1)] })
+    net.set_messages(thread, server.messages_of(thread))
+    let _ = net.receive(.EventBatch { events: [said(2, 2), said(3, 3)] })
+    assert net.messages_of(thread) == server.messages_of(thread) && !net.needs_messages(thread)
+    let _ = net.receive(.EventBatch { events: [said(4, 4)] })
+    assert net.messages_of(thread).len() == 4 && !net.needs_messages(thread)
+}
+
+test "the server's copy of a log replaces what this device had after it" {
+    let net = JoinedNetwork.new("https://a.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
+    let thread = core.domain.ThreadId.new("s-1")
+    let _ = net.receive(.EventBatch { events: [said(1, 1), said(2, 2)] })
+    let fetched = net.messages_of(thread)
+    let _ = net.receive(.EventBatch { events: [said(3, 3)] })
+    net.set_messages(thread, fetched.clone())
+    // The third message may be newer than the copy, so the log is asked for once more, and only once.
+    assert net.messages_of(thread) == fetched && net.needs_messages(thread)
+    net.set_messages(thread, fetched.clone())
+    assert net.messages_of(thread) == fetched && !net.needs_messages(thread)
+}
+
 test "a live connection only takes http and https addresses" {
     assert ws_url("http://localhost:8080")? == "ws://localhost:8080/ws"
     assert ws_url("https://example.com/one")? == "wss://example.com/one/ws"

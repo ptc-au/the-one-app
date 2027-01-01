@@ -2,6 +2,7 @@ namespace core.harness
 
 priv const SIGTERM: i32 = 15i32
 priv const MODE_OWNER_RW: u32 = 384u32
+priv const MAX_DESCRIPTION_BYTES: u64 = 200
 
 @derive(std.Json)
 priv struct ClaudeMcpServerEntry {
@@ -233,6 +234,28 @@ priv fn build_claude_args(
     args
 }
 
+/// What a person is asked to allow. The description is the agent's own words, so what the tool really gets always
+/// follows it.
+priv fn permission_summary(req: std.json.Value, label: str) -> str {
+    let input = json_field(req, "input") ?? std.json.Value.Null
+    let tool = json_str(req, "tool_name") ?? label
+    let shown: Option<str> = match tool {
+        "Bash" => json_str(input, "command"),
+        "Write" | "Edit" | "MultiEdit" | "Read" => json_str(input, "file_path"),
+        _ => .None,
+    }
+    let detail = match (shown, input) {
+        (.Some(text), _) => text,
+        (.None, std.json.Value.Null) => "",
+        (.None, _) => std.json.encode(input),
+    }
+    // On one line and short, so that it can't pass for the input or push it out of sight.
+    let said = std.text.join((json_str(req, "description") ?? json_str(input, "description") ?? "").lines(), " ").trim().clone()
+    if said.len() > MAX_DESCRIPTION_BYTES { said = "${said[0..said.floor_char_boundary(MAX_DESCRIPTION_BYTES)]}…" }
+    if detail.len() == 0 { return if said.len() > 0 { "$label: $said" } else { "Allow $label" } }
+    if said.len() > 0 && said != detail { "$label: $said\n$detail" } else { "$label: $detail" }
+}
+
 @derive(Eq, Show)
 pub struct ClaudePermissionDenial {
     pub tool_name: str,
@@ -283,15 +306,17 @@ pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } 
         let .Some(req) = json_field(val, "request") else { return [ClaudeFrame.Ignored] }
         let subtype = json_str(req, "subtype") ?? ""
         let tool_name = json_str(req, "display_name") ?? json_str(req, "tool_name") ?? "tool"
-        let desc = json_str(req, "description") ?? ""
-        let summary = if desc.len() > 0 { "$tool_name: $desc" } else { "Allow $tool_name" }
+        let summary = permission_summary(req, tool_name)
         let input_json = match json_field(req, "input") {
             .Some(std.json.Value.Null) | .None => "{}",
             .Some(inp) => std.json.encode(inp),
         }
         return [ClaudeFrame.ControlRequest { request_id, subtype, tool_name, summary, input_json }]
     }
+    // What a subagent says is for the agent that started it, not for people.
+    let from_subagent = json_str(val, "parent_tool_use_id").is_some()
     if kind == "stream_event" {
+        if from_subagent { return [ClaudeFrame.Ignored] }
         let .Some(ev) = json_field(val, "event") else { return [ClaudeFrame.Ignored] }
         let .Some(ev_type) = json_str(ev, "type") else { return [ClaudeFrame.Ignored] }
         if ev_type == "message_start" {
@@ -330,6 +355,7 @@ pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } 
                     let block = items[i]
                     let .Some(btype) = json_str(block, "type") else { continue }
                     if btype == "text" {
+                        if from_subagent { continue }
                         if json_str(block, "text") is .Some(text) && text.len() > 0 {
                             out.push(ClaudeFrame.AssistantText { text })
                         }
@@ -457,7 +483,7 @@ priv fn poll_cli_line(
         if post_result_deadline_ns is .Some(deadline) && now >= deadline {
             return CliPollLine.PostResultTimeout
         }
-        if pop_pending_line(mut pending)? is .Some(line) {
+        if pop_pending_line(mut pending) is .Some(line) {
             return CliPollLine.Line { text: move line }
         }
         let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
@@ -470,14 +496,10 @@ priv fn poll_cli_line(
             },
         }
         if n == 0u64 {
-            if pending.len() == 0u64 {
-                return CliPollLine.Eof
+            return match take_tail(mut pending) {
+                .Some(text) => CliPollLine.Line { text },
+                .None => CliPollLine.Eof,
             }
-            let tail = std.bytes.to_str(pending.view_of()) catch {
-                _ => fail HarnessError.MalformedFrame("non-UTF-8 CLI tail"),
-            }
-            pending.clear()
-            return CliPollLine.Line { text: move tail }
         }
     }
     CliPollLine.Eof
@@ -519,7 +541,7 @@ pub fn run_claude_stream_json(
     config: AcpThreadConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
-    on_permission: (str, [PermissionOption]) -> Option<str>,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     let mcp_path = write_claude_mcp_config(config)?
@@ -569,7 +591,10 @@ pub fn run_claude_stream_json(
         child.close_stdin()
     } else {
         let stream_res = try {
-            write_line(mut child, encode_claude_user_message(prompt))?
+            if !write_line(mut child, encode_claude_user_message(prompt), mut pending, mut stderr_buf, 0u64, should_cancel)? {
+                signal_cli_cancel(child, mut cancel)
+                child.close_stdin()
+            }
             while true {
                 let line = match poll_cli_line(
                     mut child, mut pending, mut stderr_buf, mut cancel, post_result_deadline_ns, should_cancel,
@@ -625,19 +650,23 @@ pub fn run_claude_stream_json(
                                 ]
                                 let perm_keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
                                 let choice: Option<str> = if perm_keep_going && !cancel.sent {
-                                    on_permission(summary, options.view_of())
+                                    ask_person(mut child, summary, options.view_of(), on_permission)
                                 } else {
                                     .None
                                 }
                                 let allow = choice == .Some("allow")
-                                write_line(mut child, encode_claude_control_response(request_id, allow, input_json))?
+                                write_reply(
+                                    mut child, encode_claude_control_response(request_id, allow, input_json),
+                                    mut pending, mut stderr_buf, cancel, should_cancel,
+                                )?
                                 if !perm_keep_going {
                                     signal_cli_cancel(child, mut cancel)
                                 }
                             } else {
-                                write_line(
+                                write_reply(
                                     mut child,
                                     encode_claude_control_response(request_id, false, "{}", "Unsupported control request: $subtype"),
+                                    mut pending, mut stderr_buf, cancel, should_cancel,
                                 )?
                             }
                         },

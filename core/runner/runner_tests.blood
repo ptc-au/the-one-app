@@ -717,13 +717,19 @@ test "stopping every turn wakes those that wait for an answer" {
         signals.open(first)
         signals.open(second)
         scope {
-            let waiting = fork { signals.wait_for_answer(first) }
+            let waiting = fork { signals.wait_for_answer(first, { => false }) }
             signals.cancel_all()
             assert waiting.join_ok().is_none()
         }
         assert signals.is_cancelled(first) && signals.is_cancelled(second)
         // One that only starts to wait now doesn't wait either.
-        assert signals.wait_for_answer(second).is_none()
+        assert signals.wait_for_answer(second, { => false }).is_none()
+        // Nor does one whose agent quit, and an answer that is already there still counts.
+        let third = core.domain.MessageId.new("m3")
+        signals.open(third)
+        assert signals.wait_for_answer(third, { => true }).is_none()
+        signals.answer(third, .Some("yes"))
+        assert signals.wait_for_answer(third, { => true }) == .Some("yes")
     }
 }
 

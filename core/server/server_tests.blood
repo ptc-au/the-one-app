@@ -271,17 +271,17 @@ priv fn use_live_sync(port: u16)
     assert a.sync.presence[0].person_id == .Some(core.domain.PersonId.new("ana"))
     a.send(core.wire.ClientMsg.Command { req_id: "r3", cmd: new_workspace("ws-3") })?
     a.send(core.wire.ClientMsg.Command { req_id: "r4", cmd: core.domain.Command.RenameWorkspace { id: core.domain.WorkspaceId.new("ws-1"), name: "Renamed" } })?
-    a.reach(5)?
+    a.reach(7)?
 
     cached.disconnected()
     let back = dial(port, move cached)?
     defer back.hang_up()
     back.subscribe("ben")?
-    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [4u64, 5]
+    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [6u64, 7]
     assert back.sync.action() == core.wire.SyncAction.Ready
 
     let (seq, truth) = core.store.load_snapshot_at_head()?
-    assert seq == 5
+    assert seq == 7
     assert a.sync.last_seq == seq && a.sync.snapshot == truth
     assert back.sync.last_seq == seq && back.sync.snapshot == truth
     assert core.store.pending_outbox(10)?.len() == 0
@@ -324,9 +324,13 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
     let mcp_write = """
         {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"workspace_create","arguments":{"id":"ws-mcp-live","parent_id":"global","name":"MCP Live","private":false}}}
         """
-    assert http.Client.post("http://127.0.0.1:$port/mcp", http.ClientBody.Text(mcp_write))?.status == 200
-    a.reach(3)?
-    b.reach(3)?
+    let ana = core.domain.PersonId.new("ana")
+    let _ = rest_command("http://127.0.0.1:$port", .CreatePerson { id: ana.clone(), name: "Ana", email: "ana@example.com" })?
+    let _ = rest_command("http://127.0.0.1:$port", .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(ana), role: .Editor })?
+    let as_ana = http.RequestOptions { headers: [("X-Actor-Id", "ana")] }
+    assert http.Client.post("http://127.0.0.1:$port/mcp", http.ClientBody.Text(mcp_write), as_ana)?.status == 200
+    a.reach(5)?
+    b.reach(5)?
 
     // Presence follows B around.
     b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), thread_id: .None })?

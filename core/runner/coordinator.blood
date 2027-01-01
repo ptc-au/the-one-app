@@ -3,6 +3,13 @@ namespace core.runner
 // Text this long still shows as one message, and a longer one comes as several.
 priv const MAX_TEXT_BYTES: u64 = 65_536
 priv const MAX_SUMMARY_BYTES: u64 = 1_024
+priv const MAX_ID_BYTES: u64 = 256
+priv const MAX_OPTION_BYTES: u64 = 512
+// More than any agent offers, and few enough to fit in one message.
+priv const MAX_OPTIONS: u64 = 32
+
+/// What agents say when the session to go on with isn't there any more.
+priv const LOST_SESSION: [str; 3] = ["no conversation found", "resume_target_not_found", "no rollout found"]
 
 /// One prompt for an agent, with the settings its thread had when the turn started.
 @derive(Eq, Show)
@@ -61,6 +68,10 @@ priv struct Work {
     // The last posted version of each step.
     steps: Map<str, core.domain.MessagePart>,
     posted: u64,
+    // Whether this turn goes on with an earlier session of its agent.
+    resumed: bool,
+    // Whether the agent said anything.
+    spoke: bool,
 }
 
 /// Decides which turns one network's device starts, stops and answers, and what people see of them. Performs no I/O:
@@ -161,6 +172,7 @@ pub fn Coordinator.report(
     match move report {
         .Said { text } => {
             c.work[i].text.push(text)
+            if !text.trim().is_empty() { c.work[i].spoke = true }
             if c.work[i].text.len() > MAX_TEXT_BYTES { c.work[i].post_text(mut out) }
         },
         .Step { part } => c.work[i].post_step(part, mut out),
@@ -169,18 +181,27 @@ pub fn Coordinator.report(
                 out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
                 return out
             }
-            let prompt = clip(summary, MAX_SUMMARY_BYTES)
             c.work[i].post_text(mut out)
-            c.work[i].post([.Question { prompt: prompt.clone(), options: [o.name.clone() for o in options] }], mut out)
-            out.push(set_status(thread, .NeedsYou { summary: prompt.clone() }))
-            c.work[i].state = .WaitingPermission { summary: prompt, options }
+            let labels: Vec<str> = []
+            for option in options {
+                if labels.len() < MAX_OPTIONS { labels.push(clip(option.name, MAX_OPTION_BYTES)) }
+            }
+            // The question is what a person judges by, so it keeps more than the status does.
+            let short = clip(summary, MAX_SUMMARY_BYTES)
+            c.work[i].post([.Question { prompt: clip(summary, MAX_TEXT_BYTES), options: labels }], mut out)
+            out.push(set_status(thread, .NeedsYou { summary: short.clone() }))
+            c.work[i].state = .WaitingPermission { summary: short, options }
         },
         .Ended { outcome, checkpoint, driver_session_id } => {
-            if driver_session_id is .Some(dsid) && dsid.len() > 0 {
-                c.driver_threads.insert(thread.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
-            }
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
                 c.work[i].text = ""
+                c.work[i].spoke = false
+            }
+            if c.work[i].resumed && outcome is .Failed { reason } && (!c.work[i].spoke || is_lost_session(reason)) {
+                // Going on with this session would fail every time, so the next turn starts a new one.
+                let _ = c.driver_threads.remove(thread.as_str())
+            } else if driver_session_id is .Some(dsid) && dsid.len() > 0 {
+                c.driver_threads.insert(thread.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
@@ -297,6 +318,8 @@ priv fn Coordinator.start(
         text: "",
         steps: Map.new(),
         posted: 0,
+        resumed: resume_driver_id.is_some(),
+        spoke: false,
     })
     out.push(set_status(thread, .Working))
     out.push(.Start(Turn {
@@ -322,11 +345,12 @@ priv fn Work.post_text(mut w: Work, mut out: Vec<Action>) {
 
 /// Posts a step when people would see a difference. An agent repeats a running step for every line of its output.
 priv fn Work.post_step(mut w: Work, part: core.domain.MessagePart, mut out: Vec<Action>) {
-    let .ToolCall { call_id, name, status, summary, payload_json } = part else { return }
+    let .ToolCall { call_id: full_id, name, status, summary, payload_json } = part else { return }
+    let call_id = clip(full_id, MAX_ID_BYTES)
     let step = core.domain.MessagePart.ToolCall {
         call_id: call_id.clone(),
         name: clip(name, MAX_SUMMARY_BYTES),
-        status: status.clone(),
+        status: clip(status, MAX_ID_BYTES),
         summary: clip(summary, MAX_SUMMARY_BYTES),
         // Cut JSON isn't JSON, so an output that is too long becomes a string.
         payload_json: if payload_json.len() > MAX_TEXT_BYTES { std.json.encode(clip(payload_json, MAX_TEXT_BYTES)) } else { payload_json.clone() },
@@ -372,9 +396,17 @@ priv fn prompt_text(content: str, parts: [core.domain.MessagePart]) -> str {
 
 priv fn option_named(options: [core.harness.PermissionOption], answer: str) -> Option<str> {
     for option in options {
-        if option.id == answer || std.text.eq_ignore_ascii_case(option.name.trim(), answer) { return .Some(option.id.clone()) }
+        let named = std.text.eq_ignore_ascii_case(option.name.trim(), answer)
+            || std.text.eq_ignore_ascii_case(clip(option.name, MAX_OPTION_BYTES).trim(), answer)
+        if option.id == answer || named { return .Some(option.id.clone()) }
     }
     .None
+}
+
+priv fn is_lost_session(reason: str) -> bool {
+    let low = reason.lower()
+    for sign in LOST_SESSION { if low.contains(sign) { return true } }
+    false
 }
 
 priv fn refusal(options: [core.harness.PermissionOption]) -> Option<str> {

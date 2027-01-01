@@ -3,6 +3,8 @@ namespace core.runner
 // The agent that a thread without one gets.
 priv const DEFAULT_HARNESS: str = "claude-code"
 priv const MAX_REASON_BYTES: u64 = 500
+// Codex says this on every turn, so it is never why one failed.
+priv const CODEX_READS_STDIN: str = "Reading additional input from stdin. Close stdin to start the turn."
 
 /// Runs one turn after the other until `turns` closes.
 priv fn work(
@@ -63,9 +65,9 @@ priv fn run_turn(
             }
             true
         },
-        { summary, options =>
+        { summary, options, agent_gone =>
             tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec() })
-            signals.wait_for_answer(turn.id)
+            signals.wait_for_answer(turn.id, agent_gone)
         },
         // The network's thread may be stuck connecting, and then it can't pass the stop on.
         { => stopping.load(.Acquire) || signals.is_cancelled(turn.id) },
@@ -107,9 +109,9 @@ priv fn outcome_of(result: core.harness.AcpTurnResult) -> Outcome {
 
 /// An agent that crashes says why on its error output.
 priv fn with_last_line(reason: str, stderr: str) -> str {
-    let lines = stderr.trim().lines()
+    let lines = [line.trim().clone() for line in stderr.lines() if !line.trim().is_empty() && line.trim() != CODEX_READS_STDIN]
     if lines.len() == 0 { return reason.clone() }
-    "$reason: ${lines[lines.len() - 1].trim()}"
+    "$reason: ${lines[lines.len() - 1]}"
 }
 
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {

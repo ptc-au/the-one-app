@@ -1,5 +1,8 @@
 namespace core.runner
 
+/// How often a turn that waits for an answer looks whether its agent is still there.
+priv const AGENT_CHECK_NS: u64 = 200_000_000
+
 /// How the network's thread reaches the workers of its turns: to stop one, or to answer what its agent asks.
 pub struct Signals { priv turns: std.sync.Mutex<Vec<TurnSignal>> }
 
@@ -122,8 +125,8 @@ priv linear enum WaitStep {
     Wait(std.sync.Shared<std.sync.WaitFlag>),
 }
 
-/// Waits until a person answers. A cancelled turn has no answer.
-pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId) -> Option<str> {
+/// Waits until a person answers. A cancelled turn has no answer, and neither has one whose agent is gone.
+pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId, agent_gone: || -> bool) -> Option<str> {
     loop {
         let step: WaitStep = s.turns.with { mut turns =>
             for i in 0..turns.len() {
@@ -151,9 +154,9 @@ pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId) -> Optio
                 return choice
             },
             .Wait(flag) => {
-                let woke = flag.with { f => f.wait_cancel(.None) }
+                let woke = flag.with { f => f.wait_cancel(.Some(AGENT_CHECK_NS)) }
                 release_flag(move flag)
-                if !woke { return .None }
+                if !woke && (std.tasks.scope_cancelled() || agent_gone()) { return .None }
             },
         }
     }

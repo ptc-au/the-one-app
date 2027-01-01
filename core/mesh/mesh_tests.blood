@@ -151,6 +151,8 @@ priv fn exercise_mesh() needs { Mesh, std.test.Asserts } fails { MeshError } {
     defer Mesh.close_connection(move a_conn)
     let b_conn = Mesh.accept(b, WAIT_MS)?
     defer Mesh.close_connection(move b_conn)
+    assert Mesh.peer_endpoint_id(b_conn)? == Mesh.endpoint_id(a)?
+    assert Mesh.peer_endpoint_id(a_conn)? == Mesh.endpoint_id(b)?
     exchange_frames(a, a_conn, b_conn)?
     close_unfinished(a_conn, b_conn)?
     open_without_writing(a_conn, b_conn)?
@@ -166,7 +168,7 @@ priv fn exchange_frames(
     defer Mesh.close_stream(move a_stream)
     assert accept_bi_error(b_conn, 0) is .Some(.Timeout)
 
-    for f in every_kind() { send_frame(a_stream, f)? }
+    for f in every_kind() { send_frame(a_stream, f, WAIT_MS)? }
     let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
     defer Mesh.close_stream(move b_stream)
     let b_decoder = FrameDecoder.new()
@@ -175,16 +177,16 @@ priv fn exchange_frames(
 
     Mesh.network_change(a)?
     let big: MeshFrame = .FileChunk { offset: 0, bytes: std.bytes.Bytes.zeroed(200_000).into_vec() }
-    send_frame(b_stream, big)?
+    send_frame(b_stream, big, WAIT_MS)?
     Mesh.finish(b_stream)?
-    assert (try send_frame(b_stream, big)) is .Err(.Closed { .. })
+    assert (try send_frame(b_stream, big, WAIT_MS)) is .Err(.Closed { .. })
     let a_decoder = FrameDecoder.new()
     assert recv_frame(a_stream, mut a_decoder, WAIT_MS)? == .Some(big)
     assert recv_frame(a_stream, mut a_decoder, WAIT_MS)? == .None
 
-    send_frame(a_stream, MeshFrame.Pong { nonce: 9 })?
+    send_frame(a_stream, MeshFrame.Pong { nonce: 9 }, WAIT_MS)?
     assert recv_frame(b_stream, mut b_decoder, WAIT_MS)? == .Some(.Pong { nonce: 9 })
-    Mesh.write(a_stream, [0u8, 0])?
+    Mesh.write(a_stream, [0u8, 0], WAIT_MS)?
     Mesh.finish(a_stream)?
     assert (try recv_frame(b_stream, mut b_decoder, WAIT_MS)) is .Err(.Protocol { .. })
 }
@@ -196,7 +198,7 @@ priv fn close_unfinished(
 ) needs { Mesh, std.test.Asserts } fails { MeshError } {
     let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     errdefer Mesh.close_stream(move a_stream)
-    send_frame(a_stream, MeshFrame.Ping { nonce: 1 })?
+    send_frame(a_stream, MeshFrame.Ping { nonce: 1 }, WAIT_MS)?
     let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
     defer Mesh.close_stream(move b_stream)
     let decoder = FrameDecoder.new()
@@ -220,7 +222,7 @@ priv fn write_nothing(
 ) needs { Mesh, std.test.Asserts } fails { MeshError } {
     let stream = Mesh.open_bi(a_conn, WAIT_MS)?
     defer Mesh.close_stream(move stream)
-    Mesh.write(stream, b"")?
+    Mesh.write(stream, b"", WAIT_MS)?
     assert accept_bi_error(b_conn, 100) is .Some(.Timeout)
 }
 
@@ -248,7 +250,7 @@ priv fn interleave_streams(
 
     for _ in 0..count { asking.push_linear(Mesh.open_bi(a_conn, WAIT_MS)?) }
     for round in 0u64..2 {
-        for i in 0..count { send_frame(asking[i], MeshFrame.Ping { nonce: round * count + i })? }
+        for i in 0..count { send_frame(asking[i], MeshFrame.Ping { nonce: round * count + i }, WAIT_MS)? }
     }
     for _ in 0..count { answering.push_linear(Mesh.accept_bi(b_conn, WAIT_MS)?) }
     for n in 0..count {
@@ -256,7 +258,7 @@ priv fn interleave_streams(
         let decoder = FrameDecoder.new()
         for _ in 0..2 {
             let .Some(.Ping { nonce }) = recv_frame(stream, mut decoder, WAIT_MS)? else { fail malformed("expected a ping") }
-            send_frame(stream, MeshFrame.Pong { nonce })?
+            send_frame(stream, MeshFrame.Pong { nonce }, WAIT_MS)?
         }
         Mesh.finish(stream)?
     }
@@ -309,6 +311,27 @@ test "two iroh endpoints exchange frames directly and release everything" {
         exercise_restart()?
         assert Iroh.live_handles() == 0
     }
+}
+
+/// Writes more than the peer's windows hold, to a peer that doesn't read.
+priv fn write_to_stalled_peer() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a = start()?
+    defer Mesh.stop(move a)
+    let b = start()?
+    defer Mesh.stop(move b)
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+    let stream = Mesh.open_bi(a_conn, WAIT_MS)?
+    defer Mesh.close_stream(move stream)
+    let data = std.bytes.Bytes.zeroed(32_000_000)
+    assert (try Mesh.write(stream, data.view_of(), 200)) is .Err(.Timeout)
+    assert (try Mesh.write(stream, b"x", 200)) is .Err(.Closed { .. })
+}
+
+test "writing to an iroh peer that stopped reading times out" {
+    provide { Iroh, Mesh.Live } { write_to_stalled_peer()? }
 }
 
 priv fn exercise_bad_config() needs { Mesh, std.test.Asserts } {

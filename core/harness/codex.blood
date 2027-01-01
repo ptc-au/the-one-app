@@ -62,7 +62,6 @@ priv fn push_codex_config_args(mut args: Vec<str>, config: AcpThreadConfig) {
 priv fn build_codex_args(
     driver: DriverSpec,
     config: AcpThreadConfig,
-    prompt: str,
 ) -> Vec<str> {
     let args: Vec<str> = []
     for a in driver.args {
@@ -79,8 +78,6 @@ priv fn build_codex_args(
             args.push(m.clone())
         }
         args.push(sid.clone())
-        args.push("--")
-        args.push(prompt.clone())
     } else {
         args.push("--json")
         args.push("--skip-git-repo-check")
@@ -93,9 +90,9 @@ priv fn build_codex_args(
             args.push("-m")
             args.push(m.clone())
         }
-        args.push("--")
-        args.push(prompt.clone())
     }
+    // The prompt comes from stdin, because an argument can't be longer than 128 KiB.
+    args.push("-")
     args
 }
 
@@ -208,7 +205,7 @@ pub fn run_codex_json(
     should_cancel: || -> bool,
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
     let cmd = std.sys.command(driver.command)
-    for a in build_codex_args(driver, config, prompt) {
+    for a in build_codex_args(driver, config) {
         std.sys.arg(mut cmd, a)
     }
     if config.cwd.len() > 0 {
@@ -219,7 +216,6 @@ pub fn run_codex_json(
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn ${driver.command}: $e"),
     }
-    child.close_stdin()
 
     let events: Vec<HarnessEvent> = []
     let tool_calls: Map<str, ToolCallState> = Map.new()
@@ -244,8 +240,13 @@ pub fn run_codex_json(
     if !keep_going || should_cancel() {
         signal_cli_cancel(child, mut cancel)
         cancel.grace_expired = true
+        child.close_stdin()
     } else {
         let stream_res = try {
+            if !write_line(mut child, prompt.replace("\0", ""), mut pending, mut stderr_buf, 0u64, should_cancel)? {
+                signal_cli_cancel(child, mut cancel)
+            }
+            child.close_stdin()
             while true {
                 let line = match poll_cli_line(
                     mut child, mut pending, mut stderr_buf, mut cancel, post_result_deadline_ns, should_cancel,

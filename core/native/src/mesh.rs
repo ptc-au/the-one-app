@@ -72,6 +72,12 @@ pub extern "C" fn one_mesh_accept(ep: u64, timeout_ms: u64) -> u64 {
     handle(|| transport::accept(ep, timeout_ms))
 }
 
+/// The endpoint ID of the peer, which the handshake verified.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn one_mesh_conn_peer_id(conn: u64, out_buf: *mut u8, out_cap: usize) -> i32 {
+    status(|| unsafe { put(&transport::peer_id(conn)?, out_buf, out_cap) })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn one_mesh_open_bi(conn: u64, timeout_ms: u64) -> u64 {
     handle(|| transport::open_bi(conn, timeout_ms))
@@ -83,14 +89,19 @@ pub extern "C" fn one_mesh_accept_bi(conn: u64, timeout_ms: u64) -> u64 {
     handle(|| transport::accept_bi(conn, timeout_ms))
 }
 
-/// Writes all of `data`, waiting while the peer's receive window is full.
+/// Writes all of `data`, waiting while the peer's receive window is full. After a timeout the stream
+/// can't be written any more.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn one_mesh_stream_write(
     stream: u64,
     data_ptr: *const u8,
     data_len: usize,
+    timeout_ms: u64,
 ) -> i32 {
-    done(|| transport::stream_write(stream, unsafe { bytes(data_ptr, data_len) }?))
+    done(|| {
+        let data = unsafe { bytes(data_ptr, data_len) }?;
+        transport::stream_write(stream, data, timeout_ms)
+    })
 }
 
 #[unsafe(no_mangle)]

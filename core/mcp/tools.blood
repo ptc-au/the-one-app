@@ -12,6 +12,8 @@ priv struct WorkspacesListArgs {
 }
 
 @derive(std.Json, std.JsonSchema)
+// A misspelled `private` must not make a workspace that everyone sees.
+@std.Json(deny_unknown_fields)
 priv struct WorkspaceCreateArgs {
     id: str,
     parent_id: str,
@@ -220,6 +222,71 @@ priv fn err_store(e: core.store.StoreError) -> mcp.Tool.Result {
     }
 }
 
+/// Why a call is turned down.
+priv struct Refused { why: str }
+
+/// The person a call acts for. A call can only name one itself when its connection doesn't.
+priv fn acting(ctx: McpContext, named: Option<str> = .None) -> core.domain.PersonId fails { Refused } {
+    let .Some(id) = resolve_opt(ctx.actor_id, named) else { fail Refused { why: "This needs to know who is asking" } }
+    core.domain.PersonId.new(id)
+}
+
+/// Whoever can't read something is told that it doesn't exist.
+priv fn require_role(role: core.domain.Role, needed: core.domain.Role, missing: core.domain.DomainError) fails { Refused } {
+    if !core.domain.can_read(role) { fail Refused { why: missing.describe() } }
+    let allowed = match needed {
+        .None | .Viewer => true,
+        .Participant => core.domain.can_participate(role),
+        .Editor => core.domain.can_write(role),
+        .Admin => core.domain.can_manage(role),
+    }
+    if !allowed { fail Refused { why: "Only someone with the role $needed or higher can do this" } }
+}
+
+priv fn require_workspace(
+    snap: core.domain.Snapshot,
+    actor: core.domain.PersonId,
+    id: core.domain.WorkspaceId,
+    needed: core.domain.Role,
+) fails { Refused } {
+    require_role(core.domain.effective_workspace_role(snap, actor, id), needed, .WorkspaceNotFound { id: id.clone() })?
+}
+
+priv fn require_thing(
+    snap: core.domain.Snapshot,
+    actor: core.domain.PersonId,
+    id: core.domain.ThingId,
+    needed: core.domain.Role,
+) fails { Refused } {
+    require_role(core.domain.effective_thing_role(snap, actor, id), needed, .ThingNotFound { id: id.clone() })?
+}
+
+priv fn require_thread(
+    snap: core.domain.Snapshot,
+    actor: core.domain.PersonId,
+    id: core.domain.ThreadId,
+    needed: core.domain.Role,
+) fails { Refused } {
+    let role: core.domain.Role = match snap.threads.get_view(id) {
+        .Some(thread) => core.domain.effective_workspace_role(snap, actor, thread.workspace_id),
+        .None => .None,
+    }
+    require_role(role, needed, .ThreadNotFound { id: id.clone() })?
+}
+
+/// A device is its owner's to share. Once shared, whoever can change its workspace can take it out too.
+priv fn require_device(snap: core.domain.Snapshot, actor: core.domain.PersonId, id: core.domain.DeviceId) fails { Refused } {
+    let .Some(device) = snap.devices.get_view(id) else {
+        fail Refused { why: core.domain.DomainError.DeviceNotFound { id: id.clone() }.describe() }
+    }
+    if device.owner_id == .Some(actor.clone()) { return }
+    let role: core.domain.Role = match device.workspace_id {
+        .Some(ws) => core.domain.effective_workspace_role(snap, actor, ws),
+        .None => .None,
+    }
+    require_role(role, .Editor, .DeviceNotFound { id: id.clone() })?
+}
+
 priv fn resolve_opt(explicit: Option<str>, fallback: Option<str>) -> Option<str> {
     if explicit.is_some() { explicit.clone() } else { fallback.clone() }
 }
@@ -235,18 +302,18 @@ pub fn dispatch_tool(
         let args = std.json.decode<WorkspacesListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         match args.parent_id {
             .Some(pid) => {
                 let parent_ws = core.domain.WorkspaceId.new(pid)
-                if !snap.workspaces.contains(parent_ws) {
-                    return mcp.Tool.Result.error(core.domain.DomainError.WorkspaceNotFound { id: parent_ws }.describe())
-                }
+                require_workspace(snap, actor, parent_ws, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
                 let out: Vec<core.domain.Workspace> = []
                 if !core.domain.is_effectively_archived(snap, parent_ws) {
                     for wid in snap.workspaces.keys_view() {
                         if snap.workspaces.get_cloned(wid) is .Some(ws)
                             && ws.parent_id == .Some(parent_ws.clone())
+                            && core.domain.can_read(core.domain.effective_workspace_role(snap, actor, wid))
                             && !core.domain.is_effectively_archived(snap, wid) {
                             out.push(move ws)
                         }
@@ -259,6 +326,7 @@ pub fn dispatch_tool(
                 let out: Vec<core.domain.Workspace> = []
                 for wid in snap.workspaces.keys_view() {
                     if snap.workspaces.get_cloned(wid) is .Some(ws)
+                        && core.domain.can_read(core.domain.effective_workspace_role(snap, actor, wid))
                         && !core.domain.is_effectively_archived(snap, wid) {
                         out.push(move ws)
                     }
@@ -273,9 +341,13 @@ pub fn dispatch_tool(
         let args = std.json.decode<WorkspaceCreateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let parent_id = core.domain.WorkspaceId.new(args.parent_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_workspace(snap, actor, parent_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.CreateWorkspace {
             id: core.domain.WorkspaceId.new(args.id),
-            parent_id: core.domain.WorkspaceId.new(args.parent_id),
+            parent_id,
             name: args.name,
             private: args.private,
         }) catch { e => return err_store(e) }
@@ -287,10 +359,9 @@ pub fn dispatch_tool(
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        if !snap.workspaces.contains(ws_id) {
-            return mcp.Tool.Result.error(core.domain.DomainError.WorkspaceNotFound { id: ws_id }.describe())
-        }
+        require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         let things = core.domain.effective_things(snap, ws_id)
         return ok_json(ThingsListReply { things: move things })
     }
@@ -303,9 +374,13 @@ pub fn dispatch_tool(
             .Some(tid) => .Some(core.domain.ThingId.new(tid)),
             .None => .None,
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.CreateThing {
             id: core.domain.ThingId.new(args.id),
-            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+            workspace_id: ws_id,
             kind: args.kind,
             name: args.name,
             payload_json: args.payload_json,
@@ -319,8 +394,12 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThingUpdateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let thing_id = core.domain.ThingId.new(args.id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thing(snap, actor, thing_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.UpdateThing {
-            id: core.domain.ThingId.new(args.id),
+            id: thing_id,
             name: args.name,
             payload_json: args.payload_json,
             disabled: args.disabled,
@@ -333,15 +412,10 @@ pub fn dispatch_tool(
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        if !snap.workspaces.contains(ws_id) {
-            return mcp.Tool.Result.error(core.domain.DomainError.WorkspaceNotFound { id: ws_id }.describe())
-        }
-        let actor: Option<core.domain.PersonId> = match resolve_opt(args.actor_id, ctx.actor_id) {
-            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
-            .None => .None,
-        }
-        let devs = core.domain.usable_devices(snap, actor, ws_id)
+        require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
+        let devs = core.domain.usable_devices(snap, .Some(actor), ws_id)
         return ok_json(DevicesListReply { devices: move devs })
     }
 
@@ -349,9 +423,15 @@ pub fn dispatch_tool(
         let args = std.json.decode<DeviceShareArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let device_id = core.domain.DeviceId.new(args.device_id)
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_device(snap, actor, device_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.ShareDevice {
-            device_id: core.domain.DeviceId.new(args.device_id),
-            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+            device_id,
+            workspace_id: ws_id,
             thing_id: core.domain.ThingId.new(args.thing_id),
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
@@ -361,8 +441,12 @@ pub fn dispatch_tool(
         let args = std.json.decode<DeviceUnshareArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let device_id = core.domain.DeviceId.new(args.device_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_device(snap, actor, device_id) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.UnshareDevice {
-            device_id: core.domain.DeviceId.new(args.device_id),
+            device_id,
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
@@ -372,11 +456,11 @@ pub fn dispatch_tool(
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        if !snap.workspaces.contains(ws_id) {
-            return mcp.Tool.Result.error(core.domain.DomainError.WorkspaceNotFound { id: ws_id }.describe())
-        }
+        require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         let out: Vec<core.domain.Thread> = []
+        if core.domain.is_effectively_archived(snap, ws_id) { return ok_json(ThreadsListReply { threads: move out }) }
         for sid in snap.threads.keys_view() {
             if snap.threads.get_cloned(sid) is .Some(s) && s.workspace_id == ws_id && !s.archived {
                 out.push(move s)
@@ -394,7 +478,9 @@ pub fn dispatch_tool(
             return mcp.Tool.Result.error("thread_id is required")
         }
         let sid = core.domain.ThreadId.new(sid_str)
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thread(snap, actor, sid, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         let .Some(thread) = snap.threads.get_cloned(sid) else {
             return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: sid }.describe())
         }
@@ -406,17 +492,18 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThreadCreateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let .Some(actor_str) = resolve_opt(args.actor_id, ctx.actor_id) else {
-            return mcp.Tool.Result.error("actor_id is required")
-        }
+        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_workspace(snap, actor, ws_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let dev: Option<core.domain.DeviceId> = match args.device_id {
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
         }
         let res = core.store.apply(core.domain.Command.CreateThread {
             id: core.domain.ThreadId.new(args.id),
-            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
-            actor_id: core.domain.PersonId.new(actor_str),
+            workspace_id: ws_id,
+            actor_id: actor,
             device_id: move dev,
             title: args.title,
         }) catch { e => return err_store(e) }
@@ -430,17 +517,17 @@ pub fn dispatch_tool(
         let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
             return mcp.Tool.Result.error("thread_id is required")
         }
-        let actor: Option<core.domain.PersonId> = match resolve_opt(args.actor_id, ctx.actor_id) {
-            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
-            .None => .None,
-        }
+        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let thread_id = core.domain.ThreadId.new(sid_str)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let dev: Option<core.domain.DeviceId> = match args.device_id {
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
         }
         let res = core.store.apply(core.domain.Command.ConfigureThread {
-            thread_id: core.domain.ThreadId.new(sid_str),
-            actor_id: move actor,
+            thread_id,
+            actor_id: .Some(actor),
             device_id: move dev,
             harness: args.harness,
             model: args.model,
@@ -455,14 +542,18 @@ pub fn dispatch_tool(
         let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
             return mcp.Tool.Result.error("thread_id is required")
         }
-        let author: Option<core.domain.PersonId> = match resolve_opt(args.author_id, ctx.actor_id) {
-            .Some(pid) => .Some(core.domain.PersonId.new(pid)),
-            .None => .None,
+        // Only the server itself speaks as the system.
+        if args.role != "assistant" && args.role != "user" {
+            return mcp.Tool.Result.error("role must be \"assistant\" or \"user\"")
         }
+        let actor = acting(ctx, args.author_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let thread_id = core.domain.ThreadId.new(sid_str)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(args.message_id),
-            thread_id: core.domain.ThreadId.new(sid_str),
-            author_id: move author,
+            thread_id,
+            author_id: .Some(actor),
             role: args.role,
             content: args.content,
             parts: [args.part],

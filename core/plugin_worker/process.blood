@@ -61,26 +61,29 @@ priv fn WorkerProcess.ask(mut process: WorkerProcess, request: jsonrpc.Request, 
     let text = jsonrpc.encode_request(request) catch {
         jsonrpc.Error { message, .. } => fail .BadReply { message },
     }
-    let line = process.transfer("$text\n", timeout)?
-    let response = jsonrpc.parse_response_bytes(line.view_of()) catch {
-        jsonrpc.Error { message, .. } => fail .BadReply { message },
-    }
-    if response.id != request.id { fail .BadReply { message: "this answers another request" } }
-    response
+    process.transfer("$text\n", request.id, timeout)?
 }
 
-/// Writes and reads in turns, so that neither side waits for the other on a full pipe.
-priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], timeout: std.time.Duration)
-    -> std.bytes.Bytes needs { std.sys.Clock } fails { Ending }
+/// Writes a request and reads until its answer, in turns, so that neither side waits for the other on a
+/// full pipe. Anything else on stdout is something the plugin printed, maybe after its last answer, and
+/// goes with its stderr.
+priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], id: jsonrpc.Id, timeout: std.time.Duration)
+    -> jsonrpc.Response needs { std.sys.Clock } fails { Ending }
 {
     if timeout.ns <= 0 { fail .TimedOut }
     let deadline = std.sys.Clock.now() + timeout.ns.to_u64()
     let sent: u64 = 0
     loop {
         if process.reader.take() is .Some(line) {
-            // The rest of the request would run into the next one.
-            if sent < message.len() { fail .BadReply { message: "the worker answered before it had the whole request" } }
-            return line
+            if (try jsonrpc.parse_response_bytes(line.view_of())) is .Ok(response) && response.id == id {
+                // The rest of the request would run into the next one.
+                if sent < message.len() { fail .BadReply { message: "the worker answered before it had the whole request" } }
+                return response
+            }
+            process.keep_printed(line)
+            // Checked here too, for a worker that never stops printing.
+            if std.sys.Clock.now() >= deadline { fail .TimedOut }
+            continue
         }
         if process.reader.bytes.len() > MAX_ANSWER_BYTES { fail .BadReply { message: "the answer is too long" } }
         let now = std.sys.Clock.now()
@@ -91,7 +94,7 @@ priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], timeou
             match try process.io.write_some(message[sent..message.len()]) {
                 .Ok(n) => { sent += n; wait = 0 },
                 .Err(error) => match error.kind {
-                    .WouldBlock => (),
+                    .WouldBlock => { wait = std.num.min(FULL_PIPE_WAIT.ns.to_u64(), wait) },
                     .BrokenPipe => fail .Closed,
                     kind => fail .BadReply { message: kind.message() },
                 },
@@ -113,14 +116,25 @@ priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], timeou
     }
 }
 
+priv fn WorkerProcess.keep_printed(mut process: WorkerProcess, line: std.bytes.Bytes) {
+    if line.is_empty() { return }
+    process.stderr.push_bytes(line.view_of())
+    process.stderr.push_byte('\n')
+    process.trim_stderr()
+}
+
+priv fn WorkerProcess.trim_stderr(mut process: WorkerProcess) {
+    let len = process.stderr.len()
+    if len > process.stderr_bytes { process.stderr.consume(len - process.stderr_bytes) }
+}
+
 /// Makes room in stderr, so that the worker doesn't wait for it, and keeps the end. The count is for a
 /// worker that writes faster than this reads, which would hold up the deadline.
 priv fn WorkerProcess.keep_stderr(mut process: WorkerProcess) {
     for _ in 0..64 {
         let .Ok(n) = try process.io.read_stderr_within(mut process.stderr, 0) else { return }
         if n == 0 { return }
-        let len = process.stderr.len()
-        if len > process.stderr_bytes { process.stderr.consume(len - process.stderr_bytes) }
+        process.trim_stderr()
     }
 }
 

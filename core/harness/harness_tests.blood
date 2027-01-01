@@ -71,7 +71,7 @@ priv fn model_args(harness: str, model: Option<str>, resume: Option<str>) -> Vec
     let config = AcpThreadConfig {
         cwd: "/work", mcp_url: .None, thread_id: .None, model: model.clone(), resume_driver_id: resume.clone(), extra_env: [],
     }
-    if harness == "codex" { build_codex_args(driver, config, "hi") } else { build_claude_args(driver, config, .None) }
+    if harness == "codex" { build_codex_args(driver, config) } else { build_claude_args(driver, config, .None) }
 }
 
 test "a thread's model reaches Claude and Codex, in new and resumed threads, and no model adds no flag" {
@@ -81,9 +81,8 @@ test "a thread's model reaches Claude and Codex, in new and resumed threads, and
             let args = model_args(harness, .Some("custom/model 1"), resume)?
             let .Some(at) = args.find_index { a => a == flag } else { assert false }
             assert args[at + 1] == "custom/model 1"
-            // What follows "--" is the prompt.
-            let end = args.find_index { a => a == "--" } ?? args.len()
-            assert at < end
+            // Codex takes options before the "-" that stands for the prompt.
+            assert harness != "codex" || (args[args.len() - 1] == "-" && at + 2 < args.len())
             assert !model_args(harness, .None, resume)?.contains(flag)
             assert !model_args(harness, .Some(""), resume)?.contains(flag)
         }
@@ -350,7 +349,7 @@ while True:
                 streamed.push(ev.clone())
                 true
             },
-            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
+            { _summary, opts, _gone => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
             { => false },
         )?
         assert perm_res.exit_code == .Some(0i32)
@@ -388,7 +387,7 @@ while True:
             },
             "Silent wait",
             { _ev => true },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => std.perf.now_ns() >= silent_cancel_at },
         )?
         assert silent_res.stop_reason == .Some("cancelled")
@@ -406,7 +405,7 @@ while True:
             },
             "Cancel on start",
             { ev => !(ev is HarnessEvent.TurnStarted) },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => false },
         )?
         assert start_cancel_res.events[start_cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
@@ -426,7 +425,7 @@ while True:
             },
             "Ignore cancel",
             { _ev => true },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => std.perf.now_ns() >= grace_cancel_at },
         )?
         assert grace_res.events[grace_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
@@ -453,7 +452,7 @@ while True:
                 }
                 true
             },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => false },
         )?
         assert talk_res.events[talk_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
@@ -502,7 +501,7 @@ while True:
             },
             "Malformed perms",
             { _ev => true },
-            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
+            { _summary, opts, _gone => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
             { => false },
         )?
         assert mixed_perm_res.exit_code == .Some(0i32)
@@ -610,13 +609,24 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         assert cached == "staged.txt"
         assert run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone() == head_before
 
-        // 3. Error cleanup: untracked empty nested git repo causes `git add -A` to fail; temp index must NOT leak.
-        let _ = run_shell("mkdir -p '$wt/nested_empty' && git -C '$wt/nested_empty' init -q")?
-        let fail_cp = try capture_checkpoint(wt, CheckpointSpec {
-            thread_id: "leak-check",
-            turn_id: "t-err",
-            label: "Should fail",
-        })
+        // 3. Git refuses to add a repository without commits. It is left out, and the files beside it are saved.
+        let _ = run_shell("mkdir -p '$wt/nested [1]' && git -C '$wt/nested [1]' init -q && printf 'in\n' > '$wt/nested [1]/in.txt' && printf 'beside\n' > '$wt/beside.txt'")?
+        let nested_cp = capture_checkpoint(wt, CheckpointSpec { thread_id: "nested", turn_id: "t-1" })?
+        let saved = run_shell("git -C '$wt' ls-tree -r --name-only ${nested_cp.tree_oid}")?
+        assert saved.contains("beside.txt") && saved.contains("notes.txt") && !saved.contains("nested")
+        let _ = run_shell("printf 'changed\n' > '$wt/beside.txt'")?
+        restore_checkpoint(wt, nested_cp.ref_name)?
+        assert run_shell("cat '$wt/beside.txt' '$wt/nested [1]/in.txt'")? == "beside\nin\n"
+
+        // 4. An ID that is too long for a file name still gets a checkpoint of its own.
+        let dots = ".".repeat(64)
+        let long_cp = capture_checkpoint(wt, CheckpointSpec { thread_id: dots.clone(), turn_id: "$dots-before" })?
+        let other_cp = capture_checkpoint(wt, CheckpointSpec { thread_id: dots.clone(), turn_id: "$dots-beforE" })?
+        assert long_cp.ref_name != other_cp.ref_name
+        assert run_shell("git -C '$wt' rev-parse '${long_cp.ref_name}'")?.trim() == long_cp.commit_oid
+
+        // 5. A capture that fails leaves no index behind.
+        let fail_cp = try capture_checkpoint(wt, CheckpointSpec { thread_id: "leak-check", turn_id: "t-err", prev_ref: .Some("refs/none") })
         assert fail_cp is .Err(HarnessError.Git(_))
         let git_dir = run_shell("git -C '$wt' rev-parse --absolute-git-dir")?.trim().clone()
         let leaked = run_shell("ls '$git_dir' | grep 'one-cp-' || true")?.trim().clone()
@@ -759,7 +769,7 @@ elif mode == "crash":
                 streamed.push(ev.clone())
                 true
             },
-            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
+            { _summary, opts, _gone => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
             { => false },
         )?
         assert ok_res.exit_code == .Some(0i32)
@@ -802,7 +812,7 @@ elif mode == "crash":
             },
             "run dangerous",
             { _ev => true },
-            { _summary, _opts => .Some("deny") },
+            { _summary, _opts, _gone => .Some("deny") },
             { => false },
         )?
         assert deny_res.events[deny_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
@@ -858,7 +868,7 @@ elif mode == "crash":
             },
             "hang",
             { _ev => true },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => std.perf.now_ns() >= cancel_at },
         )?
         assert cancel_res.events.contains(HarnessEvent.TextDelta { text: "working..." })
@@ -919,9 +929,8 @@ assert args[0] == "exec", f"expected exec subcommand, got {args}"
 assert "--json" in args, f"expected --json, got {args}"
 assert "--ephemeral" not in args, f"must not pass --ephemeral so resume works: {args}"
 assert 'sandbox_mode="workspace-write"' in args, f"missing workspace-write sandbox: {args}"
-assert "--" in args, f"missing -- before prompt: {args}"
-dash_idx = args.index("--")
-prompt = args[dash_idx + 1]
+assert args[-1] == "-", f"the prompt must come from stdin: {args}"
+prompt = sys.stdin.read().rstrip("\\n")
 
 model = ""
 for i, a in enumerate(args):
@@ -998,7 +1007,7 @@ elif mode == "crash":
                 streamed.push(ev.clone())
                 true
             },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => false },
         )?
         assert ok_res.exit_code == .Some(0i32)
@@ -1075,7 +1084,7 @@ elif mode == "crash":
             },
             "hang",
             { _ev => true },
-            { _s, _o => .None },
+            { _s, _o, _gone => .None },
             { => std.perf.now_ns() >= cancel_at },
         )?
         assert cancel_res.events.contains(HarnessEvent.TextDelta { text: "starting" })

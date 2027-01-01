@@ -14,6 +14,8 @@ static INSTANCES: Table<InstanceEntry> = Table::new("instance");
 
 /// The most elements in a guest's tables, which take memory outside its own.
 const MAX_TABLE_ELEMENTS: usize = 100_000;
+/// wasmi applies the element limit to each table on its own.
+const MAX_TABLES: usize = 4;
 /// What Blood aligns everything it allocates to.
 const BLOOD_ALIGN: u32 = 16;
 /// Enough to read why a guest trapped.
@@ -96,6 +98,10 @@ impl Guest {
         let limits = StoreLimitsBuilder::new()
             .memory_size(max_memory)
             .table_elements(MAX_TABLE_ELEMENTS)
+            .instances(1)
+            // The size limit is for each memory, so a second one would double what a guest gets.
+            .memories(1)
+            .tables(MAX_TABLES)
             .trap_on_grow_failure(true)
             .build();
         let mut store = Store::new(module.engine(), limits);
@@ -212,7 +218,9 @@ fn classify(error: &wasmi::Error, blood_trap: Option<String>) -> Error {
                 )
                 | InstantiationError::FailedToInstantiateTable(
                     TableError::ResourceLimiterDeniedAllocation,
-                ),
+                )
+                | InstantiationError::TooManyMemories
+                | InstantiationError::TooManyTables,
             ),
         ) => too_much_memory(),
         _ => Error::invalid(error),

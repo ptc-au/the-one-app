@@ -6,6 +6,10 @@ priv const MAX_ANSWER_BYTES: u64 = jsonrpc.DEFAULT_MAX_PAYLOAD_BYTES
 /// How often a wait for the worker looks at its stderr and at the time.
 priv const SLICE: std.time.Duration = std.time.millis(20)
 
+/// How long to wait before writing again when the worker hasn't read enough to make room. The pipe is
+/// empty again in less.
+priv const FULL_PIPE_WAIT: std.time.Duration = std.time.millis(1)
+
 /// How long a worker that closed its stdout has to exit, for its exit code.
 priv const EXIT_WAIT: std.time.Duration = std.time.millis(500)
 

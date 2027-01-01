@@ -43,6 +43,39 @@ test "a server worker answers, and outlives its own errors" {
         let long = std.json.encode(fixtures.counter.CounterState { count: 1, note })
         assert worker.tool_call("add", long)?.len() == long.len()
 
+        // Printing isn't answering.
+        worker.event("garble", "{}")?
+
+        assert worker.pid() == pid
+    }
+}
+
+test "a large call doesn't wait on a full pipe" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let worker = core.plugin_worker.PluginWorker.start(config(build(dir.path(), "fixtures.counter_worker.main", .Program)?))?
+        defer { let _ = worker.stop() }
+        let long = std.json.encode(fixtures.counter.CounterState { count: 1, note: "x".repeat(12_000_000) })
+        let began = std.perf.now_ns()
+        assert worker.tool_call("add", long)?.len() == long.len()
+        // It took most of a minute when each full pipe cost 20 ms.
+        assert std.perf.now_ns() - began < 10_000_000_000
+    }
+}
+
+test "what a plugin prints after an answer isn't taken for the next one" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let chatty = config(build(dir.path(), "fixtures.counter_worker.main", .Program)?)
+        chatty.command.args = ["chatty"]
+        let worker = core.plugin_worker.PluginWorker.start(move chatty)?
+        defer { let _ = worker.stop() }
+        let pid = worker.pid()
+        // More than a pipe holds, so what was printed arrives while this is still being sent.
+        let long = std.json.encode(fixtures.counter.CounterState { count: 1, note: "x".repeat(1_000_000) })
+        for _ in 0..3 { assert worker.tool_call("add", long)? == "{}" }
         assert worker.pid() == pid
     }
 }
@@ -78,7 +111,6 @@ test "a server worker that dies, hangs or talks nonsense is replaced" {
 
         assert (try worker.event("flood", "{}")) is .Err(.TimedOut { .. })
         assert worker.pid() == .None
-        assert (try worker.event("garble", "{}")) is .Err(.BadReply { .. })
         assert add(mut worker, 4)? == "{\"count\":5,\"note\":\"\"}"
 
         // The end of a long stderr is what's left.

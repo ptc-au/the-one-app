@@ -1,6 +1,9 @@
 namespace core.harness
 
 priv const EMPTY_TREE_OID: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+/// A file name holds 255 bytes, and Git adds `.lock` to it.
+priv const MAX_TOKEN_BYTES: u64 = 200
+priv const TOKEN_START_BYTES: u64 = 100
 
 @sealed
 @derive(Eq, Show, std.Json)
@@ -68,7 +71,10 @@ pub fn safe_ref_token(raw: str) -> str {
     if out.len() == 0 {
         return "empty"
     }
-    out.into_str_lossy()
+    let token = out.into_str_lossy()
+    if token.len() <= MAX_TOKEN_BYTES { return token }
+    // An escape always starts with `_x`, so no shorter token can look like this.
+    "${token[0..TOKEN_START_BYTES]}_h${std.enc.hex_32(std.crypto.sha256(raw))}"
 }
 
 priv fn git_run_env(
@@ -166,6 +172,24 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
     (added, removed)
 }
 
+/// Stages every file. Git refuses to when there is a repository without commits inside this one, and such a repository
+/// is left out.
+priv fn stage_all(toplevel: str, idx_env: [(str, str)]) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let refused = match try git_run_env(toplevel, ["add", "-A"], idx_env) {
+        .Ok(_) => return,
+        .Err(e) => e,
+    }
+    let args: Vec<str> = ["add", "-A", "--", "."]
+    for path in split_nul(git_run_env(toplevel, ["ls-files", "-z", "--others", "--exclude-standard"], idx_env)?)? {
+        // Git lists a repository as a folder, and everything else as files.
+        if path.ends_with("/") && (try git_run("$toplevel/$path", ["rev-parse", "--verify", "HEAD"])) is .Err(_) {
+            args.push(":(exclude,top,literal)$path")
+        }
+    }
+    if args.len() == 4 { fail refused }
+    let _ = git_run_env(toplevel, args.view_of(), idx_env)?
+}
+
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
 /// `refs/one-checkpoints/[<safe_space>/]<safe_thread>/<safe_turn>` without creating commits on user branches
 /// or touching the real Git index. Supports unborn `HEAD` (zero-commit repos) and per-turn
@@ -191,7 +215,7 @@ pub fn capture_checkpoint(
     if head_oid is .Some(_) {
         let _ = git_run_env(toplevel, ["read-tree", "HEAD"], idx_env.view_of())?
     }
-    let _ = git_run_env(toplevel, ["add", "-A"], idx_env.view_of())?
+    stage_all(toplevel, idx_env.view_of())?
     let tree_oid = git_run_env(toplevel, ["write-tree"], idx_env.view_of())?.trim().clone()
 
     let commit_env: Vec<(str, str)> = [
@@ -317,7 +341,7 @@ pub fn restore_checkpoint(
 
     // Snapshot current unignored working tree into the temp index so `read-tree --reset -u`
     // removes files added after the checkpoint while leaving ignored files and the real index intact.
-    let _ = git_run_env(toplevel, ["add", "-A"], idx_env.view_of())?
+    stage_all(toplevel, idx_env.view_of())?
     let _ = git_run_env(toplevel, ["read-tree", "--reset", "-u", tree_ref], idx_env.view_of())?
     let _ = git_run_env(toplevel, ["clean", "-fd"], idx_env.view_of())?
 }

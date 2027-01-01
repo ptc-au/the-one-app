@@ -53,7 +53,8 @@ pub linear struct Connection { priv raw: u64 }
 @sealed
 pub linear struct BiStream { priv raw: u64 }
 
-/// Waits take a timeout in milliseconds and fail with `Timeout`. Nothing is lost by retrying one.
+/// Waits take a timeout in milliseconds and fail with `Timeout`. Nothing is lost by retrying one,
+/// except a `write`.
 pub shareable service Mesh {
     fn start(config: EndpointConfig) -> Endpoint fails { MeshError }
 
@@ -76,6 +77,9 @@ pub shareable service Mesh {
 
     fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError }
 
+    /// The peer's `endpoint_id`, which the handshake verified. Says who connected.
+    fn peer_endpoint_id(conn: Connection) -> str fails { MeshError }
+
     /// Ends every stream at once. Data the peer hasn't read yet may be lost, so the side that
     /// reads last should close.
     fn close_connection(move conn: Connection)
@@ -86,8 +90,9 @@ pub shareable service Mesh {
 
     fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError }
 
-    /// Writes all of `data`, waiting while the peer is too far behind in reading.
-    fn write(stream: BiStream, data: [u8]) fails { MeshError }
+    /// Writes all of `data`, waiting while the peer is too far behind in reading. A timeout ends what
+    /// this side writes, because part of `data` may have arrived.
+    fn write(stream: BiStream, data: [u8], timeout_ms: u64) fails { MeshError }
 
     /// Marks the end of what this side writes. Reading still works.
     fn finish(stream: BiStream) fails { MeshError }

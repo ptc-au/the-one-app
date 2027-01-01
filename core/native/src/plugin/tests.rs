@@ -120,6 +120,34 @@ fn unusable_modules_are_refused() {
     one_wasm_engine_free(empty);
 }
 
+/// The guest, with further declarations before its own memory.
+fn guest_with(declarations: &str) -> i64 {
+    let engine = engine(&GUEST.replacen("(module", &format!("(module {declarations}"), 1));
+    assert_ne!(engine, 0, "{}", last_error());
+    let guest = one_wasm_instance_new(engine, 4 * PAGE, 100_000);
+    let status = call(guest, "count", b"", &mut []);
+    one_wasm_instance_free(guest);
+    one_wasm_engine_free(engine);
+    status
+}
+
+#[test]
+fn more_memories_or_tables_do_not_get_around_the_limits() {
+    assert_eq!(guest_with("(table 1 funcref)"), 1001);
+    let memories = "(memory 1024)".repeat(31);
+    assert_eq!(guest_with(&memories), Code::OutOfMemory as i64);
+    let tables = "(table 100000 funcref)".repeat(5);
+    assert_eq!(guest_with(&tables), Code::OutOfMemory as i64);
+
+    // Each of these is within the size limit, but there is one too many.
+    let guest = GUEST.replacen("(func (export", "(memory 1) (func (export", 1);
+    let engine = engine(&guest);
+    let guest = one_wasm_instance_new(engine, 4 * PAGE, 100_000);
+    assert_eq!(call(guest, "count", b"", &mut []), Code::OutOfMemory as i64);
+    one_wasm_instance_free(guest);
+    one_wasm_engine_free(engine);
+}
+
 #[test]
 fn a_missing_function_is_an_error() {
     let guest = instance(4 * PAGE, 100_000);
@@ -154,9 +182,7 @@ fn bad_pointers_are_refused() {
 
 #[test]
 fn a_library_that_cannot_load_is_an_error() {
-    let (path, entry) = ("/nonexistent/plugin.so", "one_plugin_call");
-    let image = unsafe { one_dylib_open(path.as_ptr(), path.len(), entry.as_ptr(), entry.len()) };
-    assert_eq!(image, 0);
+    assert_eq!(open_library("/nonexistent/plugin.so"), 0);
     assert!(
         last_error().contains("/nonexistent/plugin.so"),
         "{}",
@@ -166,4 +192,46 @@ fn a_library_that_cannot_load_is_an_error() {
         unsafe { one_dylib_call(1, null(), 0, null_mut(), 0) },
         Code::NotFound as i64
     );
+}
+
+fn open_library(path: &str) -> u64 {
+    let entry = "one_plugin_call";
+    unsafe { one_dylib_open(path.as_ptr(), path.len(), entry.as_ptr(), entry.len()) }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_library_that_was_cut_off_is_refused() {
+    let dir = std::env::temp_dir().join(format!("one-native-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (source, library) = (dir.join("plugin.c"), dir.join("plugin.so"));
+    // The data makes the library larger than the pages that loading it touches.
+    let code = "#include <stdint.h>\n#include <stddef.h>\n\
+        const char padding[1 << 20] = {1};\n\
+        uint64_t one_plugin_call(const uint8_t *in, size_t len, uint8_t *out, size_t cap) { return len + padding[0]; }\n";
+    std::fs::write(&source, code).unwrap();
+    let built = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&library, &source])
+        .status()
+        .unwrap();
+    assert!(built.success());
+
+    let image = open_library(library.to_str().unwrap());
+    assert_ne!(image, 0, "{}", last_error());
+    assert_eq!(
+        unsafe { one_dylib_call(image, null(), 0, null_mut(), 0) },
+        1
+    );
+    one_dylib_close(image);
+
+    let whole = std::fs::read(&library).unwrap();
+    for percent in 1..=95 {
+        let cut = dir.join(format!("cut-{percent}.so"));
+        std::fs::write(&cut, &whole[..whole.len() * percent / 100]).unwrap();
+        assert_eq!(open_library(cut.to_str().unwrap()), 0, "{percent}%");
+        assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
+        assert!(last_error().contains("incomplete"), "{}", last_error());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

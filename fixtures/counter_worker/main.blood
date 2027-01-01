@@ -1,10 +1,12 @@
 namespace fixtures.counter_worker
 
-/// As `stubborn` it doesn't end when it's asked to. As `hasty` or `vague` it gives one bad answer.
+/// As `stubborn` it doesn't end when it's asked to. As `hasty` or `vague` it gives one bad answer, and as
+/// `chatty` it prints after every answer.
 pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError, core.plugins.PluginFault } {
     let args = std.os.args()
     if args.contains("hasty") { return answer_badly(true)? }
     if args.contains("vague") { return answer_badly(false)? }
+    if args.contains("chatty") { return answer_and_chat()? }
     provide { CounterServer } { core.plugin_server.serve()? }
     if args.contains("stubborn") { std.sys.Clock.sleep(std.time.seconds(300)) }
 }
@@ -23,6 +25,21 @@ priv fn answer_badly(hasty: bool) needs { std.sys.Stdio, std.sys.Clock } fails {
     }
     std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$result}\n")?
     std.sys.Clock.sleep(std.time.seconds(300))
+}
+
+/// Prints some of it only once nobody waits for an answer any more.
+priv fn answer_and_chat() needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let reader = core.plugins.LineReader.new()
+    let id: u64 = 0
+    while std.sys.Stdio.read_in(mut reader.bytes)? > 0 {
+        while reader.take() is .Some(_) {
+            let result = if id == 0 { std.json.encode((fixtures.counter.v1().manifest)()) } else { "{\"output_json\":\"{}\"}" }
+            std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\ndebug: answered $id\n")?
+            std.sys.Clock.sleep(std.time.millis(20))
+            std.sys.Stdio.write_out("{\"debug\":$id}\n")?
+            id += 1
+        }
+    }
 }
 
 priv layer CounterServer: core.plugin_server.ServerPlugin needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {

@@ -127,17 +127,12 @@ pub fn JoinedNetwork.needs_messages(net: JoinedNetwork, id: core.domain.ThreadId
     net.stale.contains(id) || !net.messages.contains(id)
 }
 
-/// Replaces a thread's log with the server's copy, keeping anything newer that arrived meanwhile.
+/// Replaces a thread's log with the server's copy. When this device had something newer, that may have arrived after
+/// the copy was made, so the log is fetched once more.
 pub fn JoinedNetwork.set_messages(mut net: JoinedNetwork, id: core.domain.ThreadId, move fetched: Vec<core.domain.Message>) {
-    let last = last_message_seq(fetched)
-    for message in net.messages.get_cloned(id) ?? [] {
-        if message.seq == last + 1 {
-            last = message.seq
-            fetched.push(message.clone())
-        }
-    }
+    let behind = last_message_seq(net.messages.get_cloned(id) ?? []) > last_message_seq(fetched)
     net.messages.insert(id.clone(), fetched)
-    let _ = net.stale.remove(id)
+    if behind { let _ = net.stale.insert(id.clone()) } else { let _ = net.stale.remove(id) }
     if net.fetch_error.is_some() && net.last_error == net.fetch_error { net.last_error = .None }
     net.fetch_error = .None
 }
@@ -177,6 +172,8 @@ priv fn JoinedNetwork.append_messages(mut net: JoinedNetwork, events: [core.doma
         if item.seq <= before || item.seq > net.sync.last_seq { continue }
         let .MessageAppended { id, thread_id, author_id, role, content, parts, seq, created_at_ms } = item.event else { continue }
         let log = net.messages.get_cloned(thread_id) ?? []
+        // Messages that were fetched meanwhile come by again.
+        if seq <= last_message_seq(log) { continue }
         if seq != last_message_seq(log) + 1 {
             if net.messages.contains(thread_id) { let _ = net.stale.insert(thread_id.clone()) }
             continue

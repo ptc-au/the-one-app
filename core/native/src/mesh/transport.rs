@@ -10,6 +10,7 @@ use iroh::endpoint::{
 use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
@@ -176,6 +177,11 @@ fn register_connection(ep: u64, connection: Connection) -> Result<u64> {
     Ok(key)
 }
 
+/// The peer proved that it has this ID's key when it connected.
+pub fn peer_id(conn: u64) -> Result<String> {
+    Ok(CONNECTIONS.get(conn)?.connection.remote_id().to_string())
+}
+
 /// Waits only when the peer's limit on open streams is reached.
 pub fn open_bi(conn: u64, timeout_ms: u64) -> Result<u64> {
     let entry = CONNECTIONS.get(conn)?;
@@ -229,16 +235,22 @@ impl StreamEntry {
     }
 }
 
-pub fn stream_write(stream: u64, data: &[u8]) -> Result<()> {
+/// A write that times out resets the stream, because part of `data` may be on its way.
+pub fn stream_write(stream: u64, data: &[u8], timeout_ms: u64) -> Result<()> {
     let entry = STREAMS.get(stream)?;
     entry.run(async {
-        entry
-            .send
-            .lock()
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        // Nothing of `data` was written while another write still had the stream.
+        let mut send = timeout_at(deadline, entry.send.lock())
             .await
-            .write_all(data)
-            .await
-            .map_err(write_error)
+            .map_err(|_| Error::timeout())?;
+        match timeout_at(deadline, send.write_all(data)).await {
+            Ok(written) => written.map_err(write_error),
+            Err(_) => {
+                let _ = send.reset(0u32.into());
+                Err(Error::timeout())
+            }
+        }
     })
 }
 

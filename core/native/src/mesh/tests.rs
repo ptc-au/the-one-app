@@ -42,7 +42,11 @@ fn connect(ep: u64, addr: &str, alpn: &[u8], timeout_ms: u64) -> u64 {
 }
 
 fn write(stream: u64, data: &[u8]) -> i32 {
-    unsafe { one_mesh_stream_write(stream, data.as_ptr(), data.len()) }
+    write_within(stream, data, WAIT_MS)
+}
+
+fn write_within(stream: u64, data: &[u8], timeout_ms: u64) -> i32 {
+    unsafe { one_mesh_stream_write(stream, data.as_ptr(), data.len(), timeout_ms) }
 }
 
 fn read(stream: u64, out: &mut [u8], timeout_ms: u64) -> i32 {
@@ -314,9 +318,12 @@ fn null_and_oversized_buffers_are_refused() {
     let (null, null_mut) = (std::ptr::null(), std::ptr::null_mut());
     let mut byte = 0u8;
     unsafe {
-        assert_eq!(one_mesh_stream_write(a, null, 1), invalid);
-        assert_eq!(one_mesh_stream_write(a, &byte, usize::MAX), invalid);
-        assert_eq!(one_mesh_stream_write(a, null, 0), 0);
+        assert_eq!(one_mesh_stream_write(a, null, 1, WAIT_MS), invalid);
+        assert_eq!(
+            one_mesh_stream_write(a, &byte, usize::MAX, WAIT_MS),
+            invalid
+        );
+        assert_eq!(one_mesh_stream_write(a, null, 0, WAIT_MS), 0);
         assert_eq!(one_mesh_stream_read(a, null_mut, 1, 0), invalid);
         assert_eq!(one_mesh_stream_read(a, &mut byte, usize::MAX, 0), invalid);
         assert_eq!(one_mesh_endpoint_id(pair.a, null_mut, 64), invalid);
@@ -340,6 +347,39 @@ fn a_timed_out_wait_loses_nothing() {
     assert_eq!(write(a, b"late"), 0);
     assert_eq!(read(b, &mut out, WAIT_MS), 4);
     assert_eq!(&out[..4], b"late");
+}
+
+#[test]
+fn writing_to_a_peer_that_does_not_read_times_out() {
+    let pair = Pair::new();
+    let (a, b) = pair.streams();
+    let more_than_a_window = vec![1; 32_000_000];
+    let timeout = Code::Timeout as i32;
+    assert_eq!(write_within(a, &more_than_a_window, 200), timeout);
+    // Nobody can tell how much arrived, so neither side takes the stream for a whole one.
+    assert_eq!(write(a, b"x"), Code::Closed as i32);
+    let mut status = 1;
+    while status > 0 {
+        status = read(b, &mut [0; 65_536], WAIT_MS);
+    }
+    assert_eq!(status, Code::Closed as i32);
+
+    // The connection goes on.
+    let (a, b) = pair.streams();
+    assert_eq!(write(a, b"next"), 0);
+    assert_eq!(read(b, &mut [0; 8], WAIT_MS), 4);
+}
+
+#[test]
+fn a_connection_says_which_endpoint_is_on_the_other_side() {
+    let pair = Pair::new();
+    let id = |ep| get_text(|ptr, cap| unsafe { one_mesh_endpoint_id(ep, ptr, cap) });
+    let peer = |conn| get_text(|ptr, cap| unsafe { one_mesh_conn_peer_id(conn, ptr, cap) });
+    assert_eq!(peer(pair.b_conn), id(pair.a));
+    assert_eq!(peer(pair.a_conn), id(pair.b));
+    one_mesh_conn_close(pair.a_conn);
+    let gone = unsafe { one_mesh_conn_peer_id(pair.a_conn, std::ptr::null_mut(), 0) };
+    assert_eq!(gone, Code::NotFound as i32);
 }
 
 #[test]
