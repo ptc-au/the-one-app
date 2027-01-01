@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 4092,
-  "next_local_id": 2522,
+  "next_seq": 4749,
+  "next_local_id": 2827,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
@@ -17,11 +17,12 @@
     {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
     {"id":"n_1:1485","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"},
     {"id":"n_1:2968","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"},
-    {"id":"n_f3cbeb6963928b5e:4092","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"}
+    {"id":"n_f3cbeb6963928b5e:4092","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"},
+    {"id":"n_f3cbeb6963928b5e:4579","name":"Icons","order_key":"a0Q13","file":"pages/10-icons.jsonl"}
   ],
   "active_modes": [],
   "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798773522859
+  "updated_ms": 1798774543952
 }
