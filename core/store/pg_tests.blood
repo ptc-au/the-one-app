@@ -125,6 +125,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             assert chain_b[chain_b.len() - 1] == core.domain.WorkspaceId.global()
 
             // Verify all 20 concurrent messages landed with strictly contiguous seq 1..=20.
+            assert session_exists(sess)?
             let msgs = session_messages(sess)?
             assert msgs.len() == 20
             for i in 0..20u64 {

@@ -1,7 +1,11 @@
 namespace core.server
 
+priv fn text_frame(msg: core.wire.ClientMsg) -> std.bytes.Bytes {
+    http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.json.encode(msg), .Some([1u8, 2, 3, 4]))
+}
+
 priv fn tell(mut hub: Hub, client_id: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log } {
-    hub.receive(client_id, http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.json.encode(msg), .Some([1u8, 2, 3, 4])).view_of(), 0)
+    hub.receive(client_id, text_frame(msg).view_of(), 0)
 }
 
 priv fn told(mut hub: Hub, client_id: u64) -> Vec<core.wire.ServerMsg> fails { std.Malformed, std.json.Bad } {
@@ -105,5 +109,92 @@ test "quiet clients are pinged then dropped, and a store failure closes the conn
         assert close_len > 0 && hub.pending(d).len() == close_len
         hub.sent(d, close_len)
         assert hub.is_finished(d)
+    }
+}
+
+test "presence needs a subscription, and every subscribe is answered with it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let watcher = hub.attach(0)
+        tell(mut hub, watcher, subscribe_from(0))
+        let _ = told(mut hub, watcher)?
+
+        let c = hub.attach(0)
+        let here = core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.global()), session_id: .None }
+        tell(mut hub, c, here)
+        let refused = told(mut hub, c)?
+        assert refused.len() == 1 && refused[0] is core.wire.ServerMsg.ProtocolError { .. }
+        assert told(mut hub, watcher)?.len() == 0
+
+        tell(mut hub, c, subscribe_from(0))
+        tell(mut hub, c, here)
+        let _ = told(mut hub, c)?
+        let _ = told(mut hub, watcher)?
+
+        tell(mut hub, c, subscribe_from(0))
+        let again = told(mut hub, c)?
+        assert again.len() == 2
+        assert again[1] is core.wire.ServerMsg.PresenceUpdate { entries }
+            && entries.len() == 2
+            && entries[1].workspace_id == .Some(core.domain.WorkspaceId.global())
+        assert told(mut hub, watcher)?.len() == 0
+    }
+}
+
+test "a client that never reads is dropped and leaves everyone's presence" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let watcher = hub.attach(0)
+        let stuck = hub.attach(0)
+        tell(mut hub, watcher, subscribe_from(0))
+        tell(mut hub, stuck, subscribe_from(0))
+
+        let pings: Vec<u8> = []
+        for _ in 0..500u64 { pings.push_bytes(http.ws_encode_frame(true, http.WS_OPCODE_PING, [0u8; 125], .Some([1u8, 2, 3, 4])).view_of()) }
+        let rounds: u64 = 0
+        while !hub.is_finished(stuck) {
+            hub.receive(stuck, pings, 0)
+            rounds = rounds + 1
+            assert rounds < 1_000
+        }
+        let _ = told(mut hub, watcher)?
+        hub.detach(stuck)
+        let msgs = told(mut hub, watcher)?
+        assert msgs.len() == 1
+        assert msgs[0] is core.wire.ServerMsg.PresenceUpdate { entries } && entries.len() == 1 && entries[0].client_id == watcher
+    }
+}
+
+test "commands sent together stop once the server closes or drops the client" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let c = hub.attach(0)
+        let first = core.wire.ClientMsg.Command { req_id: "1", cmd: add_person("p-1") }
+        let second = core.wire.ClientMsg.Command { req_id: "2", cmd: add_person("p-2") }
+        let wire = text_frame(first)
+        wire.push_bytes(http.ws_encode_frame(true, http.WS_OPCODE_BINARY, "x", .Some([1u8, 2, 3, 4])).view_of())
+        wire.push_bytes(text_frame(second).view_of())
+        hub.receive(c, wire.view_of(), 0)
+        assert core.store.head_seq()? == 1
+
+        // The first reply overflows the backlog, so the command behind it never runs.
+        let d = hub.attach(0)
+        hub.peers[1].ws.send_text("x".repeat(MAX_BACKLOG_BYTES + 1))
+        let more = text_frame(core.wire.ClientMsg.Ping { ts: 1 })
+        more.push_bytes(text_frame(second).view_of())
+        hub.receive(d, more.view_of(), 0)
+        assert hub.is_finished(d)
+        assert core.store.head_seq()? == 1
+
+        // A failed first command closes the connection with one error, not two.
+        let e = hub.attach(0)
+        sql.exec_script("ALTER TABLE store_meta RENAME TO gone")?
+        let both = text_frame(first)
+        both.push_bytes(text_frame(second).view_of())
+        hub.receive(e, both.view_of(), 0)
+        assert told(mut hub, e)?.len() == 1
     }
 }

@@ -70,8 +70,7 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
         },
         ROUTE_MESSAGES => {
             let id = core.domain.SessionId.new(req.param(0) ?? "")
-            let snap = core.store.load_snapshot()?
-            if !snap.sessions.contains(id) { return domain_error(.SessionNotFound { id }) }
+            if !core.store.session_exists(id)? { return domain_error(.SessionNotFound { id }) }
             http.Response.json(200, core.store.session_messages(id)?)
         },
         ROUTE_EVENTS => {

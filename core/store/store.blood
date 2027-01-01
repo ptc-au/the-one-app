@@ -494,6 +494,11 @@ pub fn workspace_children(parent_id: core.domain.WorkspaceId) -> Vec<core.domain
     out
 }
 
+pub fn session_exists(id: core.domain.SessionId) -> bool needs { sql.Db } fails { StoreError } {
+    let n = sql"SELECT COUNT(*) FROM sessions WHERE id = ${id.as_str().to_owned()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+    n > 0i64
+}
+
 pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Message> needs { sql.Db } fails { StoreError } {
     let rows = sql"""
         SELECT id, session_id, author_id, role, content, seq

@@ -115,6 +115,7 @@ priv fn flush_sockets(mut hub: Hub, mut poller: std.sys.Poller, mut sockets: Vec
 priv fn flush_socket(mut hub: Hub, mut poller: std.sys.Poller, mut s: Socket) -> bool needs { std.sys.Net, std.sys.Poll } {
     while hub.pending(s.client_id).len() > 0 {
         match try std.sys.Net.send_vectored2(s.fd, hub.pending(s.client_id), b"") {
+            .Ok(0) => return false,
             .Ok(n) => hub.sent(s.client_id, n),
             .Err(e) => if would_block(e) { break } else { return false },
         }

@@ -2,8 +2,6 @@ namespace core.server
 
 // A reconnecting client further behind than this gets a snapshot instead of every missed event.
 priv const MAX_CATCH_UP_EVENTS: u64 = 1_000
-// A client that lets this much pile up is dropped. It catches up when it reconnects.
-priv const MAX_BACKLOG_BYTES: u64 = 16_777_216
 priv const PING_AFTER_NS: u64 = 20_000_000_000
 priv const DROP_AFTER_NS: u64 = 60_000_000_000
 
@@ -17,7 +15,6 @@ priv struct Peer {
     priv sent_seq: u64,
     priv heard_ns: u64,
     priv pinged: bool,
-    priv dropped: bool,
 }
 
 /// Every live WebSocket client and the position in the event log they have all been sent.
@@ -51,7 +48,6 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
         sent_seq: 0,
         heard_ns: now_ns,
         pinged: false,
-        dropped: false,
     })
     client_id
 }
@@ -65,8 +61,8 @@ pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs 
     let .Some(i) = peer_index(hub, client_id) else { return }
     hub.peers[i].heard_ns = now_ns
     hub.peers[i].pinged = false
-    let texts = hub.peers[i].ws.receive(data)
-    for text in texts {
+    hub.peers[i].ws.receive(data)
+    while hub.peers[i].ws.next_text() is .Some(text) {
         match try std.json.decode<core.wire.ClientMsg>(text) {
             .Ok(msg) => handle(mut hub, i, msg),
             .Err(bad) => hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: bad.format() }),
@@ -84,7 +80,7 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError 
     for p in mut hub.peers {
         if !p.subscribed || p.sent_seq >= last { continue }
         if p.sent_seq < first {
-            p.send_encoded(shared)
+            p.ws.send_text(shared)
         } else {
             // A snapshot taken after hub.seq already covers part of this batch.
             let rest = [e.clone() for e in events if e.seq > p.sent_seq]
@@ -101,7 +97,7 @@ pub fn Hub.check_idle(mut hub: Hub, now_ns: u64) {
     for p in mut hub.peers {
         let quiet = now_ns - p.heard_ns
         if quiet >= DROP_AFTER_NS {
-            p.dropped = true
+            p.ws.abandon()
         } else if quiet >= PING_AFTER_NS && !p.pinged {
             p.ws.send_ping()
             p.pinged = true
@@ -127,7 +123,7 @@ pub fn Hub.sent(mut hub: Hub, client_id: u64, n: u64) {
 /// True when the client's socket should be closed.
 pub fn Hub.is_finished(hub: Hub, client_id: u64) -> bool {
     match peer_index(hub, client_id) {
-        .Some(i) => hub.peers[i].dropped || hub.peers[i].ws.is_finished(),
+        .Some(i) => hub.peers[i].ws.is_finished(),
         .None => true,
     }
 }
@@ -137,15 +133,7 @@ priv fn peer_index(hub: Hub, client_id: u64) -> Option<u64> {
 }
 
 priv fn Peer.send(mut p: Peer, msg: core.wire.ServerMsg) {
-    p.send_encoded(std.json.encode(msg))
-}
-
-priv fn Peer.send_encoded(mut p: Peer, text: str) {
-    if p.ws.pending().len() > MAX_BACKLOG_BYTES {
-        p.dropped = true
-        return
-    }
-    p.ws.send_text(text)
+    p.ws.send_text(std.json.encode(msg))
 }
 
 // The client can't tell whether its request took effect, so it has to reconnect and catch up.
@@ -163,7 +151,13 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
             subscribe(mut hub, i, after_seq)
         },
         core.wire.ClientMsg.Command { req_id, cmd } => run_command(mut hub, i, req_id, cmd),
-        core.wire.ClientMsg.Presence { workspace_id, session_id } => set_presence(mut hub, i, workspace_id, session_id),
+        core.wire.ClientMsg.Presence { workspace_id, session_id } => {
+            if hub.peers[i].subscribed {
+                let _ = set_presence(mut hub, i, workspace_id, session_id)
+            } else {
+                hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Subscribe before sending presence" })
+            }
+        },
         core.wire.ClientMsg.Ping { ts } => hub.peers[i].send(core.wire.ServerMsg.Pong { ts }),
     }
 }
@@ -175,16 +169,17 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64) needs { sql.Db, std.Log 
             return
         },
     }
-    hub.peers[i].send(reply)
+    hub.peers[i].ws.send_catch_up(std.json.encode(reply))
     hub.peers[i].sent_seq = seq
     hub.peers[i].subscribed = true
 
     // Resubscribing keeps the place the client already said it is in.
-    if hub.presence.get(hub.peers[i].client_id) is .Some(e) {
+    let told = if hub.presence.get(hub.peers[i].client_id) is .Some(e) {
         set_presence(mut hub, i, e.workspace_id, e.session_id)
     } else {
         set_presence(mut hub, i, .None, .None)
     }
+    if !told { hub.peers[i].ws.send_text(presence_text(hub)) }
 }
 
 /// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
@@ -214,12 +209,13 @@ priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command)
     }
 }
 
+/// Returns false when nothing changed, so nobody was told.
 priv fn set_presence(
     mut hub: Hub,
     i: u64,
     workspace_id: Option<core.domain.WorkspaceId>,
     session_id: Option<core.domain.SessionId>,
-) {
+) -> bool {
     let changed = hub.presence.upsert(core.wire.PresenceEntry {
         client_id: hub.peers[i].client_id,
         person_id: hub.peers[i].person_id.clone(),
@@ -228,11 +224,16 @@ priv fn set_presence(
         session_id: session_id.clone(),
     })
     if changed { broadcast_presence(mut hub) }
+    changed
+}
+
+priv fn presence_text(hub: Hub) -> str {
+    std.json.encode(core.wire.ServerMsg.PresenceUpdate { entries: hub.presence.entries().to_vec() })
 }
 
 priv fn broadcast_presence(mut hub: Hub) {
-    let text = std.json.encode(core.wire.ServerMsg.PresenceUpdate { entries: hub.presence.entries().to_vec() })
+    let text = presence_text(hub)
     for p in mut hub.peers {
-        if p.subscribed { p.send_encoded(text) }
+        if p.subscribed { p.ws.send_text(text) }
     }
 }

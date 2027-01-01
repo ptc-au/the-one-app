@@ -1,46 +1,58 @@
 namespace core.server
 
 pub const MAX_MESSAGE_BYTES: u64 = 1_048_576
+// A client that lets this much pile up is dropped. It catches up when it reconnects.
+priv const MAX_BACKLOG_BYTES: u64 = 16_777_216
 
 /// Server side of one WebSocket connection, without the socket: bytes in, text messages out,
 /// and a buffer of bytes waiting to be sent.
 pub struct WsPeer {
     priv rx: std.bytes.Bytes,
+    // How much of rx has been decoded.
+    priv rx_at: u64,
     priv tx: std.bytes.Bytes,
+    // Bytes of tx up to the end of a catch-up message that is still leaving.
+    priv catch_up_left: u64,
     priv message: std.bytes.Bytes,
     priv in_message: bool,
     priv closing: bool,
+    priv dropped: bool,
 }
 
 pub fn WsPeer.new() -> WsPeer {
     WsPeer {
         rx: std.bytes.Bytes.new(),
+        rx_at: 0,
         tx: std.bytes.Bytes.new(),
+        catch_up_left: 0,
         message: std.bytes.Bytes.new(),
         in_message: false,
         closing: false,
+        dropped: false,
     }
 }
 
-/// Returns the text messages completed by `data`. A protocol violation queues a close frame.
-pub fn WsPeer.receive(mut p: WsPeer, data: [u8]) -> Vec<str> {
-    let out: Vec<str> = []
-    if p.closing { return out }
-    p.rx.push_bytes(data)
-    let at: u64 = 0
-    while !p.closing {
-        match http.ws_decode_frame(p.rx.view_of()[at..p.rx.len()], MAX_MESSAGE_BYTES) {
+pub fn WsPeer.receive(mut p: WsPeer, data: [u8]) {
+    if p.is_open() { p.rx.push_bytes(data) }
+}
+
+/// Returns the next whole text message. Frames after a close, from either side, are never read.
+/// A protocol violation queues a close frame.
+pub fn WsPeer.next_text(mut p: WsPeer) -> Option<str> {
+    while p.is_open() {
+        match http.ws_decode_frame(p.rx.view_of()[p.rx_at..p.rx.len()], MAX_MESSAGE_BYTES) {
             http.WsDecoded.Incomplete => break,
             http.WsDecoded.Malformed => p.close(http.WS_CLOSE_PROTOCOL_ERROR),
             http.WsDecoded.TooLarge { .. } => p.close(http.WS_CLOSE_MESSAGE_TOO_BIG),
             http.WsDecoded.Frame { frame, consumed } => {
-                at = at + consumed
-                if receive_frame(mut p, frame) is .Some(text) { out.push(text.clone()) }
+                p.rx_at = p.rx_at + consumed
+                if receive_frame(mut p, frame) is .Some(text) { return .Some(text.clone()) }
             },
         }
     }
-    p.rx.consume(at)
-    out
+    p.rx.consume(p.rx_at)
+    p.rx_at = 0
+    .None
 }
 
 priv fn receive_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
@@ -50,7 +62,7 @@ priv fn receive_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
     }
     match frame.opcode {
         http.WS_OPCODE_PING => {
-            http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_PONG, frame.payload.view_of(), .None)
+            p.send(http.WS_OPCODE_PONG, frame.payload.view_of())
             .None
         },
         http.WS_OPCODE_PONG => .None,
@@ -91,19 +103,42 @@ priv fn receive_text_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
     }
 }
 
+priv fn WsPeer.is_open(p: WsPeer) -> bool {
+    !p.closing && !p.dropped
+}
+
+priv fn WsPeer.send(mut p: WsPeer, opcode: u8, payload: [u8]) {
+    if !p.is_open() { return }
+    if p.tx.len() - p.catch_up_left > MAX_BACKLOG_BYTES {
+        p.dropped = true
+        return
+    }
+    http.ws_encode_frame_into(mut p.tx, true, opcode, payload, .None)
+}
+
 pub fn WsPeer.send_text(mut p: WsPeer, text: str) {
-    if p.closing { return }
-    http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_TEXT, text, .None)
+    p.send(http.WS_OPCODE_TEXT, text)
+}
+
+/// Sends a message that may be bigger than the whole backlog limit. Until it has left, only what
+/// is queued behind it counts as backlog. A second one queued before then gets no such pass.
+pub fn WsPeer.send_catch_up(mut p: WsPeer, text: str) {
+    p.send_text(text)
+    if p.catch_up_left == 0 { p.catch_up_left = p.tx.len() }
 }
 
 pub fn WsPeer.send_ping(mut p: WsPeer) {
-    if p.closing { return }
-    http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_PING, b"", .None)
+    p.send(http.WS_OPCODE_PING, b"")
+}
+
+/// Gives up on the client without a close frame.
+pub fn WsPeer.abandon(mut p: WsPeer) {
+    p.dropped = true
 }
 
 /// Queues a close frame. Nothing is sent or received after it.
 pub fn WsPeer.close(mut p: WsPeer, code: u16) {
-    if p.closing { return }
+    if !p.is_open() { return }
     http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_CLOSE, [(code >> 8).to_u8(), code.to_u8()], .None)
     p.closing = true
 }
@@ -114,9 +149,10 @@ pub fn WsPeer.pending(p: WsPeer) -> [u8] from { p } {
 
 pub fn WsPeer.sent(mut p: WsPeer, n: u64) {
     p.tx.consume(n)
+    p.catch_up_left = p.catch_up_left - std.num.min(n, p.catch_up_left)
 }
 
-/// True once the close frame has left and the socket can go.
+/// True when the socket can go: the client was dropped, or the close frame has left.
 pub fn WsPeer.is_finished(p: WsPeer) -> bool {
-    p.closing && p.tx.len() == 0
+    p.dropped || (p.closing && p.tx.len() == 0)
 }

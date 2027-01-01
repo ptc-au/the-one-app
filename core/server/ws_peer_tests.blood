@@ -17,7 +17,8 @@ priv fn sent_frame(mut p: WsPeer) -> http.WsFrame fails { std.NotFound } {
 
 priv fn close_code_after(data: [u8]) -> u16 fails { std.NotFound } {
     let p = WsPeer.new()
-    assert p.receive(data).len() == 0
+    p.receive(data)
+    assert p.next_text() is .None
     let f = sent_frame(mut p)?
     assert f.opcode == http.WS_OPCODE_CLOSE
     assert p.is_finished()
@@ -37,7 +38,8 @@ test "messages survive any split, and fragments join around a ping" {
         let at: u64 = 0
         while at < wire.len() {
             let to = std.num.min(at + step, wire.len())
-            for text in p.receive(wire.view_of()[at..to]) { got.push(text.clone()) }
+            p.receive(wire.view_of()[at..to])
+            while p.next_text() is .Some(text) { got.push(text.clone()) }
             at = to
         }
         assert got == ["one", "two"]
@@ -59,4 +61,49 @@ test "broken frames close with the matching code" {
     let fragments = frame(false, http.WS_OPCODE_TEXT, half)
     fragments.push_bytes(frame(true, http.WS_OPCODE_CONTINUATION, half))
     assert close_code_after(fragments)? == http.WS_CLOSE_MESSAGE_TOO_BIG
+}
+
+test "a message before the client's close frame is read, one after it is not" {
+    let p = WsPeer.new()
+    let wire = frame(true, http.WS_OPCODE_TEXT, "last")
+    wire.push_bytes(frame(true, http.WS_OPCODE_CLOSE, b""))
+    wire.push_bytes(frame(true, http.WS_OPCODE_TEXT, "late"))
+    p.receive(wire)
+    assert p.next_text() == .Some("last")
+    assert p.next_text() is .None
+    assert sent_frame(mut p)?.opcode == http.WS_OPCODE_CLOSE
+}
+
+test "pings from a client that never reads stop at the backlog limit" {
+    let pings: Vec<u8> = []
+    for _ in 0..500u64 { pings.push_bytes(frame(true, http.WS_OPCODE_PING, [0u8; 125])) }
+    let p = WsPeer.new()
+    let rounds: u64 = 0
+    while !p.is_finished() {
+        p.receive(pings)
+        assert p.next_text() is .None
+        rounds = rounds + 1
+        assert rounds < 1_000
+    }
+    assert p.pending().len() > MAX_BACKLOG_BYTES && p.pending().len() < MAX_BACKLOG_BYTES + 200
+}
+
+test "a huge catch-up message leaves room for what follows, but only once" {
+    let p = WsPeer.new()
+    let huge = "x".repeat(MAX_BACKLOG_BYTES + 1)
+    p.send_catch_up(huge)
+    p.send_text("presence")
+    p.sent(1_000)
+    p.send_text("event")
+    assert !p.is_finished()
+    p.send_catch_up(huge)
+    p.send_text("one too many")
+    assert p.is_finished()
+
+    let q = WsPeer.new()
+    q.send_catch_up(huge)
+    q.sent(q.pending().len())
+    q.send_text(huge)
+    q.send_text("one too many")
+    assert q.is_finished()
 }

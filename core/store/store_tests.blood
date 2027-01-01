@@ -237,6 +237,8 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             assert replayed == load_snapshot()?
         }
 
+        assert session_exists(sess)?
+        assert !session_exists(core.domain.SessionId.new("none"))?
         let msgs = session_messages(sess)?
         assert msgs.len() == 2
         assert msgs[0].seq == 1
