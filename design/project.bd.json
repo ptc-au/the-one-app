@@ -5,17 +5,18 @@
   "name": "PTC Roam",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 295,
-  "next_local_id": 234,
+  "next_seq": 502,
+  "next_local_id": 372,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
     {"id":"n_1:2","name":"iPhone","order_key":"a0Q0v","file":"pages/02-iphone.jsonl"},
-    {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"}
+    {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"},
+    {"id":"n_1:295","name":"Devices","order_key":"a0Q0x","file":"pages/04-devices.jsonl"}
   ],
   "active_modes": [],
   "assets": {},
   "snapshots": [],
   "created_ms": 0,
-  "updated_ms": 1798765588948
+  "updated_ms": 1798766107153
 }
