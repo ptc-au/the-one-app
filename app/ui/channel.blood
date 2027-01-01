@@ -1,6 +1,9 @@
 namespace app.ui
 
 priv const QUICK_EMOJIS: [str; 4] = ["👍", "✅", "👀", "🎉"]
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+priv const DAY_MS: i64 = 86_400_000i64
+priv const MINUTE_MS: i64 = 60_000i64
 
 /// Returns the `@handle` label for an AI Agent Thing (without leading `@`), falling back to its name.
 pub fn agent_handle_label(thing: core.domain.Thing) -> str {
@@ -34,14 +37,53 @@ pub fn normalize_channel_name(raw: str) -> str {
     if out.ends_with("-") { out[0..out.len() - 1].clone() } else { out }
 }
 
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+/// Formats a message timestamp into a local date separator ("Today", "Yesterday", or "MMM D").
+pub fn format_date_separator(now_ms: i64, at_ms: i64, tz_offset_min: i64) -> str {
+    if at_ms <= 0i64 { return "" }
+    let offset_ms = tz_offset_min * MINUTE_MS
+    let msg_day = floor_div(at_ms + offset_ms, DAY_MS)
+    if now_ms > 0i64 {
+        let today = floor_div(now_ms + offset_ms, DAY_MS)
+        if msg_day == today { return "Today" }
+        if msg_day == today - 1i64 { return "Yesterday" }
+    }
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01).
+    let z = msg_day + 719_468i64
+    let era = floor_div(z, 146_097i64)
+    let doe = z - era * 146_097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36_524i64 - doe / 146_096i64) / 365i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let m_ix = std.num.clamp((month - 1i64).to_u64(), 0u64, 11u64)
+    "${MONTHS[m_ix]} $day"
+}
+
+/// Keeps `app.split_focused` synchronized with whichever composer (main vs side split pane) was interacted with.
+fn App.sync_split_focus_for_page(mut app: App, page: core.client.ActiveView) {
+    if app.has_active_split() && app.split == .Some(page.clone()) && page != app.state.view {
+        app.split_focused = true
+    } else if page == app.state.view {
+        app.split_focused = false
+    }
+}
+
 /// Opens a Channel Thread in the right split pane on Desktop, or full-screen on Phone.
 fn App.open_channel_thread_view(mut app: App, network: core.client.NetworkId, channel: core.domain.ChannelId, root: core.domain.ChannelMessageId) {
     let page = core.client.ActiveView.ChannelThread { network: network.clone(), channel_id: channel.clone(), root_id: root.clone() }
     app.open_split(page)
 }
 
-/// Sends a message to a Channel or ChannelThread composer.
+/// Sends a message to a Channel or ChannelThread composer, keeping it in `sent_channel` so it is restored on error or disconnect.
 fn App.send_channel_message(mut app: App, page: core.client.ActiveView) {
+    app.sync_split_focus_for_page(page)
     let key = draft_of(page)
     let text = (app.drafts.get_cloned(key) ?? "").trim().clone()
     if text.is_empty() { return }
@@ -60,27 +102,43 @@ fn App.send_channel_message(mut app: App, page: core.client.ActiveView) {
     }
     let msg_id = core.domain.ChannelMessageId.new(app.fresh_id("cm"))
     if app.run(network, .PostChannelMessage {
-        id: msg_id,
+        id: msg_id.clone(),
         channel_id: channel_id.clone(),
         parent_id,
         author_id: .Some(author),
         agent_thing_id: .None,
-        content: text,
+        content: text.clone(),
         parts,
-    }).is_some() {
-        app.set_draft(key, "")
-        app.scroll_bottom = .Force
+    }) is .Some(req_id) {
+        app.set_draft(key.clone(), "")
+        app.sent_channel.push(SentChannel {
+            network: network.clone(),
+            channel: channel_id.clone(),
+            message: msg_id,
+            draft: key,
+            text,
+            req_id,
+            back_in: .None,
+        })
+        if app.has_active_split() && app.split == .Some(page.clone()) && page != app.state.view {
+            app.scroll_side_bottom = .Force
+        } else {
+            app.scroll_bottom = .Force
+        }
     }
 }
 
-/// Sends a quick answer to an inline Question in a channel or channel thread.
+/// Sends a quick answer to an inline Question in a channel or channel thread (guarded against double-clicks while in flight).
 fn App.send_channel_answer(mut app: App, network: core.client.NetworkId, channel_id: core.domain.ChannelId, parent_id: Option<core.domain.ChannelMessageId>, answer: str) {
     let text = answer.trim().clone()
     if text.is_empty() { return }
+    for w in app.answering_channel {
+        if w.network == network && w.channel == channel_id && w.parent_id == parent_id { return }
+    }
     let .Some(net) = app.state.network(network) else { return }
     let author = net.person_id.clone()
     let msg_id = core.domain.ChannelMessageId.new(app.fresh_id("cm"))
-    let _ = app.run(network, .PostChannelMessage {
+    if app.run(network, .PostChannelMessage {
         id: msg_id,
         channel_id: channel_id.clone(),
         parent_id: parent_id.clone(),
@@ -88,7 +146,14 @@ fn App.send_channel_answer(mut app: App, network: core.client.NetworkId, channel
         agent_thing_id: .None,
         content: text.clone(),
         parts: [.Text { text }],
-    })
+    }) is .Some(req_id) {
+        app.answering_channel.push(WaitingChannelAnswer {
+            network: network.clone(),
+            channel: channel_id.clone(),
+            parent_id: parent_id.clone(),
+            req_id,
+        })
+    }
 }
 
 fn App.toggle_channel_reaction(mut app: App, network: core.client.NetworkId, channel_id: core.domain.ChannelId, message_id: core.domain.ChannelMessageId, emoji: str) {
@@ -96,6 +161,24 @@ fn App.toggle_channel_reaction(mut app: App, network: core.client.NetworkId, cha
     let .Some(net) = app.state.network(network) else { return }
     let person_id = net.person_id.clone()
     let _ = app.run(network, .ToggleReaction { channel_id: channel_id.clone(), message_id: message_id.clone(), emoji: emoji.clone(), person_id })
+}
+
+/// Whether `(network, channel_id)` is actively visible to the user (not covered by Inbox, Archive, drawer, or modal).
+fn App.channel_is_visible(app: App, network: core.client.NetworkId, channel_id: core.domain.ChannelId) -> bool {
+    if app.special_page != .None || app.drawer || app.search.is_some() || app.form.is_some() || app.state.share_open {
+        return false
+    }
+    let in_main = match app.state.view {
+        .Channel { network: vn, id: vid } => vn == network && vid == channel_id,
+        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel_id,
+        _ => false,
+    }
+    let in_side = app.has_active_split() && match app.split {
+        .Some(.Channel { network: sn, id: sid }) => sn == network && sid == channel_id,
+        .Some(.ChannelThread { network: sn, channel_id: sid, .. }) => sn == network && sid == channel_id,
+        _ => false,
+    }
+    in_main || in_side
 }
 
 /// Marks a channel as read locally and schedules read-cursor persistence.
@@ -110,9 +193,8 @@ fn App.mark_channel_read_and_save(mut app: App, network: core.client.NetworkId, 
     }
 }
 
-/// Closes or navigates away when a channel is archived.
+/// Closes or navigates away when a channel is archived, preserving `nav.front` when archiving a background tab.
 fn App.handle_channel_archived(mut app: App, network: core.client.NetworkId, id: core.domain.ChannelId) {
-    let ch_page = core.client.ActiveView.Channel { network: network.clone(), id: id.clone() }
     if app.split is .Some(.Channel { network: sn, id: sid }) && sn == network && sid == id {
         app.close_split()
     } else if app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == id {
@@ -123,6 +205,7 @@ fn App.handle_channel_archived(mut app: App, network: core.client.NetworkId, id:
         .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == id,
         _ => false,
     }
+    let front_page = app.nav.tabs.get_cloned(app.nav.front)
     app.nav.tabs.retain { one =>
         match one {
             .Channel { network: tn, id: tid } => !(tn == network && tid == id),
@@ -132,6 +215,8 @@ fn App.handle_channel_archived(mut app: App, network: core.client.NetworkId, id:
     }
     if app.nav.tabs.len() == 0 {
         app.nav.front = 0
+    } else if front_page is .Some(fp) && app.nav.tabs.find_index({ one => one == fp }) is .Some(new_ix) {
+        app.nav.front = new_ix
     } else if app.nav.front >= app.nav.tabs.len() {
         app.nav.front = app.nav.tabs.len() - 1
     }
@@ -149,7 +234,6 @@ fn App.handle_channel_archived(mut app: App, network: core.client.NetworkId, id:
             app.go(fallback)
         }
     }
-    let _ = ch_page
 }
 
 /// Draws a Slack-style Channel page: header (name, topic, Members pill), message stream, and composer without model/device footer.
@@ -200,8 +284,13 @@ priv fn draw_channel(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
                             say(mut v, "sub", "Messages here go to everyone in ${core.client.workspace_name(net, channel.workspace_id)}. Mention an AI Agent with @ to bring it in.", TEXT_SM, REGULAR, p.muted_foreground)
                         }
                     } else {
-                        say(mut v, "day", "Today", TEXT_XS, REGULAR, p.muted_foreground)
+                        let last_day = ""
                         for i in 0..messages.len() {
+                            let day_lbl = format_date_separator(app.now_ms, messages[i].created_at_ms, app.tz_offset_min)
+                            if !day_lbl.is_empty() && day_lbl != last_day {
+                                last_day = day_lbl.clone()
+                                say(mut v, "day-$i", day_lbl, TEXT_XS, REGULAR, p.muted_foreground)
+                            }
                             draw_channel_message(mut v, app, p, net, channel, messages[i], i, room, true)
                         }
                     }
@@ -289,8 +378,147 @@ priv fn draw_channel_thread(
     }
 }
 
+/// Draws wrapped rows of Question option buttons so long choices never truncate on phone or narrow splits.
+priv fn draw_channel_question_options(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    net_id: core.client.NetworkId,
+    channel_id: core.domain.ChannelId,
+    parent_id: Option<core.domain.ChannelMessageId>,
+    options: [str],
+    avail_w: f32,
+) {
+    let font = font_for(TEXT_SM, MEDIUM)
+    let rows: Vec<Vec<(u64, str)>> = []
+    let cur: Vec<(u64, str)> = []
+    let cur_w: f32 = 0.0
+    for i in 0..options.len() {
+        let opt = options[i]
+        let btn_w = std.f32.ceil(v.measure_text(opt, font)) + 28.0
+        let gap: f32 = if cur.len() > 0 { 6.0 } else { 0.0 }
+        if cur.len() > 0 && cur_w + gap + btn_w > avail_w {
+            rows.push(cur)
+            cur = []
+            cur_w = 0.0
+        }
+        cur.push((i, opt.clone()))
+        cur_w += (if cur.len() > 1 { 6.0 } else { 0.0 }) + btn_w
+    }
+    if cur.len() > 0 { rows.push(cur) }
+    v.col("opts-wrap", ui.Box { gap: 6.0 }) { mut v =>
+        for r_ix in 0..rows.len() {
+            let row_items = rows[r_ix]
+            v.row_at("orow", r_ix, ui.Box { gap: 6.0 }) { mut v =>
+                for (o_ix, opt) in row_items {
+                    text_button(mut v, p, "o$o_ix", opt, .Outline, .ChannelAnswerOption {
+                        network: net_id.clone(),
+                        channel: channel_id.clone(),
+                        parent_id: parent_id.clone(),
+                        answer: opt.clone(),
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv enum ActionChip {
+    React { ix: u64, emoji: str, count: u64, mine: bool },
+    AddReact,
+    Reply,
+}
+
+/// Draws reaction chips + `+` + `Reply` wrapped across rows so narrow screens never clip counts or actions.
+priv fn draw_channel_action_chips(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    channel: core.domain.Channel,
+    msg: core.domain.ChannelMessage,
+    body_room: f32,
+    show_reply_controls: bool,
+) {
+    let font = font_for(TEXT_XS, MEDIUM)
+    let chips: Vec<(ActionChip, f32)> = []
+    for r_ix in 0..msg.reactions.len() {
+        let react = msg.reactions[r_ix]
+        let lbl = "${react.emoji} ${react.person_ids.len()}"
+        let w = std.f32.ceil(v.measure_text(lbl, font)) + 18.0
+        chips.push((.React { ix: r_ix, emoji: react.emoji.clone(), count: react.person_ids.len(), mine: react.person_ids.contains(net.person_id) }, w))
+    }
+    chips.push((.AddReact, 24.0))
+    if show_reply_controls {
+        chips.push((.Reply, std.f32.ceil(v.measure_text("Reply", font)) + 14.0))
+    }
+    let rows: Vec<Vec<ActionChip>> = []
+    let cur: Vec<ActionChip> = []
+    let cur_w: f32 = 0.0
+    for (chip, w) in chips {
+        let gap: f32 = if cur.len() > 0 { 6.0 } else { 0.0 }
+        if cur.len() > 0 && cur_w + gap + w > body_room {
+            rows.push(cur)
+            cur = []
+            cur_w = 0.0
+        }
+        cur.push(chip.clone())
+        cur_w += (if cur.len() > 1 { 6.0 } else { 0.0 }) + w
+    }
+    if cur.len() > 0 { rows.push(cur) }
+    v.col("actions-wrap", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        for r_ix in 0..rows.len() {
+            let row_chips = rows[r_ix]
+            v.row_at("arow", r_ix, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for chip in row_chips {
+                    match chip {
+                        .React { ix, emoji, count, mine } => {
+                            let r_style = v.style(ui.Style {
+                                bg: .Some(if mine { p.secondary } else { p.card }),
+                                border: .Some(if mine { p.foreground } else { p.border }),
+                                border_w: 1.0,
+                                radius: 12.0,
+                                hover_bg: .Some(p.accent),
+                            })
+                            v.row_at("rx", ix, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: r_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                v.on_click(.ToggleReaction {
+                                    network: net.id.clone(),
+                                    channel: channel.id.clone(),
+                                    message: msg.id.clone(),
+                                    emoji: emoji.clone(),
+                                })
+                                v.describe_label("React $emoji ($count)")
+                                say(mut v, "lbl", "$emoji $count", TEXT_XS, MEDIUM, p.foreground)
+                            }
+                        },
+                        .AddReact => {
+                            v.row("add-rx", ui.Box {
+                                w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center,
+                                style: v.style(ui.Style { radius: 12.0, border: .Some(p.border), border_w: 1.0, hover_bg: .Some(p.accent) }),
+                            }) { mut v =>
+                                v.on_click(.ToggleReactionPicker(msg.id.clone()))
+                                v.describe_label("Add reaction")
+                                draw_icon(mut v, "plus", .Plus, 12.0, p.muted_foreground)
+                            }
+                        },
+                        .Reply => {
+                            v.row("reply-btn", ui.Box {
+                                w: .Hug, h: .Fixed(24.0), align: .Center,
+                                style: row_style(mut v, p, false),
+                                pad: ui.Insets.xy(6.0, 0.0),
+                            }) { mut v =>
+                                v.on_click(.OpenChannelThread { network: net.id.clone(), channel: channel.id.clone(), root: msg.id.clone() })
+                                v.describe_label("Reply in thread")
+                                say(mut v, "lbl", "Reply", TEXT_XS, MEDIUM, p.muted_foreground)
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Draws a single ChannelMessage (human or AI Agent) with avatar/tile, byline, collapsible tool steps, markdown body,
-/// inline question options, reactions, quick `+` reaction picker, and `N replies ›` / Reply actions.
+/// wrapped inline question options, wrapped reactions, quick `+` reaction picker, and `N replies ›` / Reply actions.
 priv fn draw_channel_message(
     mut v: ui.View<Msg>,
     app: App,
@@ -304,7 +532,6 @@ priv fn draw_channel_message(
 ) {
     let body_room = std.num.max(120.0, room - 40.0)
     let clock = core.client.format_clock_time(msg.created_at_ms, app.tz_offset_min)
-    let is_agent = msg.agent_thing_id.is_some()
 
     v.row_at("cmsg", ix, ui.Box { gap: 12.0 }) { mut v =>
         // Avatar or AI Agent tile
@@ -392,74 +619,23 @@ priv fn draw_channel_message(
                 draw_markdown(mut v, p, TEXT_BASE, body_room, text)
             }
 
-            // Inline Question options (if any AI Agent message asks for confirmation/choice)
+            // Inline Question options (wrapped so long choices never truncate on phone or narrow splits)
             for p_ix in 0..msg.parts.len() {
                 if msg.parts[p_ix] is .Question { prompt, options } {
-                    v.col_at("q", p_ix, ui.Box { gap: 6.0, style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 8.0 }), pad: ui.Insets.all(10.0) }) { mut v =>
-                        if !prompt.is_empty() { say(mut v, "qp", prompt, TEXT_SM, MEDIUM, p.foreground) }
+                    v.col_at("q", p_ix, ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 8.0 }), pad: ui.Insets.all(10.0) }) { mut v =>
+                        if !prompt.is_empty() { v.text_box("qp", prompt, .Fill, .Hug, ink(mut v, TEXT_SM, MEDIUM, p.foreground)) }
                         if options.len() > 0 {
-                            v.row("opts", ui.Box { gap: 6.0 }) { mut v =>
-                                for o_ix in 0..options.len() {
-                                    let opt = options[o_ix]
-                                    text_button(mut v, p, "o$o_ix", opt, .Outline, .ChannelAnswerOption {
-                                        network: net.id.clone(),
-                                        channel: channel.id.clone(),
-                                        parent_id: if msg.parent_id.is_some() { msg.parent_id.clone() } else { .Some(msg.id.clone()) },
-                                        answer: opt.clone(),
-                                    })
-                                }
-                            }
+                            let target_parent: Option<core.domain.ChannelMessageId> = if msg.parent_id.is_some() { msg.parent_id.clone() } else { .Some(msg.id.clone()) }
+                            draw_channel_question_options(mut v, p, net.id, channel.id, target_parent, options, std.num.max(100.0, body_room - 24.0))
                         }
                     }
                 }
             }
 
-            // Reactions + quick `+` reaction picker + Reply action
+            // Wrapped reactions + quick `+` reaction picker + Reply action
             let picker_open = app.channel_react_picker == .Some(msg.id.clone())
             if msg.reactions.len() > 0 || show_reply_controls || picker_open {
-                v.row("actions-row", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                    for r_ix in 0..msg.reactions.len() {
-                        let react = msg.reactions[r_ix]
-                        let mine = react.person_ids.contains(net.person_id)
-                        let r_style = v.style(ui.Style {
-                            bg: .Some(if mine { p.secondary } else { p.card }),
-                            border: .Some(if mine { p.foreground } else { p.border }),
-                            border_w: 1.0,
-                            radius: 12.0,
-                            hover_bg: .Some(p.accent),
-                        })
-                        v.row_at("rx", r_ix, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: r_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                            v.on_click(.ToggleReaction {
-                                network: net.id.clone(),
-                                channel: channel.id.clone(),
-                                message: msg.id.clone(),
-                                emoji: react.emoji.clone(),
-                            })
-                            v.describe_label("React ${react.emoji} (${react.person_ids.len()})")
-                            say(mut v, "lbl", "${react.emoji} ${react.person_ids.len()}", TEXT_XS, MEDIUM, p.foreground)
-                        }
-                    }
-                    // Quick `+` reaction button
-                    v.row("add-rx", ui.Box {
-                        w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center,
-                        style: v.style(ui.Style { radius: 12.0, border: .Some(p.border), border_w: 1.0, hover_bg: .Some(p.accent) }),
-                    }) { mut v =>
-                        v.on_click(.ToggleReactionPicker(msg.id.clone()))
-                        v.describe_label("Add reaction")
-                        draw_icon(mut v, "plus", .Plus, 12.0, p.muted_foreground)
-                    }
-                    if show_reply_controls {
-                        v.row("reply-btn", ui.Box {
-                            w: .Hug, h: .Fixed(24.0), align: .Center,
-                            style: row_style(mut v, p, false),
-                            pad: ui.Insets.xy(6.0, 0.0),
-                        }) { mut v =>
-                            v.on_click(.OpenChannelThread { network: net.id.clone(), channel: channel.id.clone(), root: msg.id.clone() })
-                            v.describe_label("Reply in thread")
-                            say(mut v, "lbl", "Reply", TEXT_XS, MEDIUM, p.muted_foreground)
-                        }
-                    }
-                }
+                draw_channel_action_chips(mut v, p, net, channel, msg, body_room, show_reply_controls)
             }
 
             if picker_open {
@@ -496,7 +672,6 @@ priv fn draw_channel_message(
             }
         }
     }
-    let _ = is_agent
 }
 
 priv fn channel_message_text(msg: core.domain.ChannelMessage) -> str {
@@ -516,9 +691,16 @@ priv fn draw_channel_composer(mut v: ui.View<Msg>, app: App, p: Palette, page: c
     let prompt_key = "prompt-$key"
     let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
     let on_offer = app.mentions_for(page).len() > 0
+    let is_side = app.has_active_split() && app.split == .Some(page.clone()) && page != app.state.view
 
     v.col("composer", ui.Box { gap: 8.0, style, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 } }) { mut v =>
-        if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
+        if app.terminal_focused {
+            v.on_click(.ClearTerminalFocus)
+        } else if is_side && !app.split_focused {
+            v.on_click(.FocusSplit(true))
+        } else if !is_side && app.split_focused {
+            v.on_click(.FocusSplit(false))
+        }
         if (app.state.viewport == .Desktop || app.local_coding || draft.contains("\n")) && app.draft_docs.get_view(key) is .Some(entry) {
             let font = font_for(TEXT_BASE, REGULAR)
             let text_color = if draft.is_empty() { p.muted_foreground } else { p.foreground }
@@ -534,8 +716,8 @@ priv fn draw_channel_composer(mut v: ui.View<Msg>, app: App, p: Palette, page: c
                 v.editor(prompt_key, hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ChannelDraftEdit { page: p_ed.clone(), change } }
                 v.on_key(.Enter, ui.Mods {}, .ChannelEnter(page.clone()))
                 if on_offer {
-                    v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
-                    v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                    v.on_key(.Down, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: true })
+                    v.on_key(.Up, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: false })
                     v.on_key(.Escape, ui.Mods {}, .CloseFloating)
                 }
             }
@@ -544,8 +726,8 @@ priv fn draw_channel_composer(mut v: ui.View<Msg>, app: App, p: Palette, page: c
             let p_fd = page.clone()
             typed(mut v, p, prompt_key, hint, draft, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ChannelDraft { page: p_fd.clone(), text } }
             if on_offer {
-                v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
-                v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                v.on_key(.Down, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: true })
+                v.on_key(.Up, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: false })
                 v.on_key(.Escape, ui.Mods {}, .CloseFloating)
             }
             v.key(.Enter, ui.Mods {}, .ChannelEnter(page.clone()))
@@ -589,7 +771,7 @@ priv fn draw_channel_mentions(
     }
 }
 
-/// Draws the Channel Members popover (Desktop) or bottom sheet (Phone) showing People & AI Agents side by side.
+/// Draws the Channel Members popover anchored strictly within the channel pane (Desktop) or as a bottom sheet (Phone).
 priv fn draw_channel_members(mut v: ui.View<Msg>, app: App, p: Palette) {
     if !app.channel_members_open { return }
     let .Some((net, channel)) = app.open_channel() else { return }
@@ -600,10 +782,16 @@ priv fn draw_channel_members(mut v: ui.View<Msg>, app: App, p: Palette) {
             draw_members_lists(mut v, app, p, net, members, agents, true)
         }
     } else {
-        let w = std.num.min(540.0, v.vp().w - 32.0)
-        let spot = Spot { x: v.vp().w - w - 16.0, y: title_height(app) + TABS_H + 46.0 }
+        let rail_w = effective_rail_w(app)
+        let avail_w = std.num.max(240.0, v.vp().w - rail_w)
+        let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+        let pane_right = rail_w + pane_w
+        let w = std.num.min(540.0, std.num.max(220.0, pane_w - 24.0))
+        let x = std.num.max(rail_w + 12.0, pane_right - w - 12.0)
+        let stacked = w < 420.0
+        let spot = Spot { x, y: title_height(app) + TABS_H + 46.0 }
         floating(mut v, p, spot, w, ui.Insets.zero()) { mut v =>
-            draw_members_lists(mut v, app, p, net, members, agents, false)
+            draw_members_lists(mut v, app, p, net, members, agents, stacked)
         }
     }
 }
@@ -618,7 +806,7 @@ priv fn draw_members_lists(
     stacked: bool,
 ) {
     if stacked {
-        v.col("lists", ui.Box { gap: 12.0 }) { mut v =>
+        v.col("lists", ui.Box { gap: 12.0, pad: ui.Insets.all(8.0) }) { mut v =>
             draw_members_people_col(mut v, p, net, members)
             rule(mut v, "sep", p.border)
             draw_members_agents_col(mut v, app, p, net, agents)

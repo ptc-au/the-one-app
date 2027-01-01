@@ -61,6 +61,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-channel", theme: .Dark, phone: false, msgs: [channel("general"), channel_thread("general", "cm-3")] },
         Shot { name: "desktop-light-channel", theme: .Light, phone: false, msgs: [channel("general"), channel_thread("general", "cm-3")] },
         Shot { name: "desktop-dark-channel-members", theme: .Dark, phone: false, msgs: [channel("general"), .ToggleChannelMembers] },
+        Shot { name: "desktop-dark-split-channel-members", theme: .Dark, phone: false, msgs: [channel("general"), channel_thread("general", "cm-3"), .ToggleChannelMembers] },
         Shot { name: "desktop-dark-agent", theme: .Dark, phone: false, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "desktop-light-agent", theme: .Light, phone: false, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "desktop-dark-files", theme: .Dark, phone: false, msgs: [thread("s3"), tool(.Files)] },
@@ -118,6 +119,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-settings-detail", theme: .Dark, phone: true, msgs: [.Show(.Settings), .SettingsSection(.Preferences)] },
         Shot { name: "iphone-dark-thing", theme: .Dark, phone: true, msgs: [thread("s3"), thing("roadmap")] },
         Shot { name: "iphone-dark-channel", theme: .Dark, phone: true, msgs: [channel("general")] },
+        Shot { name: "iphone-dark-channel-wrap", theme: .Dark, phone: true, msgs: [channel("mobile-app")] },
         Shot { name: "iphone-dark-channel-thread", theme: .Dark, phone: true, msgs: [channel("general"), channel_thread("general", "cm-3")] },
         Shot { name: "iphone-dark-agent", theme: .Dark, phone: true, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
@@ -223,6 +225,36 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
         seq: 2,
         created_at_ms: 7_600_000i64,
     })
+
+    // Seed #mobile-app with 8 reactions and long Question option buttons to verify wrapping on phone (390x844).
+    let mch = core.domain.ChannelId.new("mobile-app")
+    let q_msg = core.domain.ChannelMessageId.new("cm-m2")
+    push_sample_ev(mut model.state.networks[idx], .ChannelMessagePosted {
+        id: q_msg.clone(),
+        channel_id: mch.clone(),
+        parent_id: .None,
+        author_id: .None,
+        agent_thing_id: .Some(core.domain.ThingId.new("campus-agent")),
+        content: "Ready to promote build 42 to beta testers?",
+        parts: [
+            .Text { text: "Ready to promote build 42 to beta testers?" },
+            .Question {
+                prompt: "Choose rollout policy for build 42:",
+                options: ["Allow once", "Allow for this thread", "Always allow for beta", "Reject"],
+            },
+        ],
+        seq: 2,
+        created_at_ms: 7_900_000i64,
+    })
+    for em in ["👍", "✅", "👀", "🎉", "🚀", "🔥", "❤️", "🙌"] {
+        push_sample_ev(mut model.state.networks[idx], .ReactionToggled {
+            channel_id: mch.clone(),
+            message_id: q_msg.clone(),
+            emoji: em.clone(),
+            person_id: core.domain.PersonId.new("ada"),
+            added: true,
+        })
+    }
 }
 
 

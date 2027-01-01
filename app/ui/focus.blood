@@ -21,7 +21,8 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
         .Search => ["float", "popover", "dialog-scroll", "bar", "text"],
         .Form => ["float", "popover", "dialog-scroll", "name"],
         .Composer => {
-            let in_side = app.has_active_split() && app.split_focused && app.split is .Some(.ChannelThread { .. })
+            let in_side = app.has_active_split() && app.split_focused
+                && app.split is .Some(.ChannelThread { .. } | .Channel { .. } | .Thread { .. } | .Workspace { .. })
             let active_page: core.client.ActiveView = if in_side { app.split.clone() ?? app.state.view.clone() } else { app.state.view.clone() }
             let active_key = draft_of(active_page)
             let active_prompt = "prompt-$active_key"
@@ -34,26 +35,28 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
             } else {
                 ["window", "body", "page"]
             }
+            let draft_text = app.drafts.get_cloned(active_key) ?? ""
+            let multiline = (app.state.viewport == .Desktop || app.local_coding || draft_text.contains("\n")) && app.draft_docs.contains(active_key)
             if active_page is .Thread { .. } {
-                if uses_multiline_composer(app) && app.draft_docs.contains(active_key) {
+                if multiline {
                     page.append_move(move ["thread", "bottom", "column", "composer", "prompt-scroll", active_prompt])
                 } else {
                     page.append_move(move ["thread", "bottom", "column", "composer", active_prompt])
                 }
             } else if active_page is .Channel { .. } {
-                if uses_multiline_composer(app) && app.draft_docs.contains(active_key) {
+                if multiline {
                     page.append_move(move ["channel", "bottom", "column", "composer", "prompt-scroll", active_prompt])
                 } else {
                     page.append_move(move ["channel", "bottom", "column", "composer", active_prompt])
                 }
             } else if active_page is .ChannelThread { .. } {
-                if uses_multiline_composer(app) && app.draft_docs.contains(active_key) {
+                if multiline {
                     page.append_move(move ["ch-thread", "bottom", "column", "composer", "prompt-scroll", active_prompt])
                 } else {
                     page.append_move(move ["ch-thread", "bottom", "column", "composer", active_prompt])
                 }
             } else {
-                if uses_multiline_composer(app) && app.draft_docs.contains(active_key) {
+                if multiline {
                     page.append_move(move ["page", "outer", "column", "composer", "prompt-scroll", active_prompt])
                 } else {
                     page.append_move(move ["page", "outer", "column", "composer", active_prompt])
@@ -88,12 +91,33 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
     id
 }
 
-/// Returns `(messages_scroll_id, force)` when an open AI thread or channel wants to auto-scroll to the bottom.
+/// Returns `(messages_scroll_id, force)` when an open AI thread, channel, or split channel thread wants to auto-scroll to the bottom.
 /// `force == true` always scrolls (opening thread/channel / sending message); `force == false` scrolls only if near the bottom.
 pub fn App.take_scroll_request(mut app: App, base: ui.Id = ui.Id.root()) -> Option<(ui.Id, bool)> {
+    if app.special_page != .None {
+        app.scroll_bottom = .None
+        app.scroll_side_bottom = .None
+        return .None
+    }
+    let side_req = app.scroll_side_bottom
+    if side_req != .None {
+        app.scroll_side_bottom = .None
+        if app.has_active_split() && app.split is .Some(side) {
+            let side_container = match side {
+                .ChannelThread { .. } => "ch-thread",
+                .Channel { .. } => "channel",
+                .Thread { .. } => "thread",
+                _ => "",
+            }
+            if !side_container.is_empty() {
+                let sid = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child(side_container).child("messages")
+                return .Some((sid, side_req == .Force))
+            }
+        }
+    }
     let req = app.scroll_bottom
     app.scroll_bottom = .None
-    if req == .None || app.special_page != .None {
+    if req == .None {
         return .None
     }
     let container = match app.state.view {
@@ -114,7 +138,7 @@ pub fn App.take_scroll_request(mut app: App, base: ui.Id = ui.Id.root()) -> Opti
     .Some((id, req == .Force))
 }
 
-/// Applies a pending thread auto-scroll request to `scene`. When `force` is false (live incoming message),
+/// Applies a pending thread/channel auto-scroll request to `scene`. When `force` is false (live incoming message),
 /// leaves the scroll offset untouched if the user has scrolled up to read earlier history.
 pub fn apply_scroll_request<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, force: bool, now_ns: u64 = 0u64) -> bool {
     if !force {
@@ -126,17 +150,22 @@ pub fn apply_scroll_request<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, force: 
     scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, now_ns)
 }
 
-/// Returns the `messages` scroll container ID when an open AI thread wants to auto-scroll to the bottom.
+/// Returns the `messages` scroll container ID when an open AI thread or channel wants to auto-scroll to the bottom.
 pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Option<ui.Id> {
     app.take_scroll_request(base).map({ move pair => pair.0 })
 }
 
 fn composer_prompt_key(app: App) -> str { "prompt-${app.draft_key()}" }
 
-priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id) -> ui.Id {
+priv fn walk_id(base: ui.Id, prefix: [str], tail: [str]) -> ui.Id {
     let id = base
     for step in prefix { id = id.child(step) }
-    for step in ["thing", "outer", "column", "editor"] { id = id.child(step) }
+    for step in tail { id = id.child(step) }
+    id
+}
+
+priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id) -> ui.Id {
+    let id = walk_id(base, prefix, ["thing", "outer", "column", "editor"])
     match field {
         .Name => id.child("name"),
         .Handle => id.child("handle"),
@@ -149,6 +178,84 @@ priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id
         .ScheduleCron => id.child("sched-cron"),
         .SchedulePrompt => id.child("sched-prompt"),
     }
+}
+
+/// Matches all real scene widget paths for an AI Agent page (both 1-column stacked and 2-column split layouts)
+/// as well as generic Thing editor paths.
+priv fn matches_thing_field_with_prefix(prefix: [str], field: ThingField, focused: ui.Id, base: ui.Id) -> bool {
+    if thing_field_id_with_prefix(prefix, field, base) == focused { return true }
+    // Generic Thing editor fallback when body is a single-line field (no body-scroll).
+    if field == .Body && walk_id(base, prefix, ["thing", "outer", "column", "editor", "body"]) == focused {
+        return true
+    }
+    // AI Agent page paths: 2-column (instructions-pane/left, setup-pane/right) and 1-column (stacked).
+    match field {
+        .Name =>
+            walk_id(base, prefix, ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "id-row", "name-col", "name"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "instructions-sec", "editor", "id-row", "name-col", "name"]) == focused,
+        .Handle =>
+            walk_id(base, prefix, ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "id-row", "handle-col", "handle"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "instructions-sec", "editor", "id-row", "handle-col", "handle"]) == focused,
+        .Body =>
+            walk_id(base, prefix, ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "body-scroll", "body"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "body"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "instructions-sec", "editor", "body-scroll", "body"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "instructions-sec", "editor", "body"]) == focused,
+        .ScheduleCron =>
+            walk_id(base, prefix, ["agent-thing", "setup-pane", "right", "triggers", "add-sched-form", "sched-cron"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "triggers", "add-sched-form", "sched-cron"]) == focused,
+        .SchedulePrompt =>
+            walk_id(base, prefix, ["agent-thing", "setup-pane", "right", "triggers", "add-sched-form", "sched-prompt"]) == focused
+                || walk_id(base, prefix, ["agent-thing", "stacked", "triggers", "add-sched-form", "sched-prompt"]) == focused,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AgentLayout { Stacked, TwoPane, SplitSide }
+
+/// The scene `ui.Id` of a specific field inside the AI Agent page (1-column stacked, 2-column desktop/tablet, or side split).
+pub fn App.agent_field_id(app: App, field: ThingField, layout: AgentLayout, base: ui.Id = ui.Id.root()) -> ui.Id {
+    let two_pane = layout == .TwoPane
+    let in_side = layout == .SplitSide
+    let prefix: Vec<str> = if app.state.viewport == .Phone {
+        ["root", "window", "page"]
+    } else if in_side {
+        ["root", "window", "body", "page", "panes", "side", "side-body"]
+    } else if app.has_active_split() {
+        ["root", "window", "body", "page", "panes", "main"]
+    } else {
+        ["root", "window", "body", "page"]
+    }
+    let tail: Vec<str> = match field {
+        .Name => if two_pane {
+            ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "id-row", "name-col", "name"]
+        } else {
+            ["agent-thing", "stacked", "instructions-sec", "editor", "id-row", "name-col", "name"]
+        },
+        .Handle => if two_pane {
+            ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "id-row", "handle-col", "handle"]
+        } else {
+            ["agent-thing", "stacked", "instructions-sec", "editor", "id-row", "handle-col", "handle"]
+        },
+        .Body => if two_pane {
+            ["agent-thing", "instructions-pane", "left", "instructions-sec", "editor", "body-scroll", "body"]
+        } else {
+            ["agent-thing", "stacked", "instructions-sec", "editor", "body-scroll", "body"]
+        },
+        .ScheduleCron => if two_pane {
+            ["agent-thing", "setup-pane", "right", "triggers", "add-sched-form", "sched-cron"]
+        } else {
+            ["agent-thing", "stacked", "triggers", "add-sched-form", "sched-cron"]
+        },
+        .SchedulePrompt => if two_pane {
+            ["agent-thing", "setup-pane", "right", "triggers", "add-sched-form", "sched-prompt"]
+        } else {
+            ["agent-thing", "stacked", "triggers", "add-sched-form", "sched-prompt"]
+        },
+        _ => ["agent-thing"],
+    }
+    walk_id(base, prefix.view_of(), tail.view_of())
 }
 
 /// The scene `ui.Id` of a specific field inside the Thing editor.
@@ -174,7 +281,7 @@ pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root(
     thing_field_id_with_prefix(prefix.view_of(), field, base)
 }
 
-/// Maps a focused scene `ui.Id` to its Thing editor field, if it belongs to the Thing editor.
+/// Maps a focused scene `ui.Id` to its Thing / AI Agent / Schedule editor field, if it belongs to one.
 pub fn App.thing_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root()) -> Option<ThingField> {
     if focused.is_none() { return .None }
     let all: [ThingField; 10] = [.Name, .Handle, .Body, .McpUrl, .McpCommand, .McpArgs, .McpHeaders, .RawJson, .ScheduleCron, .SchedulePrompt]
@@ -189,7 +296,7 @@ pub fn App.thing_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root
     }
     for prefix in prefixes {
         for f in all {
-            if thing_field_id_with_prefix(prefix.view_of(), f, base) == focused { return .Some(f) }
+            if matches_thing_field_with_prefix(prefix.view_of(), f, focused, base) { return .Some(f) }
         }
     }
     .None
@@ -201,17 +308,55 @@ priv fn default_thing_field(kind: str) -> ThingField {
     else { .RawJson }
 }
 
-priv fn App.active_composer_page(app: App, focused: ui.Id, base: ui.Id) -> core.client.ActiveView {
-    if app.has_active_split() && app.split is .Some(side) && side is .ChannelThread { .. } {
-        let side_key = draft_of(side)
-        let side_prompt = "prompt-$side_key"
-        let side_field = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("ch-thread").child("bottom").child("column").child("composer").child(side_prompt)
-        let side_ed = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("ch-thread").child("bottom").child("column").child("composer").child("prompt-scroll").child(side_prompt)
-        if focused == side_field || focused == side_ed || app.split_focused {
-            return side.clone()
-        }
+priv fn matches_composer_in_prefix(prefix: [str], page: core.client.ActiveView, focused: ui.Id, base: ui.Id) -> bool {
+    let prompt_key = "prompt-${draft_of(page)}"
+    match page {
+        .Thread { .. } =>
+            walk_id(base, prefix, ["thread", "bottom", "column", "composer", prompt_key.clone()]) == focused
+                || walk_id(base, prefix, ["thread", "bottom", "column", "composer", "prompt-scroll", prompt_key]) == focused,
+        .Channel { .. } =>
+            walk_id(base, prefix, ["channel", "bottom", "column", "composer", prompt_key.clone()]) == focused
+                || walk_id(base, prefix, ["channel", "bottom", "column", "composer", "prompt-scroll", prompt_key]) == focused,
+        .ChannelThread { .. } =>
+            walk_id(base, prefix, ["ch-thread", "bottom", "column", "composer", prompt_key.clone()]) == focused
+                || walk_id(base, prefix, ["ch-thread", "bottom", "column", "composer", "prompt-scroll", prompt_key]) == focused,
+        .Workspace { .. } =>
+            walk_id(base, prefix, ["page", "outer", "column", "composer", prompt_key.clone()]) == focused
+                || walk_id(base, prefix, ["page", "outer", "column", "composer", "prompt-scroll", prompt_key]) == focused,
+        _ => false,
     }
-    app.state.view.clone()
+}
+
+/// Resolves which composer page `focused` belongs to. Matches exact focused field ID first (never letting a stale
+/// `split_focused` override the actually focused composer, and never falling back to a composer for an unrecognized
+/// non-none focused ID). Uses `split_focused` only when `focused` is `.none()`.
+priv fn App.active_composer_page(app: App, focused: ui.Id, base: ui.Id) -> Option<core.client.ActiveView> {
+    if !focused.is_none() {
+        let main_prefixes: Vec<Vec<str>> = if app.state.viewport == .Phone {
+            [["root", "window", "page"]]
+        } else {
+            [
+                ["root", "window", "body", "page"],
+                ["root", "window", "body", "page", "panes", "main"],
+            ]
+        }
+        for prefix in main_prefixes {
+            if matches_composer_in_prefix(prefix.view_of(), app.state.view, focused, base) {
+                return .Some(app.state.view.clone())
+            }
+        }
+        if app.has_active_split() && app.split is .Some(side) {
+            let side_prefix: [str; 7] = ["root", "window", "body", "page", "panes", "side", "side-body"]
+            if matches_composer_in_prefix(side_prefix, side, focused, base) {
+                return .Some(side.clone())
+            }
+        }
+        return .None
+    }
+    if app.has_active_split() && app.split_focused && app.split is .Some(side) {
+        return .Some(side.clone())
+    }
+    .Some(app.state.view.clone())
 }
 
 /// The text of the field that a phone's keyboard types in.
@@ -220,32 +365,44 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
     if app.search is .Some(search) { return search.text.clone() }
     if app.form is .Some(form) { return form.name.clone() }
     if app.state.view == .Settings && app.settings.section == .Shortcuts { return app.settings.shortcuts_query.clone() }
-    if app.thing_editor is .Some(ed) && !ed.confirm_archive {
-        let target: Option<ThingField> = match app.thing_field_for_id(focused, base) {
-            .Some(f) => .Some(f),
-            .None => if focused.is_none() && app.split.is_none() && app.state.view is .Thing { .. } {
-                .Some(default_thing_field(ed.kind))
-            } else {
-                .None
+    // Schedule fields route even when `thing_editor` is not open!
+    if app.thing_field_for_id(focused, base) is .Some(f) {
+        match f {
+            .ScheduleCron => return match app.agent_schedule_form { .Some(form) => form.cron_label.clone(), .None => "" },
+            .SchedulePrompt => return match app.agent_schedule_form { .Some(form) => form.prompt.clone(), .None => "" },
+            _ => {
+                if app.thing_editor is .Some(ed) && !ed.confirm_archive {
+                    return match f {
+                        .Name => ed.name.clone(),
+                        .Handle => ed.agent_handle.clone(),
+                        .Body => ed.body.clone(),
+                        .McpUrl => ed.mcp_url.clone(),
+                        .McpCommand => ed.mcp_command.clone(),
+                        .McpArgs => ed.mcp_args.clone(),
+                        .McpHeaders => ed.mcp_headers.clone(),
+                        .RawJson => ed.raw_json.clone(),
+                        .ScheduleCron | .SchedulePrompt => "",
+                    }
+                }
+                return ""
             },
         }
-        if target is .Some(t) {
-            return match t {
-                .Name => ed.name.clone(),
-                .Handle => ed.agent_handle.clone(),
-                .Body => ed.body.clone(),
-                .McpUrl => ed.mcp_url.clone(),
-                .McpCommand => ed.mcp_command.clone(),
-                .McpArgs => ed.mcp_args.clone(),
-                .McpHeaders => ed.mcp_headers.clone(),
-                .RawJson => ed.raw_json.clone(),
-                .ScheduleCron => match app.agent_schedule_form { .Some(f) => f.cron_label.clone(), .None => "" },
-                .SchedulePrompt => match app.agent_schedule_form { .Some(f) => f.prompt.clone(), .None => "" },
-            }
+    }
+    if focused.is_none() && app.thing_editor is .Some(ed) && !ed.confirm_archive && app.split.is_none() && app.state.view is .Thing { .. } {
+        return match default_thing_field(ed.kind) {
+            .Name => ed.name.clone(),
+            .Handle => ed.agent_handle.clone(),
+            .Body => ed.body.clone(),
+            .McpUrl => ed.mcp_url.clone(),
+            .McpCommand => ed.mcp_command.clone(),
+            .McpArgs => ed.mcp_args.clone(),
+            .McpHeaders => ed.mcp_headers.clone(),
+            .RawJson => ed.raw_json.clone(),
+            .ScheduleCron | .SchedulePrompt => "",
         }
     }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { return app.join.text.clone() }
-    let page = app.active_composer_page(focused, base)
+    let .Some(page) = app.active_composer_page(focused, base) else { return "" }
     app.drafts.get_cloned(draft_of(page)) ?? ""
 }
 
@@ -254,34 +411,47 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
     if app.search.is_some() { app.update(.SearchText(text.clone())); return }
     if app.form.is_some() { app.update(.NewName(text.clone())); return }
     if app.state.view == .Settings && app.settings.section == .Shortcuts { app.update(.SettingsShortcutsQuery(text.clone())); return }
-    if app.thing_editor is .Some(ed) && !ed.confirm_archive {
-        let target: Option<ThingField> = match app.thing_field_for_id(focused, base) {
-            .Some(f) => .Some(f),
-            .None => if focused.is_none() && app.split.is_none() && app.state.view is .Thing { .. } {
-                .Some(default_thing_field(ed.kind))
-            } else {
-                .None
+    // Schedule fields route even when `thing_editor` is not open!
+    if app.thing_field_for_id(focused, base) is .Some(f) {
+        match f {
+            .ScheduleCron => { app.update(.AgentScheduleCron(text.clone())); return },
+            .SchedulePrompt => { app.update(.AgentSchedulePrompt(text.clone())); return },
+            _ => {
+                if app.thing_editor is .Some(ed) && !ed.confirm_archive {
+                    let msg: Msg = match f {
+                        .Name => .ThingName(text.clone()),
+                        .Handle => .AgentHandle(text.clone()),
+                        .Body => .ThingBody(text.clone()),
+                        .McpUrl => .ThingMcpUrl(text.clone()),
+                        .McpCommand => .ThingMcpCommand(text.clone()),
+                        .McpArgs => .ThingMcpArgs(text.clone()),
+                        .McpHeaders => .ThingMcpHeaders(text.clone()),
+                        .RawJson => .ThingRawJson(text.clone()),
+                        .ScheduleCron | .SchedulePrompt => return,
+                    }
+                    app.update(msg)
+                }
+                return
             },
         }
-        if target is .Some(t) {
-            let msg: Msg = match t {
-                .Name => .ThingName(text.clone()),
-                .Handle => .AgentHandle(text.clone()),
-                .Body => .ThingBody(text.clone()),
-                .McpUrl => .ThingMcpUrl(text.clone()),
-                .McpCommand => .ThingMcpCommand(text.clone()),
-                .McpArgs => .ThingMcpArgs(text.clone()),
-                .McpHeaders => .ThingMcpHeaders(text.clone()),
-                .RawJson => .ThingRawJson(text.clone()),
-                .ScheduleCron => .AgentScheduleCron(text.clone()),
-                .SchedulePrompt => .AgentSchedulePrompt(text.clone()),
-            }
-            app.update(msg)
-            return
+    }
+    if focused.is_none() && app.thing_editor is .Some(ed) && !ed.confirm_archive && app.split.is_none() && app.state.view is .Thing { .. } {
+        let msg: Msg = match default_thing_field(ed.kind) {
+            .Name => .ThingName(text.clone()),
+            .Handle => .AgentHandle(text.clone()),
+            .Body => .ThingBody(text.clone()),
+            .McpUrl => .ThingMcpUrl(text.clone()),
+            .McpCommand => .ThingMcpCommand(text.clone()),
+            .McpArgs => .ThingMcpArgs(text.clone()),
+            .McpHeaders => .ThingMcpHeaders(text.clone()),
+            .RawJson => .ThingRawJson(text.clone()),
+            .ScheduleCron | .SchedulePrompt => return,
         }
+        app.update(msg)
+        return
     }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { app.update(.JoinText(text.clone())); return }
-    let page = app.active_composer_page(focused, base)
+    let .Some(page) = app.active_composer_page(focused, base) else { return }
     if page is .Channel { .. } | .ChannelThread { .. } {
         app.update(.ChannelDraft { page, text: text.clone() })
     } else {
@@ -292,14 +462,21 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
 /// What the keyboard's Done key does in that field. Says whether it does anything.
 pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> bool {
     if app.thing_field_for_id(focused, base).is_some() { return false }
-    let active = app.active_composer_page(focused, base)
-    let msg: Msg = if app.state.share_open { return false }
-        else if app.search.is_some() { .SearchGo }
+    if app.state.share_open { return false }
+    let msg: Msg = if app.search.is_some() { .SearchGo }
         else if app.form.is_some() { .Create }
         else if app.state.networks.is_empty() || app.state.view == .JoinNetwork { .Join }
-        else if active is .Channel { .. } | .ChannelThread { .. } { .ChannelEnter(active) }
-        else if app.open_workspace().is_some() || app.open_thread().is_some() { .Enter }
-        else { return false }
+        else if app.active_composer_page(focused, base) is .Some(active) {
+            if active is .Channel { .. } | .ChannelThread { .. } {
+                .ChannelEnter(active)
+            } else if active is .Workspace { .. } | .Thread { .. } {
+                .Enter
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
     app.update(msg)
     // The keyboard is in the field already.
     app.focus = .None

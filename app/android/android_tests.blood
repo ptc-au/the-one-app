@@ -549,7 +549,7 @@ test "Slice 11B: Android IME routes cleanly to Channel composer and split Channe
     let root_id = core.domain.ChannelMessageId.new("cm-3")
     let ch_view = core.client.ActiveView.Channel { network: acme.clone(), id: ch_id.clone() }
     let th_view = core.client.ActiveView.ChannelThread { network: acme.clone(), channel_id: ch_id.clone(), root_id: root_id.clone() }
-    model.update(.Show(ch_view))
+    model.update(.Show(ch_view.clone()))
     model.update(.OpenChannelThread { network: acme.clone(), channel: ch_id.clone(), root: root_id.clone() })
     let base = ui.Id.root().child("android-ime-pad")
     let side_prompt = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("ch-thread").child("bottom").child("column").child("composer").child("prompt-$th_view")
@@ -561,4 +561,84 @@ test "Slice 11B: Android IME routes cleanly to Channel composer and split Channe
     assert apply_editor_submit(mut model, side_prompt, base)
     let effs = model.take_effects()
     assert effs.find_index({ e => e is .Run { cmd: .PostChannelMessage { parent_id: .Some(p), content: "Android split reply", .. }, .. } && p == root_id }).is_some()
+
+    // P0 #1: Even while split_focused is STILL true, focusing the main channel composer routes text & submit to the main channel (not the thread)!
+    assert model.split_focused
+    let main_prompt = base.child("root").child("window").child("body").child("page").child("panes").child("main").child("channel").child("bottom").child("column").child("composer").child("prompt-$ch_view")
+    apply_editor_text(mut model, "Main channel message", main_prompt, base)
+    assert active_model_text(model, main_prompt, base) == "Main channel message"
+    assert !model.split_focused
+    let _ = model.take_effects()
+    assert apply_editor_submit(mut model, main_prompt, base)
+    let main_effs = model.take_effects()
+    assert main_effs.find_index({ e => e is .Run { cmd: .PostChannelMessage { parent_id: .None, content: "Main channel message", .. }, .. } }).is_some()
+
+    // Unrecognized non-none focused field ID NEVER falls back to channel/thread composer.
+    let unknown_id = base.child("root").child("mystery-widget")
+    assert active_model_text(model, unknown_id, base) == ""
+    apply_editor_text(mut model, "Must not leak", unknown_id, base)
+    assert (model.drafts.get_cloned("$ch_view") ?? "") == ""
+    assert !apply_editor_submit(mut model, unknown_id, base)
+}
+
+test "P0 #2: Android phone (390x844) and tablet split (960x700) route all 5 AI Agent & Schedule fields cleanly" {
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let agent_id = core.domain.ThingId.new("campus-agent")
+    let ch_id = core.domain.ChannelId.new("general")
+    let base = ui.Id.root().child("android-ime-pad")
+
+    // 1. Phone (390x844, 1-column stacked layout): Schedule fields work even when thing_editor is closed,
+    // and Name/Handle/Instructions work when thing_editor is open.
+    let phone = app.ui.sample_app(.Dark, .Phone)?
+    phone.lock_phone = true
+    phone.win_w = 390.0
+    phone.win_h = 844.0
+    phone.update(.Show(.Thing { network: acme.clone(), id: agent_id.clone() }))
+    phone.update(.AgentScheduleFormOpen { network: acme.clone(), id: agent_id.clone(), open: true })
+    assert phone.thing_editor.is_none()
+    let p_cron = phone.agent_field_id(.ScheduleCron, .Stacked, base)
+    let p_prompt = phone.agent_field_id(.SchedulePrompt, .Stacked, base)
+    apply_editor_text(mut phone, "Every Friday 17:00", p_cron, base)
+    apply_editor_text(mut phone, "Post release digest", p_prompt, base)
+    assert active_model_text(phone, p_cron, base) == "Every Friday 17:00"
+    assert active_model_text(phone, p_prompt, base) == "Post release digest"
+    assert !apply_editor_submit(mut phone, p_cron, base)
+
+    phone.update(.ThingEdit { network: acme.clone(), id: agent_id.clone() })
+    let p_name = phone.agent_field_id(.Name, .Stacked, base)
+    let p_handle = phone.agent_field_id(.Handle, .Stacked, base)
+    let p_body = phone.agent_field_id(.Body, .Stacked, base)
+    apply_editor_text(mut phone, "Campus Bot", p_name, base)
+    apply_editor_text(mut phone, "CampusBot", p_handle, base)
+    apply_editor_text(mut phone, "# Updated instructions", p_body, base)
+    assert active_model_text(phone, p_name, base) == "Campus Bot"
+    assert active_model_text(phone, p_handle, base) == "CampusBot"
+    assert active_model_text(phone, p_body, base) == "# Updated instructions"
+    assert !apply_editor_submit(mut phone, p_handle, base)
+
+    // 2. Tablet split (960x700): Channel in main pane + AI Agent in side pane.
+    let tablet = app.ui.sample_app(.Dark, .Desktop)?
+    tablet.win_w = 960.0
+    tablet.win_h = 700.0
+    tablet.update(.Show(.Channel { network: acme.clone(), id: ch_id.clone() }))
+    tablet.update(.OpenSplit(.Thing { network: acme.clone(), id: agent_id.clone() }))
+    tablet.update(.ThingEdit { network: acme.clone(), id: agent_id.clone() })
+    tablet.update(.AgentScheduleFormOpen { network: acme.clone(), id: agent_id.clone(), open: true })
+    let t_name = tablet.agent_field_id(.Name, .SplitSide, base)
+    let t_handle = tablet.agent_field_id(.Handle, .SplitSide, base)
+    let t_body = tablet.agent_field_id(.Body, .SplitSide, base)
+    let t_cron = tablet.agent_field_id(.ScheduleCron, .SplitSide, base)
+    let t_prompt = tablet.agent_field_id(.SchedulePrompt, .SplitSide, base)
+    apply_editor_text(mut tablet, "Split Agent", t_name, base)
+    apply_editor_text(mut tablet, "SplitHandle", t_handle, base)
+    apply_editor_text(mut tablet, "# Split body", t_body, base)
+    apply_editor_text(mut tablet, "Daily 09:00", t_cron, base)
+    apply_editor_text(mut tablet, "Morning check", t_prompt, base)
+    assert active_model_text(tablet, t_name, base) == "Split Agent"
+    assert active_model_text(tablet, t_handle, base) == "SplitHandle"
+    assert active_model_text(tablet, t_body, base) == "# Split body"
+    assert active_model_text(tablet, t_cron, base) == "Daily 09:00"
+    assert active_model_text(tablet, t_prompt, base) == "Morning check"
+    // Typing in Agent fields never leaked into the main channel composer!
+    assert (tablet.drafts.get_cloned("${tablet.state.view}") ?? "") == ""
 }

@@ -1541,7 +1541,7 @@ test "Slice 11B: AI Agent Thing page — edit identity & instructions, runtime, 
     let _ = s.serve()?
     s.app.update(.AgentToggleSchedule { network: acme_id(), id: agent_id.clone(), schedule_id: "sch-weekly" })
     let _ = s.serve()?
-    s.app.update(.AgentScheduleFormOpen(true))
+    s.app.update(.AgentScheduleFormOpen { network: acme_id(), id: agent_id.clone(), open: true })
     s.app.update(.AgentScheduleCron("Every Monday 09:00"))
     s.app.update(.AgentSchedulePrompt("Summarize weekend PRs"))
     s.app.update(.AgentScheduleChannel(.Some(core.domain.ChannelId.new("general"))))
@@ -1579,4 +1579,180 @@ test "Slice 11B: phone channel, full-screen channel thread with Back, and AI Age
     s.app.update(.Show(.Thing { network: acme_id(), id: core.domain.ThingId.new("campus-agent") }))
     s.redraw()
     assert s.says("Campus") && s.says("Agents Instructions")
+}
+
+test "Slice 11B review fixes: channel draft restore on error/disconnect, split scroll, reconnect refetch, nav.front, question double-click, date labels, overlay unread guard" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let general_ch = core.domain.ChannelId.new("general")
+    let mobile_ch = core.domain.ChannelId.new("mobile-app")
+    let root_msg = core.domain.ChannelMessageId.new("cm-3")
+    let ch_view = core.client.ActiveView.Channel { network: acme_id(), id: general_ch.clone() }
+    let th_view = core.client.ActiveView.ChannelThread { network: acme_id(), channel_id: general_ch.clone(), root_id: root_msg.clone() }
+
+    // 1. Real date separator formatting (Today, Yesterday, MMM D).
+    let jan1_2027: i64 = 1_798_761_600_000i64
+    assert format_date_separator(jan1_2027 + 3_600_000i64, jan1_2027 + 1_800_000i64, 0i64) == "Today"
+    assert format_date_separator(jan1_2027 + 3_600_000i64, jan1_2027 - 3_600_000i64, 0i64) == "Yesterday"
+    assert format_date_separator(jan1_2027 + 3_600_000i64, jan1_2027 - 2i64 * 86_400_000i64, 0i64) == "Dec 30"
+
+    // 2. Channel draft is restored when server refuses (CommandErr) and on disconnect.
+    s.app.update(.Show(ch_view.clone()))
+    let _ = s.app.take_effects()
+    s.app.update(.ChannelDraft { page: ch_view.clone(), text: "Hold this draft" })
+    s.app.update(.ChannelSend(ch_view.clone()))
+    assert (s.app.drafts.get_cloned(draft_of(ch_view)) ?? "") == ""
+    let sent_effs = s.app.take_effects()
+    let req_id = match sent_effs.get_cloned(0) { .Some(.Run { req_id, .. }) => req_id, _ => "" }
+    assert !req_id.is_empty()
+    let _ = s.app.receive(acme_id(), .CommandErr { req_id, error: .ChannelArchived { id: general_ch.clone() }, message: "Channel is archived" })
+    assert (s.app.drafts.get_cloned(draft_of(ch_view)) ?? "") == "Hold this draft"
+
+    // Send again and simulate disconnect -> draft restored.
+    s.app.update(.ChannelSend(ch_view.clone()))
+    let _ = s.app.take_effects()
+    assert (s.app.drafts.get_cloned(draft_of(ch_view)) ?? "") == ""
+    s.app.disconnected(acme_id(), .None)
+    assert (s.app.drafts.get_cloned(draft_of(ch_view)) ?? "") == "Hold this draft"
+    let _ = s.app.connected(acme_id())
+    let _ = s.app.take_effects()
+
+    // 3. Split thread scroll targets side pane container, and split_focused syncs on mention/composer actions.
+    s.app.update(.OpenChannelThread { network: acme_id(), channel: general_ch.clone(), root: root_msg.clone() })
+    let _ = s.app.take_scroll_request()
+    s.app.update(.ChannelDraft { page: th_view.clone(), text: "Side reply" })
+    assert s.app.split_focused
+    s.app.update(.ChannelSend(th_view.clone()))
+    let .Some((side_scroll_id, side_force)) = s.app.take_scroll_request() else { assert false; return }
+    assert side_force
+    let expected_side = ui.Id.root().child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("ch-thread").child("messages")
+    assert side_scroll_id == expected_side
+
+    // Switching back to main channel composer clears split_focused.
+    s.app.update(.ChannelStartMention(ch_view.clone()))
+    assert !s.app.split_focused
+    s.app.update(.ChannelMoveMention { page: ch_view.clone(), down: true })
+    assert !s.app.split_focused
+
+    // 4. Reconnect refetches a channel open ONLY in the split pane when stale.
+    s.app.update(.Show(.Workspace { network: acme_id(), id: ws("product") }))
+    s.app.update(.OpenSplit(.ChannelThread { network: acme_id(), channel_id: mobile_ch.clone(), root_id: core.domain.ChannelMessageId.new("cm-m1") }))
+    let _ = s.app.take_effects()
+    let _ = s.app.receive(acme_id(), .Snapshot { seq: s.app.state.networks[0].sync.last_seq, snapshot: s.app.state.networks[0].sync.snapshot.clone(), epoch: s.app.state.networks[0].sync.epoch.clone() })
+    let refetch_effs = s.app.take_effects()
+    assert refetch_effs.find_index({ e => e is .FetchChannelMessages { channel, .. } && channel == mobile_ch }).is_some()
+
+    // 5. Double-click guard on ChannelAnswerOption: second click while in flight emits nothing.
+    let _ = s.app.take_effects()
+    s.app.update(.ChannelAnswerOption { network: acme_id(), channel: general_ch.clone(), parent_id: .Some(root_msg.clone()), answer: "Allow once" })
+    s.app.update(.ChannelAnswerOption { network: acme_id(), channel: general_ch.clone(), parent_id: .Some(root_msg.clone()), answer: "Allow once" })
+    assert s.asked().len() == 1
+
+    // 6. Archiving a background channel tab preserves nav.front on the active tab.
+    s.app.update(.Open(.Channel { network: acme_id(), id: mobile_ch.clone() }))
+    s.app.update(.Open(.Channel { network: acme_id(), id: general_ch.clone() }))
+    assert s.app.state.view == ch_view
+    let seq_arch = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq: seq_arch, event: .ChannelArchived { id: mobile_ch.clone(), at_ms: 8_100_000i64 } }] })
+    assert s.app.state.view == ch_view
+    assert s.app.nav.tabs[s.app.nav.front] == ch_view
+
+    // 7. Do NOT mark channel read while Inbox covers it; mark read when Inbox closes.
+    s.app.update(.ShowInbox)
+    let _ = s.app.take_effects()
+    let seq_new = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq_new,
+            event: .ChannelMessagePosted {
+                id: core.domain.ChannelMessageId.new("cm-unread-while-inbox"),
+                channel_id: general_ch.clone(),
+                parent_id: .None,
+                author_id: .Some(who("ben")),
+                agent_thing_id: .None,
+                content: "Ping while you are in Inbox",
+                parts: [.Text { text: "Ping while you are in Inbox" }],
+                seq: 6,
+                created_at_ms: 8_200_000i64,
+            },
+        },
+    ] })
+    assert core.client.channel_has_unread(s.app.state.networks[0], general_ch)
+    s.app.update(.ShowInbox)
+    assert !core.client.channel_has_unread(s.app.state.networks[0], general_ch)
+}
+
+test "Slice 11B review fixes: rapid Agent edits layer optimistically, unknown JSON preserved, corrupt payload refused, explicit picker target, scoped schedule form" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let agent_id = core.domain.ThingId.new("campus-agent")
+
+    // 1. Rapid Agent edits before server answers layer on top of each other (Effort=high + mention_trigger=false).
+    s.app.update(.Show(.Thing { network: acme_id(), id: agent_id.clone() }))
+    let _ = s.app.take_effects()
+    s.app.update(.AgentPickEffort { network: acme_id(), id: agent_id.clone(), effort: "high" })
+    s.app.update(.AgentToggleMentionTrigger { network: acme_id(), id: agent_id.clone() })
+    let rapid = s.asked()
+    assert rapid.len() == 2
+    let payload2 = match rapid[1].1 { .UpdateThing { payload_json, .. } => payload_json.clone(), _ => "" }
+    let .Ok(cfg2) = try std.json.decode<core.domain.AgentConfig>(payload2) else { assert false; return }
+    assert cfg2.effort == .Some("high") && !cfg2.mention_trigger
+
+    // 2. Unknown JSON keys are preserved verbatim across AgentConfig saves.
+    let with_extra = "{\"handle\":\"Campus\",\"instructions\":\"Hi\",\"harness\":\"claude-code\",\"mention_trigger\":true,\"schedules\":[],\"custom_vendor_flag\":42}"
+    let encoded = encode_agent_payload(with_extra, cfg2)
+    assert encoded.contains("\"custom_vendor_flag\":42")
+
+    // 3. Corrupt / unparseable Agent payload is NEVER silently overwritten.
+    let corrupt_id = core.domain.ThingId.new("corrupt-agent")
+    let seq_c = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq_c,
+            event: .ThingCreated {
+                id: corrupt_id.clone(),
+                workspace_id: ws("product"),
+                kind: core.domain.AGENT_KIND,
+                name: "Broken Agent",
+                payload_json: "{not-valid-json",
+                override_of: .None,
+                disabled: false,
+            },
+        },
+    ] })
+    let _ = s.app.take_effects()
+    s.app.update(.AgentToggleMentionTrigger { network: acme_id(), id: corrupt_id.clone() })
+    assert s.asked().len() == 0
+    assert s.app.state.networks[0].last_error.is_some()
+
+    // 4. Explicit agent_picker_target updates the exact Agent when two Agents are open side by side.
+    let second_id = core.domain.ThingId.new("second-agent")
+    let seq_s = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq_s,
+            event: .ThingCreated {
+                id: second_id.clone(),
+                workspace_id: ws("product"),
+                kind: core.domain.AGENT_KIND,
+                name: "Helper",
+                payload_json: default_agent_payload("Helper"),
+                override_of: .None,
+                disabled: false,
+            },
+        },
+    ] })
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: second_id.clone() }))
+    s.app.update(.OpenAgentPicker { picker: .AgentHarness, network: acme_id(), id: agent_id.clone(), at: Spot { x: 100.0, y: 100.0 } })
+    let .Some((_, targeted)) = s.app.open_agent_thing() else { assert false; return }
+    assert targeted.id == agent_id
+
+    // 5. Add Schedule form is scoped to (network, thing_id) and stays open with inputs when offline.
+    s.app.update(.AgentScheduleFormOpen { network: acme_id(), id: agent_id.clone(), open: true })
+    s.app.update(.AgentScheduleCron("Every Tuesday 10:00"))
+    s.app.update(.AgentSchedulePrompt("Check staging health"))
+    s.app.disconnected(acme_id(), .None)
+    s.app.update(.AgentAddSchedule { network: acme_id(), id: agent_id.clone() })
+    let .Some(kept) = s.app.agent_schedule_form else { assert false; return }
+    assert kept.network == acme_id() && kept.thing_id == agent_id && kept.cron_label == "Every Tuesday 10:00" && kept.error.is_some()
 }

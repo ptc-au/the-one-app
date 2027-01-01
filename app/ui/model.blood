@@ -131,9 +131,11 @@ pub enum Msg {
     ChannelSend(core.client.ActiveView),
     ChannelEnter(core.client.ActiveView),
     ChannelStartMention(core.client.ActiveView),
+    ChannelMoveMention { page: core.client.ActiveView, down: bool },
     ChannelPickMention { page: core.client.ActiveView, label: str },
     ChannelAnswerOption { network: core.client.NetworkId, channel: core.domain.ChannelId, parent_id: Option<core.domain.ChannelMessageId>, answer: str },
 
+    OpenAgentPicker { picker: Picker, network: core.client.NetworkId, id: core.domain.ThingId, at: Spot },
     AgentHandle(str),
     AgentPickHarnessModel { network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str },
     AgentPickEffort { network: core.client.NetworkId, id: core.domain.ThingId, effort: str },
@@ -141,7 +143,7 @@ pub enum Msg {
     AgentToggleMentionTrigger { network: core.client.NetworkId, id: core.domain.ThingId },
     AgentToggleSchedule { network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str },
     AgentRemoveSchedule { network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str },
-    AgentScheduleFormOpen(bool),
+    AgentScheduleFormOpen { network: core.client.NetworkId, id: core.domain.ThingId, open: bool },
     AgentScheduleCron(str),
     AgentSchedulePrompt(str),
     AgentScheduleChannel(Option<core.domain.ChannelId>),
@@ -253,6 +255,25 @@ priv struct Sent {
 /// that runs the thread takes them up and changes its status.
 priv struct Waiting { network: core.client.NetworkId, thread: core.domain.ThreadId, req_ids: Vec<str> }
 
+/// Text on its way to a channel or channel thread, kept until the server has it (restored on refusal or disconnect).
+priv struct SentChannel {
+    network: core.client.NetworkId,
+    channel: core.domain.ChannelId,
+    message: core.domain.ChannelMessageId,
+    draft: str,
+    text: str,
+    req_id: str,
+    back_in: Option<str>,
+}
+
+/// In-flight answer to a channel Question so double-clicks don't send duplicates.
+priv struct WaitingChannelAnswer {
+    network: core.client.NetworkId,
+    channel: core.domain.ChannelId,
+    parent_id: Option<core.domain.ChannelMessageId>,
+    req_id: str,
+}
+
 pub struct JoinForm { pub text: str, pub error: Option<str>, pub busy: bool }
 
 pub struct ShareForm {
@@ -290,10 +311,12 @@ pub struct App {
     /// The device to run the next thread on, if the person chose one.
     pub device: Option<core.domain.DeviceId>,
     pub picker: Option<Picker>,
+    pub agent_picker_target: Option<(core.client.NetworkId, core.domain.ThingId)> = .None,
     pub context_menu: Option<ContextTarget>,
     pub channel_members_open: bool = false,
     pub channel_react_picker: Option<core.domain.ChannelMessageId> = .None,
     pub agent_schedule_form: Option<AgentScheduleForm> = .None,
+    priv agent_pending: Map<str, (str, core.domain.AgentConfig)> = Map.new(),
     pub special_page: SpecialPage,
     pub rail_collapsed: bool,
     pub split: Option<core.client.ActiveView>,
@@ -327,8 +350,10 @@ pub struct App {
     priv mention: MentionList,
     priv focus: Option<Focus>,
     priv scroll_bottom: ScrollRequest,
+    priv scroll_side_bottom: ScrollRequest = .None,
     priv retrying: Vec<Waiting>,
     priv answering: Vec<Waiting>,
+    priv answering_channel: Vec<WaitingChannelAnswer> = [],
     priv cancelling: Vec<Waiting>,
     priv configuring: Vec<Waiting>,
     /// The server that a link without one is for.
@@ -338,6 +363,7 @@ pub struct App {
     // A thread that was asked for, to open once the server has it.
     priv awaited: Option<core.client.ActiveView>,
     priv sent: Vec<Sent>,
+    priv sent_channel: Vec<SentChannel> = [],
     priv id_seed: str,
     priv id_count: u64,
 }
@@ -558,7 +584,42 @@ pub fn App.connected(mut app: App, network: core.client.NetworkId) -> Option<cor
     if app.state.view.network() == .Some(network.clone()) { app.tell_presence() }
     let first = app.state.networks[i].opened()
     if app.special_page == .Inbox { app.fetch_inbox_messages_for(network) }
+    app.fetch_open_channels_for(network)
     .Some(first)
+}
+
+priv fn App.fetch_open_channels_for(mut app: App, network: core.client.NetworkId) {
+    let .Some(i) = app.state.index_of(network) else { return }
+    let main_ch: Option<core.domain.ChannelId> = match app.state.view {
+        .Channel { network: open, id } if open == network => .Some(id.clone()),
+        .ChannelThread { network: open, channel_id, .. } if open == network => .Some(channel_id.clone()),
+        _ => .None,
+    }
+    if main_ch is .Some(cid) && app.state.networks[i].needs_channel_messages(cid) {
+        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: cid.clone() })
+    }
+    let side_ch: Option<core.domain.ChannelId> = match app.split {
+        .Some(.Channel { network: open, id }) if open == network => .Some(id.clone()),
+        .Some(.ChannelThread { network: open, channel_id, .. }) if open == network => .Some(channel_id.clone()),
+        _ => .None,
+    }
+    if side_ch is .Some(cid) && side_ch != main_ch && app.state.networks[i].needs_channel_messages(cid) {
+        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: cid.clone() })
+    }
+}
+
+/// Marks any currently visible channel/thread as read (called after dismissing Inbox/Archive overlays).
+priv fn App.mark_visible_channels_read(mut app: App) {
+    match app.state.view.clone() {
+        .Channel { network, id } if app.channel_is_visible(network, id) => app.mark_channel_read_and_save(network, id),
+        .ChannelThread { network, channel_id, .. } if app.channel_is_visible(network, channel_id) => app.mark_channel_read_and_save(network, channel_id),
+        _ => {},
+    }
+    match app.split.clone() {
+        .Some(.Channel { network, id }) if app.channel_is_visible(network, id) => app.mark_channel_read_and_save(network, id),
+        .Some(.ChannelThread { network, channel_id, .. }) if app.channel_is_visible(network, channel_id) => app.mark_channel_read_and_save(network, channel_id),
+        _ => {},
+    }
 }
 
 /// The network's server stopped answering. What the app knows of it stays readable.
@@ -567,8 +628,10 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.state.networks[i].closed(why)
     app.retrying.retain { one => one.network != network }
     app.answering.retain { one => one.network != network }
+    app.answering_channel.retain { one => one.network != network }
     app.cancelling.retain { one => one.network != network }
     app.configuring.retain { one => one.network != network }
+    app.clear_agent_pending_for_network(network)
     app.form_lost(network)
     app.thing_save_lost(network, why)
     let k = app.sent.len()
@@ -577,6 +640,54 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
         if app.sent[k].network != network || app.sent[k].back_in.is_some() { continue }
         app.put_back(k)
         if why.is_none() { app.state.networks[i].last_error = .Some("The connection was lost, so your message may not have been sent") }
+    }
+    let ck = app.sent_channel.len()
+    while ck > 0 {
+        ck -= 1
+        if app.sent_channel[ck].network != network || app.sent_channel[ck].back_in.is_some() { continue }
+        app.put_back_channel(ck)
+        if why.is_none() { app.state.networks[i].last_error = .Some("The connection was lost, so your message may not have been sent") }
+    }
+}
+
+priv fn App.put_back_channel(mut app: App, k: u64) {
+    let key = app.sent_channel[k].draft.clone()
+    let newer = app.drafts.get_cloned(key) ?? ""
+    let combined = if newer.is_empty() { app.sent_channel[k].text.clone() } else { "${app.sent_channel[k].text} $newer" }
+    app.set_draft(key.clone(), combined)
+    app.sent_channel[k].back_in = .Some(key)
+}
+
+priv fn App.settle_channel(mut app: App, k: u64) {
+    if app.sent_channel[k].back_in.clone() is .Some(key) {
+        if app.drafts.get_cloned(key) is .Some(cur) {
+            let sent_txt = app.sent_channel[k].text.clone()
+            let prefix = "$sent_txt "
+            if cur == sent_txt {
+                app.set_draft(key, "")
+            } else if cur.starts_with(prefix) {
+                app.set_draft(key, cur[prefix.len()..cur.len()].clone())
+            }
+        }
+    }
+    let msg_id = app.sent_channel[k].message.clone()
+    app.sent_channel.retain { one => one.message != msg_id }
+}
+
+priv fn App.sent_channel_message(app: App, network: core.client.NetworkId, message: core.domain.ChannelMessageId) -> Option<u64> {
+    for k in 0..app.sent_channel.len() {
+        if app.sent_channel[k].network == network && app.sent_channel[k].message == message { return .Some(k) }
+    }
+    .None
+}
+
+priv fn App.refused_channel(mut app: App, network: core.client.NetworkId, req_id: str) {
+    for k in 0..app.sent_channel.len() {
+        if app.sent_channel[k].network != network || app.sent_channel[k].req_id != req_id { continue }
+        if app.sent_channel[k].back_in.is_none() { app.put_back_channel(k) }
+        let msg_id = app.sent_channel[k].message.clone()
+        app.sent_channel.retain { one => one.message != msg_id }
+        return
     }
 }
 
@@ -653,18 +764,26 @@ pub fn App.fetched(mut app: App, network: core.client.NetworkId, thread: core.do
 /// Puts a channel's messages in place, as its network's server has them.
 pub fn App.fetched_channel(mut app: App, network: core.client.NetworkId, channel: core.domain.ChannelId, move messages: Vec<core.domain.ChannelMessage>) {
     let .Some(i) = app.state.index_of(network) else { return }
+    for m in messages {
+        if app.sent_channel_message(network, m.id) is .Some(k) { app.settle_channel(k) }
+    }
     app.state.networks[i].set_channel_messages(channel, messages)
     app.effects.push(.SaveChannelLog { network: network.clone(), channel: channel.clone() })
-    let viewing = match app.state.view {
+    if app.channel_is_visible(network, channel) {
+        app.mark_channel_read_and_save(network, channel)
+    }
+    let viewing_main = match app.state.view {
         .Channel { network: vn, id: vid } => vn == network && vid == channel,
         .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel,
         _ => false,
     }
-    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel
-    if viewing || split_viewing {
-        app.mark_channel_read_and_save(network, channel)
-        if viewing { app.scroll_bottom = .Force }
+    let viewing_side = app.has_active_split() && match app.split {
+        .Some(.Channel { network: sn, id: sid }) => sn == network && sid == channel,
+        .Some(.ChannelThread { network: sn, channel_id: sid, .. }) => sn == network && sid == channel,
+        _ => false,
     }
+    if viewing_main { app.scroll_bottom = .Force }
+    if viewing_side { app.scroll_side_bottom = .Force }
 }
 
 /// The server answers, but not with the thread's messages.
@@ -681,14 +800,19 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         .CommandErr { req_id, .. } => {
             app.retrying.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.answering.retain { one => one.network != network || !one.req_ids.contains(req_id) }
+            app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
             app.cancelling.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
+            app.settle_agent_pending(network, req_id)
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
+            app.refused_channel(network, req_id)
         },
         .CommandOk { req_id, events } => {
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
+            app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
+            app.settle_agent_pending(network, req_id)
             app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
@@ -703,19 +827,28 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
                     }
                 }
-                if item.event is .ChannelMessagePosted { channel_id, author_id, agent_thing_id, .. } {
-                    let viewing = match app.state.view {
-                        .Channel { network: vn, id: vid } => vn == network && vid == channel_id,
-                        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel_id,
-                        _ => false,
-                    }
-                    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel_id
-                    if viewing || split_viewing {
+                if item.event is .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, .. } {
+                    if app.sent_channel_message(network, id) is .Some(k) { app.settle_channel(k) }
+                    if app.channel_is_visible(network, channel_id) {
                         app.mark_channel_read_and_save(network, channel_id)
-                        if viewing {
-                            let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                        let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                        let viewing_main = match app.state.view {
+                            .Channel { network: vn, id: vid } => vn == network && vid == channel_id && parent_id.is_none(),
+                            .ChannelThread { network: vn, channel_id: vid, root_id } => vn == network && vid == channel_id && parent_id == .Some(root_id.clone()),
+                            _ => false,
+                        }
+                        let viewing_side = app.has_active_split() && match app.split {
+                            .Some(.ChannelThread { network: sn, channel_id: sid, root_id }) => sn == network && sid == channel_id && parent_id == .Some(root_id.clone()),
+                            .Some(.Channel { network: sn, id: sid }) => sn == network && sid == channel_id && parent_id.is_none(),
+                            _ => false,
+                        }
+                        if viewing_main {
                             if mine { app.scroll_bottom = .Force }
                             else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                        }
+                        if viewing_side {
+                            if mine { app.scroll_side_bottom = .Force }
+                            else if app.scroll_side_bottom == .None { app.scroll_side_bottom = .IfNearBottom }
                         }
                     }
                 }
@@ -724,7 +857,10 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
                 }
-                if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
+                if item.event is .ThingArchived { id } {
+                    let _ = app.agent_pending.remove(thing_draft_key(network, id))
+                    app.handle_thing_archived(network, id)
+                }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
             }
         },
@@ -742,19 +878,28 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
                     }
                 }
-                if item.event is .ChannelMessagePosted { channel_id, author_id, agent_thing_id, .. } {
-                    let viewing = match app.state.view {
-                        .Channel { network: vn, id: vid } => vn == network && vid == channel_id,
-                        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel_id,
-                        _ => false,
-                    }
-                    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel_id
-                    if viewing || split_viewing {
+                if item.event is .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, .. } {
+                    if app.sent_channel_message(network, id) is .Some(k) { app.settle_channel(k) }
+                    if app.channel_is_visible(network, channel_id) {
                         app.mark_channel_read_and_save(network, channel_id)
-                        if viewing {
-                            let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                        let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                        let viewing_main = match app.state.view {
+                            .Channel { network: vn, id: vid } => vn == network && vid == channel_id && parent_id.is_none(),
+                            .ChannelThread { network: vn, channel_id: vid, root_id } => vn == network && vid == channel_id && parent_id == .Some(root_id.clone()),
+                            _ => false,
+                        }
+                        let viewing_side = app.has_active_split() && match app.split {
+                            .Some(.ChannelThread { network: sn, channel_id: sid, root_id }) => sn == network && sid == channel_id && parent_id == .Some(root_id.clone()),
+                            .Some(.Channel { network: sn, id: sid }) => sn == network && sid == channel_id && parent_id.is_none(),
+                            _ => false,
+                        }
+                        if viewing_main {
                             if mine { app.scroll_bottom = .Force }
                             else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                        }
+                        if viewing_side {
+                            if mine { app.scroll_side_bottom = .Force }
+                            else if app.scroll_side_bottom == .None { app.scroll_side_bottom = .IfNearBottom }
                         }
                     }
                 }
@@ -767,7 +912,10 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.configuring.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
-                if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
+                if item.event is .ThingArchived { id } {
+                    let _ = app.agent_pending.remove(thing_draft_key(network, id))
+                    app.handle_thing_archived(network, id)
+                }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
             }
         },
@@ -793,10 +941,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         app.go(page)
     } else if app.state.view is .Thread { network: open, id } && open == network && app.state.networks[i].needs_messages(id) {
         app.effects.push(.FetchMessages { network: network.clone(), thread: id.clone() })
-    } else if app.state.view is .Channel { network: open, id } && open == network && app.state.networks[i].needs_channel_messages(id) {
-        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: id.clone() })
-    } else if app.state.view is .ChannelThread { network: open, channel_id, .. } && open == network && app.state.networks[i].needs_channel_messages(channel_id) {
-        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: channel_id.clone() })
+    } else {
+        app.fetch_open_channels_for(network)
     }
     if app.special_page == .Inbox && msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.fetch_inbox_messages_for(network)
@@ -843,11 +989,13 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Inbox { .None } else { .Inbox }
             if app.special_page == .Inbox { app.fetch_inbox_messages() }
+            else { app.mark_visible_channels_read() }
         },
         .ShowArchive => {
             app.close_floating()
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Archive { .None } else { .Archive }
+            if app.special_page == .None { app.mark_visible_channels_read() }
         },
         .RestoreWorkspace { network, id } => {
             let _ = app.run(network, .UnarchiveWorkspace { id })
@@ -1013,11 +1161,13 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .OpenChannelThread { network, channel, root } => app.open_channel_thread_view(network, channel, root),
         .ChannelDraft { page, text } => {
             app.clear_terminal_focus()
+            app.sync_split_focus_for_page(page)
             app.mention = MentionList { at: 0, hidden: false }
             app.set_draft(draft_of(page), text)
         },
         .ChannelDraftEdit { page, change } => {
             app.clear_terminal_focus()
+            app.sync_split_focus_for_page(page)
             app.apply_draft_change_for(draft_of(page), change)
         },
         .ChannelSend(page) => {
@@ -1026,6 +1176,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ChannelEnter(page) => {
             app.clear_terminal_focus()
+            app.sync_split_focus_for_page(page)
             if app.mentions_for(page).get_cloned(app.mention.at) is .Some(thing) {
                 let label = if thing.kind == core.domain.AGENT_KIND { agent_handle_label(thing) } else { thing.name.clone() }
                 app.pick_mention_for(page, label)
@@ -1035,11 +1186,25 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ChannelStartMention(page) => {
             app.clear_terminal_focus()
+            app.sync_split_focus_for_page(page)
             app.start_mention_for(page)
         },
-        .ChannelPickMention { page, label } => app.pick_mention_for(page, label),
+        .ChannelMoveMention { page, down } => {
+            app.sync_split_focus_for_page(page)
+            app.mention.at = moved(app.mention.at, app.mentions_for(page).len(), down)
+        },
+        .ChannelPickMention { page, label } => {
+            app.sync_split_focus_for_page(page)
+            app.pick_mention_for(page, label)
+        },
         .ChannelAnswerOption { network, channel, parent_id, answer } => app.send_channel_answer(network, channel, parent_id, answer),
 
+        .OpenAgentPicker { picker, network, id, at } => {
+            app.close_floating()
+            app.spot = at
+            app.picker = .Some(picker)
+            app.agent_picker_target = .Some((network, id))
+        },
         .AgentHandle(handle) => if app.thing_editor.clone() is .Some(ed) {
             app.thing_editor = .Some(ThingEditor { agent_handle: handle, error: .None, ..ed })
             app.store_active_editor()
@@ -1050,20 +1215,27 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .AgentToggleMentionTrigger { network, id } => app.agent_toggle_mention_trigger(network, id),
         .AgentToggleSchedule { network, id, schedule_id } => app.agent_toggle_schedule(network, id, schedule_id),
         .AgentRemoveSchedule { network, id, schedule_id } => app.agent_remove_schedule(network, id, schedule_id),
-        .AgentScheduleFormOpen(open) => {
+        .AgentScheduleFormOpen { network, id, open } => {
             if open {
-                let default_ch: Option<core.domain.ChannelId> = match app.open_agent_thing() {
+                let default_ch: Option<core.domain.ChannelId> = match app.lookup_thing(network, id) {
                     .Some((net, thing)) => core.client.visible_channels(net, thing.workspace_id).get_cloned(0).map({ move c => c.id }),
                     .None => .None,
                 }
-                app.agent_schedule_form = .Some(AgentScheduleForm { cron_label: "", prompt: "", channel_id: default_ch })
+                app.agent_schedule_form = .Some(AgentScheduleForm {
+                    network: network.clone(),
+                    thing_id: id.clone(),
+                    cron_label: "",
+                    prompt: "",
+                    channel_id: default_ch,
+                    error: .None,
+                })
             } else {
                 app.agent_schedule_form = .None
             }
         },
-        .AgentScheduleCron(cron) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { cron_label: cron, ..f }) },
-        .AgentSchedulePrompt(prompt) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { prompt, ..f }) },
-        .AgentScheduleChannel(ch) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { channel_id: ch, ..f }) },
+        .AgentScheduleCron(cron) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { cron_label: cron, error: .None, ..f }) },
+        .AgentSchedulePrompt(prompt) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { prompt, error: .None, ..f }) },
+        .AgentScheduleChannel(ch) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { channel_id: ch, error: .None, ..f }) },
         .AgentAddSchedule { network, id } => app.agent_add_schedule(network, id),
 
         .FilesRefresh(key) => app.refresh_files(key),
@@ -1159,6 +1331,7 @@ pub fn App.back(mut app: App) -> bool {
     }
     if app.special_page != .None {
         app.special_page = .None
+        app.mark_visible_channels_read()
         return true
     }
     if app.state.viewport == .Phone && app.state.view == .Settings && app.settings.phone_detail {
@@ -1237,6 +1410,7 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
 
 fn App.close_floating(mut app: App) {
     app.picker = .None
+    app.agent_picker_target = .None
     app.context_menu = .None
     app.channel_members_open = false
     app.channel_react_picker = .None
@@ -1357,7 +1531,10 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
     if page.clone() is .ChannelThread { network, channel_id, .. } {
         let key = draft_of(page)
         app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
-        app.mark_channel_read_and_save(network, channel_id)
+        app.scroll_side_bottom = .Force
+        if app.channel_is_visible(network, channel_id) {
+            app.mark_channel_read_and_save(network, channel_id)
+        }
         if app.state.network(network) is .Some(net) && net.needs_channel_messages(channel_id) {
             app.effects.push(.FetchChannelMessages { network, channel: channel_id })
         }

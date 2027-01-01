@@ -2,9 +2,12 @@ namespace app.ui
 
 @derive(Eq, Show)
 pub struct AgentScheduleForm {
+    pub network: core.client.NetworkId,
+    pub thing_id: core.domain.ThingId,
     pub cron_label: str,
     pub prompt: str,
     pub channel_id: Option<core.domain.ChannelId>,
+    pub error: Option<str> = .None,
 }
 
 pub fn default_agent_payload(name: str) -> str {
@@ -22,22 +25,41 @@ pub fn default_agent_payload(name: str) -> str {
     })
 }
 
-priv fn agent_config_of(thing: core.domain.Thing) -> core.domain.AgentConfig {
-    if core.domain.parse_agent_config(thing) is .Some(cfg) { return cfg }
-    core.domain.AgentConfig {
-        handle: thing.name.clone(),
-        instructions: "",
-        harness: HARNESSES[0].id.clone(),
-        model: core.harness.default_model(HARNESSES[0].id).map({ move m => m.id }),
-        effort: .Some("medium"),
-        device_id: .None,
-        mention_trigger: true,
-        schedules: [],
-    }
+/// Strictly parses an AI Agent's `payload_json`, refusing to silently fall back to empty defaults on corrupt JSON.
+pub fn parse_agent_config_strict(thing: core.domain.Thing) -> Result<core.domain.AgentConfig, str> {
+    if core.domain.parse_agent_config(thing) is .Some(cfg) { return .Ok(cfg) }
+    .Err("This AI Agent's configuration couldn't be read. Fix the payload before editing.")
 }
 
-/// Finds the currently open AI Agent Thing (in main pane or split pane).
+/// Encodes `cfg` while preserving any unknown JSON keys from `existing_json`.
+pub fn encode_agent_payload(existing_json: str, cfg: core.domain.AgentConfig) -> str {
+    let encoded = std.json.encode(cfg)
+    let updates: Vec<(str, std.json.Value)> = []
+    if (try std.json.Value.parse(encoded)) is .Ok(.Object { keys, values }) {
+        for i in 0..std.buf.len(keys) {
+            updates.push((std.buf.get(keys, i).clone(), std.buf.get(values, i).clone()))
+        }
+    }
+    merge_json_object(existing_json, updates.view_of())
+}
+
+/// Returns the latest optimistic `AgentConfig` for `(network, thing)` if an update is in flight,
+/// or strictly parses the snapshot's `payload_json`.
+fn App.effective_agent_config(app: App, network: core.client.NetworkId, thing: core.domain.Thing) -> Result<core.domain.AgentConfig, str> {
+    let key = thing_draft_key(network, thing.id)
+    if app.agent_pending.get_cloned(key) is .Some((_, pending_cfg)) {
+        return .Ok(pending_cfg)
+    }
+    parse_agent_config_strict(thing)
+}
+
+/// Finds the AI Agent Thing targeted by an open Agent picker (explicit target first, falling back to open pane).
 fn App.open_agent_thing(app: App) -> Option<(view core.client.JoinedNetwork, core.domain.Thing)> {
+    if app.agent_picker_target is .Some((network, id)) {
+        if app.state.network(network) is .Some(net) && net.snapshot().things.get_cloned(id) is .Some(t) && t.kind == core.domain.AGENT_KIND {
+            return .Some((net, t))
+        }
+    }
     if app.has_active_split() && app.split_focused && app.split is .Some(.Thing { network, id }) {
         if app.state.network(network) is .Some(net) && net.snapshot().things.get_cloned(id) is .Some(t) && t.kind == core.domain.AGENT_KIND {
             return .Some((net, t))
@@ -56,55 +78,76 @@ fn App.open_agent_thing(app: App) -> Option<(view core.client.JoinedNetwork, cor
     .None
 }
 
+/// Layers a mutation onto the latest optimistic/snapshot `AgentConfig`, preserves unknown JSON keys,
+/// refuses to overwrite unparseable payloads, and tracks the pending config so rapid edits never clobber each other.
 priv fn App.update_agent_config(
     mut app: App,
     network: core.client.NetworkId,
     id: core.domain.ThingId,
     mutate: |mut core.domain.AgentConfig| -> (),
-) {
-    let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
-    if thing.kind != core.domain.AGENT_KIND { return }
-    let cfg = agent_config_of(thing)
+) -> bool {
+    let .Some((net, thing)) = app.lookup_thing(network, id) else { return false }
+    if thing.kind != core.domain.AGENT_KIND { return false }
+    let net_id = net.id.clone()
+    let thing_id = thing.id.clone()
+    let thing_name = thing.name.clone()
+    let orig_json = thing.payload_json.clone()
+    let cfg = match app.effective_agent_config(net_id, thing) {
+        .Ok(c) => c,
+        .Err(why) => {
+            if app.state.index_of(net_id) is .Some(i) { app.state.networks[i].last_error = .Some(why) }
+            return false
+        },
+    }
     mutate(mut cfg)
-    let payload_json = std.json.encode(cfg)
-    let _ = app.run(net.id.clone(), .UpdateThing {
-        id: thing.id.clone(),
-        name: thing.name.clone(),
+    let payload_json = encode_agent_payload(orig_json, cfg)
+    match app.run(net_id, .UpdateThing {
+        id: thing_id.clone(),
+        name: thing_name,
         payload_json,
         disabled: .None,
-    })
+    }) {
+        .Some(req_id) => {
+            let key = thing_draft_key(net_id, thing_id)
+            app.agent_pending.insert(key, (req_id, cfg))
+            true
+        },
+        .None => false,
+    }
 }
 
 fn App.agent_pick_harness_model(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str) {
     app.picker = .None
+    app.agent_picker_target = .None
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
-    app.update_agent_config(network, id) { mut cfg =>
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         cfg.harness = harness.clone()
         cfg.model = model_opt.clone()
     }
 }
 
 fn App.agent_pick_effort(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, effort: str) {
-    app.update_agent_config(network, id) { mut cfg =>
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         cfg.effort = .Some(effort.clone())
     }
 }
 
 fn App.agent_pick_device(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, device: Option<core.domain.DeviceId>) {
     app.picker = .None
-    app.update_agent_config(network, id) { mut cfg =>
+    app.agent_picker_target = .None
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         cfg.device_id = device.clone()
     }
 }
 
 fn App.agent_toggle_mention_trigger(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
-    app.update_agent_config(network, id) { mut cfg =>
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         cfg.mention_trigger = !cfg.mention_trigger
     }
 }
 
 fn App.agent_toggle_schedule(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str) {
-    app.update_agent_config(network, id) { mut cfg =>
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         for s in mut cfg.schedules {
             if s.id == schedule_id { s.enabled = !s.enabled }
         }
@@ -112,19 +155,23 @@ fn App.agent_toggle_schedule(mut app: App, network: core.client.NetworkId, id: c
 }
 
 fn App.agent_remove_schedule(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str) {
-    app.update_agent_config(network, id) { mut cfg =>
+    let _ = app.update_agent_config(network, id) { mut cfg =>
         cfg.schedules.retain { s => s.id != schedule_id }
     }
 }
 
 fn App.agent_add_schedule(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
     let .Some(form) = app.agent_schedule_form.clone() else { return }
+    if form.network != network || form.thing_id != id { return }
     let cron = form.cron_label.trim().clone()
     let prompt = form.prompt.trim().clone()
-    if cron.is_empty() || prompt.is_empty() { return }
+    if cron.is_empty() || prompt.is_empty() {
+        app.agent_schedule_form = .Some(AgentScheduleForm { error: .Some("Enter both a schedule and a prompt"), ..form })
+        return
+    }
     let sid = app.fresh_id("sch")
     let ch = form.channel_id.clone()
-    app.update_agent_config(network, id) { mut cfg =>
+    let ok = app.update_agent_config(network, id) { mut cfg =>
         cfg.schedules.push(core.domain.AgentSchedule {
             id: sid.clone(),
             cron_label: cron.clone(),
@@ -133,13 +180,47 @@ fn App.agent_add_schedule(mut app: App, network: core.client.NetworkId, id: core
             enabled: true,
         })
     }
-    app.agent_schedule_form = .None
+    if ok {
+        app.agent_schedule_form = .None
+    } else {
+        let why = match app.state.network(network) {
+            .Some(net) => net.last_error.clone() ?? "Can't reach the server",
+            .None => "Can't reach the server",
+        }
+        app.agent_schedule_form = .Some(AgentScheduleForm { error: .Some(why), ..form })
+    }
+}
+
+/// Clears any pending optimistic `AgentConfig` whose request completed or failed.
+fn App.settle_agent_pending(mut app: App, network: core.client.NetworkId, req_id: str) {
+    let matched: Option<str> = .None
+    let prefix = "${network.as_str()}\u{0000}"
+    for key in app.agent_pending.keys() {
+        if !key.starts_with(prefix) { continue }
+        if app.agent_pending.get_cloned(key) is .Some((rid, _)) && rid == req_id {
+            matched = .Some(key.clone())
+            break
+        }
+    }
+    if matched is .Some(k) { let _ = app.agent_pending.remove(k) }
+}
+
+fn App.clear_agent_pending_for_network(mut app: App, network: core.client.NetworkId) {
+    let prefix = "${network.as_str()}\u{0000}"
+    let keys: Vec<str> = []
+    for key in app.agent_pending.keys() {
+        if key.starts_with(prefix) { keys.push(key.clone()) }
+    }
+    for k in keys { let _ = app.agent_pending.remove(k) }
 }
 
 /// Picker body for choosing an AI Agent's provider & model.
 priv fn agent_harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some((net, thing)) = app.open_agent_thing() else { return }
-    let cfg = agent_config_of(thing)
+    let Ok(cfg) = app.effective_agent_config(net.id, thing) else {
+        menu_label(mut v, p, "Configuration is unreadable")
+        return
+    }
     if app.state.viewport == .Phone {
         agent_harness_rows_inner(mut v, app, p, net.id, thing.id, cfg)
     } else {
@@ -193,7 +274,10 @@ priv fn agent_harness_rows_inner(
 /// Picker body for choosing an AI Agent's device (including "Any online device").
 priv fn agent_device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some((net, thing)) = app.open_agent_thing() else { return }
-    let cfg = agent_config_of(thing)
+    let Ok(cfg) = app.effective_agent_config(net.id, thing) else {
+        menu_label(mut v, p, "Configuration is unreadable")
+        return
+    }
     let net_id = net.id.clone()
     let thing_id = thing.id.clone()
     menu_row(mut v, app, p, 0, "Any online device", "", cfg.device_id.is_none(), .AgentPickDevice { network: net_id.clone(), id: thing_id.clone(), device: .None }) { mut v =>
@@ -215,11 +299,30 @@ priv fn agent_device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn effort_label(effort: Option<str>) -> str {
-    let low = std.text.lower((effort ?? "medium").trim())
-    if low == "low" { "Low" }
-    else if low == "high" { "High" }
-    else { "Medium" }
+/// Control that opens an Agent-specific picker bound to an explicit `(network, thing_id)`.
+priv fn agent_opener(
+    mut v: ui.View<Msg>,
+    key: str,
+    box: ui.Box,
+    label: str,
+    picker: Picker,
+    network: core.client.NetworkId,
+    thing_id: core.domain.ThingId,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.row(key, box) { mut v =>
+        v.on_click(.OpenAgentPicker { picker, network: network.clone(), id: thing_id.clone(), at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
+        v.describe_label(label)
+        body(mut v)
+    }
+    let n_ev = network.clone()
+    let t_ev = thing_id.clone()
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } => .Send(.OpenAgentPicker { picker, network: n_ev.clone(), id: t_ev.clone(), at: below(e) }),
+            _ => .Pass,
+        }
+    }
 }
 
 /// Draws the dedicated AI Agent Thing page matching `12-ai-agents.jsonl`.
@@ -238,7 +341,10 @@ priv fn draw_agent_thing(
     let avail_w = v.vp().w - effective_rail_w(app)
     let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
     let two_pane = !phone && page_w >= 760.0
-    let cfg = agent_config_of(thing)
+    let (cfg, parse_err): (core.domain.AgentConfig, Option<str>) = match app.effective_agent_config(net.id, thing) {
+        .Ok(c) => (c, .None),
+        .Err(why) => (core.domain.AgentConfig { handle: thing.name.clone(), instructions: "", harness: HARNESSES[0].id.clone() }, .Some(why)),
+    }
 
     if two_pane {
         let setup_w: f32 = std.num.clamp(page_w * 0.43, 360.0, 424.0)
@@ -247,6 +353,7 @@ priv fn draw_agent_thing(
             v.scroll("instructions-pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.col("left", ui.Box { gap: 20.0, pad: ui.Insets.all(24.0) }) { mut v =>
                     draw_agent_title_block(mut v, p, net, thing, cfg, ws_name, editing, saving, confirming_archive, false)
+                    if parse_err.is_some() { problem(mut v, p, parse_err) }
                     if net.last_error.is_some() { problem(mut v, p, net.last_error) }
                     draw_agent_instructions_section(mut v, app, p, thing, cfg, editing, left_room)
                 }
@@ -266,6 +373,7 @@ priv fn draw_agent_thing(
         v.scroll("agent-thing", ui.Box { h: .Fill }) { mut v =>
             v.col("stacked", ui.Box { gap: 18.0, pad: ui.Insets { left: side, top: 16.0, right: side, bottom: 24.0 + if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
                 draw_agent_title_block(mut v, p, net, thing, cfg, ws_name, editing, saving, confirming_archive, phone)
+                if parse_err.is_some() { problem(mut v, p, parse_err) }
                 if net.last_error.is_some() { problem(mut v, p, net.last_error) }
                 draw_agent_instructions_section(mut v, app, p, thing, cfg, editing, room)
                 draw_agent_runtime_section(mut v, app, p, net, thing, cfg)
@@ -281,14 +389,16 @@ priv fn draw_agent_title_block(
     p: Palette,
     net: core.client.JoinedNetwork,
     thing: core.domain.Thing,
-    _cfg: core.domain.AgentConfig,
+    cfg: core.domain.AgentConfig,
     ws_name: str,
     editing: bool,
     saving: bool,
     confirming_archive: bool,
     compact: bool,
 ) {
-    let handle = "@${agent_handle_label(thing)}"
+    let raw_h = cfg.handle.trim()
+    let clean_h = if raw_h.starts_with("@") { raw_h[1..raw_h.len()].trim() } else { raw_h }
+    let handle = if clean_h.is_empty() { "@${thing.name}" } else { "@$clean_h" }
     let state = if thing.disabled { " · Disabled" } else { "" }
     let sub = if compact { "$handle$state" } else { "$handle · AI Agent in $ws_name$state" }
     v.col("title-wrap", ui.Box { gap: 12.0 }) { mut v =>
@@ -376,6 +486,7 @@ priv fn draw_agent_runtime_section(
     thing: core.domain.Thing,
     cfg: core.domain.AgentConfig,
 ) {
+    let target_match = app.agent_picker_target == .Some((net.id.clone(), thing.id.clone()))
     v.col("runtime", ui.Box { gap: 4.0 }) { mut v =>
         say(mut v, "heading", "Runtime", TEXT_SM, SEMIBOLD, p.muted_foreground)
 
@@ -385,7 +496,7 @@ priv fn draw_agent_runtime_section(
         v.row("model-row", ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             say(mut v, "k", "Model", TEXT_SM, REGULAR, p.foreground)
             v.space()
-            opener(mut v, "pick-model", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, app.picker == .Some(.AgentHarness)), pad: ui.Insets.xy(8.0, 0.0) }, "Choose model", .AgentHarness) { mut v =>
+            agent_opener(mut v, "pick-model", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, app.picker == .Some(.AgentHarness) && target_match), pad: ui.Insets.xy(8.0, 0.0) }, "Choose model", .AgentHarness, net.id, thing.id) { mut v =>
                 draw_mark(mut v, app, cfg.harness, 14.0)
                 say_within(mut v, "val", model_text, 200.0, TEXT_SM, REGULAR, p.foreground)
                 draw_icon(mut v, "ch", .ChevronDown, 14.0, p.muted_foreground)
@@ -431,7 +542,7 @@ priv fn draw_agent_runtime_section(
         v.row("device-row", ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             say(mut v, "k", "Device", TEXT_SM, REGULAR, p.foreground)
             v.space()
-            opener(mut v, "pick-device", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, app.picker == .Some(.AgentDevice)), pad: ui.Insets.xy(8.0, 0.0) }, "Choose device", .AgentDevice) { mut v =>
+            agent_opener(mut v, "pick-device", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, app.picker == .Some(.AgentDevice) && target_match), pad: ui.Insets.xy(8.0, 0.0) }, "Choose device", .AgentDevice, net.id, thing.id) { mut v =>
                 dot(mut v, "dot", if dev_online { p.success } else { p.muted_foreground })
                 say_within(mut v, "val", dev_label, 180.0, TEXT_SM, REGULAR, p.foreground)
                 draw_icon(mut v, "ch", .ChevronDown, 14.0, p.muted_foreground)
@@ -543,7 +654,7 @@ priv fn draw_agent_triggers_section(
             rule(mut v, "sr$i", p.border)
         }
 
-        if app.agent_schedule_form is .Some(form) {
+        if app.agent_schedule_form is .Some(form) && form.network == net.id && form.thing_id == thing.id {
             let card_style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 8.0 })
             v.col("add-sched-form", ui.Box { gap: 8.0, style: card_style, pad: ui.Insets.all(12.0) }) { mut v =>
                 say(mut v, "cl", "Schedule", TEXT_XS, MEDIUM, p.muted_foreground)
@@ -571,15 +682,16 @@ priv fn draw_agent_triggers_section(
                         }
                     }
                 }
+                if form.error.is_some() { problem(mut v, p, form.error) }
                 v.row("btns", ui.Box { gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
                     v.space()
-                    text_button(mut v, p, "cancel", "Cancel", .Ghost, .AgentScheduleFormOpen(false))
+                    text_button(mut v, p, "cancel", "Cancel", .Ghost, .AgentScheduleFormOpen { network: net.id.clone(), id: thing.id.clone(), open: false })
                     text_button(mut v, p, "save", "Add", .Solid, .AgentAddSchedule { network: net.id.clone(), id: thing.id.clone() })
                 }
             }
         } else {
             v.row("add-sched-row", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                v.on_click(.AgentScheduleFormOpen(true))
+                v.on_click(.AgentScheduleFormOpen { network: net.id.clone(), id: thing.id.clone(), open: true })
                 v.describe_label("Add schedule")
                 draw_icon(mut v, "plus", .Plus, 16.0, p.foreground)
                 say(mut v, "lbl", "Add schedule", TEXT_SM, MEDIUM, p.foreground)

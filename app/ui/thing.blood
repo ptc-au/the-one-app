@@ -253,12 +253,24 @@ fn App.start_thing_edit(mut app: App, network: core.client.NetworkId, id: core.d
         return
     }
     let body = if thing.kind == core.domain.AGENT_KIND {
-        agent_config_of(thing).instructions
+        match app.effective_agent_config(net_id, thing) {
+            .Ok(cfg) => cfg.instructions,
+            .Err(why) => {
+                if app.state.index_of(net_id) is .Some(i) { app.state.networks[i].last_error = .Some(why) }
+                return
+            },
+        }
     } else {
         doc_content_of(thing.payload_json)
     }
     let agent_handle = if thing.kind == core.domain.AGENT_KIND {
-        agent_handle_label(thing)
+        match app.effective_agent_config(net_id, thing) {
+            .Ok(cfg) => {
+                let h = cfg.handle.trim()
+                if h.starts_with("@") { h[1..h.len()].trim().clone() } else if !h.is_empty() { h.clone() } else { thing.name.clone() }
+            },
+            .Err(_) => thing.name.clone(),
+        }
     } else {
         ""
     }
@@ -332,23 +344,39 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
         app.thing_editor = .Some(next)
         return
     }
+    let next_agent_cfg: Option<core.domain.AgentConfig> = .None
     let payload_json = if ed.kind == core.domain.AGENT_KIND {
-        // Preserve all other AgentConfig fields from the latest snapshot (runtime, triggers, schedules).
-        let base_cfg = match app.lookup_thing(ed.network, ed.thing_id) {
-            .Some((_, cur)) => agent_config_of(cur),
+        // Preserve all other AgentConfig fields (including optimistic pending updates) and unknown JSON keys.
+        let (base_cfg, orig_json): (core.domain.AgentConfig, str) = match app.lookup_thing(ed.network, ed.thing_id) {
+            .Some((_, cur)) => match app.effective_agent_config(ed.network, cur) {
+                .Ok(c) => (c, cur.payload_json.clone()),
+                .Err(why) => {
+                    let next = ThingEditor { error: .Some(why), ..ed }
+                    app.thing_drafts.insert(key, next.clone())
+                    app.thing_editor = .Some(next)
+                    return
+                },
+            },
             .None => match try std.json.decode<core.domain.AgentConfig>(ed.original_payload_json) {
-                .Ok(c) => c,
-                .Err(_) => core.domain.AgentConfig { handle: name.clone(), instructions: "", harness: HARNESSES[0].id.clone() },
+                .Ok(c) => (c, ed.original_payload_json.clone()),
+                .Err(_) => {
+                    let next = ThingEditor { error: .Some("This AI Agent's configuration couldn't be read."), ..ed }
+                    app.thing_drafts.insert(key, next.clone())
+                    app.thing_editor = .Some(next)
+                    return
+                },
             },
         }
         let clean_handle = ed.agent_handle.trim()
         if clean_handle.starts_with("@") { clean_handle = clean_handle[1..clean_handle.len()].trim() }
         let final_handle = if clean_handle.is_empty() { name.clone() } else { clean_handle.clone() }
-        std.json.encode(core.domain.AgentConfig {
+        let updated_cfg = core.domain.AgentConfig {
             handle: final_handle,
             instructions: ed.body.clone(),
             ..base_cfg
-        })
+        }
+        next_agent_cfg = .Some(updated_cfg.clone())
+        encode_agent_payload(orig_json, updated_cfg)
     } else if ed.kind == "document" || ed.kind == "instructions" {
         merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
     } else if ed.kind == "mcp" {
@@ -386,6 +414,9 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
         disabled: .None,
     }) {
         .Some(req_id) => {
+            if next_agent_cfg is .Some(cfg) {
+                app.agent_pending.insert(key.clone(), (req_id.clone(), cfg))
+            }
             let next = ThingEditor { saving_req: .Some(req_id), error: .None, ..ed }
             app.thing_drafts.insert(key, next.clone())
             app.thing_editor = .Some(next)
