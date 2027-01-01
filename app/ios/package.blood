@@ -1,0 +1,22 @@
+/// The One App on an iPhone or iPad: a static library that `clients/ios` hosts in Blood's own `BloodViewController`.
+Package {
+    name: "app.ios"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "app.links", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "app.ui", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "core.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "core.domain" }
+        Dep { name: "core.plugin_host", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.plugins" }
+        Dep { name: "core.wire" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.doc", source: .Blood }
+    ]
+    test_deps: [Dep { name: "fixtures.counter" }]
+    ffi: Ffi { symbols: ["blood_ios_*", "one_ios_*"] }
+}

@@ -110,6 +110,8 @@ pub struct MountedSlot {
 
 pub struct App {
     pub state: core.client.MultiNetworkState,
+    /// What a phone's pages keep clear at the top and bottom, where they run under the system's bars.
+    pub bars: ui.Insets,
     pub art: Art,
     pub join: JoinForm,
     pub share: ShareForm,
@@ -140,6 +142,7 @@ pub struct App {
 pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_seed: str) -> App {
     App {
         state: core.client.MultiNetworkState.new(theme, viewport),
+        bars: ui.Insets { top: 52.0, bottom: 20.0 },
         art: Art.none(),
         join: JoinForm { text: "", error: .None, busy: false },
         share: ShareForm { text: "", role: .Editor, editing: .None },
@@ -446,6 +449,18 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .Plugin { slot, event } => app.effects.push(.Plugin { slot, event }),
     }
+}
+
+/// The system's Back: closes what floats over the page, or else goes one page up. Says whether there was anything to do.
+pub fn App.back(mut app: App) -> bool {
+    if app.state.share_open || app.picker.is_some() || app.state.admin_menu.is_some() {
+        app.close_floating()
+        return true
+    }
+    if app.state.networks.len() == 0 || app.state.view == .Home { return false }
+    let (_, page) = phone_back(app)
+    app.update(.Show(page))
+    true
 }
 
 priv const HOLD_NS: u64 = 500_000_000

@@ -43,4 +43,6 @@ cat > "$OUT_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
+# Signs the fonts and Info.plist too. The linker signed the program only.
+codesign --force --sign - "$OUT_DIR"
 echo "$OUT_DIR"

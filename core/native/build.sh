@@ -39,6 +39,11 @@ if [[ $platform == android ]]; then
     cargo_target="$(printf '%s' "$env_target" | tr '[:lower:]' '[:upper:]')"
     export "CC_$env_target=$clang" "AR_$env_target=${ndk_bin[0]}/llvm-ar" "CARGO_TARGET_${cargo_target}_LINKER=$clang"
 fi
+# The oldest systems that Blood builds for.
+case "$platform" in
+    macos) export MACOSX_DEPLOYMENT_TARGET=15.0 ;;
+    ios | ios-sim) export IPHONEOS_DEPLOYMENT_TARGET=17.4 ;;
+esac
 cargo build --release --locked --target "$target"
 
 lib=libone_native.a

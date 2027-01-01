@@ -1,0 +1,159 @@
+namespace app.ios
+
+/// What the window asks of its worker thread, which does everything that can take a while.
+priv enum Job {
+    /// Keeps a network connected from now on.
+    Connect { base_url: str, network: core.client.NetworkId },
+    Ask { network: core.client.NetworkId, what: app.links.Ask },
+    /// The app is back from the background, where iOS lets connections die.
+    Reconnect,
+    Join(app.links.JoinAsk),
+    SaveNetwork(core.client.NetworkSession),
+    SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
+    SaveLog { net: core.client.NetworkSession, session: core.domain.SessionId },
+}
+
+/// The networks joined before, or why they can't be read.
+priv struct Cached { networks: Result<Vec<core.client.NetworkSession>, str> }
+
+/// The worker's side of a window. It stops once the window closes `jobs`.
+priv linear struct Desk {
+    data: str,
+    rope: app.links.Bell,
+    jobs: std.sync.Channel<Job>,
+    said: std.sync.Sink<app.links.Said>,
+    cached: std.sync.Sink<Cached>,
+}
+
+priv fn close_desk(move desk: Desk) needs { std.os.Libc } {
+    let Desk { rope, jobs, said, cached, .. } = move desk
+    rope.close()
+    std.sync.Channel.release(move jobs)
+    std.sync.Sink.release(move said)
+    std.sync.Sink.release(move cached)
+}
+
+/// Reads the cache, then does the window's jobs until it closes.
+priv fn run_desk(move desk: Desk)
+    needs {
+        std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, app.links.Wake, std.sys.Stdio,
+    }
+{
+    provide { http.DnsLookup, tls.Unaudited } {
+        // A server on this computer or at home is often plain http.
+        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            let broken: Option<str> = .None
+            keep_on_disk(desk) catch {
+                std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
+                core.client.CacheError.Sql(e) => { broken = .Some("$e") },
+                sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
+                | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
+                | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => { broken = .Some("the cache can't be opened") },
+            }
+            if broken is .Some(why) {
+                std.sys.Stdio.eprintln("one: $why")
+                let _ = desk.cached.send(Cached { networks: .Err("This device can't keep your networks ($why)") })
+                app.links.Wake.wake()
+                // Joining still works, for as long as the app runs.
+                keep_in_memory(desk) catch { _ => std.sys.Stdio.eprintln("one: there is no room for networks in memory either") }
+            }
+        }
+    }
+    close_desk(move desk)
+}
+
+priv fn keep_on_disk(desk: Desk)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, app.links.Wake, std.sys.Stdio,
+    }
+    fails { std.sys.IoError, core.client.CacheError, sql.Error }
+{
+    std.sys.Fs.make_dir_all(desk.data)?
+    provide { sql.sqlite.Open("${desk.data}/networks.db", .{}) } {
+        core.client.migrate_cache()?
+        let _ = desk.cached.send(Cached { networks: .Ok(core.client.load_networks()?) })
+        app.links.Wake.wake()
+        serve(desk.jobs, desk.said)
+    }
+}
+
+priv fn keep_in_memory(desk: Desk)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, app.links.Wake, std.sys.Stdio,
+    }
+    fails { core.client.CacheError, sql.Error }
+{
+    provide { sql.sqlite.Memory } {
+        core.client.migrate_cache()?
+        serve(desk.jobs, desk.said)
+    }
+}
+
+/// Writes what a job has for the cache.
+priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
+    match job {
+        .SaveNetwork(net) => core.client.save_network(net)?,
+        .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
+        .SaveLog { net, session } => core.client.save_log(net, session)?,
+        .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
+    }
+}
+
+/// One network's worker, and the way to reach it.
+priv linear struct Worker {
+    network: core.client.NetworkId,
+    asks: std.sync.Sink<app.links.Ask>,
+    task: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
+    needs {
+        sql.Db, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, app.links.Wake, std.sys.Stdio,
+    }
+{
+    let lines = std.sync.Channel.unbounded<app.links.Line>()
+    defer std.sync.Channel.close_drain(move lines) { move line => app.links.drop_line(move line) }
+    let joins = std.sync.Channel.unbounded<app.links.JoinAsk>()
+    defer std.sync.Channel.release(move joins)
+    scope {
+        let joiner = fork { app.links.join_loop(joins, said) }
+        let workers = Vec.new_linear<Worker>()
+        defer {
+            joins.close()
+            std.tasks.Task.cancel(move joiner)
+            Vec.drain_with(move workers) { move worker =>
+                let Worker { asks, task, .. } = move worker
+                asks.close()
+                std.sync.Sink.release(move asks)
+                std.tasks.Task.cancel(move task)
+            }
+        }
+        while (try jobs.recv()) is .Ok(job) {
+            match job {
+                .Connect { base_url, network } => {
+                    let (line, asks) = app.links.new_line(base_url, network)
+                    match lines.try_send(move line) {
+                        .Ok(_) => {},
+                        .Err(.Full { item } | .Closed { item }) => app.links.drop_line(move item),
+                    }
+                    let task = fork { app.links.work(lines, said) }
+                    workers.push_linear(Worker { network: network.clone(), asks, task })
+                },
+                .Ask { network, what } => {
+                    for worker in workers.view_linear() {
+                        if worker.network == network { let _ = worker.asks.send(what.clone()) }
+                    }
+                },
+                .Reconnect => for worker in workers.view_linear() { let _ = worker.asks.send(.Reconnect) },
+                .Join(ask) => { let _ = joins.send(ask.clone()) },
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } => {
+                    save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
+                },
+            }
+        }
+    }
+}

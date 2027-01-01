@@ -1,0 +1,231 @@
+namespace app.ios
+
+/// What a window is opened with.
+priv struct Start {
+    /// The folder with the app's fonts.
+    fonts: str,
+    person: str,
+    device: str,
+    /// A link to join at once, or empty.
+    invite: str,
+    id_seed: str,
+}
+
+/// The app's window. It lives on the main thread, and its `Desk` on another.
+priv linear struct Phone {
+    surface: ui.ios.Surface<app.ui.Msg>,
+    model: app.ui.App,
+    start: Start,
+    /// The fonts and pictures are in place. They can't be before the first event, when the window gets its renderer.
+    dressed: bool,
+    /// The networks from the cache are still to come.
+    waiting: bool,
+    connected: Vec<core.client.NetworkId>,
+    bell: app.links.Bell,
+    jobs: std.sync.Sink<Job>,
+    said: std.sync.Channel<app.links.Said>,
+    cached: std.sync.Channel<Cached>,
+}
+
+/// A new window, and the work that goes to another thread.
+priv fn open_phone(move start: Start, data: str) -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
+    let (bell, rope) = app.links.new_bell()?
+    let model = app.ui.App.new(.Dark, .Phone, start.id_seed)
+    // `BloodViewController` keeps its surface inside the safe area, and paints the rest in the page's color.
+    model.bars = ui.Insets { top: 0.0, bottom: 0.0 }
+    if !start.invite.is_empty() {
+        model.update(.JoinText(start.invite.clone()))
+        model.update(.Join)
+    }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let said = std.sync.Channel.unbounded<app.links.Said>()
+    let cached = std.sync.Channel.unbounded<Cached>()
+    let phone = Phone {
+        surface: ui.ios.Surface.new<app.ui.Msg>(4096, .Dark),
+        model,
+        start,
+        dressed: false,
+        waiting: true,
+        connected: [],
+        bell,
+        jobs: jobs.sink(),
+        said: move said,
+        cached: move cached,
+    }
+    let desk = Desk { data: data.clone(), rope, jobs: move jobs, said: phone.said.sink(), cached: phone.cached.sink() }
+    (move phone, move desk)
+}
+
+/// Closes the window, and has its worker stop.
+pub fn Phone.close(move phone: Phone) needs { std.os.Libc } {
+    let Phone { bell, jobs, said, cached, .. } = move phone
+    bell.close()
+    jobs.close()
+    std.sync.Sink.release(move jobs)
+    std.sync.Channel.release(move said)
+    std.sync.Channel.release(move cached)
+}
+
+/// The most text a field takes, in bytes.
+priv const EDITOR_BYTES: u32 = 65_536
+
+/// Takes one event from `BloodViewController`, draws, and says what the window wants next.
+pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text: [u8], still: bool) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+    phone.surface.window.prefer(if still { .Reduced } else { .Full })
+    if !phone.dressed {
+        phone.dressed = true
+        phone.dress(handle)
+    }
+    phone.listen()
+    phone.route(ev, text)
+    phone.carry_out()
+    // Every event, as the keyboard's copy of a field's text follows the frame.
+    let waiting = phone.waiting
+    phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
+    phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
+}
+
+priv fn Phone.is_typing(phone: Phone) -> bool {
+    phone.surface.window.field_route(phone.surface.window.focused()).is_some()
+}
+
+priv fn Phone.dress(mut phone: Phone, handle: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    for (face, file, weight) in FONTS {
+        let path = "${phone.start.fonts}/$file"
+        if ui.WindowHost.font(handle, face.to_u64(), path, weight.to_u64()) == 0 { std.sys.Stdio.eprintln("one: couldn't load $path") }
+    }
+    match try app.ui.Art.load_host(handle) {
+        .Ok(art) => { phone.model.art = art },
+        .Err(bad) => std.sys.Stdio.eprintln("one: couldn't load the app's pictures: ${bad.why}"),
+    }
+}
+
+/// Takes in what the worker sent.
+priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
+    phone.bell.hush()
+    if phone.cached.try_recv() is .Ok(found) {
+        phone.waiting = false
+        phone.surface.window.invalidate()
+        match found.networks {
+            .Ok(networks) => restore(mut phone.model, networks.clone()),
+            .Err(why) => { phone.model.join.error = .Some(why.clone()) },
+        }
+    }
+    let heard: Vec<app.links.Said> = []
+    if phone.said.drain(mut heard) > 0 { phone.surface.window.invalidate() }
+    for news in heard {
+        if app.links.hear(mut phone.model, news) is .Some((network, what)) { phone.ask(.Ask { network, what }) }
+    }
+}
+
+/// Adds the networks from the cache to those joined since the app started, and goes to them unless someone is joining.
+priv fn restore(mut model: app.ui.App, move networks: Vec<core.client.NetworkSession>) {
+    for net in networks {
+        if model.state.index_of(net.id).is_none() { model.state.networks.push(net.clone()) }
+    }
+    if model.state.networks.len() > 0 && model.state.view == .JoinNetwork && !model.join.busy { model.update(.Show(.Home)) }
+}
+
+priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
+    match ev.kind {
+        ui.ios.EV_WAKE => {},
+        ui.ios.EV_FOREGROUND => if ev.a == 1 { phone.ask(.Reconnect) },
+        ui.ios.EV_NAV_BACK => {
+            if ui.ios.NavPhase.from_raw(ev.mods) == .Some(.Committed) && phone.model.back() { phone.surface.window.invalidate() }
+        },
+        ui.engine.EV_COMMIT | ui.engine.EV_PREEDIT => {
+            let _ = phone.surface.window.edit_field_with(
+                mut phone.model,
+                phone.surface.window.focused(),
+                whole_field(std.text.from_utf8_lossy(text), ev.t_ns),
+                app.ui.draw,
+                { mut m, move msg, move cmds => m.update(msg); cmds },
+            )
+        },
+        _ => {
+            if ev.kind == ui.engine.EV_RESIZE {
+                phone.model.update(.Resized { w: ev.a.to_f32() / 16.0 })
+                phone.surface.window.invalidate()
+            }
+            ui.ios.route_with(mut phone.surface.window, mut phone.model, ev, app.ui.draw, { mut m, move msg, move cmds => m.update(msg); cmds })
+        },
+    }
+}
+
+/// UIKit sends a field's whole text after each edit, also while a word is still being put together.
+priv fn whole_field(text: str, time_ns: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: if text.is_empty() { .Backspace } else { .Commit },
+        selection: ui.doc.Selection { anchor: 0, caret: u64.MAX },
+        text: text.clone(),
+        time_ns,
+    }
+}
+
+priv fn Phone.ask(phone: Phone, move job: Job) { let _ = phone.jobs.send(move job) }
+
+/// Hands what the app asked for to the worker.
+priv fn Phone.carry_out(mut phone: Phone) {
+    let changed: Vec<core.client.NetworkId> = []
+    for effect in phone.model.take_effects() {
+        match effect {
+            .Join { base_url, token } => phone.ask(.Join(app.links.JoinAsk {
+                base_url: base_url.clone(),
+                token: token.clone(),
+                person: core.domain.PersonId.new(phone.start.person),
+                device: core.domain.DeviceId.new(phone.start.device),
+            })),
+            .Run { network, req_id, cmd } => phone.ask(.Ask {
+                network: network.clone(),
+                what: .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() }),
+            }),
+            .FetchMessages { network, session } => phone.ask(.Ask { network: network.clone(), what: .Fetch(session.clone()) }),
+            .Presence { network, workspace, session } => {
+                if phone.model.state.network(network) is .Some(net) && net.connected {
+                    phone.ask(.Ask {
+                        network: network.clone(),
+                        what: .Send(.Presence { workspace_id: workspace.clone(), session_id: session.clone() }),
+                    })
+                }
+            },
+            // No server lists its plugins' builds yet, so the window mounts none.
+            .Plugin { .. } => {},
+            .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
+            .SaveMessages { network, messages } => phone.ask(.SaveMessages { network: network.clone(), messages: messages.clone() }),
+            .SaveLog { network, session } => {
+                if phone.model.state.network(network) is .Some(net) {
+                    let messages: Map<core.domain.SessionId, Vec<core.domain.Message>> = Map.new()
+                    messages.insert(session.clone(), net.messages_of(session))
+                    phone.ask(.SaveLog { net: for_cache(net, messages), session: session.clone() })
+                }
+            },
+        }
+    }
+    for id in changed {
+        if phone.model.state.network(id) is .Some(net) { phone.ask(.SaveNetwork(for_cache(net, Map.new()))) }
+    }
+    for net in phone.model.state.networks {
+        if phone.connected.contains(net.id) { continue }
+        phone.connected.push(net.id.clone())
+        phone.ask(.Connect { base_url: net.base_url.clone(), network: net.id.clone() })
+    }
+}
+
+/// The part of a network that the cache keeps, with these of its messages.
+priv fn for_cache(
+    net: core.client.NetworkSession,
+    move messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
+) -> core.client.NetworkSession {
+    let copy = core.client.NetworkSession.new(net.base_url, net.invite_token, net.info.clone(), net.person_id, net.device_id)
+    copy.show_private = net.show_private
+    copy.restore(net.sync.clone(), messages)
+    copy
+}
+
+priv const FONTS: [(u8, str, u8); 5] = [
+    (app.ui.REGULAR, "AlloUI-Regular.ttf", 0u8),
+    (app.ui.MEDIUM, "AlloUI-Medium.ttf", 1u8),
+    (app.ui.SEMIBOLD, "AlloUI-SemiBold.ttf", 2u8),
+    (app.ui.MONO_REGULAR, "OpenMono-Regular.ttf", 0u8),
+    (app.ui.MONO_MEDIUM, "OpenMono-Medium.ttf", 1u8),
+]

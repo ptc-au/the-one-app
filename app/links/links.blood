@@ -1,0 +1,188 @@
+namespace app.links
+
+/// What the window asks of one network's worker.
+pub enum Ask {
+    Send(core.wire.ClientMsg),
+    Fetch(core.domain.SessionId),
+    /// Drop the connection, which may have died while the app was asleep, and make a new one at once.
+    Reconnect,
+}
+
+/// What the workers tell the window. It alone holds and changes the app's state.
+pub enum Said {
+    Joined(Result<core.client.NetworkSession, str>),
+    Up(core.client.NetworkId),
+    /// `why` is for a failure the person can do something about.
+    Down { network: core.client.NetworkId, why: Option<str> },
+    Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
+    Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
+    FetchFailed { network: core.client.NetworkId, why: str },
+}
+
+/// A network for a worker to keep connected, until `asks` closes.
+pub linear struct Line { priv base_url: str, priv network: core.client.NetworkId, priv asks: std.sync.Channel<Ask> }
+
+/// A line to one network, and the way to ask its worker for something.
+pub fn new_line(base_url: str, network: core.client.NetworkId) -> (Line, std.sync.Sink<Ask>) {
+    let asks = std.sync.Channel.unbounded<Ask>()
+    let sink = asks.sink()
+    (Line { base_url: base_url.clone(), network: network.clone(), asks: move asks }, move sink)
+}
+
+pub fn drop_line(move line: Line) {
+    let Line { asks, .. } = move line
+    std.sync.Channel.release(move asks)
+}
+
+/// A server to join, and who joins it.
+pub struct JoinAsk { pub base_url: str, pub token: str, pub person: core.domain.PersonId, pub device: core.domain.DeviceId }
+
+/// Wakes the window after something was put in its channel.
+pub shareable service Wake {
+    fn wake()
+}
+
+priv fn tell(said: std.sync.Sink<Said>, move news: Said) needs { Wake } {
+    let _ = said.send(move news)
+    Wake.wake()
+}
+
+/// Joins one server after the other.
+pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake } {
+    loop {
+        let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
+        let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(ask.base_url, ask.token, ask.person, ask.device) {
+            .Ok(net) => .Ok(net),
+            .Err(e) => .Err(e.describe()),
+        }
+        tell(said, .Joined(result))
+    }
+}
+
+priv const FIRST_RETRY_MS: u64 = 1_000
+priv const LAST_RETRY_MS: u64 = 30_000
+
+/// Takes one line and keeps it.
+pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
+{
+    let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
+    let Line { base_url, network, asks } = move line
+    link_loop(base_url, network, asks, said)
+    std.sync.Channel.release(move asks)
+}
+
+/// Keeps one network connected until `asks` closes. A server that is down or slow holds up no other network.
+priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
+{
+    let retry_ms = FIRST_RETRY_MS
+    while !asks.is_closed() {
+        match try core.client.connect_ws(base_url) {
+            .Ok(link) => {
+                retry_ms = FIRST_RETRY_MS
+                // Whatever was asked before now was for the last connection. The app took it back when that ended.
+                let old: Vec<Ask> = []
+                let _ = asks.drain(mut old)
+                tell(said, .Up(network.clone()))
+                let ended = try talk(base_url, network, mut link, asks, said)
+                link.close()
+                let why: Option<str> = match ended {
+                    .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
+                    .Err(e) => .Some(e.describe()),
+                }
+                tell(said, .Down { network: network.clone(), why })
+                if ended == .Ok(true) { continue }
+            },
+            .Err(_) => {},
+        }
+        let until = std.sys.Clock.now() + retry_ms * 1_000_000
+        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
+        while !asks.is_closed() && std.sys.Clock.now() < until {
+            if asks.recv_timeout(until - std.sys.Clock.now()) is .Ok(.Reconnect) {
+                retry_ms = FIRST_RETRY_MS
+                break
+            }
+        }
+    }
+}
+
+/// The longest that something to send waits for the next look at the connection.
+priv const LISTEN_MS: u64 = 50
+priv const PING_NS: u64 = 20_000_000_000
+/// A server that says nothing for this long is gone, though the connection may not know yet.
+priv const SILENT_NS: u64 = 50_000_000_000
+
+/// Says whether to connect again at once.
+priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
+    needs { http.Client, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Wake }
+    fails { core.client.LinkError }
+{
+    let heard_ns = std.sys.Clock.now()
+    let pinged_ns = heard_ns
+    loop {
+        loop {
+            match asks.try_recv() {
+                .Ok(.Send(msg)) => link.send(msg)?,
+                .Ok(.Fetch(session)) => {
+                    let news: Said = match try core.client.fetch_messages(base_url, session) {
+                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                        .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
+                    }
+                    tell(said, news)
+                },
+                .Ok(.Reconnect) => return true,
+                .Err(.Empty) => break,
+                .Err(.Closed) => return false,
+            }
+        }
+        let heard = link.poll(LISTEN_MS)?
+        let now = std.sys.Clock.now()
+        if heard is .Some(msg) {
+            heard_ns = now
+            tell(said, .Heard { network: network.clone(), msg: msg.clone() })
+        }
+        if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
+        if now > pinged_ns + PING_NS {
+            pinged_ns = now
+            link.send(.Ping { ts: now / 1_000_000 })?
+        }
+    }
+}
+
+/// Puts what a worker said into the app's state. Returns what to ask that network's worker for next.
+pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId, Ask)> {
+    match news {
+        .Joined(.Ok(net)) => {
+            // Joining again starts over with what the server sends first, so the connection has to start over too.
+            let again = model.state.index_of(net.id).is_some()
+            model.joined(.Ok(net.clone()))
+            if again { .Some((net.id.clone(), .Reconnect)) } else { .None }
+        },
+        .Joined(.Err(why)) => {
+            model.joined(.Err(why.clone()))
+            .None
+        },
+        .Up(network) => {
+            if model.connected(network) is .Some(first) { .Some((network.clone(), .Send(first))) } else { .None }
+        },
+        .Down { network, why } => {
+            model.disconnected(network, why)
+            .None
+        },
+        .Heard { network, msg } => {
+            let was_ready = match model.state.network(network) { .Some(net) => net.sync.action() == .Ready, .None => false }
+            if model.receive(network, msg) is .NeedResync { .. } && was_ready && model.state.network(network) is .Some(net) {
+                .Some((network.clone(), .Send(net.subscribe_msg())))
+            } else { .None }
+        },
+        .Fetched { network, session, messages } => {
+            model.fetched(network, session, messages.clone())
+            .None
+        },
+        .FetchFailed { network, why } => {
+            model.fetch_failed(network, why)
+            .None
+        },
+    }
+}

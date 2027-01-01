@@ -1,0 +1,183 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				TargetAttributes = {
+					A10000000000000000000020 = { CreatedOnToolsVersion = 27.0; };
+					A10000000000000000000030 = { CreatedOnToolsVersion = 27.0; TestTargetID = A10000000000000000000020; };
+				};
+			};
+			buildConfigurationList = A10000000000000000000040;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A10000000000000000000002;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A10000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A10000000000000000000020, A10000000000000000000030);
+		};
+
+		A10000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000004 /* Sources */,
+				A10000000000000000000005 /* UITests */,
+				A10000000000000000000006 /* Assets.xcassets */,
+				A10000000000000000000007 /* Info.plist */,
+				A10000000000000000000008 /* fonts */,
+				A10000000000000000000009 /* BloodViewController.m */,
+				A1000000000000000000000A /* metal_mac.m */,
+				A10000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (A10000000000000000000010, A10000000000000000000011);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000004 /* Sources */ = { isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
+		A10000000000000000000005 /* UITests */ = { isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+		A10000000000000000000006 /* Assets.xcassets */ = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A10000000000000000000007 /* Info.plist */ = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000000000000000000008 /* fonts */ = { isa = PBXFileReference; lastKnownFileType = folder; name = fonts; path = ../../app/fonts; sourceTree = "<group>"; };
+		A10000000000000000000009 /* BloodViewController.m */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = BloodViewController.m; path = "build/$(PLATFORM_NAME)/blood/ios/BloodViewController.m"; sourceTree = "<group>"; };
+		A1000000000000000000000A /* metal_mac.m */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = metal_mac.m; path = "build/$(PLATFORM_NAME)/blood/mac/metal_mac.m"; sourceTree = "<group>"; };
+		A10000000000000000000010 /* OneApp.app */ = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OneApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000011 /* OneAppUITests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OneAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		A10000000000000000000012 = { isa = PBXBuildFile; fileRef = A10000000000000000000006 /* Assets.xcassets */; };
+		A10000000000000000000013 = { isa = PBXBuildFile; fileRef = A10000000000000000000008 /* fonts */; };
+		A10000000000000000000014 = { isa = PBXBuildFile; fileRef = A10000000000000000000009 /* BloodViewController.m */; };
+		A10000000000000000000015 = { isa = PBXBuildFile; fileRef = A1000000000000000000000A /* metal_mac.m */; };
+
+		A10000000000000000000020 /* OneApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000041;
+			buildPhases = (A10000000000000000000021, A10000000000000000000022, A10000000000000000000023);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A10000000000000000000004);
+			name = OneApp;
+			productName = OneApp;
+			productReference = A10000000000000000000010;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000021 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000014, A10000000000000000000015); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000022 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000023 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000012, A10000000000000000000013); runOnlyForDeploymentPostprocessing = 0; };
+
+		A10000000000000000000030 /* OneAppUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000042;
+			buildPhases = (A10000000000000000000031, A10000000000000000000032);
+			buildRules = ();
+			dependencies = (A10000000000000000000033);
+			fileSystemSynchronizedGroups = (A10000000000000000000005);
+			name = OneAppUITests;
+			productName = OneAppUITests;
+			productReference = A10000000000000000000011;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A10000000000000000000031 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000032 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000033 = { isa = PBXTargetDependency; target = A10000000000000000000020; targetProxy = A10000000000000000000034; };
+		A10000000000000000000034 = { isa = PBXContainerItemProxy; containerPortal = A10000000000000000000001; proxyType = 1; remoteGlobalIDString = A10000000000000000000020; remoteInfo = OneApp; };
+
+		A10000000000000000000040 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000050, A10000000000000000000051); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A10000000000000000000041 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000052, A10000000000000000000053); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A10000000000000000000042 = { isa = XCConfigurationList; buildConfigurations = (A10000000000000000000054, A10000000000000000000055); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+
+		A10000000000000000000050 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = c23;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = ("DEBUG=1", "$(inherited)");
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000000000000000000051 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = c23;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				MARKETING_VERSION = 0.1.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A10000000000000000000052 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				HEADER_SEARCH_PATHS = ("$(SRCROOT)/build/$(PLATFORM_NAME)", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/ios", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/mac");
+				INFOPLIST_FILE = Info.plist;
+				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security, "-framework", SystemConfiguration);
+				PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			};
+			name = Debug;
+		};
+		A10000000000000000000053 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				HEADER_SEARCH_PATHS = ("$(SRCROOT)/build/$(PLATFORM_NAME)", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/ios", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/mac");
+				INFOPLIST_FILE = Info.plist;
+				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security, "-framework", SystemConfiguration);
+				PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+			};
+			name = Release;
+		};
+		A10000000000000000000054 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = OneApp; };
+			name = Debug;
+		};
+		A10000000000000000000055 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = OneApp; };
+			name = Release;
+		};
+	};
+	rootObject = A10000000000000000000001 /* Project object */;
+}

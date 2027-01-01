@@ -1,0 +1,70 @@
+/// What `clients/ios` calls. All of it is for the main thread, except `one_ios_work`.
+namespace app.ios
+
+/// Opens the window's state, or returns 0 if the system has no random numbers or sockets to give. `invite` is a link to
+/// join at once, or empty. Fills `out` with what to run `one_ios_work` with, and a socket that can be read whenever the
+/// window should take `EV_WAKE`. The socket is open for as long as the window is.
+@export("one_ios_open")
+pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], device: [u8], invite: [u8], mut out: [u64]) -> u64 {
+    if out.len() != 2 { return 0 }
+    provide { std.sys.Host, std.os.Libc } {
+        // A server that hangs up must not end the app.
+        std.sys.Process.ignore_sigpipe()
+        let start = Start {
+            fonts: std.text.from_utf8_lossy(fonts),
+            person: std.text.from_utf8_lossy(person),
+            device: std.text.from_utf8_lossy(device),
+            invite: std.text.from_utf8_lossy(invite),
+            // Without random numbers, IDs could repeat those of another run.
+            id_seed: id_seed() catch { std.os.Errno { .. } => return 0 },
+        }
+        let (phone, desk) = open_phone(start, std.text.from_utf8_lossy(data)) catch { std.os.Errno { .. } => return 0 }
+        out[1] = phone.bell.fd.to_u64()
+        out[0] = match std.hot.try_box_new_shared<Desk>(move desk) {
+            .Ok(raw) => raw,
+            .Err(desk) => {
+                close_desk(move desk)
+                phone.close()
+                return 0
+            },
+        }
+        match std.hot.try_box_new<Phone>(move phone) {
+            .Ok(handle) => handle,
+            .Err(phone) => {
+                if std.hot.try_box_into_inner<Desk>(out[0]) is .Some(desk) { close_desk(move desk) }
+                phone.close()
+                0
+            },
+        }
+    }
+}
+
+/// Does the window's slow work on a thread of its own, and returns once the window is closed.
+@export("one_ios_work")
+pub fn one_ios_work(raw: u64) {
+    let .Some(desk) = std.hot.try_box_into_inner<Desk>(raw) else { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        provide { app.links.BellWake(desk.rope) } { run_desk(move desk) }
+    }
+}
+
+@export("blood_ios_close")
+pub fn blood_ios_close(handle: u64) -> bool {
+    let .Some(phone) = std.hot.try_box_into_inner<Phone>(handle) else { return false }
+    provide { std.os.Libc } { phone.close() }
+    true
+}
+
+@export("blood_ios_event")
+pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, still: bool, text: [u8]) -> u32 {
+    let .Some(phone) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let wants = phone.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, text, still)
+        if std.hot.try_box_put<Phone>(handle, move phone) is .Some(lost) { lost.close() }
+        wants
+    }
+}
+
+priv fn id_seed() -> str needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    "${std.sys.Clock.wall().ns / 1_000_000}-${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
+}

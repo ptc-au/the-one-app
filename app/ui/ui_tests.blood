@@ -909,3 +909,29 @@ test "a live plugin is drawn on its own network, and keeps its state" {
     assert s.click("Seeds")
     assert !s.says("Count: 42")
 }
+
+test "Back closes what floats first, then goes up page by page, and stops at Home" {
+    let app = sample_app(.Dark, .Phone)?
+    app.update(.Show(.Session { network: acme_id(), id: core.domain.SessionId.new("s1") }))
+    let up = match app.open_session() { .Some((_, session)) => session.workspace_id.clone(), .None => ws("") }
+    app.update(.Share)
+    assert app.back() && !app.state.share_open && app.state.view is .Session { .. }
+    assert app.back() && app.state.view == .Workspace { network: acme_id(), id: up }
+    assert app.back() && app.state.view == .Home
+    assert !app.back() && app.state.view == .Home
+
+    let fresh = App.new(.Dark, .Phone, "t")
+    assert !fresh.back() && fresh.state.view == .JoinNetwork
+}
+
+test "a phone's pages keep clear of the system's bars by what the shell says" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    s.app.update(.Show(.Home))
+    s.redraw()
+    let under = s.find("the One App").map({ move title => title.y })
+    s.app.bars = ui.Insets { top: 0.0, bottom: 0.0 }
+    s.redraw()
+    let clear = s.find("the One App").map({ move title => title.y })
+    assert (under ?? 0.0) - (clear ?? 0.0) == 52.0
+}

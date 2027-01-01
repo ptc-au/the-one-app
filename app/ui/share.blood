@@ -25,7 +25,7 @@ priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
             overlay: true, bg: .Some(p.popover), border: .Some(over(p.popover, p.border)), border_w: 1.0,
             radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 0.0, bl: 0.0 }),
         })
-        v.col("popover", ui.Box { style: sheet, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 40.0 } }) { mut v =>
+        v.col("popover", ui.Box { style: sheet, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 + app.bars.bottom } }) { mut v =>
             v.on_click(.Ignore)
             say(mut v, "title", "Share ${core.client.workspace_name(net, id)}", TEXT_XL, SEMIBOLD, p.popover_foreground)
             v.describe_heading()

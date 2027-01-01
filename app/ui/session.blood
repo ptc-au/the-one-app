@@ -196,7 +196,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
                 }
             }
         }
-        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: if phone { 28.0 } else { 20.0 } } }) { mut v =>
+        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: if phone { 8.0 + app.bars.bottom } else { 20.0 } } }) { mut v =>
             v.col("column", ui.Box { max_w: 720.0 }) { mut v =>
                 rule(mut v, "edge", over(p.background, p.border))
                 if net.last_error.is_some() {

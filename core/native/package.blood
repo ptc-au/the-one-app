@@ -7,8 +7,9 @@ Package {
         links: [
             Link { target: "linux", lib_dirs: ["lib/linux"], libs: ["one_native", "gcc_s", "m"] }
             Link { target: "macos", lib_dirs: ["lib/macos"], libs: ["one_native", "objc", "iconv"], frameworks: ["CoreFoundation", "Foundation", "Security", "SystemConfiguration"] }
-            Link { target: "ios-arm64", lib_dirs: ["lib/ios"], libs: ["one_native", "objc", "iconv", "resolv"], frameworks: ["CoreFoundation", "Foundation", "Network", "Security", "SystemConfiguration"] }
-            Link { target: "ios-sim-arm64", lib_dirs: ["lib/ios-sim"], libs: ["one_native", "objc", "iconv", "resolv"], frameworks: ["CoreFoundation", "Foundation", "Network", "Security", "SystemConfiguration"] }
+            // Blood only makes static libraries for iOS, and they can't name frameworks: `clients/ios` links those.
+            Link { target: "ios-arm64", lib_dirs: ["lib/ios"], libs: ["one_native"] }
+            Link { target: "ios-sim-arm64", lib_dirs: ["lib/ios-sim"], libs: ["one_native"] }
             Link { target: "android", lib_dirs: ["lib/android"], libs: ["one_native"] }
             Link { target: "windows", lib_dirs: ["lib/windows"], libs: ["one_native", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "iphlpapi", "crypt32", "secur32", "ncrypt"] }
         ]

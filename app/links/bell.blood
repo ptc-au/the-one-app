@@ -1,0 +1,34 @@
+namespace app.links
+
+/// One end of a socket pair. A worker rings one end, and the window listens to the other.
+@derive(Copy)
+pub struct Bell { pub fd: i32 }
+
+/// The window's end, and the workers'. Each is closed by whoever has it.
+pub fn new_bell() -> (Bell, Bell) needs { std.os.Libc } fails { std.os.Errno } {
+    let (ear, rope) = std.os.unix_pair_nonblocking()?
+    (Bell { fd: std.os.into_raw(move ear) }, Bell { fd: std.os.into_raw(move rope) })
+}
+
+pub fn Bell.close(bell: Bell) needs { std.os.Libc } { std.os.close_quiet(std.os.from_raw(bell.fd)) }
+
+priv fn Bell.ring(bell: Bell) needs { std.os.Libc } {
+    let fd = std.os.from_raw(bell.fd)
+    match try std.os.send(fd, b"!") {
+        // A full bell wakes the window too.
+        .Ok(_) | .Err(_) => {},
+    }
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Quiets the bell, before what it rang for is read.
+pub fn Bell.hush(bell: Bell) needs { std.os.Libc } {
+    let fd = std.os.from_raw(bell.fd)
+    let buf: [u8; 64] = [0u8; 64]
+    while (try std.os.recv(fd, mut buf)) is .Ok(n) && n == buf.len() {}
+    let _ = std.os.into_raw(move fd)
+}
+
+pub layer BellWake(rope: Bell): Wake needs { std.os.Libc } {
+    fn wake() { rope.ring() }
+}

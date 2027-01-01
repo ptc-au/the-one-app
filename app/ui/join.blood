@@ -2,7 +2,7 @@ namespace app.ui
 
 priv fn draw_join(mut v: ui.View<Msg>, app: App, p: Palette) {
     if app.state.viewport == .Phone {
-        v.col("join", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 56.0, right: 20.0, bottom: 48.0 } }) { mut v =>
+        v.col("join", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 4.0 + app.bars.top, right: 20.0, bottom: 28.0 + app.bars.bottom } }) { mut v =>
             v.col("top", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v => brand(mut v, app, p, TEXT_2XL) }
             v.col("form", ui.Box { gap: 12.0 }) { mut v => form(mut v, app, p, 50.0, TEXT_BASE) }
         }

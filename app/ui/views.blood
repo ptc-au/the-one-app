@@ -102,7 +102,7 @@ priv fn draw_phone(mut v: ui.View<Msg>, app: App, p: Palette) {
 }
 
 priv fn phone_home(mut v: ui.View<Msg>, app: App, p: Palette) {
-    v.row("nav", ui.Box { h: .Fixed(96.0), gap: 10.0, align: .End, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 14.0 } }) { mut v =>
+    v.row("nav", ui.Box { h: .Fixed(44.0 + app.bars.top), gap: 10.0, align: .End, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 14.0 } }) { mut v =>
         v.image("ring", ui.Size.new(24.0, 24.0), app.art.ring_small)
         v.decorative()
         say(mut v, "title", "the One App", TEXT_XL, SEMIBOLD, p.foreground)
@@ -124,12 +124,12 @@ priv fn phone_nav(mut v: ui.View<Msg>, app: App, p: Palette) {
     let back_label = cut(mut v, "‹ $back", v.vp().w / 3.0, font)
     // The title is centered, so both sides keep clear of the wider button.
     let side = std.num.max(v.measure_text(back_label, font), 48.0) + 32.0
-    v.stack("nav", ui.Box { h: .Fixed(96.0) }) { mut v =>
-        v.row("title", ui.Box { h: .Fixed(96.0), gap: 6.0, align: .End, justify: .Center, pad: ui.Insets { left: side, right: side, bottom: 14.0 } }) { mut v =>
+    v.stack("nav", ui.Box { h: .Fixed(44.0 + app.bars.top) }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(44.0 + app.bars.top), gap: 6.0, align: .End, justify: .Center, pad: ui.Insets { left: side, right: side, bottom: 14.0 } }) { mut v =>
             if app.state.view != .JoinNetwork { say_within(mut v, "text", steps[steps.len() - 1], v.vp().w - side * 2.0, TEXT_BASE, SEMIBOLD, p.foreground) }
             if app.open_workspace() is .Some((net, id)) { private_tag(mut v, p, net, id) }
         }
-        v.row("ends", ui.Box { h: .Fixed(96.0), align: .End, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+        v.row("ends", ui.Box { h: .Fixed(44.0 + app.bars.top), align: .End, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
             quiet_button(mut v, "back", back_label, TEXT_BASE, p.primary, p.primary, .Show(back_to.clone()))
             v.space()
             if app.open_workspace_or_session().is_some() { quiet_button(mut v, "share", "Share", TEXT_BASE, p.primary, p.primary, .Share) }

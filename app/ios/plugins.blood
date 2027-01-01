@@ -1,0 +1,7 @@
+namespace app.ios
+
+/// Runs one network's plugins on an iPhone. Apple allows no downloaded machine code there, so a revision that isn't
+/// compiled into the app runs as WebAssembly, in an interpreter.
+pub fn plugin_host(move bundled: Vec<core.plugins.Plugin>) -> core.plugin_host.PluginHost {
+    core.plugin_host.PluginHost.new(core.plugin_host.HostConfig { bundled, downloaded: .Wasm })
+}

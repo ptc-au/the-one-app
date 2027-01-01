@@ -1,0 +1,182 @@
+namespace app.ios
+
+/// What `UI_KEY_ENTER` is on the wire.
+priv const ENTER: i32 = 13
+priv const W: f32 = 390.0
+priv const H: f32 = 760.0
+
+priv fn open(invite: str = "") -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
+    open_phone(Start { fonts: "", person: "person-1", device: "ios-1", invite: invite.clone(), id_seed: "t" }, "")?
+}
+
+priv fn Phone.take(mut phone: Phone, kind: u32, mods: u32, a: i32, b: i32, text: str) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+    phone.event(0, ui.engine.HostEvent { kind, mods, a, b, t_ns: phone.surface.window.now_ns + 50_000_000 }, text, true)
+}
+
+/// Sends an event about a place or a size as `BloodViewController` does: in sixteenths of a point.
+priv fn Phone.send(mut phone: Phone, kind: u32, x: f32, y: f32) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+    phone.take(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+}
+
+/// Where the window shows what a screen reader calls `label`.
+priv fn Phone.find(phone: Phone, label: str) -> Option<ui.Rect> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = phone.surface.window.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    for node in nodes {
+        let at = node.label_at.to_u64()
+        if std.text.from_utf8_lossy(bytes[at..at + node.label_len.to_u64()]) == label { return phone.surface.window.rect_of(ui.Id { bits: node.id }) }
+    }
+    .None
+}
+
+priv fn Phone.tap(mut phone: Phone, label: str) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
+    let .Some(rect) = phone.find(label) else { return 0 }
+    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+    let _ = phone.send(ui.engine.EV_DOWN, x, y)
+    phone.send(ui.engine.EV_UP, x, y)
+}
+
+/// A phone that shows the sample networks.
+priv fn sample(mut phone: Phone) needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } fails { core.domain.DomainError } {
+    let networks = app.ui.sample_app(.Dark, .Phone)?.state.networks.clone()
+    let _ = phone.cached.send(Cached { networks: .Ok(networks) })
+    let _ = phone.send(ui.engine.EV_RESIZE, W, H)
+}
+
+priv fn jobs_of(desk: Desk) -> Vec<Job> {
+    let jobs: Vec<Job> = []
+    let _ = desk.jobs.drain(mut jobs)
+    jobs
+}
+
+test "typing an invite link on the keyboard and pressing Return joins" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        let _ = phone.cached.send(Cached { networks: .Ok([]) })
+        assert (phone.send(ui.engine.EV_RESIZE, W, H) & ui.ios.REQ_WANTS_KEYBOARD) == 0
+
+        let wants = phone.tap("Paste an invite link")
+        assert (wants & ui.ios.REQ_WANTS_KEYBOARD) != 0 && (wants >> 8) == EDITOR_BYTES
+
+        // UIKit sends the whole text each time, also for a word that isn't finished.
+        let _ = phone.take(ui.engine.EV_PREEDIT, 0, 0, 0, "http://127.0.0.1:80")
+        let _ = phone.take(ui.engine.EV_COMMIT, 0, 0, 0, "http://127.0.0.1:8092/join?token=é")
+        assert phone.model.join.text == "http://127.0.0.1:8092/join?token=é"
+        let _ = phone.take(ui.engine.EV_COMMIT, 0, 0, 0, "")
+        assert phone.model.join.text == ""
+        let _ = phone.take(ui.engine.EV_COMMIT, 0, 0, 0, "http://127.0.0.1:8092/join?token=abc")
+        let _ = phone.take(ui.engine.EV_KEY, 0, ENTER, 0, "")
+        assert phone.model.join.busy
+
+        let asked = jobs_of(desk)
+        assert asked.len() == 1 && asked[0] is .Join(ask)
+            && ask.base_url == "http://127.0.0.1:8092" && ask.token == "abc" && ask.device.as_str() == "ios-1"
+        assert phone.find("Joining...").is_some()
+
+        // The answer comes from the worker, without a touch.
+        let _ = desk.said.send(.Joined(.Err("Can't reach the server")))
+        let _ = phone.take(ui.ios.EV_WAKE, 0, 0, 0, "")
+        assert phone.find("Can't reach the server").is_some() && phone.find("Joining...").is_none()
+    }
+}
+
+test "the edge swipe goes back only when it is finished" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        sample(mut phone)?
+        phone.model.update(.Show(.Session { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.SessionId.new("s1") }))
+        let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Cancelled.raw(), 0, 0, "")
+        assert phone.model.state.view is .Session { .. }
+        let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
+        assert phone.model.state.view is .Workspace { .. }
+        let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
+        assert phone.model.state.view == .Home && phone.find("Join a network").is_some()
+    }
+}
+
+test "turning the phone changes the layout with the width" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        sample(mut phone)?
+        phone.model.update(.Show(.Session { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.SessionId.new("s1") }))
+        let _ = phone.send(ui.engine.EV_RESIZE, W, H)
+        assert phone.find("Join a network").is_none()
+        // Only the wide layout has the list of networks beside a session.
+        let _ = phone.send(ui.engine.EV_RESIZE, 750.0, 380.0)
+        assert phone.find("Join a network").is_some()
+        let _ = phone.send(ui.engine.EV_RESIZE, W, H)
+        assert phone.find("Join a network").is_none()
+    }
+}
+
+test "networks from the cache connect once, and leave someone who is joining alone" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        sample(mut phone)?
+        assert phone.model.state.view == .Home && phone.model.state.networks.len() == 2
+        let first = jobs_of(desk)
+        assert first.len() == 2 && first[0] is .Connect { .. } && first[1] is .Connect { .. }
+        let _ = phone.send(ui.engine.EV_TICK, W, H)
+        assert jobs_of(desk).len() == 0
+
+        let (busy, other) = open("http://127.0.0.1:8092/join?token=abc")?
+        defer { busy.close(); close_desk(move other) }
+        sample(mut busy)?
+        assert busy.model.state.view == .JoinNetwork && busy.model.join.busy && busy.model.state.networks.len() == 2
+    }
+}
+
+test "a cache that can't be read says so, and joining still works" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        let _ = desk.cached.send(Cached { networks: .Err("no room") })
+        let _ = phone.send(ui.engine.EV_RESIZE, W, H)
+        assert phone.model.join.error == .Some("no room")
+        phone.model.update(.JoinText("http://127.0.0.1:8092"))
+        phone.model.update(.Join)
+        let _ = phone.take(ui.ios.EV_WAKE, 0, 0, 0, "")
+        assert jobs_of(desk).len() == 1
+    }
+}
+
+test "coming back from the background makes new connections" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        let _ = phone.send(ui.engine.EV_RESIZE, W, H)
+        let _ = phone.send(ui.ios.EV_FOREGROUND, 0.0, 0.0)
+        assert jobs_of(desk).len() == 0
+        let _ = phone.send(ui.ios.EV_FOREGROUND, 0.1, 0.0)
+        let asked = jobs_of(desk)
+        assert asked.len() == 1 && asked[0] is .Reconnect
+    }
+}
+
+test "closing the window stops its worker, and what the worker still says goes nowhere" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer close_desk(move desk)
+        phone.close()
+        assert desk.jobs.is_closed()
+        assert desk.said.send(.Up(core.client.NetworkId.new("x"))) is .Err(.Closed { .. })
+    }
+}
+
+test "a revision that isn't compiled in runs as WebAssembly, never as machine code" {
+    provide { core.plugin_host.PluginNative, std.sys.Host } {
+        let host = plugin_host([fixtures.counter.v1()])
+        defer host.close()
+        let id = core.plugins.PluginId.new(fixtures.counter.ID)
+        let bundled = core.plugin_host.PluginRelease { id: id.clone(), revision: core.plugins.PluginRevision.new("v1") }
+        assert host.load(bundled)? == .Static
+        let newer = core.plugin_host.PluginRelease { id, revision: core.plugins.PluginRevision.new("v2"), dylib_path: .Some("/tmp/never.dylib") }
+        assert (try host.load(newer)) is .Err(.NoBuild { backend: .Wasm })
+    }
+}
