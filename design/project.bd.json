@@ -5,14 +5,14 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 46777,
-  "next_local_id": 7201,
+  "next_seq": 48083,
+  "next_local_id": 7504,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:3","name":"Foundations","order_key":"a0Q0w","file":"pages/01-foundations.jsonl"},
     {"id":"n_1:4814","name":"Components","order_key":"a0Q14","file":"pages/02-components.jsonl"},
     {"id":"n_1:5321","name":"Workspaces","order_key":"a0Q15","file":"pages/03-workspaces.jsonl"},
-    {"id":"n_1:5759","name":"Sessions","order_key":"a0Q16","file":"pages/04-sessions.jsonl"},
+    {"id":"n_1:5759","name":"AI Threads","order_key":"a0Q16","file":"pages/04-ai-threads.jsonl"},
     {"id":"n_1:6612","name":"Sharing","order_key":"a0Q17","file":"pages/05-sharing.jsonl"},
     {"id":"n_1:6921","name":"Join & devices","order_key":"a0Q18","file":"pages/06-join-devices.jsonl"},
     {"id":"n_1:9599","name":"Reference — Pi Roam","order_key":"a0Q1A","file":"pages/07-reference-pi-roam.jsonl"},
@@ -24,5 +24,5 @@
   "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798793706088
+  "updated_ms": 1798795361479
 }
