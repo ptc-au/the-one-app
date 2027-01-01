@@ -47,7 +47,7 @@ test "resize width switches between phone and desktop viewports" {
     assert(model.state.viewport == .Phone)
 }
 
-test "apply_restored does not clobber an active join or demo mode" {
+test "apply_restored merges cached networks during an active join without leaving JoinNetwork" {
     let sample = app.ui.sample_app(.Dark, .Phone)?
     let joining = app.ui.App.new(.Dark, .Phone, "test-seed")
     joining.update(.Show(.JoinNetwork))
@@ -59,9 +59,10 @@ test "apply_restored does not clobber an active join or demo mode" {
     for i in 0..sample.state.networks.len() {
         saved.push(clone_session_for_save(sample.state.networks[i], .None))
     }
-    assert(!apply_restored(mut joining, false, move saved))
-    assert(joining.state.networks.is_empty())
+    assert(apply_restored(mut joining, false, move saved))
+    assert(joining.state.networks.len() == 2u64)
     assert(joining.state.view == .JoinNetwork)
+    assert(joining.join.busy)
 }
 
 test "replace_field_change chooses backspace for clearing and commit for text" {
@@ -75,13 +76,64 @@ test "replace_field_change chooses backspace for clearing and commit for text" {
     assert(commit.text == "https://example.com")
 }
 
-test "apply_editor_text routes to join, share, and draft fields" {
-    let model = app.ui.App.new(.Dark, .Phone, "test-seed")
-    apply_editor_text(mut model, "http://127.0.0.1:18091/join?token=abc")
-    assert(model.join.text == "http://127.0.0.1:18091/join?token=abc")
+test "editor text and submit preserve drafts across ticks on join, workspace, and session composers" {
+    // 1. Join screen: edit -> read back -> submit
+    let join_model = app.ui.App.new(.Dark, .Phone, "test-seed")
+    apply_editor_text(mut join_model, "http://127.0.0.1:18091/join?token=abc")
+    assert(active_model_text(join_model) == "http://127.0.0.1:18091/join?token=abc")
+    assert(apply_editor_submit(mut join_model))
+    assert(join_model.join.busy)
 
-    let sample = app.ui.sample_app(.Dark, .Phone)?
-    sample.update(.Share)
-    apply_editor_text(mut sample, "ben@example.com")
-    assert(sample.share.text == "ben@example.com")
+    // 2. Workspace composer: edit ("hello") -> tick readback -> append ("hello world") -> submit sends!
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let prod = core.domain.WorkspaceId.new("product")
+    let mob = core.domain.WorkspaceId.new("mobile")
+    model.update(.Show(.Workspace { network: acme.clone(), id: prod.clone() }))
+
+    apply_editor_text(mut model, "hello")
+    assert(active_model_text(model) == "hello")
+    apply_editor_text(mut model, "hello world")
+    assert(active_model_text(model) == "hello world")
+
+    // Switch away and back to verify saved draft persists and appends cleanly
+    model.update(.Show(.Workspace { network: acme.clone(), id: mob.clone() }))
+    apply_editor_text(mut model, "first")
+    assert(active_model_text(model) == "first")
+    model.update(.Show(.Workspace { network: acme.clone(), id: prod.clone() }))
+    assert(active_model_text(model) == "hello world")
+    model.update(.Show(.Workspace { network: acme.clone(), id: mob.clone() }))
+    assert(active_model_text(model) == "first")
+    apply_editor_text(mut model, "firstZ")
+    assert(active_model_text(model) == "firstZ")
+
+    // Submit sends command and clears draft
+    let _ = model.take_effects()
+    assert(apply_editor_submit(mut model))
+    let effects = model.take_effects()
+    assert(!effects.is_empty())
+    assert(active_model_text(model) == "")
+}
+
+test "in-flight fetch deduplication tracks and clears per session and per network" {
+    let fetching: Vec<(core.client.NetworkId, core.domain.SessionId)> = []
+    let net_a = core.client.NetworkId.new("http://a")
+    let net_b = core.client.NetworkId.new("http://b")
+    let s1 = core.domain.SessionId.new("s1")
+    let s2 = core.domain.SessionId.new("s2")
+
+    assert(!is_fetching(fetching.view_of(), net_a, s1))
+    fetching.push((net_a.clone(), s1.clone()))
+    fetching.push((net_a.clone(), s2.clone()))
+    fetching.push((net_b.clone(), s1.clone()))
+    assert(is_fetching(fetching.view_of(), net_a, s1))
+
+    remove_fetching(mut fetching, net_a, s1)
+    assert(!is_fetching(fetching.view_of(), net_a, s1))
+    assert(is_fetching(fetching.view_of(), net_a, s2))
+    assert(is_fetching(fetching.view_of(), net_b, s1))
+
+    clear_fetching_network(mut fetching, net_a)
+    assert(!is_fetching(fetching.view_of(), net_a, s2))
+    assert(is_fetching(fetching.view_of(), net_b, s1))
 }

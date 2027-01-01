@@ -2,12 +2,16 @@ namespace app.android
 
 shareable extern service Bridge {
     fn register(vm: u64) -> i32 = "one_android_register"
-    fn hub() -> u64 = "one_android_hub"
-    fn set_hub(h: u64) = "one_android_set_hub"
-    fn wake() = "one_android_wake"
+    fn active_owner() -> u64 = "one_android_active_owner"
+    fn hub_for(owner: u64) -> u64 = "one_android_hub_for"
+    fn is_stopped(owner: u64) -> bool = "one_android_is_stopped"
+    fn wake(owner: u64) = "one_android_wake"
     fn log(level: i32, msg: [u8]) = "one_android_log"
-    fn signal_cmd() = "one_android_signal_cmd"
-    fn wait_cmd(timeout_ms: u32) = "one_android_wait_cmd"
+    fn signal_cmd(owner: u64) = "one_android_signal_cmd"
+    fn wait_cmd(owner: u64, timeout_ms: u32) = "one_android_wait_cmd"
+    fn spawn_job(job_id: u64) -> bool = "one_android_spawn_job"
+    fn read_file(path: [u8], mut out: [u8]) -> u64 = "one_android_read_file"
+    fn write_file_atomic(path: [u8], data: [u8]) -> bool = "one_android_write_file_atomic"
 }
 
 @export("JNI_OnLoad")
@@ -18,83 +22,80 @@ pub fn jni_on_load(vm: u64, reserved: u64) -> i32 {
 
 @export("one_android_configure")
 pub fn one_android_configure(
+    owner_id: u64,
     data_dir: [u8],
     server_url: [u8],
     person: [u8],
     device: [u8],
     demo: bool,
-) {
-    provide { Bridge } {
-        let url_str = std.text.from_utf8_lossy(server_url)
-        let cmds_rx = std.sync.Channel.unbounded<NetCmd>()
-        let cmds_sink = cmds_rx.sink()
-        let said_rx = std.sync.Channel.unbounded<Said>()
-        let said_sink = said_rx.sink()
-        let hub = NetHub {
-            data_dir: std.text.from_utf8_lossy(data_dir),
-            server_url: if url_str.is_empty() { .None } else { .Some(url_str) },
-            person: std.text.from_utf8_lossy(person),
-            device: std.text.from_utf8_lossy(device),
-            demo,
-            cmds_sink: move cmds_sink,
-            cmds_rx: .Some(move cmds_rx),
-            said_rx: move said_rx,
-            said_sink: .Some(move said_sink),
-        }
-        let old = Bridge.hub()
-        match std.hot.try_box_new_shared<NetHub>(move hub) {
-            .Ok(id) => {
-                Bridge.set_hub(id)
-                if old != 0u64 {
-                    if std.hot.try_box_into_inner<NetHub>(old) is .Some(prev) { drop_hub(move prev) }
-                }
-            },
-            .Err(unboxed) => drop_hub(move unboxed),
-        }
+) -> u64 {
+    let url_str = std.text.from_utf8_lossy(server_url)
+    let cmds_rx = std.sync.Channel.unbounded<NetCmd>()
+    let cmds_sink = cmds_rx.sink()
+    let said_rx = std.sync.Channel.unbounded<Said>()
+    let said_sink = said_rx.sink()
+    let hub = NetHub {
+        owner: owner_id,
+        data_dir: std.text.from_utf8_lossy(data_dir),
+        server_url: if url_str.is_empty() { .None } else { .Some(url_str) },
+        person: std.text.from_utf8_lossy(person),
+        device: std.text.from_utf8_lossy(device),
+        demo,
+        cmds_sink: move cmds_sink,
+        cmds_rx: .Some(move cmds_rx),
+        said_rx: move said_rx,
+        said_sink: move said_sink,
+    }
+    match std.hot.try_box_new_shared<NetHub>(move hub) {
+        .Ok(id) => id,
+        .Err(unboxed) => {
+            drop_hub(move unboxed)
+            0u64
+        },
+    }
+}
+
+@export("one_android_drop_hub")
+pub fn one_android_drop_hub(hub_id: u64) {
+    if hub_id == 0u64 { return }
+    if std.hot.try_box_into_inner<NetHub>(hub_id) is .Some(prev) {
+        drop_hub(move prev)
     }
 }
 
 @export("one_android_worker_run")
-pub fn one_android_worker_run() {
-    provide { Bridge, std.sys.Host, std.os.Libc } {
-        let hub_id = Bridge.hub()
+pub fn one_android_worker_run(owner_id: u64) {
+    provide { Bridge, std.sys.Host } {
+        let hub_id = Bridge.hub_for(owner_id)
         if hub_id == 0u64 { return }
-        let (data_dir, cmds_opt, said_opt) = loop {
+        let (data_dir, cmds_opt) = loop {
             match std.hot.try_box_claim<NetHub>(hub_id) {
                 .Claimed { value: hub } => {
                     let dir = hub.data_dir.clone()
                     let c = hub.cmds_rx.take()
-                    let s = hub.said_sink.take()
                     match std.hot.try_box_put<NetHub>(hub_id, move hub) {
                         .None => {},
                         .Some(h) => drop_hub(move h),
                     }
-                    break (dir, move c, move s)
+                    break (dir, move c)
                 },
                 .Busy => continue,
                 .Invalid => return,
             }
         }
-        let .Some(cmds) = move cmds_opt else {
-            match move said_opt {
-                .Some(s) => std.sync.Sink.release(move s),
-                .None => {},
-            }
-            return
-        }
-        let .Some(said) = move said_opt else {
-            std.sync.Channel.release(move cmds)
-            return
-        }
+        let .Some(cmds) = move cmds_opt else { return }
         defer std.sync.Channel.release(move cmds)
-        defer std.sync.Sink.release(move said)
-        run_worker(data_dir, cmds, said)
+        run_worker(owner_id, data_dir, cmds)
     }
 }
 
-@export("one_android_worker_stop")
-pub fn one_android_worker_stop() {
-    provide { Bridge } { send_cmd(.Stop) }
+@export("one_android_run_job")
+pub fn one_android_run_job(job_id: u64) {
+    if job_id == 0u64 { return }
+    let .Some(job) = std.hot.try_box_into_inner<Job>(job_id) else { return }
+    provide { Bridge, std.sys.Host, std.os.Libc } {
+        execute_job(move job)
+    }
 }
 
 @export("blood_android_open")

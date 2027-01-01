@@ -1,18 +1,17 @@
 namespace app.android
 
-/// What the UI thread asks of the background network & SQLite worker.
+/// What the UI thread asks of the owner's coordinator worker.
 priv enum NetCmd {
     Join { base_url: str, token: str, person: core.domain.PersonId, device: core.domain.DeviceId },
     Connect { base_url: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
-    Fetch { network: core.client.NetworkId, session: core.domain.SessionId },
+    Fetch { network: core.client.NetworkId, base_url: str, session: core.domain.SessionId },
     SaveNetwork(core.client.NetworkSession),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.NetworkSession, session: core.domain.SessionId },
-    Stop,
 }
 
-/// What the background worker reports back to the UI thread.
+/// What background worker threads report back to the UI thread.
 priv enum Said {
     Restored(Vec<core.client.NetworkSession>),
     Joined(Result<core.client.NetworkSession, str>),
@@ -20,11 +19,45 @@ priv enum Said {
     Down { network: core.client.NetworkId, why: Option<str> },
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
-    FetchFailed { network: core.client.NetworkId, why: str },
+    FetchFailed { network: core.client.NetworkId, session: core.domain.SessionId, why: str },
 }
 
-/// Shared configuration and channels between the Kotlin UI / BloodView render thread and the worker thread.
+/// Per-network outbound WS command.
+priv enum Ask {
+    Send(core.wire.ClientMsg),
+}
+
+/// Detached Bionic pthread job (each runs independently so slow HTTP never stalls WS or UI).
+priv linear enum Job {
+    Join {
+        owner: u64,
+        base_url: str,
+        token: str,
+        person: core.domain.PersonId,
+        device: core.domain.DeviceId,
+    },
+    Fetch {
+        owner: u64,
+        base_url: str,
+        network: core.client.NetworkId,
+        session: core.domain.SessionId,
+    },
+    NetLink {
+        owner: u64,
+        base_url: str,
+        network: core.client.NetworkId,
+        asks: std.sync.Channel<Ask>,
+    },
+}
+
+priv linear struct NetSinkEntry {
+    network: core.client.NetworkId,
+    sink: std.sync.Sink<Ask>,
+}
+
+/// Shared configuration and channels for one owner lifecycle.
 priv linear struct NetHub {
+    owner: u64,
     data_dir: str,
     server_url: Option<str>,
     person: str,
@@ -33,7 +66,7 @@ priv linear struct NetHub {
     cmds_sink: std.sync.Sink<NetCmd>,
     cmds_rx: Option<std.sync.Channel<NetCmd>>,
     said_rx: std.sync.Channel<Said>,
-    said_sink: Option<std.sync.Sink<Said>>,
+    said_sink: std.sync.Sink<Said>,
 }
 
 priv fn drop_hub(move hub: NetHub) {
@@ -44,9 +77,13 @@ priv fn drop_hub(move hub: NetHub) {
         .None => {},
     }
     std.sync.Channel.release(move said_rx)
-    match move said_sink {
-        .Some(s) => std.sync.Sink.release(move s),
-        .None => {},
+    std.sync.Sink.release(move said_sink)
+}
+
+priv fn drop_job(move job: Job) {
+    match move job {
+        .Join { .. } | .Fetch { .. } => {},
+        .NetLink { asks, .. } => std.sync.Channel.release(move asks),
     }
 }
 
@@ -54,261 +91,337 @@ priv fn log_warn(msg: str) needs { Bridge } {
     Bridge.log(1i32, std.bytes.of_str(msg).view_of())
 }
 
-priv fn tell(said: std.sync.Sink<Said>, move news: Said) needs { Bridge } {
-    let _ = said.send(move news)
-    Bridge.wake()
+priv fn tell(owner: u64, move news: Said) needs { Bridge } {
+    if Bridge.is_stopped(owner) { return }
+    let hub_id = Bridge.hub_for(owner)
+    if hub_id == 0u64 { return }
+    loop {
+        match std.hot.try_box_claim<NetHub>(hub_id) {
+            .Claimed { value: hub } => {
+                let _ = hub.said_sink.send(move news)
+                match std.hot.try_box_put<NetHub>(hub_id, move hub) {
+                    .None => {},
+                    .Some(h) => drop_hub(move h),
+                }
+                Bridge.wake(owner)
+                return
+            },
+            .Busy => continue,
+            .Invalid => return,
+        }
+    }
+}
+
+priv fn spawn_detached(move job: Job) needs { Bridge } {
+    match std.hot.try_box_new_shared<Job>(move job) {
+        .Ok(id) => {
+            if !Bridge.spawn_job(id) {
+                if std.hot.try_box_into_inner<Job>(id) is .Some(j) { drop_job(move j) }
+            }
+        },
+        .Err(j) => drop_job(move j),
+    }
+}
+
+/// Registers a fresh Android install's person, global workspace role, and mobile device on the server
+/// if they are not already present in the network snapshot.
+priv fn bootstrap_identity(mut net: core.client.NetworkSession) needs { http.Client, Bridge } {
+    if !net.snapshot().people.contains(net.person_id) {
+        let email = "${net.person_id.as_str()}@android.local"
+        if (try core.client.send_command(mut net, .CreatePerson {
+            id: net.person_id.clone(),
+            name: "Android",
+            email,
+        })) is .Err(e) {
+            log_warn("bootstrap CreatePerson: ${e.describe()}")
+        }
+        if (try core.client.send_command(mut net, .SetRoleGrant {
+            target: .Workspace(core.domain.WorkspaceId.global()),
+            subject: .Person(net.person_id.clone()),
+            role: .Editor,
+        })) is .Err(e) {
+            log_warn("bootstrap SetRoleGrant: ${e.describe()}")
+        }
+    }
+    if !net.snapshot().devices.contains(net.device_id) {
+        if (try core.client.send_command(mut net, .EnrollDevice {
+            id: net.device_id.clone(),
+            owner_id: .Some(net.person_id.clone()),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Android",
+            platform: .Android,
+            capabilities: core.domain.DeviceCapabilities.mobile(),
+            iroh_endpoint_id: "android-${net.device_id.as_str()}",
+        })) is .Err(e) {
+            log_warn("bootstrap EnrollDevice: ${e.describe()}")
+        }
+    }
 }
 
 priv const FIRST_RETRY_MS: u64 = 1_000
 priv const LAST_RETRY_MS: u64 = 30_000
-priv const POLL_MS: u64 = 15
-priv const IDLE_WAIT_MS: u32 = 25u32
+priv const WS_POLL_MS: u64 = 25
 priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
 
-/// One network's WebSocket connection state managed on the single Android worker pthread
-/// (avoids Blood's `PoolTasks` / blocking `Channel.recv` futex on `android-arm64`).
-priv linear struct NetConn {
-    base_url: str,
-    network: core.client.NetworkId,
-    link: Option<core.client.Link>,
-    retry_ms: u64,
-    next_retry_ns: u64,
-    heard_ns: u64,
-    pinged_ns: u64,
+priv fn execute_job(move job: Job)
+    needs {
+        std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
+    }
+{
+    provide { http.DnsLookup, tls.Unaudited } {
+        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            match move job {
+                .Join { owner, base_url, token, person, device } => {
+                    let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
+                        .Ok(net) => {
+                            bootstrap_identity(mut net)
+                            .Ok(net)
+                        },
+                        .Err(e) => .Err(e.describe()),
+                    }
+                    tell(owner, .Joined(result))
+                },
+                .Fetch { owner, base_url, network, session } => {
+                    let news: Said = match try core.client.fetch_messages(base_url, session) {
+                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                        .Err(e) => .FetchFailed { network: network.clone(), session: session.clone(), why: e.describe() },
+                    }
+                    tell(owner, news)
+                },
+                .NetLink { owner, base_url, network, asks } => {
+                    defer std.sync.Channel.release(move asks)
+                    run_net_link(owner, base_url, network, asks)
+                },
+            }
+        }
+    }
 }
 
-priv fn find_conn(conns: [NetConn], network: core.client.NetworkId) -> Option<u64> {
-    for i in 0..conns.len() {
-        if conns[i].network == network { return .Some(i) }
+priv fn run_net_link(
+    owner: u64,
+    base_url: str,
+    network: core.client.NetworkId,
+    asks: std.sync.Channel<Ask>,
+) needs {
+    http.HostLookup, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
+} {
+    let retry_ms = FIRST_RETRY_MS
+    while !Bridge.is_stopped(owner) && !asks.is_closed() {
+        match try core.client.connect_ws(base_url) {
+            .Ok(link) => {
+                retry_ms = FIRST_RETRY_MS
+                let old: Vec<Ask> = []
+                let _ = asks.drain(mut old)
+                tell(owner, .Up(network.clone()))
+                let ended = try talk_ws(owner, network, mut link, asks)
+                link.close()
+                if !Bridge.is_stopped(owner) {
+                    let why: Option<str> = match ended {
+                        .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
+                        .Err(e) => .Some(e.describe()),
+                    }
+                    tell(owner, .Down { network: network.clone(), why })
+                }
+            },
+            .Err(_) => {},
+        }
+        let until = std.sys.Clock.now() + retry_ms * 1_000_000
+        while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
+            Bridge.wait_cmd(owner, 50u32)
+        }
+        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
+    }
+}
+
+priv fn talk_ws(
+    owner: u64,
+    network: core.client.NetworkId,
+    mut link: core.client.Link,
+    asks: std.sync.Channel<Ask>,
+) needs { tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Bridge }
+  fails { core.client.LinkError }
+{
+    let heard_ns = std.sys.Clock.now()
+    let pinged_ns = heard_ns
+    while !Bridge.is_stopped(owner) {
+        loop {
+            match asks.try_recv() {
+                .Ok(.Send(msg)) => link.send(msg)?,
+                .Err(.Empty) => break,
+                .Err(.Closed) => return,
+            }
+        }
+        let heard = link.poll(WS_POLL_MS)?
+        let now = std.sys.Clock.now()
+        if heard is .Some(msg) {
+            heard_ns = now
+            tell(owner, .Heard { network: network.clone(), msg: msg.clone() })
+        }
+        if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
+        if now > pinged_ns + PING_NS {
+            pinged_ns = now
+            link.send(.Ping { ts: now / 1_000_000 })?
+        }
+    }
+}
+
+// --- POSIX-backed SQLite OpenBytes / export_bytes persistence ---
+
+priv fn read_db_bytes(path: str) -> Vec<u8> needs { Bridge } {
+    if path.is_empty() { return [] }
+    let pbytes = std.bytes.of_str(path)
+    let empty: [u8; 0] = []
+    let size = Bridge.read_file(pbytes.view_of(), mut empty)
+    if size == 0u64 { return [] }
+    let buf: Vec<u8> = Vec.with_capacity(size)
+    for _ in 0u64..size { buf.push(0u8) }
+    let got = Bridge.read_file(pbytes.view_of(), mut buf)
+    if got != size { return [] }
+    buf
+}
+
+priv fn flush_db_bytes(path: str) needs { sql.sqlite.Sqlite, Bridge } {
+    if path.is_empty() { return }
+    match try sql.sqlite.Sqlite.export_bytes() {
+        .Ok(bytes) => {
+            if !Bridge.write_file_atomic(std.bytes.of_str(path).view_of(), bytes.view_of()) {
+                log_warn("failed to persist networks.db atomically")
+            }
+        },
+        .Err(e) => log_warn("sqlite export_bytes failed: $e"),
+    }
+}
+
+priv fn find_sink(sinks: [NetSinkEntry], network: core.client.NetworkId) -> Option<u64> {
+    for i in 0..sinks.len() {
+        if sinks[i].network == network { return .Some(i) }
     }
     .None
 }
 
-priv fn schedule_retry(mut conn: NetConn, now: u64) {
-    conn.next_retry_ns = now + conn.retry_ms * 1_000_000
-    conn.retry_ms = std.num.min(conn.retry_ms * 2, LAST_RETRY_MS)
-}
-
-priv fn put_link(mut conn: NetConn, move link: core.client.Link) needs { tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    if std.mem.replace(mut conn.link, .Some(move link)) is .Some(prev) { prev.close() }
-}
-
-priv fn run_worker(data_dir: str, cmds: std.sync.Channel<NetCmd>, said: std.sync.Sink<Said>)
-    needs {
-        std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Dns,
-        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
-    }
+priv fn run_worker(owner: u64, data_dir: str, cmds: std.sync.Channel<NetCmd>)
+    needs { std.sys.Clock, std.sys.Random, Bridge }
 {
-    let use_file = false
-    let db_path = ""
-    if !data_dir.is_empty() {
-        match try std.sys.Fs.make_dir_all(data_dir) {
-            .Ok(_) => {
-                use_file = true
-                db_path = "$data_dir/networks.db"
-            },
-            .Err(e) => log_warn("mkdir $data_dir failed (${e.kind.message()}); falling back to in-memory cache"),
-        }
-    }
-    if use_file {
-        let opened = try {
-            provide { sql.sqlite.Open(db_path, .{}), http.DnsLookup, tls.Unaudited } {
-                provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-                    run_worker_inner(cmds, said)
-                }
+    let db_path = if data_dir.is_empty() { "" } else { "$data_dir/networks.db" }
+    let initial = read_db_bytes(db_path)
+    if !initial.is_empty() {
+        let ok = try {
+            provide { sql.sqlite.OpenBytes(move initial, .{}) } {
+                run_worker_db(owner, db_path, cmds)
             }
             true
         } catch {
             e => {
-                log_warn("sqlite file cache open failed ($e); falling back to in-memory cache")
+                log_warn("sqlite OpenBytes failed ($e); starting with fresh cache")
                 false
             },
         }
-        if opened { return }
+        if ok { return }
     }
-    // Always keep the worker alive on in-memory SQLite so joining and live sync never hang.
     try {
-        provide { sql.sqlite.Memory, http.DnsLookup, tls.Unaudited } {
-            provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-                run_worker_inner(cmds, said)
-            }
+        provide { sql.sqlite.Memory } {
+            run_worker_db(owner, db_path, cmds)
         }
     } catch {
-        e => log_warn("sqlite memory cache open failed: $e"),
+        e => log_warn("sqlite memory cache failed: $e"),
     }
 }
 
-priv fn run_worker_inner(cmds: std.sync.Channel<NetCmd>, said: std.sync.Sink<Said>)
-    needs {
-        sql.Db, http.Client, http.HostLookup, tls.Tls, std.os.Libc,
-        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
-    }
+priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
+    needs { sql.Db, sql.sqlite.Sqlite, Bridge }
 {
     match try core.client.migrate_cache() {
         .Ok(_) => {
             if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
-                tell(said, .Restored(saved))
+                tell(owner, .Restored(saved))
             }
         },
         .Err(e) => log_warn("cache migrate failed: $e"),
     }
 
-    let conns = Vec.new_linear<NetConn>()
-    defer Vec.drain_with(move conns) { move conn =>
-        let NetConn { link, .. } = move conn
-        match move link {
-            .Some(l) => l.close(),
-            .None => {},
-        }
+    let sinks = Vec.new_linear<NetSinkEntry>()
+    defer Vec.drain_with(move sinks) { move entry =>
+        let NetSinkEntry { sink, .. } = move entry
+        sink.close()
+        std.sync.Sink.release(move sink)
     }
 
-    loop {
-        let active = false
-        let stopping = false
+    while !Bridge.is_stopped(owner) {
+        let dirty = false
+        let got_any = false
         loop {
             match cmds.try_recv() {
-                .Ok(.Stop) => {
-                    stopping = true
-                    break
-                },
                 .Ok(.Join { base_url, token, person, device }) => {
-                    active = true
-                    let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
-                        .Ok(net) => .Ok(net),
-                        .Err(e) => .Err(e.describe()),
-                    }
-                    tell(said, .Joined(result))
+                    got_any = true
+                    spawn_detached(.Join {
+                        owner,
+                        base_url: base_url.clone(),
+                        token: token.clone(),
+                        person: person.clone(),
+                        device: device.clone(),
+                    })
+                },
+                .Ok(.Fetch { network, base_url, session }) => {
+                    got_any = true
+                    spawn_detached(.Fetch {
+                        owner,
+                        base_url: base_url.clone(),
+                        network: network.clone(),
+                        session: session.clone(),
+                    })
                 },
                 .Ok(.Connect { base_url, network }) => {
-                    active = true
-                    if find_conn(conns.view_linear(), network).is_none() {
-                        conns.push_linear(NetConn {
+                    got_any = true
+                    if find_sink(sinks.view_linear(), network).is_none() {
+                        let asks = std.sync.Channel.unbounded<Ask>()
+                        let sink = asks.sink()
+                        sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
+                        spawn_detached(.NetLink {
+                            owner,
                             base_url: base_url.clone(),
                             network: network.clone(),
-                            link: .None,
-                            retry_ms: FIRST_RETRY_MS,
-                            next_retry_ns: 0u64,
-                            heard_ns: 0u64,
-                            pinged_ns: 0u64,
+                            asks: move asks,
                         })
                     }
                 },
                 .Ok(.Send { network, msg }) => {
-                    active = true
-                    if find_conn(conns.view_linear(), network) is .Some(i) {
-                        if conns[i].link.take() is .Some(link) {
-                            match try link.send(msg) {
-                                .Ok(_) => put_link(mut conns[i], move link),
-                                .Err(e) => {
-                                    link.close()
-                                    let why: Option<str> = match e {
-                                        .Closed | .Unreachable { .. } => .None,
-                                        _ => .Some(e.describe()),
-                                    }
-                                    tell(said, .Down { network: conns[i].network.clone(), why })
-                                    schedule_retry(mut conns[i], std.sys.Clock.now())
-                                },
-                            }
-                        }
-                    }
-                },
-                .Ok(.Fetch { network, session }) => {
-                    active = true
-                    if find_conn(conns.view_linear(), network) is .Some(i) {
-                        let news: Said = match try core.client.fetch_messages(conns[i].base_url, session) {
-                            .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
-                            .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
-                        }
-                        tell(said, news)
+                    got_any = true
+                    if find_sink(sinks.view_linear(), network) is .Some(i) {
+                        let _ = sinks[i].sink.send(.Send(msg.clone()))
                     }
                 },
                 .Ok(.SaveNetwork(net)) => {
-                    active = true
-                    if (try core.client.save_network(net)) is .Err(e) { log_warn("save_network failed: $e") }
+                    got_any = true
+                    match try core.client.save_network(net) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_network failed: $e"),
+                    }
                 },
                 .Ok(.SaveMessages { network, messages }) => {
-                    active = true
-                    if (try core.client.save_messages(network, messages)) is .Err(e) { log_warn("save_messages failed: $e") }
+                    got_any = true
+                    match try core.client.save_messages(network, messages) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_messages failed: $e"),
+                    }
                 },
                 .Ok(.SaveLog { network, session }) => {
-                    active = true
-                    if (try core.client.save_log(network, session)) is .Err(e) { log_warn("save_log failed: $e") }
+                    got_any = true
+                    match try core.client.save_log(network, session) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_log failed: $e"),
+                    }
                 },
                 .Err(.Empty) => break,
-                .Err(.Closed) => {
-                    stopping = true
-                    break
-                },
+                .Err(.Closed) => return,
             }
         }
-        if stopping { break }
-
-        let now = std.sys.Clock.now()
-        for i in 0..conns.len() {
-            if conns[i].link.is_none() {
-                if now >= conns[i].next_retry_ns {
-                    match try core.client.connect_ws(conns[i].base_url) {
-                        .Ok(link) => {
-                            put_link(mut conns[i], move link)
-                            conns[i].retry_ms = FIRST_RETRY_MS
-                            conns[i].heard_ns = now
-                            conns[i].pinged_ns = now
-                            tell(said, .Up(conns[i].network.clone()))
-                            active = true
-                        },
-                        .Err(_) => {
-                            conns[i].next_retry_ns = now + conns[i].retry_ms * 1_000_000
-                            conns[i].retry_ms = std.num.min(conns[i].retry_ms * 2, LAST_RETRY_MS)
-                        },
-                    }
-                }
-                continue
-            }
-            let poll_ms = if conns.len() == 1u64 { POLL_MS } else { 2u64 }
-            let .Some(link) = conns[i].link.take() else { continue }
-            let polled = try link.poll(poll_ms)
-            let tick_now = std.sys.Clock.now()
-            match polled {
-                .Ok(.Some(msg)) => {
-                    put_link(mut conns[i], move link)
-                    conns[i].heard_ns = tick_now
-                    tell(said, .Heard { network: conns[i].network.clone(), msg: msg.clone() })
-                    active = true
-                },
-                .Ok(.None) => {
-                    if tick_now > conns[i].heard_ns + SILENT_NS {
-                        link.close()
-                        tell(said, .Down { network: conns[i].network.clone(), why: .None })
-                        schedule_retry(mut conns[i], tick_now)
-                    } else if tick_now > conns[i].pinged_ns + PING_NS {
-                        conns[i].pinged_ns = tick_now
-                        match try link.send(.Ping { ts: tick_now / 1_000_000 }) {
-                            .Ok(_) => put_link(mut conns[i], move link),
-                            .Err(_) => {
-                                link.close()
-                                tell(said, .Down { network: conns[i].network.clone(), why: .None })
-                                schedule_retry(mut conns[i], tick_now)
-                            },
-                        }
-                    } else {
-                        put_link(mut conns[i], move link)
-                    }
-                },
-                .Err(e) => {
-                    link.close()
-                    let why: Option<str> = match e {
-                        .Closed | .Unreachable { .. } => .None,
-                        _ => .Some(e.describe()),
-                    }
-                    tell(said, .Down { network: conns[i].network.clone(), why })
-                    schedule_retry(mut conns[i], tick_now)
-                },
-            }
+        if dirty {
+            flush_db_bytes(db_path)
         }
-
-        if !active {
-            Bridge.wait_cmd(IDLE_WAIT_MS)
+        if !got_any {
+            Bridge.wait_cmd(owner, 50u32)
         }
     }
 }

@@ -32,18 +32,31 @@ pub fn apply_resize_width(mut model: app.ui.App, width_16th_dp: i32) {
     model.update(.Resized { w })
 }
 
-/// Applies restored cached networks without clobbering an active join or demo session.
+/// Merges restored cached networks into `model` without discarding them during an active join.
+/// Keeps the current view on `.JoinNetwork` if a join is in progress; otherwise switches to `.Home`.
 pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.client.NetworkSession>) -> bool {
-    if demo || !model.state.networks.is_empty() || model.join.busy || model.state.view == .JoinNetwork {
-        return false
+    if demo || saved.is_empty() { return false }
+    let was_joining = model.join.busy || !model.join.text.is_empty()
+    let had_any = !model.state.networks.is_empty()
+    let added = false
+    Vec.drain_with(move saved) { move net =>
+        if model.state.index_of(net.id).is_none() {
+            model.state.networks.push(move net)
+            added = true
+        }
     }
-    if saved.is_empty() { return false }
-    model.state.restore(move saved)
-    if !model.state.networks.is_empty() {
+    if !added { return false }
+    if !was_joining && !had_any {
         model.update(.Show(.Home))
-        return true
     }
-    false
+    true
+}
+
+/// Returns the model's current text value for whichever editable screen/sheet is active.
+priv fn active_model_text(model: app.ui.App) -> str {
+    if model.state.share_open { return model.share.text.clone() }
+    if model.state.networks.is_empty() || model.state.view == .JoinNetwork { return model.join.text.clone() }
+    model.draft()
 }
 
 /// Applies a full text snapshot from Android's `BloodEditor` directly to the active model field
@@ -56,6 +69,21 @@ priv fn apply_editor_text(mut model: app.ui.App, text: str) {
     } else {
         model.update(.Draft(text.clone()))
     }
+}
+
+/// Handles Android IME submit (keyboard ✓ / Enter) directly for the active editable field.
+/// Returns `true` when handled directly by the model.
+priv fn apply_editor_submit(mut model: app.ui.App) -> bool {
+    if model.state.share_open { return false }
+    if model.state.networks.is_empty() || model.state.view == .JoinNetwork {
+        model.update(.Join)
+        return true
+    }
+    if model.open_workspace_or_session().is_some() {
+        model.update(.Send)
+        return true
+    }
+    false
 }
 
 /// Builds a `ui.FieldChange` that replaces the entire previous field value (`old_len` UTF-8 bytes) with `next_value`.
