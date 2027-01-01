@@ -19,10 +19,19 @@ priv struct Cached { networks: Result<Vec<core.client.NetworkSession>, str> }
 /// The worker's side of a window. It stops once the window closes `jobs`.
 priv linear struct Desk {
     data: str,
+    ca_path: str,
     rope: app.links.Bell,
     jobs: std.sync.Channel<Job>,
     said: std.sync.Sink<app.links.Said>,
     cached: std.sync.Sink<Cached>,
+}
+
+/// Loads Mozilla CA roots from the bundled PEM file on iOS.
+priv layer MobileTlsRoots(ca_path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(ca_path)?
+        .Pem { bytes: std.bytes.Bytes.from_vec(move bytes) }
+    }
 }
 
 priv fn close_desk(move desk: Desk) needs { std.os.Libc } {
@@ -120,7 +129,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
     let joins = std.sync.Channel.unbounded<app.links.JoinAsk>()
     defer std.sync.Channel.release(move joins)
     scope {
-        let joiner = fork { app.links.join_loop(joins, said) }
+        let joiner = fork { app.links.join_loop_logged(joins, said) }
         let workers = Vec.new_linear<Worker>()
         defer {
             joins.close()
@@ -140,7 +149,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                         .Ok(_) => {},
                         .Err(.Full { item } | .Closed { item }) => app.links.drop_line(move item),
                     }
-                    let task = fork { app.links.work(lines, said) }
+                    let task = fork { app.links.work_logged(lines, said) }
                     workers.push_linear(Worker { network: network.clone(), asks, task })
                 },
                 .Ask { network, what } => {

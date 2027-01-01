@@ -31,6 +31,7 @@ priv enum Ask {
 priv linear enum Job {
     Join {
         owner: u64,
+        ca_path: str,
         base_url: str,
         token: str,
         person: core.domain.PersonId,
@@ -38,12 +39,14 @@ priv linear enum Job {
     },
     Fetch {
         owner: u64,
+        ca_path: str,
         base_url: str,
         network: core.client.NetworkId,
         session: core.domain.SessionId,
     },
     NetLink {
         owner: u64,
+        ca_path: str,
         base_url: str,
         network: core.client.NetworkId,
         asks: std.sync.Channel<Ask>,
@@ -220,6 +223,35 @@ priv const WS_POLL_MS: u64 = 25
 priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
 
+priv fn log_link_error(op: str, url: str, err: core.client.LinkError) needs { Bridge } {
+    match err {
+        .Unreachable { why } => log_warn("$op $url unreachable: $why"),
+        .Refused { status, why } => log_warn("$op $url refused ($status): $why"),
+        .BadReply { why } => log_warn("$op $url bad reply: $why"),
+        .Closed => log_warn("$op $url closed"),
+    }
+}
+
+/// Loads Mozilla CA roots from `<filesDir>/cacert.pem` via POSIX `Bridge.read_file`
+/// (avoiding Blood's android-arm64 `Fs.stat` bug).
+priv layer MobileTlsRoots(ca_path: str): std.sys.TlsRoots needs { Bridge } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = read_file_bytes(ca_path)
+        if !bytes.is_empty() {
+            return .Pem { bytes: std.bytes.Bytes.from_vec(move bytes) }
+        }
+        fail std.sys.IoError { kind: .NotFound, path: ca_path.clone() }
+    }
+}
+
+priv fn job_ca_path(job: Job) -> str {
+    match job {
+        .Join { ca_path, .. } => ca_path.clone(),
+        .Fetch { ca_path, .. } => ca_path.clone(),
+        .NetLink { ca_path, .. } => ca_path.clone(),
+    }
+}
+
 priv fn execute_job(move job: Job)
     needs {
         std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
@@ -228,27 +260,36 @@ priv fn execute_job(move job: Job)
     provide { http.DnsLookup, tls.Unaudited } {
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             match move job {
-                .Join { owner, base_url, token, person, device } => {
+                .Join { owner, base_url, token, person, device, .. } => {
                     let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
                         .Ok(net) => {
                             let booted = bootstrap_identity_with(mut net) { mut n, cmd => try core.client.send_command(mut n, cmd) }
                             match booted {
                                 .Ok(_) => .Ok(net),
-                                .Err(why) => .Err(why),
+                                .Err(why) => {
+                                    log_warn("join bootstrap $base_url failed: $why")
+                                    .Err(why)
+                                },
                             }
                         },
-                        .Err(e) => .Err(e.describe()),
+                        .Err(e) => {
+                            log_link_error("join", base_url, e)
+                            .Err(e.describe())
+                        },
                     }
                     tell(owner, .Joined(result))
                 },
-                .Fetch { owner, base_url, network, session } => {
+                .Fetch { owner, base_url, network, session, .. } => {
                     let news: Said = match try core.client.fetch_messages(base_url, session) {
                         .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
-                        .Err(e) => .FetchFailed { network: network.clone(), session: session.clone(), why: e.describe() },
+                        .Err(e) => {
+                            log_link_error("fetch", base_url, e)
+                            .FetchFailed { network: network.clone(), session: session.clone(), why: e.describe() }
+                        },
                     }
                     tell(owner, news)
                 },
-                .NetLink { owner, base_url, network, asks } => {
+                .NetLink { owner, base_url, network, asks, .. } => {
                     defer std.sync.Channel.release(move asks)
                     run_net_link(owner, base_url, network, asks)
                 },
@@ -275,6 +316,7 @@ priv fn run_net_link(
                 tell(owner, .Up(network.clone()))
                 let ended = try talk_ws(owner, network, mut link, asks)
                 link.close()
+                if ended is .Err(e) { log_link_error("ws", base_url, e) }
                 if !Bridge.is_stopped(owner) {
                     let why: Option<str> = match ended {
                         .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
@@ -283,7 +325,7 @@ priv fn run_net_link(
                     tell(owner, .Down { network: network.clone(), why })
                 }
             },
-            .Err(_) => {},
+            .Err(e) => log_link_error("connect_ws", base_url, e),
         }
         let until = backoff.next_at()
         while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
@@ -324,9 +366,9 @@ priv fn talk_ws(
     }
 }
 
-// --- POSIX-backed SQLite OpenBytes / export_bytes persistence ---
+// --- POSIX-backed file I/O for SQLite persistence and bundled CA roots ---
 
-priv fn read_db_bytes(path: str) -> Vec<u8> needs { Bridge } {
+priv fn read_file_bytes(path: str) -> Vec<u8> needs { Bridge } {
     if path.is_empty() { return [] }
     let pbytes = std.bytes.of_str(path)
     let empty: [u8; 0] = []
@@ -362,11 +404,12 @@ priv fn run_worker(owner: u64, data_dir: str, cmds: std.sync.Channel<NetCmd>)
     needs { std.sys.Clock, std.sys.Random, Bridge }
 {
     let db_path = if data_dir.is_empty() { "" } else { "$data_dir/networks.db" }
-    let initial = read_db_bytes(db_path)
+    let ca_path = if data_dir.is_empty() { "" } else { "$data_dir/cacert.pem" }
+    let initial = read_file_bytes(db_path)
     if !initial.is_empty() {
         let ok = try {
             provide { sql.sqlite.OpenBytes(move initial, .{}) } {
-                run_worker_db(owner, db_path, cmds)
+                run_worker_db(owner, db_path, ca_path, cmds)
             }
             true
         } catch {
@@ -379,14 +422,14 @@ priv fn run_worker(owner: u64, data_dir: str, cmds: std.sync.Channel<NetCmd>)
     }
     try {
         provide { sql.sqlite.Memory } {
-            run_worker_db(owner, db_path, cmds)
+            run_worker_db(owner, db_path, ca_path, cmds)
         }
     } catch {
         e => log_warn("sqlite memory cache failed: $e"),
     }
 }
 
-priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
+priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Channel<NetCmd>)
     needs { sql.Db, sql.sqlite.Sqlite, Bridge }
 {
     match try core.client.migrate_cache() {
@@ -414,6 +457,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
                     got_any = true
                     spawn_detached(owner, .Join {
                         owner,
+                        ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
                         token: token.clone(),
                         person: person.clone(),
@@ -424,6 +468,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
                     got_any = true
                     spawn_detached(owner, .Fetch {
                         owner,
+                        ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
                         network: network.clone(),
                         session: session.clone(),
@@ -437,6 +482,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
                         sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
                         spawn_detached(owner, .NetLink {
                             owner,
+                            ca_path: ca_path.clone(),
                             base_url: base_url.clone(),
                             network: network.clone(),
                             asks: move asks,

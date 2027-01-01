@@ -7,8 +7,19 @@
 @interface UIView (BloodSurface)
 @property(nonatomic, readonly) uint64_t handle;
 @property(nonatomic, readonly) UiMetal *renderer;
+@property(nonatomic, readonly) UITextField *input;
+@property(nonatomic, readonly) BOOL wantsKeyboard;
+@property(nonatomic, readonly, copy) NSString *fieldText;
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
 @end
+
+@interface UIAccessibilityElement (BloodElement)
+@property(nonatomic, readonly) uint8_t role;
+@property(nonatomic, readonly) BOOL readOnly;
+@end
+
+/// `ui.ios.EV_SELECT`: UTF-16 selection ends in `a` and `b`.
+static const uint32_t kBloodIosEvSelect = 256;
 
 static __weak OneWindow *window;
 static dispatch_source_t bell;
@@ -62,16 +73,17 @@ static void pauseBell(BOOL pause) {
 static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
     (void)snapshot, (void)length;
     NSString *fonts = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fonts"];
+    NSString *caPath = [NSBundle.mainBundle pathForResource:@"cacert" ofType:@"pem" inDirectory:@"certs"] ?: @"";
     NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
     NSData *parts[] = {
-        utf8(fonts), utf8([support stringByAppendingPathComponent:@"the-one-app"]), utf8(ownID(@"person")),
+        utf8(fonts), utf8(caPath), utf8([support stringByAppendingPathComponent:@"the-one-app"]), utf8(ownID(@"person")),
         utf8(ownID(@"device")), utf8(argument(@"join") ?: @""),
     };
     BOOL personExplicit = argument(@"person") != nil;
     uint64_t made[2] = {0, 0};
     uint64_t phone = one_ios_open(parts[0].bytes, parts[0].length, parts[1].bytes, parts[1].length,
-                                  parts[2].bytes, parts[2].length, personExplicit,
-                                  parts[3].bytes, parts[3].length, parts[4].bytes, parts[4].length, made, 2);
+                                  parts[2].bytes, parts[2].length, parts[3].bytes, parts[3].length, personExplicit,
+                                  parts[4].bytes, parts[4].length, parts[5].bytes, parts[5].length, made, 2);
     if (!phone) return 0;
     uint64_t desk = made[0];
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
@@ -134,8 +146,12 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     return 0;
 }
 
+@interface OneWindow () <UIEditMenuInteractionDelegate>
+@end
+
 @implementation OneWindow {
     BOOL _wasAway;
+    UIEditMenuInteraction *_editMenu;
 }
 
 + (instancetype)open {
@@ -155,7 +171,14 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
     // While the keyboard moves, the page keeps its size instead of stretching.
-    surface().contentMode = UIViewContentModeTopLeft;
+    UIView *s = surface();
+    s.contentMode = UIViewContentModeTopLeft;
+    _editMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
+    [s addInteraction:_editMenu];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPress:)];
+    longPress.minimumPressDuration = 0.45;
+    longPress.cancelsTouchesInView = NO;
+    [s addGestureRecognizer:longPress];
     UIScreenEdgePanGestureRecognizer *back = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(back:)];
     back.edges = UIRectEdgeLeft;
     [self.view addGestureRecognizer:back];
@@ -166,6 +189,129 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+
+- (void)longPress:(UILongPressGestureRecognizer *)press {
+    if (press.state != UIGestureRecognizerStateBegan) return;
+    UIView *s = surface();
+    if (!s) return;
+    CGPoint point = [press locationInView:s];
+    UITextField *input = s.input;
+    BOOL editable = input.isFirstResponder || s.wantsKeyboard;
+    if (!editable) {
+        // Focus an unfocused editable text field directly under the long-press point.
+        // Sidebar network-header long-presses hit non-field elements, so they pass through untouched.
+        for (id item in s.accessibilityElements) {
+            if (![item isKindOfClass:UIAccessibilityElement.class]) continue;
+            UIAccessibilityElement *el = (UIAccessibilityElement *)item;
+            if (!CGRectContainsPoint(el.accessibilityFrameInContainerSpace, point)) continue;
+            if (el.accessibilityTraits & UIAccessibilityTraitNotEnabled) continue;
+            if ([el respondsToSelector:@selector(role)] && [el respondsToSelector:@selector(readOnly)] &&
+                el.role == UI_A11Y_ROLE_TEXT_FIELD && !el.readOnly) {
+                [el accessibilityActivate];
+                editable = s.wantsKeyboard || input.isFirstResponder;
+                break;
+            }
+        }
+    }
+    if (!editable) return;
+    UIEditMenuConfiguration *config = [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:point];
+    [_editMenu presentEditMenuWithConfiguration:config];
+}
+
+- (NSRange)selectionInInput:(UITextField *)input currentLength:(NSUInteger)length {
+    if (!input.isFirstResponder || !input.selectedTextRange) return NSMakeRange(length, 0);
+    UITextRange *r = input.selectedTextRange;
+    NSInteger start = [input offsetFromPosition:input.beginningOfDocument toPosition:r.start];
+    NSInteger len = [input offsetFromPosition:r.start toPosition:r.end];
+    if (start < 0) start = 0;
+    if (len < 0) len = 0;
+    NSUInteger uStart = MIN((NSUInteger)start, length);
+    NSUInteger uLen = MIN((NSUInteger)len, length - uStart);
+    return NSMakeRange(uStart, uLen);
+}
+
+- (void)pasteIntoFocusedField {
+    NSString *pasted = UIPasteboard.generalPasteboard.string;
+    if (!pasted.length) return;
+    NSString *clean = [[pasted stringByReplacingOccurrencesOfString:@"\r" withString:@""]
+                       stringByReplacingOccurrencesOfString:@"\n" withString:@""];
+    if (!clean.length) return;
+    UIView *s = surface();
+    UITextField *input = s.input;
+    if (!s || !input) return;
+    NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
+    NSRange sel = [self selectionInInput:input currentLength:current.length];
+    NSString *next = [current stringByReplacingCharactersInRange:sel withString:clean];
+    input.text = next;
+    NSUInteger caret = sel.location + clean.length;
+    UITextPosition *pos = [input positionFromPosition:input.beginningOfDocument offset:(NSInteger)caret];
+    if (pos) input.selectedTextRange = [input textRangeFromPosition:pos toPosition:pos];
+    [s send:UI_EV_COMMIT mods:0 a:0 b:0 text:utf8(next)];
+}
+
+- (void)copyFromFocusedField {
+    UIView *s = surface();
+    UITextField *input = s.input;
+    if (!s || !input) return;
+    NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
+    if (!current.length) return;
+    NSRange sel = [self selectionInInput:input currentLength:current.length];
+    NSString *copied = sel.length > 0 ? [current substringWithRange:sel] : current;
+    UIPasteboard.generalPasteboard.string = copied;
+}
+
+- (void)selectAllInFocusedFieldAt:(CGPoint)point {
+    UIView *s = surface();
+    UITextField *input = s.input;
+    if (!s || !input) return;
+    NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
+    if (!current.length) return;
+    if (!input.isFirstResponder) [input becomeFirstResponder];
+    if (![input.text isEqualToString:current]) input.text = current;
+    UITextRange *all = [input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument];
+    if (all) input.selectedTextRange = all;
+    [s send:kBloodIosEvSelect mods:0 a:0 b:(int32_t)current.length text:nil];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        OneWindow *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        UIEditMenuConfiguration *config = [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:point];
+        [strongSelf->_editMenu presentEditMenuWithConfiguration:config];
+    });
+}
+
+- (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction
+           menuForConfiguration:(UIEditMenuConfiguration *)configuration
+               suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions {
+    (void)interaction;
+    (void)suggestedActions;
+    UIView *s = surface();
+    UITextField *input = s.input;
+    if (!s || (!input.isFirstResponder && !s.wantsKeyboard)) return nil;
+    NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
+    NSMutableArray<UIAction *> *actions = [NSMutableArray array];
+    __weak typeof(self) weakSelf = self;
+    CGPoint point = configuration.sourcePoint;
+
+    if (UIPasteboard.generalPasteboard.hasStrings) {
+        [actions addObject:[UIAction actionWithTitle:@"Paste" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf pasteIntoFocusedField];
+        }]];
+    }
+    if (current.length > 0) {
+        [actions addObject:[UIAction actionWithTitle:@"Copy" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf copyFromFocusedField];
+        }]];
+        [actions addObject:[UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(__kindof UIAction *action) {
+            (void)action;
+            [weakSelf selectAllInFocusedFieldAt:point];
+        }]];
+    }
+    if (actions.count == 0) return nil;
+    return [UIMenu menuWithChildren:actions];
+}
 
 - (void)back:(UIScreenEdgePanGestureRecognizer *)pan {
     if (pan.state != UIGestureRecognizerStateEnded) return;

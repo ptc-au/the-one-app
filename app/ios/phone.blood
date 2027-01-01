@@ -29,7 +29,7 @@ priv linear struct Phone {
 }
 
 /// A new window, and the work that goes to another thread.
-priv fn open_phone(move start: Start, data: str) -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn open_phone(move start: Start, data: str, ca_path: str = "") -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
     let (bell, rope) = app.links.new_bell()?
     let model = app.ui.App.new(.Dark, .Phone, start.id_seed)
     // `BloodViewController` keeps its surface inside the safe area, and paints the rest in the page's color.
@@ -53,7 +53,7 @@ priv fn open_phone(move start: Start, data: str) -> (Phone, Desk) needs { std.os
         said: move said,
         cached: move cached,
     }
-    let desk = Desk { data: data.clone(), rope, jobs: move jobs, said: phone.said.sink(), cached: phone.cached.sink() }
+    let desk = Desk { data: data.clone(), ca_path: ca_path.clone(), rope, jobs: move jobs, said: phone.said.sink(), cached: phone.cached.sink() }
     (move phone, move desk)
 }
 

@@ -96,7 +96,14 @@ pub fn one_android_run_job(job_id: u64) {
     if job_id == 0u64 { return }
     let .Some(job) = std.hot.try_box_into_inner<Job>(job_id) else { return }
     provide { Bridge, std.sys.Host, std.os.Libc } {
-        execute_job(move job)
+        let ca_path = job_ca_path(job)
+        if !ca_path.is_empty() {
+            provide { MobileTlsRoots(ca_path) } {
+                execute_job(move job)
+            }
+        } else {
+            execute_job(move job)
+        }
     }
 }
 

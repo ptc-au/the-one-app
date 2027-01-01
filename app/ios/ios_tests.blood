@@ -197,3 +197,36 @@ test "a revision that isn't compiled in runs as WebAssembly, never as machine co
         assert (try host.load(newer)) is .Err(.NoBuild { backend: .Wasm })
     }
 }
+
+priv fn bytes_contain(haystack: [u8], needle: [u8]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() { return false }
+    let limit = haystack.len() - needle.len()
+    for i in 0u64..=limit {
+        let matched = true
+        for j in 0u64..needle.len() {
+            if haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+test "MobileTlsRoots loads bundled cacert.pem into tls.TrustStore.system with ISRG Root X1" {
+    provide { std.sys.Host } {
+        provide { MobileTlsRoots("app/certs/cacert.pem") } {
+            let store = tls.TrustStore.system()?
+            assert store.len() > 50u64
+            let has_isrg = false
+            for anchor in store.anchors() {
+                if bytes_contain(anchor.der.view_of(), b"ISRG Root X1") {
+                    has_isrg = true
+                    break
+                }
+            }
+            assert has_isrg
+        }
+    }
+}

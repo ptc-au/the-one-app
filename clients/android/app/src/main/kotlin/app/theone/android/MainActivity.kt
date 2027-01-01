@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.WindowInsetsController
 import org.bloodlang.ui.BloodView
+import java.io.File
 import java.security.SecureRandom
 
 class MainActivity : Activity() {
@@ -71,7 +72,24 @@ class MainActivity : Activity() {
         return generated
     }
 
+    private fun ensureCaCerts() {
+        val target = File(filesDir, "cacert.pem")
+        val tmp = File(filesDir, "cacert.pem.tmp")
+        try {
+            assets.open("certs/cacert.pem").use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            tmp.delete()
+        }
+    }
+
     private fun mountIntent(launchIntent: Intent?) {
+        ensureCaCerts()
         val persistedDevice = getOrCreateId(KEY_DEVICE_ID, "android")
         val persistedPerson = getOrCreateId(KEY_PERSON_ID, "person")
 

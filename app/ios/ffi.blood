@@ -5,7 +5,7 @@ namespace app.ios
 /// join at once, or empty. Fills `out` with what to run `one_ios_work` with, and a socket that can be read whenever the
 /// window should take `EV_WAKE`. The socket is open for as long as the window is.
 @export("one_ios_open")
-pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], person_explicit: bool, device: [u8], invite: [u8], mut out: [u64]) -> u64 {
+pub fn one_ios_open(fonts: [u8], ca_path: [u8], data: [u8], person: [u8], person_explicit: bool, device: [u8], invite: [u8], mut out: [u64]) -> u64 {
     if out.len() != 2 { return 0 }
     provide { std.sys.Host, std.os.Libc } {
         // A server that hangs up must not end the app.
@@ -19,7 +19,7 @@ pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], person_explicit: bool
             // Without random numbers, IDs could repeat those of another run.
             id_seed: id_seed() catch { std.os.Errno { .. } => return 0 },
         }
-        let (phone, desk) = open_phone(start, std.text.from_utf8_lossy(data)) catch { std.os.Errno { .. } => return 0 }
+        let (phone, desk) = open_phone(start, std.text.from_utf8_lossy(data), std.text.from_utf8_lossy(ca_path)) catch { std.os.Errno { .. } => return 0 }
         out[1] = phone.bell.fd.to_u64()
         out[0] = match std.hot.try_box_new_shared<Desk>(move desk) {
             .Ok(raw) => raw,
@@ -45,7 +45,14 @@ pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], person_explicit: bool
 pub fn one_ios_work(raw: u64) {
     let .Some(desk) = std.hot.try_box_into_inner<Desk>(raw) else { return }
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
-        provide { app.links.BellWake(desk.rope) } { run_desk(move desk) }
+        let ca_path = desk.ca_path.clone()
+        provide { app.links.BellWake(desk.rope) } {
+            if !ca_path.is_empty() {
+                provide { MobileTlsRoots(ca_path) } { run_desk(move desk) }
+            } else {
+                run_desk(move desk)
+            }
+        }
     }
 }
 
