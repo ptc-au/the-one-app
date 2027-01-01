@@ -692,6 +692,7 @@ pub fn decide_with_message_context(
             if sess.archived {
                 return .Err(DomainError.SessionArchived { id: session_id.clone() })
             }
+            require_active_workspace(snap, sess.workspace_id)?
             if !(sess.status is SessionStatus.Working | SessionStatus.NeedsYou { .. }) {
                 return .Err(DomainError.SessionNotRunning { id: session_id.clone() })
             }

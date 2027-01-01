@@ -32,7 +32,7 @@ priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: st
         .Some(found) => found,
         .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
     }
-    let before = checkpoint(config.workdir, turn, "${turn.id.as_str()}-before", .None)
+    let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
     let session = core.harness.AcpSessionConfig {
         cwd: config.workdir.clone(),
         mcp_url: .Some("${config.base_url}/mcp"),
@@ -64,7 +64,7 @@ priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: st
         .Ok(done) => outcome_of(done),
         .Err(e) => .Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) },
     }
-    .Ended { outcome, checkpoint: changes_since(config.workdir, turn, before) }
+    .Ended { outcome, checkpoint: changes_since(config, turn, before) }
 }
 
 priv fn find_driver(own: [core.harness.DriverSpec], id: str) -> Option<core.harness.DriverSpec> {
@@ -104,12 +104,19 @@ priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -
 }
 
 /// Saves the files as they are now, when they are in a Git repository. A turn goes on without it.
-priv fn checkpoint(workdir: str, turn: Turn, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
+priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
     needs { std.Log, std.sys.Process, std.sys.Env }
 {
-    if !core.harness.is_git_worktree(workdir) { return .None }
-    let spec = core.harness.CheckpointSpec { session_id: turn.session_id.as_str().to_owned(), turn_id: name.clone(), label: name.clone(), prev_ref: since.clone() }
-    match try core.harness.capture_checkpoint(workdir, spec) {
+    if !core.harness.is_git_worktree(config.workdir) { return .None }
+    let spec = core.harness.CheckpointSpec {
+        session_id: turn.session_id.as_str().to_owned(),
+        turn_id: name.clone(),
+        label: name.clone(),
+        prev_ref: since.clone(),
+        // Another network may work in the same repository, with the same IDs.
+        space: .Some(config.base_url.clone()),
+    }
+    match try core.harness.capture_checkpoint(config.workdir, spec) {
         .Ok(saved) => .Some(saved),
         .Err(e) => {
             let why = "$e"
@@ -119,11 +126,11 @@ priv fn checkpoint(workdir: str, turn: Turn, name: str, since: Option<str>) -> O
     }
 }
 
-priv fn changes_since(workdir: str, turn: Turn, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
+priv fn changes_since(config: RunnerConfig, turn: Turn, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
     needs { std.Log, std.sys.Process, std.sys.Env }
 {
     let .Some(start) = before else { return .None }
-    let .Some(now) = checkpoint(workdir, turn, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }
+    let .Some(now) = checkpoint(config, turn, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }
     if now.tree_oid == start.tree_oid { return .None }
     .Some(now.to_message_part("Changes"))
 }

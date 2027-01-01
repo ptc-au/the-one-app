@@ -43,6 +43,8 @@ pub struct CheckpointSpec {
     pub turn_id: str,
     pub label: str = "checkpoint",
     pub prev_ref: Option<str> = .None,
+    /// Keeps apart checkpoints of one repository whose session and turn IDs can be the same.
+    pub space: Option<str> = .None,
 }
 
 /// Hex-encodes arbitrary strings into a collision-free Git-ref-safe and filename-safe token.
@@ -102,9 +104,22 @@ priv fn git_run(cwd: str, args: [str]) -> str needs { std.sys.Process } fails { 
     out.stdout
 }
 
-priv fn remove_file_quiet(path: str) needs { std.sys.Process } {
+/// Makes a folder that nobody else has, for an index that isn't the user's.
+priv fn make_index_dir(git_dir: str) -> str needs { std.sys.Process } fails { HarnessError } {
+    let cmd = std.sys.command("mktemp")
+    std.sys.arg(mut cmd, "-d")
+    std.sys.arg(mut cmd, "$git_dir/one-cp-XXXXXXXX")
+    let out = std.sys.Process.run(cmd) catch { _ => fail HarnessError.Git("couldn't make a folder in $git_dir") }
+    out.stdout.trim().clone()
+}
+
+priv fn remove_dir_quiet(path: str) needs { std.sys.Process } { remove_quiet("-rf", path) }
+
+priv fn remove_file_quiet(path: str) needs { std.sys.Process } { remove_quiet("-f", path) }
+
+priv fn remove_quiet(how: str, path: str) needs { std.sys.Process } {
     let rm_cmd = std.sys.command("rm")
-    std.sys.arg(mut rm_cmd, "-f")
+    std.sys.arg(mut rm_cmd, how)
     std.sys.arg(mut rm_cmd, path)
     let _ = std.sys.Process.run(rm_cmd) catch {
         std.sys.IoError { .. } => return,
@@ -153,7 +168,7 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
 }
 
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
-/// `refs/one-checkpoints/<safe_session>/<safe_turn>` without creating commits on user branches
+/// `refs/one-checkpoints/[<safe_space>/]<safe_session>/<safe_turn>` without creating commits on user branches
 /// or touching the real Git index. Supports unborn `HEAD` (zero-commit repos) and per-turn
 /// diff stats against `spec.prev_ref`.
 pub fn capture_checkpoint(
@@ -169,8 +184,9 @@ pub fn capture_checkpoint(
 
     let safe_sess = safe_ref_token(spec.session_id)
     let safe_turn = safe_ref_token(spec.turn_id)
-    let tmp_index = "$git_dir/one-cp-idx-$safe_sess-$safe_turn"
-    defer remove_file_quiet(tmp_index)
+    let index_dir = make_index_dir(git_dir)?
+    defer remove_dir_quiet(index_dir)
+    let tmp_index = "$index_dir/index"
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
     if head_oid is .Some(_) {
@@ -194,7 +210,10 @@ pub fn capture_checkpoint(
     commit_args.push(spec.label.clone())
     let commit_oid = git_run_env(toplevel, commit_args.view_of(), commit_env.view_of())?.trim().clone()
 
-    let ref_name = "refs/one-checkpoints/$safe_sess/$safe_turn"
+    let ref_name = match spec.space {
+        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$safe_sess/$safe_turn",
+        .None => "refs/one-checkpoints/$safe_sess/$safe_turn",
+    }
     let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()])?
 
     let base_tree = match spec.prev_ref {
@@ -261,9 +280,9 @@ pub fn restore_checkpoint(
     let tree_ref = "$ref_name^{tree}"
     let _ = git_run(toplevel, ["rev-parse", "--verify", tree_ref.clone()])?
 
-    let safe_ref = safe_ref_token(ref_name)
-    let tmp_index = "$git_dir/one-cp-restore-$safe_ref"
-    defer remove_file_quiet(tmp_index)
+    let index_dir = make_index_dir(git_dir)?
+    defer remove_dir_quiet(index_dir)
+    let tmp_index = "$index_dir/index"
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
 

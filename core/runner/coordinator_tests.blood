@@ -4,6 +4,8 @@ priv const LAPTOP: str = "laptop"
 
 priv fn chat() -> core.domain.SessionId { core.domain.SessionId.new("s-1") }
 
+priv fn den() -> core.domain.WorkspaceId { core.domain.WorkspaceId.new("den") }
+
 priv fn ada() -> core.domain.PersonId { core.domain.PersonId.new("ada") }
 
 /// A server's log and its replica, without the server.
@@ -20,8 +22,9 @@ priv fn World.new() -> World fails { core.domain.DomainError } {
         })?
         let _ = w.run(.SetDeviceOnline { id, online: true })?
     }
+    let _ = w.run(.CreateWorkspace { id: den(), parent_id: core.domain.WorkspaceId.global(), name: "Den", private: false })?
     let _ = w.run(.CreateSession {
-        id: chat(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Plan",
+        id: chat(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Plan",
     })?
     w
 }
@@ -186,19 +189,38 @@ test "stop ends the turn and what was waiting, and the session goes idle once th
     assert w.serve(w.run(.CancelSession { session_id: chat() })?)?.len() == 0 && w.status() == .Idle
 }
 
-test "archiving a session or moving it to another device stops its turn" {
-    for archive in [true, false] {
+test "a turn whose session is archived or moved stops, and says nothing more" {
+    for how in ["session", "workspace", "device"] {
         let w = World.new()?
         let _ = w.serve(w.say("m-1", "user", "Long job")?)?
-        let cmd: core.domain.Command = if archive {
-            .ArchiveSession { id: chat() }
-        } else {
-            .ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new("desktop")), harness: .None, model: .None }
+        let _ = w.report(.Said { text: "Half a tho" })
+        let cmd: core.domain.Command = match how {
+            "session" => .ArchiveSession { id: chat() },
+            "workspace" => .ArchiveWorkspace { id: den() },
+            _ => move_to("desktop"),
         }
         assert w.run(cmd)? == [Action.Cancel { turn_id: turn_id("m-1") }]
-        let _ = w.report(ended(.Cancelled))
+        assert w.report(.Said { text: "ught" }).len() == 0
+        assert w.report(step("completed", "ls", "{}")).len() == 0
+        assert w.report(.Asked { summary: "Run deploy", options: choices() }) == [Action.Answer { turn_id: turn_id("m-1"), option_id: .None }]
+        assert w.report(ended(.Cancelled)).len() == 0
         assert w.c.is_idle()
     }
+}
+
+test "a busy session that moves here is settled, because its turn stayed behind" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    w.c = Coordinator.new(core.domain.DeviceId.new("desktop"))
+    assert w.serve(w.run(move_to("desktop"))?)?.len() == 0
+    assert w.status() == .Idle
+    assert starts(w.serve(w.say("m-2", "user", "Go on")?)?, "m-2", "Go on")
+    // Its own turn goes on when a setting changes.
+    assert w.run(move_to("desktop"))?.len() == 0 && w.status() == .Working
+}
+
+priv fn move_to(device: str) -> core.domain.Command {
+    .ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new(device)), harness: .None, model: .None }
 }
 
 test "a failure says why, and trying again starts a new turn" {
@@ -206,8 +228,6 @@ test "a failure says why, and trying again starts a new turn" {
     let _ = w.serve(w.say("m-1", "user", "Ship it")?)?
     assert w.serve(w.report(ended(.Failed { reason: "Signed out" })))?.len() == 0
     assert w.status() == .Failed { reason: "Signed out" }
-    // The app sets the status before it says the same thing again.
-    assert w.run(.SetSessionStatus { session_id: chat(), status: .Working })?.len() == 0
     assert starts(w.serve(w.say("m-2", "user", "Ship it")?)?, "m-2", "Ship it")
 }
 
@@ -226,7 +246,21 @@ test "a whole snapshot settles cut-off sessions, leaves running ones, and brings
     // An older runner that says goodbye late doesn't take the device offline.
     let goodbye = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
     assert goodbye == [Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })]
+    assert w.serve(goodbye)?.len() == 0
+
+    // A replica that had to start over doesn't know yet how the turn ended.
+    assert w.report(ended(.Completed)).len() == 1
+    assert w.status() == .Working && w.c.synced(w.snapshot, w.seq).len() == 0
+}
+
+test "a stopping runner starts nothing more" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Go")?)?
     assert w.c.stop_all() == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.say("m-2", "user", "And this")?.len() == 0
+    assert w.serve(w.report(ended(.Cancelled)))?.len() == 0
+    assert w.say("m-3", "user", "And that")?.len() == 0
+    assert w.status() == .Idle && w.c.is_idle() && w.c.stop_all().len() == 0
 }
 
 test "the outbox keeps a command until it is answered, and sends it again after a lost connection" {
@@ -239,7 +273,12 @@ test "the outbox keeps a command until it is answered, and sends it again after 
     o.answered("r-1")
     o.send_again()
     assert o.next() is .Some(.Command { req_id: "r-2", .. }) && o.next().is_none()
-    o.answered("r-2")
+    o.keep_sessions { id => id == chat() }
+    assert !o.is_empty()
+    o.keep_sessions { id => id != chat() }
+    assert o.is_empty()
+    o.push(.SetSessionStatus { session_id: chat(), status: .Idle })
+    o.answered("r-3")
     assert o.is_empty()
 }
 

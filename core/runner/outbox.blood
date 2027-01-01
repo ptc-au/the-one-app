@@ -29,6 +29,16 @@ pub fn Outbox.answered(mut o: Outbox, req_id: str) {
     o.letters.retain { one => one.req_id != req_id }
 }
 
+/// Drops what is for sessions that `keep` turns down.
+pub fn Outbox.keep_sessions(mut o: Outbox, keep: (core.domain.SessionId) -> bool) {
+    o.letters.retain { one =>
+        match one.cmd {
+            .AppendMessage { session_id, .. } | .SetSessionStatus { session_id, .. } => keep(session_id),
+            _ => true,
+        }
+    }
+}
+
 /// The connection was lost, and with it any answers on their way.
 pub fn Outbox.send_again(mut o: Outbox) {
     for one in mut o.letters { one.sent = false }

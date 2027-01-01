@@ -85,7 +85,8 @@ priv struct Sent {
     back_in: Option<str>,
 }
 
-/// Requests that a session waits on, so that the same click isn't sent twice.
+/// Requests that a session waits on, so that the same click isn't sent twice. It waits until they fail, or the device
+/// that runs the session takes them up and changes its status.
 priv struct Waiting { network: core.client.NetworkId, session: core.domain.SessionId, req_ids: Vec<str> }
 
 pub struct JoinForm { pub text: str, pub error: Option<str>, pub busy: bool }
@@ -334,7 +335,12 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 }
             }
         },
-        .Snapshot { .. } | .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
+        .Snapshot { .. } => {
+            // It may hold the status change that they wait for.
+            app.retrying.retain { one => one.network != network }
+            app.answering.retain { one => one.network != network }
+        },
+        .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
     if app.awaited is .Some(page) && app.exists(page) {
@@ -522,10 +528,7 @@ priv fn App.send(mut app: App) {
         let network = net.id.clone()
         let author = net.person_id.clone()
         let message = core.domain.MessageId.new(app.fresh_id("m"))
-        let cmds: Vec<core.domain.Command> = []
-        if session.status is .NeedsYou { .. } { cmds.push(working(session.id)) }
-        cmds.push(said(message, session.id, author, text))
-        let _ = app.submit(network, session.id, message, text, cmds.view_of(), true)
+        let _ = app.submit(network, session.id, message, text, [said(message, session.id, author, text)], true)
     } else if app.open_workspace() is .Some((net, workspace)) {
         let .Some(device) = app.run_device(net, workspace) else { return }
         let network = net.id.clone()
@@ -549,14 +552,13 @@ priv fn App.send_answer(mut app: App, answer: str) {
     let network = net.id.clone()
     let author = net.person_id.clone()
     let message = core.domain.MessageId.new(app.fresh_id("m"))
-    let cmds: Vec<core.domain.Command> = [working(session.id), said(message, session.id, author, text)]
-    let req_ids = app.submit(network, session.id, message, text, cmds.view_of(), false)
+    let req_ids = app.submit(network, session.id, message, text, [said(message, session.id, author, text)], false)
     if req_ids.len() > 0 { app.answering.push(Waiting { network, session: session.id.clone(), req_ids }) }
 }
 
 priv fn App.stop_session(mut app: App) {
     let .Some((net, session)) = app.open_session() else { return }
-    if session.status != .Working { return }
+    if !(session.status is .Working | .NeedsYou { .. }) { return }
     let network = net.id.clone()
     let _ = app.run(network, .CancelSession { session_id: session.id.clone() })
 }
@@ -586,8 +588,7 @@ priv fn App.retry_session(mut app: App) {
     let message = core.domain.MessageId.new(app.fresh_id("m"))
     let parts: Vec<core.domain.MessagePart> = if last_user.parts.len() > 0 { last_user.parts.clone() } else { [.Text { text: last_user.content.clone() }] }
     let content = if !last_user.content.is_empty() { last_user.content.clone() } else { message_plain_text(last_user) }
-    let cmds: Vec<core.domain.Command> = [
-        working(session.id),
+    let req_ids = app.submit(network, session.id, message, content, [
         .AppendMessage {
             id: message.clone(),
             session_id: session.id.clone(),
@@ -596,8 +597,7 @@ priv fn App.retry_session(mut app: App) {
             content: content.clone(),
             parts,
         },
-    ]
-    let req_ids = app.submit(network, session.id, message, content, cmds.view_of(), false)
+    ], false)
     if req_ids.len() > 0 { app.retrying.push(Waiting { network, session: session.id.clone(), req_ids }) }
 }
 
@@ -634,12 +634,6 @@ priv fn message_plain_text(message: core.domain.Message) -> str {
         if part is .Text { text } && !text.is_empty() { return text.clone() }
     }
     ""
-}
-
-/// Sent before the message it is for. The device that runs the session sets every status after that, which a later
-/// one from here would overwrite.
-priv fn working(session: core.domain.SessionId) -> core.domain.Command {
-    .SetSessionStatus { session_id: session.clone(), status: .Working }
 }
 
 /// Runs the commands that bring `text` to a session, and returns their request IDs. The draft stays while the server

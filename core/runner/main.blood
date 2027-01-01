@@ -37,7 +37,9 @@ priv fn start(args: RunnerArgs)
     }
     fails { BadArgs, std.sys.IoError }
 {
-    let configs = configs_from(args, std.sys.Fs.resolve(args.workdir)?)?
+    let workdir = std.sys.Fs.resolve(args.workdir)?
+    if std.sys.Fs.stat(workdir)?.kind != .Dir { fail BadArgs { why: "--workdir $workdir isn't a folder" } }
+    let configs = configs_from(args, workdir)?
     std.sys.Process.ignore_sigpipe()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }

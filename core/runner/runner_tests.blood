@@ -83,7 +83,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -344,10 +344,9 @@ priv fn failure(mut net: core.client.NetworkSession, mut link: core.client.Link,
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
-    // What the app does, also to try again.
-    send(mut net, .SetSessionStatus { session_id: plan(), status: .Working })?
+    let before = status(net)
     say(mut net, id, text)?
-    while !(status(net) is .Failed { .. }) { hear(mut net, mut link, "$id to fail")? }
+    while !(status(net) is .Failed { .. }) || status(net) == before { hear(mut net, mut link, "$id to fail")? }
     match status(net) { .Failed { reason } => reason.clone(), _ => "" }
 }
 
@@ -365,7 +364,6 @@ priv fn trouble(mut net: core.client.NetworkSession, mut link: core.client.Link)
     assert crash.contains("out of cheese")
     assert answers(net, "flaky")[0].content == "Half"
 
-    send(mut net, .SetSessionStatus { session_id: plan(), status: .Working })?
     say(mut net, "again", "flaky thing")?
     assert settle(mut net, mut link, "again")? == .Idle
     assert answers(net, "again")[0].content == "Better now."
@@ -392,7 +390,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
             match scene {
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
-                .Trouble | .Apart => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -500,6 +498,50 @@ priv fn play(scene: Scene)
     }
 }
 
+// Every saved state, and the index folders that are left.
+priv const SAVED: str = r"cd $1/work && git for-each-ref --format='%(refname)' refs/one-checkpoints | wc -l && ls .git | grep -c one-cp || true"
+
+/// One computer in two networks that use the same IDs, with both working in one repository.
+priv fn shared_workdir(a_url: str, b_url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let a = move_in(a_url)?
+    let b = move_in(b_url)?
+    let a_link = core.client.open_link(mut a) catch { e => fail broken(e) }
+    defer a_link.close()
+    let b_link = core.client.open_link(mut b) catch { e => fail broken(e) }
+    defer b_link.close()
+    let configs = [config_for(a_url, dir), config_for(b_url, dir)]
+    let stopping = std.sync.Atomic.new<bool>(false)
+    scope {
+        let runner = fork { run_networks(configs, stopping) }
+        let played = try {
+            start_session(mut a, mut a_link)?
+            start_session(mut b, mut b_link)?
+            // Each turn saves the files before and after it, under names of its own.
+            full_turn(mut a, mut a_link, "m1")?
+            full_turn(mut b, mut b_link, "m1")?
+            assert shell(SAVED, dir, "")? == "4\n0"
+            for id in ["r1", "r2", "r3", "r4", "r5"] {
+                say(mut a, id, "hello")?
+                say(mut b, id, "hello")?
+                assert settle(mut a, mut a_link, id)? == .Idle
+                assert settle(mut b, mut b_link, id)? == .Idle
+            }
+            assert shell(SAVED, dir, "")? == "24\n0"
+        }
+        stopping.store(true, .Release)
+        runner.join_ok()
+        played?
+    }
+    expect_no_agents(dir)?
+}
+
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     needs {
         http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
@@ -512,7 +554,12 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     let second = next_server(started)?
     defer release(move second)
     let url = "http://127.0.0.1:${first.port}"
-    if scene == .Apart { two_networks(url, "http://127.0.0.1:${second.port}", dir)? } else { one_network(scene, url, dir)? }
+    let other_url = "http://127.0.0.1:${second.port}"
+    match scene {
+        .Apart => two_networks(url, other_url, dir)?,
+        .Shared => shared_workdir(url, other_url, dir)?,
+        .FullTurn | .Stop | .Trouble => one_network(scene, url, dir)?,
+    }
 }
 
 test "a live turn asks, is answered from another device, and saves its changes" {
@@ -548,5 +595,14 @@ test "live runners in two networks with the same IDs stay apart" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Apart)?
+    }
+}
+
+test "live turns of two networks in one folder save their changes apart" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Shared)?
     }
 }

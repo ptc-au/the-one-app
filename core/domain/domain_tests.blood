@@ -1126,6 +1126,15 @@ test "CancelSession asks the device to stop, and finishing a turn never does" {
 
     decide_and_apply(mut snap, .ArchiveSession { id: s.clone() })?
     assert decide(snap, cancel) == .Err(DomainError.SessionArchived { id: s.clone() })
+
+    decide_and_apply(mut snap, .SetDeviceOnline { id: d.clone(), online: true })?
+    let old = WorkspaceId.new("ws-stop")
+    let inside = SessionId.new("s-inside")
+    decide_and_apply(mut snap, .CreateWorkspace { id: old.clone(), parent_id: WorkspaceId.global(), name: "Old", private: false })?
+    decide_and_apply(mut snap, .CreateSession { id: inside.clone(), workspace_id: old.clone(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" })?
+    decide_and_apply(mut snap, .SetSessionStatus { session_id: inside.clone(), status: .Working })?
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: old.clone() })?
+    assert decide(snap, .CancelSession { session_id: inside }) is .Err(.WorkspaceArchived { .. })
 }
 
 priv fn decide_and_apply(mut snap: Snapshot, cmd: Command) fails { DomainError } {

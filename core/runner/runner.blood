@@ -136,7 +136,12 @@ priv fn connect(config: RunnerConfig, mut desk: Desk, turns: std.sync.Channel<Tu
     } else {
         core.client.fetch_snapshot(config.base_url)?
     }
-    desk.hear(missed, turns, signals)
+    if desk.hear(missed, turns, signals) is .NeedResync { .. } {
+        let _ = desk.hear(core.client.fetch_snapshot(config.base_url)?, turns, signals)
+    }
+    // A session may have gone to another device in the meantime, and what this one had to say is late.
+    let mine = desk.coordinator.sessions(desk.sync.snapshot)
+    desk.outbox.keep_sessions { session => mine.contains(session) }
     if !desk.joined {
         desk.joined = true
         std.Log.info("core.runner.joined", [.Str("server", config.base_url)])
@@ -181,7 +186,7 @@ priv fn talk(
         let now = std.sys.Clock.now()
         if heard is .Some(msg) {
             heard_ns = now
-            desk.hear(msg, turns, signals)
+            let _ = desk.hear(msg, turns, signals)
             if was_ready && desk.sync.action() is .NeedResync { after_seq } {
                 link.send(subscribe(desk.coordinator.device_id, after_seq))?
             }
@@ -200,8 +205,10 @@ priv fn Desk.is_done(d: Desk) -> bool needs { std.sys.Clock } {
     d.coordinator.is_idle() && (d.outbox.is_empty() || std.sys.Clock.now() >= since + GOODBYE_NS)
 }
 
-priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel<Turn>, signals: Signals) needs { std.Log } {
-    let _ = d.sync.receive(msg)
+priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel<Turn>, signals: Signals) -> core.wire.SyncAction
+    needs { std.Log }
+{
+    let action = d.sync.receive(msg)
     match msg {
         .Snapshot { .. } => {
             let actions = d.coordinator.synced(d.sync.snapshot, d.sync.last_seq)
@@ -215,6 +222,7 @@ priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel
         .PresenceUpdate { .. } | .Pong { .. } => {},
     }
     if msg is .CommandOk { req_id, .. } | .CommandErr { req_id, .. } { d.outbox.answered(req_id) }
+    action
 }
 
 /// Takes in what the workers report, and stops them when the runner has to stop.
@@ -232,7 +240,6 @@ priv fn Desk.catch_up_with_workers(
         let actions = d.coordinator.report(d.sync.snapshot, session, report)
         d.carry_out(actions, turns, signals)
     }
-    // Every time, because something may have been said since.
     if d.stopping_since.is_some() {
         let actions = d.coordinator.stop_all()
         d.carry_out(actions, turns, signals)

@@ -325,6 +325,14 @@ priv fn Screen.requests(mut s: Screen) -> Vec<str> {
     out
 }
 
+/// The device that runs an Acme session sets its status.
+priv fn Screen.device_says(mut s: Screen, session: str, move status: core.domain.SessionStatus) {
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let event = core.domain.Event.SessionStatusChanged { session_id: chat(session), status }
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
+    s.redraw()
+}
+
 /// The server turns a request down.
 priv fn Screen.refuse(mut s: Screen, req_id: str, why: str) {
     let error = core.domain.DomainError.WorkspaceNotFound { id: ws("product") }
@@ -539,10 +547,10 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         assert s.click("21 March")
         assert s.app.draft() == "Keep this note"
         let commands = s.serve()?
-        assert commands.len() == 2
-        assert commands[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
-        assert commands[1] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
-        assert s.says("21 March")
+        assert commands.len() == 1
+        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
+        assert s.says("21 March") && !s.says("Hold until mobile ships")
+        s.device_says("s1", .Working)
         assert s.says("Stop")
         assert !s.says("14 March") && !s.says("Hold until mobile ships")
         assert !s.says("Or type your own answer...") && !s.says("Or type your own...")
@@ -558,9 +566,9 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         assert s.type_in(hint, "End of March")
         assert s.click("Send")
         let custom = s.serve()?
-        assert custom.len() == 2
-        assert custom[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
-        assert custom[1] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
+        assert custom.len() == 1
+        assert custom[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
+        s.device_says("s1", .Working)
         assert s.says("Stop") && !s.says("14 March") && !s.says(hint)
     }
 
@@ -586,7 +594,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     assert s.type_in("Write your answer...", "Fast and simple")
     assert s.click("Send")
     let sent = s.serve()?
-    assert sent.len() == 2 && sent[1] is .AppendMessage { content: "Fast and simple", .. }
+    assert sent.len() == 1 && sent[0] is .AppendMessage { content: "Fast and simple", .. }
 }
 
 test "Working session Stop routes through App.run online and reports error offline" {
@@ -660,12 +668,15 @@ test "Failed session Try again checks online device, preserves ThingRef parts, p
     assert s.app.draft() == "Keep my draft"
 
     let commands = s.serve()?
-    assert commands.len() == 2
-    assert commands[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s5")
-    assert commands[1] is .AppendMessage { session_id, parts, .. }
+    assert commands.len() == 1
+    assert commands[0] is .AppendMessage { session_id, parts, .. }
         && session_id == chat("s5")
         && parts.len() == 2
         && parts[1] is .ThingRef { name: "Roadmap", .. }
+    // The server has the message, and the device hasn't started yet.
+    s.app.update(.RetrySession)
+    assert s.asked().len() == 0
+    s.device_says("s5", .Working)
     assert !s.says("Try again")
 }
 
@@ -694,7 +705,7 @@ test "Share from a session toggles Private and adds people, double-click answer 
     let _ = dc.app.take_effects()
     assert dc.click("21 March")
     dc.app.update(.AnswerOption("14 March"))
-    assert dc.asked().len() == 2
+    assert dc.asked().len() == 1
     assert dc.app.draft() == "Keep me"
     // Disconnect before server replies surfaces an error without overwriting typed draft.
     dc.app.disconnected(acme_id(), .None)
@@ -756,7 +767,7 @@ test "trouble on one network, or with another request, doesn't let an answer or 
     s.app.update(.Show(.Session { network: acme_id(), id: chat("s5") }))
     s.app.update(.RetrySession)
     let retry = s.requests()
-    assert answer.len() == 2 && retry.len() == 2
+    assert answer.len() == 1 && retry.len() == 1
 
     let error = core.domain.DomainError.WorkspaceNotFound { id: ws("product") }
     let _ = s.app.receive(garden_id(), .CommandErr { req_id: answer[0].clone(), error, message: "No" })
@@ -767,12 +778,30 @@ test "trouble on one network, or with another request, doesn't let an answer or 
     assert s.requests().len() == 0
 
     // Its own refusal lets the person try again, and leaves the other one waiting.
-    s.refuse(retry[1], "No")
+    s.refuse(retry[0], "No")
+    assert s.app.state.networks[0].snapshot().sessions.get(chat("s5"))?.status is .Failed { .. }
     s.app.update(.RetrySession)
-    assert s.requests().len() == 2
+    assert s.requests().len() == 1
     assert s.app.is_answering(acme_id(), chat("s1"))
     s.app.disconnected(acme_id(), .None)
     assert !s.app.is_answering(acme_id(), chat("s1"))
+}
+
+test "a refused answer leaves the question, and a waiting session can be stopped" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.AnswerOption("21 March"))
+    let answer = s.requests()
+    assert answer.len() == 1
+    s.refuse(answer[0], "No")
+    s.redraw()
+    assert s.app.state.networks[0].snapshot().sessions.get(chat("s1"))?.status is .NeedsYou { .. }
+    assert !s.app.is_answering(acme_id(), chat("s1")) && s.says("21 March") && s.says("14 March")
+
+    s.app.update(.StopSession)
+    let stop = s.asked()
+    assert stop.len() == 1 && stop[0].1 == core.domain.Command.CancelSession { session_id: chat("s1") }
 }
 
 test "No device online checks the session's own device without substituting another online device" {

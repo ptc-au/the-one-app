@@ -68,28 +68,29 @@ pub struct Coordinator {
     // Every event up to this one was dealt with, so a repeat starts nothing.
     priv seen_seq: u64,
     priv work: Vec<Work>,
+    priv synced: bool,
+    priv stopping: bool,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [] }
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], synced: false, stopping: false }
 }
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 }
 
-/// Starts over from a whole snapshot. A session that looks busy though nothing runs here was cut off when an earlier
-/// runner died.
+/// Starts over from a whole snapshot. In the first one, a session that looks busy was cut off when an earlier runner
+/// died. Later on, its end may still be on the way to the server.
 pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, seq: u64) -> Vec<Action> {
     let out: Vec<Action> = []
     c.seen_seq = seq
     c.come_online(snapshot, mut out)
     for session in snapshot.sessions.values_view() {
         let busy = session.status is .Working | .NeedsYou { .. }
-        if !busy || !c.runs(snapshot, session.id) || c.index_of(session.id).is_some() { continue }
+        if c.synced || !busy || !c.runs(snapshot, session.id) || c.index_of(session.id).is_some() { continue }
         out.push(set_status(session.id, .Failed { reason: "The computer restarted before this was finished" }))
     }
-    for i in 0..c.work.len() {
-        if !c.runs(snapshot, c.work[i].session_id) { c.cancel(i, mut out) }
-    }
+    c.synced = true
+    c.cancel_strays(snapshot, mut out)
     out
 }
 
@@ -106,7 +107,7 @@ pub fn Coordinator.observe(
         c.seen_seq = item.seq
         match item.event {
             .MessageAppended { id, session_id, author_id, role, content, parts, .. } => {
-                if role != "user" || !c.runs(snapshot, session_id) { continue }
+                if c.stopping || role != "user" || !c.runs(snapshot, session_id) { continue }
                 let text = prompt_text(content, parts)
                 if text.is_empty() { continue }
                 c.hear(snapshot, session_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
@@ -118,8 +119,12 @@ pub fn Coordinator.observe(
                     out.push(set_status(session_id, .Idle))
                 }
             },
-            .SessionArchived { id: session_id } | .SessionConfigured { session_id, .. } => {
-                if c.index_of(session_id) is .Some(i) && !c.runs(snapshot, session_id) { c.cancel(i, mut out) }
+            .SessionArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
+            .SessionConfigured { session_id, .. } => {
+                c.cancel_strays(snapshot, mut out)
+                // A busy session that comes from another device left its turn there.
+                let busy = snapshot.sessions.get_view(session_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
+                if busy && c.runs(snapshot, session_id) && c.index_of(session_id).is_none() { out.push(set_status(session_id, .Idle)) }
             },
             // Only this runner knows whether the device is online, so an older one's goodbye doesn't count.
             .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
@@ -131,7 +136,8 @@ pub fn Coordinator.observe(
     out
 }
 
-/// Takes in what a session's worker reports.
+/// Takes in what a session's worker reports. A session that isn't this device's any more gets nothing posted, because
+/// another device may be running it.
 pub fn Coordinator.report(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
@@ -140,6 +146,14 @@ pub fn Coordinator.report(
 ) -> Vec<Action> {
     let out: Vec<Action> = []
     let .Some(i) = c.index_of(session) else { return out }
+    if !c.runs(snapshot, session) {
+        match report {
+            .Asked { .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None }),
+            .Ended { .. } => c.work.retain { w => w.session_id != session },
+            .Said { .. } | .Step { .. } => {},
+        }
+        return out
+    }
     match move report {
         .Said { text } => {
             c.work[i].text.push(text)
@@ -167,17 +181,16 @@ pub fn Coordinator.report(
             out.push(set_status(session, status))
             let queue = std.mem.replace(mut c.work[i].queue, [])
             c.work.retain { w => w.session_id != session }
-            if c.runs(snapshot, session) {
-                for prompt in move queue { c.hear(snapshot, session, prompt, mut out) }
-            }
+            for prompt in move queue { c.hear(snapshot, session, prompt, mut out) }
         },
     }
     out
 }
 
-/// Stops every turn, because the runner is about to quit.
+/// Stops every turn and starts no more, because the runner is about to quit.
 pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
     let out: Vec<Action> = []
+    c.stopping = true
     for i in 0..c.work.len() { c.cancel(i, mut out) }
     out
 }
@@ -186,9 +199,22 @@ priv fn Coordinator.index_of(c: Coordinator, session: core.domain.SessionId) -> 
     c.work.find_index { w => w.session_id == session }
 }
 
+/// The sessions that this device runs.
+pub fn Coordinator.sessions(c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<core.domain.SessionId> {
+    [s.id.clone() for s in snapshot.sessions.values_view() if c.runs(snapshot, s.id)]
+}
+
 /// Whether this device runs the session.
 priv fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, session: core.domain.SessionId) -> bool {
     snapshot.sessions.get_view(session) is .Some(s) && !s.archived && s.device_id == .Some(c.device_id.clone())
+        && !core.domain.is_effectively_archived(snapshot, s.workspace_id)
+}
+
+/// Stops the turns of sessions that were archived or moved to another device.
+priv fn Coordinator.cancel_strays(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
+    for i in 0..c.work.len() {
+        if !c.runs(snapshot, c.work[i].session_id) { c.cancel(i, mut out) }
+    }
 }
 
 priv fn Coordinator.come_online(c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
