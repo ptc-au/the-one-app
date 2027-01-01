@@ -2,7 +2,13 @@ namespace fixtures.parity
 
 /// `main <v1 library> <v2 library>` exits with 0 when both behave. The calls run on a thread that
 /// ends after its plugins were closed, which crashes if their code still had work to do there.
-pub fn main() needs { std.sys.Env, std.sys.Fs } fails { core.plugin_host.PluginError, core.mesh.MeshError } {
+pub fn main()
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random,
+        std.sys.TlsRoots,
+    }
+    fails { core.plugin_host.PluginError, core.mesh.MeshError }
+{
     let paths = std.os.args()
     provide { core.plugin_host.PluginNative, std.tasks.PoolTasks } {
         scope {
@@ -20,8 +26,8 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { core.plugin_host.PluginE
         }
         assert core.plugin_host.live_handles() == 0
     }
-    // An app runs the mesh and its plugins in one program, from one native library.
-    provide { core.mesh.Iroh, core.mesh.Mesh.Live } {
+    // An app runs the mesh and its plugins in one program.
+    provide { crypto.Unaudited, core.mesh.Mesh.Live } {
         let endpoint = core.mesh.Mesh.start(core.mesh.EndpointConfig { alpn: "parity", secret_hex: .None, relay: .Direct })?
         core.mesh.Mesh.stop(move endpoint)
     }

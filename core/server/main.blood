@@ -13,7 +13,7 @@ pub struct InitArgs {
     @cli.Command(value_name: "DB", help: "SQLite file path or a postgres:// URL (required)") pub db: str,
     @cli.Command(value_name: "NAME", help: "network display name") pub name: Option<str>,
     @cli.Command(value_name: "ICON", help: "network icon identifier") pub icon: Option<str>,
-    @cli.Command(value_name: "URL", help: "iroh relay URL (pass empty string to clear)") pub relay: Option<str>,
+    @cli.Command(value_name: "URL", help: "relay URL for the device mesh (pass empty string to clear)") pub relay: Option<str>,
     @cli.Command(value_name: "URL", help: "public base URL used only to format the printed invite link (not stored)") pub public_url: Option<str>,
     @cli.Command(value_name: "NAME", help: "initial admin display name (requires --admin-email)") pub admin_name: Option<str>,
     @cli.Command(value_name: "EMAIL", help: "initial admin email (requires --admin-name)") pub admin_email: Option<str>,

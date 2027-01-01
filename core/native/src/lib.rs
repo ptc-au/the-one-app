@@ -11,5 +11,4 @@
 mod abi;
 mod error;
 mod handles;
-mod mesh;
 mod plugin;

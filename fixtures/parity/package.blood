@@ -3,12 +3,14 @@
 Package {
     name: "fixtures.parity"
     entry: "fixtures.parity.main"
-    caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: [] }
     deps: [
-        Dep { name: "core.mesh", allow_ffi: true }
+        Dep { name: "core.mesh", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "core.plugins" }
         Dep { name: "core.plugin_host", caps: [.Fs], allow_ffi: true }
         Dep { name: "core.plugin_worker", caps: [.Clock, .Process] }
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "fixtures.counter" }
     ]
 }

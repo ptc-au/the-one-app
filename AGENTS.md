@@ -9,7 +9,7 @@ Read `PROMPT.md` first. Always write **the One App** with a lowercase `"the"` (g
 
 ## Code Quality Bar (TigerBeetle / SQLite / Ghostty / Blood `std`)
 - **Minimal layers, small readable files, flat control flow.** Keep pure state machines / command decisions sans-I/O and test them deterministically via Blood `needs`/`provide` effects, `std.Log.Sim`, and `pkg/verify`.
-- **Zero `unsafe`** outside narrow, audited FFI shims (`iroh`, `wasmi`, OS shells).
+- **Zero `unsafe`** outside narrow, audited FFI shims (`wasmi`, OS shells).
 - **Use `@sealed`** (`Blood 0.0.29`) on core plugin boundaries and handles.
 - **Plain developer English comments only** where a non-obvious *why* exists. Zero comment slop, zero description slop.
 - **Pure functionality first:** Implement functional Workspaces, Things, Sharing, and `Private` cutoffs (with inherited `Admin`) cleanly; do not invent premature approval bureaucracy, audit ceremony, or unrequested security gates.

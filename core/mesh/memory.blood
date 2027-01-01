@@ -135,7 +135,7 @@ priv fn MemoryNet.check_sendable(net: MemoryNet, stream: u64) -> u64 fails { Mes
     s.peer
 }
 
-/// Makes the stream visible to the peer's `accept_bi`, as QUIC does on its first use.
+/// Makes the stream visible to the peer's `accept_bi`, on its first use.
 priv fn MemoryNet.announce(mut net: MemoryNet, stream: u64) {
     let .Some(s) = net.streams.get_view(stream) else { return }
     let .Some(connection) = net.connections.get_view(s.connection) else { return }
@@ -253,6 +253,10 @@ pub layer Mesh.Memory: Mesh {
     fn close_stream(move stream: BiStream) {
         let BiStream { raw } = move stream
         net.with { mut n => n.close_stream(raw) }
+    }
+
+    fn live_handles() -> u64 {
+        net.with { mut n => n.endpoints.len() + n.connections.len() + n.streams.len() }
     }
 }
 

@@ -14,11 +14,11 @@ pub enum MeshError {
 
 @derive(Eq, Show)
 pub enum Relay {
-    /// iroh's public relays, and its DNS for finding peers by endpoint ID.
+    /// The public relay of blood-p2p.
     Public,
     /// No relay. Peers must be able to reach each other directly.
     Direct,
-    /// One relay server, by URL.
+    /// One relay server, by its `ws` or `wss` URL.
     Custom { url: str },
 }
 
@@ -35,10 +35,8 @@ priv fn check_config(config: EndpointConfig) fails { MeshError } {
     if config.secret_hex is .Some(hex) && (hex.len() != 64 || !std.enc.is_lower_hex(hex)) {
         fail .Protocol { message: "secret key isn't 64 lowercase hex digits" }
     }
-    if config.relay is .Custom { url } {
-        let _ = std.url.parse(url) catch {
-            std.Malformed { .. } => fail MeshError.Protocol { message: "bad relay URL: $url" },
-        }
+    if config.relay is .Custom { url } && p2p_endpoint.me_parse_relay_url(url) is .Err(_) {
+        fail .Protocol { message: "bad relay URL: $url" }
     }
 }
 
@@ -55,11 +53,13 @@ pub linear struct BiStream { priv raw: u64 }
 
 /// Waits take a timeout in milliseconds and fail with `Timeout`. Nothing is lost by retrying one,
 /// except a `write`.
+///
+/// The network makes progress only while some call waits. Keep a task waiting in `accept`, or peers
+/// stop hearing from this device and drop their connections after 30 seconds.
 pub shareable service Mesh {
     fn start(config: EndpointConfig) -> Endpoint fails { MeshError }
 
-    /// Closes the endpoint and everything opened from it, and tells connected peers. Takes up to
-    /// 3 seconds when a peer doesn't answer.
+    /// Closes the endpoint and everything opened from it, and tells connected peers.
     fn stop(move ep: Endpoint)
 
     fn endpoint_id(ep: Endpoint) -> str fails { MeshError }
@@ -73,6 +73,12 @@ pub shareable service Mesh {
     /// Call after the device wakes or changes network.
     fn network_change(ep: Endpoint) fails { MeshError }
 
+    /// A peer has at most one connection. Two that connect to each other at once both get the same
+    /// one from `connect`, and neither gets it from `accept`.
+    ///
+    /// A peer that lost its connection without closing it, as in a crash, has to wait the same 30
+    /// seconds before it connects again. Sooner, blood-p2p joins it to the old connection, whose
+    /// streams no longer match, and the other side's `accept` doesn't return.
     fn connect(ep: Endpoint, addr: str, alpn: str, timeout_ms: u64) -> Connection fails { MeshError }
 
     fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError }
@@ -90,8 +96,8 @@ pub shareable service Mesh {
 
     fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError }
 
-    /// Writes all of `data`, waiting while the peer is too far behind in reading. A timeout ends what
-    /// this side writes, because part of `data` may have arrived.
+    /// Writes all of `data`, waiting while the peer is too far behind in reading. A timeout ends the
+    /// stream, because part of `data` may have arrived.
     fn write(stream: BiStream, data: [u8], timeout_ms: u64) fails { MeshError }
 
     /// Marks the end of what this side writes. Reading still works.
@@ -102,4 +108,7 @@ pub shareable service Mesh {
 
     /// Without an earlier `finish`, the peer's reads fail with `Closed`.
     fn close_stream(move stream: BiStream)
+
+    /// How many endpoints, connections and streams are open, to find leaks.
+    fn live_handles() -> u64
 }

@@ -150,7 +150,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				HEADER_SEARCH_PATHS = ("$(SRCROOT)/build/$(PLATFORM_NAME)", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/ios", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/mac");
 				INFOPLIST_FILE = Info.plist;
-				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security, "-framework", SystemConfiguration);
+				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security);
 				PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -164,7 +164,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				HEADER_SEARCH_PATHS = ("$(SRCROOT)/build/$(PLATFORM_NAME)", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/ios", "$(SRCROOT)/build/$(PLATFORM_NAME)/blood/mac");
 				INFOPLIST_FILE = Info.plist;
-				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security, "-framework", SystemConfiguration);
+				OTHER_LDFLAGS = ("$(SRCROOT)/build/$(PLATFORM_NAME)/libone_ios.a", "-lobjc", "-liconv", "-lresolv", "-framework", UIKit, "-framework", Metal, "-framework", QuartzCore, "-framework", CoreText, "-framework", CoreGraphics, "-framework", CoreVideo, "-framework", ImageIO, "-framework", IOSurface, "-framework", UniformTypeIdentifiers, "-framework", CoreFoundation, "-framework", Foundation, "-framework", Network, "-framework", Security);
 				PRODUCT_BUNDLE_IDENTIFIER = app.theone.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

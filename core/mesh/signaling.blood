@@ -1,0 +1,260 @@
+namespace core.mesh
+
+// `p2p_endpoint` numbers its own sockets from 1 in the poller both share.
+priv const SIGNALING_TOKEN: std.sys.Token = std.sys.Token { raw: 64 }
+priv const MAX_HEAD_BYTES: u64 = 16_384
+priv const MAX_MESSAGE_BYTES: u64 = 1_048_576
+priv const MAX_LAST_ROUNDS: u64 = 8
+priv const OP_TEXT: u8 = 1
+priv const OP_BINARY: u8 = 2
+priv const OP_CLOSE: u8 = 8
+priv const OP_PING: u8 = 9
+priv const OP_PONG: u8 = 10
+
+/// The relay server an endpoint without a relay runs for itself. Peers reach it over the local
+/// network to set up a direct connection.
+priv linear struct Signaling {
+    server: p2p_relay.SigServer,
+    listener: std.os.Fd,
+    port: u16,
+    clients: Vec<SignalingClient>,
+}
+
+priv linear struct SignalingClient {
+    fd: std.os.Fd,
+    // Known once the WebSocket is open.
+    peer: Option<p2p_core.PeerId>,
+    rx: std.bytes.Bytes,
+    tx: std.bytes.Bytes,
+    // Goes away once `tx` is sent.
+    closing: bool,
+    broken: bool,
+    wants_write: bool,
+}
+
+fn Signaling.open(seed: [u8; 32]) -> Signaling needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let config = p2p_relay.SigConfig {
+        max_peers: 256,
+        max_queue_per_peer: 64,
+        rate_burst: 2_000,
+        rate_per_sec: 1_000,
+        auth_timeout_ms: 15_000,
+        idle_timeout_ms: 120_000,
+    }
+    Signaling { server: p2p_relay.mr_sig_new(config, seed), listener, port, clients: Vec.new_linear<SignalingClient>() }
+}
+
+/// Passes on what its own endpoint just said before it closed, and closes.
+fn Signaling.close(move s: Signaling) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } {
+    for _ in 0..MAX_LAST_ROUNDS {
+        if !s.serve() { break }
+    }
+    let Signaling { server, listener, clients, .. } = move s
+    p2p_relay.mr_sig_wipe(mut server)
+    clients.drain_with { move c => c.close() }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn SignalingClient.close(move c: SignalingClient) needs { std.sys.Net } {
+    let SignalingClient { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Serves whatever is ready. Returns whether anything was.
+fn Signaling.step(mut s: Signaling, mut poller: std.sys.Poller) -> bool
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+{
+    let accepted = s.accept_clients(mut poller)
+    let served = s.serve()
+    for i in 0..s.clients.len_linear() { s.clients[i].watch_writes(mut poller) }
+    s.drop_finished(mut poller)
+    accepted || served
+}
+
+priv fn Signaling.serve(mut s: Signaling) -> bool needs { crypto.Crypto, std.sys.Clock, std.sys.Net } {
+    let now = std.sys.Clock.now()
+    let busy = false
+    s.deliver(p2p_relay.mr_sig_on_timer(mut s.server, now))
+    for i in 0..s.clients.len_linear() {
+        if s.clients[i].receive() { busy = true }
+        let out = handle_received(mut s.server, mut s.clients[i], now)
+        s.deliver(move out)
+    }
+    for i in 0..s.clients.len_linear() { s.clients[i].flush() }
+    busy
+}
+
+priv fn Signaling.accept_clients(mut s: Signaling, mut poller: std.sys.Poller) -> bool
+    needs { std.sys.Net, std.sys.Poll }
+{
+    let busy = false
+    loop {
+        // Anything else that went wrong, such as too many open files, can pass until the next step.
+        let .Ok(fd) = move (try std.sys.Net.accept_nonblocking(s.listener)) else { return busy }
+        busy = true
+        let ready = try {
+            std.sys.Net.set_nonblocking(fd, true)?
+            std.sys.Poll.register_fd(mut poller, fd.borrow(), SIGNALING_TOKEN, std.sys.Interest.of(.Readable))?
+        }
+        if ready is .Err(_) {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        s.clients.push_linear(SignalingClient {
+            fd: move fd,
+            peer: .None,
+            rx: std.bytes.Bytes.new(),
+            tx: std.bytes.Bytes.new(),
+            closing: false,
+            broken: false,
+            wants_write: false,
+        })
+    }
+}
+
+priv fn SignalingClient.receive(mut c: SignalingClient) -> bool needs { std.sys.Net } {
+    if c.broken { return false }
+    match try std.sys.Net.recv_upto(c.fd, mut c.rx, MAX_HEAD_BYTES) {
+        .Ok(n) => c.broken = n == 0,
+        .Err(e) => {
+            if e.kind is .WouldBlock || e.is_interrupted() { return false }
+            c.broken = true
+        },
+    }
+    true
+}
+
+priv fn handle_received(mut server: p2p_relay.SigServer, mut c: SignalingClient, now: u64) -> Vec<p2p_relay.SigOut>
+    needs { crypto.Crypto }
+{
+    let out: Vec<p2p_relay.SigOut> = []
+    if c.peer is .None { c.upgrade(mut server, now, mut out) }
+    let .Some(peer) = c.peer else { return out }
+    while !c.closing {
+        let (frame, consumed) = match http.ws_decode_frame(c.rx.view_of(), MAX_MESSAGE_BYTES) {
+            .Incomplete => break,
+            .Frame { frame, consumed } => (frame, consumed),
+            _ => {
+                c.broken = true
+                break
+            },
+        }
+        c.rx.consume(consumed)
+        let replies: Vec<p2p_relay.SigOut> = []
+        match frame.opcode {
+            OP_TEXT => replies = p2p_relay.mr_sig_on_text(mut server, peer, std.text.from_utf8_lossy(frame.payload.clone()), now),
+            OP_BINARY => replies = p2p_relay.mr_sig_on_binary(mut server, peer, frame.payload.view_of(), now),
+            OP_PING => http.ws_encode_frame_into(mut c.tx, true, OP_PONG, frame.payload.view_of(), .None),
+            OP_PONG => {},
+            _ => c.broken = true,
+        }
+        for reply in move replies { out.push(reply) }
+        if c.broken { break }
+    }
+    out
+}
+
+/// Answers the WebSocket handshake once all of it has arrived.
+priv fn SignalingClient.upgrade(
+    mut c: SignalingClient,
+    mut server: p2p_relay.SigServer,
+    now: u64,
+    mut out: Vec<p2p_relay.SigOut>,
+) {
+    let text = std.text.from_utf8_lossy(c.rx.view_of().to_vec())
+    let end = text.find("\r\n\r\n") catch {
+        std.NotFound => {
+            c.broken = c.broken || c.rx.len() > MAX_HEAD_BYTES
+            return
+        },
+    }
+    c.rx.consume(end + 4)
+    if !http.write_websocket_upgrade(mut c.tx, websocket_key(text[0..end]), "", b"") {
+        c.broken = true
+        return
+    }
+    match p2p_relay.mr_sig_accept(mut server, now) {
+        .Ok((peer, greeting)) => {
+            c.peer = .Some(peer)
+            for message in move greeting { out.push(message) }
+        },
+        .Err(_) => c.broken = true,
+    }
+}
+
+priv fn websocket_key(head: str) -> str {
+    for line in head.split("\r\n") {
+        let colon = line.find(":") catch { std.NotFound => continue }
+        if std.text.eq_ignore_ascii_case(line[0..colon], "sec-websocket-key") { return line[colon + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+priv fn Signaling.deliver(mut s: Signaling, move out: Vec<p2p_relay.SigOut>) {
+    for message in move out {
+        match message {
+            .SendJson { peer, json, .. } => s.send(peer, OP_TEXT, std.bytes.of_str(json)),
+            .SendBinary { peer, data } => s.send(peer, OP_BINARY, data.view_of()),
+            .Disconnect { peer, reason } => {
+                let payload = std.bytes.Bytes.new()
+                payload.push_u16_be(http.WS_CLOSE_POLICY_VIOLATION)
+                payload.push_str(reason)
+                s.send(peer, OP_CLOSE, payload.view_of())
+            },
+            .ClusterSend { .. } => {},
+        }
+    }
+}
+
+priv fn Signaling.send(mut s: Signaling, peer: p2p_core.PeerId, opcode: u8, payload: [u8]) {
+    for i in 0..s.clients.len_linear() {
+        if s.clients[i].peer != .Some(peer) { continue }
+        http.ws_encode_frame_into(mut s.clients[i].tx, true, opcode, payload, .None)
+        if opcode == OP_CLOSE { s.clients[i].closing = true }
+    }
+}
+
+priv fn SignalingClient.flush(mut c: SignalingClient) needs { std.sys.Net } {
+    while c.tx.len() > 0 && !c.broken {
+        match try std.sys.Net.send_from(c.fd, c.tx, 0) {
+            .Ok(0) => c.broken = true,
+            .Ok(n) => c.tx.consume(n),
+            .Err(e) => {
+                if e.kind is .WouldBlock || e.is_interrupted() { break }
+                c.broken = true
+            },
+        }
+    }
+}
+
+priv fn SignalingClient.watch_writes(mut c: SignalingClient, mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    let wants_write = c.tx.len() > 0
+    if c.broken || wants_write == c.wants_write { return }
+    c.wants_write = wants_write
+    let interest = if wants_write { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+    if (try std.sys.Poll.modify_fd(mut poller, c.fd.borrow(), SIGNALING_TOKEN, interest)) is .Err(_) { c.broken = true }
+}
+
+priv fn Signaling.drop_finished(mut s: Signaling, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let i = 0u64
+    while i < s.clients.len_linear() {
+        let c = s.clients[i]
+        // A client that doesn't read can't make this side keep more and more for it.
+        let finished = c.broken || c.tx.len() > 4 * MAX_MESSAGE_BYTES || (c.closing && c.tx.is_empty())
+        if !finished {
+            i = i + 1
+            continue
+        }
+        if s.clients[i].peer is .Some(peer) { p2p_relay.mr_sig_disconnect(mut s.server, peer) }
+        if move (try s.clients.swap_remove(i)) is .Ok(gone) {
+            // It only fails for one that wasn't registered, which is fine too.
+            match try std.sys.Poll.deregister_fd(mut poller, gone.fd.borrow()) {
+                .Ok(_) | .Err(_) => gone.close(),
+            }
+        }
+    }
+}

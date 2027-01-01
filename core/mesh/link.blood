@@ -1,0 +1,277 @@
+namespace core.mesh
+
+priv const NS_PER_MS: u64 = 1_000_000
+priv const MAX_PENDING: u64 = 64
+priv const PENDING_TTL_NS: u64 = 30_000_000_000
+// How long a wait may ignore the clock of `Signaling`, which drops clients that never sign in.
+priv const SIGNALING_WAIT_MS: u64 = 1_000
+
+/// What `Mesh.addr` returns, as JSON.
+@derive(std.Json)
+priv struct PeerAddr {
+    id: str,
+    /// The relays to ask for this peer, best first.
+    relays: Vec<str>,
+}
+
+/// One `p2p_endpoint`. An endpoint of the mesh has its home link, where peers reach it, and a
+/// link to each other relay where it has connected to a peer.
+priv linear struct Link {
+    key: u64,
+    /// The key of the home link, which is the handle in `Endpoint`.
+    home: u64,
+    relays: Vec<str>,
+    // The one endpoint. `Link.run` takes it out, which Blood allows for a list but not for a field.
+    stored: Vec<StoredEndpoint>,
+    signaling: Option<Signaling>,
+    /// Peers whose handshake isn't done.
+    arriving: Vec<p2p_core.ConnId>,
+    /// How many `connect` calls use this link now.
+    dialing: u64,
+}
+
+priv fn parse_addr(addr: str) -> (PeerAddr, [u8; 32]) fails { MeshError } {
+    let peer = std.json.decode<PeerAddr>(addr) catch { _ => fail MeshError.Protocol { message: "bad address: $addr" } }
+    for url in peer.relays {
+        if p2p_endpoint.me_parse_relay_url(url) is .Err(_) { fail .Protocol { message: "bad relay URL in address: $addr" } }
+    }
+    let key = parse_key(peer.id) ?? fail .Protocol { message: "bad endpoint ID in address: $addr" }
+    (peer, key)
+}
+
+priv fn parse_key(hex: str) -> Option<[u8; 32]> {
+    let key = [0u8; 32]
+    if hex.len() != 64 || !std.enc.is_lower_hex(hex) { return .None }
+    if (try std.enc.hex_decode(hex, mut key)) is .Ok(_) { .Some(key) } else { .None }
+}
+
+priv fn endpoint_error(e: p2p_endpoint.EndpointErr) -> MeshError {
+    match e {
+        .ConnClosed { reason, .. } => .Closed { message: "connection closed: $reason" },
+        .Closed => .Closed { message: "connection closed" },
+        _ => .Native { message: "$e" },
+    }
+}
+
+priv fn io_error(e: std.sys.IoError) -> MeshError {
+    .Native { message: "$e" }
+}
+
+/// Where peers reach an endpoint, or where it goes to reach them.
+priv fn open_home(key: u64, config: EndpointConfig, seed: [u8; 32]) -> Link
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { MeshError }
+{
+    let settings = p2p_endpoint.me_config(seed)
+    settings.accept_pool = .Some(p2p_conn.AcceptConfig {
+        budgets: [p2p_conn.ProtoBudget { protocol: config.alpn.clone(), max_pending: MAX_PENDING }],
+        max_total: MAX_PENDING,
+        ttl_ns: PENDING_TTL_NS,
+        max_per_source: MAX_PENDING,
+    })
+    match config.relay {
+        .Public => return bind_link(key, key, settings, .None)?,
+        .Custom { url } => {
+            settings.relay_urls = [url.clone()]
+            return bind_link(key, key, settings, .None)?
+        },
+        .Direct => {},
+    }
+    let nonce_seed = p2p_endpoint.me_rand_bytes_32() catch { e => fail endpoint_error(e) }
+    let signaling = Signaling.open(nonce_seed) catch { e => fail io_error(e) }
+    settings.relay_urls = ["ws://127.0.0.1:${signaling.port}/ws"]
+    settings.stun = .Disabled
+    bind_link(key, key, settings, .Some(move signaling))?
+}
+
+/// Refuses peers that connect to it, because they should use the home link.
+priv fn open_dial_link(key: u64, mut home: Link, relays: Vec<str>) -> Link
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { MeshError }
+{
+    let settings = p2p_endpoint.me_config(home.run { mut ep => ep.seed })
+    settings.accept_pool = .Some(p2p_conn.AcceptConfig { budgets: [], max_total: 0, ttl_ns: PENDING_TTL_NS, max_per_source: 0 })
+    settings.relay_urls = relays.clone()
+    if home.signaling is .Some(_) { settings.stun = .Disabled }
+    bind_link(key, home.key, settings, .None)?
+}
+
+priv fn bind_link(
+    key: u64,
+    home: u64,
+    settings: p2p_endpoint.EndpointConfig,
+    move signaling: Option<Signaling>,
+) -> Link
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { MeshError }
+{
+    errdefer close_signaling(move signaling)
+    let ep = match p2p_endpoint.me_bind(settings) {
+        .Ok(ep) => move ep,
+        .Err(e) => fail endpoint_error(e),
+    }
+    p2p_endpoint.me_tune_udp(ep)
+    p2p_endpoint.me_refresh_default_routes(mut ep)
+    if signaling is .Some(s) {
+        std.sys.Poll.register_fd(mut ep.poller, s.listener.borrow(), SIGNALING_TOKEN, std.sys.Interest.of(.Readable)) catch {
+            e => {
+                p2p_endpoint.me_close(move ep, .None, 0)
+                fail io_error(e)
+            },
+        }
+    }
+    let stored = Vec.new_linear<StoredEndpoint>()
+    stored.push_linear(StoredEndpoint.new(move ep))
+    Link { key, home, relays: settings.relay_urls.clone(), stored, signaling: move signaling, arriving: [], dialing: 0 }
+}
+
+priv fn close_signaling(move signaling: Option<Signaling>) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } {
+    match move signaling {
+        .Some(s) => s.close(),
+        .None => {},
+    }
+}
+
+priv fn Link.take_endpoint(mut link: Link) -> p2p_endpoint.Endpoint {
+    loop {
+        match move (try link.stored.pop()) {
+            .Ok(stored) => return stored.open(),
+            .Err(_) => assert false,
+        }
+    }
+}
+
+/// Runs `body` with the link's endpoint.
+fn Link.run<T: ?Discard>(mut link: Link, body: (mut p2p_endpoint.Endpoint) -> T) -> T {
+    let ep = link.take_endpoint()
+    let result = body(mut ep)
+    link.stored.push_linear(StoredEndpoint.new(move ep))
+    result
+}
+
+/// Tells the peers, and doesn't wait for them.
+fn Link.close(move link: Link)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let Link { stored, signaling, .. } = move link
+    stored.drain_with { move s => p2p_endpoint.me_close(s.open(), .Some(.LocalClose), 0) }
+    close_signaling(move signaling)
+}
+
+/// Moves everything on this link along, waiting up to `max_ms` for something to do. Returns whether there was.
+fn Link.step(mut link: Link, max_ms: u64) -> bool
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let arrived: Vec<p2p_core.ConnId> = []
+    let wait_ms = if link.signaling is .Some(_) { std.num.min(max_ms, SIGNALING_WAIT_MS) } else { max_ms }
+    let busy = link.run { mut ep =>
+        let busy = p2p_endpoint.me_step(mut ep, wait_ms)
+        // `Net` looks at the connections and streams themselves.
+        while p2p_endpoint.me_poll_event(mut ep) is .Some(_) {}
+        while p2p_endpoint.me_try_accept(mut ep) is .Some(conn) { arrived.push(conn.id) }
+        busy
+    }
+    for id in arrived { link.arriving.push(id) }
+    link.step_signaling() || busy
+}
+
+priv fn Link.step_signaling(mut link: Link) -> bool needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    match move std.mem.replace(mut link.signaling, .None) {
+        .Some(s) => {
+            let busy = link.run { mut ep => s.step(mut ep.poller) }
+            close_signaling(std.mem.replace(mut link.signaling, .Some(move s)))
+            busy
+        },
+        .None => false,
+    }
+}
+
+fn Link.addr(mut link: Link) -> str {
+    let port: Option<u16> = if link.signaling is .Some(s) { .Some(s.port) } else { .None }
+    link.run { mut ep =>
+        let relays: Vec<str> = []
+        if port is .Some(port) {
+            for ip in p2p_endpoint.me_local_addrs_v4(ep) {
+                // Only this device can reach itself there.
+                if ip.is_loopback() && !relays.is_empty() { continue }
+                let at = p2p_endpoint.me_format_sockaddr(p2p_core.SocketAddr { ip, port })
+                relays.push("ws://$at/ws")
+            }
+        } else if p2p_endpoint.me_relay_authed(ep) {
+            relays.push(p2p_endpoint.me_relay_url(ep))
+        }
+        std.json.encode(PeerAddr { id: p2p_endpoint.me_peer_id_hex(ep), relays })
+    }
+}
+
+/// Takes the next peer whose handshake is done.
+fn Link.take_arrived(mut link: Link) -> Option<p2p_core.ConnId> {
+    let before = std.mem.take(mut link.arriving)
+    let waiting: Vec<p2p_core.ConnId> = []
+    let arrived: Option<p2p_core.ConnId> = .None
+    link.run { mut ep =>
+        for id in before {
+            if arrived is .None && p2p_endpoint.me_conn_is_connected(ep, id) {
+                arrived = .Some(id)
+            } else if closed_error(ep, id) is .None {
+                waiting.push(id)
+            }
+        }
+    }
+    link.arriving = waiting
+    arrived
+}
+
+/// Why a connection can't be used any more, if it can't.
+priv fn closed_error(ep: p2p_endpoint.Endpoint, id: p2p_core.ConnId) -> Option<MeshError> {
+    if p2p_endpoint.me_conn_close_reason(ep, id) is .Some((reason, _)) {
+        return .Some(.Closed { message: "connection closed: $reason" })
+    }
+    if p2p_endpoint.me_conn_info(ep, id) is .None { return .Some(.Closed { message: "connection closed" }) }
+    .None
+}
+
+/// One attempt to connect to a peer.
+priv struct Dial {
+    peer: [u8; 32],
+    alpn: str,
+    conn: Option<p2p_core.ConnId>,
+}
+
+/// Moves `dial` along and returns the connection once its handshake is done.
+priv fn step_dial(mut ep: p2p_endpoint.Endpoint, mut dial: Dial) -> Option<p2p_core.ConnId>
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    if dial.conn is .None {
+        if p2p_endpoint.me_relay_fatal_err(ep) is .Some(e) { fail .Native { message: "relay refused: ${e.message}" } }
+        if !p2p_endpoint.me_relay_authed(ep) { return .None }
+        let options = p2p_endpoint.me_dial_options()
+        options.protocol = dial.alpn.clone()
+        match p2p_endpoint.me_dial_start(mut ep, dial.peer, options) {
+            .Ok(conn) => dial.conn = .Some(conn.id),
+            .Err(e) => fail .Native { message: "couldn't connect: $e" },
+        }
+    }
+    let .Some(id) = dial.conn else { return .None }
+    // When both sides connect at once, theirs can take the place of ours.
+    while p2p_endpoint.me_store_glare_next(ep.store, id) is .Some(next) { id = next }
+    dial.conn = .Some(id)
+    if p2p_endpoint.me_conn_is_connected(ep, id) { return .Some(id) }
+    if p2p_endpoint.me_conn_close_reason(ep, id) is .Some((reason, _)) {
+        if reason == .PolicyDenied { fail .Native { message: "peer doesn't support protocol ${dial.alpn}" } }
+        fail .Native { message: "couldn't connect: $reason" }
+    }
+    .None
+}
+
+/// Whether peers that use one of `relays` can be reached here. An endpoint's own signaling serves only itself.
+fn Link.serves(link: Link, relays: Vec<str>) -> bool {
+    link.signaling is .None && (link.relays.any { url => relays.contains(url) })
+}

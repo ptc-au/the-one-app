@@ -1,8 +1,15 @@
-/// Peer-to-peer QUIC between enrolled devices, over iroh.
+/// Peer-to-peer streams between enrolled devices, over blood-p2p.
 Package {
     name: "core.mesh"
-    caps: []
-    deps: [Dep { name: "core.native", allow_ffi: true }]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p", rev: "d51a0550c44b0141b16b22d80f9f172b19ed51e4", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p", rev: "d51a0550c44b0141b16b22d80f9f172b19ed51e4", path: "pkg/p2p_core" }, caps: [.Fs] }
+        Dep { name: "p2p_endpoint", source: .Git { url: "https://github.com/anomalyco/blood-p2p", rev: "d51a0550c44b0141b16b22d80f9f172b19ed51e4", path: "pkg/p2p_endpoint" }, caps: [.Clock, .Fs, .Net, .Random], allow_ffi: true }
+        Dep { name: "p2p_relay", source: .Git { url: "https://github.com/anomalyco/blood-p2p", rev: "d51a0550c44b0141b16b22d80f9f172b19ed51e4", path: "pkg/p2p_relay" }, caps: [.Fs] }
+    ]
     test_deps: [Dep { name: "verify", source: .Blood }]
-    ffi: Ffi { symbols: ["one_mesh_*", "one_native_*"] }
 }

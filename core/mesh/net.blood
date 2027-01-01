@@ -1,0 +1,441 @@
+namespace core.mesh
+
+// Received bytes kept per stream until they are read. Past this, the peer has to wait.
+priv const MAX_UNREAD: u64 = 1_048_576
+// With several links, a wait looks at each in turn, less often the longer nothing happens.
+priv const MIN_PAUSE_MS: u64 = 1
+priv const MAX_PAUSE_MS: u64 = 16
+
+priv struct LiveConnection {
+    link: u64,
+    id: p2p_core.ConnId,
+    peer_id: str,
+}
+
+@derive(Copy, Eq)
+priv enum ReceiveState { Open, Finished, Reset }
+
+priv struct LiveStream {
+    connection: u64,
+    link: u64,
+    stream: p2p_endpoint.Stream,
+    rx: std.bytes.Bytes,
+    receive: ReceiveState,
+    /// Whether the peer knows of it, which takes a first message.
+    announced: bool,
+    finished: bool,
+    /// Closed here after `finish`. What was written still has to arrive, so it can't be reset.
+    abandoned: bool,
+}
+
+/// Every endpoint of one `Mesh.Live` with its connections and streams, by handle.
+priv linear struct Net {
+    last_key: u64,
+    links: Vec<Link>,
+    connections: Map<u64, LiveConnection>,
+    streams: Map<u64, LiveStream>,
+    /// Whether a caller is waiting on the network for all of them.
+    driving: bool,
+    /// Set when something happened that the other waiting callers should look at.
+    progress: std.sync.Shared<std.sync.WaitFlag>,
+    pause_ms: u64,
+    last_waited: u64,
+}
+
+fn Net.new() -> Net {
+    Net {
+        last_key: 0,
+        links: Vec.new_linear<Link>(),
+        connections: Map.new(),
+        streams: Map.new(),
+        driving: false,
+        progress: std.sync.Shared.new(std.sync.WaitFlag.new()),
+        pause_ms: MIN_PAUSE_MS,
+        last_waited: 0,
+    }
+}
+
+fn Net.close(move net: Net)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let Net { links, progress, .. } = move net
+    links.drain_with { move link => link.close() }
+    release_flag(move progress)
+}
+
+priv fn release_flag(move flag: std.sync.Shared<std.sync.WaitFlag>) {
+    std.sync.Shared.release_with(move flag) { move f => f.close() }
+}
+
+fn Net.next_key(mut net: Net) -> u64 {
+    net.last_key = net.last_key + 1
+    net.last_key
+}
+
+fn Net.live_handles(net: Net) -> u64 {
+    net.links.len_linear() + net.connections.len() + net.streams.len()
+}
+
+fn Net.wake_waiting(mut net: Net) {
+    let old = std.mem.replace(mut net.progress, std.sync.Shared.new(std.sync.WaitFlag.new()))
+    old.with { f => f.notify_all() }
+    release_flag(move old)
+}
+
+/// What a caller does after it looked for what it wants.
+priv linear enum Next {
+    Leave,
+    /// Waits until the one that drives the network has news.
+    Follow(std.sync.Shared<std.sync.WaitFlag>),
+    /// Waits on the network for everyone.
+    Drive,
+}
+
+fn Net.choose_next(mut net: Net, stays: bool) -> Next {
+    if stays && net.driving { return .Follow(net.progress.share()) }
+    if stays {
+        net.driving = true
+        return .Drive
+    }
+    // This caller may be the one that drove, so another has to take over.
+    if !net.driving { net.wake_waiting() }
+    .Leave
+}
+
+fn Net.find_index(net: Net, key: u64) -> Option<u64> {
+    for i in 0..net.links.len_linear() {
+        if net.links[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+fn Net.link_index(net: Net, key: u64) -> u64 fails { MeshError } {
+    net.find_index(key) ?? fail .NotFound
+}
+
+fn Net.add_link(mut net: Net, move link: Link) -> u64 {
+    let key = link.key
+    net.links.push_linear(move link)
+    key
+}
+
+/// Returns the connection's link and its ID there. Fails once either side has closed it.
+priv fn Net.find_connection(mut net: Net, conn: u64) -> (u64, p2p_core.ConnId) fails { MeshError } {
+    let .Some(c) = net.connections.get_view(conn) else { fail .NotFound }
+    let id = c.id
+    let i = net.link_index(c.link)?
+    if (net.links[i].run { mut ep => closed_error(ep, id) }) is .Some(e) { fail e }
+    (i, id)
+}
+
+/// Waits up to `max_ms` for the network and handles what arrived. Returns whether anything did.
+fn Net.step(mut net: Net, max_ms: u64) -> bool
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let count = net.links.len_linear()
+    let busy = false
+    for i in 0..count {
+        if net.links[i].step(0) { busy = true }
+    }
+    if !busy && max_ms > 0 && count > 0 {
+        net.last_waited = (net.last_waited + 1) % count
+        let wait_ms = if count == 1 { max_ms } else { std.num.min(max_ms, net.pause_ms) }
+        busy = net.links[net.last_waited].step(wait_ms)
+    }
+    net.pause_ms = if busy { MIN_PAUSE_MS } else { std.num.min(net.pause_ms * 2, MAX_PAUSE_MS) }
+    if busy { for key in net.streams.keys() { net.receive(key) } }
+    busy
+}
+
+/// Takes what has arrived on a stream.
+priv fn Net.receive(mut net: Net, key: u64) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let .Some(s) = net.streams.remove(key) else { return }
+    let .Some(i) = net.find_index(s.link) else { return }
+    net.links[i].run { mut ep => s.fill(mut ep) }
+    if s.abandoned && s.receive != .Open { return }
+    net.streams.insert(key, move s)
+}
+
+priv fn LiveStream.fill(mut s: LiveStream, mut ep: p2p_endpoint.Endpoint)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+{
+    while s.receive == .Open && s.rx.len() < MAX_UNREAD {
+        match p2p_endpoint.me_try_recv(mut ep, s.stream.conn, s.stream.id) {
+            .Data { bytes } => if !s.abandoned { s.rx.push_bytes(bytes) },
+            .Empty => return,
+            .Eof => s.receive = .Finished,
+            .Reset { .. } | .Closed { .. } => s.receive = .Reset,
+        }
+    }
+}
+
+/// Ends an endpoint and everything opened from it.
+fn Net.stop(mut net: Net, home: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let i = 0u64
+    while i < net.links.len_linear() {
+        if net.links[i].home != home {
+            i = i + 1
+            continue
+        }
+        net.close_link(i)
+    }
+}
+
+priv fn Net.close_link(mut net: Net, i: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let key = net.links[i].key
+    net.connections.retain { (_: u64, c: LiveConnection) -> bool => c.link != key }
+    net.streams.retain { (_: u64, s: LiveStream) -> bool => s.link != key }
+    if move (try net.links.swap_remove(i)) is .Ok(link) { link.close() }
+}
+
+/// Closes a link that was opened to connect to peers, once it has none.
+priv fn Net.close_unused_link(mut net: Net, key: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let .Some(i) = net.find_index(key) else { return }
+    if net.links[i].key == net.links[i].home || net.links[i].dialing > 0 { return }
+    for conn in net.connections.keys_view() {
+        if net.connections.get_view(conn) is .Some(c) && c.link == key { return }
+    }
+    net.close_link(i)
+}
+
+/// Finds the link that can reach a peer: the home link when the peer uses the same relay.
+fn Net.find_link(net: Net, home: u64, relays: Vec<str>) -> Option<u64> fails { MeshError } {
+    let _ = net.link_index(home)?
+    if relays.is_empty() { return .Some(home) }
+    for i in 0..net.links.len_linear() {
+        if net.links[i].home == home && net.links[i].serves(relays) { return .Some(net.links[i].key) }
+    }
+    .None
+}
+
+priv fn Net.has_connection(net: Net, link: u64, id: p2p_core.ConnId) -> bool {
+    for conn in net.connections.keys_view() {
+        if net.connections.get_view(conn) is .Some(c) && c.link == link && c.id == id { return true }
+    }
+    false
+}
+
+priv fn Net.add_connection(mut net: Net, link: u64, id: p2p_core.ConnId) -> u64 fails { MeshError } {
+    if net.has_connection(link, id) { fail .Native { message: "already connected to this peer" } }
+    let i = net.link_index(link)?
+    let .Some(info) = net.links[i].run { mut ep => p2p_endpoint.me_conn_info(ep, id) } else {
+        fail .Closed { message: "connection closed" }
+    }
+    let key = net.next_key()
+    net.connections.insert(key, LiveConnection { link, id, peer_id: std.enc.hex_32(info.remote_key) })
+    key
+}
+
+fn Net.accept(mut net: Net, home: u64) -> Option<u64> fails { MeshError } {
+    let i = net.link_index(home)?
+    while net.links[i].take_arrived() is .Some(id) {
+        // `connect` already returned it when both sides connected at once.
+        if (try net.add_connection(home, id)) is .Ok(key) { return .Some(key) }
+    }
+    .None
+}
+
+/// Returns a handle for the peer, once `dial` is done.
+fn Net.dial(mut net: Net, link: u64, mut dial: Dial) -> Option<u64>
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let i = net.link_index(link)?
+    let .Some(id) = (net.links[i].run { mut ep => try { step_dial(mut ep, mut dial)? } })? else { return .None }
+    .Some(net.add_connection(link, id)?)
+}
+
+/// Gives up on what `dial` started, unless someone has a handle to it.
+fn Net.end_dial(mut net: Net, link: u64, dial: Dial)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let .Some(i) = net.find_index(link) else { return }
+    net.links[i].dialing = net.links[i].dialing - 1
+    if dial.conn is .Some(id) && !net.has_connection(link, id) {
+        net.links[i].run { mut ep => p2p_endpoint.me_abort_conn(mut ep, id, .LocalClose, 0) }
+    }
+    net.close_unused_link(link)
+}
+
+fn Net.close_connection(mut net: Net, conn: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let .Some(c) = net.connections.remove(conn) else { return }
+    net.streams.retain { (_: u64, s: LiveStream) -> bool => s.connection != conn }
+    let .Some(i) = net.find_index(c.link) else { return }
+    net.links[i].run { mut ep => p2p_endpoint.me_abort_conn(mut ep, c.id, .LocalClose, 0) }
+    net.close_unused_link(c.link)
+}
+
+priv fn Net.add_stream(mut net: Net, connection: u64, link: u64, stream: p2p_endpoint.Stream, announced: bool) -> u64 {
+    let key = net.next_key()
+    net.streams.insert(key, LiveStream {
+        connection,
+        link,
+        stream,
+        rx: std.bytes.Bytes.new(),
+        receive: .Open,
+        announced,
+        finished: false,
+        abandoned: false,
+    })
+    key
+}
+
+fn Net.open_bi(mut net: Net, conn: u64) -> Option<u64> fails { MeshError } {
+    let (i, id) = net.find_connection(conn)?
+    match (net.links[i].run { mut ep => p2p_endpoint.me_open_stream(mut ep, id) }) {
+        .Ok(stream) => .Some(net.add_stream(conn, net.links[i].key, stream, false)),
+        .Err(.Full) => .None,
+        .Err(e) => fail endpoint_error(e),
+    }
+}
+
+fn Net.accept_bi(mut net: Net, conn: u64) -> Option<u64> fails { MeshError } {
+    let (i, id) = net.find_connection(conn)?
+    let .Some(stream) = net.links[i].run { mut ep => p2p_endpoint.me_try_accept_stream(mut ep, id) } else { return .None }
+    .Some(net.add_stream(conn, net.links[i].key, stream, true))
+}
+
+/// Returns the stream's link and its ID there, if this side can still write to it.
+priv fn Net.find_sendable(mut net: Net, stream: u64) -> (u64, p2p_endpoint.Stream) fails { MeshError } {
+    let .Some(s) = net.streams.get_view(stream) else { fail .NotFound }
+    let (connection, at, finished, receive) = (s.connection, s.stream, s.finished, s.receive)
+    let (i, _) = net.find_connection(connection)?
+    if finished { fail .Closed { message: "stream already finished" } }
+    if receive == .Reset { fail .Closed { message: "stream closed by peer" } }
+    (i, at)
+}
+
+/// Sends as much of `data` as the peer has room for and returns how much that was.
+fn Net.write(mut net: Net, stream: u64, data: [u8]) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { MeshError }
+{
+    let (i, s) = net.find_sendable(stream)?
+    let sent = (net.links[i].run { mut ep => try { send(mut ep, s, data)? } })?
+    if sent > 0 { let _ = net.streams.modify(stream) { mut s => s.announced = true } }
+    sent
+}
+
+priv fn send(mut ep: p2p_endpoint.Endpoint, s: p2p_endpoint.Stream, data: [u8]) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { MeshError }
+{
+    let max = p2p_endpoint.me_max_frame_bytes(ep, false)
+    let sent = 0u64
+    while sent < data.len() {
+        let end = std.num.min(sent + max, data.len())
+        match p2p_endpoint.me_try_send(mut ep, s.conn, s.id, data[sent..end]) {
+            .Sent => sent = end,
+            .WouldBlock | .Full => break,
+            .Closed => fail .Closed { message: "stream closed by peer" },
+            .InvalidFormat => fail .Native { message: "message too large" },
+        }
+    }
+    sent
+}
+
+fn Net.finish(mut net: Net, stream: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { MeshError }
+{
+    let (i, s) = net.find_sendable(stream)?
+    net.links[i].run { mut ep => p2p_endpoint.me_close_stream(mut ep, s.conn, s.id) }
+    let _ = net.streams.modify(stream) { mut s => s.finished = true }
+}
+
+/// Takes up to `max` bytes, or none once the peer has finished.
+fn Net.read(mut net: Net, stream: u64, max: u64) -> Option<Vec<u8>>
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { MeshError }
+{
+    if max == 0 { fail .Protocol { message: "read into an empty buffer" } }
+    net.receive(stream)
+    let .Some(s) = net.streams.get_view(stream) else { fail .NotFound }
+    if s.rx.is_empty() {
+        let (connection, receive) = (s.connection, s.receive)
+        let _ = net.find_connection(connection)?
+        return match receive {
+            .Open => .None,
+            .Finished => .Some([]),
+            .Reset => fail .Closed { message: "stream closed by peer" },
+        }
+    }
+    let taken = s.rx.view_range(0, std.num.min(max, s.rx.len())).to_vec()
+    let _ = net.streams.modify(stream) { mut s => s.rx.consume(taken.len()) }
+    .Some(taken)
+}
+
+/// Ends both directions at once.
+fn Net.reset(mut net: Net, stream: u64) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let .Some(s) = net.streams.get_view(stream) else { return }
+    let (at, announced) = (s.stream, s.announced)
+    let .Some(i) = net.find_index(s.link) else { return }
+    net.links[i].run { mut ep =>
+        // The peer ignores the end of a stream it has never heard of.
+        if !announced { let _ = p2p_endpoint.me_try_send(mut ep, at.conn, at.id, b"") }
+        p2p_endpoint.me_reset_stream(mut ep, at.conn, at.id, 0)
+    }
+    let _ = net.streams.modify(stream) { mut s => s.finished = true }
+}
+
+fn Net.close_stream(mut net: Net, stream: u64) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let .Some(s) = net.streams.get_view(stream) else { return }
+    if !s.finished {
+        net.reset(stream)
+        let _ = net.streams.remove(stream)
+        return
+    }
+    let _ = net.streams.modify(stream) { mut s =>
+        s.abandoned = true
+        s.rx.clear()
+    }
+    net.receive(stream)
+}
+
+fn Net.network_change(mut net: Net, home: u64)
+    needs { crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let _ = net.link_index(home)?
+    for i in 0..net.links.len_linear() {
+        if net.links[i].home != home { continue }
+        net.links[i].run { mut ep =>
+            p2p_endpoint.me_refresh_default_routes(mut ep)
+            p2p_endpoint.me_on_network_change(mut ep)
+        }
+    }
+}
+
+fn Net.endpoint_id(mut net: Net, home: u64) -> str fails { MeshError } {
+    let i = net.link_index(home)?
+    net.links[i].run { mut ep => p2p_endpoint.me_peer_id_hex(ep) }
+}
+
+fn Net.secret_hex(mut net: Net, home: u64) -> str fails { MeshError } {
+    let i = net.link_index(home)?
+    net.links[i].run { mut ep => std.enc.hex_32(ep.seed) }
+}
+
+fn Net.addr(mut net: Net, home: u64) -> str fails { MeshError } {
+    let i = net.link_index(home)?
+    net.links[i].addr()
+}
+
+/// Whether the endpoint has signed in to its relay, or to its own signaling.
+fn Net.is_online(mut net: Net, home: u64) -> bool fails { MeshError } {
+    let i = net.link_index(home)?
+    net.links[i].run { mut ep => p2p_endpoint.me_relay_authed(ep) }
+}
+
+fn Net.peer_id(net: Net, conn: u64) -> str fails { MeshError } {
+    let .Some(c) = net.connections.get_view(conn) else { fail .NotFound }
+    c.peer_id.clone()
+}

@@ -5,8 +5,6 @@ use std::cell::RefCell;
 #[repr(i32)]
 pub enum Code {
     Native = -1,
-    Timeout = -2,
-    Closed = -3,
     NotFound = -4,
     Invalid = -5,
     Trapped = -6,
@@ -32,14 +30,6 @@ impl Error {
 
     pub fn native(message: impl ToString) -> Self {
         Self::new(Code::Native, message)
-    }
-
-    pub fn timeout() -> Self {
-        Self::new(Code::Timeout, "timed out")
-    }
-
-    pub fn closed(message: impl ToString) -> Self {
-        Self::new(Code::Closed, message)
     }
 
     pub fn invalid(message: impl ToString) -> Self {

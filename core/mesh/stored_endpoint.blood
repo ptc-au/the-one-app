@@ -1,0 +1,82 @@
+namespace core.mesh
+
+/// A `p2p_endpoint.Endpoint` that can move between threads. The original can't, because of its
+/// `authorize` closure, which the mesh doesn't use.
+priv struct StoredEndpoint {
+    seed: [u8; 32],
+    pub_key: [u8; 32],
+    peer_hex: str,
+    closed: bool,
+    poller: std.sys.Poller,
+    sig: p2p_endpoint.SignalClient,
+    udp4: Option<p2p_endpoint.UdpSock>,
+    udp6: Option<p2p_endpoint.UdpSock>,
+    udp4_port: u16,
+    udp6_port: u16,
+    bind_v4_ip: p2p_core.IpAddr,
+    bind_v6_ip: p2p_core.IpAddr,
+    preferred_v4: Option<p2p_core.IpAddr>,
+    preferred_v6: Option<p2p_core.IpAddr>,
+    ifaces_v4: Vec<p2p_core.IpAddr>,
+    primary_v4: p2p_core.IpAddr,
+    ifaces_v6: Vec<p2p_core.IpAddr>,
+    demux: p2p_endpoint.UdpDemux,
+    stun: p2p_endpoint.StunProber,
+    turn: p2p_endpoint.TurnMux,
+    turn_enabled: bool,
+    turn_server: str,
+    turn_username: str,
+    turn_password: Vec<u8>,
+    max_conns: u64,
+    raw_datachannel: bool,
+    conn_opts: p2p_endpoint.ConnOptions,
+    rx_high_water_bytes: u64,
+    accept_pool: Option<p2p_conn.AcceptPool>,
+    manual_authorize: bool,
+    store: p2p_endpoint.ConnStore,
+    events: std.VecDeque<p2p_endpoint.EndpointEvent>,
+    incoming_conns: std.VecDeque<p2p_endpoint.Conn>,
+    pending_auth: Vec<p2p_endpoint.PendingAuth>,
+    next_auth_token: u64,
+    pending_pair: Vec<p2p_endpoint.PendingPair>,
+    pair_results: Vec<p2p_endpoint.PairResult>,
+    next_pair_token: u64,
+    relay_swapping: bool,
+    restarts: std.VecDeque<p2p_core.ConnId>,
+}
+
+fn StoredEndpoint.new(move ep: p2p_endpoint.Endpoint) -> StoredEndpoint {
+    let p2p_endpoint.Endpoint {
+        seed, pub_key, peer_hex, closed, poller, sig, udp4, udp6, udp4_port, udp6_port, bind_v4_ip,
+        bind_v6_ip, preferred_v4, preferred_v6, ifaces_v4, primary_v4, ifaces_v6, demux, stun, turn,
+        turn_enabled, turn_server, turn_username, turn_password, max_conns, raw_datachannel, conn_opts,
+        rx_high_water_bytes, accept_pool, manual_authorize, store, events, incoming_conns, pending_auth,
+        next_auth_token, pending_pair, pair_results, next_pair_token, relay_swapping, restarts,
+        authorize: _,
+    } = move ep
+    StoredEndpoint {
+        seed, pub_key, peer_hex, closed, poller, sig, udp4, udp6, udp4_port, udp6_port, bind_v4_ip,
+        bind_v6_ip, preferred_v4, preferred_v6, ifaces_v4, primary_v4, ifaces_v6, demux, stun, turn,
+        turn_enabled, turn_server, turn_username, turn_password, max_conns, raw_datachannel, conn_opts,
+        rx_high_water_bytes, accept_pool, manual_authorize, store, events, incoming_conns, pending_auth,
+        next_auth_token, pending_pair, pair_results, next_pair_token, relay_swapping, restarts,
+    }
+}
+
+fn StoredEndpoint.open(move stored: StoredEndpoint) -> p2p_endpoint.Endpoint {
+    let StoredEndpoint {
+        seed, pub_key, peer_hex, closed, poller, sig, udp4, udp6, udp4_port, udp6_port, bind_v4_ip,
+        bind_v6_ip, preferred_v4, preferred_v6, ifaces_v4, primary_v4, ifaces_v6, demux, stun, turn,
+        turn_enabled, turn_server, turn_username, turn_password, max_conns, raw_datachannel, conn_opts,
+        rx_high_water_bytes, accept_pool, manual_authorize, store, events, incoming_conns, pending_auth,
+        next_auth_token, pending_pair, pair_results, next_pair_token, relay_swapping, restarts,
+    } = move stored
+    p2p_endpoint.Endpoint {
+        seed, pub_key, peer_hex, closed, poller, sig, udp4, udp6, udp4_port, udp6_port, bind_v4_ip,
+        bind_v6_ip, preferred_v4, preferred_v6, ifaces_v4, primary_v4, ifaces_v6, demux, stun, turn,
+        turn_enabled, turn_server, turn_username, turn_password, max_conns, raw_datachannel, conn_opts,
+        rx_high_water_bytes, accept_pool, manual_authorize, store, events, incoming_conns, pending_auth,
+        next_auth_token, pending_pair, pair_results, next_pair_token, relay_swapping, restarts,
+        authorize: .None,
+    }
+}

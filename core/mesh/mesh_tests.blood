@@ -305,11 +305,11 @@ test "memory mesh honours the contract" {
     }
 }
 
-test "two iroh endpoints exchange frames directly and release everything" {
-    provide { Iroh, Mesh.Live } {
+test "two endpoints exchange frames directly and release everything" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } {
         exercise_mesh()?
         exercise_restart()?
-        assert Iroh.live_handles() == 0
+        assert Mesh.live_handles() == 0
     }
 }
 
@@ -330,8 +330,8 @@ priv fn write_to_stalled_peer() needs { Mesh, std.test.Asserts } fails { MeshErr
     assert (try Mesh.write(stream, b"x", 200)) is .Err(.Closed { .. })
 }
 
-test "writing to an iroh peer that stopped reading times out" {
-    provide { Iroh, Mesh.Live } { write_to_stalled_peer()? }
+test "writing to a peer that stopped reading times out" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } { write_to_stalled_peer()? }
 }
 
 priv fn exercise_bad_config() needs { Mesh, std.test.Asserts } {
@@ -347,17 +347,153 @@ priv fn exercise_bad_config() needs { Mesh, std.test.Asserts } {
 
 test "both meshes refuse bad keys and relay URLs" {
     provide { Mesh.Memory } { exercise_bad_config() }
-    provide { Iroh, Mesh.Live } { exercise_bad_config() }
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } { exercise_bad_config() }
 }
 
-test "a long native error arrives whole" {
-    provide { Iroh, Mesh.Live } {
+priv fn refuse_bad_addresses() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a = start()?
+    defer Mesh.stop(move a)
+    let id = "ab".repeat(32)
+    for addr in ["", "{}", "{\"id\":\"ab\",\"relays\":[]}", "{\"id\":\"$id\",\"relays\":[\"nope\"]}", Mesh.addr(a)?] {
+        assert connect_error(a, addr, ALPN) is .Some(.Protocol { .. })
+    }
+}
+
+/// The relay in an endpoint's address, once it has signed in there.
+priv fn wait_for_relay(ep: Endpoint) -> str needs { Mesh } fails { MeshError } {
+    for _ in 0..WAIT_MS / 20 {
+        let (peer, _) = parse_addr(Mesh.addr(ep)?)?
+        if !peer.relays.is_empty() { return peer.relays[0].clone() }
+        match try Mesh.accept(ep, 20) {
+            .Ok(conn) => Mesh.close_connection(move conn),
+            .Err(.Timeout) => {},
+            .Err(e) => fail e,
+        }
+    }
+    fail .Timeout
+}
+
+/// Uses the signaling of a third endpoint as the relay.
+priv fn connect_through_relay() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let relay = start()?
+    defer Mesh.stop(move relay)
+    let url = wait_for_relay(relay)?
+    let a = Mesh.start(EndpointConfig { alpn: ALPN, relay: .Custom { url: url.clone() } })?
+    defer Mesh.stop(move a)
+    let b = Mesh.start(EndpointConfig { alpn: ALPN, relay: .Custom { url: url.clone() } })?
+    defer Mesh.stop(move b)
+    assert wait_for_relay(b)? == url
+
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+    assert Mesh.peer_endpoint_id(b_conn)? == Mesh.endpoint_id(a)?
+    assert connect_error(a, Mesh.addr(b)?, ALPN) is .Some(.Native { .. })
+    exchange_frames(a, a_conn, b_conn)?
+}
+
+/// Opens more streams in turn than a connection can have at once.
+priv fn reuse_streams() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a = start()?
+    defer Mesh.stop(move a)
+    let b = start()?
+    defer Mesh.stop(move b)
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+    for nonce in 0u64..1_500 {
+        let asking = Mesh.open_bi(a_conn, WAIT_MS)?
+        defer Mesh.close_stream(move asking)
+        send_frame(asking, MeshFrame.Ping { nonce }, WAIT_MS)?
+        Mesh.finish(asking)?
+        let answering = Mesh.accept_bi(b_conn, WAIT_MS)?
+        defer Mesh.close_stream(move answering)
+        answer_ping(answering)?
+        let decoder = FrameDecoder.new()
+        assert recv_frame(asking, mut decoder, WAIT_MS)? == .Some(.Pong { nonce })
+    }
+}
+
+priv fn answer_ping(stream: BiStream) needs { Mesh } fails { MeshError } {
+    let decoder = FrameDecoder.new()
+    let .Some(.Ping { nonce }) = recv_frame(stream, mut decoder, WAIT_MS)? else { fail malformed("expected a ping") }
+    send_frame(stream, MeshFrame.Pong { nonce }, WAIT_MS)?
+    Mesh.finish(stream)?
+}
+
+priv fn serve_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh } {
+    try {
         let ep = start()?
         defer Mesh.stop(move ep)
-        let id = Mesh.endpoint_id(ep)?
-        let kind = "x".repeat(5000)
-        let addr = "{\"id\":\"$id\",\"addrs\":[{\"$kind\":1}]}"
-        let .Some(.Protocol { message }) = connect_error(ep, addr, ALPN) else { fail malformed("expected a protocol error") }
-        assert message.contains(kind)
+        let _ = addrs.send(Mesh.addr(ep)?)
+        let conn = Mesh.accept(ep, WAIT_MS)?
+        defer Mesh.close_connection(move conn)
+        for _ in 0..pings {
+            let stream = Mesh.accept_bi(conn, WAIT_MS)?
+            defer Mesh.close_stream(move stream)
+            answer_ping(stream)?
+        }
+        // The client closes, once it has read the last answer.
+        if accept_bi_error(conn, WAIT_MS) is .Some(.Timeout) { fail MeshError.Timeout }
+    }
+}
+
+priv fn send_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh } {
+    try {
+        let addr = match addrs.recv_timeout(WAIT_MS * NS_PER_MS) {
+            .Ok(addr) => addr,
+            .Err(_) => fail MeshError.Timeout,
+        }
+        let ep = start()?
+        defer Mesh.stop(move ep)
+        let conn = Mesh.connect(ep, addr, ALPN, WAIT_MS)?
+        defer Mesh.close_connection(move conn)
+        for nonce in 0..pings {
+            let stream = Mesh.open_bi(conn, WAIT_MS)?
+            defer Mesh.close_stream(move stream)
+            send_frame(stream, MeshFrame.Ping { nonce }, WAIT_MS)?
+            Mesh.finish(stream)?
+            let decoder = FrameDecoder.new()
+            if recv_frame(stream, mut decoder, WAIT_MS)? != .Some(.Pong { nonce }) { fail malformed("expected a pong") }
+        }
+    }
+}
+
+priv fn use_from_many_tasks() needs { Mesh, std.tasks.Tasks } fails { MeshError } {
+    let addrs = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move addrs)
+    let errors: Vec<MeshError> = []
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<Result<(), MeshError>, std.tasks.NoError>>()
+        defer tasks.drain_with { move t => match t.join_ok() { .Ok(_) => {}, .Err(e) => errors.push(e) } }
+        for _ in 0..4 {
+            tasks.push_linear(fork { serve_pings(addrs, 20) })
+            tasks.push_linear(fork { send_pings(addrs, 20) })
+        }
+    }
+    for e in errors { fail e.clone() }
+}
+
+test "the real mesh refuses bad addresses" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } { refuse_bad_addresses()? }
+}
+
+test "endpoints connect through a relay server" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } {
+        connect_through_relay()?
+        assert Mesh.live_handles() == 0
+    }
+}
+
+test "a connection outlives more streams than it can have at once" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } { reuse_streams()? }
+}
+
+test "tasks share one mesh" {
+    provide { std.sys.Host, crypto.Unaudited, std.tasks.PoolTasks, Mesh.Live } {
+        use_from_many_tasks()?
+        assert Mesh.live_handles() == 0
     }
 }

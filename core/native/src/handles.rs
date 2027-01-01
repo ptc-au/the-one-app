@@ -43,10 +43,6 @@ impl<T> Table<T> {
         self.lock().remove(&key)
     }
 
-    pub fn remove_where(&self, matches: impl Fn(&T) -> bool) -> Vec<(u64, Arc<T>)> {
-        self.lock().extract_if(|_, value| matches(value)).collect()
-    }
-
     pub fn len(&self) -> usize {
         self.lock().len()
     }

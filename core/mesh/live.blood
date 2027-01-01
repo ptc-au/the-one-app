@@ -1,0 +1,359 @@
+namespace core.mesh
+
+// Setting up this device's own signaling takes a few milliseconds.
+priv const START_MS: u64 = 2_000
+
+/// Shares one `Net` between threads. No thread of its own runs it: one of the callers that wait
+/// drives the network for everyone, and the next one takes over when it is done.
+priv struct Driver {
+    net: std.sync.Mutex<Net>,
+    /// One per link, to interrupt the caller that waits on the network with `net` locked.
+    wakers: std.sync.Mutex<Vec<std.sys.Waker>>,
+    /// Whose turn it is to use `net` next. Without it, the interrupted caller could lock `net` again first.
+    turn: std.sync.Semaphore,
+}
+
+priv fn Driver.new() -> Driver {
+    Driver {
+        net: std.sync.Mutex.new(Net.new()),
+        wakers: std.sync.Mutex.new(Vec.new_linear<std.sys.Waker>()),
+        turn: std.sync.Semaphore.new(1),
+    }
+}
+
+priv fn Driver.close(move d: Driver)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let Driver { net, wakers, .. } = move d
+    std.sync.Mutex.into_inner(move net).close()
+    std.sync.Mutex.into_inner(move wakers).drain_with { move w => w.release() }
+}
+
+/// Makes this caller the next to use `net`. Release `turn` after.
+priv fn Driver.take_turn(d: view Driver) {
+    d.turn.acquire(1)
+    d.wakers.with { mut wakers => for i in 0..wakers.len_linear() { wakers[i].wake() } }
+}
+
+/// Runs `body` with the network to itself.
+priv fn Driver.lock<T: ?Discard>(d: view Driver, body: (mut Net) -> T) -> T {
+    d.take_turn()
+    defer d.turn.release(1)
+    d.net.with(body)
+}
+
+/// Lets the next caller interrupt a wait on this link, and interrupts one that began before.
+priv fn Driver.watch_link(d: view Driver, link: u64) {
+    let waker: Option<std.sys.Waker> = d.lock { mut net =>
+        let .Some(i) = net.find_index(link) else { return .None }
+        net.links[i].run { mut ep =>
+            match move p2p_endpoint.me_waker(mut ep) {
+                .Ok(waker) => .Some(move waker),
+                .Err(_) => .None,
+            }
+        }
+    }
+    match move waker {
+        .Some(w) => {
+            w.wake()
+            d.wakers.with { mut wakers => wakers.push_linear(move w) }
+        },
+        .None => {},
+    }
+}
+
+priv fn deadline_after(timeout_ms: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(NS_PER_MS))
+}
+
+/// Starts one look at the network for something a caller waits for. `look_again` ends it.
+priv fn Driver.look(d: view Driver)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    d.take_turn()
+    d.net.with { mut net => if !net.driving && net.step(0) { net.wake_waiting() } }
+}
+
+/// Waits for news and returns true, unless the caller found what it wanted or ran out of time.
+priv fn Driver.look_again(d: view Driver, missing: bool, deadline: u64) -> bool
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let now = std.sys.Clock.now()
+    let next = d.net.with { mut net => net.choose_next(missing && now < deadline) }
+    d.turn.release(1)
+    let left = deadline.saturating_sub(now)
+    match move next {
+        .Leave => return false,
+        .Follow(flag) => {
+            let _ = flag.with { f => f.wait_timeout(left) }
+            release_flag(move flag)
+        },
+        .Drive => d.drive(left / NS_PER_MS + 1),
+    }
+    true
+}
+
+priv fn Driver.drive(d: view Driver, max_ms: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    d.net.with { mut net =>
+        if net.step(max_ms) { net.wake_waiting() }
+        net.driving = false
+    }
+}
+
+priv fn Driver.start(d: view Driver, config: EndpointConfig) -> u64
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { MeshError }
+{
+    let seed = match config.secret_hex {
+        .Some(hex) => parse_key(hex) ?? fail MeshError.Protocol { message: "secret key isn't 64 lowercase hex digits" },
+        .None => p2p_endpoint.me_rand_bytes_32() catch { e => fail endpoint_error(e) },
+    }
+    defer p2p_core.mc_wipe(mut seed)
+    let key = d.lock { mut net =>
+        try {
+            let link = open_home(net.next_key(), config, seed)?
+            net.add_link(move link)
+        }
+    }?
+    d.watch_link(key)
+    if config.relay == .Direct {
+        errdefer d.lock { mut net => net.stop(key) }
+        d.wait_online(key)?
+    }
+    key
+}
+
+priv fn Driver.wait_online(d: view Driver, ep: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(START_MS)
+    loop {
+        d.look()
+        let online = d.net.with { mut net => try { net.is_online(ep)? } }
+        if d.look_again(online is .Ok(false), deadline) { continue }
+        if !online? { fail .Timeout }
+        return
+    }
+}
+
+priv fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_ms: u64) -> u64
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { MeshError }
+{
+    let (peer, peer_key) = parse_addr(addr)?
+    // Held for as long as the link is opened, so two callers can't open the same one.
+    let link = d.lock { mut net =>
+        try {
+            let i = net.link_index(home)?
+            if (net.links[i].run { mut ep => p2p_endpoint.me_public_key(ep) }) == peer_key {
+                fail .Protocol { message: "this is the address of this endpoint" }
+            }
+            let key = match net.find_link(home, peer.relays)? {
+                .Some(key) => key,
+                .None => {
+                    let link = open_dial_link(net.next_key(), mut net.links[i], peer.relays)?
+                    net.add_link(move link)
+                },
+            }
+            let at = net.link_index(key)?
+            net.links[at].dialing = net.links[at].dialing + 1
+            key
+        }
+    }?
+    d.watch_link(link)
+    let dial = Dial { peer: peer_key, alpn: alpn.clone(), conn: .None }
+    defer d.lock { mut net => net.end_dial(link, dial) }
+    let deadline = deadline_after(timeout_ms)
+    loop {
+        d.look()
+        let found = d.net.with { mut net => try { net.dial(link, mut dial)? } }
+        if !d.look_again(found is .Ok(.None), deadline) { return found? ?? fail MeshError.Timeout }
+    }
+}
+
+priv fn Driver.write(d: view Driver, stream: u64, data: [u8], timeout_ms: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(timeout_ms)
+    let sent = 0u64
+    loop {
+        d.look()
+        let more = d.net.with { mut net => try { net.write(stream, data[sent..data.len()])? } }
+        if more is .Ok(n) { sent = sent + n }
+        if d.look_again(more is .Ok(_) && sent < data.len(), deadline) { continue }
+        let _ = more?
+        if sent == data.len() { return }
+        d.lock { mut net => net.reset(stream) }
+        fail .Timeout
+    }
+}
+
+// Blood refuses closures that fail inside a layer, so its methods call these.
+
+priv fn Driver.endpoint_id(d: view Driver, ep: u64) -> str fails { MeshError } {
+    d.lock { mut net => try { net.endpoint_id(ep)? } }?
+}
+
+priv fn Driver.secret_hex(d: view Driver, ep: u64) -> str fails { MeshError } {
+    d.lock { mut net => try { net.secret_hex(ep)? } }?
+}
+
+priv fn Driver.addr(d: view Driver, ep: u64) -> str fails { MeshError } {
+    d.lock { mut net => try { net.addr(ep)? } }?
+}
+
+priv fn Driver.network_change(d: view Driver, ep: u64)
+    needs { crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    d.lock { mut net => try { net.network_change(ep)? } }?
+}
+
+priv fn Driver.peer_id(d: view Driver, conn: u64) -> str fails { MeshError } {
+    d.lock { mut net => try { net.peer_id(conn)? } }?
+}
+
+priv fn Driver.finish(d: view Driver, stream: u64)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { MeshError }
+{
+    d.lock { mut net => try { net.finish(stream)? } }?
+}
+
+priv fn Driver.accept(d: view Driver, ep: u64, timeout_ms: u64) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(timeout_ms)
+    loop {
+        d.look()
+        let found = d.net.with { mut net => try { net.accept(ep)? } }
+        if !d.look_again(found is .Ok(.None), deadline) { return found? ?? fail MeshError.Timeout }
+    }
+}
+
+priv fn Driver.open_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(timeout_ms)
+    loop {
+        d.look()
+        let found = d.net.with { mut net => try { net.open_bi(conn)? } }
+        if !d.look_again(found is .Ok(.None), deadline) { return found? ?? fail MeshError.Timeout }
+    }
+}
+
+priv fn Driver.accept_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(timeout_ms)
+    loop {
+        d.look()
+        let found = d.net.with { mut net => try { net.accept_bi(conn)? } }
+        if !d.look_again(found is .Ok(.None), deadline) { return found? ?? fail MeshError.Timeout }
+    }
+}
+
+priv fn Driver.read(d: view Driver, stream: u64, mut out: [u8], timeout_ms: u64) -> u64
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { MeshError }
+{
+    let deadline = deadline_after(timeout_ms)
+    loop {
+        d.look()
+        let found = d.net.with { mut net => try { net.read(stream, out.len())? } }
+        if !d.look_again(found is .Ok(.None), deadline) { return out.copy_bytes(found? ?? fail MeshError.Timeout) }
+    }
+}
+
+/// The real mesh, over `p2p_endpoint`.
+pub layer Mesh.Live: Mesh
+    needs {
+        crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    let driver: Driver = Driver.new()
+    defer Driver.close(move driver)
+
+    fn start(config: EndpointConfig) -> Endpoint fails { MeshError } {
+        check_config(config)?
+        Endpoint { raw: driver.start(config)? }
+    }
+
+    fn stop(move ep: Endpoint) {
+        let Endpoint { raw } = move ep
+        driver.lock { mut net => net.stop(raw) }
+    }
+
+    fn endpoint_id(ep: Endpoint) -> str fails { MeshError } {
+        driver.endpoint_id(ep.raw)?
+    }
+
+    fn secret_hex(ep: Endpoint) -> str fails { MeshError } {
+        driver.secret_hex(ep.raw)?
+    }
+
+    fn addr(ep: Endpoint) -> str fails { MeshError } {
+        driver.addr(ep.raw)?
+    }
+
+    fn network_change(ep: Endpoint) fails { MeshError } {
+        driver.network_change(ep.raw)?
+    }
+
+    fn connect(ep: Endpoint, addr: str, alpn: str, timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: driver.connect(ep.raw, addr, alpn, timeout_ms)? }
+    }
+
+    fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: driver.accept(ep.raw, timeout_ms)? }
+    }
+
+    fn peer_endpoint_id(conn: Connection) -> str fails { MeshError } {
+        driver.peer_id(conn.raw)?
+    }
+
+    fn close_connection(move conn: Connection) {
+        let Connection { raw } = move conn
+        driver.lock { mut net => net.close_connection(raw) }
+    }
+
+    fn open_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError } {
+        BiStream { raw: driver.open_bi(conn.raw, timeout_ms)? }
+    }
+
+    fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError } {
+        BiStream { raw: driver.accept_bi(conn.raw, timeout_ms)? }
+    }
+
+    fn write(stream: BiStream, data: [u8], timeout_ms: u64) fails { MeshError } {
+        driver.write(stream.raw, data, timeout_ms)?
+    }
+
+    fn finish(stream: BiStream) fails { MeshError } {
+        driver.finish(stream.raw)?
+    }
+
+    fn read(stream: BiStream, mut out: [u8], timeout_ms: u64) -> u64 fails { MeshError } {
+        driver.read(stream.raw, mut out, timeout_ms)?
+    }
+
+    fn close_stream(move stream: BiStream) {
+        let BiStream { raw } = move stream
+        driver.lock { mut net => net.close_stream(raw) }
+    }
+
+    fn live_handles() -> u64 {
+        driver.lock { mut net => net.live_handles() }
+    }
+}

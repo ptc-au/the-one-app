@@ -25,14 +25,6 @@ pub fn handle(call: impl FnOnce() -> Result<u64>) -> u64 {
     })
 }
 
-pub fn status(call: impl FnOnce() -> Result<i32>) -> i32 {
-    guard(call).unwrap_or_else(|e| {
-        let code = e.code as i32;
-        error::set_last(e);
-        code
-    })
-}
-
 pub fn length(call: impl FnOnce() -> Result<u64>) -> i64 {
     guard(|| i64::try_from(call()?).map_err(Error::native)).unwrap_or_else(|e| {
         let code = e.code as i64;
@@ -41,15 +33,12 @@ pub fn length(call: impl FnOnce() -> Result<u64>) -> i64 {
     })
 }
 
-pub fn done(call: impl FnOnce() -> Result<()>) -> i32 {
-    status(|| call().map(|()| 0))
-}
-
 pub fn release(call: impl FnOnce()) {
-    done(|| {
+    guard(|| {
         call();
         Ok(())
-    });
+    })
+    .unwrap_or_else(error::set_last);
 }
 
 /// # Safety
