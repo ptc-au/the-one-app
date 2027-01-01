@@ -45,8 +45,8 @@ priv fn close_desk(move desk: Desk) needs { std.os.Libc } {
 }
 
 @derive(sql.Row)
-priv struct QuickCheckRow {
-    res: str,
+priv struct IntegrityRow {
+    integrity_check: str,
 }
 
 /// Returns true ONLY when a SQLite error message indicates genuine database file corruption,
@@ -60,41 +60,40 @@ pub fn is_sqlite_corruption_error(msg: str) -> bool {
         || lower.contains("sqlite_notadb")
 }
 
-priv fn run_quick_check(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    provide { sql.sqlite.Open(db_path, .{}) } {
-        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
-        rows.get_view(0) is .Some(r) && r.res.lower() != "ok"
+priv fn run_memory_integrity_check(move raw: Vec<u8>) -> bool needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.OpenBytes(move raw, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok"
     }
 }
 
-/// Runs `PRAGMA quick_check(1)` and returns true ONLY when SQLite explicitly reports corruption.
-priv fn quick_check_reports_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    run_quick_check(db_path) catch {
-        e => is_sqlite_corruption_error("$e"),
-    }
-}
-
-/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when the file header is invalid,
-/// the error text explicitly reports corruption, or `PRAGMA quick_check(1)` explicitly reports corruption.
-/// Never treats disk-full / I/O `sql.Error.Internal` on a valid SQLite file as corruption.
-pub fn is_sql_error_corrupt(err: sql.Error, db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if has_invalid_sqlite_header(db_path) { return true }
-    if is_sqlite_corruption_error("$err") { return true }
-    quick_check_reports_corruption(db_path)
-}
-
-/// Checks if a non-empty file lacks the 16-byte SQLite 3 magic header (`"SQLite format 3\0"`).
-priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(db_path) catch {
+/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`).
+/// Because this performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `false` (never corrupt),
+/// while bad headers, truncated files, and damaged mid-file pages reliably return `true`.
+priv fn bytes_report_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let raw = std.sys.Fs.read(db_path) catch {
         std.sys.IoError { .. } => return false,
     }
-    if bytes.len() == 0u64 { return false }
+    if raw.len() == 0u64 { return false }
     let magic = std.bytes.of_str("SQLite format 3\u{0000}")
-    if bytes.len() < magic.len() { return true }
+    if raw.len() < magic.len() { return true }
     for i in 0..magic.len() {
-        if bytes[i] != magic[i] { return true }
+        if raw[i] != magic[i] { return true }
     }
-    false
+    let err = run_memory_integrity_check(move raw) catch {
+        sql.Error.Internal | sql.Error.Decode | sql.Error.Syntax { .. } | sql.Error.Constraint | sql.Error.Usage
+        | sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. }
+        | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.NotFound | sql.Error.Transaction => return true,
+    }
+    err
+}
+
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when in-RAM verification confirms
+/// header/page corruption or the error text explicitly reports corruption.
+/// Never treats disk-full / lock / I/O errors on a healthy SQLite file as corruption.
+pub fn is_sql_error_corrupt(err: sql.Error, db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if bytes_report_corruption(db_path) { return true }
+    is_sqlite_corruption_error("$err")
 }
 
 /// Reads the cache, then does the window's jobs until it closes.
@@ -109,7 +108,7 @@ priv fn run_desk(move desk: Desk)
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             let db_path = "${desk.data}/networks.db"
             let broken: Option<str> = .None
-            let is_corrupt = has_invalid_sqlite_header(db_path)
+            let is_corrupt = bytes_report_corruption(db_path)
             if !is_corrupt {
                 keep_on_disk(desk) catch {
                     std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },

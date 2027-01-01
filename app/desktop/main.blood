@@ -69,8 +69,8 @@ priv fn start(args: Args)
 }
 
 @derive(sql.Row)
-priv struct QuickCheckRow {
-    res: str,
+priv struct IntegrityRow {
+    integrity_check: str,
 }
 
 /// Returns true ONLY when a SQLite error message indicates genuine database file corruption,
@@ -84,53 +84,46 @@ pub fn is_sqlite_corruption_error(msg: str) -> bool {
         || lower.contains("sqlite_notadb")
 }
 
-priv fn run_quick_check(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    provide { sql.sqlite.Open(db_path, .{}) } {
-        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
-        if rows.get_view(0) is .Some(r) && r.res.lower() != "ok" {
-            return .Some("sqlite quick_check malformed: ${r.res}")
+priv fn run_memory_integrity_check(move raw: Vec<u8>) -> Option<str> needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.OpenBytes(move raw, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        if rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok" {
+            return .Some("sqlite integrity_check malformed: ${r.integrity_check}")
         }
         .None
     }
 }
 
-/// Runs `PRAGMA quick_check(1)` and returns `Some(report)` ONLY when SQLite explicitly reports
-/// corruption (not on lock, disk-full, or I/O errors).
-priv fn quick_check_corruption(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    run_quick_check(db_path) catch {
-        e => {
-            let msg = "$e"
-            if is_sqlite_corruption_error(msg) { .Some(msg) } else { .None }
-        },
+/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`).
+/// Because this performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `.None` (never corrupt),
+/// while bad headers, truncated files, and damaged mid-file pages reliably return `.Some(reason)`.
+priv fn check_bytes_corruption(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let raw = std.sys.Fs.read(db_path) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if raw.len() == 0u64 { return .None }
+    let magic = std.bytes.of_str("SQLite format 3\u{0000}")
+    if raw.len() < magic.len() { return .Some("file is not a database") }
+    for i in 0..magic.len() {
+        if raw[i] != magic[i] { return .Some("file is not a database") }
+    }
+    run_memory_integrity_check(move raw) catch {
+        e => .Some("sqlite integrity_check failed in memory: $e"),
     }
 }
 
-/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when the file header is invalid,
-/// the error text explicitly reports corruption, or `PRAGMA quick_check(1)` explicitly reports corruption.
-/// Never treats disk-full / I/O `sql.Error.Internal` on a valid SQLite file as corruption.
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when in-RAM verification confirms
+/// header/page corruption or the error text explicitly reports corruption.
+/// Never treats disk-full / lock / I/O errors on a healthy SQLite file as corruption.
 pub fn classify_sql_error_as_corrupt(err: sql.Error, db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if has_invalid_sqlite_header(db_path) {
-        return .Some("file is not a database")
+    if check_bytes_corruption(db_path) is .Some(why) {
+        return .Some(why)
     }
     let msg = "$err"
     if is_sqlite_corruption_error(msg) {
         return .Some(msg)
     }
-    quick_check_corruption(db_path)
-}
-
-/// Checks if a non-empty file lacks the 16-byte SQLite 3 magic header (`"SQLite format 3\0"`).
-priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(db_path) catch {
-        std.sys.IoError { .. } => return false,
-    }
-    if bytes.len() == 0u64 { return false }
-    let magic = std.bytes.of_str("SQLite format 3\u{0000}")
-    if bytes.len() < magic.len() { return true }
-    for i in 0..magic.len() {
-        if bytes[i] != magic[i] { return true }
-    }
-    false
+    .None
 }
 
 /// Checks if `db_path` opens and migrates cleanly; ONLY on genuine SQLite corruption renames it
@@ -140,14 +133,11 @@ pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, 
         std.sys.IoError { .. } => false,
     }
     if !present { return }
-    let corrupt_why: Option<str> = if has_invalid_sqlite_header(db_path) {
-        .Some("file is not a database")
+    let corrupt_why: Option<str> = if check_bytes_corruption(db_path) is .Some(why) {
+        .Some(why)
     } else {
         let found: Option<str> = .None
         probe_cache_db(db_path) catch {
-            BadStart { why } => {
-                if is_sqlite_corruption_error(why) { found = .Some(why) }
-            },
             core.client.CacheError.Sql(e) => {
                 found = classify_sql_error_as_corrupt(e, db_path)
             },
@@ -187,12 +177,8 @@ priv fn remove_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { BadStart, sql.Error, core.client.CacheError } {
+priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, core.client.CacheError } {
     provide { sql.sqlite.Open(db_path, .{}) } {
-        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
-        if rows.get_view(0) is .Some(r) && r.res.lower() != "ok" {
-            fail BadStart { why: "sqlite quick_check malformed: ${r.res}" }
-        }
         core.client.migrate_cache()?
         let _ = core.client.load_networks()?
     }

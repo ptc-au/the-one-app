@@ -492,5 +492,27 @@ test "P1-5: disk-full sql.Error.Internal on a valid SQLite DB never renames netw
             if e.name.starts_with("networks.db.corrupt.") { saw_backup = true }
         }
         assert saw_backup
+
+        // Mid-file page corruption (valid 16-byte header, damaged pages at 4096+) MUST also be caught and rebuilt!
+        let page_dir = "$dir/midpage"
+        std.sys.Fs.make_dir_all(page_dir)?
+        let page_db = "$page_dir/networks.db"
+        provide { sql.sqlite.Open(page_db, .{}) } {
+            core.client.migrate_cache()?
+        }
+        let raw = std.sys.Fs.read(page_db)?
+        assert raw.len() >= 8192u64
+        let damaged: Vec<u8> = []
+        for i in 0u64..raw.len() {
+            damaged.push(if i >= 4096u64 { 0xFFu8 } else { raw[i] })
+        }
+        std.sys.Fs.write(page_db, damaged)?
+        ensure_healthy_cache_db(page_db)
+        assert !std.sys.Fs.exists(page_db)?
+        let saw_page_backup = false
+        for e in std.sys.Fs.list(page_dir)? {
+            if e.name.starts_with("networks.db.corrupt.") { saw_page_backup = true }
+        }
+        assert saw_page_backup
     }
 }

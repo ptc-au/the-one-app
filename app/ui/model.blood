@@ -1147,6 +1147,7 @@ priv fn App.open_split(mut app: App, page: core.client.ActiveView) {
     if page is .Tool { network, workspace, tool, .. } {
         app.ensure_tool_loaded(network, workspace, tool)
     }
+    app.sync_thing_editor()
     app.resize_open_terminals()
 }
 
@@ -1163,6 +1164,7 @@ fn App.close_split(mut app: App) {
     if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
         app.close_terminal_if_unused(network, workspace)
     }
+    app.sync_thing_editor()
     app.resize_open_terminals()
 }
 

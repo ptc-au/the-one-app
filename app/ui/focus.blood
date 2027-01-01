@@ -182,15 +182,24 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
     if app.form is .Some(form) { return form.name.clone() }
     if app.state.view == .Settings && app.settings.section == .Shortcuts { return app.settings.shortcuts_query.clone() }
     if app.thing_editor is .Some(ed) && !ed.confirm_archive {
-        let target = app.thing_field_for_id(focused, base) ?? default_thing_field(ed.kind)
-        return match target {
-            .Name => ed.name.clone(),
-            .Body => ed.body.clone(),
-            .McpUrl => ed.mcp_url.clone(),
-            .McpCommand => ed.mcp_command.clone(),
-            .McpArgs => ed.mcp_args.clone(),
-            .McpHeaders => ed.mcp_headers.clone(),
-            .RawJson => ed.raw_json.clone(),
+        let target: Option<ThingField> = match app.thing_field_for_id(focused, base) {
+            .Some(f) => .Some(f),
+            .None => if focused.is_none() && app.split.is_none() && app.state.view is .Thing { .. } {
+                .Some(default_thing_field(ed.kind))
+            } else {
+                .None
+            },
+        }
+        if target is .Some(t) {
+            return match t {
+                .Name => ed.name.clone(),
+                .Body => ed.body.clone(),
+                .McpUrl => ed.mcp_url.clone(),
+                .McpCommand => ed.mcp_command.clone(),
+                .McpArgs => ed.mcp_args.clone(),
+                .McpHeaders => ed.mcp_headers.clone(),
+                .RawJson => ed.raw_json.clone(),
+            }
         }
     }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { return app.join.text.clone() }
@@ -203,25 +212,35 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
     if app.form.is_some() { app.update(.NewName(text.clone())); return }
     if app.state.view == .Settings && app.settings.section == .Shortcuts { app.update(.SettingsShortcutsQuery(text.clone())); return }
     if app.thing_editor is .Some(ed) && !ed.confirm_archive {
-        let target = app.thing_field_for_id(focused, base) ?? default_thing_field(ed.kind)
-        let msg: Msg = match target {
-            .Name => .ThingName(text.clone()),
-            .Body => .ThingBody(text.clone()),
-            .McpUrl => .ThingMcpUrl(text.clone()),
-            .McpCommand => .ThingMcpCommand(text.clone()),
-            .McpArgs => .ThingMcpArgs(text.clone()),
-            .McpHeaders => .ThingMcpHeaders(text.clone()),
-            .RawJson => .ThingRawJson(text.clone()),
+        let target: Option<ThingField> = match app.thing_field_for_id(focused, base) {
+            .Some(f) => .Some(f),
+            .None => if focused.is_none() && app.split.is_none() && app.state.view is .Thing { .. } {
+                .Some(default_thing_field(ed.kind))
+            } else {
+                .None
+            },
         }
-        app.update(msg)
-        return
+        if target is .Some(t) {
+            let msg: Msg = match t {
+                .Name => .ThingName(text.clone()),
+                .Body => .ThingBody(text.clone()),
+                .McpUrl => .ThingMcpUrl(text.clone()),
+                .McpCommand => .ThingMcpCommand(text.clone()),
+                .McpArgs => .ThingMcpArgs(text.clone()),
+                .McpHeaders => .ThingMcpHeaders(text.clone()),
+                .RawJson => .ThingRawJson(text.clone()),
+            }
+            app.update(msg)
+            return
+        }
     }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { app.update(.JoinText(text.clone())); return }
     app.update(.Draft(text.clone()))
 }
 
 /// What the keyboard's Done key does in that field. Says whether it does anything.
-pub fn App.submit_field(mut app: App) -> bool {
+pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> bool {
+    if app.thing_field_for_id(focused, base).is_some() { return false }
     let msg: Msg = if app.state.share_open { return false }
         else if app.search.is_some() { .SearchGo }
         else if app.form.is_some() { .Create }

@@ -506,3 +506,36 @@ test "P1-4: Android phone Share sheet input stays strictly inside 0..visible_h w
         }
     }
 }
+
+test "Wave 5: tablet split chat composer never writes into Thing body, Done in Thing Name never sends chat, and close_split clears thing_editor" {
+    let model = app.ui.sample_app(.Dark, .Desktop)?
+    model.win_w = 960.0
+    model.win_h = 700.0
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let thread_id = core.domain.ThreadId.new("s1")
+    let roadmap_id = core.domain.ThingId.new("roadmap")
+    model.update(.Show(.Thread { network: acme.clone(), id: thread_id.clone() }))
+    model.update(.OpenSplit(.Thing { network: acme.clone(), id: roadmap_id.clone() }))
+    model.update(.ThingEdit { network: acme.clone(), id: roadmap_id.clone() })
+    let base = ui.Id.root().child("android-ime-pad")
+    let name_id = model.thing_field_id(.Name, base)
+    let chat_id = base.child("root").child("window").child("body").child("page").child("panes").child("main").child("thread").child("bottom").child("column").child("composer").child("prompt-${model.state.view}")
+    let orig_body = match model.thing_editor { .Some(ed) => ed.body.clone(), .None => "" }
+    assert !orig_body.is_empty()
+
+    // Typing with chat composer focused edits chat draft ONLY (never Roadmap body!).
+    assert active_model_text(model, chat_id, base) == ""
+    apply_editor_text(mut model, "Half typed message", chat_id, base)
+    assert model.draft() == "Half typed message"
+    assert match model.thing_editor { .Some(ed) => ed.body == orig_body, .None => false }
+
+    // Pressing Done while focused on Thing Name must NOT send the chat draft!
+    let _ = model.take_effects()
+    assert !apply_editor_submit(mut model, name_id, base)
+    assert model.draft() == "Half typed message"
+    assert model.take_effects().is_empty()
+
+    // Closing the split clears thing_editor cleanly.
+    model.update(.CloseSplit)
+    assert model.thing_editor.is_none()
+}

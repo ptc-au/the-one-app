@@ -47,7 +47,9 @@ priv fn apply_editor_text(mut model: app.ui.App, text: str, focused: ui.Id = ui.
 
 /// Handles Android IME submit (keyboard ✓ / Enter) directly for the active editable field.
 /// Returns `true` when handled directly by the model.
-priv fn apply_editor_submit(mut model: app.ui.App) -> bool { model.submit_field() }
+priv fn apply_editor_submit(mut model: app.ui.App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> bool {
+    model.submit_field(focused, base)
+}
 
 /// Builds a `ui.FieldChange` that replaces the entire previous field value (`old_len` UTF-8 bytes) with `next_value`.
 priv fn replace_field_change(old_len: u64, next_value: str, now_ns: u64) -> ui.FieldChange {

@@ -466,7 +466,9 @@ priv fn apply_android_edges(mut host: AndroidHost, text: [u8]) -> bool {
 }
 
 priv fn apply_android_submit(mut host: AndroidHost, now_ns: u64) {
-    if apply_editor_submit(mut host.state.app) {
+    let focused = host.surface.inner.window.focused()
+    let base = android_base_id(host.state)
+    if apply_editor_submit(mut host.state.app, focused, base) {
         host.surface.inner.window.invalidate()
     } else {
         let enter = ui.engine.HostEvent {

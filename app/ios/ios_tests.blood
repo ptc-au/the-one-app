@@ -340,5 +340,16 @@ test "P1-5: iOS cache classifier never treats sql.Error.Internal on a valid SQLi
         let bad = "$dir/bad.db"
         std.sys.Fs.write(bad, std.bytes.of_str("not-a-valid-sqlite-header"))?
         assert is_sql_error_corrupt(.Internal, bad)
+
+        // Mid-file page corruption (valid 16-byte header, damaged pages at 4096+) IS classified as corruption.
+        let raw = std.sys.Fs.read(db)?
+        assert raw.len() >= 8192u64
+        let damaged: Vec<u8> = []
+        for i in 0u64..raw.len() {
+            damaged.push(if i >= 4096u64 { 0xFFu8 } else { raw[i] })
+        }
+        let page_bad = "$dir/page-bad.db"
+        std.sys.Fs.write(page_bad, damaged)?
+        assert is_sql_error_corrupt(.Internal, page_bad)
     }
 }
