@@ -104,6 +104,7 @@ pub fn encode_claude_mcp_config(
     thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
     token: str = "",
+    agent_thing_id: Option<str> = .None,
 ) -> str {
     let hdrs: Map<str, str> = Map.new()
     if thread_id is .Some(tid) && tid.len() > 0 {
@@ -112,6 +113,7 @@ pub fn encode_claude_mcp_config(
     if actor_id is .Some(aid) && aid.len() > 0 {
         hdrs.insert("X-Actor-Id", aid.clone())
     }
+    if agent_thing_id is .Some(agent) { hdrs.insert("X-Agent-Thing-Id", agent.clone()) }
     if !token.is_empty() { hdrs.insert("Authorization", "Bearer $token") }
     let headers_opt: Option<Map<str, str>> = if hdrs.len() > 0 { .Some(move hdrs) } else { .None }
     let servers: Map<str, ClaudeMcpServerEntry> = Map.new()
@@ -180,7 +182,7 @@ priv fn write_claude_mcp_config(config: AcpThreadConfig) -> Option<str>
     let base = if tmp_dir.len() > 0 { tmp_dir } else { "/tmp" }
     let (pid, seq) = std.sys.Fs.temp_seed("one-claude-mcp")
     let path = "$base/one-claude-mcp-$pid-$seq.json"
-    let body = encode_claude_mcp_config(url, config.thread_id, config.actor_id, config.mcp_token)
+    let body = encode_claude_mcp_config(url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id)
     let fd = std.sys.Fs.open_mode_os(
         std.path.OsPath.from_str(path),
         std.sys.OpenHow.CreateNew,

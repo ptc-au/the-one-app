@@ -13,6 +13,8 @@ pub struct AcpThreadConfig {
     pub mcp_token: str = "",
     pub thread_id: Option<str>,
     pub actor_id: Option<str> = .None,
+    /// The AI Agent whose turn this is. The MCP server posts in channels only as that agent.
+    pub agent_thing_id: Option<str> = .None,
     pub model: Option<str> = .None,
     pub extra_env: Vec<(str, str)>,
     pub resume_driver_id: Option<str> = .None,
@@ -255,11 +257,12 @@ pub fn encode_session_new(
     thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
     token: str = "",
+    agent_thing_id: Option<str> = .None,
 ) -> str fails { HarnessError } {
     let req = jsonrpc.Request.with_params(
         id.clone(),
         "session/new",
-        AcpSessionNewParams { cwd: cwd.clone(), mcp_servers: acp_mcp_servers(mcp_url, thread_id, actor_id, token) },
+        AcpSessionNewParams { cwd: cwd.clone(), mcp_servers: acp_mcp_servers(mcp_url, thread_id, actor_id, token, agent_thing_id) },
     ) catch {
         e => fail HarnessError.Protocol("encode session/new: $e"),
     }
@@ -277,6 +280,7 @@ pub fn encode_session_load(
     thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
     token: str = "",
+    agent_thing_id: Option<str> = .None,
 ) -> str fails { HarnessError } {
     let req = jsonrpc.Request.with_params(
         id.clone(),
@@ -284,7 +288,7 @@ pub fn encode_session_load(
         AcpSessionLoadParams {
             session_id: acp_session_id.clone(),
             cwd: cwd.clone(),
-            mcp_servers: acp_mcp_servers(mcp_url, thread_id, actor_id, token),
+            mcp_servers: acp_mcp_servers(mcp_url, thread_id, actor_id, token, agent_thing_id),
         },
     ) catch {
         e => fail HarnessError.Protocol("encode session/load: $e"),
@@ -294,7 +298,13 @@ pub fn encode_session_load(
     }
 }
 
-priv fn acp_mcp_servers(mcp_url: Option<str>, thread_id: Option<str>, actor_id: Option<str>, token: str) -> Vec<AcpMcpServer> {
+priv fn acp_mcp_servers(
+    mcp_url: Option<str>,
+    thread_id: Option<str>,
+    actor_id: Option<str>,
+    token: str,
+    agent_thing_id: Option<str>,
+) -> Vec<AcpMcpServer> {
     let servers: Vec<AcpMcpServer> = []
     if mcp_url is .Some(url) {
         let headers: Vec<AcpHttpHeader> = []
@@ -303,6 +313,9 @@ priv fn acp_mcp_servers(mcp_url: Option<str>, thread_id: Option<str>, actor_id: 
         }
         if actor_id is .Some(aid) {
             headers.push(AcpHttpHeader { name: "X-Actor-Id", value: aid.clone() })
+        }
+        if agent_thing_id is .Some(agent) {
+            headers.push(AcpHttpHeader { name: "X-Agent-Thing-Id", value: agent.clone() })
         }
         if !token.is_empty() { headers.push(AcpHttpHeader { name: "Authorization", value: "Bearer $token" }) }
         servers.push(AcpMcpServer {
@@ -929,7 +942,10 @@ priv fn open_session(
         let load_id = jsonrpc.Id.int(next_id)
         next_id = next_id + 1i64
         write_reply(
-            mut child, encode_session_load(load_id, sid, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token)?,
+            mut child,
+            encode_session_load(
+                load_id, sid, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id,
+            )?,
             mut pending, mut stderr_buf, cancel, should_cancel,
         )?
         let reply = wait_for_response(
@@ -952,7 +968,10 @@ priv fn open_session(
     let new_id = jsonrpc.Id.int(next_id)
     next_id = next_id + 1i64
     write_reply(
-        mut child, encode_session_new(new_id, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token)?,
+        mut child,
+        encode_session_new(
+            new_id, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id,
+        )?,
         mut pending, mut stderr_buf, cancel, should_cancel,
     )?
     let reply = wait_for_response(

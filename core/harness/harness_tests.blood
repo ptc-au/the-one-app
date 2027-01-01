@@ -102,6 +102,7 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
         .Some("s-1"),
         .Some("p-alice"),
         "secret",
+        .Some("campus"),
     )?
     let new_val = std.json.Value.parse(new_raw)?
     let new_params = obj_get(new_val, "params") ?? std.json.Value.Null
@@ -109,8 +110,9 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
     assert servers.len() == 1
     assert obj_str(servers[0], "type") == .Some("http")
     assert obj_str(servers[0], "name") == .Some("the-one-app")
-    assert obj_get(servers[0], "headers") is .Some(std.json.Value.List { items }) && items.len() == 3
-        && obj_str(items[2], "name") == .Some("Authorization") && obj_str(items[2], "value") == .Some("Bearer secret")
+    assert obj_get(servers[0], "headers") is .Some(std.json.Value.List { items }) && items.len() == 4
+        && obj_str(items[2], "name") == .Some("X-Agent-Thing-Id") && obj_str(items[2], "value") == .Some("campus")
+        && obj_str(items[3], "name") == .Some("Authorization") && obj_str(items[3], "value") == .Some("Bearer secret")
 
     let prompt_raw = encode_session_prompt(jsonrpc.Id.int(3i64), "ses_abc", "hello")?
     let prompt_val = std.json.Value.parse(prompt_raw)?
@@ -645,7 +647,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
 
 test "Claude stream-json driver: control_request allow/deny, permission_denials, 0600 MCP config, resume, auth error dedupe, SIGTERM cancel" {
     // Unit-check MCP config encoding.
-    let cfg_json = encode_claude_mcp_config("http://127.0.0.1:8080/mcp", .Some("s-1"), .Some("p-ada"), "secret")
+    let cfg_json = encode_claude_mcp_config("http://127.0.0.1:8080/mcp", .Some("s-1"), .Some("p-ada"), "secret", .Some("campus"))
     let cfg_val = std.json.Value.parse(cfg_json)?
     let servers = obj_get(cfg_val, "mcpServers") ?? std.json.Value.Null
     let one_srv = obj_get(servers, "the-one-app") ?? std.json.Value.Null
@@ -654,6 +656,7 @@ test "Claude stream-json driver: control_request allow/deny, permission_denials,
     let hdrs = obj_get(one_srv, "headers") ?? std.json.Value.Null
     assert obj_str(hdrs, "X-Thread-Id") == .Some("s-1")
     assert obj_str(hdrs, "X-Actor-Id") == .Some("p-ada")
+    assert obj_str(hdrs, "X-Agent-Thing-Id") == .Some("campus")
     assert obj_str(hdrs, "Authorization") == .Some("Bearer secret")
 
     provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
@@ -946,7 +949,7 @@ for i, a in enumerate(args):
 
 if mode == "normal":
     assert 'mcp_servers.the-one-app.url="http://127.0.0.1:9999/mcp"' in args, f"missing mcp url: {args}"
-    assert 'mcp_servers.the-one-app.http_headers={"X-Thread-Id"="s-2","X-Actor-Id"="p-ada"}' in args, f"missing mcp headers: {args}"
+    assert 'mcp_servers.the-one-app.http_headers={"X-Thread-Id"="s-2","X-Actor-Id"="p-ada","X-Agent-Thing-Id"="campus"}' in args, f"missing mcp headers: {args}"
     assert 'mcp_servers.the-one-app.bearer_token_env_var="ONE_MCP_TOKEN"' in args, f"missing mcp token: {args}"
     assert os.environ["ONE_MCP_TOKEN"] == "secret" and not any("secret" in a for a in args), "the token belongs in the environment"
     print(json.dumps({"type": "thread.started", "thread_id": "01a2d055-9834-7a70-abb3-02798e05a9b9"}), flush=True)
@@ -1006,6 +1009,7 @@ elif mode == "crash":
                 mcp_token: "secret",
                 thread_id: .Some("s-2"),
                 actor_id: .Some("p-ada"),
+                agent_thing_id: .Some("campus"),
                 model: .Some("gpt-5.4"),
                 extra_env: [("MOCK_CODEX_MODE", "normal")],
             },

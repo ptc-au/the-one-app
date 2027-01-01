@@ -467,3 +467,33 @@ test "channels follow the roles of their workspace" {
         assert call("ed", "channel_post", post_in("general", "m-3", "")) is .Err(why) && why.contains("archived")
     }
 }
+
+test "an AI Agent's connection posts as that agent and nobody else" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        assert call("ed", "channel_create", "{\"id\":\"general\",\"workspace_id\":\"office\",\"name\":\"general\"}") is .Ok(_)
+        for id in ["helper", "other"] {
+            let _ = core.store.apply(.CreateThing {
+                id: core.domain.ThingId.new(id), workspace_id: core.domain.WorkspaceId.new("office"), kind: "agent", name: id.clone(),
+                payload_json: "{}", override_of: .None, disabled: false,
+            })?
+        }
+        let as_helper = McpContext { actor_id: .Some("pat"), agent_thing_id: .Some("helper") }
+        assert dispatch_tool("channel_post", post_in("general", "m-1", ""), as_helper).status == .Ok
+        assert dispatch_tool("channel_post", post_in("general", "m-2", ",\"agent_thing_id\":\"helper\""), as_helper).status == .Ok
+        for named in ["other", "", "pat"] {
+            let refused = dispatch_tool("channel_post", post_in("general", "m-3", ",\"agent_thing_id\":\"$named\""), as_helper)
+            assert "$refused".contains("posts as the AI Agent helper")
+        }
+        // A connection that names an agent badly doesn't fall back to posting as the person.
+        for bad in ["", "no\0ne", "none"] {
+            let ctx = McpContext { actor_id: .Some("pat"), agent_thing_id: .Some(bad.clone()) }
+            assert dispatch_tool("channel_post", post_in("general", "m-3", ""), ctx).status != .Ok
+        }
+        let posted = core.store.channel_messages_page(core.domain.ChannelId.new("general"), .None, 0, 10, 1_000_000)?.messages
+        assert posted.len() == 2
+        for message in posted {
+            assert message.agent_thing_id == .Some(core.domain.ThingId.new("helper")) && message.author_id == .Some(core.domain.PersonId.new("pat"))
+        }
+    }
+}

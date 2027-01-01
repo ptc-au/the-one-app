@@ -56,6 +56,7 @@ test "a mention starts the agent with its own settings, and nothing else does" {
     let .Some(turn) = only_start(w.post("m-1", "", "@Campus check receipts")?) else { assert false }
     assert turn.harness == .Some("codex") && turn.model == .Some("big") && turn.actor_id == .Some(ada()) && turn.text == "@Campus check receipts"
     let .Some(mention) = turn.mention else { assert false }
+    assert mention.agent_id == core.domain.ThingId.new("campus")
     assert mention.channel_id == general() && mention.root_id == said_id("m-1") && mention.asked_by == "Ada"
     for words in ["Check receipts.", "You are Campus", "#general", "workspace Den", "All of us", "agent_thing_id to campus"] { assert mention.briefing.contains(words) }
     assert mention.briefing.starts_with("Check receipts.")

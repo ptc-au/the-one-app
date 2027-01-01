@@ -87,7 +87,7 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ChannelMessageNotFound { id } => "Message ${id.as_str()} doesn't exist in this channel",
         .ChannelMessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .ReplyToReply { id } => "Message ${id.as_str()} is a reply, and a reply can't have a thread of its own",
-        .AgentNotAccessible { id, workspace_id } => "AI Agent ${id.as_str()} isn't in workspace ${workspace_id.as_str()}",
+        .AgentNotAccessible { id, workspace_id } => "AI Agent ${id.as_str()} isn't available in workspace ${workspace_id.as_str()}",
     }
 }
 

@@ -438,8 +438,8 @@ priv fn mention_agent(mut net: core.client.JoinedNetwork, mut link: core.client.
     let reply = core.client.channel_thread_replies(net, general, root)[0].clone()
     assert reply.agent_thing_id == .Some(campus) && reply.author_id.is_none()
     assert reply.parts.len() == 3 && reply.parts[1] is .ToolCall { call_id: "t1", name: "read", status: "completed", .. }
-    // It acts as the person who asked, and has no AI thread.
-    assert reply.content == "Checking.\n\nNone missing. big ${net.base_url}/mcp Bearer $TOKEN bo"
+    // It acts as itself for the person who asked, and has no AI thread.
+    assert reply.content == "Checking.\n\nNone missing. big ${net.base_url}/mcp Bearer $TOKEN bo campus"
     assert core.client.channel_top_messages(net, general)[0].reply_count == 1
 
     post_in_general(mut net, "c-2", .Some(root.clone()), "@Campus are you sure?")?

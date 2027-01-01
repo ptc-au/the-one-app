@@ -8,6 +8,7 @@ priv const MAX_HISTORY_BYTES: u64 = 65_536
 /// Where an AI Agent was mentioned, and what it is told besides the thread.
 @derive(Eq, Show)
 pub struct Mention {
+    pub agent_id: core.domain.ThingId,
     pub channel_id: core.domain.ChannelId,
     /// The first message of the thread that the answer goes in.
     pub root_id: core.domain.ChannelMessageId,
@@ -30,7 +31,6 @@ priv struct ChannelWords {
 
 /// An AI Agent that answers a mention, or waits until it has answered the one before in the same thread.
 priv struct MentionWork {
-    agent_id: core.domain.ThingId,
     handle: str,
     workspace_id: core.domain.WorkspaceId,
     place: Mention,
@@ -116,6 +116,7 @@ priv fn mention_work(
     }
     let asked_by = match said.author_id { .Some(id) => names.get_cloned(id.as_str()) ?? id.as_str().to_owned(), .None => "Someone" }
     let place = Mention {
+        agent_id: agent.id.clone(),
         channel_id: channel.id.clone(),
         root_id: said.root_id.clone(),
         message_id: said.id.clone(),
@@ -127,7 +128,6 @@ priv fn mention_work(
     let digest = std.crypto.sha256(std.bytes.of_str("${said.id.as_str()}\n${agent.id.as_str()}"))
     let id = "mention-${std.enc.hex_32(digest)}"
     MentionWork {
-        agent_id: agent.id.clone(),
         handle: config.handle.clone(),
         workspace_id: channel.workspace_id.clone(),
         place: place.clone(),
@@ -215,7 +215,7 @@ priv fn start_mentions(mut c: Coordinator, mut out: Vec<Action>) {
         if c.mentions[i].started { continue }
         let busy = false
         for at in 0..i {
-            if c.mentions[at].agent_id == c.mentions[i].agent_id && c.mentions[at].place.root_id == c.mentions[i].place.root_id { busy = true }
+            if c.mentions[at].place.agent_id == c.mentions[i].place.agent_id && c.mentions[at].place.root_id == c.mentions[i].place.root_id { busy = true }
         }
         if busy { continue }
         c.mentions[i].started = true
@@ -329,7 +329,7 @@ priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
         channel_id: w.place.channel_id.clone(),
         parent_id: .Some(w.place.root_id.clone()),
         author_id: .None,
-        agent_thing_id: .Some(w.agent_id.clone()),
+        agent_thing_id: .Some(w.place.agent_id.clone()),
         content: std.text.join(texts, "\n\n"),
         parts,
     }))
@@ -341,7 +341,7 @@ priv fn is_wanted(c: Coordinator, snapshot: core.domain.Snapshot, w: MentionWork
     if channel.archived { return false }
     if core.domain.require_device_access(snapshot, c.device_id, w.turn.actor_id, channel.workspace_id) is .Err(_) { return false }
     for thing in core.domain.effective_things(snapshot, channel.workspace_id) {
-        if thing.id == w.agent_id { return true }
+        if thing.id == w.place.agent_id { return true }
     }
     false
 }

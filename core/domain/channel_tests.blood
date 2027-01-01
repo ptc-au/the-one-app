@@ -92,6 +92,34 @@ test "a message needs a writer, words, and a parent that isn't a reply" {
     assert refusal(decide_with_message_context(snap, post("m", .None, .Some(bo()), .None, "Hi"), .Some(taken))) is .Some(.ChannelMessageAlreadyExists { .. })
 }
 
+test "an agent that is off in the channel's workspace can't post there" {
+    let helper = ThingId.new("helper")
+    let refused: Option<DomainError> = .Some(.AgentNotAccessible { id: helper.clone(), workspace_id: WorkspaceId.new("room") })
+    let as_helper = post("m", .None, .None, .Some("helper"), "Hi")
+    let base = channel_world()?
+    decide_and_apply(mut base, agent_in("team", "helper", "Helper"))?
+    assert refusal(decide_with_message_context(base, as_helper, place(.Missing))).is_none()
+
+    let off = base.clone()
+    decide_and_apply(mut off, .UpdateThing { id: helper.clone(), name: "Helper", payload_json: "{}", disabled: .Some(true) })?
+    assert refusal(decide_with_message_context(off, as_helper, place(.Missing))) == refused
+
+    // Off in the room only, where the agent comes from the workspace above.
+    let hide = Command.CreateThing {
+        id: ThingId.new("no-helper"), workspace_id: WorkspaceId.new("room"), kind: AGENT_KIND, name: "Helper", payload_json: "{}",
+        override_of: .Some(helper.clone()), disabled: true,
+    }
+    let hidden = base.clone()
+    decide_and_apply(mut hidden, hide)?
+    assert refusal(decide_with_message_context(hidden, as_helper, place(.Missing))) == refused
+    let team_channel = ChannelId.new("team-talk")
+    decide_and_apply(mut hidden, .CreateChannel { id: team_channel.clone(), workspace_id: WorkspaceId.new("team"), name: "talk", topic: "", private: false })?
+    let above = Command.PostChannelMessage {
+        id: message_id("m"), channel_id: team_channel, parent_id: .None, author_id: .None, agent_thing_id: .Some(helper), content: "Hi", parts: [],
+    }
+    assert refusal(decide_with_message_context(hidden, above, place(.Missing))).is_none()
+}
+
 test "toggling says what it did, and a reaction without people goes away" {
     let snap = channel_world()?
     let toggle = Command.ToggleReaction { channel_id: general(), message_id: message_id("m"), emoji: "👍", person_id: bo() }

@@ -47,7 +47,7 @@ priv fn require_short_text(value: str, field: str, max_bytes: u64) -> Result<(),
 }
 
 /// Postgres can't store a NUL byte.
-priv fn require_no_nul(value: str, field: str) -> Result<(), DomainError> {
+pub fn require_no_nul(value: str, field: str) -> Result<(), DomainError> {
     if value.contains("\0") { return .Err(DomainError.InvalidPayload { reason: "$field contains a NUL byte" }) }
     .Ok(())
 }
@@ -103,7 +103,9 @@ priv fn require_open_channel(snap: Snapshot, id: ChannelId) -> Result<Channel, D
 priv fn require_agent(snap: Snapshot, id: ThingId, ws_id: WorkspaceId) -> Result<(), DomainError> {
     let .Some(thing) = snap.things.get_view(id) else { return .Err(DomainError.ThingNotFound { id: id.clone() }) }
     if thing.archived { return .Err(DomainError.ThingArchived { id: id.clone() }) }
-    if thing.kind != AGENT_KIND || !workspace_ancestors(snap, ws_id).contains(thing.workspace_id) {
+    // Leaves out an agent that is off, or that the workspace has an override of.
+    let usable = effective_things(snap, ws_id).find_index { t => t.id == id }.is_some()
+    if thing.kind != AGENT_KIND || !usable {
         return .Err(DomainError.AgentNotAccessible { id: id.clone(), workspace_id: ws_id.clone() })
     }
     .Ok(())

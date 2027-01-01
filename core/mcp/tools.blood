@@ -4,6 +4,8 @@ namespace core.mcp
 pub struct McpContext {
     pub thread_id: Option<str> = .None,
     pub actor_id: Option<str> = .None,
+    /// The AI Agent on the other end, which can post in channels only as itself.
+    pub agent_thing_id: Option<str> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -271,6 +273,14 @@ priv fn acting(ctx: McpContext) -> core.domain.PersonId fails { Refused } {
     let id = ctx.actor_id ?? ""
     if id.is_empty() { fail Refused { why: "This needs to know who is asking, so the connection has to send X-Actor-Id" } }
     core.domain.PersonId.new(id)
+}
+
+/// The AI Agent that a message is from. A connection that belongs to one never posts as a person or as another agent.
+priv fn posting_agent(ctx: McpContext, named: Option<str>) -> Option<core.domain.ThingId> fails { Refused } {
+    if ctx.agent_thing_id is .Some(bound) && named is .Some(other) && other != bound {
+        fail Refused { why: "This connection posts as the AI Agent $bound, and can't post as $other" }
+    }
+    match resolve_opt(ctx.agent_thing_id, named) { .Some(id) => .Some(core.domain.ThingId.new(id)), .None => .None }
 }
 
 /// Whoever can't read something is told that it doesn't exist.
@@ -660,10 +670,7 @@ pub fn dispatch_tool(
             .Some(id) => .Some(core.domain.ChannelMessageId.new(id)),
             .None => .None,
         }
-        let agent: Option<core.domain.ThingId> = match args.agent_thing_id {
-            .Some(id) => .Some(core.domain.ThingId.new(id)),
-            .None => .None,
-        }
+        let agent = posting_agent(ctx, args.agent_thing_id) catch { e => return mcp.Tool.Result.error(e.why) }
         if agent is .Some(id) { require_thing(snap, actor, id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) } }
         let res = core.store.apply(core.domain.Command.PostChannelMessage {
             id: core.domain.ChannelMessageId.new(args.message_id),

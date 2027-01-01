@@ -284,6 +284,31 @@ priv fn use_channel_route(base: str, ws: core.domain.WorkspaceId, who: core.doma
     }
     for bad in ["after_seq=x", "limit=-1"] { assert http.Client.get("$url?$bad")?.status == 400 }
     assert http.Client.get("$base/api/channels/none/messages")?.status == 404
+    for bad in ["channels/gen%00eral/messages", "channels/general/messages?root_id=c%001", "threads/s%001/messages"] {
+        assert http.Client.get("$base/api/$bad")?.status == 400
+    }
+    use_agent_header(base, ws, who)?
+}
+
+/// The header alone decides which AI Agent a message is from.
+priv fn use_agent_header(base: str, ws: core.domain.WorkspaceId, who: core.domain.PersonId) needs { http.Client } fails { http.ClientError } {
+    assert rest_command(base, .CreateThing {
+        id: core.domain.ThingId.new("helper"), workspace_id: ws.clone(), kind: core.domain.AGENT_KIND, name: "Helper", payload_json: "{}",
+        override_of: .None, disabled: false,
+    })?.status == 200
+    assert rest_command(base, .SetRoleGrant { target: .Workspace(ws.clone()), subject: .Person(who.clone()), role: .Participant })?.status == 200
+    let cases: Vec<(str, str, str, u16)> = [
+        ("a-1", "", "helper", 200), ("a-2", ",\"agent_thing_id\":\"other\"", "helper", 200), ("a-3", "", "", 400), ("a-4", "", " ", 400),
+    ]
+    for (id, rest, agent, status) in cases {
+        let post = """
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"channel_post","arguments":{"message_id":"$id","channel_id":"general","content":"Hi"$rest}}}
+            """
+        let options = http.RequestOptions { headers: [("X-Actor-Id", who.as_str().to_owned()), ("X-Agent-Thing-Id", agent.clone())] }
+        assert http.Client.post("$base/mcp", http.ClientBody.Text(post), options)?.status == status
+    }
+    let posted = http.Client.get("$base/api/channels/general/messages?after_seq=3")?.json<Vec<core.domain.ChannelMessage>>()?
+    assert posted.len() == 1 && posted[0].id.as_str() == "a-1" && posted[0].agent_thing_id == .Some(core.domain.ThingId.new("helper"))
 }
 
 test "REST routes read and write the store and report errors cleanly" {

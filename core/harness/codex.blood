@@ -51,6 +51,9 @@ priv fn push_codex_config_args(mut args: Vec<str>, config: AcpThreadConfig) {
         if config.actor_id is .Some(aid) && aid.len() > 0 {
             hdr_parts.push("\"X-Actor-Id\"=\"${toml_escape_str(aid)}\"")
         }
+        if config.agent_thing_id is .Some(agent) {
+            hdr_parts.push("\"X-Agent-Thing-Id\"=\"${toml_escape_str(agent)}\"")
+        }
         if hdr_parts.len() > 0 {
             let joined = std.text.join(hdr_parts, ",")
             args.push("-c")
