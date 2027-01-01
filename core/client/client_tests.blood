@@ -17,7 +17,7 @@ priv fn grant(id: str, who: str, role: core.domain.Role) -> core.domain.Command 
 }
 
 /// Runs commands against a network in memory, the way its server would.
-priv fn commit(mut net: NetworkSession, commands: [core.domain.Command]) fails { core.domain.DomainError } {
+priv fn commit(mut net: JoinedNetwork, commands: [core.domain.Command]) fails { core.domain.DomainError } {
     for command in commands {
         let decision = match core.domain.decide(net.snapshot(), command) {
             .Ok(done) => done,
@@ -31,8 +31,8 @@ priv fn commit(mut net: NetworkSession, commands: [core.domain.Command]) fails {
 }
 
 /// Admin Ada, member Ben, and two private workspaces: Ada is only in the first.
-priv fn sample(url: str, name: str, me: str) -> NetworkSession fails { core.domain.DomainError } {
-    let net = NetworkSession.new(url, "token", info(name), person(me), core.domain.DeviceId.new("d-$me"))
+priv fn sample(url: str, name: str, me: str) -> JoinedNetwork fails { core.domain.DomainError } {
+    let net = JoinedNetwork.new(url, "token", info(name), person(me), core.domain.DeviceId.new("d-$me"))
     commit(mut net, [
         .CreatePerson { id: person("ada"), name: "Ada", email: "ada@example.com" },
         .CreatePerson { id: person("ben"), name: "Ben", email: "ben@example.com" },
@@ -50,7 +50,7 @@ priv fn sample(url: str, name: str, me: str) -> NetworkSession fails { core.doma
     net
 }
 
-priv fn names(net: NetworkSession) -> Vec<str> { [w.name.clone() for w in visible_workspaces(net)] }
+priv fn names(net: JoinedNetwork) -> Vec<str> { [w.name.clone() for w in visible_workspaces(net)] }
 
 test "private workspaces an admin only inherits stay out until they ask" {
     let net = sample("https://a.example", "Acme", "ada")?
@@ -86,13 +86,13 @@ test "the menu and the toggle work for admins only, one network at a time" {
     assert state.admin_menu.is_none()
 }
 
-priv fn tree(net: NetworkSession, all_things: bool) -> Vec<str> {
+priv fn tree(net: JoinedNetwork, all_things: bool) -> Vec<str> {
     let out: Vec<str> = []
     for row in sidebar_rows(net, all_things) {
         out.push(match row {
             .Workspace { name, depth, empty, .. } => if empty { "$depth $name, empty" } else { "$depth $name" },
             .Thing { thing, depth } => "$depth *${thing.name}",
-            .Session { session, depth } => "$depth #${session.title}",
+            .Thread { thread, depth } => "$depth #${thread.title}",
             .Inherited { count, depth, .. } => "$depth +$count",
         })
     }
@@ -113,8 +113,8 @@ priv fn document(id: str, place: str, name: str) -> core.domain.Command {
 
 priv fn names_of(hits: [Hit]) -> Vec<str> { [hit.name.clone() for hit in hits] }
 
-/// Ada's network with a session and a Thing in Design, and a Thing of the network itself.
-priv fn furnished() -> NetworkSession fails { core.domain.DomainError } {
+/// Ada's network with a thread and a Thing in Design, and a Thing of the network itself.
+priv fn furnished() -> JoinedNetwork fails { core.domain.DomainError } {
     let net = sample("https://a.example", "Acme", "ada")?
     commit(mut net, [
         .EnrollDevice {
@@ -128,7 +128,7 @@ priv fn furnished() -> NetworkSession fails { core.domain.DomainError } {
             iroh_endpoint_id: "iroh-1",
         },
         .SetDeviceOnline { id: core.domain.DeviceId.new("d-1"), online: true },
-        .CreateSession { id: core.domain.SessionId.new("s-1"), workspace_id: ws("design"), actor_id: person("ada"), device_id: .None, title: "Logo" },
+        .CreateThread { id: core.domain.ThreadId.new("s-1"), workspace_id: ws("design"), actor_id: person("ada"), device_id: .None, title: "Logo" },
         document("t-1", "design", "Brand guide"),
         document("t-2", "global", "House style"),
         document("t-3", "board", "Budget"),
@@ -136,7 +136,7 @@ priv fn furnished() -> NetworkSession fails { core.domain.DomainError } {
     net
 }
 
-test "the sidebar lists a workspace's Things, its sessions, then the workspaces inside" {
+test "the sidebar lists a workspace's Things, its threads, then the workspaces inside" {
     let net = furnished()?
     assert tree(net, false) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 Ada's room, empty"]
     let _ = net.folded.insert(ws("design"))
@@ -153,7 +153,7 @@ test "all Things adds what is inherited, and the network's own" {
 test "a search is forgiving, and never finds what a private workspace hides" {
     let net = furnished()?
     let all = search([net.clone()], "", 10)
-    assert names_of(all.sessions) == ["Logo"] && names_of(all.things) == ["House style", "Brand guide"]
+    assert names_of(all.threads) == ["Logo"] && names_of(all.things) == ["House style", "Brand guide"]
     assert names_of(search([net.clone()], "brgu", 10).things) == ["Brand guide"]
     assert names_of(search([net.clone()], "design", 10).workspaces) == ["Design"]
     assert search([net.clone()], "budget", 10).things.len() == 0
@@ -221,7 +221,7 @@ priv fn said(seq: u64, n: u64) -> core.domain.SequencedEvent {
         seq,
         event: .MessageAppended {
             id: core.domain.MessageId.new("m-$n"),
-            session_id: core.domain.SessionId.new("s-1"),
+            thread_id: core.domain.ThreadId.new("s-1"),
             author_id: .None,
             role: "user",
             content: "$n",
@@ -232,21 +232,21 @@ priv fn said(seq: u64, n: u64) -> core.domain.SequencedEvent {
 }
 
 test "live messages extend a log once, and a missed one asks for the server's copy" {
-    let net = NetworkSession.new("https://a.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
-    let session = core.domain.SessionId.new("s-1")
-    assert net.needs_messages(session)
+    let net = JoinedNetwork.new("https://a.example", "", info("Acme"), person("ada"), core.domain.DeviceId.new("d"))
+    let thread = core.domain.ThreadId.new("s-1")
+    assert net.needs_messages(thread)
     let _ = net.receive(.EventBatch { events: [said(1, 1), said(2, 2)] })
     let _ = net.receive(.EventBatch { events: [said(1, 1), said(2, 2)] })
-    assert [m.content.clone() for m in net.messages_of(session)] == ["1", "2"] && !net.needs_messages(session)
+    assert [m.content.clone() for m in net.messages_of(thread)] == ["1", "2"] && !net.needs_messages(thread)
 
     // A snapshot jumps over events, so the log may have a hole.
-    let server_log = net.messages_of(session)
+    let server_log = net.messages_of(thread)
     let _ = net.receive(.Snapshot { seq: 9, snapshot: core.domain.Snapshot.empty() })
-    assert net.needs_messages(session)
+    assert net.needs_messages(thread)
     let _ = net.receive(.EventBatch { events: [said(10, 5)] })
-    assert net.messages_of(session).len() == 2
-    net.set_messages(session, move server_log)
-    assert !net.needs_messages(session)
+    assert net.messages_of(thread).len() == 2
+    net.set_messages(thread, move server_log)
+    assert !net.needs_messages(thread)
 }
 
 test "a live connection only takes http and https addresses" {
@@ -276,9 +276,9 @@ test "catching up takes the whole snapshot when events are missing" {
     }
 }
 
-priv fn keep(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
+priv fn keep(net: JoinedNetwork, thread: core.domain.ThreadId) needs { sql.Db } fails { CacheError } {
     save_network(net)?
-    save_log(net, session)?
+    save_log(net, thread)?
 }
 
 test "verify cache: the same IDs on two networks never mix, and order survives" {
@@ -287,12 +287,12 @@ test "verify cache: the same IDs on two networks never mix, and order survives" 
         migrate_cache()?
         let a = sample("https://a.example", "Acme", "ada")?
         let b = sample("https://b.example", "Personal", "ben")?
-        let session = core.domain.SessionId.new("s-1")
+        let thread = core.domain.ThreadId.new("s-1")
         let _ = a.receive(.EventBatch { events: [said(a.sync.last_seq + 1, 1)] })
         commit(mut b, [.RenameWorkspace { id: ws("design"), name: "Garden" }])?
         a.show_private = true
-        keep(a, session)?
-        keep(b, session)?
+        keep(a, thread)?
+        keep(b, thread)?
         // Saving again changes the row and not its place.
         save_network(a)?
 
@@ -302,8 +302,8 @@ test "verify cache: the same IDs on two networks never mix, and order survives" 
         assert back[1].snapshot() == b.snapshot()
         assert back[0].show_private && !back[1].show_private
         assert workspace_name(back[0], ws("design")) == "Design" && workspace_name(back[1], ws("design")) == "Garden"
-        assert back[0].messages_of(session).len() == 1 && back[1].messages_of(session).len() == 0
-        assert back[0].needs_messages(session) && !back[0].connected
+        assert back[0].messages_of(thread).len() == 1 && back[1].messages_of(thread).len() == 0
+        assert back[0].needs_messages(thread) && !back[0].connected
 
         forget_network(a.id)?
         let left = load_networks()?
@@ -316,15 +316,15 @@ test "verify cache: messages are added one by one, and damage stays in its own n
         migrate_cache()?
         let a = sample("https://a.example", "Acme", "ada")?
         let b = sample("https://b.example", "Personal", "ben")?
-        let session = core.domain.SessionId.new("s-1")
+        let thread = core.domain.ThreadId.new("s-1")
         let _ = a.receive(.EventBatch { events: [said(a.sync.last_seq + 1, 1), said(a.sync.last_seq + 2, 2)] })
         save_network(a)?
         save_network(b)?
-        let log = a.messages_of(session)
+        let log = a.messages_of(thread)
         save_messages(a.id, log[0..1])?
         // The same message twice is kept once.
         save_messages(a.id, log)?
-        assert [m.content.clone() for m in load_networks()?[0].messages_of(session)] == ["1", "2"]
+        assert [m.content.clone() for m in load_networks()?[0].messages_of(thread)] == ["1", "2"]
 
         let _ = sql"UPDATE messages SET message_json = '{' WHERE seq = 1".exec()?
         let _ = sql"UPDATE networks SET snapshot_json = 'nonsense' WHERE network_id = 'https://a.example'".exec()?
@@ -332,13 +332,13 @@ test "verify cache: messages are added one by one, and damage stays in its own n
         assert [n.info.name.clone() for n in back] == ["Acme", "Personal"]
         // Event 0 makes the server send everything again.
         assert back[0].sync.last_seq == 0 && back[0].snapshot() == core.domain.Snapshot.empty() && back[0].last_error.is_some()
-        assert [m.content.clone() for m in back[0].messages_of(session)] == ["2"] && back[0].needs_messages(session)
+        assert [m.content.clone() for m in back[0].messages_of(thread)] == ["2"] && back[0].needs_messages(thread)
         assert back[1].snapshot() == b.snapshot() && back[1].last_error.is_none()
     }
 }
 
 /// Runs one command at a time of day, the way a server would.
-priv fn commit_at(mut net: NetworkSession, now_ms: i64, command: core.domain.Command) fails { core.domain.DomainError } {
+priv fn commit_at(mut net: JoinedNetwork, now_ms: i64, command: core.domain.Command) fails { core.domain.DomainError } {
     let decision = match core.domain.decide(net.snapshot(), command, now_ms) {
         .Ok(done) => done,
         .Err(e) => fail e,
@@ -348,13 +348,13 @@ priv fn commit_at(mut net: NetworkSession, now_ms: i64, command: core.domain.Com
     }
 }
 
-priv fn chat(id: str) -> core.domain.SessionId { core.domain.SessionId.new(id) }
+priv fn chat(id: str) -> core.domain.ThreadId { core.domain.ThreadId.new(id) }
 
 priv fn open_chat(id: str, place: str) -> core.domain.Command {
-    .CreateSession { id: chat(id), workspace_id: ws(place), actor_id: person("ada"), device_id: .None, title: id.clone() }
+    .CreateThread { id: chat(id), workspace_id: ws(place), actor_id: person("ada"), device_id: .None, title: id.clone() }
 }
 
-priv fn asks(id: str) -> core.domain.Command { .SetSessionStatus { session_id: chat(id), status: .NeedsYou { summary: "Deploy?" } } }
+priv fn asks(id: str) -> core.domain.Command { .SetThreadStatus { thread_id: chat(id), status: .NeedsYou { summary: "Deploy?" } } }
 
 priv fn device(id: str, owner: Option<str>) -> core.domain.Command {
     .EnrollDevice {
@@ -391,13 +391,13 @@ test "the inbox has what waits for someone on every network, latest first" {
     for (id, at) in [("s-1", 100i64), ("s-3", 300i64), ("s-4", 200i64), ("s-5", 400i64), ("s-6", 500i64)] { commit_at(mut a, at, asks(id))? }
     commit_at(mut b, 200i64, asks("s-1"))?
     commit(mut a, [.ArchiveWorkspace { id: ws("shed") }])?
-    let listed = [(i.network.as_str().to_owned(), i.session.id.as_str().to_owned()) for i in inbox_sessions([b.clone(), a.clone()])]
+    let listed = [(i.network.as_str().to_owned(), i.thread.id.as_str().to_owned()) for i in inbox_threads([b.clone(), a.clone()])]
     // s-2 is idle, and the board is a private workspace that Ada only reaches as an admin.
     assert listed == [("https://a.example", "s-3"), ("https://a.example", "s-4"), ("https://b.example", "s-1"), ("https://a.example", "s-1")]
 
     a.show_private = true
-    commit_at(mut a, 600i64, .ArchiveSession { id: chat("s-3") })?
-    assert [i.session.id.as_str().to_owned() for i in inbox_sessions([a])] == ["s-5", "s-4", "s-1"]
+    commit_at(mut a, 600i64, .ArchiveThread { id: chat("s-3") })?
+    assert [i.thread.id.as_str().to_owned() for i in inbox_threads([a])] == ["s-5", "s-4", "s-1"]
 }
 
 test "the archive lists what was archived itself, and not what a device left" {
@@ -409,16 +409,16 @@ test "the archive lists what was archived itself, and not what a device left" {
         .ArchiveThing { id: core.domain.ThingId.new("t-1") }, .ArchiveThing { id: core.domain.ThingId.new("t-9") },
         .ArchiveWorkspace { id: ws("attic") },
     ])?
-    commit_at(mut net, 100i64, .ArchiveSession { id: chat("s-1") })?
-    commit_at(mut net, 200i64, .ArchiveSession { id: chat("s-2") })?
+    commit_at(mut net, 100i64, .ArchiveThread { id: chat("s-1") })?
+    commit_at(mut net, 200i64, .ArchiveThread { id: chat("s-2") })?
     assert [w.name.clone() for w in archived_workspaces(net.snapshot())] == ["Attic", "Old"]
     assert [t.name.clone() for t in archived_things(net.snapshot())] == ["A plan", "Brand guide"]
-    assert [s.id.as_str().to_owned() for s in archived_sessions(net.snapshot())] == ["s-2", "s-1"]
+    assert [s.id.as_str().to_owned() for s in archived_threads(net.snapshot())] == ["s-2", "s-1"]
     // Everything that is listed can be restored.
     for w in archived_workspaces(net.snapshot()) { commit(mut net, [.UnarchiveWorkspace { id: w.id.clone() }])? }
     for t in archived_things(net.snapshot()) { commit(mut net, [.UnarchiveThing { id: t.id.clone() }])? }
-    for s in archived_sessions(net.snapshot()) { commit(mut net, [.UnarchiveSession { id: s.id.clone() }])? }
-    assert archived_workspaces(net.snapshot()).is_empty() && archived_things(net.snapshot()).is_empty() && archived_sessions(net.snapshot()).is_empty()
+    for s in archived_threads(net.snapshot()) { commit(mut net, [.UnarchiveThread { id: s.id.clone() }])? }
+    assert archived_workspaces(net.snapshot()).is_empty() && archived_things(net.snapshot()).is_empty() && archived_threads(net.snapshot()).is_empty()
 }
 
 test "ages and times of day are short, and unknown ones are empty" {
@@ -434,7 +434,7 @@ test "ages and times of day are short, and unknown ones are empty" {
     assert format_clock_time(now, 107i64) == "00:00" && format_clock_time(60_000i64, -2i64) == "23:59"
 }
 
-test "the cache keeps times, and one from before sessions had them asks for a new snapshot" {
+test "the cache keeps times, and one from before threads had them asks for a new snapshot" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         let first: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
         let _ = sql.migrate(first.view_of())?
@@ -447,14 +447,14 @@ test "the cache keeps times, and one from before sessions had them asks for a ne
 
         let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent {
             seq: net.sync.last_seq + 1,
-            event: .MessageAppended { id: core.domain.MessageId.new("m-1"), session_id: chat("s-1"), author_id: .None, role: "user", content: "Hi", parts: [], seq: 1, created_at_ms: 1_700_000_000_000i64 },
+            event: .MessageAppended { id: core.domain.MessageId.new("m-1"), thread_id: chat("s-1"), author_id: .None, role: "user", content: "Hi", parts: [], seq: 1, created_at_ms: 1_700_000_000_000i64 },
         }] })
         keep(net, chat("s-1"))?
         // Opening the app again keeps its place.
         migrate_cache()?
         let back = load_networks()?
         assert back[0].sync.last_seq == net.sync.last_seq
-        assert back[0].snapshot().sessions.get(chat("s-1"))?.updated_at_ms == 1_700_000_000_000i64
+        assert back[0].snapshot().threads.get(chat("s-1"))?.updated_at_ms == 1_700_000_000_000i64
         assert back[0].messages_of(chat("s-1"))[0].created_at_ms == 1_700_000_000_000i64
     }
 }

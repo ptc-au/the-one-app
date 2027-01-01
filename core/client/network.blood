@@ -11,7 +11,7 @@ pub fn NetworkId.new(raw: str) -> NetworkId { NetworkId { raw: raw.clone() } }
 pub fn NetworkId.as_str(id: NetworkId) -> view str { id.raw }
 
 /// Everything this device knows about one joined network. Networks share none of it.
-pub struct NetworkSession {
+pub struct JoinedNetwork {
     pub id: NetworkId,
     pub base_url: str,
     pub invite_token: str,
@@ -20,7 +20,7 @@ pub struct NetworkSession {
     pub device_id: core.domain.DeviceId,
     /// The replica of the server's snapshot, and who is online.
     pub sync: core.wire.ClientSync,
-    pub messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
+    pub messages: Map<core.domain.ThreadId, Vec<core.domain.Message>>,
     pub plugins: core.plugins.UiRegistry,
     pub show_private: bool,
     /// The workspaces that the sidebar shows closed.
@@ -30,19 +30,19 @@ pub struct NetworkSession {
     pub connected: bool,
     pub last_error: Option<str>,
     // Logs that may have missed messages, until the server's copy replaces them.
-    priv stale: Set<core.domain.SessionId>,
+    priv stale: Set<core.domain.ThreadId>,
     // What `last_error` says while messages couldn't be fetched.
     priv fetch_error: Option<str>,
 }
 
-pub fn NetworkSession.new(
+pub fn JoinedNetwork.new(
     base_url: str,
     invite_token: str,
     move info: core.store.NetworkInfo,
     person_id: core.domain.PersonId,
     device_id: core.domain.DeviceId,
-) -> NetworkSession {
-    NetworkSession {
+) -> JoinedNetwork {
+    JoinedNetwork {
         id: NetworkId.new(base_url),
         base_url: base_url.clone(),
         invite_token: invite_token.clone(),
@@ -63,36 +63,36 @@ pub fn NetworkSession.new(
 }
 
 /// Puts back what the cache had. The logs count as stale, because the server may have moved on.
-pub fn NetworkSession.restore(
-    mut net: NetworkSession,
+pub fn JoinedNetwork.restore(
+    mut net: JoinedNetwork,
     move sync: core.wire.ClientSync,
-    move messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
+    move messages: Map<core.domain.ThreadId, Vec<core.domain.Message>>,
 ) {
     net.sync = sync
     net.messages = messages
     net.mark_logs_stale()
 }
 
-pub fn NetworkSession.snapshot(net: NetworkSession) -> view core.domain.Snapshot { net.sync.snapshot }
+pub fn JoinedNetwork.snapshot(net: JoinedNetwork) -> view core.domain.Snapshot { net.sync.snapshot }
 
-pub fn NetworkSession.presence(net: NetworkSession) -> [core.wire.PresenceEntry] from { net } {
+pub fn JoinedNetwork.presence(net: JoinedNetwork) -> [core.wire.PresenceEntry] from { net } {
     net.sync.presence.view_of()
 }
 
 /// The first message on a new connection: everything after what this device already has.
-pub fn NetworkSession.opened(mut net: NetworkSession) -> core.wire.ClientMsg {
+pub fn JoinedNetwork.opened(mut net: JoinedNetwork) -> core.wire.ClientMsg {
     net.connected = true
     net.last_error = .None
     net.subscribe_msg()
 }
 
-pub fn NetworkSession.closed(mut net: NetworkSession, why: Option<str>) {
+pub fn JoinedNetwork.closed(mut net: JoinedNetwork, why: Option<str>) {
     net.connected = false
     net.last_error = why.clone()
     net.sync.disconnected()
 }
 
-pub fn NetworkSession.subscribe_msg(net: NetworkSession) -> core.wire.ClientMsg {
+pub fn JoinedNetwork.subscribe_msg(net: JoinedNetwork) -> core.wire.ClientMsg {
     .Subscribe {
         after_seq: net.sync.last_seq,
         person_id: .Some(net.person_id.clone()),
@@ -101,7 +101,7 @@ pub fn NetworkSession.subscribe_msg(net: NetworkSession) -> core.wire.ClientMsg 
 }
 
 /// Applies one message from this network's server.
-pub fn NetworkSession.receive(mut net: NetworkSession, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
+pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
     let before = net.sync.last_seq
     let action = net.sync.receive(msg)
     match msg {
@@ -113,13 +113,13 @@ pub fn NetworkSession.receive(mut net: NetworkSession, msg: core.wire.ServerMsg)
     action
 }
 
-/// Whether the server's copy of a session's messages has to be fetched.
-pub fn NetworkSession.needs_messages(net: NetworkSession, id: core.domain.SessionId) -> bool {
+/// Whether the server's copy of a thread's messages has to be fetched.
+pub fn JoinedNetwork.needs_messages(net: JoinedNetwork, id: core.domain.ThreadId) -> bool {
     net.stale.contains(id) || !net.messages.contains(id)
 }
 
-/// Replaces a session's log with the server's copy, keeping anything newer that arrived meanwhile.
-pub fn NetworkSession.set_messages(mut net: NetworkSession, id: core.domain.SessionId, move fetched: Vec<core.domain.Message>) {
+/// Replaces a thread's log with the server's copy, keeping anything newer that arrived meanwhile.
+pub fn JoinedNetwork.set_messages(mut net: JoinedNetwork, id: core.domain.ThreadId, move fetched: Vec<core.domain.Message>) {
     let last = last_message_seq(fetched)
     for message in net.messages.get_cloned(id) ?? [] {
         if message.seq == last + 1 {
@@ -133,22 +133,22 @@ pub fn NetworkSession.set_messages(mut net: NetworkSession, id: core.domain.Sess
     net.fetch_error = .None
 }
 
-/// A session's messages couldn't be fetched. They are asked for again after the server's next message.
-pub fn NetworkSession.fetch_failed(mut net: NetworkSession, why: str) {
+/// A thread's messages couldn't be fetched. They are asked for again after the server's next message.
+pub fn JoinedNetwork.fetch_failed(mut net: JoinedNetwork, why: str) {
     net.fetch_error = .Some("Couldn't load the messages: $why")
     net.last_error = net.fetch_error.clone()
 }
 
-pub fn NetworkSession.messages_of(net: NetworkSession, id: core.domain.SessionId) -> Vec<core.domain.Message> {
+pub fn JoinedNetwork.messages_of(net: JoinedNetwork, id: core.domain.ThreadId) -> Vec<core.domain.Message> {
     net.messages.get_cloned(id) ?? []
 }
 
 /// The messages among `events` that are in this device's logs now.
-pub fn NetworkSession.messages_in(net: NetworkSession, events: [core.domain.SequencedEvent]) -> Vec<core.domain.Message> {
+pub fn JoinedNetwork.messages_in(net: JoinedNetwork, events: [core.domain.SequencedEvent]) -> Vec<core.domain.Message> {
     let out: Vec<core.domain.Message> = []
     for item in events {
-        let .MessageAppended { id, session_id, seq, .. } = item.event else { continue }
-        let .Some(log) = net.messages.get_view(session_id) else { continue }
+        let .MessageAppended { id, thread_id, seq, .. } = item.event else { continue }
+        let .Some(log) = net.messages.get_view(thread_id) else { continue }
         let i = log.len()
         while i > 0 && log[i - 1].seq >= seq {
             i -= 1
@@ -158,23 +158,23 @@ pub fn NetworkSession.messages_in(net: NetworkSession, events: [core.domain.Sequ
     out
 }
 
-priv fn NetworkSession.mark_logs_stale(mut net: NetworkSession) {
+priv fn JoinedNetwork.mark_logs_stale(mut net: JoinedNetwork) {
     for id in net.messages.keys() { let _ = net.stale.insert(id.clone()) }
 }
 
-priv fn NetworkSession.append_messages(mut net: NetworkSession, events: [core.domain.SequencedEvent], before: u64) {
+priv fn JoinedNetwork.append_messages(mut net: JoinedNetwork, events: [core.domain.SequencedEvent], before: u64) {
     for item in events {
         // The replica skipped this one: it is a repeat, or comes after a gap.
         if item.seq <= before || item.seq > net.sync.last_seq { continue }
-        let .MessageAppended { id, session_id, author_id, role, content, parts, seq, created_at_ms } = item.event else { continue }
-        let log = net.messages.get_cloned(session_id) ?? []
+        let .MessageAppended { id, thread_id, author_id, role, content, parts, seq, created_at_ms } = item.event else { continue }
+        let log = net.messages.get_cloned(thread_id) ?? []
         if seq != last_message_seq(log) + 1 {
-            if net.messages.contains(session_id) { let _ = net.stale.insert(session_id.clone()) }
+            if net.messages.contains(thread_id) { let _ = net.stale.insert(thread_id.clone()) }
             continue
         }
         log.push(core.domain.Message {
             id: id.clone(),
-            session_id: session_id.clone(),
+            thread_id: thread_id.clone(),
             author_id: author_id.clone(),
             role: role.clone(),
             content: content.clone(),
@@ -182,7 +182,7 @@ priv fn NetworkSession.append_messages(mut net: NetworkSession, events: [core.do
             seq,
             created_at_ms,
         })
-        net.messages.insert(session_id.clone(), log)
+        net.messages.insert(thread_id.clone(), log)
     }
 }
 

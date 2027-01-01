@@ -11,7 +11,7 @@ priv struct Job { config: core.runner.RunnerConfig, stopping: std.sync.Atomic<bo
 /// This computer's runner in one network.
 priv linear struct LocalRunner { job: std.sync.Shared<Job>, task: std.tasks.Task<(), std.tasks.NoError> }
 
-priv fn new_job(net: core.client.NetworkSession, workdir: str) -> std.sync.Shared<Job> {
+priv fn new_job(net: core.client.JoinedNetwork, workdir: str) -> std.sync.Shared<Job> {
     std.sync.Shared.new(Job {
         config: core.runner.RunnerConfig { base_url: net.base_url.clone(), device_id: net.device_id.clone(), workdir: workdir.clone() },
         stopping: std.sync.Atomic.new<bool>(false),
@@ -19,7 +19,7 @@ priv fn new_job(net: core.client.NetworkSession, workdir: str) -> std.sync.Share
 }
 
 /// Puts a job up for `run_job`, and returns the window's share of it.
-priv fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, net: core.client.NetworkSession, workdir: str) -> std.sync.Shared<Job> {
+priv fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, net: core.client.JoinedNetwork, workdir: str) -> std.sync.Shared<Job> {
     let job = new_job(net, workdir)
     match jobs.try_send(job.share()) {
         .Ok(_) => {},
@@ -28,9 +28,9 @@ priv fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, net: core.client.
     job
 }
 
-/// Whether this computer already runs the network's sessions. A runner for a device that the network was joined with
+/// Whether this computer already runs the network's threads. A runner for a device that the network was joined with
 /// before is told to stop.
-priv fn has_runner(runners: [LocalRunner], net: core.client.NetworkSession) -> bool {
+priv fn has_runner(runners: [LocalRunner], net: core.client.JoinedNetwork) -> bool {
     let found = false
     for i in 0..runners.len() {
         let current = runners[i].job.with { job =>

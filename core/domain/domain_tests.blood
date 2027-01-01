@@ -443,7 +443,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     let owner = PersonId.new("p-alice")
     let dev_id = DeviceId.new("dev-mac")
     let dev_thing = ThingId.new("t-dev-mac")
-    let sess_id = SessionId.new("s-1")
+    let thread_id = ThreadId.new("s-1")
 
     let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Alice", email: "alice@example.com" })?
     let dec = run_cmd(mut snap, Command.EnrollDevice {
@@ -487,11 +487,11 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         iroh_endpoint_id: "iroh-ep-mac-001",
     }) == .Err(DomainError.DuplicateIrohEndpoint { endpoint_id: "iroh-ep-mac-001" })
 
-    // Bring device online before creating a session on it.
+    // Bring device online before creating a thread on it.
     let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: dev_id.clone(), online: true })?
 
-    let _ = run_cmd(mut snap, Command.CreateSession {
-        id: sess_id.clone(),
+    let _ = run_cmd(mut snap, Command.CreateThread {
+        id: thread_id.clone(),
         workspace_id: WorkspaceId.global(),
         actor_id: owner.clone(),
         device_id: .Some(dev_id.clone()),
@@ -501,7 +501,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         snap,
         Command.AppendMessage {
             id: MessageId.new("m-1"),
-            session_id: sess_id.clone(),
+            thread_id: thread_id.clone(),
             author_id: .Some(owner.clone()),
             role: "user",
             content: "hello",
@@ -513,7 +513,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     // Plain `decide` without MessageContext rejects AppendMessage instead of fabricating seq=1.
     assert decide(snap, Command.AppendMessage {
         id: MessageId.new("m-no-ctx"),
-        session_id: sess_id.clone(),
+        thread_id: thread_id.clone(),
         author_id: .Some(owner.clone()),
         role: "user",
         content: "missing context",
@@ -521,7 +521,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     }) == .Err(DomainError.MissingMessageContext)
 
     // Archived target gaps: non-None grant on archived workspace/thing is rejected, while
-    // Role.None revoke is still allowed; CreateSession with device in archived workspace is rejected.
+    // Role.None revoke is still allowed; CreateThread with device in archived workspace is rejected.
     let arch_ws = WorkspaceId.new("ws-arch-target")
     let arch_dev = DeviceId.new("dev-arch")
     let arch_dev_thing = ThingId.new("t-dev-arch")
@@ -565,10 +565,10 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     let _ = run_cmd(mut snap, Command.RenameDevice { id: arch_dev.clone(), name: "Archived Box Renamed" })?
     assert snap.devices.get_cloned(arch_dev) is .Some(d) && d.name == "Archived Box Renamed"
 
-    // CreateSession in an active workspace referencing a device in an archived workspace is rejected.
+    // CreateThread in an active workspace referencing a device in an archived workspace is rejected.
     let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: arch_dev.clone(), online: true })?
-    assert decide(snap, Command.CreateSession {
-        id: SessionId.new("s-bad-dev"),
+    assert decide(snap, Command.CreateThread {
+        id: ThreadId.new("s-bad-dev"),
         workspace_id: WorkspaceId.global(),
         actor_id: PersonId.new("p-other"),
         device_id: .Some(arch_dev.clone()),
@@ -577,8 +577,8 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
 
     let sam2 = PersonId.new("p-sam-arch")
     let _ = run_cmd(mut snap, Command.CreatePerson { id: sam2.clone(), name: "Sam2", email: "s2@example.com" })?
-    assert decide(snap, Command.CreateSession {
-        id: SessionId.new("s-bad-dev"),
+    assert decide(snap, Command.CreateThread {
+        id: ThreadId.new("s-bad-dev"),
         workspace_id: WorkspaceId.global(),
         actor_id: sam2.clone(),
         device_id: .Some(arch_dev.clone()),
@@ -586,7 +586,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     }) == .Err(DomainError.DeviceNotAccessible { id: arch_dev.clone(), workspace_id: WorkspaceId.global() })
 }
 
-test "personal vs shared devices, usability rules, private inheritance, and session configuration" {
+test "personal vs shared devices, usability rules, private inheritance, and thread configuration" {
     let snap = Snapshot.empty()
     let alice = PersonId.new("p-alice")
     let sam = PersonId.new("p-sam")
@@ -664,11 +664,11 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
         thing_id: ThingId.new("t-dup"),
     }) == .Err(DomainError.DeviceAlreadyShared { id: shared_box.clone() })
 
-    // Offline devices are rejected as DeviceOffline, and CreateSession with no usable device returns NoUsableDeviceOnline.
+    // Offline devices are rejected as DeviceOffline, and CreateThread with no usable device returns NoUsableDeviceOnline.
     assert is_device_usable(snap, mac, .Some(alice.clone()), team_ws)
         == .Err(DomainError.DeviceOffline { id: mac.clone() })
-    assert decide(snap, Command.CreateSession {
-        id: SessionId.new("s-no-dev"),
+    assert decide(snap, Command.CreateThread {
+        id: ThreadId.new("s-no-dev"),
         workspace_id: team_ws.clone(),
         actor_id: alice.clone(),
         device_id: .None,
@@ -711,47 +711,47 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), disabled_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: disabled_ws.clone() })
 
-    // ConfigureSession validates device usability and uses patch semantics; SetSessionStatus updates status.
-    let sess = SessionId.new("s-v3")
-    let _ = run_cmd(mut snap, Command.CreateSession {
-        id: sess.clone(),
+    // ConfigureThread validates device usability and uses patch semantics; SetThreadStatus updates status.
+    let thread = ThreadId.new("s-v3")
+    let _ = run_cmd(mut snap, Command.CreateThread {
+        id: thread.clone(),
         workspace_id: priv_ws.clone(),
         actor_id: sam.clone(),
         device_id: .None,
         title: "Harness Test",
     })?
-    assert decide(snap, Command.ConfigureSession {
-        session_id: sess.clone(),
+    assert decide(snap, Command.ConfigureThread {
+        thread_id: thread.clone(),
         actor_id: .Some(alice.clone()),
         device_id: .Some(phone.clone()),
         harness: .Some("codex"),
         model: .Some("gpt-5"),
     }) == .Err(DomainError.DeviceCannotRunHarness { id: phone.clone() })
 
-    let _ = run_cmd(mut snap, Command.ConfigureSession {
-        session_id: sess.clone(),
+    let _ = run_cmd(mut snap, Command.ConfigureThread {
+        thread_id: thread.clone(),
         actor_id: .Some(sam.clone()),
         device_id: .Some(shared_box.clone()),
         harness: .Some("claude-code"),
         model: .Some("claude-sonnet"),
     })?
     // Patch semantics: omitting device_id and harness preserves their existing values.
-    let _ = run_cmd(mut snap, Command.ConfigureSession {
-        session_id: sess.clone(),
+    let _ = run_cmd(mut snap, Command.ConfigureThread {
+        thread_id: thread.clone(),
         actor_id: .Some(sam.clone()),
         device_id: .None,
         harness: .None,
         model: .Some("claude-opus"),
     })?
-    let _ = run_cmd(mut snap, Command.SetSessionStatus {
-        session_id: sess.clone(),
-        status: SessionStatus.NeedsYou { summary: "Confirm deployment" },
+    let _ = run_cmd(mut snap, Command.SetThreadStatus {
+        thread_id: thread.clone(),
+        status: ThreadStatus.NeedsYou { summary: "Confirm deployment" },
     })?
-    let .Some(s_after) = snap.sessions.get_cloned(sess) else { assert false }
+    let .Some(s_after) = snap.threads.get_cloned(thread) else { assert false }
     assert s_after.device_id == .Some(shared_box.clone())
     assert s_after.harness == .Some("claude-code")
     assert s_after.model == .Some("claude-opus")
-    assert s_after.status == SessionStatus.NeedsYou { summary: "Confirm deployment" }
+    assert s_after.status == ThreadStatus.NeedsYou { summary: "Confirm deployment" }
 
     // UnshareDevice archives the Device Thing AND any active overrides pointing to it.
     let _ = run_cmd(mut snap, Command.UnshareDevice { device_id: shared_box.clone() })?
@@ -1046,8 +1046,8 @@ test "verify property: JSON-encoded event log replay reproduces identical projec
                 } else {
                     PersonId.new("p-missing")
                 }
-                Command.CreateSession {
-                    id: SessionId.new("s-$step"),
+                Command.CreateThread {
+                    id: ThreadId.new("s-$step"),
                     workspace_id: ws_ids[t.pick(ws_ids.len())].clone(),
                     actor_id: move actor,
                     device_id: .None,
@@ -1079,11 +1079,11 @@ test "verify property: JSON-encoded event log replay reproduces identical projec
     }
 }
 
-test "CancelSession asks the device to stop, and finishing a turn never does" {
+test "CancelThread asks the device to stop, and finishing a turn never does" {
     let snap = Snapshot.empty()
     let p = PersonId.new("p-stop")
     let d = DeviceId.new("d-stop")
-    let s = SessionId.new("s-stop")
+    let s = ThreadId.new("s-stop")
     for cmd in [
         Command.CreatePerson { id: p.clone(), name: "Ada", email: "ada@example.com" },
         Command.EnrollDevice {
@@ -1091,50 +1091,50 @@ test "CancelSession asks the device to stop, and finishing a turn never does" {
             name: "Laptop", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-stop",
         },
         Command.SetDeviceOnline { id: d.clone(), online: true },
-        Command.CreateSession { id: s.clone(), workspace_id: WorkspaceId.global(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" },
+        Command.CreateThread { id: s.clone(), workspace_id: WorkspaceId.global(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" },
     ] {
         decide_and_apply(mut snap, cmd)?
     }
-    let cancel = Command.CancelSession { session_id: s.clone() }
-    let effect = OutboxEffect.CancelSession { session_id: s.clone() }
-    let asked = Event.SessionCancelRequested { session_id: s.clone() }
+    let cancel = Command.CancelThread { thread_id: s.clone() }
+    let effect = OutboxEffect.CancelThread { thread_id: s.clone() }
+    let asked = Event.ThreadCancelRequested { thread_id: s.clone() }
 
-    // Only a running session can be cancelled.
-    assert decide(snap, cancel) == .Err(DomainError.SessionNotRunning { id: s.clone() })
-    decide_and_apply(mut snap, .SetSessionStatus { session_id: s.clone(), status: .Failed { reason: "No" } })?
-    assert decide(snap, cancel) == .Err(DomainError.SessionNotRunning { id: s.clone() })
-    assert decide(snap, .CancelSession { session_id: SessionId.new("gone") }) is .Err(.SessionNotFound { .. })
+    // Only a running thread can be cancelled.
+    assert decide(snap, cancel) == .Err(DomainError.ThreadNotRunning { id: s.clone() })
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: s.clone(), status: .Failed { reason: "No" } })?
+    assert decide(snap, cancel) == .Err(DomainError.ThreadNotRunning { id: s.clone() })
+    assert decide(snap, .CancelThread { thread_id: ThreadId.new("gone") }) is .Err(.ThreadNotFound { .. })
 
     // The status stays until the device has stopped.
-    for status in [SessionStatus.Working, SessionStatus.NeedsYou { summary: "Deploy?" }] {
-        decide_and_apply(mut snap, .SetSessionStatus { session_id: s.clone(), status: status.clone() })?
+    for status in [ThreadStatus.Working, ThreadStatus.NeedsYou { summary: "Deploy?" }] {
+        decide_and_apply(mut snap, .SetThreadStatus { thread_id: s.clone(), status: status.clone() })?
         let .Ok(dec) = decide(snap, cancel) else { assert false }
         assert dec.events == [asked.clone()] && dec.effects == [effect.clone()]
         for ev in dec.events { apply_event(mut snap, ev) }
-        assert snap.sessions.get(s)?.status == status
+        assert snap.threads.get(s)?.status == status
     }
 
     // A turn that ends by itself cancels nothing.
-    decide_and_apply(mut snap, .SetSessionStatus { session_id: s.clone(), status: .Working })?
-    let .Ok(done) = decide(snap, .SetSessionStatus { session_id: s.clone(), status: .Idle }) else { assert false }
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: s.clone(), status: .Working })?
+    let .Ok(done) = decide(snap, .SetThreadStatus { thread_id: s.clone(), status: .Idle }) else { assert false }
     assert !done.effects.contains(effect) && !done.events.contains(asked)
 
     // A device that is gone can't say that it stopped.
     decide_and_apply(mut snap, .SetDeviceOnline { id: d.clone(), online: false })?
     let .Ok(alone) = decide(snap, cancel) else { assert false }
-    assert alone.events == [asked.clone(), Event.SessionStatusChanged { session_id: s.clone(), status: .Idle }]
+    assert alone.events == [asked.clone(), Event.ThreadStatusChanged { thread_id: s.clone(), status: .Idle }]
 
-    decide_and_apply(mut snap, .ArchiveSession { id: s.clone() })?
-    assert decide(snap, cancel) == .Err(DomainError.SessionArchived { id: s.clone() })
+    decide_and_apply(mut snap, .ArchiveThread { id: s.clone() })?
+    assert decide(snap, cancel) == .Err(DomainError.ThreadArchived { id: s.clone() })
 
     decide_and_apply(mut snap, .SetDeviceOnline { id: d.clone(), online: true })?
     let old = WorkspaceId.new("ws-stop")
-    let inside = SessionId.new("s-inside")
+    let inside = ThreadId.new("s-inside")
     decide_and_apply(mut snap, .CreateWorkspace { id: old.clone(), parent_id: WorkspaceId.global(), name: "Old", private: false })?
-    decide_and_apply(mut snap, .CreateSession { id: inside.clone(), workspace_id: old.clone(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" })?
-    decide_and_apply(mut snap, .SetSessionStatus { session_id: inside.clone(), status: .Working })?
+    decide_and_apply(mut snap, .CreateThread { id: inside.clone(), workspace_id: old.clone(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" })?
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: inside.clone(), status: .Working })?
     decide_and_apply(mut snap, .ArchiveWorkspace { id: old.clone() })?
-    assert decide(snap, .CancelSession { session_id: inside }) is .Err(.WorkspaceArchived { .. })
+    assert decide(snap, .CancelThread { thread_id: inside }) is .Err(.WorkspaceArchived { .. })
 }
 
 priv fn decide_and_apply(mut snap: Snapshot, cmd: Command) fails { DomainError } {
@@ -1155,7 +1155,7 @@ priv fn make_thing(id: str, place: str, over: Option<str>) -> Command {
     }
 }
 
-/// Ada, her laptop online, workspace "team" with "room" in it, and session "chat" in the room.
+/// Ada, her laptop online, workspace "team" with "room" in it, and thread "chat" in the room.
 priv fn lived_in() -> Snapshot fails { DomainError } {
     let snap = Snapshot.empty()
     let ada = PersonId.new("ada")
@@ -1169,20 +1169,20 @@ priv fn lived_in() -> Snapshot fails { DomainError } {
         Command.SetDeviceOnline { id: laptop.clone(), online: true },
         make_ws("team", "global"),
         make_ws("room", "team"),
-        Command.CreateSession { id: SessionId.new("chat"), workspace_id: WorkspaceId.new("room"), actor_id: ada, device_id: .Some(laptop), title: "Chat" },
+        Command.CreateThread { id: ThreadId.new("chat"), workspace_id: WorkspaceId.new("room"), actor_id: ada, device_id: .Some(laptop), title: "Chat" },
     ] { decide_and_apply(mut snap, cmd)? }
     snap
 }
 
-test "restoring brings back a workspace, a Thing and a session, and doing it twice changes nothing" {
+test "restoring brings back a workspace, a Thing and a thread, and doing it twice changes nothing" {
     let snap = lived_in()?
     decide_and_apply(mut snap, make_thing("note", "room", .None))?
     let before = snap.clone()
-    let (room, note, chat) = (WorkspaceId.new("room"), ThingId.new("note"), SessionId.new("chat"))
+    let (room, note, chat) = (WorkspaceId.new("room"), ThingId.new("note"), ThreadId.new("chat"))
     for (archive, restore) in [
         (Command.ArchiveWorkspace { id: room.clone() }, Command.UnarchiveWorkspace { id: room.clone() }),
         (Command.ArchiveThing { id: note.clone() }, Command.UnarchiveThing { id: note.clone() }),
-        (Command.ArchiveSession { id: chat.clone() }, Command.UnarchiveSession { id: chat.clone() }),
+        (Command.ArchiveThread { id: chat.clone() }, Command.UnarchiveThread { id: chat.clone() }),
     ] {
         decide_and_apply(mut snap, archive)?
         assert snap != before
@@ -1199,49 +1199,49 @@ test "nothing is restored into an archived workspace, and Global and unknown IDs
     let snap = lived_in()?
     decide_and_apply(mut snap, make_thing("note", "room", .None))?
     let (team, room) = (WorkspaceId.new("team"), WorkspaceId.new("room"))
-    let (note, chat) = (ThingId.new("note"), SessionId.new("chat"))
+    let (note, chat) = (ThingId.new("note"), ThreadId.new("chat"))
     decide_and_apply(mut snap, .ArchiveThing { id: note.clone() })?
-    decide_and_apply(mut snap, .ArchiveSession { id: chat.clone() })?
+    decide_and_apply(mut snap, .ArchiveThread { id: chat.clone() })?
     decide_and_apply(mut snap, .ArchiveWorkspace { id: room.clone() })?
     decide_and_apply(mut snap, .ArchiveWorkspace { id: team.clone() })?
 
     assert decide(snap, .UnarchiveWorkspace { id: room.clone() }) == .Err(DomainError.WorkspaceArchived { id: team.clone() })
     assert decide(snap, .UnarchiveThing { id: note.clone() }) == .Err(DomainError.WorkspaceArchived { id: room.clone() })
-    assert decide(snap, .UnarchiveSession { id: chat.clone() }) == .Err(DomainError.WorkspaceArchived { id: room.clone() })
+    assert decide(snap, .UnarchiveThread { id: chat.clone() }) == .Err(DomainError.WorkspaceArchived { id: room.clone() })
     decide_and_apply(mut snap, .UnarchiveWorkspace { id: team })?
     // The room was archived by itself, so it stays archived.
     assert is_effectively_archived(snap, room)
-    for cmd in [Command.UnarchiveWorkspace { id: room }, .UnarchiveThing { id: note }, .UnarchiveSession { id: chat }] {
+    for cmd in [Command.UnarchiveWorkspace { id: room }, .UnarchiveThing { id: note }, .UnarchiveThread { id: chat }] {
         decide_and_apply(mut snap, cmd)?
     }
 
     assert decide(snap, .UnarchiveWorkspace { id: WorkspaceId.global() }) == .Err(DomainError.CannotModifyGlobal)
     assert decide(snap, .UnarchiveWorkspace { id: WorkspaceId.new("x") }) is .Err(.WorkspaceNotFound { .. })
     assert decide(snap, .UnarchiveThing { id: ThingId.new("x") }) is .Err(.ThingNotFound { .. })
-    assert decide(snap, .UnarchiveSession { id: SessionId.new("x") }) is .Err(.SessionNotFound { .. })
+    assert decide(snap, .UnarchiveThread { id: ThreadId.new("x") }) is .Err(.ThreadNotFound { .. })
 }
 
-test "a session that was busy when it was archived comes back idle" {
-    let chat = SessionId.new("chat")
-    for status in [SessionStatus.Working, SessionStatus.NeedsYou { summary: "Deploy?" }] {
+test "a thread that was busy when it was archived comes back idle" {
+    let chat = ThreadId.new("chat")
+    for status in [ThreadStatus.Working, ThreadStatus.NeedsYou { summary: "Deploy?" }] {
         for (archive, restore) in [
-            (Command.ArchiveSession { id: chat.clone() }, Command.UnarchiveSession { id: chat.clone() }),
+            (Command.ArchiveThread { id: chat.clone() }, Command.UnarchiveThread { id: chat.clone() }),
             (Command.ArchiveWorkspace { id: WorkspaceId.new("team") }, Command.UnarchiveWorkspace { id: WorkspaceId.new("team") }),
         ] {
             let snap = lived_in()?
-            decide_and_apply(mut snap, .SetSessionStatus { session_id: chat.clone(), status: status.clone() })?
+            decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat.clone(), status: status.clone() })?
             decide_and_apply(mut snap, archive)?
             decide_and_apply(mut snap, restore)?
-            assert snap.sessions.get(chat)?.status == .Idle
+            assert snap.threads.get(chat)?.status == .Idle
         }
     }
     // Why a turn failed is still worth reading.
     let snap = lived_in()?
-    let failed = SessionStatus.Failed { reason: "No" }
-    decide_and_apply(mut snap, .SetSessionStatus { session_id: chat.clone(), status: failed.clone() })?
-    decide_and_apply(mut snap, .ArchiveSession { id: chat.clone() })?
-    decide_and_apply(mut snap, .UnarchiveSession { id: chat.clone() })?
-    assert snap.sessions.get(chat)?.status == failed
+    let failed = ThreadStatus.Failed { reason: "No" }
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat.clone(), status: failed.clone() })?
+    decide_and_apply(mut snap, .ArchiveThread { id: chat.clone() })?
+    decide_and_apply(mut snap, .UnarchiveThread { id: chat.clone() })?
+    assert snap.threads.get(chat)?.status == failed
 }
 
 test "a restore can't bring back an override that clashes, lost its target, or belonged to a device" {
@@ -1280,52 +1280,52 @@ test "a restore can't bring back an override that clashes, lost its target, or b
     assert decide(snap, .UnarchiveThing { id: shared.clone() }) == .Err(DomainError.ReservedDeviceThing { id: shared })
 }
 
-test "a session's time follows what happens in it, and never goes back" {
+test "a thread's time follows what happens in it, and never goes back" {
     let snap = lived_in()?
-    let chat = SessionId.new("chat")
+    let chat = ThreadId.new("chat")
     let place = MessageContext { message_exists: false, next_seq: 1 }
-    let said = Command.AppendMessage { id: MessageId.new("m"), session_id: chat.clone(), author_id: .None, role: "user", content: "Hi", parts: [] }
+    let said = Command.AppendMessage { id: MessageId.new("m"), thread_id: chat.clone(), author_id: .None, role: "user", content: "Hi", parts: [] }
     let now = 1_700_000_000_000i64
     for cmd in [
-        Command.ConfigureSession { session_id: chat.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
-        Command.SetSessionStatus { session_id: chat.clone(), status: .Idle },
+        Command.ConfigureThread { thread_id: chat.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
+        Command.SetThreadStatus { thread_id: chat.clone(), status: .Idle },
         said.clone(),
-        Command.ArchiveSession { id: chat.clone() },
-        Command.UnarchiveSession { id: chat.clone() },
+        Command.ArchiveThread { id: chat.clone() },
+        Command.UnarchiveThread { id: chat.clone() },
     ] {
         now += 1_000i64
         let .Ok(dec) = decide_with_message_context(snap, cmd, .Some(place), now) else { assert false }
         apply_events(mut snap, dec.events)
-        assert snap.sessions.get(chat)?.updated_at_ms == now
+        assert snap.threads.get(chat)?.updated_at_ms == now
     }
-    let created = Command.CreateSession {
-        id: SessionId.new("new"), workspace_id: WorkspaceId.new("room"), actor_id: PersonId.new("ada"),
+    let created = Command.CreateThread {
+        id: ThreadId.new("new"), workspace_id: WorkspaceId.new("room"), actor_id: PersonId.new("ada"),
         device_id: .Some(DeviceId.new("laptop")), title: "New",
     }
     let .Ok(opened) = decide(snap, created, now) else { assert false }
     apply_events(mut snap, opened.events)
-    assert snap.sessions.get(SessionId.new("new"))?.updated_at_ms == now
-    let seen = snap.sessions.get(chat)?.updated_at_ms
+    assert snap.threads.get(ThreadId.new("new"))?.updated_at_ms == now
+    let seen = snap.threads.get(chat)?.updated_at_ms
     let .Ok(late) = decide_with_message_context(snap, said, .Some(place), 5i64) else { assert false }
     assert late.events[0] is .MessageAppended { created_at_ms: 5i64, .. }
     apply_events(mut snap, late.events)
-    assert snap.sessions.get(chat)?.updated_at_ms == seen
+    assert snap.threads.get(chat)?.updated_at_ms == seen
 }
 
-test "session events from before they had times still decode" {
+test "thread events from before they had times still decode" {
     let old = """
-        {"SessionStatusChanged":{"session_id":{"raw":"s"},"status":"Idle"}}
+        {"ThreadStatusChanged":{"thread_id":{"raw":"s"},"status":"Idle"}}
         """
-    assert std.json.decode<Event>(old)? == Event.SessionStatusChanged { session_id: SessionId.new("s"), status: .Idle }
+    assert std.json.decode<Event>(old)? == Event.ThreadStatusChanged { thread_id: ThreadId.new("s"), status: .Idle }
     let archived = """
-        {"SessionArchived":{"id":{"raw":"s"}}}
+        {"ThreadArchived":{"id":{"raw":"s"}}}
         """
-    assert std.json.decode<Event>(archived)? == Event.SessionArchived { id: SessionId.new("s") }
+    assert std.json.decode<Event>(archived)? == Event.ThreadArchived { id: ThreadId.new("s") }
 }
 
 test "a model stays with its agent" {
     let snap = lived_in()?
-    let chat = SessionId.new("chat")
+    let chat = ThreadId.new("chat")
     let steps: Vec<(Option<str>, Option<str>, Option<str>)> = [
         (.Some("claude-code"), .Some("opus"), .Some("opus")),
         (.None, .Some("haiku"), .Some("haiku")),
@@ -1335,7 +1335,7 @@ test "a model stays with its agent" {
         (.Some("claude-code"), .Some("sonnet"), .Some("sonnet")),
     ]
     for (harness, model, expected) in steps {
-        decide_and_apply(mut snap, .ConfigureSession { session_id: chat.clone(), actor_id: .None, device_id: .None, harness: harness.clone(), model: model.clone() })?
-        assert snap.sessions.get(chat)?.model == expected
+        decide_and_apply(mut snap, .ConfigureThread { thread_id: chat.clone(), actor_id: .None, device_id: .None, harness: harness.clone(), model: model.clone() })?
+        assert snap.threads.get(chat)?.model == expected
     }
 }

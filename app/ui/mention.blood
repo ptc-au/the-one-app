@@ -19,10 +19,10 @@ priv fn mention_start(draft: str) -> Option<u64> {
 
 /// The Things on offer for the mention that the draft ends in.
 fn App.mentions(app: App) -> Vec<core.domain.Thing> {
-    if app.mention.hidden || !(app.state.view is .Workspace { .. } | .Session { .. }) { return [] }
+    if app.mention.hidden || !(app.state.view is .Workspace { .. } | .Thread { .. }) { return [] }
     let draft = app.draft()
     let .Some(start) = mention_start(draft) else { return [] }
-    let .Some((net, id)) = app.open_workspace_or_session() else { return [] }
+    let .Some((net, id)) = app.open_workspace_or_thread() else { return [] }
     let text = draft[start..draft.len()].clone()
     let found = core.client.mentionable(net, id, text, MENTIONS_MAX)
     // Once there is a space, it is a name of more words, or the mention is over.
@@ -47,7 +47,7 @@ fn App.start_mention(mut app: App) {
 }
 
 /// The Things that a text mentions by their whole name.
-priv fn mentioned(net: core.client.NetworkSession, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
+priv fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
     let out: Vec<core.domain.Thing> = []
     for thing in core.domain.effective_things(net.snapshot(), id) {
         let parts = text.split("@${thing.name}")

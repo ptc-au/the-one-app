@@ -121,7 +121,7 @@ test "presence needs a subscription, and every subscribe is answered with it" {
         let _ = told(mut hub, watcher)?
 
         let c = hub.attach(0)
-        let here = core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.global()), session_id: .None }
+        let here = core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.global()), thread_id: .None }
         tell(mut hub, c, here)
         let refused = told(mut hub, c)?
         assert refused.len() == 1 && refused[0] is core.wire.ServerMsg.ProtocolError { .. }

@@ -161,7 +161,7 @@ pub struct Device {
 }
 
 @derive(Eq, Show, std.Json)
-pub enum SessionStatus {
+pub enum ThreadStatus {
     Idle,
     Working,
     NeedsYou { summary: str },
@@ -169,13 +169,13 @@ pub enum SessionStatus {
 }
 
 @derive(Eq, Show, std.Json)
-pub struct Session {
-    pub id: SessionId,
+pub struct Thread {
+    pub id: ThreadId,
     pub workspace_id: WorkspaceId,
     pub device_id: Option<DeviceId>,
     pub harness: Option<str>,
     pub model: Option<str>,
-    pub status: SessionStatus,
+    pub status: ThreadStatus,
     pub title: str,
     pub archived: bool,
     /// When something last happened in it. 0 when that isn't known.
@@ -195,7 +195,7 @@ pub enum MessagePart {
 @derive(Eq, Show, std.Json)
 pub struct Message {
     pub id: MessageId,
-    pub session_id: SessionId,
+    pub thread_id: ThreadId,
     pub author_id: Option<PersonId>,
     pub role: str,
     pub content: str,
@@ -226,7 +226,7 @@ pub struct Snapshot {
     pub groups: Map<GroupId, Group>,
     pub grants: Vec<RoleGrant>,
     pub devices: Map<DeviceId, Device>,
-    pub sessions: Map<SessionId, Session>,
+    pub threads: Map<ThreadId, Thread>,
 }
 
 pub fn Snapshot.empty() -> Snapshot {
@@ -246,6 +246,6 @@ pub fn Snapshot.empty() -> Snapshot {
         groups: Map.new(),
         grants: [],
         devices: Map.new(),
-        sessions: Map.new(),
+        threads: Map.new(),
     }
 }

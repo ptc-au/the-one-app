@@ -102,19 +102,19 @@ pub fn DeviceId.is_empty(id: DeviceId) -> bool {
 
 @sealed
 @derive(Eq, Hash, Ord, Show, std.Json)
-pub struct SessionId {
+pub struct ThreadId {
     priv raw: str,
 }
 
-pub fn SessionId.new(raw: str) -> SessionId {
-    SessionId { raw: raw.clone() }
+pub fn ThreadId.new(raw: str) -> ThreadId {
+    ThreadId { raw: raw.clone() }
 }
 
-pub fn SessionId.as_str(id: SessionId) -> view str {
+pub fn ThreadId.as_str(id: ThreadId) -> view str {
     id.raw
 }
 
-pub fn SessionId.is_empty(id: SessionId) -> bool {
+pub fn ThreadId.is_empty(id: ThreadId) -> bool {
     id.raw.len() == 0
 }
 

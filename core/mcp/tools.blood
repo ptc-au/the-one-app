@@ -2,7 +2,7 @@ namespace core.mcp
 
 @derive(Eq, Show)
 pub struct McpContext {
-    pub session_id: Option<str> = .None,
+    pub thread_id: Option<str> = .None,
     pub actor_id: Option<str> = .None,
 }
 
@@ -62,17 +62,17 @@ priv struct DeviceUnshareArgs {
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct SessionsListArgs {
+priv struct ThreadsListArgs {
     workspace_id: str,
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct SessionGetArgs {
-    session_id: Option<str> = .None,
+priv struct ThreadGetArgs {
+    thread_id: Option<str> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct SessionCreateArgs {
+priv struct ThreadCreateArgs {
     id: str,
     workspace_id: str,
     actor_id: Option<str> = .None,
@@ -81,8 +81,8 @@ priv struct SessionCreateArgs {
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct SessionConfigureArgs {
-    session_id: Option<str> = .None,
+priv struct ThreadConfigureArgs {
+    thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
     device_id: Option<str> = .None,
     harness: Option<str> = .None,
@@ -90,9 +90,9 @@ priv struct SessionConfigureArgs {
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct SessionPostPartArgs {
+priv struct ThreadPostPartArgs {
     message_id: str,
-    session_id: Option<str> = .None,
+    thread_id: Option<str> = .None,
     author_id: Option<str> = .None,
     role: str = "assistant",
     content: str = "",
@@ -121,13 +121,13 @@ priv struct DevicesListReply {
 }
 
 @derive(std.Json)
-priv struct SessionsListReply {
-    sessions: Vec<core.domain.Session>,
+priv struct ThreadsListReply {
+    threads: Vec<core.domain.Thread>,
 }
 
 @derive(std.Json)
-priv struct SessionGetReply {
-    session: core.domain.Session,
+priv struct ThreadGetReply {
+    thread: core.domain.Thread,
     messages: Vec<core.domain.Message>,
 }
 
@@ -178,29 +178,29 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             schema<DeviceUnshareArgs>()?,
         ),
         mcp.Tool.new(
-            "sessions_list",
-            "List active sessions in a workspace.",
-            schema<SessionsListArgs>()?,
+            "threads_list",
+            "List active threads in a workspace.",
+            schema<ThreadsListArgs>()?,
         ),
         mcp.Tool.new(
-            "session_get",
-            "Read a session and its messages (defaults to current injected session).",
-            schema<SessionGetArgs>()?,
+            "thread_get",
+            "Read a thread and its messages (defaults to current injected thread).",
+            schema<ThreadGetArgs>()?,
         ),
         mcp.Tool.new(
-            "session_create",
-            "Create a session in a workspace for an actor on an online usable device.",
-            schema<SessionCreateArgs>()?,
+            "thread_create",
+            "Create a thread in a workspace for an actor on an online usable device.",
+            schema<ThreadCreateArgs>()?,
         ),
         mcp.Tool.new(
-            "session_configure",
-            "Configure a session's target device, harness, and model (patch semantics).",
-            schema<SessionConfigureArgs>()?,
+            "thread_configure",
+            "Configure a thread's target device, harness, and model (patch semantics).",
+            schema<ThreadConfigureArgs>()?,
         ),
         mcp.Tool.new(
-            "session_post_part",
-            "Append a structured MessagePart (Text, ThingRef, Checkpoint, ToolCall, Mention, or Question) to a session.",
-            schema<SessionPostPartArgs>()?,
+            "thread_post_part",
+            "Append a structured MessagePart (Text, ThingRef, Checkpoint, ToolCall, Mention, or Question) to a thread.",
+            schema<ThreadPostPartArgs>()?,
         ),
     ]
 }
@@ -367,8 +367,8 @@ pub fn dispatch_tool(
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
-    if name == "sessions_list" {
-        let args = std.json.decode<SessionsListArgs>(raw) catch {
+    if name == "threads_list" {
+        let args = std.json.decode<ThreadsListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
@@ -376,34 +376,34 @@ pub fn dispatch_tool(
         if !snap.workspaces.contains(ws_id) {
             return mcp.Tool.Result.error(core.domain.DomainError.WorkspaceNotFound { id: ws_id }.describe())
         }
-        let out: Vec<core.domain.Session> = []
-        for sid in snap.sessions.keys_view() {
-            if snap.sessions.get_cloned(sid) is .Some(s) && s.workspace_id == ws_id && !s.archived {
+        let out: Vec<core.domain.Thread> = []
+        for sid in snap.threads.keys_view() {
+            if snap.threads.get_cloned(sid) is .Some(s) && s.workspace_id == ws_id && !s.archived {
                 out.push(move s)
             }
         }
-        out.sort_by { (a: core.domain.Session, b: core.domain.Session) -> std.Ordering => a.id.cmp(b.id) }
-        return ok_json(SessionsListReply { sessions: move out })
+        out.sort_by { (a: core.domain.Thread, b: core.domain.Thread) -> std.Ordering => a.id.cmp(b.id) }
+        return ok_json(ThreadsListReply { threads: move out })
     }
 
-    if name == "session_get" {
-        let args = std.json.decode<SessionGetArgs>(raw) catch {
+    if name == "thread_get" {
+        let args = std.json.decode<ThreadGetArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
-            return mcp.Tool.Result.error("session_id is required")
+        let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
+            return mcp.Tool.Result.error("thread_id is required")
         }
-        let sid = core.domain.SessionId.new(sid_str)
+        let sid = core.domain.ThreadId.new(sid_str)
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        let .Some(session) = snap.sessions.get_cloned(sid) else {
-            return mcp.Tool.Result.error(core.domain.DomainError.SessionNotFound { id: sid }.describe())
+        let .Some(thread) = snap.threads.get_cloned(sid) else {
+            return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: sid }.describe())
         }
-        let messages = core.store.session_messages(sid) catch { e => return err_store(e) }
-        return ok_json(SessionGetReply { session, messages })
+        let messages = core.store.thread_messages(sid) catch { e => return err_store(e) }
+        return ok_json(ThreadGetReply { thread, messages })
     }
 
-    if name == "session_create" {
-        let args = std.json.decode<SessionCreateArgs>(raw) catch {
+    if name == "thread_create" {
+        let args = std.json.decode<ThreadCreateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let .Some(actor_str) = resolve_opt(args.actor_id, ctx.actor_id) else {
@@ -413,8 +413,8 @@ pub fn dispatch_tool(
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
         }
-        let res = core.store.apply(core.domain.Command.CreateSession {
-            id: core.domain.SessionId.new(args.id),
+        let res = core.store.apply(core.domain.Command.CreateThread {
+            id: core.domain.ThreadId.new(args.id),
             workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
             actor_id: core.domain.PersonId.new(actor_str),
             device_id: move dev,
@@ -423,12 +423,12 @@ pub fn dispatch_tool(
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
-    if name == "session_configure" {
-        let args = std.json.decode<SessionConfigureArgs>(raw) catch {
+    if name == "thread_configure" {
+        let args = std.json.decode<ThreadConfigureArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
-            return mcp.Tool.Result.error("session_id is required")
+        let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
+            return mcp.Tool.Result.error("thread_id is required")
         }
         let actor: Option<core.domain.PersonId> = match resolve_opt(args.actor_id, ctx.actor_id) {
             .Some(pid) => .Some(core.domain.PersonId.new(pid)),
@@ -438,8 +438,8 @@ pub fn dispatch_tool(
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
         }
-        let res = core.store.apply(core.domain.Command.ConfigureSession {
-            session_id: core.domain.SessionId.new(sid_str),
+        let res = core.store.apply(core.domain.Command.ConfigureThread {
+            thread_id: core.domain.ThreadId.new(sid_str),
             actor_id: move actor,
             device_id: move dev,
             harness: args.harness,
@@ -448,12 +448,12 @@ pub fn dispatch_tool(
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
-    if name == "session_post_part" {
-        let args = std.json.decode<SessionPostPartArgs>(raw) catch {
+    if name == "thread_post_part" {
+        let args = std.json.decode<ThreadPostPartArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
-            return mcp.Tool.Result.error("session_id is required")
+        let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
+            return mcp.Tool.Result.error("thread_id is required")
         }
         let author: Option<core.domain.PersonId> = match resolve_opt(args.author_id, ctx.actor_id) {
             .Some(pid) => .Some(core.domain.PersonId.new(pid)),
@@ -461,7 +461,7 @@ pub fn dispatch_tool(
         }
         let res = core.store.apply(core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(args.message_id),
-            session_id: core.domain.SessionId.new(sid_str),
+            thread_id: core.domain.ThreadId.new(sid_str),
             author_id: move author,
             role: args.role,
             content: args.content,

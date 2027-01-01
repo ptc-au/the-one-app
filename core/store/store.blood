@@ -166,8 +166,8 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
         })
     }
 
-    let sess_rows = tx.query_as<SessionRow>(
-        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms FROM sessions ORDER BY id"
+    let sess_rows = tx.query_as<ThreadRow>(
+        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms FROM threads ORDER BY id"
     ) catch { e => fail StoreError.Sql(e) }
     for r in sess_rows {
         let dev: Option<core.domain.DeviceId> = match r.device_id {
@@ -175,14 +175,14 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             .None => .None,
         }
         let status = if r.status_json.len() == 0 {
-            core.domain.SessionStatus.Idle
+            core.domain.ThreadStatus.Idle
         } else {
-            std.json.decode<core.domain.SessionStatus>(r.status_json) catch {
-                _ => fail StoreError.Codec("failed to decode session status for ${r.id}"),
+            std.json.decode<core.domain.ThreadStatus>(r.status_json) catch {
+                _ => fail StoreError.Codec("failed to decode thread status for ${r.id}"),
             }
         }
-        let id = core.domain.SessionId.new(r.id)
-        snap.sessions.insert(id.clone(), core.domain.Session {
+        let id = core.domain.ThreadId.new(r.id)
+        snap.threads.insert(id.clone(), core.domain.Thread {
             id,
             workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
             device_id: move dev,
@@ -199,9 +199,9 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
 }
 
 // Only forward, the same as `core.domain.apply_event`.
-priv fn touch_session(tx: sql.Tx, id: core.domain.SessionId, at_ms: i64) needs { sql.Db } fails { StoreError } {
+priv fn touch_thread(tx: sql.Tx, id: core.domain.ThreadId, at_ms: i64) needs { sql.Db } fails { StoreError } {
     let _ = tx.exec(sql"""
-        UPDATE sessions SET updated_at_ms = ${at_ms}
+        UPDATE threads SET updated_at_ms = ${at_ms}
         WHERE id = ${id.as_str().to_owned()} AND updated_at_ms < ${at_ms}
     """) catch { e => fail StoreError.Sql(e) }
 }
@@ -406,77 +406,77 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "set device online")?
         },
 
-        core.domain.Event.SessionCreated { id, workspace_id, device_id, title, at_ms } => {
+        core.domain.Event.ThreadCreated { id, workspace_id, device_id, title, at_ms } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
-            let status_json = std.json.encode(core.domain.SessionStatus.Idle)
+            let status_json = std.json.encode(core.domain.ThreadStatus.Idle)
             let n = tx.exec(sql"""
-                INSERT INTO sessions (id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms)
+                INSERT INTO threads (id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms)
                 VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, NULL, NULL, ${status_json}, ${title}, 0, ${at_ms})
             """) catch { e => fail StoreError.Sql(e) }
-            require_affected(n, 1i64, "insert session")?
+            require_affected(n, 1i64, "insert thread")?
         },
 
-        core.domain.Event.SessionConfigured { session_id, device_id, harness, model, at_ms } => {
+        core.domain.Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
             let n = tx.exec(sql"""
-                UPDATE sessions
+                UPDATE threads
                 SET device_id = COALESCE(${dev}, device_id),
                     harness = COALESCE(${harness}, harness),
                     model = COALESCE(${model}, CASE
                         WHEN COALESCE(${harness}, harness, '') = COALESCE(harness, '') THEN model
                     END)
-                WHERE id = ${session_id.as_str().to_owned()}
+                WHERE id = ${thread_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
-            require_affected(n, 1i64, "configure session")?
-            touch_session(tx, session_id, at_ms)?
+            require_affected(n, 1i64, "configure thread")?
+            touch_thread(tx, thread_id, at_ms)?
         },
 
-        core.domain.Event.SessionStatusChanged { session_id, status, at_ms } => {
+        core.domain.Event.ThreadStatusChanged { thread_id, status, at_ms } => {
             let status_json = std.json.encode(status)
             let n = tx.exec(sql"""
-                UPDATE sessions SET status_json = ${status_json}
-                WHERE id = ${session_id.as_str().to_owned()}
+                UPDATE threads SET status_json = ${status_json}
+                WHERE id = ${thread_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
-            require_affected(n, 1i64, "set session status")?
-            touch_session(tx, session_id, at_ms)?
+            require_affected(n, 1i64, "set thread status")?
+            touch_thread(tx, thread_id, at_ms)?
         },
 
-        core.domain.Event.SessionCancelRequested { .. } => {},
+        core.domain.Event.ThreadCancelRequested { .. } => {},
 
-        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, parts, seq, created_at_ms } => {
+        core.domain.Event.MessageAppended { id, thread_id, author_id, role, content, parts, seq, created_at_ms } => {
             let author: Option<str> = match author_id {
                 .Some(a) => .Some(a.as_str().to_owned()),
                 .None => .None,
             }
             let parts_json = std.json.encode(parts)
             let n = tx.exec(sql"""
-                INSERT INTO messages (id, session_id, author_id, role, content, parts_json, seq, created_at_ms)
-                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()}, ${created_at_ms})
+                INSERT INTO messages (id, thread_id, author_id, role, content, parts_json, seq, created_at_ms)
+                VALUES (${id.as_str().to_owned()}, ${thread_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()}, ${created_at_ms})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert message")?
-            touch_session(tx, session_id, created_at_ms)?
+            touch_thread(tx, thread_id, created_at_ms)?
         },
 
-        core.domain.Event.SessionArchived { id, at_ms } => {
+        core.domain.Event.ThreadArchived { id, at_ms } => {
             let n = tx.exec(sql"""
-                UPDATE sessions SET archived = 1 WHERE id = ${id.as_str().to_owned()}
+                UPDATE threads SET archived = 1 WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
-            require_affected(n, 1i64, "archive session")?
-            touch_session(tx, id, at_ms)?
+            require_affected(n, 1i64, "archive thread")?
+            touch_thread(tx, id, at_ms)?
         },
 
-        core.domain.Event.SessionUnarchived { id, at_ms } => {
+        core.domain.Event.ThreadUnarchived { id, at_ms } => {
             let n = tx.exec(sql"""
-                UPDATE sessions SET archived = 0 WHERE id = ${id.as_str().to_owned()}
+                UPDATE threads SET archived = 0 WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
-            require_affected(n, 1i64, "restore session")?
-            touch_session(tx, id, at_ms)?
+            require_affected(n, 1i64, "restore thread")?
+            touch_thread(tx, id, at_ms)?
         },
     }
 }
@@ -493,12 +493,12 @@ priv fn lock_store_meta(tx: sql.Tx) needs { sql.Db } fails { StoreError } {
 priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
-        core.domain.Command.AppendMessage { id, session_id, .. } => {
+        core.domain.Command.AppendMessage { id, thread_id, .. } => {
             let exists_count = tx.scalar<i64>(sql"""
                 SELECT COUNT(*) FROM messages WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             let max_seq = tx.scalar<i64>(sql"""
-                SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ${session_id.as_str().to_owned()}
+                SELECT COALESCE(MAX(seq), 0) FROM messages WHERE thread_id = ${thread_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             .Some(core.domain.MessageContext {
                 message_exists: exists_count > 0i64,
@@ -644,16 +644,16 @@ pub fn workspace_children(parent_id: core.domain.WorkspaceId) -> Vec<core.domain
     out
 }
 
-pub fn session_exists(id: core.domain.SessionId) -> bool needs { sql.Db } fails { StoreError } {
-    let n = sql"SELECT COUNT(*) FROM sessions WHERE id = ${id.as_str().to_owned()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+pub fn thread_exists(id: core.domain.ThreadId) -> bool needs { sql.Db } fails { StoreError } {
+    let n = sql"SELECT COUNT(*) FROM threads WHERE id = ${id.as_str().to_owned()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
     n > 0i64
 }
 
-pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Message> needs { sql.Db } fails { StoreError } {
+pub fn thread_messages(thread_id: core.domain.ThreadId) -> Vec<core.domain.Message> needs { sql.Db } fails { StoreError } {
     let rows = sql"""
-        SELECT id, session_id, author_id, role, content, parts_json, seq, created_at_ms
+        SELECT id, thread_id, author_id, role, content, parts_json, seq, created_at_ms
         FROM messages
-        WHERE session_id = ${session_id.as_str().to_owned()}
+        WHERE thread_id = ${thread_id.as_str().to_owned()}
         ORDER BY seq
     """.query_as<MessageRow>() catch { e => fail StoreError.Sql(e) }
     let out: Vec<core.domain.Message> = []
@@ -667,7 +667,7 @@ pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Me
         }
         out.push(core.domain.Message {
             id: core.domain.MessageId.new(r.id),
-            session_id: core.domain.SessionId.new(r.session_id),
+            thread_id: core.domain.ThreadId.new(r.thread_id),
             author_id: move author,
             role: r.role.clone(),
             content: r.content.clone(),

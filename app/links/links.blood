@@ -3,19 +3,19 @@ namespace app.links
 /// What the window asks of one network's worker.
 pub enum Ask {
     Send(core.wire.ClientMsg),
-    Fetch(core.domain.SessionId),
+    Fetch(core.domain.ThreadId),
     /// Drop the connection, which may have died while the app was asleep, and make a new one at once.
     Reconnect,
 }
 
 /// What the workers tell the window. It alone holds and changes the app's state.
 pub enum Said {
-    Joined(Result<core.client.NetworkSession, str>),
+    Joined(Result<core.client.JoinedNetwork, str>),
     Up(core.client.NetworkId),
     /// `why` is for a failure the person can do something about.
     Down { network: core.client.NetworkId, why: Option<str> },
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
-    Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
+    Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     FetchFailed { network: core.client.NetworkId, why: str },
 }
 
@@ -67,7 +67,7 @@ priv fn log_link_error(op: str, url: str, err: core.client.LinkError) needs { st
 pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake, std.sys.Stdio } {
     loop {
         let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        let result: Result<core.client.NetworkSession, str> = match try join(ask) {
+        let result: Result<core.client.JoinedNetwork, str> = match try join(ask) {
             .Ok(net) => .Ok(net),
             .Err(e) => {
                 log_link_error("join", ask.base_url, e)
@@ -78,7 +78,7 @@ pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) nee
     }
 }
 
-priv fn join(ask: JoinAsk) -> core.client.NetworkSession needs { http.Client } fails { core.client.LinkError } {
+priv fn join(ask: JoinAsk) -> core.client.JoinedNetwork needs { http.Client } fails { core.client.LinkError } {
     let net = core.client.join_network(ask.base_url, ask.token, ask.person, ask.device)?
     if ask.newcomer is .Some(who) { core.client.introduce(mut net, who)? }
     net
@@ -148,9 +148,9 @@ priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.clien
         loop {
             match asks.try_recv() {
                 .Ok(.Send(msg)) => link.send(msg)?,
-                .Ok(.Fetch(session)) => {
-                    let news: Said = match try core.client.fetch_messages(base_url, session) {
-                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                .Ok(.Fetch(thread)) => {
+                    let news: Said = match try core.client.fetch_messages(base_url, thread) {
+                        .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
                         .Err(e) => {
                             log_link_error("fetch", base_url, e)
                             .FetchFailed { network: network.clone(), why: e.describe() }
@@ -203,8 +203,8 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
                 .Some((network.clone(), .Send(net.subscribe_msg())))
             } else { .None }
         },
-        .Fetched { network, session, messages } => {
-            model.fetched(network, session, messages.clone())
+        .Fetched { network, thread, messages } => {
+            model.fetched(network, thread, messages.clone())
             .None
         },
         .FetchFailed { network, why } => {

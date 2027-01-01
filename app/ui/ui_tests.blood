@@ -114,7 +114,7 @@ fn Screen.serve(mut s: Screen) -> Vec<core.domain.Command> fails { core.domain.D
     for (network, command) in s.asked() {
         let .Some(i) = s.app.state.index_of(network) else { continue }
         let next_seq = match command {
-            .AppendMessage { session_id, .. } => s.app.state.networks[i].messages_of(session_id).len() + 1,
+            .AppendMessage { thread_id, .. } => s.app.state.networks[i].messages_of(thread_id).len() + 1,
             _ => 1,
         }
         let place = core.domain.MessageContext { message_exists: false, next_seq }
@@ -259,7 +259,7 @@ test "someone is added with the chosen role" {
     assert s.says("Cleo Marsh")
 }
 
-test "a session starts on a usable device, and opens once the server has it" {
+test "a thread starts on a usable device, and opens once the server has it" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     assert s.says("Claude Code") && s.says("Ada's laptop")
@@ -278,12 +278,12 @@ test "a session starts on a usable device, and opens once the server has it" {
     assert s.click("Send")
     let commands = s.serve()?
     assert commands.len() == 3
-    assert commands[0] is .CreateSession { workspace_id, device_id, title, .. }
+    assert commands[0] is .CreateThread { workspace_id, device_id, title, .. }
         && workspace_id == ws("product") && device_id == .Some(core.domain.DeviceId.new("studio")) && title == "Write the release notes"
-    assert commands[1] is .ConfigureSession { harness, .. } && harness == .Some("codex")
+    assert commands[1] is .ConfigureThread { harness, .. } && harness == .Some("codex")
     assert commands[2] is .AppendMessage { content, .. } && content == "Write the release notes"
 
-    assert s.app.open_session() is .Some((net, session)) && net.id == acme_id() && session.title == "Write the release notes"
+    assert s.app.open_thread() is .Some((net, thread)) && net.id == acme_id() && thread.title == "Write the release notes"
     assert s.says("Message Codex...")
 }
 
@@ -325,10 +325,10 @@ fn Screen.requests(mut s: Screen) -> Vec<str> {
     out
 }
 
-/// The device that runs an Acme session sets its status.
-fn Screen.device_says(mut s: Screen, session: str, move status: core.domain.SessionStatus) {
+/// The device that runs an Acme thread sets its status.
+fn Screen.device_says(mut s: Screen, thread: str, move status: core.domain.ThreadStatus) {
     let seq = s.app.state.networks[0].sync.last_seq + 1
-    let event = core.domain.Event.SessionStatusChanged { session_id: chat(session), status }
+    let event = core.domain.Event.ThreadStatusChanged { thread_id: chat(thread), status }
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
     s.redraw()
 }
@@ -340,7 +340,7 @@ fn Screen.refuse(mut s: Screen, req_id: str, why: str) {
     s.redraw()
 }
 
-test "a refused session gives the draft back, and nothing opens by itself later" {
+test "a refused thread gives the draft back, and nothing opens by itself later" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     assert s.type_in("Message Claude Code...", "Ship it")
@@ -349,25 +349,25 @@ test "a refused session gives the draft back, and nothing opens by itself later"
     let asked = s.requests()
     assert asked.len() == 3 && asked[0] != asked[1] && asked[1] != asked[2] && asked[0] != asked[2]
 
-    // The commands after it fail because there is no session, which explains less than the first error.
-    s.refuse(asked[0], "You can't start sessions here")
+    // The commands after it fail because there is no thread, which explains less than the first error.
+    s.refuse(asked[0], "You can't start threads here")
     assert s.app.draft() == "Ship it" && s.app.awaited.is_none()
-    s.refuse(asked[1], "No such session")
-    s.refuse(asked[2], "No such session")
-    assert s.says("You can't start sessions here") && !s.says("No such session")
+    s.refuse(asked[1], "No such thread")
+    s.refuse(asked[2], "No such thread")
+    assert s.says("You can't start threads here") && !s.says("No such thread")
     assert s.app.draft() == "Ship it" && s.app.sent.len() == 0
     assert s.app.state.networks[0].connected && s.app.state.view == page(acme_id(), "product")
 
     // Trying again works.
     assert s.click("Send")
     assert s.serve()?.len() == 3
-    assert s.app.open_session().is_some() && s.app.sent.len() == 0 && s.app.awaited.is_none()
+    assert s.app.open_thread().is_some() && s.app.sent.len() == 0 && s.app.awaited.is_none()
 }
 
 test "a refused message goes back in front of what was typed since" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.type_in("Message OpenCode...", "The 21st")
     assert s.click("Send")
@@ -399,7 +399,7 @@ test "a lost connection gives unanswered text back, unless the server had it aft
 test "messages that couldn't be fetched leave the network connected, and the error goes once they come" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.app.fetch_failed(acme_id(), "The server said 500")
     s.redraw()
     assert s.says("Couldn't load the messages: The server said 500") && !s.says("Offline")
@@ -409,13 +409,13 @@ test "messages that couldn't be fetched leave the network connected, and the err
     assert s.app.state.networks[0].last_error.is_none()
 }
 
-test "new messages are saved for every session, whatever is on screen" {
+test "new messages are saved for every thread, whatever is on screen" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     let _ = s.app.take_effects()
     let seq = s.app.state.networks[0].messages_of(chat("s1")).len() + 1
     let event = core.domain.Event.MessageAppended {
-        id: core.domain.MessageId.new("new"), session_id: chat("s1"), author_id: .None, role: "assistant", content: "Done", parts: [], seq,
+        id: core.domain.MessageId.new("new"), thread_id: chat("s1"), author_id: .None, role: "assistant", content: "Done", parts: [], seq,
     }
     let at = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq: at, event }] })
@@ -466,7 +466,7 @@ test "an inherited Thing is turned off in one workspace, and on again" {
     assert !s.says("Off here")
 }
 
-test "a session folds completed steps by real created_at_ms and expands on click, while showing live steps while working" {
+test "a thread folds completed steps by real created_at_ms and expands on click, while showing live steps while working" {
     assert elapsed_seconds(0, 0) == 0
     assert elapsed_seconds(1_000_000, 1_000_000) == 0
     assert elapsed_seconds(1_000_000, 1_024_000) == 24
@@ -477,24 +477,24 @@ test "a session folds completed steps by real created_at_ms and expands on click
 
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.says("OpenCode") && s.says("Ada's laptop")
     assert s.says("Read, Test · 2 steps")
-    assert !s.says("Read: session_store.blood")
+    assert !s.says("Read: thread_store.blood")
     assert s.says("+18") && s.says("-4")
 
     assert s.click("Read, Test · 2 steps")
-    assert s.says("Read: session_store.blood") && s.says("Test: Verified token refresh path")
+    assert s.says("Read: thread_store.blood") && s.says("Test: Verified token refresh path")
 
     assert s.click("Read, Test · 2 steps")
     assert s.says("Read, Test · 2 steps")
-    assert !s.says("Read: session_store.blood")
+    assert !s.says("Read: thread_store.blood")
 
     // Zero elapsed time shows no time, rather than a fake "<1s".
     let no_ts = core.domain.Event.MessageAppended {
         id: core.domain.MessageId.new("s3-nots-u"),
-        session_id: chat("s3"),
+        thread_id: chat("s3"),
         author_id: .Some(who("ada")),
         role: "user",
         content: "",
@@ -504,7 +504,7 @@ test "a session folds completed steps by real created_at_ms and expands on click
     }
     let no_ts_tool = core.domain.Event.MessageAppended {
         id: core.domain.MessageId.new("s3-nots-t"),
-        session_id: chat("s3"),
+        thread_id: chat("s3"),
         author_id: .None,
         role: "assistant",
         content: "",
@@ -521,7 +521,7 @@ test "a session folds completed steps by real created_at_ms and expands on click
     assert s.says("Check · 1 step") && !s.says("0s")
 
     // Live steps on a Working turn are shown directly without folding.
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     s.redraw()
     assert s.says("Codex")
     assert s.says("Read: pricing.tsx") && s.says("Edit: Updating tier comparison table")
@@ -532,7 +532,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
-        s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+        s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
         s.app.update(.Draft("Keep this note"))
         s.redraw()
         assert s.says("Claude Code") && s.says("Ada's laptop")
@@ -547,7 +547,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         assert s.app.draft() == "Keep this note"
         let commands = s.serve()?
         assert commands.len() == 1
-        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
+        assert commands[0] is .AppendMessage { thread_id, content, .. } && thread_id == chat("s1") && content == "21 March"
         assert s.says("21 March") && !s.says("Hold until mobile ships")
         s.device_says("s1", .Working)
         assert s.says("Stop")
@@ -559,14 +559,14 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
-        s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+        s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
         s.redraw()
         let hint = "Or type your own answer..."
         assert s.type_in(hint, "End of March")
         assert s.click("Send")
         let custom = s.serve()?
         assert custom.len() == 1
-        assert custom[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
+        assert custom[0] is .AppendMessage { thread_id, content, .. } && thread_id == chat("s1") && content == "End of March"
         s.device_says("s1", .Working)
         assert s.says("Stop") && !s.says("14 March") && !s.says(hint)
     }
@@ -576,7 +576,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     defer s.scene.close()
     let empty_q = core.domain.Event.MessageAppended {
         id: core.domain.MessageId.new("s1-empty-q"),
-        session_id: chat("s1"),
+        thread_id: chat("s1"),
         author_id: .None,
         role: "assistant",
         content: "",
@@ -586,7 +586,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     }
     let seq = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: empty_q }] })
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.redraw()
     assert s.says("What should the tagline say?")
     assert !s.says("14 March")
@@ -596,26 +596,26 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     assert sent.len() == 1 && sent[0] is .AppendMessage { content: "Fast and simple", .. }
 }
 
-test "Working session Stop routes through App.run online and reports error offline" {
+test "Working thread Stop routes through App.run online and reports error offline" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     s.redraw()
     let _ = s.app.take_effects()
     assert s.says("Stop") && !s.says("Send")
     assert s.click("Stop")
     let cmds = s.serve()?
-    assert cmds == [core.domain.Command.CancelSession { session_id: chat("s2") }]
+    assert cmds == [core.domain.Command.CancelThread { thread_id: chat("s2") }]
     // It is still working until its device says that it stopped.
     assert s.says("Stop")
     let seq = s.app.state.networks[0].sync.last_seq + 1
-    let stopped = core.domain.Event.SessionStatusChanged { session_id: chat("s2"), status: .Idle }
+    let stopped = core.domain.Event.ThreadStatusChanged { thread_id: chat("s2"), status: .Idle }
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: stopped }] })
     s.redraw()
     assert !s.says("Stop")
 
     // Offline stop surfaces an explicit error instead of silently dropping.
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s4") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s4") }))
     s.app.disconnected(acme_id(), .None)
     s.redraw()
     let _ = s.app.take_effects()
@@ -624,16 +624,16 @@ test "Working session Stop routes through App.run online and reports error offli
     assert s.app.state.networks[0].last_error == .Some("Can't reach the server")
 }
 
-test "Failed session Retry checks online device, preserves ThingRef parts, preserves draft, and prevents double submit" {
+test "Failed thread Retry checks online device, preserves ThingRef parts, preserves draft, and prevents double submit" {
     // (a) Offline Retry shows an explicit error and sends nothing.
     let off = screen(.Dark, .Desktop)?
     defer off.scene.close()
-    off.app.update(.Show(.Session { network: garden_id(), id: chat("s5") }))
+    off.app.update(.Show(.Thread { network: garden_id(), id: chat("s5") }))
     off.redraw()
     let _ = off.app.take_effects()
     assert off.click("Retry")
     assert off.asked().len() == 0
-    assert off.app.state.networks[1].last_error == .Some("No device online to retry this session")
+    assert off.app.state.networks[1].last_error == .Some("No device online to retry this AI thread")
 
     // (b) Online Retry preserves all parts (including ThingRef), preserves composer draft,
     // transitions Failed -> Working, and blocks duplicate clicks while in flight.
@@ -641,7 +641,7 @@ test "Failed session Retry checks online device, preserves ThingRef parts, prese
     defer s.scene.close()
     let thing_prompt = core.domain.Event.MessageAppended {
         id: core.domain.MessageId.new("s5-rich-u"),
-        session_id: chat("s5"),
+        thread_id: chat("s5"),
         author_id: .Some(who("ada")),
         role: "user",
         content: "Check Roadmap",
@@ -654,7 +654,7 @@ test "Failed session Retry checks online device, preserves ThingRef parts, prese
     }
     let seq = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: thing_prompt }] })
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s5") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
     s.app.update(.Draft("Keep my draft"))
     s.redraw()
     let _ = s.app.take_effects()
@@ -668,22 +668,22 @@ test "Failed session Retry checks online device, preserves ThingRef parts, prese
 
     let commands = s.serve()?
     assert commands.len() == 1
-    assert commands[0] is .AppendMessage { session_id, parts, .. }
-        && session_id == chat("s5")
+    assert commands[0] is .AppendMessage { thread_id, parts, .. }
+        && thread_id == chat("s5")
         && parts.len() == 2
         && parts[1] is .ThingRef { name: "Roadmap", .. }
     // The server has the message, and the device hasn't started yet.
-    s.app.update(.RetrySession)
+    s.app.update(.RetryThread)
     assert s.asked().len() == 0
     s.device_says("s5", .Working)
     assert !s.says("Retry")
 }
 
-test "Share from a session toggles Private and adds people, double-click answer is guarded, user-last NeedsYou still shows, disconnect reports error, and duplicate call_id folds" {
-    // 1. Share popover from an open Session sends SetWorkspacePrivate and SetRoleGrant for that session's workspace.
+test "Share from a thread toggles Private and adds people, double-click answer is guarded, user-last NeedsYou still shows, disconnect reports error, and duplicate call_id folds" {
+    // 1. Share popover from an open Thread sends SetWorkspacePrivate and SetRoleGrant for that thread's workspace.
     let sh = screen(.Dark, .Desktop)?
     defer sh.scene.close()
-    sh.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    sh.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     sh.redraw()
     let _ = sh.app.take_effects()
     sh.app.update(.Share)
@@ -698,7 +698,7 @@ test "Share from a session toggles Private and adds people, double-click answer 
     // 2. Double-clicking answer options before server replies only sends one answer, and disconnect reports error without clobbering draft.
     let dc = screen(.Dark, .Desktop)?
     defer dc.scene.close()
-    dc.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    dc.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     dc.app.update(.Draft("Keep me"))
     dc.redraw()
     let _ = dc.app.take_effects()
@@ -718,7 +718,7 @@ test "Share from a session toggles Private and adds people, double-click answer 
     let _ = ny.app.receive(acme_id(), .EventBatch { events: [
         core.domain.SequencedEvent { seq, event: .MessageAppended {
             id: core.domain.MessageId.new("s2-u2"),
-            session_id: chat("s2"),
+            thread_id: chat("s2"),
             author_id: .Some(who("ada")),
             role: "user",
             content: "Run deploy",
@@ -726,12 +726,12 @@ test "Share from a session toggles Private and adds people, double-click answer 
             seq: 3,
             created_at_ms: 2_010_000,
         } },
-        core.domain.SequencedEvent { seq: seq + 1, event: .SessionStatusChanged {
-            session_id: chat("s2"),
+        core.domain.SequencedEvent { seq: seq + 1, event: .ThreadStatusChanged {
+            thread_id: chat("s2"),
             status: .NeedsYou { summary: "Approve deploy to staging?" },
         } },
     ] })
-    ny.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    ny.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     ny.redraw()
     assert ny.says("Approve deploy to staging?")
 
@@ -742,7 +742,7 @@ test "Share from a session toggles Private and adds people, double-click answer 
     let _ = dup.app.receive(acme_id(), .EventBatch { events: [
         core.domain.SequencedEvent { seq: dseq, event: .MessageAppended {
             id: core.domain.MessageId.new("s2-tc-done"),
-            session_id: chat("s2"),
+            thread_id: chat("s2"),
             author_id: .None,
             role: "assistant",
             content: "",
@@ -751,7 +751,7 @@ test "Share from a session toggles Private and adds people, double-click answer 
             created_at_ms: 2_009_000,
         } },
     ] })
-    dup.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    dup.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     dup.redraw()
     assert dup.says("Edit: Updated pricing table")
     assert !dup.says("Edit: Updating tier comparison table")
@@ -760,11 +760,11 @@ test "Share from a session toggles Private and adds people, double-click answer 
 test "trouble on one network, or with another request, doesn't let an answer or a retry be sent twice" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.app.update(.AnswerOption("21 March"))
     let answer = s.requests()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s5") }))
-    s.app.update(.RetrySession)
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
+    s.app.update(.RetryThread)
     let retry = s.requests()
     assert answer.len() == 1 && retry.len() == 1
 
@@ -772,38 +772,38 @@ test "trouble on one network, or with another request, doesn't let an answer or 
     let _ = s.app.receive(garden_id(), .CommandErr { req_id: answer[0].clone(), error, message: "No" })
     s.refuse("someone-else", "No")
     s.app.disconnected(garden_id(), .None)
-    s.app.update(.RetrySession)
+    s.app.update(.RetryThread)
     assert s.app.is_answering(acme_id(), chat("s1")) && !s.app.is_answering(garden_id(), chat("s1"))
     assert s.requests().len() == 0
 
     // Its own refusal lets the person try again, and leaves the other one waiting.
     s.refuse(retry[0], "No")
-    assert s.app.state.networks[0].snapshot().sessions.get(chat("s5"))?.status is .Failed { .. }
-    s.app.update(.RetrySession)
+    assert s.app.state.networks[0].snapshot().threads.get(chat("s5"))?.status is .Failed { .. }
+    s.app.update(.RetryThread)
     assert s.requests().len() == 1
     assert s.app.is_answering(acme_id(), chat("s1"))
     s.app.disconnected(acme_id(), .None)
     assert !s.app.is_answering(acme_id(), chat("s1"))
 }
 
-test "a refused answer leaves the question, and a waiting session can be stopped" {
+test "a refused answer leaves the question, and a waiting thread can be stopped" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.app.update(.AnswerOption("21 March"))
     let answer = s.requests()
     assert answer.len() == 1
     s.refuse(answer[0], "No")
     s.redraw()
-    assert s.app.state.networks[0].snapshot().sessions.get(chat("s1"))?.status is .NeedsYou { .. }
+    assert s.app.state.networks[0].snapshot().threads.get(chat("s1"))?.status is .NeedsYou { .. }
     assert !s.app.is_answering(acme_id(), chat("s1")) && s.says("21 March") && s.says("14 March")
 
-    s.app.update(.StopSession)
+    s.app.update(.StopThread)
     let stop = s.asked()
-    assert stop.len() == 1 && stop[0].1 == core.domain.Command.CancelSession { session_id: chat("s1") }
+    assert stop.len() == 1 && stop[0].1 == core.domain.Command.CancelThread { thread_id: chat("s1") }
 }
 
-test "an offline session checks the session's own device without substituting another online device" {
+test "an offline thread checks the thread's own device without substituting another online device" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     // On Acme, studio is still online, but s3 is bound to ada-laptop. Taking ada-laptop offline
@@ -812,7 +812,7 @@ test "an offline session checks the session's own device without substituting an
     let _ = s.app.receive(acme_id(), .EventBatch { events: [
         core.domain.SequencedEvent { seq, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: false } },
     ] })
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     let _ = s.app.take_effects()
     assert s.says("Ada's laptop is offline") && !s.says("Retry")
@@ -821,20 +821,20 @@ test "an offline session checks the session's own device without substituting an
     assert s.asked().len() == 0
 }
 
-test "a Thing in a reply opens beside the session, and a missing one is reported" {
+test "a Thing in a reply opens beside the thread, and a missing one is reported" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.redraw()
     assert s.says("Roadmap") && s.says("Open")
     assert s.click("Open")
     assert s.app.state.view == .Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }
     assert s.says("Plan the spring release tab") && s.says("Roadmap tab")
 
-    // Missing Thing shows an explicit error and stays on the session.
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    // Missing Thing shows an explicit error and stays on the thread.
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
     s.app.update(.OpenThing(core.domain.ThingId.new("does-not-exist")))
-    assert s.app.state.view == .Session { network: acme_id(), id: chat("s1") }
+    assert s.app.state.view == .Thread { network: acme_id(), id: chat("s1") }
     assert s.app.state.networks[0].last_error == .Some("That thing is no longer available")
 }
 
@@ -915,10 +915,10 @@ test "a live plugin is drawn on its own network, and keeps its state" {
 
 test "Back closes what floats first, then goes up page by page, and stops at Home" {
     let app = sample_app(.Dark, .Phone)?
-    app.update(.Show(.Session { network: acme_id(), id: core.domain.SessionId.new("s1") }))
-    let up = match app.open_session() { .Some((_, session)) => session.workspace_id.clone(), .None => ws("") }
+    app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s1") }))
+    let up = match app.open_thread() { .Some((_, thread)) => thread.workspace_id.clone(), .None => ws("") }
     app.update(.Share)
-    assert app.back() && !app.state.share_open && app.state.view is .Session { .. }
+    assert app.back() && !app.state.share_open && app.state.view is .Thread { .. }
     assert app.back() && app.state.view == .Workspace { network: acme_id(), id: up }
     assert app.back() && app.state.view == .Home
     assert !app.back() && app.state.view == .Home
@@ -953,13 +953,13 @@ test "a desktop title bar clears titlebar insets and stays 16/44 when zero" {
     assert inset is .Some(back) && back.x == 106.0 && back.y == 26.0
 }
 
-test "typing in a long session draws none of its replies again" {
+test "typing in a long thread draws none of its replies again" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     for n in 6..206u64 {
         write(mut s.app.state.networks[0], "s3", n, "assistant", 3_030_000i64, .Text { text: "$LOGIN_FIX\n\nReply $n" })
     }
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     let cold = std.perf.heap_allocs()
     s.redraw()
     cold = std.perf.heap_allocs() - cold

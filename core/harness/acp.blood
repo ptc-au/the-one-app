@@ -5,14 +5,14 @@ priv const DEFAULT_CANCEL_GRACE_NS: u64 = 1_000_000_000
 priv const READ_POLL_NS: u64 = 50_000_000
 
 @derive(Eq, Show)
-pub struct AcpSessionConfig {
+pub struct AcpThreadConfig {
     pub cwd: str,
     pub mcp_url: Option<str>,
-    pub session_id: Option<str>,
+    pub thread_id: Option<str>,
     pub actor_id: Option<str> = .None,
     pub model: Option<str> = .None,
     pub extra_env: Vec<(str, str)>,
-    pub resume_session_id: Option<str> = .None,
+    pub resume_driver_id: Option<str> = .None,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,
     pub cancel_grace_ns: u64 = DEFAULT_CANCEL_GRACE_NS,
 }
@@ -233,14 +233,14 @@ pub fn encode_session_new(
     id: jsonrpc.Id,
     cwd: str,
     mcp_url: Option<str>,
-    session_id: Option<str> = .None,
+    thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
 ) -> str fails { HarnessError } {
     let servers: Vec<AcpMcpServer> = []
     if mcp_url is .Some(url) {
         let headers: Vec<AcpHttpHeader> = []
-        if session_id is .Some(sid) {
-            headers.push(AcpHttpHeader { name: "X-Session-Id", value: sid.clone() })
+        if thread_id is .Some(tid) {
+            headers.push(AcpHttpHeader { name: "X-Thread-Id", value: tid.clone() })
         }
         if actor_id is .Some(aid) {
             headers.push(AcpHttpHeader { name: "X-Actor-Id", value: aid.clone() })
@@ -780,7 +780,7 @@ priv fn wait_for_response(
 /// non-zero exit.
 pub fn run_prompt_stream(
     driver: DriverSpec,
-    config: AcpSessionConfig,
+    config: AcpThreadConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption]) -> Option<str>,
@@ -797,13 +797,13 @@ pub fn run_prompt_stream(
     }
 }
 
-priv fn session_env(config: AcpSessionConfig) -> Vec<str> needs { std.sys.Env } {
+priv fn thread_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } {
     let overrides: Vec<(str, str)> = []
     if config.mcp_url is .Some(url) {
         overrides.push(("ONE_MCP_URL", url.clone()))
     }
-    if config.session_id is .Some(sid) {
-        overrides.push(("ONE_SESSION_ID", sid.clone()))
+    if config.thread_id is .Some(tid) {
+        overrides.push(("ONE_THREAD_ID", tid.clone()))
     }
     if config.actor_id is .Some(aid) {
         overrides.push(("ONE_ACTOR_ID", aid.clone()))
@@ -819,7 +819,7 @@ priv fn session_env(config: AcpSessionConfig) -> Vec<str> needs { std.sys.Env } 
 
 priv fn run_acp_stdio_stream(
     driver: DriverSpec,
-    config: AcpSessionConfig,
+    config: AcpThreadConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption]) -> Option<str>,
@@ -832,7 +832,7 @@ priv fn run_acp_stdio_stream(
     if config.cwd.len() > 0 {
         std.sys.in_dir(mut cmd, config.cwd)
     }
-    cmd.env = .Some(session_env(config))
+    cmd.env = .Some(thread_env(config))
 
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn ${driver.command}: $e"),
@@ -869,7 +869,7 @@ priv fn run_acp_stdio_stream(
                 next_id = next_id + 1i64
                 write_line(
                     mut child,
-                    encode_session_new(new_id, config.cwd, config.mcp_url, config.session_id, config.actor_id)?,
+                    encode_session_new(new_id, config.cwd, config.mcp_url, config.thread_id, config.actor_id)?,
                 )?
                 let new_reply = wait_for_response(
                     mut child, mut pending, mut stderr_buf, new_id, .None, mut cancel,
@@ -1033,7 +1033,7 @@ priv fn run_acp_stdio_stream(
 /// callbacks, permission hooks, or cancellation.
 pub fn run_acp_prompt(
     driver: DriverSpec,
-    config: AcpSessionConfig,
+    config: AcpThreadConfig,
     prompt: str,
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     run_prompt_stream(

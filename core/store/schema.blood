@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS devices (
     online INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     device_id TEXT,
@@ -74,14 +74,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
     author_id TEXT,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
     seq BIGINT NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq ON messages (session_id, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_thread_seq ON messages (thread_id, seq);
 
 CREATE TABLE IF NOT EXISTS events (
     seq BIGINT PRIMARY KEY,
@@ -145,9 +145,9 @@ FROM devices;
 DROP TABLE devices;
 ALTER TABLE devices_v3 RENAME TO devices;
 
-ALTER TABLE sessions ADD COLUMN harness TEXT;
-ALTER TABLE sessions ADD COLUMN model TEXT;
-ALTER TABLE sessions ADD COLUMN status_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN harness TEXT;
+ALTER TABLE threads ADD COLUMN model TEXT;
+ALTER TABLE threads ADD COLUMN status_json TEXT NOT NULL DEFAULT '';
 
 ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]';
 """
@@ -171,12 +171,12 @@ priv const MIGRATION_V5: str = """
 ALTER TABLE messages ADD COLUMN created_at_ms BIGINT NOT NULL DEFAULT 0;
 """
 
-// Messages already have times, so sessions from before this one still get an age.
+// Messages already have times, so threads from before this one still get an age.
 priv const MIGRATION_V6: str = """
-ALTER TABLE sessions ADD COLUMN updated_at_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN updated_at_ms BIGINT NOT NULL DEFAULT 0;
 
-UPDATE sessions SET updated_at_ms = COALESCE(
-    (SELECT MAX(messages.created_at_ms) FROM messages WHERE messages.session_id = sessions.id), 0
+UPDATE threads SET updated_at_ms = COALESCE(
+    (SELECT MAX(messages.created_at_ms) FROM messages WHERE messages.thread_id = threads.id), 0
 );
 """
 
@@ -201,7 +201,7 @@ priv struct LegacyDeviceEnrolledWrap {
 @derive(std.Json)
 priv struct LegacyMessageAppended {
     id: core.domain.MessageId,
-    session_id: core.domain.SessionId,
+    thread_id: core.domain.ThreadId,
     author_id: Option<core.domain.PersonId> = .None,
     role: str,
     content: str,
@@ -266,7 +266,7 @@ priv fn try_upgrade_legacy_event(raw: str) -> Option<core.domain.Event> {
         let m = wrap.MessageAppended
         return .Some(core.domain.Event.MessageAppended {
             id: m.id,
-            session_id: m.session_id,
+            thread_id: m.thread_id,
             author_id: m.author_id,
             role: m.role,
             content: m.content,
@@ -319,15 +319,15 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let with_v3: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-        sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
     ]
     let latest: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-        sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
-        sql.Migration { version: 6i64, name: "session_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

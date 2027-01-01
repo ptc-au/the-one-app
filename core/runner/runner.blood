@@ -47,7 +47,7 @@ pub fn run_networks(configs: [RunnerConfig], stopping: std.sync.Atomic<bool>)
     }
 }
 
-/// Keeps this computer online in one network and runs its sessions, until `stopping` is set.
+/// Keeps this computer online in one network and runs its threads, until `stopping` is set.
 pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
     needs {
         http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
@@ -56,7 +56,7 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
 {
     let turns = std.sync.Channel.unbounded<Turn>()
     defer std.sync.Channel.release(move turns)
-    let reports = std.sync.Channel.unbounded<(core.domain.SessionId, Report)>()
+    let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
     defer std.sync.Channel.release(move reports)
     let signals = Signals.new()
     defer signals.release()
@@ -92,7 +92,7 @@ priv fn keep_connected(
     config: RunnerConfig,
     turns: std.sync.Channel<Turn>,
     signals: Signals,
-    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
 )
     needs {
@@ -161,9 +161,9 @@ priv fn connect(config: RunnerConfig, mut desk: Desk, turns: std.sync.Channel<Tu
     if desk.hear(missed, turns, signals) is .NeedResync { .. } {
         let _ = desk.hear(core.client.fetch_snapshot(config.base_url)?, turns, signals)
     }
-    // A session may have gone to another device in the meantime, and what this one had to say is late.
-    let mine = desk.coordinator.sessions(desk.sync.snapshot)
-    desk.outbox.keep_sessions { session => mine.contains(session) }
+    // A thread may have gone to another device in the meantime, and what this one had to say is late.
+    let mine = desk.coordinator.threads(desk.sync.snapshot)
+    desk.outbox.keep_threads { thread => mine.contains(thread) }
     if !desk.joined {
         desk.joined = true
         std.Log.info("core.runner.joined", [.Str("server", config.base_url)])
@@ -191,7 +191,7 @@ priv fn talk(
     mut link: core.client.Link,
     turns: std.sync.Channel<Turn>,
     signals: Signals,
-    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
 )
     needs { tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
@@ -252,14 +252,14 @@ priv fn Desk.catch_up_with_workers(
     mut d: Desk,
     turns: std.sync.Channel<Turn>,
     signals: Signals,
-    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
 ) needs { std.sys.Clock } {
     if d.stopping_since.is_none() && stopping.load(.Acquire) { d.stopping_since = .Some(std.sys.Clock.now()) }
-    let news: Vec<(core.domain.SessionId, Report)> = []
+    let news: Vec<(core.domain.ThreadId, Report)> = []
     let _ = reports.drain(mut news)
-    for (session, report) in move news {
-        let actions = d.coordinator.report(d.sync.snapshot, session, report)
+    for (thread, report) in move news {
+        let actions = d.coordinator.report(d.sync.snapshot, thread, report)
         d.carry_out(actions, turns, signals)
     }
     if d.stopping_since.is_some() {

@@ -10,7 +10,7 @@ priv struct SnapshotJson {
     groups: Vec<Group>,
     grants: Vec<RoleGrant>,
     devices: Vec<Device>,
-    sessions: Vec<Session>,
+    threads: Vec<Thread>,
 }
 
 priv fn snapshot_to_json(s: Snapshot) -> SnapshotJson {
@@ -21,12 +21,12 @@ priv fn snapshot_to_json(s: Snapshot) -> SnapshotJson {
         groups: s.groups.values_view().to_vec(),
         grants: s.grants.clone(),
         devices: s.devices.values_view().to_vec(),
-        sessions: s.sessions.values_view().to_vec(),
+        threads: s.threads.values_view().to_vec(),
     }
 }
 
 priv fn snapshot_from_json(move j: SnapshotJson) -> Snapshot {
-    let SnapshotJson { workspaces, things, people, groups, grants, devices, sessions } = move j
+    let SnapshotJson { workspaces, things, people, groups, grants, devices, threads } = move j
     let snap = Snapshot {
         workspaces: Map.new(),
         things: Map.new(),
@@ -34,14 +34,14 @@ priv fn snapshot_from_json(move j: SnapshotJson) -> Snapshot {
         groups: Map.new(),
         grants: move grants,
         devices: Map.new(),
-        sessions: Map.new(),
+        threads: Map.new(),
     }
     for x in move workspaces { snap.workspaces.insert(x.id.clone(), move x) }
     for x in move things { snap.things.insert(x.id.clone(), move x) }
     for x in move people { snap.people.insert(x.id.clone(), move x) }
     for x in move groups { snap.groups.insert(x.id.clone(), move x) }
     for x in move devices { snap.devices.insert(x.id.clone(), move x) }
-    for x in move sessions { snap.sessions.insert(x.id.clone(), move x) }
+    for x in move threads { snap.threads.insert(x.id.clone(), move x) }
     snap
 }
 

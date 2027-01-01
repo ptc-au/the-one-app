@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proves the app on a booted simulator (SIM is its UDID, or "booted"): starts a server of its own on 127.0.0.1:$PORT with
-# a workspace, a device and a session, then the UI tests type its invite link, join, send a message and turn the phone.
+# a workspace, a device and an AI thread, then the UI tests type its invite link, join, send a message and turn the phone.
 # Pictures of every step go to clients/ios/build/shots. Run build-ios.sh first.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,10 +35,10 @@ ask '{"EnrollDevice":{"id":{"raw":"laptop"},"owner_id":{"raw":"'"$person"'"},"wo
 ask '{"SetDeviceOnline":{"id":{"raw":"laptop"},"online":true}}'
 # A new person has no computer of their own, so Ada lets everyone in the workspace use the laptop.
 ask '{"ShareDevice":{"device_id":{"raw":"laptop"},"workspace_id":{"raw":"product"},"thing_id":{"raw":"laptop-thing"}}}'
-ask '{"CreateSession":{"id":{"raw":"plan"},"workspace_id":{"raw":"product"},"actor_id":{"raw":"'"$person"'"},"device_id":{"raw":"laptop"},"title":"Plan the spring release"}}'
-ask '{"ConfigureSession":{"session_id":{"raw":"plan"},"actor_id":{"raw":"'"$person"'"},"device_id":null,"harness":"claude-code","model":null}}'
-ask '{"AppendMessage":{"id":{"raw":"m1"},"session_id":{"raw":"plan"},"author_id":{"raw":"'"$person"'"},"role":"user","content":"What has to be done before we can announce it?","parts":[]}}'
-ask '{"AppendMessage":{"id":{"raw":"m2"},"session_id":{"raw":"plan"},"author_id":null,"role":"assistant","content":"Two things are open: the pricing page and the login crash.","parts":[]}}'
+ask '{"CreateThread":{"id":{"raw":"plan"},"workspace_id":{"raw":"product"},"actor_id":{"raw":"'"$person"'"},"device_id":{"raw":"laptop"},"title":"Plan the spring release"}}'
+ask '{"ConfigureThread":{"thread_id":{"raw":"plan"},"actor_id":{"raw":"'"$person"'"},"device_id":null,"harness":"claude-code","model":null}}'
+ask '{"AppendMessage":{"id":{"raw":"m1"},"thread_id":{"raw":"plan"},"author_id":{"raw":"'"$person"'"},"role":"user","content":"What has to be done before we can announce it?","parts":[]}}'
+ask '{"AppendMessage":{"id":{"raw":"m2"},"thread_id":{"raw":"plan"},"author_id":null,"role":"assistant","content":"Two things are open: the pricing page and the login crash.","parts":[]}}'
 
 # The tests ask for a picture with an empty file named like it, and go on once the picture is there.
 mkdir -p "$shots"
@@ -61,7 +61,7 @@ TEST_RUNNER_INVITE="$invite" TEST_RUNNER_SHOTS="$shots" xcodebuild \
     -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath "$here/build/tests.xcresult" test || status=$?
 
 # The server has what was typed on the phone, from the person the app made up for itself and then registered.
-curl -fs "$url/api/sessions/plan/messages" > "$here/build/messages.json" || status=1
+curl -fs "$url/api/threads/plan/messages" > "$here/build/messages.json" || status=1
 curl -fs "$url/api/snapshot" > "$here/build/snapshot.json" || status=1
 python3 - "$here/build/messages.json" "$here/build/snapshot.json" << 'PY' || status=1
 import json, sys
@@ -74,7 +74,7 @@ assert author in [p["id"] for p in snapshot["people"]], "the server doesn't know
 assert [d["platform"] for d in snapshot["devices"] if d["owner_id"] == author] == ["IOS"], "the phone isn't registered once"
 roles = [g["role"] for g in snapshot["grants"] if g["subject"] == {"Person": {"0": author}}]
 assert roles == ["Editor"], f"the author's roles are {roles}"
-assert "Check the login page" in [s["title"] for s in snapshot["sessions"]], "the session started on the phone isn't on the server"
-print(f"{author['raw']} joined, was registered and used two sessions")
+assert "Check the login page" in [s["title"] for s in snapshot["threads"]], "the AI thread started on the phone isn't on the server"
+print(f"{author['raw']} joined, was registered and used two AI threads")
 PY
 exit "$status"

@@ -8,14 +8,14 @@ priv enum Job {
     /// The app is back from the background, where iOS lets connections die.
     Reconnect,
     Join(app.links.JoinAsk),
-    SaveNetwork(core.client.NetworkSession),
+    SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
-    SaveLog { net: core.client.NetworkSession, session: core.domain.SessionId },
+    SaveLog { net: core.client.JoinedNetwork, thread: core.domain.ThreadId },
     ForgetNetwork(core.client.NetworkId),
 }
 
 /// The networks joined before, or why they can't be read.
-priv struct Cached { networks: Result<Vec<core.client.NetworkSession>, str> }
+priv struct Cached { networks: Result<Vec<core.client.JoinedNetwork>, str> }
 
 /// The worker's side of a window. It stops once the window closes `jobs`.
 priv linear struct Desk {
@@ -107,7 +107,7 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
     match job {
         .SaveNetwork(net) => core.client.save_network(net)?,
         .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
-        .SaveLog { net, session } => core.client.save_log(net, session)?,
+        .SaveLog { net, thread } => core.client.save_log(net, thread)?,
         .ForgetNetwork(id) => core.client.forget_network(id)?,
         .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
     }

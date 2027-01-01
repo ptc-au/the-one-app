@@ -155,7 +155,7 @@ priv struct DeviceRow {
 }
 
 @derive(sql.Row)
-priv struct SessionRow {
+priv struct ThreadRow {
     id: str,
     workspace_id: str,
     device_id: Option<str>,
@@ -170,7 +170,7 @@ priv struct SessionRow {
 @derive(sql.Row)
 priv struct MessageRow {
     id: str,
-    session_id: str,
+    thread_id: str,
     author_id: Option<str>,
     role: str,
     content: str,

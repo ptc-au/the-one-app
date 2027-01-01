@@ -1,6 +1,6 @@
 namespace app.ui
 
-priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
     let top = if phone { 24.0 } else { std.num.max(40.0, v.vp().h * 0.16) }
@@ -29,7 +29,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
     }
 }
 
-priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
     v.col("head", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets { bottom: 24.0 } }) { mut v =>
         v.image("ring", ui.Size.new(56.0, 56.0), app.art.ring)
         v.decorative()
@@ -44,7 +44,7 @@ priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.N
     }
 }
 
-priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
+priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork) {
     for i in 0..app.slots.len() {
         let mounted = app.slots[i]
         if mounted.network != net.id || mounted.slot.kind != .Pane { continue }
@@ -61,7 +61,7 @@ priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.N
     }
 }
 
-priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
+priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
     let groups = core.client.thing_groups(net, id)
     for i in 0..groups.len() {
         let group = groups[i]
@@ -89,7 +89,7 @@ priv fn section(mut v: ui.View<Msg>, p: Palette, label: str) {
     }
 }
 
-priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
+priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
     let color = if thing.disabled { p.muted_foreground } else { p.foreground }
     v.row_ix(ix, ui.Box { h: .Fixed(40.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         v.on_click(.Show(.Thing { network: net.id.clone(), id: thing.id.clone() }))
@@ -103,7 +103,7 @@ priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Ne
     }
 }
 
-priv fn device_is_online(net: core.client.NetworkSession, thing: core.domain.Thing) -> bool {
+priv fn device_is_online(net: core.client.JoinedNetwork, thing: core.domain.Thing) -> bool {
     for device in net.snapshot().devices.values_view() {
         if device.thing_id == .Some(thing.id.clone()) { return device.online }
     }

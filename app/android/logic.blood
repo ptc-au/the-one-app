@@ -15,7 +15,7 @@ pub fn apply_resize_width(mut model: app.ui.App, width_16th_dp: i32) {
 
 /// Merges restored cached networks into `model` without discarding them during an active join.
 /// Keeps the current view on `.JoinNetwork` if a join is in progress; otherwise switches to `.Home`.
-pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.client.NetworkSession>) -> bool {
+pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.client.JoinedNetwork>) -> bool {
     if demo || saved.is_empty() { return false }
     let was_joining = model.join.busy || !model.join.text.is_empty()
     let had_any = !model.state.networks.is_empty()

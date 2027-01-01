@@ -15,7 +15,7 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
 priv const LOGIN_FIX: str = """
 ## Login crash fixed
 
-The app read `session.token` before the refresh had finished, *only* when it came back from the background. It now **waits for the refresh** first.
+The app read `thread.token` before the refresh had finished, *only* when it came back from the background. It now **waits for the refresh** first.
 
 - `resume` takes the token from the store, never from memory
 - A refresh that fails signs the person out, with a [clear message](https://acme.example/help)
@@ -40,15 +40,15 @@ priv fn ws(id: str) -> core.domain.WorkspaceId { core.domain.WorkspaceId.new(id)
 
 priv fn who(id: str) -> core.domain.PersonId { core.domain.PersonId.new(id) }
 
-priv fn chat(id: str) -> core.domain.SessionId { core.domain.SessionId.new(id) }
+priv fn chat(id: str) -> core.domain.ThreadId { core.domain.ThreadId.new(id) }
 
-priv fn network(url: str, name: str) -> core.client.NetworkSession {
+priv fn network(url: str, name: str) -> core.client.JoinedNetwork {
     let info = core.store.NetworkInfo { name: name.clone(), icon: "ring", iroh_relay_url: "" }
-    core.client.NetworkSession.new(url, "token", move info, who("ada"), core.domain.DeviceId.new("ada-laptop"))
+    core.client.JoinedNetwork.new(url, "token", move info, who("ada"), core.domain.DeviceId.new("ada-laptop"))
 }
 
 /// Runs commands on a network the way its server would.
-priv fn commit(mut net: core.client.NetworkSession, commands: [core.domain.Command]) fails { core.domain.DomainError } {
+priv fn commit(mut net: core.client.JoinedNetwork, commands: [core.domain.Command]) fails { core.domain.DomainError } {
     for command in commands {
         let decision = match core.domain.decide(net.snapshot(), command) {
             .Ok(done) => done,
@@ -95,18 +95,18 @@ priv fn device(id: str, name: str, owner: Option<core.domain.PersonId>, shared_i
 
 priv fn online(id: str, online: bool) -> core.domain.Command { .SetDeviceOnline { id: core.domain.DeviceId.new(id), online } }
 
-priv fn start(mut net: core.client.NetworkSession, id: core.domain.SessionId, workspace: core.domain.WorkspaceId, title: str, harness: str, status: core.domain.SessionStatus) fails { core.domain.DomainError } {
+priv fn start(mut net: core.client.JoinedNetwork, id: core.domain.ThreadId, workspace: core.domain.WorkspaceId, title: str, harness: str, status: core.domain.ThreadStatus) fails { core.domain.DomainError } {
     commit(mut net, [
-        .CreateSession { id: id.clone(), workspace_id: workspace.clone(), actor_id: who("ada"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: title.clone() },
-        .ConfigureSession { session_id: id.clone(), actor_id: .None, device_id: .None, harness: .Some(harness.clone()), model: .None },
-        .SetSessionStatus { session_id: id.clone(), status: status.clone() },
+        .CreateThread { id: id.clone(), workspace_id: workspace.clone(), actor_id: who("ada"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: title.clone() },
+        .ConfigureThread { thread_id: id.clone(), actor_id: .None, device_id: .None, harness: .Some(harness.clone()), model: .None },
+        .SetThreadStatus { thread_id: id.clone(), status: status.clone() },
     ])?
 }
 
-priv fn write(mut net: core.client.NetworkSession, session: str, n: u64, role: str, at_ms: i64, move part: core.domain.MessagePart) {
+priv fn write(mut net: core.client.JoinedNetwork, thread: str, n: u64, role: str, at_ms: i64, move part: core.domain.MessagePart) {
     let event = core.domain.Event.MessageAppended {
-        id: core.domain.MessageId.new("$session-$n"),
-        session_id: chat(session),
+        id: core.domain.MessageId.new("$thread-$n"),
+        thread_id: chat(thread),
         author_id: if role == "user" { .Some(who("ada")) } else { .None },
         role: role.clone(),
         content: "",
@@ -118,7 +118,7 @@ priv fn write(mut net: core.client.NetworkSession, session: str, n: u64, role: s
     let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
 }
 
-priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
+priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
     let net = network(ACME_URL, "Acme")
     commit(mut net, [
         person("ada", "Ada Lin"),
@@ -165,7 +165,7 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     write(mut net, "s1", 1, "user", 1_000_000i64, .Text { text: "Plan the spring release. What has to be done before we can announce it?" })
     write(mut net, "s1", 2, "assistant", 1_014_000i64, .ToolCall { call_id: "c1", name: "Read", status: "done", summary: "Roadmap", payload_json: "{}" })
     write(mut net, "s1", 3, "assistant", 1_024_000i64, .ToolCall { call_id: "c2", name: "Check", status: "done", summary: "Open tasks in Tracker", payload_json: "{}" })
-    write(mut net, "s1", 4, "assistant", 1_024_000i64, .Text { text: "Three things are open: the pricing page, the login crash, and a release date. The first two have sessions running." })
+    write(mut net, "s1", 4, "assistant", 1_024_000i64, .Text { text: "Three things are open: the pricing page, the login crash, and a release date. The first two have threads running." })
     write(mut net, "s1", 5, "assistant", 1_024_000i64, .ThingRef { thing_id: core.domain.ThingId.new("roadmap"), kind: "document", name: "Roadmap" })
     write(mut net, "s1", 6, "assistant", 1_024_000i64, .Checkpoint { checkpoint_id: "cp-1", label: "release-notes.md", added: 42u64, removed: 7u64 })
     write(mut net, "s1", 7, "assistant", 1_024_000i64, .Question {
@@ -176,10 +176,10 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     write(mut net, "s2", 2, "assistant", 2_003_000i64, .ToolCall { call_id: "w1", name: "Read", status: "done", summary: "pricing.tsx", payload_json: "{}" })
     write(mut net, "s2", 3, "assistant", 2_008_000i64, .ToolCall { call_id: "w2", name: "Edit", status: "running", summary: "Updating tier comparison table", payload_json: "{}" })
     write(mut net, "s3", 1, "user", 3_000_000i64, .Text { text: "Fix the login crash when returning from background." })
-    write(mut net, "s3", 2, "assistant", 3_008_000i64, .ToolCall { call_id: "f1", name: "Read", status: "done", summary: "session_store.blood", payload_json: "{}" })
+    write(mut net, "s3", 2, "assistant", 3_008_000i64, .ToolCall { call_id: "f1", name: "Read", status: "done", summary: "thread_store.blood", payload_json: "{}" })
     write(mut net, "s3", 3, "assistant", 3_024_000i64, .ToolCall { call_id: "f2", name: "Test", status: "done", summary: "Verified token refresh path", payload_json: "{}" })
     write(mut net, "s3", 4, "assistant", 3_024_000i64, .Text { text: LOGIN_FIX })
-    write(mut net, "s3", 5, "assistant", 3_024_000i64, .Checkpoint { checkpoint_id: "cp-2", label: "session_store.blood", added: 18u64, removed: 4u64 })
+    write(mut net, "s3", 5, "assistant", 3_024_000i64, .Checkpoint { checkpoint_id: "cp-2", label: "thread_store.blood", added: 18u64, removed: 4u64 })
     write(mut net, "s5", 1, "user", 4_000_000i64, .Text { text: "Run the release checklist before tagging v2." })
     write(mut net, "s5", 2, "assistant", 4_006_000i64, .ToolCall { call_id: "e1", name: "Run", status: "failed", summary: "Check Cursor auth token", payload_json: "{}" })
     write(mut net, "s6", 1, "user", 7_000_000i64, .Text { text: "Clear out the builds we don't use" })
@@ -192,7 +192,7 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     net
 }
 
-priv fn garden() -> core.client.NetworkSession fails { core.domain.DomainError } {
+priv fn garden() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
     let net = network(GARDEN_URL, "Garden")
     commit(mut net, [
         person("ada", "Ada Lin"),

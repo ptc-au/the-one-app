@@ -120,7 +120,7 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
 }
 
 /// Adds the networks from the cache to those joined since the app started, and goes to them unless someone is joining.
-priv fn restore(mut model: app.ui.App, move networks: Vec<core.client.NetworkSession>) {
+priv fn restore(mut model: app.ui.App, move networks: Vec<core.client.JoinedNetwork>) {
     for net in networks {
         if model.state.index_of(net.id).is_none() { model.state.networks.push(net.clone()) }
     }
@@ -205,12 +205,12 @@ priv fn Phone.carry_out(mut phone: Phone) {
                 network: network.clone(),
                 what: .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() }),
             }),
-            .FetchMessages { network, session } => phone.ask(.Ask { network: network.clone(), what: .Fetch(session.clone()) }),
-            .Presence { network, workspace, session } => {
+            .FetchMessages { network, thread } => phone.ask(.Ask { network: network.clone(), what: .Fetch(thread.clone()) }),
+            .Presence { network, workspace, thread } => {
                 if phone.model.state.network(network) is .Some(net) && net.connected {
                     phone.ask(.Ask {
                         network: network.clone(),
-                        what: .Send(.Presence { workspace_id: workspace.clone(), session_id: session.clone() }),
+                        what: .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }),
                     })
                 }
             },
@@ -218,11 +218,11 @@ priv fn Phone.carry_out(mut phone: Phone) {
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
             .SaveMessages { network, messages } => phone.ask(.SaveMessages { network: network.clone(), messages: messages.clone() }),
-            .SaveLog { network, session } => {
+            .SaveLog { network, thread } => {
                 if phone.model.state.network(network) is .Some(net) {
-                    let messages: Map<core.domain.SessionId, Vec<core.domain.Message>> = Map.new()
-                    messages.insert(session.clone(), net.messages_of(session))
-                    phone.ask(.SaveLog { net: for_cache(net, messages), session: session.clone() })
+                    let messages: Map<core.domain.ThreadId, Vec<core.domain.Message>> = Map.new()
+                    messages.insert(thread.clone(), net.messages_of(thread))
+                    phone.ask(.SaveLog { net: for_cache(net, messages), thread: thread.clone() })
                 }
             },
             .ForgetNetwork { network } => {
@@ -245,10 +245,10 @@ priv fn Phone.carry_out(mut phone: Phone) {
 
 /// The part of a network that the cache keeps, with these of its messages.
 priv fn for_cache(
-    net: core.client.NetworkSession,
-    move messages: Map<core.domain.SessionId, Vec<core.domain.Message>>,
-) -> core.client.NetworkSession {
-    let copy = core.client.NetworkSession.new(net.base_url, net.invite_token, net.info.clone(), net.person_id, net.device_id)
+    net: core.client.JoinedNetwork,
+    move messages: Map<core.domain.ThreadId, Vec<core.domain.Message>>,
+) -> core.client.JoinedNetwork {
+    let copy = core.client.JoinedNetwork.new(net.base_url, net.invite_token, net.info.clone(), net.person_id, net.device_id)
     copy.show_private = net.show_private
     copy.restore(net.sync.clone(), messages)
     copy

@@ -1,11 +1,11 @@
 namespace app.android
 
-test "back dismisses admin menu, share sheet, picker, then steps up from session to workspace to home" {
+test "back dismisses admin menu, share sheet, picker, then steps up from thread to workspace to home" {
     let model = app.ui.sample_app(.Dark, .Phone)?
     let acme = core.client.NetworkId.new(app.ui.ACME_URL)
 
-    // Session -> Workspace -> Home
-    model.update(.Show(.Session { network: acme.clone(), id: core.domain.SessionId.new("s1") }))
+    // Thread -> Workspace -> Home
+    model.update(.Show(.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }))
     assert(can_go_back(model))
 
     // Admin menu takes priority over page navigation
@@ -13,7 +13,7 @@ test "back dismisses admin menu, share sheet, picker, then steps up from session
     assert(can_go_back(model))
     assert(apply_back(mut model))
     assert(model.state.admin_menu.is_none())
-    assert(model.open_session().is_some())
+    assert(model.open_thread().is_some())
 
     // Share sheet closes before navigating back
     model.update(.Share)
@@ -21,7 +21,7 @@ test "back dismisses admin menu, share sheet, picker, then steps up from session
     assert(apply_back(mut model))
     assert(!model.state.share_open)
 
-    // Back from session returns to its workspace
+    // Back from thread returns to its workspace
     assert(apply_back(mut model))
     assert(model.open_workspace().is_some())
 
@@ -55,9 +55,9 @@ test "apply_restored merges cached networks during an active join without leavin
     joining.update(.Join)
     assert(joining.join.busy)
 
-    let saved: Vec<core.client.NetworkSession> = []
+    let saved: Vec<core.client.JoinedNetwork> = []
     for i in 0..sample.state.networks.len() {
-        saved.push(clone_session_for_save(sample.state.networks[i], .None))
+        saved.push(clone_network_for_save(sample.state.networks[i], .None))
     }
     assert(apply_restored(mut joining, false, move saved))
     assert(joining.state.networks.len() == 2u64)
@@ -76,7 +76,7 @@ test "replace_field_change chooses backspace for clearing and commit for text" {
     assert(commit.text == "https://example.com")
 }
 
-test "editor text and submit preserve drafts across ticks on join, workspace, and session composers" {
+test "editor text and submit preserve drafts across ticks on join, workspace, and thread composers" {
     // 1. Join screen: edit -> read back -> submit
     let join_model = app.ui.App.new(.Dark, .Phone, "test-seed")
     apply_editor_text(mut join_model, "http://127.0.0.1:18091/join?token=abc")
@@ -115,12 +115,12 @@ test "editor text and submit preserve drafts across ticks on join, workspace, an
     assert(active_model_text(model) == "")
 }
 
-test "in-flight fetch deduplication tracks and clears per session and per network" {
-    let fetching: Vec<(core.client.NetworkId, core.domain.SessionId)> = []
+test "in-flight fetch deduplication tracks and clears per thread and per network" {
+    let fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)> = []
     let net_a = core.client.NetworkId.new("http://a")
     let net_b = core.client.NetworkId.new("http://b")
-    let s1 = core.domain.SessionId.new("s1")
-    let s2 = core.domain.SessionId.new("s2")
+    let s1 = core.domain.ThreadId.new("s1")
+    let s2 = core.domain.ThreadId.new("s2")
 
     assert(!is_fetching(fetching.view_of(), net_a, s1))
     fetching.push((net_a.clone(), s1.clone()))
@@ -142,7 +142,7 @@ test "bootstrap_identity checks person, global role, and device independently an
     let info = core.store.NetworkInfo { name: "Acme", icon: "ring", iroh_relay_url: "" }
     let person = core.domain.PersonId.new("person-ef875c41")
     let device = core.domain.DeviceId.new("android-7df3badf")
-    let net = core.client.NetworkSession.new("http://127.0.0.1:8080", "tok", move info, person, device)
+    let net = core.client.JoinedNetwork.new("http://127.0.0.1:8080", "tok", move info, person, device)
 
     // 1. Fresh snapshot: emits CreatePerson (with distinct display name), SetRoleGrant, EnrollDevice
     let cmds = bootstrap_commands(net)
@@ -181,7 +181,7 @@ test "bootstrap_commands for existing p-admin enrolls only the device and preser
     let info = core.store.NetworkInfo { name: "Studio", icon: "ring", iroh_relay_url: "" }
     let admin = core.domain.PersonId.new("p-admin")
     let device = core.domain.DeviceId.new("android-cafe1234")
-    let net = core.client.NetworkSession.new("http://127.0.0.1:8080", "tok", move info, admin, device)
+    let net = core.client.JoinedNetwork.new("http://127.0.0.1:8080", "tok", move info, admin, device)
 
     // Seed snapshot with p-admin as Role.Admin on Global
     for cmd in [
@@ -219,7 +219,7 @@ test "bootstrap_commands for existing p-admin enrolls only the device and preser
     assert(core.domain.effective_workspace_role(net.snapshot(), admin, core.domain.WorkspaceId.global()) == .Admin)
 
     // Re-joining the same device under a different person fails cleanly instead of leaving broken state
-    let other_net = core.client.NetworkSession.new(
+    let other_net = core.client.JoinedNetwork.new(
         "http://127.0.0.1:8080",
         "tok",
         core.store.NetworkInfo { name: "Studio", icon: "ring", iroh_relay_url: "" },

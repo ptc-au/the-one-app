@@ -18,7 +18,7 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
         .Form => ["float", "popover", "name"],
         .Composer => {
             let page: Vec<str> = if app.state.viewport == .Phone { ["window", "page"] } else { ["window", "body", "page"] }
-            page.append_move(move if app.state.view is .Session { .. } { ["session", "bottom", "column", "composer", "prompt"] } else { ["page", "outer", "column", "composer", "prompt"] })
+            page.append_move(move if app.state.view is .Thread { .. } { ["thread", "bottom", "column", "composer", "prompt"] } else { ["page", "outer", "column", "composer", "prompt"] })
             page
         },
     }
@@ -54,7 +54,7 @@ pub fn App.submit_field(mut app: App) -> bool {
         else if app.search.is_some() { .SearchGo }
         else if app.form.is_some() { .Create }
         else if app.state.networks.is_empty() || app.state.view == .JoinNetwork { .Join }
-        else if app.open_workspace().is_some() || app.open_session().is_some() { .Enter }
+        else if app.open_workspace().is_some() || app.open_thread().is_some() { .Enter }
         else { return false }
     app.update(msg)
     // The keyboard is in the field already.

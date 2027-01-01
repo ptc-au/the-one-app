@@ -66,7 +66,7 @@ priv fn draw_foot(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
+priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork) {
     let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
     let on = app.state.view == page
     let box = ui.Box { h: .Fixed(rail_row_h(app)), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }
@@ -93,7 +93,7 @@ priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
 priv fn menu_spot(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x + 40.0, y: e.rect.y + e.rect.h - 2.0 } }
 
 /// One row of a network, `w` wide.
-priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, row: core.client.TreeRow, w: f32) {
+priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, row: core.client.TreeRow, w: f32) {
     match row {
         .Workspace { id, name, private, depth, open, empty } => {
             let side = if private { "Private" } else { "" }
@@ -126,7 +126,7 @@ priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Net
                 say_within(mut v, "name", thing.name, w - indent(depth) - 28.0 - 8.0, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
             }
         },
-        .Session { session, depth } => session_row(mut v, app, p, net, ix, session, depth, w),
+        .Thread { thread, depth } => thread_row(mut v, app, p, net, ix, thread, depth, w),
         .Inherited { workspace, count, depth, open } => {
             v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
                 v.on_click(.FoldInherited { network: net.id.clone(), id: workspace.clone() })
@@ -150,18 +150,18 @@ priv fn side_room(mut v: ui.View<Msg>, word: str) -> f32 {
     if word.is_empty() { 0.0 } else { v.measure_text(word, font_for(TEXT_XS, MEDIUM)) + 26.0 }
 }
 
-priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, session: core.domain.Session, depth: u64, w: f32) {
-    let page = core.client.ActiveView.Session { network: net.id.clone(), id: session.id.clone() }
+priv fn thread_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, thread: core.domain.Thread, depth: u64, w: f32) {
+    let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
     let on = app.state.view == page
     v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
         v.on_click(.Show(page.clone()))
-        v.describe_label(session.title)
-        session_mark(mut v, app, session.harness, tint(p, on))
-        let word = status_word(session.status)
+        v.describe_label(thread.title)
+        thread_mark(mut v, app, thread.harness, tint(p, on))
+        let word = status_word(thread.status)
         let room = w - indent(depth) - 28.0 - 8.0 - side_room(mut v, word)
-        say_within(mut v, "title", session.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
         v.space()
-        let (face, color) = match session.status {
+        let (face, color) = match thread.status {
             .NeedsYou { .. } => (MEDIUM, p.sidebar_foreground),
             .Failed { .. } => (REGULAR, p.destructive),
             _ => (REGULAR, p.muted_foreground),
@@ -170,7 +170,7 @@ priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     }
 }
 
-priv fn status_word(status: core.domain.SessionStatus) -> str {
+priv fn status_word(status: core.domain.ThreadStatus) -> str {
     match status {
         .Working => "Working",
         .NeedsYou { .. } => "Needs you",

@@ -36,7 +36,7 @@ priv struct AndroidHost {
     active_editor: ui.android.Editor = ui.android.Editor {},
     last_field_value: str = "",
     connected_nets: Vec<core.client.NetworkId> = [],
-    fetching: Vec<(core.client.NetworkId, core.domain.SessionId)> = [],
+    fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)> = [],
     person: str = "",
     person_explicit: bool = false,
     device: str = "",
@@ -192,17 +192,17 @@ priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge } {
     true
 }
 
-priv fn remove_fetching(mut fetching: Vec<(core.client.NetworkId, core.domain.SessionId)>, network: core.client.NetworkId, session: core.domain.SessionId) {
+priv fn remove_fetching(mut fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)>, network: core.client.NetworkId, thread: core.domain.ThreadId) {
     let keep = 0u64
     for i in 0u64..fetching.len() {
-        if fetching[i].0 == network && fetching[i].1 == session { continue }
+        if fetching[i].0 == network && fetching[i].1 == thread { continue }
         if keep != i { fetching[keep] = (fetching[i].0.clone(), fetching[i].1.clone()) }
         keep += 1u64
     }
     fetching.truncate(keep)
 }
 
-priv fn clear_fetching_network(mut fetching: Vec<(core.client.NetworkId, core.domain.SessionId)>, network: core.client.NetworkId) {
+priv fn clear_fetching_network(mut fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)>, network: core.client.NetworkId) {
     let keep = 0u64
     for i in 0u64..fetching.len() {
         if fetching[i].0 == network { continue }
@@ -212,9 +212,9 @@ priv fn clear_fetching_network(mut fetching: Vec<(core.client.NetworkId, core.do
     fetching.truncate(keep)
 }
 
-priv fn is_fetching(fetching: [(core.client.NetworkId, core.domain.SessionId)], network: core.client.NetworkId, session: core.domain.SessionId) -> bool {
+priv fn is_fetching(fetching: [(core.client.NetworkId, core.domain.ThreadId)], network: core.client.NetworkId, thread: core.domain.ThreadId) -> bool {
     for pair in fetching {
-        if pair.0 == network && pair.1 == session { return true }
+        if pair.0 == network && pair.1 == thread { return true }
     }
     false
 }
@@ -244,12 +244,12 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
                 send_cmd(host.owner, .Send { network: network.clone(), msg: net.subscribe_msg() })
             }
         },
-        .Fetched { network, session, messages } => {
-            remove_fetching(mut host.fetching, network, session)
-            host.state.app.fetched(network, session, move messages)
+        .Fetched { network, thread, messages } => {
+            remove_fetching(mut host.fetching, network, thread)
+            host.state.app.fetched(network, thread, move messages)
         },
-        .FetchFailed { network, session, why } => {
-            remove_fetching(mut host.fetching, network, session)
+        .FetchFailed { network, thread, why } => {
+            remove_fetching(mut host.fetching, network, thread)
             host.state.app.fetch_failed(network, why)
         },
     }
@@ -265,8 +265,8 @@ priv fn ensure_network_workers(mut host: AndroidHost) needs { Bridge } {
     }
 }
 
-priv fn clone_session_for_save(net: core.client.NetworkSession, session_for_log: Option<core.domain.SessionId>) -> core.client.NetworkSession {
-    let copy = core.client.NetworkSession.new(
+priv fn clone_network_for_save(net: core.client.JoinedNetwork, thread_for_log: Option<core.domain.ThreadId>) -> core.client.JoinedNetwork {
+    let copy = core.client.JoinedNetwork.new(
         net.base_url,
         net.invite_token,
         net.info.clone(),
@@ -276,7 +276,7 @@ priv fn clone_session_for_save(net: core.client.NetworkSession, session_for_log:
     copy.show_private = net.show_private
     copy.sync.last_seq = net.sync.last_seq
     copy.sync.snapshot = net.sync.snapshot.clone()
-    if session_for_log is .Some(sid) {
+    if thread_for_log is .Some(sid) {
         let msgs: Vec<core.domain.Message> = []
         for m in net.messages_of(sid) { msgs.push(m.clone()) }
         copy.messages.insert(sid.clone(), move msgs)
@@ -319,22 +319,22 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
             .Run { network, req_id, cmd } => {
                 send_cmd(host.owner, .Send { network: network.clone(), msg: .Command { req_id: req_id.clone(), cmd: cmd.clone() } })
             },
-            .FetchMessages { network, session } => {
-                if is_fetching(host.fetching.view_of(), network, session) { continue }
+            .FetchMessages { network, thread } => {
+                if is_fetching(host.fetching.view_of(), network, thread) { continue }
                 if host.state.app.state.network(network) is .Some(net) {
-                    host.fetching.push((network.clone(), session.clone()))
+                    host.fetching.push((network.clone(), thread.clone()))
                     send_cmd(host.owner, .Fetch {
                         network: network.clone(),
                         base_url: net.base_url.clone(),
-                        session: session.clone(),
+                        thread: thread.clone(),
                     })
                 }
             },
-            .Presence { network, workspace, session } => {
+            .Presence { network, workspace, thread } => {
                 if host.state.app.state.network(network) is .Some(net) && net.connected {
                     send_cmd(host.owner, .Send {
                         network: network.clone(),
-                        msg: .Presence { workspace_id: workspace.clone(), session_id: session.clone() },
+                        msg: .Presence { workspace_id: workspace.clone(), thread_id: thread.clone() },
                     })
                 }
             },
@@ -345,11 +345,11 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
             .SaveMessages { network, messages } => {
                 send_cmd(host.owner, .SaveMessages { network: network.clone(), messages: messages.clone() })
             },
-            .SaveLog { network, session } => {
+            .SaveLog { network, thread } => {
                 if host.state.app.state.network(network) is .Some(net) {
                     send_cmd(host.owner, .SaveLog {
-                        network: clone_session_for_save(net, .Some(session.clone())),
-                        session: session.clone(),
+                        network: clone_network_for_save(net, .Some(thread.clone())),
+                        thread: thread.clone(),
                     })
                 }
             },
@@ -364,7 +364,7 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
     }
     for id in changed {
         if host.state.app.state.network(id) is .Some(net) {
-            send_cmd(host.owner, .SaveNetwork(clone_session_for_save(net, .None)))
+            send_cmd(host.owner, .SaveNetwork(clone_network_for_save(net, .None)))
         }
     }
 }

@@ -23,23 +23,23 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
         .Device => device_rows(mut v, app, p),
         .Network => network_rows(mut v, app, p),
         .New => {
-            action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)
+            action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThread)
             action_row(mut v, app, p, 1, .Folder, "New workspace...", .NewWorkspace)
             action_row(mut v, app, p, 2, .FileText, "Document", .NewThingOf("document"))
             action_row(mut v, app, p, 3, .ScrollText, "Agents Instructions", .NewThingOf("instructions"))
             action_row(mut v, app, p, 4, .Plug, "MCP Server", .NewThingOf("mcp"))
         },
         .Add => {
-            action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)
-            let .Some((net, workspace)) = app.open_workspace_or_session() else { return }
-            let session: Option<core.domain.SessionId> = match app.state.view {
-                .Session { id, .. } => .Some(id.clone()),
-                .Tool { session, .. } => session.clone(),
+            action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThread)
+            let .Some((net, workspace)) = app.open_workspace_or_thread() else { return }
+            let thread: Option<core.domain.ThreadId> = match app.state.view {
+                .Thread { id, .. } => .Some(id.clone()),
+                .Tool { thread, .. } => thread.clone(),
                 _ => .None,
             }
             let tools: [core.client.Tool; 3] = [.Files, .Changes, .Terminal]
             for i in 0..tools.len() {
-                let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), session: session.clone(), tool: tools[i] }
+                let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), thread: thread.clone(), tool: tools[i] }
                 action_row(mut v, app, p, i + 1, tool_icon(tools[i]), tool_name(tools[i]), .Open(page))
             }
         },
@@ -51,7 +51,7 @@ priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Ico
 }
 
 priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let chosen = match app.open_session() { .Some((_, session)) => session.harness.clone() ?? "", .None => app.harness.clone() }
+    let chosen = match app.open_thread() { .Some((_, thread)) => thread.harness.clone() ?? "", .None => app.harness.clone() }
     for i in 0..HARNESSES.len() {
         let harness = HARNESSES[i]
         menu_row(mut v, app, p, i, harness.name, "", harness.id == chosen, .PickHarness(harness.id.clone())) { mut v => draw_mark(mut v, app, harness.id, ICON_SIZE) }
@@ -59,9 +59,9 @@ priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
 }
 
 priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let .Some((net, id)) = app.open_workspace_or_session() else { return }
-    let chosen: Option<core.domain.DeviceId> = match app.open_session() {
-        .Some((_, session)) => session.device_id.clone(),
+    let .Some((net, id)) = app.open_workspace_or_thread() else { return }
+    let chosen: Option<core.domain.DeviceId> = match app.open_thread() {
+        .Some((_, thread)) => thread.device_id.clone(),
         .None => app.run_device(net, id).map({ move device => device.id.clone() }),
     }
     let yours: Vec<core.domain.Device> = []

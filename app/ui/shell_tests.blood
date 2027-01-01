@@ -1,6 +1,6 @@
 namespace app.ui
 
-priv fn session_page(id: str) -> core.client.ActiveView { .Session { network: acme_id(), id: chat(id) } }
+priv fn thread_page(id: str) -> core.client.ActiveView { .Thread { network: acme_id(), id: chat(id) } }
 
 priv fn thing_page(id: str) -> core.client.ActiveView { .Thing { network: acme_id(), id: core.domain.ThingId.new(id) } }
 
@@ -11,19 +11,19 @@ test "Back and Forward go through the pages, and a new page ends what was ahead"
     assert s.click("Back") && s.app.state.view == page(acme_id(), "product")
 
     assert s.click("Fix the login crash") && s.click("Seeds")
-    assert s.click("Back") && s.app.state.view == session_page("s3")
+    assert s.click("Back") && s.app.state.view == thread_page("s3")
     assert s.click("Back") && s.app.state.view == page(acme_id(), "product")
-    assert s.click("Forward") && s.app.state.view == session_page("s3")
+    assert s.click("Forward") && s.app.state.view == thread_page("s3")
 
     assert s.click("Dark mode") && s.app.next_visit(true).is_none()
-    assert s.click("Back") && s.app.state.view == session_page("s3")
+    assert s.click("Back") && s.app.state.view == thread_page("s3")
 }
 
 test "Back skips a page that is gone" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.update(.Show(thing_page("roadmap")))
-    s.app.update(.Show(session_page("s3")))
+    s.app.update(.Show(thread_page("s3")))
     let seq = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: .ThingArchived { id: core.domain.ThingId.new("roadmap") } }] })
     s.app.update(.GoBack)
@@ -34,11 +34,11 @@ test "a page takes the front tab, a Thing in a reply gets its own, and drafts ou
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     assert s.click("Plan the spring release")
-    assert s.app.nav.tabs == [session_page("s1")]
+    assert s.app.nav.tabs == [thread_page("s1")]
     s.app.update(.Draft("Not sent yet"))
     s.redraw()
     assert s.click("Open")
-    assert s.app.nav.tabs == [session_page("s1"), thing_page("roadmap")] && s.app.nav.front == 1
+    assert s.app.nav.tabs == [thread_page("s1"), thing_page("roadmap")] && s.app.nav.front == 1
 
     assert s.click("Plan the spring release tab")
     assert s.app.nav.tabs.len() == 2 && s.app.draft() == "Not sent yet"
@@ -46,7 +46,7 @@ test "a page takes the front tab, a Thing in a reply gets its own, and drafts ou
     assert s.app.state.view == thing_page("roadmap") && s.app.nav.tabs == [thing_page("roadmap")]
     // The last tab stays.
     assert !s.says("Close Roadmap")
-    s.app.update(.Show(session_page("s1")))
+    s.app.update(.Show(thread_page("s1")))
     assert s.app.draft() == "Not sent yet"
 }
 
@@ -145,7 +145,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.local_coding = true
-    let fpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Files }
+    let fpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(chat("s3")), tool: .Files }
     s.app.update(.Open(fpage))
     let feff = s.app.take_effects()
     let asked_files = false
@@ -165,7 +165,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     s.redraw()
     assert s.says("README.md")
 
-    let cpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Changes }
+    let cpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(chat("s3")), tool: .Changes }
     s.app.update(.Open(cpage))
     let ceff = s.app.take_effects()
     let asked_changes = false
@@ -175,7 +175,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     s.redraw()
     assert s.says("Working tree is clean")
 
-    let tpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Terminal }
+    let tpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(chat("s3")), tool: .Terminal }
     s.app.update(.Open(tpage))
     let teff = s.app.take_effects()
     let asked_term = false
@@ -194,12 +194,12 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     assert closed_term
 }
 
-test "the + menu opens a new session and the session's tools, each in a tab" {
+test "the + menu opens a new thread and the thread's tools, each in a tab" {
 
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
-        s.app.update(.Show(session_page("s3")))
+        s.app.update(.Show(thread_page("s3")))
         s.redraw()
         for (name, note) in [
             ("Files", "Open on a desktop device to browse local files"),
@@ -207,10 +207,10 @@ test "the + menu opens a new session and the session's tools, each in a tab" {
             ("Terminal", "Open on a desktop device to use a local terminal"),
         ] {
             assert s.click("Add a tab") && s.click(name)
-            assert s.app.state.view is .Tool { session, workspace, .. } && session == .Some(chat("s3")) && workspace == ws("mobile")
+            assert s.app.state.view is .Tool { thread, workspace, .. } && thread == .Some(chat("s3")) && workspace == ws("mobile")
             assert s.says(note)
         }
-        assert s.click("Add a tab") && s.click("New session")
+        assert s.click("Add a tab") && s.click("New AI thread")
         assert s.app.state.view == page(acme_id(), "mobile") && s.app.nav.tabs.len() == 5
         assert s.scene.focused() == s.app.field_id(.Composer, ui.Id.root().child("root"))
         s.point(.Commit { text: "Go" }, .Left)
@@ -273,7 +273,7 @@ test "search finds pages on every network, and Enter opens the chosen one" {
         s.point(.Commit { text: "autumn" }, .Left)
         assert s.app.found().len() == 1
         s.point(.Key { key: .Enter }, .Left)
-        assert s.app.state.view == .Session { network: garden_id(), id: chat("s1") } && s.app.search.is_none()
+        assert s.app.state.view == .Thread { network: garden_id(), id: chat("s1") } && s.app.search.is_none()
 
         s.app.update(.Search)
         s.redraw()
@@ -321,14 +321,14 @@ test "a phone's drawer opens over the page and goes away with the next one" {
     s.app.update(.Drawer)
     s.redraw()
     assert s.click("Dark mode")
-    assert s.app.state.view == session_page("s4") && !s.app.drawer
+    assert s.app.state.view == thread_page("s4") && !s.app.drawer
 }
 
 test "a mention picks a Thing, and the message refers to it" {
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
-        s.app.update(.Show(session_page("s4")))
+        s.app.update(.Show(thread_page("s4")))
         s.redraw()
         assert s.type_in("Message Antigravity...", "Add it to ")
         assert s.click("Mention a Thing")
@@ -367,7 +367,7 @@ test "a permission shows its command and its choices, and a click answers it" {
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
-        s.app.update(.Show(session_page("s6")))
+        s.app.update(.Show(thread_page("s6")))
         s.redraw()
         assert s.says("Waiting for approval") && s.says("Delete 3 old builds?") && s.says("rm -rf build/old-*")
         assert s.says("Always allow") && s.says("Reject") && s.says("Stop")
@@ -378,28 +378,28 @@ test "a permission shows its command and its choices, and a click answers it" {
     }
 }
 
-test "an open session changes its agent and device on the server, and the next session's choice stays" {
+test "an open thread changes its agent and device on the server, and the next thread's choice stays" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(session_page("s3")))
+    s.app.update(.Show(thread_page("s3")))
     s.redraw()
     assert s.click("OpenCode") && s.click("Codex")
-    assert s.serve()? == [core.domain.Command.ConfigureSession {
-        session_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None,
+    assert s.serve()? == [core.domain.Command.ConfigureThread {
+        thread_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None,
     }]
     assert s.says("Message Codex...") && s.app.harness == "claude-code"
     assert s.click("Ada's laptop") && s.click("Ada's laptop")
     assert s.asked().len() == 0
 }
 
-test "an offline session moves to a device that can run it" {
+test "an offline thread moves to a device that can run it" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     let seq = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(acme_id(), .EventBatch { events: [
         core.domain.SequencedEvent { seq, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: false } },
     ] })
-    s.app.update(.Show(session_page("s1")))
+    s.app.update(.Show(thread_page("s1")))
     s.redraw()
     assert s.says("Ada's laptop is offline")
     assert s.click("Switch device") && s.click("Studio Mac mini")
@@ -437,12 +437,12 @@ test "Back and Forward skip what is archived, and its pages say so" {
     let pages = [
         page(garden_id(), "product"),
         page(acme_id(), "mobile"),
-        session_page("s3"),
-        .Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Files },
+        thread_page("s3"),
+        .Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(chat("s3")), tool: .Files },
     ]
     // Archiving Product takes the workspaces in it along.
     for (archived, gone) in [
-        (core.domain.Event.SessionArchived { id: chat("s3") }, 2u64),
+        (core.domain.Event.ThreadArchived { id: chat("s3") }, 2u64),
         (core.domain.Event.WorkspaceArchived { id: ws("mobile") }, 1u64),
         (core.domain.Event.WorkspaceArchived { id: ws("product") }, 1u64),
     ] {
@@ -462,7 +462,7 @@ test "Back and Forward skip what is archived, and its pages say so" {
                 s.app.update(.Show(pages[i].clone()))
                 s.redraw()
                 assert s.says("It was removed, or is no longer shared with you")
-                assert s.app.open_workspace().is_none() && s.app.open_session().is_none() && s.app.open_workspace_or_session().is_none()
+                assert s.app.open_workspace().is_none() && s.app.open_thread().is_none() && s.app.open_workspace_or_thread().is_none()
             }
         }
     }
@@ -477,14 +477,14 @@ test "a Thing goes away with its workspace" {
     assert s.app.open_page_thing().is_none() && s.says("It was removed, or is no longer shared with you")
 }
 
-test "steps opened in a session stay folded in another network's session with the same ID" {
+test "steps opened in a thread stay folded in another network's thread with the same ID" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(session_page("s1")))
+    s.app.update(.Show(thread_page("s1")))
     s.redraw()
     assert s.click("Read, Check · 2 steps") && s.app.expanded_steps.len() == 1
 
-    s.app.update(.Show(.Session { network: garden_id(), id: chat("s1") }))
+    s.app.update(.Show(.Thread { network: garden_id(), id: chat("s1") }))
     s.redraw()
     assert s.says("Read · 1 step") && !s.says("Read: Autumn notes")
     assert s.click("Read · 1 step") && s.says("Read: Autumn notes")
@@ -508,11 +508,11 @@ test "every tab keeps room for its name, however long the front one's is" {
 
     let s = screen(.Dark, .Phone)?
     defer s.scene.close()
-    s.happens(.SessionCreated {
+    s.happens(.ThreadCreated {
         id: chat("long"), workspace_id: ws("product"), device_id: .None,
         title: "Plan the spring release, and everything that has to come before it",
     })
-    for id in ["s3", "long"] { s.app.update(.Open(session_page(id))) }
+    for id in ["s3", "long"] { s.app.update(.Open(thread_page(id))) }
     s.redraw()
     assert s.app.nav.tabs.len() == 3
     assert s.find("Product tab") is .Some(one) && s.find("Fix the login crash tab") is .Some(two) && two.x - one.x >= 87.0

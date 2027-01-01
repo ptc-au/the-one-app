@@ -219,7 +219,7 @@ priv fn Flow.put(mut f: Flow, span: u64, text: str, w: f32, code: bool) {
 priv const WIDTHS_SIZE: f32 = 16.0
 
 /// How wide `text` is, give or take kerning. It adds up letters, because the view remembers the width of about a
-/// thousand texts, and a long session has more words than that.
+/// thousand texts, and a long thread has more words than that.
 priv fn width_of(mut v: ui.View<Msg>, text: str, size: f32, face: u8) -> f32 {
     // An italic letter is as wide as an upright one.
     let font = ui.Font.sized(WIDTHS_SIZE, if face == ITALIC { REGULAR } else { face })

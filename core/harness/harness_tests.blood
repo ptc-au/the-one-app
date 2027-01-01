@@ -68,16 +68,16 @@ test "every built-in agent has named models, and an unknown one goes by its ID" 
 
 priv fn model_args(harness: str, model: Option<str>, resume: Option<str>) -> Vec<str> fails { HarnessError } {
     let driver = lookup_driver(harness)?
-    let config = AcpSessionConfig {
-        cwd: "/work", mcp_url: .None, session_id: .None, model: model.clone(), resume_session_id: resume.clone(), extra_env: [],
+    let config = AcpThreadConfig {
+        cwd: "/work", mcp_url: .None, thread_id: .None, model: model.clone(), resume_driver_id: resume.clone(), extra_env: [],
     }
     if harness == "codex" { build_codex_args(driver, config, "hi") } else { build_claude_args(driver, config, .None) }
 }
 
-test "a session's model reaches Claude and Codex, in new and resumed sessions, and no model adds no flag" {
-    let sessions: Vec<Option<str>> = [.None, .Some("earlier")]
+test "a thread's model reaches Claude and Codex, in new and resumed threads, and no model adds no flag" {
+    let resumes: Vec<Option<str>> = [.None, .Some("earlier")]
     for (harness, flag) in [("claude-code", "--model"), ("codex", "-m")] {
-        for resume in sessions {
+        for resume in resumes {
             let args = model_args(harness, .Some("custom/model 1"), resume)?
             let .Some(at) = args.find_index { a => a == flag } else { assert false }
             assert args[at + 1] == "custom/model 1"
@@ -227,10 +227,10 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
         let pi = lookup_driver("pi")?
         let rejected = try run_acp_prompt(
             pi,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: "/tmp",
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [],
             },
@@ -335,10 +335,10 @@ while True:
         let streamed: Vec<HarnessEvent> = []
         let perm_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-1"),
+                thread_id: .Some("s-1"),
                 actor_id: .Some("p-alice"),
                 model: .Some("claude-sonnet"),
                 extra_env: [("MOCK_MODE", "permission_and_unknown")],
@@ -362,10 +362,10 @@ while True:
         // 2. An agent that offers no choice of model runs the turn on its own.
         let no_model_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .Some("claude-sonnet"),
                 extra_env: [("MOCK_MODE", "no_model")],
             },
@@ -377,10 +377,10 @@ while True:
         let silent_cancel_at = std.perf.now_ns() + 150_000_000u64
         let silent_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "silent_cancel")],
             },
@@ -395,10 +395,10 @@ while True:
         // 4. Returning false on TurnStarted cancels immediately without running prompt.
         let start_cancel_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "normal")],
             },
@@ -413,10 +413,10 @@ while True:
         let grace_cancel_at = std.perf.now_ns() + 150_000_000u64
         let grace_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "ignore_cancel")],
                 cancel_grace_ns: 150_000_000u64,
@@ -434,10 +434,10 @@ while True:
         let talk_seen = 0u64
         let talk_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "talking_ignore_cancel")],
                 cancel_grace_ns: 150_000_000u64,
@@ -461,10 +461,10 @@ while True:
         // 5c. Non-end_turn stopReason (max_turn_requests) maps to TurnFailed, not TurnCompleted.
         let mtr_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "max_turn_requests")],
             },
@@ -476,10 +476,10 @@ while True:
         // 6. stopReason: "refusal" maps to TurnFailed (not TurnCompleted).
         let ref_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "refusal")],
             },
@@ -491,10 +491,10 @@ while True:
         // 6. Mixed valid+malformed permission options keep valid option; completely malformed permission request replies -32602 (never hangs).
         let mixed_perm_res = run_prompt_stream(
             driver.clone(),
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "permission_malformed")],
             },
@@ -510,10 +510,10 @@ while True:
         // 7. Mid-turn crash preserves streamed events, exit code, and stderr.
         let crash_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_MODE", "crash")],
             },
@@ -538,7 +538,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         let fresh = "$tmp/fresh"
         let _ = run_shell("mkdir -p '$fresh' && cd '$fresh' && git init -q && printf 'hello\nworld\n' > a.txt")?
         let fresh_cp = capture_checkpoint(fresh, CheckpointSpec {
-            session_id: "ws/1 with spaces",
+            thread_id: "ws/1 with spaces",
             turn_id: "turn 1",
             label: "Initial",
         })?
@@ -564,7 +564,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         let wt_info = create_worktree(WorktreeSpec {
             repo_dir: repo.clone(),
             worktree_dir: wt.clone(),
-            branch: "ptc-session-1",
+            branch: "ptc-thread-1",
             base_ref: "HEAD",
         })?
         assert wt_info.path == wt
@@ -573,7 +573,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         // Create ignored .env files (root, sub, and non-ASCII café), modify tracked file, add untracked file.
         let _ = run_shell("printf 'SECRET=42\n' > '$wt/.env' && printf 'SUB=7\n' > '$wt/sub/.env' && printf 'CAFE=9\n' > '$wt/café/.env' && printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
         let cp1 = capture_checkpoint(wt, CheckpointSpec {
-            session_id: "ws/1 with spaces",
+            thread_id: "ws/1 with spaces",
             turn_id: "turn-1",
             label: "Turn 1",
         })?
@@ -583,7 +583,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         // Turn 2: add 1 line to new.txt; per-turn diff against cp1 must be +1/-0.
         let _ = run_shell("printf 'extra\nsecond\n' > '$wt/new.txt'")?
         let cp2 = capture_checkpoint(wt, CheckpointSpec {
-            session_id: "ws/1 with spaces",
+            thread_id: "ws/1 with spaces",
             turn_id: "turn-2",
             label: "Turn 2",
             prev_ref: .Some(cp1.ref_name.clone()),
@@ -611,7 +611,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         // 3. Error cleanup: untracked empty nested git repo causes `git add -A` to fail; temp index must NOT leak.
         let _ = run_shell("mkdir -p '$wt/nested_empty' && git -C '$wt/nested_empty' init -q")?
         let fail_cp = try capture_checkpoint(wt, CheckpointSpec {
-            session_id: "leak-check",
+            thread_id: "leak-check",
             turn_id: "t-err",
             label: "Should fail",
         })
@@ -633,7 +633,7 @@ test "Claude stream-json driver: control_request allow/deny, permission_denials,
     assert obj_str(one_srv, "type") == .Some("http")
     assert obj_str(one_srv, "url") == .Some("http://127.0.0.1:8080/mcp")
     let hdrs = obj_get(one_srv, "headers") ?? std.json.Value.Null
-    assert obj_str(hdrs, "X-Session-Id") == .Some("s-1")
+    assert obj_str(hdrs, "X-Thread-Id") == .Some("s-1")
     assert obj_str(hdrs, "X-Actor-Id") == .Some("p-ada")
 
     provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
@@ -742,13 +742,13 @@ elif mode == "crash":
         let streamed: Vec<HarnessEvent> = []
         let ok_res = run_prompt_stream(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-1"),
+                thread_id: .Some("s-1"),
                 actor_id: .Some("p-ada"),
                 model: .Some("claude-sonnet"),
-                resume_session_id: .Some("res-42"),
+                resume_driver_id: .Some("res-42"),
                 extra_env: [("MOCK_CLAUDE_MODE", "normal"), ("MCP_CAPTURE", mcp_capture.clone())],
             },
             "write f.txt",
@@ -790,10 +790,10 @@ elif mode == "crash":
         // 2. control_request deny + permission_denials surfaced cleanly.
         let deny_res = run_prompt_stream(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "deny_tool")],
             },
@@ -808,10 +808,10 @@ elif mode == "crash":
         // 3. Assistant-only fallback (no stream_event deltas).
         let asst_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "assistant_only")],
             },
@@ -823,10 +823,10 @@ elif mode == "crash":
         // 4. Auth error assistant frame + result(is_error=true) emits NO duplicate TextDelta, only one TurnFailed.
         let auth_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "auth_error_dedupe")],
             },
@@ -844,10 +844,10 @@ elif mode == "crash":
         let cancel_at = std.perf.now_ns() + 120_000_000u64
         let cancel_res = run_prompt_stream(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "sigterm_cancel"), ("TERM_MARKER", term_marker.clone())],
                 cancel_grace_ns: 1_000_000_000u64,
@@ -865,10 +865,10 @@ elif mode == "crash":
         // 6. Stray grandchild holding stdout open after result still completes within shutdown_timeout_ns.
         let stray_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "post_result_stray")],
                 shutdown_timeout_ns: 200_000_000u64,
@@ -881,10 +881,10 @@ elif mode == "crash":
         // 7. Crash exit preserves streamed events, exit code, stderr, and still cleans up temp MCP config.
         let crash_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CLAUDE_MODE", "crash"), ("MCP_CAPTURE", mcp_capture.clone())],
             },
@@ -927,7 +927,7 @@ for i, a in enumerate(args):
 
 if mode == "normal":
     assert 'mcp_servers.the-one-app.url="http://127.0.0.1:9999/mcp"' in args, f"missing mcp url: {args}"
-    assert 'mcp_servers.the-one-app.http_headers={"X-Session-Id"="s-2","X-Actor-Id"="p-ada"}' in args, f"missing mcp headers: {args}"
+    assert 'mcp_servers.the-one-app.http_headers={"X-Thread-Id"="s-2","X-Actor-Id"="p-ada"}' in args, f"missing mcp headers: {args}"
     print(json.dumps({"type": "thread.started", "thread_id": "01a2d055-9834-7a70-abb3-02798e05a9b9"}), flush=True)
     print(json.dumps({"type": "turn.started"}), flush=True)
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Running pwd.", "phase": "commentary"}}), flush=True)
@@ -979,10 +979,10 @@ elif mode == "crash":
         let streamed: Vec<HarnessEvent> = []
         let ok_res = run_prompt_stream(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-2"),
+                thread_id: .Some("s-2"),
                 actor_id: .Some("p-ada"),
                 model: .Some("gpt-5.4"),
                 extra_env: [("MOCK_CODEX_MODE", "normal")],
@@ -1025,12 +1025,12 @@ elif mode == "crash":
         // 2. Follow-up turn resumes thread_id with leading-dash prompt and workspace-write.
         let resume_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .Some("s-2"),
+                thread_id: .Some("s-2"),
                 model: .None,
-                resume_session_id: ok_res.driver_session_id.clone(),
+                resume_driver_id: ok_res.driver_session_id.clone(),
                 extra_env: [("MOCK_CODEX_MODE", "resume")],
             },
             "-follow-up",
@@ -1042,10 +1042,10 @@ elif mode == "crash":
         // 3. turn.failed maps to TurnFailed.
         let fail_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CODEX_MODE", "turn_failed")],
             },
@@ -1058,10 +1058,10 @@ elif mode == "crash":
         let cancel_at = std.perf.now_ns() + 120_000_000u64
         let cancel_res = run_prompt_stream(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CODEX_MODE", "sigterm_cancel"), ("TERM_MARKER", term_marker.clone())],
                 cancel_grace_ns: 1_000_000_000u64,
@@ -1079,10 +1079,10 @@ elif mode == "crash":
         // 5. Crash exit preserves streamed events, exit code, and stderr.
         let crash_res = run_acp_prompt(
             driver,
-            AcpSessionConfig {
+            AcpThreadConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
-                session_id: .None,
+                thread_id: .None,
                 model: .None,
                 extra_env: [("MOCK_CODEX_MODE", "crash")],
             },

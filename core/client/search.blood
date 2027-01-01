@@ -7,16 +7,16 @@ pub struct Hit {
     pub name: str,
     /// The workspace or network it is in.
     pub place: str,
-    /// A session's agent, or a Thing's kind.
+    /// A thread's agent, or a Thing's kind.
     pub mark: str,
 }
 
 @derive(Eq, Show)
-pub struct Hits { pub sessions: Vec<Hit>, pub things: Vec<Hit>, pub workspaces: Vec<Hit> }
+pub struct Hits { pub threads: Vec<Hit>, pub things: Vec<Hit>, pub workspaces: Vec<Hit> }
 
 /// Finds what the sidebar can reach on every network by name, best match first. No text finds the first few of each.
-pub fn search(networks: [NetworkSession], text: str, limit: u64) -> Hits {
-    let all = Hits { sessions: [], things: [], workspaces: [] }
+pub fn search(networks: [JoinedNetwork], text: str, limit: u64) -> Hits {
+    let all = Hits { threads: [], things: [], workspaces: [] }
     for net in networks {
         collect(mut all, net, core.domain.WorkspaceId.global())
         for ws in visible_workspaces(net) {
@@ -30,20 +30,20 @@ pub fn search(networks: [NetworkSession], text: str, limit: u64) -> Hits {
         }
     }
     Hits {
-        sessions: best(all.sessions, text, limit),
+        threads: best(all.threads, text, limit),
         things: best(all.things, text, limit),
         workspaces: best(all.workspaces, text, limit),
     }
 }
 
-priv fn collect(mut all: Hits, net: NetworkSession, id: core.domain.WorkspaceId) {
+priv fn collect(mut all: Hits, net: JoinedNetwork, id: core.domain.WorkspaceId) {
     let place = workspace_name(net, id)
-    for session in sessions_in(net, id) {
-        all.sessions.push(Hit {
-            page: .Session { network: net.id.clone(), id: session.id.clone() },
-            name: session.title.clone(),
+    for thread in threads_in(net, id) {
+        all.threads.push(Hit {
+            page: .Thread { network: net.id.clone(), id: thread.id.clone() },
+            name: thread.title.clone(),
             place: place.clone(),
-            mark: session.harness.clone() ?? "",
+            mark: thread.harness.clone() ?? "",
         })
     }
     for thing in things_in(net, id) {
@@ -61,7 +61,7 @@ priv fn best(hits: [Hit], text: str, limit: u64) -> Vec<Hit> {
 }
 
 /// The Things that can be mentioned in a workspace, best match first.
-pub fn mentionable(net: NetworkSession, id: core.domain.WorkspaceId, text: str, limit: u64) -> Vec<core.domain.Thing> {
+pub fn mentionable(net: JoinedNetwork, id: core.domain.WorkspaceId, text: str, limit: u64) -> Vec<core.domain.Thing> {
     let things = core.domain.effective_things(net.snapshot(), id)
     [things[i].clone() for i in ranked([thing.name.clone() for thing in things], text, limit)]
 }

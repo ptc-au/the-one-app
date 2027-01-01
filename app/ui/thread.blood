@@ -4,27 +4,27 @@ namespace app.ui
 priv const COLUMN_W: f32 = 800.0
 priv const TEXT_W: f32 = 768.0
 
-/// The device a session runs on, by name. Without one of its own, it waits for any that can run it.
-priv enum SessionDevice {
+/// The device a thread runs on, by name. Without one of its own, it waits for any that can run it.
+priv enum ThreadDevice {
     Online(str),
     Offline(Option<str>),
 }
 
-priv fn session_device(net: core.client.NetworkSession, session: core.domain.Session) -> SessionDevice {
-    if session.device_id is .Some(id) {
-        if core.domain.is_device_usable(net.snapshot(), id, .Some(net.person_id.clone()), session.workspace_id) is .Ok(())
+priv fn thread_device(net: core.client.JoinedNetwork, thread: core.domain.Thread) -> ThreadDevice {
+    if thread.device_id is .Some(id) {
+        if core.domain.is_device_usable(net.snapshot(), id, .Some(net.person_id.clone()), thread.workspace_id) is .Ok(())
             && net.snapshot().devices.get_view(id) is .Some(device) {
             return .Online(device.name.clone())
         }
         return .Offline(net.snapshot().devices.get_cloned(id).map({ move device => device.name.clone() }))
     }
-    let usable = core.client.usable_devices_for_workspace(net, session.workspace_id)
+    let usable = core.client.usable_devices_for_workspace(net, thread.workspace_id)
     if usable.get_cloned(0) is .Some(device) { return .Online(device.name.clone()) }
     .Offline(.None)
 }
 
-pub fn session_has_online_device(net: core.client.NetworkSession, session: core.domain.Session) -> bool {
-    session_device(net, session) is .Online(_)
+pub fn thread_has_online_device(net: core.client.JoinedNetwork, thread: core.domain.Thread) -> bool {
+    thread_device(net, thread) is .Online(_)
 }
 
 priv struct ActiveQuestion {
@@ -32,9 +32,9 @@ priv struct ActiveQuestion {
     options: Vec<str>,
 }
 
-priv fn active_question(session: core.domain.Session, messages: [core.domain.Message], answering: bool) -> Option<ActiveQuestion> {
+priv fn active_question(thread: core.domain.Thread, messages: [core.domain.Message], answering: bool) -> Option<ActiveQuestion> {
     if answering { return .None }
-    let .NeedsYou { summary } = session.status else { return .None }
+    let .NeedsYou { summary } = thread.status else { return .None }
     let i = messages.len()
     while i > 0 {
         i -= 1
@@ -76,16 +76,16 @@ priv enum StreamItem {
 @derive(Copy, Hash)
 priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32 }
 
-priv fn build_stream(network: core.client.NetworkId, session: core.domain.Session, messages: [core.domain.Message]) -> Vec<StreamItem> {
+priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread, messages: [core.domain.Message]) -> Vec<StreamItem> {
     let out: Vec<StreamItem> = []
     let last_user: u64 = 0
     for i in 0..messages.len() {
         if messages[i].role == "user" { last_user = i }
     }
-    let needs_you = session.status is .NeedsYou { .. }
-    let working = session.status == .Working
-    // Networks can use the same session ID.
-    let scope = "${network.as_str()}:${session.id.as_str()}"
+    let needs_you = thread.status is .NeedsYou { .. }
+    let working = thread.status == .Working
+    // Networks can use the same thread ID.
+    let scope = "${network.as_str()}:${thread.id.as_str()}"
     let step_group: u64 = 0
     let pending_steps: Vec<StepEntry> = []
     let pending_live = false
@@ -149,7 +149,7 @@ priv fn build_stream(network: core.client.NetworkId, session: core.domain.Sessio
                 },
                 .Question { prompt, .. } => {
                     flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
-                    // When the session is waiting on this question, the composer shows it above the input.
+                    // When the thread is waiting on this question, the composer shows it above the input.
                     if !(needs_you && in_last_turn) && !prompt.is_empty() {
                         out.push(.Text { text: prompt.clone() })
                     }
@@ -201,29 +201,29 @@ priv fn steps_label(steps: [StepEntry]) -> str {
     if steps.len() == 1 { "$names · 1 step" } else { "$names · ${steps.len()} steps" }
 }
 
-priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, session: core.domain.Session) {
+priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thread: core.domain.Thread) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
     let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
     let room = std.num.min(page_w - side * 2.0, TEXT_W)
-    let messages = net.messages_of(session.id)
-    let stream = build_stream(net.id, session, messages)
-    let dev = session_device(net, session)
+    let messages = net.messages_of(thread.id)
+    let stream = build_stream(net.id, thread, messages)
+    let dev = thread_device(net, thread)
     let online = dev is .Online(_)
-    let question = active_question(session, messages, app.is_answering(net.id, session.id))
+    let question = active_question(thread, messages, app.is_answering(net.id, thread.id))
 
-    v.col("session", ui.Box { h: .Fill }) { mut v =>
+    v.col("thread", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
             v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 24.0 } }) { mut v =>
                 v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
-                        // Until one of these changes, the item from the last frame is used again, so a long session costs
+                        // Until one of these changes, the item from the last frame is used again, so a long thread costs
                         // no more to type in than a short one.
                         let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room }.hash()
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, stream[i]) }
                     }
-                    if session.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
+                    if thread.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
                 }
             }
         }
@@ -234,18 +234,18 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
                 }
                 draw_mentions(mut v, app, p)
                 if dev is .Offline(name) {
-                    draw_offline(mut v, p, name.clone() ?? "", session.status is .Failed { .. }, phone)
+                    draw_offline(mut v, p, name.clone() ?? "", thread.status is .Failed { .. }, phone)
                 } else if question is .Some(q) {
                     draw_question(mut v, p, q, room)
                 }
-                session_composer(mut v, app, p, session, dev, question)
+                thread_composer(mut v, app, p, thread, dev, question)
             }
         }
     }
 }
 
-priv fn session_composer(mut v: ui.View<Msg>, app: App, p: Palette, session: core.domain.Session, dev: SessionDevice, question: Option<ActiveQuestion>) {
-    let harness = session.harness.clone() ?? app.harness.clone()
+priv fn thread_composer(mut v: ui.View<Msg>, app: App, p: Palette, thread: core.domain.Thread, dev: ThreadDevice, question: Option<ActiveQuestion>) {
+    let harness = thread.harness.clone() ?? app.harness.clone()
     let typed = !app.draft().trim().is_empty()
     let (device, online): (str, bool) = match dev {
         .Online(name) => (name.clone(), true),
@@ -262,7 +262,7 @@ priv fn session_composer(mut v: ui.View<Msg>, app: App, p: Palette, session: cor
         device,
         online,
         ready: online && typed,
-        stops: session.status == .Working || session.status is .NeedsYou { .. } && !typed,
+        stops: thread.status == .Working || thread.status is .NeedsYou { .. } && !typed,
     })
 }
 
@@ -370,6 +370,6 @@ priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, reason: str, online: bool) 
             v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => draw_icon(mut v, "icon", .CircleAlert, 16.0, p.destructive) }
             v.text_box("reason", reason, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.destructive))
         }
-        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetrySession, .Some(.RotateCw)) }
+        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThread, .Some(.RotateCw)) }
     }
 }

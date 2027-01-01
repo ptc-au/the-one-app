@@ -1,6 +1,6 @@
 namespace app.ui
 
-/// A coding agent that can run a session. `id` is what the server calls it.
+/// A coding agent that can run a thread. `id` is what the server calls it.
 @derive(Eq, Show)
 pub struct Harness { pub id: str, pub name: str }
 

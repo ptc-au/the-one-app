@@ -232,18 +232,18 @@ priv fn carry_out(
                 }
             },
             .Run { network, req_id, cmd } => ask(workers, network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
-            .FetchMessages { network, session } => ask(workers, network, .Fetch(session.clone())),
-            .Presence { network, workspace, session } => {
+            .FetchMessages { network, thread } => ask(workers, network, .Fetch(thread.clone())),
+            .Presence { network, workspace, thread } => {
                 if model.state.network(network) is .Some(net) && net.connected {
-                    ask(workers, network, .Send(.Presence { workspace_id: workspace.clone(), session_id: session.clone() }))
+                    ask(workers, network, .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }))
                 }
             },
             // Plugin bundles aren't downloaded yet, so the window mounts none.
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
             .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
-            .SaveLog { network, session } => {
-                if model.state.network(network) is .Some(net) { core.client.save_log(net, session)? }
+            .SaveLog { network, thread } => {
+                if model.state.network(network) is .Some(net) { core.client.save_log(net, thread)? }
             },
             .ForgetNetwork { network } => {
                 core.client.forget_network(network)?

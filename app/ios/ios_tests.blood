@@ -105,9 +105,9 @@ test "the edge swipe goes back only when it is finished" {
         let (phone, desk) = open()?
         defer { phone.close(); close_desk(move desk) }
         sample(mut phone)?
-        phone.model.update(.Show(.Session { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.SessionId.new("s1") }))
+        phone.model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new("s1") }))
         let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Cancelled.raw(), 0, 0, "")
-        assert phone.model.state.view is .Session { .. }
+        assert phone.model.state.view is .Thread { .. }
         let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
         assert phone.model.state.view is .Workspace { .. }
         let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
@@ -120,10 +120,10 @@ test "turning the phone changes the layout with the width" {
         let (phone, desk) = open()?
         defer { phone.close(); close_desk(move desk) }
         sample(mut phone)?
-        phone.model.update(.Show(.Session { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.SessionId.new("s1") }))
+        phone.model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new("s1") }))
         let _ = phone.send(ui.engine.EV_RESIZE, W, H)
         assert phone.find("Join a network").is_none()
-        // Only the wide layout has the list of networks beside a session.
+        // Only the wide layout has the list of networks beside a thread.
         let _ = phone.send(ui.engine.EV_RESIZE, 750.0, 380.0)
         assert phone.find("Join a network").is_some()
         let _ = phone.send(ui.engine.EV_RESIZE, W, H)

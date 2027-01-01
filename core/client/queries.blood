@@ -2,7 +2,7 @@ namespace core.client
 
 /// The workspaces this person's sidebar lists, without the network's own root. An admin reaches every
 /// private workspace, so the ones that nobody shared with them stay out until they ask.
-pub fn visible_workspaces(net: NetworkSession) -> Vec<core.domain.Workspace> {
+pub fn visible_workspaces(net: JoinedNetwork) -> Vec<core.domain.Workspace> {
     let snap = net.snapshot()
     let out: Vec<core.domain.Workspace> = []
     for ws in snap.workspaces.values_view() {
@@ -12,7 +12,7 @@ pub fn visible_workspaces(net: NetworkSession) -> Vec<core.domain.Workspace> {
     out
 }
 
-priv fn is_listed(net: NetworkSession, id: core.domain.WorkspaceId) -> bool {
+priv fn is_listed(net: JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
     let snap = net.snapshot()
     if core.domain.is_effectively_archived(snap, id) { return false }
     if core.domain.is_inherited_admin_only(snap, net.person_id, id) { return net.show_private }
@@ -27,7 +27,7 @@ priv fn is_inside_private(snap: core.domain.Snapshot, id: core.domain.WorkspaceI
 }
 
 /// Whether the person runs this network, or reaches a private workspace in it only as an admin.
-pub fn is_network_admin(net: NetworkSession) -> bool {
+pub fn is_network_admin(net: JoinedNetwork) -> bool {
     let snap = net.snapshot()
     if core.domain.can_manage(core.domain.effective_workspace_role(snap, net.person_id, core.domain.WorkspaceId.global())) {
         return true
@@ -39,7 +39,7 @@ pub fn is_network_admin(net: NetworkSession) -> bool {
 }
 
 /// What to call a workspace. The root goes by the network's name.
-pub fn workspace_name(net: NetworkSession, id: core.domain.WorkspaceId) -> str {
+pub fn workspace_name(net: JoinedNetwork, id: core.domain.WorkspaceId) -> str {
     if id.is_global() { return net.info.name.clone() }
     match net.snapshot().workspaces.get_view(id) {
         .Some(ws) => ws.name.clone(),
@@ -47,7 +47,7 @@ pub fn workspace_name(net: NetworkSession, id: core.domain.WorkspaceId) -> str {
     }
 }
 
-pub fn workspace_is_private(net: NetworkSession, id: core.domain.WorkspaceId) -> bool {
+pub fn workspace_is_private(net: JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
     net.snapshot().workspaces.get_view(id) is .Some(ws) && ws.private
 }
 
@@ -56,14 +56,14 @@ pub enum TreeRow {
     /// `empty` only says so while the workspace is open.
     Workspace { id: core.domain.WorkspaceId, name: str, private: bool, depth: u64, open: bool, empty: bool },
     Thing { thing: core.domain.Thing, depth: u64 },
-    Session { session: core.domain.Session, depth: u64 },
+    Thread { thread: core.domain.Thread, depth: u64 },
     /// The Things that a workspace gets from the ones above it. They follow while it is open.
     Inherited { workspace: core.domain.WorkspaceId, count: u64, depth: u64, open: bool },
 }
 
-/// A network's sidebar, top to bottom: each workspace's own Things, its sessions, then the workspaces in it. What is
+/// A network's sidebar, top to bottom: each workspace's own Things, its threads, then the workspaces in it. What is
 /// inherited, and the network's own Things, are only there with `all_things`.
-pub fn sidebar_rows(net: NetworkSession, all_things: bool) -> Vec<TreeRow> {
+pub fn sidebar_rows(net: JoinedNetwork, all_things: bool) -> Vec<TreeRow> {
     let out: Vec<TreeRow> = []
     let root = core.domain.WorkspaceId.global()
     push_level(mut out, net, visible_workspaces(net), root, 0, all_things)
@@ -75,7 +75,7 @@ pub fn sidebar_rows(net: NetworkSession, all_things: bool) -> Vec<TreeRow> {
 
 priv fn push_level(
     mut out: Vec<TreeRow>,
-    net: NetworkSession,
+    net: JoinedNetwork,
     listed: [core.domain.Workspace],
     parent: core.domain.WorkspaceId,
     depth: u64,
@@ -84,7 +84,7 @@ priv fn push_level(
     if !parent.is_global() {
         for thing in things_in(net, parent) { out.push(.Thing { thing: thing.clone(), depth }) }
     }
-    for session in sessions_in(net, parent) { out.push(.Session { session: session.clone(), depth }) }
+    for thread in threads_in(net, parent) { out.push(.Thread { thread: thread.clone(), depth }) }
     if all_things && !parent.is_global() { push_inherited(mut out, net, parent, depth) }
     for ws in listed {
         if listed_parent(net, listed, ws) != parent { continue }
@@ -96,7 +96,7 @@ priv fn push_level(
     }
 }
 
-priv fn push_inherited(mut out: Vec<TreeRow>, net: NetworkSession, id: core.domain.WorkspaceId, depth: u64) {
+priv fn push_inherited(mut out: Vec<TreeRow>, net: JoinedNetwork, id: core.domain.WorkspaceId, depth: u64) {
     let things = [t.clone() for t in core.domain.effective_things(net.snapshot(), id) if t.workspace_id != id]
     if things.len() == 0 { return }
     let open = net.inherited_open.contains(id)
@@ -106,7 +106,7 @@ priv fn push_inherited(mut out: Vec<TreeRow>, net: NetworkSession, id: core.doma
 }
 
 /// The Things right inside a workspace that are on, by name.
-pub fn things_in(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
+pub fn things_in(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
     let out: Vec<core.domain.Thing> = []
     for thing in net.snapshot().things.values_view() {
         if thing.workspace_id == id && !thing.archived && !thing.disabled { out.push(thing.clone()) }
@@ -116,7 +116,7 @@ pub fn things_in(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.d
 }
 
 /// The nearest workspace above this one that the sidebar lists too.
-priv fn listed_parent(net: NetworkSession, listed: [core.domain.Workspace], ws: core.domain.Workspace) -> core.domain.WorkspaceId {
+priv fn listed_parent(net: JoinedNetwork, listed: [core.domain.Workspace], ws: core.domain.Workspace) -> core.domain.WorkspaceId {
     for up in core.domain.workspace_ancestors(net.snapshot(), ws.id) {
         if up == ws.id { continue }
         for candidate in listed {
@@ -126,17 +126,17 @@ priv fn listed_parent(net: NetworkSession, listed: [core.domain.Workspace], ws: 
     core.domain.WorkspaceId.global()
 }
 
-/// The sessions right inside a workspace, newest ID first.
-pub fn sessions_in(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Session> {
-    let out: Vec<core.domain.Session> = []
-    for session in net.snapshot().sessions.values_view() {
-        if session.workspace_id == id && !session.archived { out.push(session.clone()) }
+/// The threads right inside a workspace, newest ID first.
+pub fn threads_in(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Thread> {
+    let out: Vec<core.domain.Thread> = []
+    for thread in net.snapshot().threads.values_view() {
+        if thread.workspace_id == id && !thread.archived { out.push(thread.clone()) }
     }
     out.sort_by { a, b => b.id.cmp(a.id) }
     out
 }
 
-pub fn usable_devices_for_workspace(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Device> {
+pub fn usable_devices_for_workspace(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Device> {
     core.domain.usable_devices(net.snapshot(), .Some(net.person_id.clone()), id)
 }
 
@@ -149,7 +149,7 @@ pub struct ThingGroup {
 }
 
 /// The workspace's own Things first, then what it inherits, nearest first.
-pub fn thing_groups(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<ThingGroup> {
+pub fn thing_groups(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<ThingGroup> {
     let snap = net.snapshot()
     let effective = core.domain.effective_things(snap, id)
     let out: Vec<ThingGroup> = []
@@ -162,7 +162,7 @@ pub fn thing_groups(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<Thi
 }
 
 /// The inherited Things that this workspace turned off, as the overrides that do it.
-pub fn things_off_here(net: NetworkSession, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
+pub fn things_off_here(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
     let out: Vec<core.domain.Thing> = []
     for thing in net.snapshot().things.values_view() {
         if thing.workspace_id == id && thing.disabled && !thing.archived && thing.override_of.is_some() { out.push(thing.clone()) }
@@ -195,7 +195,7 @@ pub struct WorkspaceShareView {
     pub inherited: Vec<InheritedShare>,
 }
 
-pub fn workspace_share_view(net: NetworkSession, id: core.domain.WorkspaceId) -> WorkspaceShareView {
+pub fn workspace_share_view(net: JoinedNetwork, id: core.domain.WorkspaceId) -> WorkspaceShareView {
     let share = WorkspaceShareView { private: workspace_is_private(net, id), people: [], groups: [], inherited: [] }
     for row in grants_on(net, id, false) {
         if row.subject is .Person(_) { share.people.push(row.clone()) } else { share.groups.push(row.clone()) }
@@ -212,7 +212,7 @@ pub fn workspace_share_view(net: NetworkSession, id: core.domain.WorkspaceId) ->
     share
 }
 
-priv fn grants_on(net: NetworkSession, id: core.domain.WorkspaceId, admins_only: bool) -> Vec<ShareRow> {
+priv fn grants_on(net: JoinedNetwork, id: core.domain.WorkspaceId, admins_only: bool) -> Vec<ShareRow> {
     let target = core.domain.GrantTarget.Workspace(id.clone())
     let out: Vec<ShareRow> = []
     for grant in net.snapshot().grants {
@@ -224,7 +224,7 @@ priv fn grants_on(net: NetworkSession, id: core.domain.WorkspaceId, admins_only:
     out
 }
 
-pub fn subject_name(net: NetworkSession, subject: core.domain.GrantSubject) -> str {
+pub fn subject_name(net: JoinedNetwork, subject: core.domain.GrantSubject) -> str {
     let snap = net.snapshot()
     match subject {
         .Person(id) => match snap.people.get_view(id) {
@@ -239,7 +239,7 @@ pub fn subject_name(net: NetworkSession, subject: core.domain.GrantSubject) -> s
 }
 
 /// The people and groups a workspace isn't shared with directly, whose name contains `text`.
-pub fn share_candidates(net: NetworkSession, id: core.domain.WorkspaceId, text: str) -> Vec<ShareRow> {
+pub fn share_candidates(net: JoinedNetwork, id: core.domain.WorkspaceId, text: str) -> Vec<ShareRow> {
     let wanted = std.text.lower(text.trim())
     let out: Vec<ShareRow> = []
     if wanted.is_empty() { return out }

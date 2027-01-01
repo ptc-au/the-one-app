@@ -203,16 +203,16 @@ priv fn expect_no_agents(dir: str) needs { std.sys.Process } fails { LiveFailed 
 
 priv fn laptop() -> core.domain.DeviceId { core.domain.DeviceId.new("laptop") }
 
-priv fn plan() -> core.domain.SessionId { core.domain.SessionId.new("plan") }
+priv fn plan() -> core.domain.ThreadId { core.domain.ThreadId.new("plan") }
 
 priv fn broken(e: core.client.LinkError) -> LiveFailed { LiveFailed { why: e.describe() } }
 
-priv fn send(mut net: core.client.NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
+priv fn send(mut net: core.client.JoinedNetwork, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
     core.client.send_command(mut net, cmd) catch { e => fail broken(e) }
 }
 
-/// A person's app, joined to a network with a session for the laptop to run.
-priv fn move_in(url: str) -> core.client.NetworkSession needs { http.Client } fails { LiveFailed } {
+/// A person's app, joined to a network with a thread for the laptop to run.
+priv fn move_in(url: str) -> core.client.JoinedNetwork needs { http.Client } fails { LiveFailed } {
     let me = core.domain.PersonId.new("bo")
     let net = core.client.join_network(url, TOKEN, me, core.domain.DeviceId.new("phone")) catch { e => fail broken(e) }
     send(mut net, .CreatePerson { id: me.clone(), name: "Bo", email: "bo@example.com" })?
@@ -223,20 +223,20 @@ priv fn move_in(url: str) -> core.client.NetworkSession needs { http.Client } fa
     net
 }
 
-/// A session can only go to a device that is online, so this waits for the runner.
-priv fn start_session(mut net: core.client.NetworkSession, mut link: core.client.Link)
+/// A thread can only go to a device that is online, so this waits for the runner.
+priv fn start_thread(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
     wait_online(mut net, mut link, true)?
-    send(mut net, .CreateSession {
+    send(mut net, .CreateThread {
         id: plan(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan",
     })?
-    send(mut net, .ConfigureSession { session_id: plan(), actor_id: .Some(net.person_id.clone()), device_id: .None, harness: .None, model: .Some("big") })?
+    send(mut net, .ConfigureThread { thread_id: plan(), actor_id: .Some(net.person_id.clone()), device_id: .None, harness: .None, model: .Some("big") })?
     net.set_messages(plan(), core.client.fetch_messages(net.base_url, plan()) catch { e => fail broken(e) })
 }
 
-priv fn wait_online(mut net: core.client.NetworkSession, mut link: core.client.Link, online: bool)
+priv fn wait_online(mut net: core.client.JoinedNetwork, mut link: core.client.Link, online: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -245,18 +245,18 @@ priv fn wait_online(mut net: core.client.NetworkSession, mut link: core.client.L
     }
 }
 
-priv fn status(net: core.client.NetworkSession) -> core.domain.SessionStatus {
-    match net.snapshot().sessions.get_view(plan()) { .Some(s) => s.status.clone(), .None => .Idle }
+priv fn status(net: core.client.JoinedNetwork) -> core.domain.ThreadStatus {
+    match net.snapshot().threads.get_view(plan()) { .Some(s) => s.status.clone(), .None => .Idle }
 }
 
-priv fn say(mut net: core.client.NetworkSession, id: str, text: str) needs { http.Client } fails { LiveFailed } {
+priv fn say(mut net: core.client.JoinedNetwork, id: str, text: str) needs { http.Client } fails { LiveFailed } {
     send(mut net, .AppendMessage {
-        id: core.domain.MessageId.new(id), session_id: plan(), author_id: .Some(net.person_id.clone()), role: "user", content: text.clone(), parts: [],
+        id: core.domain.MessageId.new(id), thread_id: plan(), author_id: .Some(net.person_id.clone()), role: "user", content: text.clone(), parts: [],
     })?
 }
 
 /// What the agent said and did since the person's message `id`.
-priv fn answers(net: core.client.NetworkSession, id: str) -> Vec<core.domain.Message> {
+priv fn answers(net: core.client.JoinedNetwork, id: str) -> Vec<core.domain.Message> {
     let out: Vec<core.domain.Message> = []
     for message in net.messages_of(plan()) {
         if message.id.as_str().starts_with("$id-") { out.push(message.clone()) }
@@ -264,8 +264,8 @@ priv fn answers(net: core.client.NetworkSession, id: str) -> Vec<core.domain.Mes
     out
 }
 
-/// Reads live events until the turn for the message `id` has said something and the session has settled.
-priv fn settle(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str) -> core.domain.SessionStatus
+/// Reads live events until the turn for the message `id` has said something and the thread has settled.
+priv fn settle(mut net: core.client.JoinedNetwork, mut link: core.client.Link, id: str) -> core.domain.ThreadStatus
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -274,7 +274,7 @@ priv fn settle(mut net: core.client.NetworkSession, mut link: core.client.Link, 
 }
 
 /// The next thing that the server sends, which has to come soon.
-priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link, hoping: str)
+priv fn hear(mut net: core.client.JoinedNetwork, mut link: core.client.Link, hoping: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -286,7 +286,7 @@ priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link, ho
 }
 
 /// From a prompt to a question, its answer, and the saved changes.
-priv fn full_turn(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str)
+priv fn full_turn(mut net: core.client.JoinedNetwork, mut link: core.client.Link, id: str)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -315,7 +315,7 @@ priv fn full_turn(mut net: core.client.NetworkSession, mut link: core.client.Lin
 }
 
 /// Stops an agent that keeps talking, one that listens, one that doesn't, and one that waits for an answer.
-priv fn stop_turns(mut net: core.client.NetworkSession, mut link: core.client.Link, dir: str)
+priv fn stop_turns(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
     fails { LiveFailed }
 {
@@ -327,24 +327,24 @@ priv fn stop_turns(mut net: core.client.NetworkSession, mut link: core.client.Li
         } else {
             let _ = shell(BEGAN, dir, mode)?
         }
-        send(mut net, .CancelSession { session_id: plan() })?
+        send(mut net, .CancelThread { thread_id: plan() })?
         while status(net) != .Idle { hear(mut net, mut link, "$mode to stop")? }
         expect_no_agents(dir)?
     }
     assert answers(net, "talk")[0].content.starts_with("tick tick")
     assert answers(net, "listen")[0].content == "Listening."
     assert shell(r"ls $1/notes", dir, "")?.contains("asked-to-stop")
-    // A session that isn't running has nothing to stop, and still works.
-    assert (try core.client.send_command(mut net, .CancelSession { session_id: plan() })) is .Err(.Refused { status, .. }) && status == 409
+    // A thread that isn't running has nothing to stop, and still works.
+    assert (try core.client.send_command(mut net, .CancelThread { thread_id: plan() })) is .Err(.Refused { status, .. }) && status == 409
     say(mut net, "after", "hello")?
     assert settle(mut net, mut link, "after")? == .Idle
 }
 
-priv fn use_harness(mut net: core.client.NetworkSession, id: str) needs { http.Client } fails { LiveFailed } {
-    send(mut net, .ConfigureSession { session_id: plan(), actor_id: .None, device_id: .None, harness: .Some(id.clone()), model: .None })?
+priv fn use_harness(mut net: core.client.JoinedNetwork, id: str) needs { http.Client } fails { LiveFailed } {
+    send(mut net, .ConfigureThread { thread_id: plan(), actor_id: .None, device_id: .None, harness: .Some(id.clone()), model: .None })?
 }
 
-priv fn failure(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str, text: str) -> str
+priv fn failure(mut net: core.client.JoinedNetwork, mut link: core.client.Link, id: str, text: str) -> str
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -355,7 +355,7 @@ priv fn failure(mut net: core.client.NetworkSession, mut link: core.client.Link,
 }
 
 /// Agents that don't exist, can't start, or crash, and the same message again after that.
-priv fn trouble(mut net: core.client.NetworkSession, mut link: core.client.Link)
+priv fn trouble(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -390,7 +390,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
     scope {
         let runner = fork { run_networks(configs, stopping) }
         let played = try {
-            start_session(mut net, mut link)?
+            start_thread(mut net, mut link)?
             match scene {
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
@@ -425,7 +425,7 @@ priv fn cut_off(url: str, dir: str)
             let runner = fork { run_network(config, stopping) }
             let played = try {
                 if mode == "flood" {
-                    start_session(mut net, mut link)?
+                    start_thread(mut net, mut link)?
                 } else {
                     // The next runner says that the last one's turn was cut off, and only hears what comes after that.
                     while !(status(net) is .Failed { .. }) { hear(mut net, mut link, "the cut-off turn to fail")? }
@@ -469,8 +469,8 @@ priv fn two_networks(a_url: str, b_url: str, dir: str)
         let a_runner = fork { run_network(configs[0], stop_a) }
         let b_runner = fork { run_network(configs[1], stop_b) }
         let played = try {
-            start_session(mut a, mut a_link)?
-            start_session(mut b, mut b_link)?
+            start_thread(mut a, mut a_link)?
+            start_thread(mut b, mut b_link)?
             // One network waits for its person while the other one works, fails and stops.
             say(mut a, "m1", "deploy it")?
             while !(status(a) is .NeedsYou { .. }) { hear(mut a, mut a_link, "a question")? }
@@ -566,8 +566,8 @@ priv fn shared_workdir(a_url: str, b_url: str, dir: str)
     scope {
         let runner = fork { run_networks(configs, stopping) }
         let played = try {
-            start_session(mut a, mut a_link)?
-            start_session(mut b, mut b_link)?
+            start_thread(mut a, mut a_link)?
+            start_thread(mut b, mut b_link)?
             // Each turn saves the files before and after it, under names of its own.
             full_turn(mut a, mut a_link, "m1")?
             full_turn(mut b, mut b_link, "m1")?
@@ -678,11 +678,11 @@ test "a turn ends once the runner is stopping, before anyone cancels it" {
         let dir = temp.path().clone()
         furnish(dir)?
         let config = config_for("http://127.0.0.1:1", dir)
-        let turn = Turn { id: core.domain.MessageId.new("m1"), session_id: plan(), actor_id: .None, text: "listen please", harness: .None, model: .None }
+        let turn = Turn { id: core.domain.MessageId.new("m1"), thread_id: plan(), actor_id: .None, text: "listen please", harness: .None, model: .None }
         let signals = Signals.new()
         defer signals.release()
         signals.open(turn.id)
-        let reports = std.sync.Channel.unbounded<(core.domain.SessionId, Report)>()
+        let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
         defer std.sync.Channel.release(move reports)
         let stopping = std.sync.Atomic.new<bool>(false)
         provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {

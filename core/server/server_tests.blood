@@ -165,7 +165,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     assert garbage.status == 400
 
     let thing = core.domain.ThingId.new("t-1")
-    let session = core.domain.SessionId.new("s-1")
+    let thread = core.domain.ThreadId.new("s-1")
     let ws = core.domain.WorkspaceId.new("ws-1")
     let _ = rest_command(base, core.domain.Command.CreateThing {
         id: thing.clone(),
@@ -190,8 +190,8 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
         iroh_endpoint_id: "iroh-rest-1",
     })?
     let _ = rest_command(base, core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
-    let _ = rest_command(base, core.domain.Command.CreateSession {
-        id: session.clone(),
+    let _ = rest_command(base, core.domain.Command.CreateThread {
+        id: thread.clone(),
         workspace_id: ws.clone(),
         actor_id: alice.clone(),
         device_id: .Some(dev.clone()),
@@ -199,7 +199,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     })?
     let _ = rest_command(base, core.domain.Command.AppendMessage {
         id: core.domain.MessageId.new("m-1"),
-        session_id: session.clone(),
+        thread_id: thread.clone(),
         author_id: .None,
         role: "user",
         content: "Hello",
@@ -209,14 +209,14 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let things = http.Client.get("$base/api/workspaces/ws-1/things")?.json<Vec<core.domain.Thing>>()?
     assert things.len() == 1 && things[0].id == thing
     assert http.Client.get("$base/api/workspaces/none/things")?.status == 404
-    let messages = http.Client.get("$base/api/sessions/s-1/messages")?.json<Vec<core.domain.Message>>()?
+    let messages = http.Client.get("$base/api/threads/s-1/messages")?.json<Vec<core.domain.Message>>()?
     assert messages.len() == 1 && messages[0].content == "Hello"
     // The server's own clock, in milliseconds.
     let age_ms = std.time.wall_ns() / 1_000_000i64 - messages[0].created_at_ms
     assert age_ms >= 0 && age_ms < 600_000
     let now_open = http.Client.get("$base/api/snapshot")?.json<SnapshotBody>()?.snapshot
-    assert now_open.sessions.get_view(session) is .Some(s) && s.updated_at_ms == messages[0].created_at_ms
-    assert http.Client.get("$base/api/sessions/none/messages")?.status == 404
+    assert now_open.threads.get_view(thread) is .Some(s) && s.updated_at_ms == messages[0].created_at_ms
+    assert http.Client.get("$base/api/threads/none/messages")?.status == 404
 
     let events = http.Client.get("$base/api/events?after=5")?.json<Vec<core.domain.SequencedEvent>>()?
     assert [e.seq for e in events] == [6u64, 7]
@@ -327,7 +327,7 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
     b.reach(3)?
 
     // Presence follows B around.
-    b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), session_id: .None })?
+    b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), thread_id: .None })?
     while !a.sync.presence.view_of().find_index({ e => e.workspace_id is .Some(ws) && ws.as_str() == "ws-1" }).is_some() {
         assert a.next()? is core.wire.ServerMsg.PresenceUpdate { .. }
     }

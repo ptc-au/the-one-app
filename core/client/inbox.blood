@@ -1,21 +1,21 @@
 namespace core.client
 
-/// A session that waits for a person, and the network it is in.
+/// A thread that waits for a person, and the network it is in.
 @derive(Eq, Show)
-pub struct InboxItem { pub network: NetworkId, pub session: core.domain.Session }
+pub struct InboxItem { pub network: NetworkId, pub thread: core.domain.Thread }
 
-/// The sessions that need someone, on every network, latest first. Like the sidebar, it leaves out private
+/// The threads that need someone, on every network, latest first. Like the sidebar, it leaves out private
 /// workspaces that the person isn't in.
-pub fn inbox_sessions(networks: [NetworkSession]) -> Vec<InboxItem> {
+pub fn inbox_threads(networks: [JoinedNetwork]) -> Vec<InboxItem> {
     let out: Vec<InboxItem> = []
     for net in networks {
-        for session in net.snapshot().sessions.values_view() {
-            if session.archived || !(session.status is .NeedsYou { .. }) || !is_listed(net, session.workspace_id) { continue }
-            out.push(InboxItem { network: net.id.clone(), session: session.clone() })
+        for thread in net.snapshot().threads.values_view() {
+            if thread.archived || !(thread.status is .NeedsYou { .. }) || !is_listed(net, thread.workspace_id) { continue }
+            out.push(InboxItem { network: net.id.clone(), thread: thread.clone() })
         }
     }
     out.sort_by { a, b =>
-        b.session.updated_at_ms.cmp(a.session.updated_at_ms).then(a.network.cmp(b.network)).then(a.session.id.cmp(b.session.id))
+        b.thread.updated_at_ms.cmp(a.thread.updated_at_ms).then(a.network.cmp(b.network)).then(a.thread.id.cmp(b.thread.id))
     }
     out
 }

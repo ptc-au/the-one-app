@@ -70,25 +70,25 @@ priv fn furnish(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFail
 }
 
 /// Joins a network the way the app does.
-priv fn join(url: str, device: str) -> core.client.NetworkSession needs { http.Client } fails { LiveFailed } {
+priv fn join(url: str, device: str) -> core.client.JoinedNetwork needs { http.Client } fails { LiveFailed } {
     let who = Identity { person: "ada", device: device.clone() }
     let net = core.client.join_network(url, TOKEN, core.domain.PersonId.new(who.person), core.domain.DeviceId.new(device)) catch { e => fail broken(e) }
     core.client.introduce(mut net, newcomer(who, this_platform())) catch { e => fail broken(e) }
     net
 }
 
-priv fn usable(net: core.client.NetworkSession) -> Vec<str> {
+priv fn usable(net: core.client.JoinedNetwork) -> Vec<str> {
     [d.id.as_str().to_owned() for d in core.client.usable_devices_for_workspace(net, core.domain.WorkspaceId.global())]
 }
 
-priv fn wait_usable(mut net: core.client.NetworkSession, mut link: core.client.Link, devices: [str])
+priv fn wait_usable(mut net: core.client.JoinedNetwork, mut link: core.client.Link, devices: [str])
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
     while usable(net).view_of() != devices { hear(mut net, mut link)? }
 }
 
-priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link)
+priv fn hear(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
@@ -99,22 +99,22 @@ priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link)
     }
 }
 
-priv fn send(mut net: core.client.NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
+priv fn send(mut net: core.client.JoinedNetwork, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
     core.client.send_command(mut net, cmd) catch { e => fail broken(e) }
 }
 
-/// Sends a prompt in a new session, and returns what the agent answers.
-priv fn chat(mut net: core.client.NetworkSession, mut link: core.client.Link, device: str, text: str) -> str
+/// Sends a prompt in a new thread, and returns what the agent answers.
+priv fn chat(mut net: core.client.JoinedNetwork, mut link: core.client.Link, device: str, text: str) -> str
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
-    let id = core.domain.SessionId.new("chat-$device")
-    send(mut net, .CreateSession {
+    let id = core.domain.ThreadId.new("chat-$device")
+    send(mut net, .CreateThread {
         id: id.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(),
         device_id: .Some(core.domain.DeviceId.new(device)), title: "Chat",
     })?
     send(mut net, .AppendMessage {
-        id: core.domain.MessageId.new("m-$device"), session_id: id.clone(), author_id: .Some(net.person_id.clone()),
+        id: core.domain.MessageId.new("m-$device"), thread_id: id.clone(), author_id: .Some(net.person_id.clone()),
         role: "user", content: text.clone(), parts: [],
     })?
     loop {
@@ -122,7 +122,7 @@ priv fn chat(mut net: core.client.NetworkSession, mut link: core.client.Link, de
         for message in core.client.fetch_messages(net.base_url, id) catch { e => fail broken(e) } {
             if message.role == "assistant" { return message.content.clone() }
         }
-        if net.snapshot().sessions.get_view(id) is .Some(s) && s.status is .Failed { reason } { fail LiveFailed { why: reason.clone() } }
+        if net.snapshot().threads.get_view(id) is .Some(s) && s.status is .Failed { reason } { fail LiveFailed { why: reason.clone() } }
         hear(mut net, mut link)?
     }
 }
@@ -173,7 +173,7 @@ priv fn live_desktop(url: str, dir: str)
     }
 }
 
-test "the open app runs sessions on this computer, and says when it closes" {
+test "the open app runs threads on this computer, and says when it closes" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
@@ -216,7 +216,7 @@ test "the app closes soon when a server never answers" {
         defer std.sys.Net.close_quiet(move silent)
         let url = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
         let info = core.store.NetworkInfo { name: "Home", icon: "", iroh_relay_url: "" }
-        let net = core.client.NetworkSession.new(url, TOKEN, info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk"))
+        let net = core.client.JoinedNetwork.new(url, TOKEN, info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk"))
         let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
         defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
         let started_ns = std.sys.Clock.now()

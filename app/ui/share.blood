@@ -8,7 +8,7 @@ priv struct ShareLook { field_h: f32, size: f32, row_h: f32, gap: f32 }
 /// Who the open workspace is shared with: a popover on a desktop, and a sheet on a phone.
 priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
     if !app.state.share_open { return }
-    let .Some((net, id)) = app.open_workspace_or_session() else { return }
+    let .Some((net, id)) = app.open_workspace_or_thread() else { return }
     if app.state.viewport == .Phone {
         sheet(mut v, app, p, "Share ${core.client.workspace_name(net, id)}") { mut v =>
             share_body(mut v, app, p, net, id, ShareLook { field_h: 48.0, size: TEXT_BASE, row_h: 46.0, gap: 8.0 })
@@ -21,7 +21,7 @@ priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn share_body(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId, l: ShareLook) {
+priv fn share_body(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, l: ShareLook) {
     typed(mut v, p, "who", "Add a person or group", app.share.text, FieldLook { h: l.field_h, size: l.size }) { move text => .ShareText(text) }
     if !app.share.text.trim().is_empty() {
         v.col("found", ui.Box { pad: ui.Insets { top: l.gap } }) { mut v =>

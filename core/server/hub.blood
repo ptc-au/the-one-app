@@ -151,9 +151,9 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
             subscribe(mut hub, i, after_seq)
         },
         core.wire.ClientMsg.Command { req_id, cmd } => run_command(mut hub, i, req_id, cmd),
-        core.wire.ClientMsg.Presence { workspace_id, session_id } => {
+        core.wire.ClientMsg.Presence { workspace_id, thread_id } => {
             if hub.peers[i].subscribed {
-                let _ = set_presence(mut hub, i, workspace_id, session_id)
+                let _ = set_presence(mut hub, i, workspace_id, thread_id)
             } else {
                 hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Subscribe before sending presence" })
             }
@@ -175,7 +175,7 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64) needs { sql.Db, std.Log 
 
     // Resubscribing keeps the place the client already said it is in.
     let told = if hub.presence.get(hub.peers[i].client_id) is .Some(e) {
-        set_presence(mut hub, i, e.workspace_id, e.session_id)
+        set_presence(mut hub, i, e.workspace_id, e.thread_id)
     } else {
         set_presence(mut hub, i, .None, .None)
     }
@@ -214,14 +214,14 @@ priv fn set_presence(
     mut hub: Hub,
     i: u64,
     workspace_id: Option<core.domain.WorkspaceId>,
-    session_id: Option<core.domain.SessionId>,
+    thread_id: Option<core.domain.ThreadId>,
 ) -> bool {
     let changed = hub.presence.upsert(core.wire.PresenceEntry {
         client_id: hub.peers[i].client_id,
         person_id: hub.peers[i].person_id.clone(),
         device_id: hub.peers[i].device_id.clone(),
         workspace_id: workspace_id.clone(),
-        session_id: session_id.clone(),
+        thread_id: thread_id.clone(),
     })
     if changed { broadcast_presence(mut hub) }
     changed

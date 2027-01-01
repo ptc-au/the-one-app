@@ -7,7 +7,7 @@ pub struct PresenceEntry {
     pub person_id: Option<core.domain.PersonId>,
     pub device_id: Option<core.domain.DeviceId>,
     pub workspace_id: Option<core.domain.WorkspaceId>,
-    pub session_id: Option<core.domain.SessionId>,
+    pub thread_id: Option<core.domain.ThreadId>,
 }
 
 /// Live connections, ordered by client ID.
@@ -55,6 +55,6 @@ pub fn PresenceState.in_workspace(p: PresenceState, id: core.domain.WorkspaceId)
     [e.clone() for e in p.entries if e.workspace_id is .Some(ws) && ws == id]
 }
 
-pub fn PresenceState.in_session(p: PresenceState, id: core.domain.SessionId) -> Vec<PresenceEntry> {
-    [e.clone() for e in p.entries if e.session_id is .Some(s) && s == id]
+pub fn PresenceState.in_thread(p: PresenceState, id: core.domain.ThreadId) -> Vec<PresenceEntry> {
+    [e.clone() for e in p.entries if e.thread_id is .Some(s) && s == id]
 }

@@ -2,7 +2,7 @@ namespace core.runner_cli
 
 @derive(Eq, Show, cli.Command)
 @cli.Command(
-    about: "Run the One App's sessions on this computer",
+    about: "Run the One App's threads on this computer",
     after_help: "To serve several networks, repeat --server, with a --device for each in the same order.",
 )
 pub struct RunnerArgs {

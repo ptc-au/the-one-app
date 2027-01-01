@@ -225,7 +225,7 @@ fn App.confirm_thing_archive(mut app: App) {
     app.thing_editor = .None
 }
 
-priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, thing: core.domain.Thing) {
+priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thing: core.domain.Thing) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 16.0 } else { 32.0 }
     let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
@@ -258,7 +258,7 @@ priv fn draw_thing_header(
     mut v: ui.View<Msg>,
     app: App,
     p: Palette,
-    net: core.client.NetworkSession,
+    net: core.client.JoinedNetwork,
     thing: core.domain.Thing,
     ws_name: str,
     editing: bool,
@@ -332,7 +332,7 @@ priv fn draw_thing_body(
     mut v: ui.View<Msg>,
     app: App,
     p: Palette,
-    net: core.client.NetworkSession,
+    net: core.client.JoinedNetwork,
     thing: core.domain.Thing,
     ws_name: str,
     room: f32,
@@ -404,7 +404,7 @@ priv fn draw_mcp_view(mut v: ui.View<Msg>, p: Palette, thing: core.domain.Thing,
     }
 }
 
-priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, thing: core.domain.Thing) {
+priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, thing: core.domain.Thing) {
     let found: Option<core.domain.Device> = .None
     for d in net.snapshot().devices.values_view() {
         if d.thing_id == .Some(thing.id.clone()) || d.name == thing.name {
@@ -440,21 +440,21 @@ priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client
         kv_row(mut v, p, "owner", "Owner", owner)
     }
 
-    let sessions: Vec<core.domain.Session> = []
-    for s in net.snapshot().sessions.values_view() {
-        if !s.archived && s.device_id == .Some(dev.id.clone()) { sessions.push(s.clone()) }
+    let threads: Vec<core.domain.Thread> = []
+    for s in net.snapshot().threads.values_view() {
+        if !s.archived && s.device_id == .Some(dev.id.clone()) { threads.push(s.clone()) }
     }
-    sessions.sort_by { a, b => a.title.cmp(b.title) }
-    say(mut v, "shead", "Sessions on this device (${sessions.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
-    settings_card(mut v, p, "sessions") { mut v =>
-        if sessions.len() == 0 {
-            say(mut v, "none", "No sessions assigned to this device", TEXT_SM, REGULAR, p.muted_foreground)
+    threads.sort_by { a, b => a.title.cmp(b.title) }
+    say(mut v, "shead", "Threads on this device (${threads.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "threads") { mut v =>
+        if threads.len() == 0 {
+            say(mut v, "none", "No threads assigned to this device", TEXT_SM, REGULAR, p.muted_foreground)
         }
-        for i in 0..sessions.len() {
-            let s = sessions[i]
+        for i in 0..threads.len() {
+            let s = threads[i]
             if i > 0 { rule(mut v, "sr$i", p.border) }
             v.row_at("s", i, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                v.on_click(.Open(.Session { network: net.id.clone(), id: s.id.clone() }))
+                v.on_click(.Open(.Thread { network: net.id.clone(), id: s.id.clone() }))
                 v.describe_label("Open ${s.title}")
                 draw_icon(mut v, "ic", .MessageSquare, 16.0, p.muted_foreground)
                 say(mut v, "t", s.title, TEXT_SM, MEDIUM, p.foreground)

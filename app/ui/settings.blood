@@ -73,7 +73,7 @@ fn App.select_settings_network(mut app: App, id: core.client.NetworkId) {
     app.settings.editing_person = .None
 }
 
-priv fn App.settings_network(app: App) -> Option<view core.client.NetworkSession> {
+priv fn App.settings_network(app: App) -> Option<view core.client.JoinedNetwork> {
     if app.settings.network is .Some(id) && app.state.network(id) is .Some(net) { return .Some(net) }
     app.near_network()
 }
@@ -311,7 +311,7 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn global_role_for(net: core.client.NetworkSession, person: core.domain.PersonId) -> core.domain.Role {
+priv fn global_role_for(net: core.client.JoinedNetwork, person: core.domain.PersonId) -> core.domain.Role {
     let target = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
     let subj = core.domain.GrantSubject.Person(person.clone())
     for g in net.snapshot().grants {
@@ -620,7 +620,7 @@ priv struct ShortcutItem { group: str, label: str, keys: str }
 
 priv const SHORTCUTS: [ShortcutItem; 8] = [
     ShortcutItem { group: "General", label: "Search", keys: "Cmd + K" },
-    ShortcutItem { group: "General", label: "New session", keys: "Cmd + N" },
+    ShortcutItem { group: "General", label: "New AI thread", keys: "Cmd + N" },
     ShortcutItem { group: "General", label: "Settings", keys: "Cmd + ," },
     ShortcutItem { group: "General", label: "Close popover", keys: "Esc" },
     ShortcutItem { group: "Tabs", label: "Close tab", keys: "Cmd + W" },

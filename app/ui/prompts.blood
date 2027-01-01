@@ -73,7 +73,7 @@ priv fn approval_button(mut v: ui.View<Msg>, p: Palette, option: str) {
     text_button(mut v, p, option, option, look, .AnswerOption(option.clone()))
 }
 
-/// Says that the session's device is gone. With no name, no device at all can run it.
+/// Says that the thread's device is gone. With no name, no device at all can run it.
 priv fn draw_offline(mut v: ui.View<Msg>, p: Palette, device: str, failed: bool, phone: bool) {
     let label = if device.is_empty() { "No usable device online" } else { "$device is offline" }
     let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
@@ -91,5 +91,5 @@ priv fn draw_offline(mut v: ui.View<Msg>, p: Palette, device: str, failed: bool,
 priv fn offline_actions(mut v: ui.View<Msg>, p: Palette, failed: bool) {
     let box = ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(12.0, 0.0) }
     opener(mut v, "switch", box, "Switch device", .Device) { mut v => say(mut v, "text", "Switch device", TEXT_SM, MEDIUM, p.foreground) }
-    if failed { text_button(mut v, p, "retry", "Retry", .Outline, .RetrySession, .Some(.RotateCw)) }
+    if failed { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThread, .Some(.RotateCw)) }
 }

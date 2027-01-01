@@ -8,7 +8,7 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .PersonNotFound { .. }
         | .GroupNotFound { .. }
         | .DeviceNotFound { .. }
-        | .SessionNotFound { .. } => 404,
+        | .ThreadNotFound { .. } => 404,
         .WorkspaceAlreadyExists { .. }
         | .CannotModifyGlobal
         | .WorkspaceCycle { .. }
@@ -28,9 +28,9 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .DeviceOffline { .. }
         | .NoUsableDeviceOnline { .. }
         | .DuplicateIrohEndpoint { .. }
-        | .SessionAlreadyExists { .. }
-        | .SessionArchived { .. }
-        | .SessionNotRunning { .. }
+        | .ThreadAlreadyExists { .. }
+        | .ThreadArchived { .. }
+        | .ThreadNotRunning { .. }
         | .MessageAlreadyExists { .. } => 409,
         .DeviceNotAccessible { .. } => 403,
         .MissingMessageContext => 500,

@@ -11,8 +11,8 @@ pub fn archived_workspaces(snap: core.domain.Snapshot) -> Vec<core.domain.Worksp
 }
 
 /// Latest first.
-pub fn archived_sessions(snap: core.domain.Snapshot) -> Vec<core.domain.Session> {
-    let out = [s.clone() for s in snap.sessions.values_view() if s.archived]
+pub fn archived_threads(snap: core.domain.Snapshot) -> Vec<core.domain.Thread> {
+    let out = [s.clone() for s in snap.threads.values_view() if s.archived]
     out.sort_by { a, b => b.updated_at_ms.cmp(a.updated_at_ms).then(a.id.cmp(b.id)) }
     out
 }

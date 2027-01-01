@@ -39,11 +39,11 @@ pub struct WorktreeSpec {
 
 @derive(Eq, Show)
 pub struct CheckpointSpec {
-    pub session_id: str,
+    pub thread_id: str,
     pub turn_id: str,
     pub label: str = "checkpoint",
     pub prev_ref: Option<str> = .None,
-    /// Keeps apart checkpoints of one repository whose session and turn IDs can be the same.
+    /// Keeps apart checkpoints of one repository whose thread and turn IDs can be the same.
     pub space: Option<str> = .None,
 }
 
@@ -167,7 +167,7 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
 }
 
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
-/// `refs/one-checkpoints/[<safe_space>/]<safe_session>/<safe_turn>` without creating commits on user branches
+/// `refs/one-checkpoints/[<safe_space>/]<safe_thread>/<safe_turn>` without creating commits on user branches
 /// or touching the real Git index. Supports unborn `HEAD` (zero-commit repos) and per-turn
 /// diff stats against `spec.prev_ref`.
 pub fn capture_checkpoint(
@@ -181,7 +181,7 @@ pub fn capture_checkpoint(
         .Err(_) => .None,
     }
 
-    let safe_sess = safe_ref_token(spec.session_id)
+    let safe_thread = safe_ref_token(spec.thread_id)
     let safe_turn = safe_ref_token(spec.turn_id)
     let index_dir = make_index_dir(git_dir)?
     defer remove_dir_quiet(index_dir)
@@ -210,8 +210,8 @@ pub fn capture_checkpoint(
     let commit_oid = git_run_env(toplevel, commit_args.view_of(), commit_env.view_of())?.trim().clone()
 
     let ref_name = match spec.space {
-        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$safe_sess/$safe_turn",
-        .None => "refs/one-checkpoints/$safe_sess/$safe_turn",
+        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$safe_thread/$safe_turn",
+        .None => "refs/one-checkpoints/$safe_thread/$safe_turn",
     }
     let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()])?
 
@@ -226,7 +226,7 @@ pub fn capture_checkpoint(
     let (added, removed) = parse_numstat(numstat)
 
     CheckpointInfo {
-        checkpoint_id: "${spec.session_id}:${spec.turn_id}",
+        checkpoint_id: "${spec.thread_id}:${spec.turn_id}",
         ref_name: move ref_name,
         tree_oid: move tree_oid,
         commit_oid: move commit_oid,

@@ -67,8 +67,8 @@ priv fn is_device_thing(snap: Snapshot, thing_id: ThingId) -> bool {
     false
 }
 
-priv fn has_online_device(snap: Snapshot, sess: Session) -> bool {
-    sess.device_id is .Some(id) && snap.devices.get_view(id) is .Some(dev) && dev.online
+priv fn has_online_device(snap: Snapshot, thread: Thread) -> bool {
+    thread.device_id is .Some(id) && snap.devices.get_view(id) is .Some(dev) && dev.online
 }
 
 priv fn check_move_strands_overrides(
@@ -149,10 +149,10 @@ pub fn is_left_by_device(snap: Snapshot, thing_id: ThingId) -> bool {
     snap.things.get_view(root) is .Some(t) && t.kind == "device" && !is_device_thing(snap, root)
 }
 
-/// The turn of a busy session was stopped when it was archived, and its device couldn't say so any more.
-priv fn settle_if_busy(mut events: Vec<Event>, sess: Session, now_ms: i64) {
-    if sess.status is SessionStatus.Working | SessionStatus.NeedsYou { .. } {
-        events.push(Event.SessionStatusChanged { session_id: sess.id.clone(), status: SessionStatus.Idle, at_ms: now_ms })
+/// The turn of a busy thread was stopped when it was archived, and its device couldn't say so any more.
+priv fn settle_if_busy(mut events: Vec<Event>, thread: Thread, now_ms: i64) {
+    if thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. } {
+        events.push(Event.ThreadStatusChanged { thread_id: thread.id.clone(), status: ThreadStatus.Idle, at_ms: now_ms })
     }
 }
 
@@ -262,9 +262,9 @@ pub fn decide_with_message_context(
             let after = snap.clone()
             apply_events(mut after, events)
             require_overrides_in_reach(after)?
-            for sess in snap.sessions.values_view() {
-                let back = is_effectively_archived(snap, sess.workspace_id) && !is_effectively_archived(after, sess.workspace_id)
-                if back && !sess.archived { settle_if_busy(mut events, sess, now_ms) }
+            for thread in snap.threads.values_view() {
+                let back = is_effectively_archived(snap, thread.workspace_id) && !is_effectively_archived(after, thread.workspace_id)
+                if back && !thread.archived { settle_if_busy(mut events, thread, now_ms) }
             }
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: id.clone() }]))
         },
@@ -667,11 +667,11 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.CreateSession { id, workspace_id, actor_id, device_id, title } => {
+        Command.CreateThread { id, workspace_id, actor_id, device_id, title } => {
             if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
             require_non_empty(title, "title")?
-            if snap.sessions.contains(id) {
-                return .Err(DomainError.SessionAlreadyExists { id: id.clone() })
+            if snap.threads.contains(id) {
+                return .Err(DomainError.ThreadAlreadyExists { id: id.clone() })
             }
             if !snap.people.contains(actor_id) {
                 return .Err(DomainError.PersonNotFound { id: actor_id.clone() })
@@ -691,7 +691,7 @@ pub fn decide_with_message_context(
                 },
             }
             let events: Vec<Event> = [
-                Event.SessionCreated {
+                Event.ThreadCreated {
                     id: id.clone(),
                     workspace_id: workspace_id.clone(),
                     device_id: device_id.clone(),
@@ -705,14 +705,14 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.ConfigureSession { session_id, actor_id, device_id, harness, model } => {
-            let .Some(sess) = snap.sessions.get_view(session_id) else {
-                return .Err(DomainError.SessionNotFound { id: session_id.clone() })
+        Command.ConfigureThread { thread_id, actor_id, device_id, harness, model } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
-            if sess.archived {
-                return .Err(DomainError.SessionArchived { id: session_id.clone() })
+            if thread.archived {
+                return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
-            let ws_id = sess.workspace_id.clone()
+            let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
             if actor_id is .Some(pid) && !snap.people.contains(pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
@@ -727,8 +727,8 @@ pub fn decide_with_message_context(
                 require_non_empty(m, "model")?
             }
             let events: Vec<Event> = [
-                Event.SessionConfigured {
-                    session_id: session_id.clone(),
+                Event.ThreadConfigured {
+                    thread_id: thread_id.clone(),
                     device_id: device_id.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
@@ -741,18 +741,18 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.SetSessionStatus { session_id, status } => {
-            let .Some(sess) = snap.sessions.get_view(session_id) else {
-                return .Err(DomainError.SessionNotFound { id: session_id.clone() })
+        Command.SetThreadStatus { thread_id, status } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
-            if sess.archived {
-                return .Err(DomainError.SessionArchived { id: session_id.clone() })
+            if thread.archived {
+                return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
-            let ws_id = sess.workspace_id.clone()
+            let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
             let events: Vec<Event> = [
-                Event.SessionStatusChanged {
-                    session_id: session_id.clone(),
+                Event.ThreadStatusChanged {
+                    thread_id: thread_id.clone(),
                     status: status.clone(),
                     at_ms: now_ms,
                 },
@@ -763,28 +763,28 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.CancelSession { session_id } => {
-            let .Some(sess) = snap.sessions.get_view(session_id) else {
-                return .Err(DomainError.SessionNotFound { id: session_id.clone() })
+        Command.CancelThread { thread_id } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
-            if sess.archived {
-                return .Err(DomainError.SessionArchived { id: session_id.clone() })
+            if thread.archived {
+                return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
-            require_active_workspace(snap, sess.workspace_id)?
-            if !(sess.status is SessionStatus.Working | SessionStatus.NeedsYou { .. }) {
-                return .Err(DomainError.SessionNotRunning { id: session_id.clone() })
+            require_active_workspace(snap, thread.workspace_id)?
+            if !(thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }) {
+                return .Err(DomainError.ThreadNotRunning { id: thread_id.clone() })
             }
-            let events: Vec<Event> = [Event.SessionCancelRequested { session_id: session_id.clone() }]
+            let events: Vec<Event> = [Event.ThreadCancelRequested { thread_id: thread_id.clone() }]
             // The device settles the status once its agent has stopped. With no device to do that, the
-            // session would look busy forever.
-            if !has_online_device(snap, sess) {
-                events.push(Event.SessionStatusChanged { session_id: session_id.clone(), status: SessionStatus.Idle, at_ms: now_ms })
+            // thread would look busy forever.
+            if !has_online_device(snap, thread) {
+                events.push(Event.ThreadStatusChanged { thread_id: thread_id.clone(), status: ThreadStatus.Idle, at_ms: now_ms })
             }
-            let effects: Vec<OutboxEffect> = [OutboxEffect.CancelSession { session_id: session_id.clone() }]
+            let effects: Vec<OutboxEffect> = [OutboxEffect.CancelThread { thread_id: thread_id.clone() }]
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.AppendMessage { id, session_id, author_id, role, content, parts } => {
+        Command.AppendMessage { id, thread_id, author_id, role, content, parts } => {
             if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
             require_non_empty(role, "role")?
             if content.len() == 0 && parts.is_empty() {
@@ -795,13 +795,13 @@ pub fn decide_with_message_context(
                     require_valid_json(payload_json)?
                 }
             }
-            let .Some(sess) = snap.sessions.get_view(session_id) else {
-                return .Err(DomainError.SessionNotFound { id: session_id.clone() })
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
-            if sess.archived {
-                return .Err(DomainError.SessionArchived { id: session_id.clone() })
+            if thread.archived {
+                return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
-            require_active_workspace(snap, sess.workspace_id)?
+            require_active_workspace(snap, thread.workspace_id)?
             if author_id is .Some(pid) && !snap.people.contains(pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
@@ -814,7 +814,7 @@ pub fn decide_with_message_context(
             let events: Vec<Event> = [
                 Event.MessageAppended {
                     id: id.clone(),
-                    session_id: session_id.clone(),
+                    thread_id: thread_id.clone(),
                     author_id: author_id.clone(),
                     role: role.clone(),
                     content: content.clone(),
@@ -824,38 +824,38 @@ pub fn decide_with_message_context(
                 },
             ]
             let effects: Vec<OutboxEffect> = [
-                OutboxEffect.NotifySessionMessage {
-                    session_id: session_id.clone(),
+                OutboxEffect.NotifyThreadMessage {
+                    thread_id: thread_id.clone(),
                     message_id: id.clone(),
                 },
             ]
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.ArchiveSession { id } => {
-            let .Some(sess) = snap.sessions.get_view(id) else {
-                return .Err(DomainError.SessionNotFound { id: id.clone() })
+        Command.ArchiveThread { id } => {
+            let .Some(thread) = snap.threads.get_view(id) else {
+                return .Err(DomainError.ThreadNotFound { id: id.clone() })
             }
-            if sess.archived {
-                return .Err(DomainError.SessionArchived { id: id.clone() })
+            if thread.archived {
+                return .Err(DomainError.ThreadArchived { id: id.clone() })
             }
-            let ws_id = sess.workspace_id.clone()
-            let events: Vec<Event> = [Event.SessionArchived { id: id.clone(), at_ms: now_ms }]
+            let ws_id = thread.workspace_id.clone()
+            let events: Vec<Event> = [Event.ThreadArchived { id: id.clone(), at_ms: now_ms }]
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.UnarchiveSession { id } => {
-            let .Some(sess) = snap.sessions.get_view(id) else {
-                return .Err(DomainError.SessionNotFound { id: id.clone() })
+        Command.UnarchiveThread { id } => {
+            let .Some(thread) = snap.threads.get_view(id) else {
+                return .Err(DomainError.ThreadNotFound { id: id.clone() })
             }
-            let ws_id = sess.workspace_id.clone()
+            let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
-            if !sess.archived { return .Ok(decision_new([], [])) }
-            let events: Vec<Event> = [Event.SessionUnarchived { id: id.clone(), at_ms: now_ms }]
-            settle_if_busy(mut events, sess, now_ms)
+            if !thread.archived { return .Ok(decision_new([], [])) }
+            let events: Vec<Event> = [Event.ThreadUnarchived { id: id.clone(), at_ms: now_ms }]
+            settle_if_busy(mut events, thread, now_ms)
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))
         },
     }

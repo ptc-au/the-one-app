@@ -1,19 +1,19 @@
 namespace core.domain
 
-/// Validates whether `device_id` can run a coding harness for `actor` in `session_ws`.
+/// Validates whether `device_id` can run a coding harness for `actor` in `thread_ws`.
 /// Requires `run_harness` capability, `online == true`, and either personal ownership or
 /// visibility as an active (non-disabled) shared Device Thing in `effective_things`.
 pub fn is_device_usable(
     snap: Snapshot,
     device_id: DeviceId,
     actor: Option<PersonId>,
-    session_ws: WorkspaceId,
+    thread_ws: WorkspaceId,
 ) -> Result<(), DomainError> {
-    if !snap.workspaces.contains(session_ws) {
-        return .Err(DomainError.WorkspaceNotFound { id: session_ws.clone() })
+    if !snap.workspaces.contains(thread_ws) {
+        return .Err(DomainError.WorkspaceNotFound { id: thread_ws.clone() })
     }
-    if is_effectively_archived(snap, session_ws) {
-        return .Err(DomainError.WorkspaceArchived { id: session_ws.clone() })
+    if is_effectively_archived(snap, thread_ws) {
+        return .Err(DomainError.WorkspaceArchived { id: thread_ws.clone() })
     }
     let .Some(dev) = snap.devices.get_view(device_id) else {
         return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
@@ -28,7 +28,7 @@ pub fn is_device_usable(
         return .Ok(())
     }
     if dev.thing_id is .Some(tid) {
-        let visible = effective_things(snap, session_ws)
+        let visible = effective_things(snap, thread_ws)
         for t in visible {
             if t.id == tid || root_thing_id(snap, t.id) == tid {
                 return .Ok(())
@@ -37,20 +37,20 @@ pub fn is_device_usable(
     }
     .Err(DomainError.DeviceNotAccessible {
         id: device_id.clone(),
-        workspace_id: session_ws.clone(),
+        workspace_id: thread_ws.clone(),
     })
 }
 
-/// Returns all online, harness-capable devices accessible to `actor` in `session_ws`,
+/// Returns all online, harness-capable devices accessible to `actor` in `thread_ws`,
 /// sorted deterministically by `DeviceId`.
 pub fn usable_devices(
     snap: Snapshot,
     actor: Option<PersonId>,
-    session_ws: WorkspaceId,
+    thread_ws: WorkspaceId,
 ) -> Vec<Device> {
     let out: Vec<Device> = []
     for did in snap.devices.keys_view() {
-        if is_device_usable(snap, did, actor, session_ws) is .Ok(()) {
+        if is_device_usable(snap, did, actor, thread_ws) is .Ok(()) {
             if snap.devices.get_cloned(did) is .Some(dev) {
                 out.push(move dev)
             }

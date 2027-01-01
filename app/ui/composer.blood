@@ -36,7 +36,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     }
 }
 
-/// What a session runs with, which opens the list to choose it from.
+/// What a thread runs with, which opens the list to choose it from.
 priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, picker: Picker, mark: |mut ui.View<Msg>| -> ()) {
     let style = row_style(mut v, p, app.picker == .Some(picker))
     opener(mut v, key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }, label, picker) { mut v =>
@@ -60,7 +60,7 @@ priv fn stop_button(mut v: ui.View<Msg>, p: Palette) {
     let style = v.style(ui.Style { bg: .Some(p.primary), radius: 6.0 })
     let square = v.style(ui.Style { bg: .Some(p.primary_foreground), radius: 2.0 })
     v.row("stop", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
-        v.on_click(.StopSession)
+        v.on_click(.StopThread)
         v.describe_label("Stop")
         v.rect("square", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: square })
     }

@@ -55,7 +55,7 @@ priv fn run_server(name: str, started: std.sync.Channel<Started>)
 }
 
 /// Reads until `done`, or fails when the server goes quiet.
-priv fn reach(mut net: NetworkSession, mut link: Link, seq: u64)
+priv fn reach(mut net: JoinedNetwork, mut link: Link, seq: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LinkError, LiveFailed }
 {
@@ -89,7 +89,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     let me = core.domain.PersonId.new("ada")
     let device = core.domain.DeviceId.new("ada-laptop")
     let same = core.domain.WorkspaceId.new("design")
-    let session = core.domain.SessionId.new("s-1")
+    let thread = core.domain.ThreadId.new("s-1")
 
     let state = MultiNetworkState.new(.Dark, .Desktop)
     for url in [acme_url.clone(), personal_url.clone()] { state.join(join_network(url, "token", me, device)?) }
@@ -102,10 +102,10 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
         send_command(mut state.networks[i], .CreatePerson { id: me.clone(), name: "Ada", email: "ada@example.com" })?
         send_command(mut state.networks[i], enroll(me, device))?
         send_command(mut state.networks[i], .SetDeviceOnline { id: device.clone(), online: true })?
-        send_command(mut state.networks[i], .CreateSession { id: session.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .None, title: "Plan" })?
+        send_command(mut state.networks[i], .CreateThread { id: thread.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .None, title: "Plan" })?
     }
     send_command(mut state.networks[0], .AppendMessage {
-        id: core.domain.MessageId.new("m-1"), session_id: session.clone(), author_id: .Some(me.clone()), role: "user", content: "Hello Acme", parts: [],
+        id: core.domain.MessageId.new("m-1"), thread_id: thread.clone(), author_id: .Some(me.clone()), role: "user", content: "Hello Acme", parts: [],
     })?
     assert (try send_command(mut state.networks[1], create("design", "Design"))) is .Err(.Refused { status, .. }) && status == 409
     assert state.networks[1].last_error.is_some() && state.networks[0].last_error.is_none()
@@ -128,15 +128,15 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     assert state.networks[0].presence().len() == 1 && state.networks[1].presence().len() == 1
 
     for i in 0..2 {
-        state.networks[i].set_messages(session, fetch_messages(state.networks[i].base_url, session)?)
+        state.networks[i].set_messages(thread, fetch_messages(state.networks[i].base_url, thread)?)
     }
-    assert state.networks[0].messages_of(session).len() == 1 && state.networks[1].messages_of(session).len() == 0
+    assert state.networks[0].messages_of(thread).len() == 1 && state.networks[1].messages_of(thread).len() == 0
 
     provide { sql.sqlite.Open(cache_path, .{}) } {
         migrate_cache()?
         for net in state.networks {
             save_network(net)?
-            save_log(net, session)?
+            save_log(net, thread)?
         }
     }
 
@@ -144,7 +144,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     let other = join_network(acme_url, "token", core.domain.PersonId.new("ben"), core.domain.DeviceId.new("ben-phone"))?
     send_command(mut other, create("later", "Later"))?
     send_command(mut other, .AppendMessage {
-        id: core.domain.MessageId.new("m-2"), session_id: session.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
+        id: core.domain.MessageId.new("m-2"), thread_id: thread.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
     })?
 
     restart(cache_path, state.networks[1].snapshot())?
@@ -157,7 +157,7 @@ priv fn meet_a_newcomer(url: str) needs { http.Client } fails { LinkError } {
     let root = core.domain.WorkspaceId.global()
     let who = Newcomer { name: "Cy", email: "cy@example.com", device_name: "Cy's phone", platform: .IOS }
     let hello: core.domain.Command = .AppendMessage {
-        id: core.domain.MessageId.new("m-cy"), session_id: core.domain.SessionId.new("s-1"), author_id: .Some(cy.clone()), role: "user", content: "Hi", parts: [],
+        id: core.domain.MessageId.new("m-cy"), thread_id: core.domain.ThreadId.new("s-1"), author_id: .Some(cy.clone()), role: "user", content: "Hi", parts: [],
     }
     let net = join_network(url, "token", cy, phone)?
     // Two joins that took their snapshot before either was introduced.
@@ -183,7 +183,7 @@ priv fn restart(cache_path: str, personal: core.domain.Snapshot)
     fails { LinkError, LiveFailed, CacheError, sql.Error }
 {
     let same = core.domain.WorkspaceId.new("design")
-    let session = core.domain.SessionId.new("s-1")
+    let thread = core.domain.ThreadId.new("s-1")
     let state = MultiNetworkState.new(.Dark, .Desktop)
     provide { sql.sqlite.Open(cache_path, .{}) } {
         migrate_cache()?
@@ -192,14 +192,14 @@ priv fn restart(cache_path: str, personal: core.domain.Snapshot)
     assert [n.info.name.clone() for n in state.networks] == ["Acme", "Personal"]
     assert workspace_name(state.networks[0], same) == "Studio"
     assert state.networks[1].snapshot() == personal
-    assert state.networks[0].messages_of(session)[0].content == "Hello Acme"
+    assert state.networks[0].messages_of(thread)[0].content == "Hello Acme"
 
     let link = open_link(mut state.networks[0])?
     defer link.close()
     let seen = state.networks[0].sync.last_seq
     reach(mut state.networks[0], mut link, seen + 2)?
     assert workspace_name(state.networks[0], core.domain.WorkspaceId.new("later")) == "Later"
-    assert [m.content.clone() for m in state.networks[0].messages_of(session)] == ["Hello Acme", "Hi"]
+    assert [m.content.clone() for m in state.networks[0].messages_of(thread)] == ["Hello Acme", "Hi"]
     assert state.networks[1].snapshot() == personal
 }
 

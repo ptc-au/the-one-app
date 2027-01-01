@@ -51,7 +51,7 @@ priv fn Ride.serve_next(mut r: Ride, at: u64) {
     let .Some(i) = r.asked.find_index { one => one.at == at } else { return }
     if !r.app.state.networks[at].connected { return }
     let one = r.asked.remove(i) catch { std.NotFound {} => return }
-    let next_seq = match one.cmd { .AppendMessage { session_id, .. } => r.app.state.networks[at].messages_of(session_id).len() + 1, _ => 1 }
+    let next_seq = match one.cmd { .AppendMessage { thread_id, .. } => r.app.state.networks[at].messages_of(thread_id).len() + 1, _ => 1 }
     let place = core.domain.MessageContext { message_exists: false, next_seq }
     match core.domain.decide_with_message_context(r.app.state.networks[at].snapshot(), one.cmd, .Some(place)) {
         .Ok(done) => {
@@ -82,13 +82,13 @@ priv fn Ride.step(mut r: Ride, mut t: std.Tape) -> u64 {
         },
         5 => {
             let here = r.here()
-            r.app.update(if t.bool() { .AnswerOption("21 March") } else { .RetrySession })
+            r.app.update(if t.bool() { .AnswerOption("21 March") } else { .RetryThread })
             r.collect()
             return here
         },
         6 => {
             r.app.update(.Show(if t.bool() {
-                .Session { network: net_id(at), id: chat(CHATS[t.pick(2)]) }
+                .Thread { network: net_id(at), id: chat(CHATS[t.pick(2)]) }
             } else {
                 .Workspace { network: net_id(at), id: ws("product") }
             }))
@@ -113,16 +113,16 @@ priv fn Ride.step(mut r: Ride, mut t: std.Tape) -> u64 {
             }
         },
         _ => {
-            let status: core.domain.SessionStatus = match t.pick(4) {
+            let status: core.domain.ThreadStatus = match t.pick(4) {
                 0 => .Working,
                 1 => .Idle,
                 2 => .Failed { reason: "It broke" },
                 _ => .NeedsYou { summary: "Pick one" },
             }
             let _ = r.app.receive(net_id(at), .PresenceUpdate { entries: [core.wire.PresenceEntry {
-                client_id: t.pick(9), person_id: .Some(who("ada")), device_id: .None, workspace_id: .Some(ws("product")), session_id: .None,
+                client_id: t.pick(9), person_id: .Some(who("ada")), device_id: .None, workspace_id: .Some(ws("product")), thread_id: .None,
             }] })
-            r.hear(at, [.SessionStatusChanged { session_id: chat(CHATS[t.pick(2)]), status }])
+            r.hear(at, [.ThreadStatusChanged { thread_id: chat(CHATS[t.pick(2)]), status }])
         },
     }
     at
@@ -181,7 +181,7 @@ test "no refusal, lost connection or reconnect loses a word that someone typed" 
     reached.assert_all()
 }
 
-test "a session stops waiting for its answer once its status changes, the answer is refused, or the connection ends" {
+test "a thread stops waiting for its answer once its status changes, the answer is refused, or the connection ends" {
     let reached = verify.ReachTracker.new()
     for name in ["status", "refused", "lost"] { reached.expect(.Sometimes, name) }
     verify.property(seed: 92, trials: 300) { mut t =>
@@ -192,8 +192,8 @@ test "a session stops waiting for its answer once its status changes, the answer
         let at = t.pick(2)
         let id = chat(CHATS[t.pick(2)])
         let _ = r.app.connected(net_id(at))
-        r.hear(at, [.DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: true }, .SessionStatusChanged { session_id: id.clone(), status: .NeedsYou { summary: "Pick one" } }])
-        r.app.update(.Show(.Session { network: net_id(at), id: id.clone() }))
+        r.hear(at, [.DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: true }, .ThreadStatusChanged { thread_id: id.clone(), status: .NeedsYou { summary: "Pick one" } }])
+        r.app.update(.Show(.Thread { network: net_id(at), id: id.clone() }))
         r.collect()
         let before = r.asked.len()
         r.app.update(.AnswerOption("21 March"))
@@ -205,7 +205,7 @@ test "a session stops waiting for its answer once its status changes, the answer
         match t.pick(3) {
             0 => {
                 reached.sometimes("status", true)
-                r.hear(at, [.SessionStatusChanged { session_id: id.clone(), status: .Working }])
+                r.hear(at, [.ThreadStatusChanged { thread_id: id.clone(), status: .Working }])
             },
             1 => {
                 reached.sometimes("refused", true)
@@ -243,8 +243,8 @@ priv fn any_page(mut t: std.Tape) -> core.client.ActiveView {
         1 => .Settings,
         2 => .Workspace { network, id: ws(["product", "website", "nowhere"][t.pick(3)]) },
         3 => .Thing { network, id: core.domain.ThingId.new(["roadmap", "tracker"][t.pick(2)]) },
-        4 => .Tool { network, workspace: ws("product"), session: .None, tool: [core.client.Tool.Files, .Changes, .Terminal][t.pick(3)] },
-        _ => .Session { network, id: chat(CHATS[t.pick(2)]) },
+        4 => .Tool { network, workspace: ws("product"), thread: .None, tool: [core.client.Tool.Files, .Changes, .Terminal][t.pick(3)] },
+        _ => .Thread { network, id: chat(CHATS[t.pick(2)]) },
     }
 }
 

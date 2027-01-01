@@ -5,22 +5,22 @@ priv enum NetCmd {
     Join { base_url: str, token: str, person: core.domain.PersonId, device: core.domain.DeviceId },
     Connect { base_url: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
-    Fetch { network: core.client.NetworkId, base_url: str, session: core.domain.SessionId },
-    SaveNetwork(core.client.NetworkSession),
+    Fetch { network: core.client.NetworkId, base_url: str, thread: core.domain.ThreadId },
+    SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
-    SaveLog { network: core.client.NetworkSession, session: core.domain.SessionId },
+    SaveLog { network: core.client.JoinedNetwork, thread: core.domain.ThreadId },
     ForgetNetwork(core.client.NetworkId),
 }
 
 /// What background worker threads report back to the UI thread.
 priv enum Said {
-    Restored(Vec<core.client.NetworkSession>),
-    Joined(Result<core.client.NetworkSession, str>),
+    Restored(Vec<core.client.JoinedNetwork>),
+    Joined(Result<core.client.JoinedNetwork, str>),
     Up(core.client.NetworkId),
     Down { network: core.client.NetworkId, why: Option<str> },
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
-    Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
-    FetchFailed { network: core.client.NetworkId, session: core.domain.SessionId, why: str },
+    Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
+    FetchFailed { network: core.client.NetworkId, thread: core.domain.ThreadId, why: str },
 }
 
 /// Per-network outbound WS command.
@@ -43,7 +43,7 @@ priv linear enum Job {
         ca_path: str,
         base_url: str,
         network: core.client.NetworkId,
-        session: core.domain.SessionId,
+        thread: core.domain.ThreadId,
     },
     NetLink {
         owner: u64,
@@ -161,7 +161,7 @@ priv fn is_already_exists(err: core.client.LinkError) -> bool {
     }
 }
 
-priv fn bootstrap_commands(net: core.client.NetworkSession) -> Vec<core.domain.Command> {
+priv fn bootstrap_commands(net: core.client.JoinedNetwork) -> Vec<core.domain.Command> {
     let cmds: Vec<core.domain.Command> = []
     if !net.snapshot().people.contains(net.person_id) {
         let email = "${net.person_id.as_str()}@android.local"
@@ -197,8 +197,8 @@ priv fn bootstrap_commands(net: core.client.NetworkSession) -> Vec<core.domain.C
 /// Tolerates only idempotent "already exists" refusals; fails the join on transport/server errors
 /// so re-joining cleanly repairs any missing step.
 priv fn bootstrap_identity_with(
-    mut net: core.client.NetworkSession,
-    run: |mut core.client.NetworkSession, core.domain.Command| -> Result<(), core.client.LinkError>,
+    mut net: core.client.JoinedNetwork,
+    run: |mut core.client.JoinedNetwork, core.domain.Command| -> Result<(), core.client.LinkError>,
 ) -> Result<(), str> {
     if net.snapshot().devices.get_view(net.device_id) is .Some(existing) {
         if existing.owner_id != .Some(net.person_id.clone()) {
@@ -262,7 +262,7 @@ priv fn execute_job(move job: Job)
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             match move job {
                 .Join { owner, base_url, token, person, device, .. } => {
-                    let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
+                    let result: Result<core.client.JoinedNetwork, str> = match try core.client.join_network(base_url, token, person, device) {
                         .Ok(net) => {
                             let booted = bootstrap_identity_with(mut net) { mut n, cmd => try core.client.send_command(mut n, cmd) }
                             match booted {
@@ -280,12 +280,12 @@ priv fn execute_job(move job: Job)
                     }
                     tell(owner, .Joined(result))
                 },
-                .Fetch { owner, base_url, network, session, .. } => {
-                    let news: Said = match try core.client.fetch_messages(base_url, session) {
-                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                .Fetch { owner, base_url, network, thread, .. } => {
+                    let news: Said = match try core.client.fetch_messages(base_url, thread) {
+                        .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
                         .Err(e) => {
                             log_link_error("fetch", base_url, e)
-                            .FetchFailed { network: network.clone(), session: session.clone(), why: e.describe() }
+                            .FetchFailed { network: network.clone(), thread: thread.clone(), why: e.describe() }
                         },
                     }
                     tell(owner, news)
@@ -465,14 +465,14 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         device: device.clone(),
                     })
                 },
-                .Ok(.Fetch { network, base_url, session }) => {
+                .Ok(.Fetch { network, base_url, thread }) => {
                     got_any = true
                     spawn_detached(owner, .Fetch {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
                         network: network.clone(),
-                        session: session.clone(),
+                        thread: thread.clone(),
                     })
                 },
                 .Ok(.Connect { base_url, network }) => {
@@ -510,9 +510,9 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         .Err(e) => log_warn("save_messages failed: $e"),
                     }
                 },
-                .Ok(.SaveLog { network, session }) => {
+                .Ok(.SaveLog { network, thread }) => {
                     got_any = true
-                    match try core.client.save_log(network, session) {
+                    match try core.client.save_log(network, thread) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("save_log failed: $e"),
                     }

@@ -33,15 +33,15 @@ pub fn toml_escape_str(s: str) -> str {
     out.into_str_lossy()
 }
 
-priv fn push_codex_config_args(mut args: Vec<str>, config: AcpSessionConfig) {
+priv fn push_codex_config_args(mut args: Vec<str>, config: AcpThreadConfig) {
     args.push("-c")
     args.push("sandbox_mode=\"workspace-write\"")
     if config.mcp_url is .Some(url) && url.len() > 0 {
         args.push("-c")
         args.push("mcp_servers.the-one-app.url=\"${toml_escape_str(url)}\"")
         let hdr_parts: Vec<str> = []
-        if config.session_id is .Some(sid) && sid.len() > 0 {
-            hdr_parts.push("\"X-Session-Id\"=\"${toml_escape_str(sid)}\"")
+        if config.thread_id is .Some(tid) && tid.len() > 0 {
+            hdr_parts.push("\"X-Thread-Id\"=\"${toml_escape_str(tid)}\"")
         }
         if config.actor_id is .Some(aid) && aid.len() > 0 {
             hdr_parts.push("\"X-Actor-Id\"=\"${toml_escape_str(aid)}\"")
@@ -56,7 +56,7 @@ priv fn push_codex_config_args(mut args: Vec<str>, config: AcpSessionConfig) {
 
 priv fn build_codex_args(
     driver: DriverSpec,
-    config: AcpSessionConfig,
+    config: AcpThreadConfig,
     prompt: str,
 ) -> Vec<str> {
     let args: Vec<str> = []
@@ -64,7 +64,7 @@ priv fn build_codex_args(
         args.push(a.clone())
     }
     args.push("exec")
-    if config.resume_session_id is .Some(sid) && sid.len() > 0 {
+    if config.resume_driver_id is .Some(sid) && sid.len() > 0 {
         args.push("resume")
         args.push("--json")
         args.push("--skip-git-repo-check")
@@ -197,7 +197,7 @@ pub fn decode_codex_line(line: str) -> CodexFrame fails { HarnessError } {
 /// Runs native `codex exec --json` and streams `HarnessEvent`s live.
 pub fn run_codex_json(
     driver: DriverSpec,
-    config: AcpSessionConfig,
+    config: AcpThreadConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
     should_cancel: || -> bool,
@@ -209,7 +209,7 @@ pub fn run_codex_json(
     if config.cwd.len() > 0 {
         std.sys.in_dir(mut cmd, config.cwd)
     }
-    cmd.env = .Some(session_env(config))
+    cmd.env = .Some(thread_env(config))
 
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn ${driver.command}: $e"),
@@ -223,7 +223,7 @@ pub fn run_codex_json(
     let stop_reason: Option<str> = .None
     let turn_error: Option<str> = .None
     let last_error: Option<str> = .None
-    let driver_session_id: Option<str> = config.resume_session_id.clone()
+    let driver_session_id: Option<str> = config.resume_driver_id.clone()
     let saw_completed = false
     let emitted_text = false
     let post_result_deadline_ns: Option<u64> = .None

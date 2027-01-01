@@ -11,7 +11,7 @@ pub enum ClientMsg {
     Command { req_id: str, cmd: core.domain.Command },
     Presence {
         workspace_id: Option<core.domain.WorkspaceId>,
-        session_id: Option<core.domain.SessionId>,
+        thread_id: Option<core.domain.ThreadId>,
     },
     Ping { ts: u64 },
 }

@@ -1,6 +1,6 @@
 namespace core.runner
 
-// The agent that a session without one gets.
+// The agent that a thread without one gets.
 priv const DEFAULT_HARNESS: str = "claude-code"
 priv const MAX_REASON_BYTES: u64 = 500
 
@@ -9,7 +9,7 @@ priv fn work(
     config: RunnerConfig,
     turns: std.sync.Channel<Turn>,
     signals: Signals,
-    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
 ) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
     loop {
@@ -20,8 +20,8 @@ priv fn work(
     }
 }
 
-priv fn tell(reports: std.sync.Channel<(core.domain.SessionId, Report)>, turn: Turn, move report: Report) {
-    let _ = reports.send((turn.session_id.clone(), report))
+priv fn tell(reports: std.sync.Channel<(core.domain.ThreadId, Report)>, turn: Turn, move report: Report) {
+    let _ = reports.send((turn.thread_id.clone(), report))
 }
 
 /// Runs the agent for one turn, and returns how it ended.
@@ -29,7 +29,7 @@ priv fn run_turn(
     config: RunnerConfig,
     turn: Turn,
     signals: Signals,
-    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
 ) -> Report
     needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
@@ -40,18 +40,18 @@ priv fn run_turn(
         .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
     }
     let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
-    let session = core.harness.AcpSessionConfig {
+    let thread = core.harness.AcpThreadConfig {
         cwd: config.workdir.clone(),
         mcp_url: .Some("${config.base_url}/mcp"),
-        session_id: .Some(turn.session_id.as_str().to_owned()),
+        thread_id: .Some(turn.thread_id.as_str().to_owned()),
         actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
         model: turn.model.clone(),
         extra_env: [],
-        resume_session_id: turn.resume_session_id.clone(),
+        resume_driver_id: turn.resume_driver_id.clone(),
     }
     let result = try core.harness.run_prompt_stream(
         driver,
-        session,
+        thread,
         turn.text,
         { event =>
             match event {
@@ -114,7 +114,7 @@ priv fn with_last_line(reason: str, stderr: str) -> str {
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {
     match e {
         .Process(why) => "Couldn't run ${driver.name} on this computer: $why",
-        .UnsupportedProtocol { .. } => "${driver.name} can't run sessions yet",
+        .UnsupportedProtocol { .. } => "${driver.name} can't run threads yet",
         .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) => "${driver.name} failed: $e",
     }
 }
@@ -125,7 +125,7 @@ priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<st
 {
     if !core.harness.is_git_worktree(config.workdir) { return .None }
     let spec = core.harness.CheckpointSpec {
-        session_id: turn.session_id.as_str().to_owned(),
+        thread_id: turn.thread_id.as_str().to_owned(),
         turn_id: name.clone(),
         label: name.clone(),
         prev_ref: since.clone(),

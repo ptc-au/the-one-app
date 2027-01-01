@@ -142,7 +142,7 @@ pub fn models_for_harness(harness: str) -> Vec<ModelSpec> {
     [ModelSpec { id: m.0.clone(), label: m.1.clone(), harness: harness.clone() } for m in known]
 }
 
-/// The model to suggest first. A session without one runs on whatever the agent is set to.
+/// The model to suggest first. A thread without one runs on whatever the agent is set to.
 pub fn default_model(harness: str) -> Option<ModelSpec> {
     let models = models_for_harness(harness)
     if models.is_empty() { .None } else { .Some(models[0].clone()) }

@@ -1,4 +1,4 @@
-/// `one-runner`: runs the sessions of a computer without the app's window.
+/// `one-runner`: runs the threads of a computer without the app's window.
 Package {
     name: "core.runner_cli"
     entry: "core.runner_cli.main"

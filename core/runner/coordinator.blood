@@ -4,17 +4,17 @@ namespace core.runner
 priv const MAX_TEXT_BYTES: u64 = 65_536
 priv const MAX_SUMMARY_BYTES: u64 = 1_024
 
-/// One prompt for an agent, with the settings its session had when the turn started.
+/// One prompt for an agent, with the settings its thread had when the turn started.
 @derive(Eq, Show)
 pub struct Turn {
     /// The message that asked for it.
     pub id: core.domain.MessageId,
-    pub session_id: core.domain.SessionId,
+    pub thread_id: core.domain.ThreadId,
     pub actor_id: Option<core.domain.PersonId>,
     pub text: str,
     pub harness: Option<str>,
     pub model: Option<str>,
-    pub resume_session_id: Option<str> = .None,
+    pub resume_driver_id: Option<str> = .None,
 }
 
 @derive(Eq, Show)
@@ -48,9 +48,9 @@ pub enum TurnState {
 
 priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.PersonId>, text: str }
 
-/// A session that is running a turn.
+/// A thread that is running a turn.
 priv struct Work {
-    session_id: core.domain.SessionId,
+    thread_id: core.domain.ThreadId,
     turn_id: core.domain.MessageId,
     harness: str,
     state: TurnState,
@@ -70,28 +70,28 @@ pub struct Coordinator {
     // Every event up to this one was dealt with, so a repeat starts nothing.
     priv seen_seq: u64,
     priv work: Vec<Work>,
-    // Latest CLI session/thread ID per One App session, paired with the harness that produced it.
-    priv driver_sessions: Map<str, (str, str)>,
+    // Latest CLI thread/thread ID per One App thread, paired with the harness that produced it.
+    priv driver_threads: Map<str, (str, str)>,
     priv synced: bool,
     priv stopping: bool,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], driver_sessions: Map.new(), synced: false, stopping: false }
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], driver_threads: Map.new(), synced: false, stopping: false }
 }
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 }
 
-/// Starts over from a whole snapshot. In the first one, a session that looks busy was cut off when an earlier runner
+/// Starts over from a whole snapshot. In the first one, a thread that looks busy was cut off when an earlier runner
 /// died. Later on, its end may still be on the way to the server.
 pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, seq: u64) -> Vec<Action> {
     let out: Vec<Action> = []
     c.seen_seq = seq
     c.come_online(snapshot, mut out)
-    for session in snapshot.sessions.values_view() {
-        let busy = session.status is .Working | .NeedsYou { .. }
-        if c.synced || !busy || !c.runs(snapshot, session.id) || c.index_of(session.id).is_some() { continue }
-        out.push(set_status(session.id, .Failed { reason: "The computer restarted before this was finished" }))
+    for thread in snapshot.threads.values_view() {
+        let busy = thread.status is .Working | .NeedsYou { .. }
+        if c.synced || !busy || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
+        out.push(set_status(thread.id, .Failed { reason: "The computer restarted before this was finished" }))
     }
     c.synced = true
     c.cancel_strays(snapshot, mut out)
@@ -110,25 +110,25 @@ pub fn Coordinator.observe(
         if item.seq <= c.seen_seq || item.seq > seq { continue }
         c.seen_seq = item.seq
         match item.event {
-            .MessageAppended { id, session_id, author_id, role, content, parts, .. } => {
-                if c.stopping || role != "user" || !c.runs(snapshot, session_id) { continue }
+            .MessageAppended { id, thread_id, author_id, role, content, parts, .. } => {
+                if c.stopping || role != "user" || !c.runs(snapshot, thread_id) { continue }
                 let text = prompt_text(content, parts)
                 if text.is_empty() { continue }
-                c.hear(snapshot, session_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
+                c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
             },
-            .SessionCancelRequested { session_id } => {
-                if c.index_of(session_id) is .Some(i) {
+            .ThreadCancelRequested { thread_id } => {
+                if c.index_of(thread_id) is .Some(i) {
                     c.cancel(i, mut out)
-                } else if c.runs(snapshot, session_id) {
-                    out.push(set_status(session_id, .Idle))
+                } else if c.runs(snapshot, thread_id) {
+                    out.push(set_status(thread_id, .Idle))
                 }
             },
-            .SessionArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
-            .SessionConfigured { session_id, .. } => {
+            .ThreadArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
+            .ThreadConfigured { thread_id, .. } => {
                 c.cancel_strays(snapshot, mut out)
-                // A busy session that comes from another device left its turn there.
-                let busy = snapshot.sessions.get_view(session_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
-                if busy && c.runs(snapshot, session_id) && c.index_of(session_id).is_none() { out.push(set_status(session_id, .Idle)) }
+                // A busy thread that comes from another device left its turn there.
+                let busy = snapshot.threads.get_view(thread_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
+                if busy && c.runs(snapshot, thread_id) && c.index_of(thread_id).is_none() { out.push(set_status(thread_id, .Idle)) }
             },
             // Only this runner knows whether the device is online, so an older one's goodbye doesn't count.
             .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
@@ -140,20 +140,20 @@ pub fn Coordinator.observe(
     out
 }
 
-/// Takes in what a session's worker reports. A session that isn't this device's any more gets nothing posted, because
+/// Takes in what a thread's worker reports. A thread that isn't this device's any more gets nothing posted, because
 /// another device may be running it.
 pub fn Coordinator.report(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
-    session: core.domain.SessionId,
+    thread: core.domain.ThreadId,
     move report: Report,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
-    let .Some(i) = c.index_of(session) else { return out }
-    if !c.runs(snapshot, session) {
+    let .Some(i) = c.index_of(thread) else { return out }
+    if !c.runs(snapshot, thread) {
         match report {
             .Asked { .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None }),
-            .Ended { .. } => c.work.retain { w => w.session_id != session },
+            .Ended { .. } => c.work.retain { w => w.thread_id != thread },
             .Said { .. } | .Step { .. } => {},
         }
         return out
@@ -172,26 +172,26 @@ pub fn Coordinator.report(
             let prompt = clip(summary, MAX_SUMMARY_BYTES)
             c.work[i].post_text(mut out)
             c.work[i].post([.Question { prompt: prompt.clone(), options: [o.name.clone() for o in options] }], mut out)
-            out.push(set_status(session, .NeedsYou { summary: prompt }))
+            out.push(set_status(thread, .NeedsYou { summary: prompt }))
             c.work[i].state = .WaitingPermission { options }
         },
         .Ended { outcome, checkpoint, driver_session_id } => {
             if driver_session_id is .Some(dsid) && dsid.len() > 0 {
-                c.driver_sessions.insert(session.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
+                c.driver_threads.insert(thread.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
             }
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
                 c.work[i].text = ""
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
-            let status: core.domain.SessionStatus = match outcome {
+            let status: core.domain.ThreadStatus = match outcome {
                 .Failed { reason } => if c.work[i].state is .Running { cancel_requested: true } { .Idle } else { .Failed { reason: reason.clone() } },
                 .Completed | .Cancelled => .Idle,
             }
-            out.push(set_status(session, status))
+            out.push(set_status(thread, status))
             let queue = std.mem.replace(mut c.work[i].queue, [])
-            c.work.retain { w => w.session_id != session }
-            for prompt in move queue { c.hear(snapshot, session, prompt, mut out) }
+            c.work.retain { w => w.thread_id != thread }
+            for prompt in move queue { c.hear(snapshot, thread, prompt, mut out) }
         },
     }
     out
@@ -205,25 +205,25 @@ pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
     out
 }
 
-priv fn Coordinator.index_of(c: Coordinator, session: core.domain.SessionId) -> Option<u64> {
-    c.work.find_index { w => w.session_id == session }
+priv fn Coordinator.index_of(c: Coordinator, thread: core.domain.ThreadId) -> Option<u64> {
+    c.work.find_index { w => w.thread_id == thread }
 }
 
-/// The sessions that this device runs.
-pub fn Coordinator.sessions(c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<core.domain.SessionId> {
-    [s.id.clone() for s in snapshot.sessions.values_view() if c.runs(snapshot, s.id)]
+/// The threads that this device runs.
+pub fn Coordinator.threads(c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<core.domain.ThreadId> {
+    [s.id.clone() for s in snapshot.threads.values_view() if c.runs(snapshot, s.id)]
 }
 
-/// Whether this device runs the session.
-priv fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, session: core.domain.SessionId) -> bool {
-    snapshot.sessions.get_view(session) is .Some(s) && !s.archived && s.device_id == .Some(c.device_id.clone())
+/// Whether this device runs the thread.
+priv fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId) -> bool {
+    snapshot.threads.get_view(thread) is .Some(s) && !s.archived && s.device_id == .Some(c.device_id.clone())
         && !core.domain.is_effectively_archived(snapshot, s.workspace_id)
 }
 
-/// Stops the turns of sessions that were archived or moved to another device.
+/// Stops the turns of threads that were archived or moved to another device.
 priv fn Coordinator.cancel_strays(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
     for i in 0..c.work.len() {
-        if !c.runs(snapshot, c.work[i].session_id) { c.cancel(i, mut out) }
+        if !c.runs(snapshot, c.work[i].thread_id) { c.cancel(i, mut out) }
     }
 }
 
@@ -244,12 +244,12 @@ priv fn Coordinator.cancel(mut c: Coordinator, i: u64, mut out: Vec<Action>) {
 priv fn Coordinator.hear(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
-    session: core.domain.SessionId,
+    thread: core.domain.ThreadId,
     move prompt: Prompt,
     mut out: Vec<Action>,
 ) {
-    let .Some(i) = c.index_of(session) else {
-        c.start(snapshot, session, prompt, mut out)
+    let .Some(i) = c.index_of(thread) else {
+        c.start(snapshot, thread, prompt, mut out)
         return
     }
     if c.work[i].state is .WaitingPermission { options } {
@@ -258,7 +258,7 @@ priv fn Coordinator.hear(
             turn_id: c.work[i].turn_id.clone(),
             option_id: if chosen.is_some() { chosen.clone() } else { refusal(options) },
         })
-        out.push(set_status(session, .Working))
+        out.push(set_status(thread, .Working))
         c.work[i].state = .Running { cancel_requested: false }
         if chosen.is_some() { return }
         // Anything but an option means "no, do this instead".
@@ -269,18 +269,18 @@ priv fn Coordinator.hear(
 priv fn Coordinator.start(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
-    session: core.domain.SessionId,
+    thread: core.domain.ThreadId,
     move prompt: Prompt,
     mut out: Vec<Action>,
 ) {
-    let .Some(s) = snapshot.sessions.get_view(session) else { return }
+    let .Some(s) = snapshot.threads.get_view(thread) else { return }
     let harness_key = s.harness ?? DEFAULT_HARNESS
-    let resume_session_id: Option<str> = match c.driver_sessions.get_cloned(session.as_str()) {
+    let resume_driver_id: Option<str> = match c.driver_threads.get_cloned(thread.as_str()) {
         .Some((prev_harness, prev_id)) => if prev_harness == harness_key { .Some(move prev_id) } else { .None },
         .None => .None,
     }
     c.work.push(Work {
-        session_id: session.clone(),
+        thread_id: thread.clone(),
         turn_id: prompt.id.clone(),
         harness: harness_key.clone(),
         state: .Running { cancel_requested: false },
@@ -289,15 +289,15 @@ priv fn Coordinator.start(
         steps: Map.new(),
         posted: 0,
     })
-    out.push(set_status(session, .Working))
+    out.push(set_status(thread, .Working))
     out.push(.Start(Turn {
         id: prompt.id.clone(),
-        session_id: session.clone(),
+        thread_id: thread.clone(),
         actor_id: prompt.actor_id.clone(),
         text: prompt.text.clone(),
         harness: s.harness.clone(),
         model: s.model.clone(),
-        resume_session_id,
+        resume_driver_id,
     }))
 }
 
@@ -340,7 +340,7 @@ priv fn Work.post(mut w: Work, move parts: Vec<core.domain.MessagePart>, mut out
     w.posted += 1
     out.push(.Post(.AppendMessage {
         id: core.domain.MessageId.new("${w.turn_id.as_str()}-${w.posted}"),
-        session_id: w.session_id.clone(),
+        thread_id: w.thread_id.clone(),
         author_id: .None,
         role: "assistant",
         content: if parts[0] is .Text { text } { text.clone() } else { "" },
@@ -348,8 +348,8 @@ priv fn Work.post(mut w: Work, move parts: Vec<core.domain.MessagePart>, mut out
     }))
 }
 
-priv fn set_status(session: core.domain.SessionId, move status: core.domain.SessionStatus) -> Action {
-    .Post(.SetSessionStatus { session_id: session.clone(), status })
+priv fn set_status(thread: core.domain.ThreadId, move status: core.domain.ThreadStatus) -> Action {
+    .Post(.SetThreadStatus { thread_id: thread.clone(), status })
 }
 
 priv fn prompt_text(content: str, parts: [core.domain.MessagePart]) -> str {

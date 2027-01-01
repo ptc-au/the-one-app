@@ -6,7 +6,7 @@ pub enum ThemeMode { Dark, Light }
 @derive(Copy, Eq, Show)
 pub enum Viewport { Desktop, Phone }
 
-/// The parts of a workspace, or of a session in it, that open beside it.
+/// The parts of a workspace, or of a thread in it, that open beside it.
 @derive(Copy, Eq, Show)
 pub enum Tool { Files, Changes, Terminal }
 
@@ -18,21 +18,21 @@ pub enum ActiveView {
     JoinNetwork,
     Settings,
     Workspace { network: NetworkId, id: core.domain.WorkspaceId },
-    Session { network: NetworkId, id: core.domain.SessionId },
+    Thread { network: NetworkId, id: core.domain.ThreadId },
     Thing { network: NetworkId, id: core.domain.ThingId },
-    Tool { network: NetworkId, workspace: core.domain.WorkspaceId, session: Option<core.domain.SessionId>, tool: Tool },
+    Tool { network: NetworkId, workspace: core.domain.WorkspaceId, thread: Option<core.domain.ThreadId>, tool: Tool },
 }
 
 pub fn ActiveView.network(view: ActiveView) -> Option<NetworkId> {
     match view {
-        .Workspace { network, .. } | .Session { network, .. } | .Thing { network, .. } | .Tool { network, .. } => .Some(network.clone()),
+        .Workspace { network, .. } | .Thread { network, .. } | .Thing { network, .. } | .Tool { network, .. } => .Some(network.clone()),
         .Home | .JoinNetwork | .Settings => .None,
     }
 }
 
 pub struct MultiNetworkState {
     /// In the order the person joined them.
-    pub networks: Vec<NetworkSession>,
+    pub networks: Vec<JoinedNetwork>,
     pub view: ActiveView,
     pub theme: ThemeMode,
     pub viewport: Viewport,
@@ -49,13 +49,13 @@ pub fn MultiNetworkState.new(theme: ThemeMode, viewport: Viewport) -> MultiNetwo
 }
 
 /// Shows networks from the cache.
-pub fn MultiNetworkState.restore(mut state: MultiNetworkState, move networks: Vec<NetworkSession>) {
+pub fn MultiNetworkState.restore(mut state: MultiNetworkState, move networks: Vec<JoinedNetwork>) {
     state.networks = networks
     if state.networks.len() == 0 { state.show(.JoinNetwork) } else { state.show_first() }
 }
 
 /// Adds a network and opens it. Joining it again keeps its place and replaces what was known.
-pub fn MultiNetworkState.join(mut state: MultiNetworkState, move net: NetworkSession) {
+pub fn MultiNetworkState.join(mut state: MultiNetworkState, move net: JoinedNetwork) {
     let id = net.id.clone()
     match state.index_of(id) {
         .Some(i) => state.networks[i] = net,
@@ -82,7 +82,7 @@ pub fn MultiNetworkState.index_of(state: MultiNetworkState, id: NetworkId) -> Op
     .None
 }
 
-pub fn MultiNetworkState.network(state: MultiNetworkState, id: NetworkId) -> Option<view NetworkSession> {
+pub fn MultiNetworkState.network(state: MultiNetworkState, id: NetworkId) -> Option<view JoinedNetwork> {
     match state.index_of(id) {
         .Some(i) => state.networks.get_view(i),
         .None => .None,

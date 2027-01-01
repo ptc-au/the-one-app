@@ -2,7 +2,7 @@ namespace core.runner
 
 priv const LAPTOP: str = "laptop"
 
-priv fn chat() -> core.domain.SessionId { core.domain.SessionId.new("s-1") }
+priv fn chat() -> core.domain.ThreadId { core.domain.ThreadId.new("s-1") }
 
 priv fn den() -> core.domain.WorkspaceId { core.domain.WorkspaceId.new("den") }
 
@@ -23,7 +23,7 @@ priv fn World.new() -> World fails { core.domain.DomainError } {
         let _ = w.run(.SetDeviceOnline { id, online: true })?
     }
     let _ = w.run(.CreateWorkspace { id: den(), parent_id: core.domain.WorkspaceId.global(), name: "Den", private: false })?
-    let _ = w.run(.CreateSession {
+    let _ = w.run(.CreateThread {
         id: chat(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Plan",
     })?
     w
@@ -50,7 +50,7 @@ priv fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fa
 
 priv fn World.say(mut w: World, id: str, role: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
     w.run(.AppendMessage {
-        id: core.domain.MessageId.new(id), session_id: chat(), author_id: .Some(ada()), role: role.clone(), content: text.clone(), parts: [],
+        id: core.domain.MessageId.new(id), thread_id: chat(), author_id: .Some(ada()), role: role.clone(), content: text.clone(), parts: [],
     })?
 }
 
@@ -68,13 +68,13 @@ priv fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fail
 
 priv fn World.report(mut w: World, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, chat(), report) }
 
-priv fn World.status(w: World) -> core.domain.SessionStatus {
-    match w.snapshot.sessions.get_view(chat()) { .Some(s) => s.status.clone(), .None => .Idle }
+priv fn World.status(w: World) -> core.domain.ThreadStatus {
+    match w.snapshot.threads.get_view(chat()) { .Some(s) => s.status.clone(), .None => .Idle }
 }
 
 /// The state of the chat's turn. Nothing when it has none.
 priv fn World.turn(w: World) -> Option<TurnState> {
-    for work in w.c.work { if work.session_id == chat() { return .Some(work.state.clone()) } }
+    for work in w.c.work { if work.thread_id == chat() { return .Some(work.state.clone()) } }
     .None
 }
 
@@ -97,23 +97,23 @@ priv fn step(status: str, summary: str, payload: str) -> Report {
     .Step { part: .ToolCall { call_id: "c-1", name: "execute", status: status.clone(), summary: summary.clone(), payload_json: payload.clone() } }
 }
 
-test "a person's message starts a turn with the session's settings, and nothing else does" {
+test "a person's message starts a turn with the thread's settings, and nothing else does" {
     let w = World.new()?
     assert w.say("m-1", "assistant", "Hello")?.len() == 0 && w.c.is_idle()
-    assert w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .Some("big") })?.len() == 0
+    assert w.run(.ConfigureThread { thread_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .Some("big") })?.len() == 0
 
     let first = w.say("m-2", "user", " Ship it ")?
-    assert first[0] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Working })
+    assert first[0] == Action.Post(.SetThreadStatus { thread_id: chat(), status: .Working })
     let rest = w.serve(first)?
     assert rest == [Action.Start(Turn {
-        id: turn_id("m-2"), session_id: chat(), actor_id: .Some(ada()), text: "Ship it", harness: .Some("codex"), model: .Some("big"),
+        id: turn_id("m-2"), thread_id: chat(), actor_id: .Some(ada()), text: "Ship it", harness: .Some("codex"), model: .Some("big"),
     })]
     assert w.turn() is .Some(.Running { cancel_requested: false })
     assert w.serve(w.report(ended(.Completed)))?.len() == 0
     assert w.status() == .Idle && w.c.is_idle() && w.turn().is_none()
 
-    // A session on another device is that device's to run.
-    let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new("desktop")), harness: .None, model: .None })?
+    // A thread on another device is that device's to run.
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new("desktop")), harness: .None, model: .None })?
     assert w.say("m-3", "user", "Again")?.len() == 0 && w.c.is_idle()
 }
 
@@ -140,7 +140,7 @@ test "text is posted in one piece between steps, and a repeated step only once" 
     assert last.len() == 3
     assert last[0] is .Post(.AppendMessage { content: "Done.", .. })
     assert last[1] is .Post(.AppendMessage { parts, .. }) && parts == [checkpoint]
-    assert last[2] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Idle })
+    assert last[2] == Action.Post(.SetThreadStatus { thread_id: chat(), status: .Idle })
 }
 
 test "an answer goes to the waiting agent, and anything else turns it down and comes next" {
@@ -167,35 +167,35 @@ test "an answer goes to the waiting agent, and anything else turns it down and c
     assert w.report(.Asked { summary: "Well?", options: [] }) == [Action.Answer { turn_id: turn_id("m-2"), option_id: .None }]
 }
 
-test "stop ends the turn and what was waiting, and the session goes idle once the agent is gone" {
+test "stop ends the turn and what was waiting, and the thread goes idle once the agent is gone" {
     let w = World.new()?
     let _ = w.serve(w.say("m-1", "user", "Long job")?)?
     assert w.say("m-2", "user", "And then this")?.len() == 0
-    assert w.run(.CancelSession { session_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.run(.CancelThread { thread_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
     assert w.status() == .Working && w.turn() is .Some(.Running { cancel_requested: true })
     // A question from an agent that is being stopped reaches nobody.
     assert w.report(.Asked { summary: "Run deploy", options: choices() }) == [Action.Answer { turn_id: turn_id("m-1"), option_id: .None }]
     // What is said after the stop runs next, and an agent that dies of it didn't fail.
     assert w.say("m-3", "user", "Do that instead")?.len() == 0
     let after = w.report(ended(.Failed { reason: "killed" }))
-    assert after[0] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Idle })
+    assert after[0] == Action.Post(.SetThreadStatus { thread_id: chat(), status: .Idle })
     assert starts(w.serve(after)?, "m-3", "Do that instead")
     let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices() }))?
-    assert w.run(.CancelSession { session_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-3") }]
+    assert w.run(.CancelThread { thread_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-3") }]
     assert w.serve(w.report(ended(.Cancelled)))?.len() == 0 && w.status() == .Idle
 
-    // A busy session that nothing runs for is settled at once.
-    let _ = w.run(.SetSessionStatus { session_id: chat(), status: .Working })?
-    assert w.serve(w.run(.CancelSession { session_id: chat() })?)?.len() == 0 && w.status() == .Idle
+    // A busy thread that nothing runs for is settled at once.
+    let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Working })?
+    assert w.serve(w.run(.CancelThread { thread_id: chat() })?)?.len() == 0 && w.status() == .Idle
 }
 
-test "a turn whose session is archived or moved stops, and says nothing more" {
-    for how in ["session", "workspace", "device"] {
+test "a turn whose thread is archived or moved stops, and says nothing more" {
+    for how in ["thread", "workspace", "device"] {
         let w = World.new()?
         let _ = w.serve(w.say("m-1", "user", "Long job")?)?
         let _ = w.report(.Said { text: "Half a tho" })
         let cmd: core.domain.Command = match how {
-            "session" => .ArchiveSession { id: chat() },
+            "thread" => .ArchiveThread { id: chat() },
             "workspace" => .ArchiveWorkspace { id: den() },
             _ => move_to("desktop"),
         }
@@ -208,13 +208,13 @@ test "a turn whose session is archived or moved stops, and says nothing more" {
     }
 }
 
-test "a restored session takes up new messages, with its model" {
+test "a restored thread takes up new messages, with its model" {
     for (archive, restore) in [
-        (core.domain.Command.ArchiveSession { id: chat() }, core.domain.Command.UnarchiveSession { id: chat() }),
+        (core.domain.Command.ArchiveThread { id: chat() }, core.domain.Command.UnarchiveThread { id: chat() }),
         (core.domain.Command.ArchiveWorkspace { id: den() }, core.domain.Command.UnarchiveWorkspace { id: den() }),
     ] {
         let w = World.new()?
-        let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("big") })?
+        let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("big") })?
         let _ = w.serve(w.say("m-1", "user", "Long job")?)?
         let _ = w.run(archive.clone())?
         // It is restored before the old turn has ended.
@@ -225,7 +225,7 @@ test "a restored session takes up new messages, with its model" {
     }
 }
 
-test "a busy session that moves here is settled, because its turn stayed behind" {
+test "a busy thread that moves here is settled, because its turn stayed behind" {
     let w = World.new()?
     let _ = w.serve(w.say("m-1", "user", "Long job")?)?
     w.c = Coordinator.new(core.domain.DeviceId.new("desktop"))
@@ -237,7 +237,7 @@ test "a busy session that moves here is settled, because its turn stayed behind"
 }
 
 priv fn move_to(device: str) -> core.domain.Command {
-    .ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new(device)), harness: .None, model: .None }
+    .ConfigureThread { thread_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new(device)), harness: .None, model: .None }
 }
 
 test "a failure says why, and trying again starts a new turn" {
@@ -248,12 +248,12 @@ test "a failure says why, and trying again starts a new turn" {
     assert starts(w.serve(w.say("m-2", "user", "Ship it")?)?, "m-2", "Ship it")
 }
 
-test "a whole snapshot settles cut-off sessions, leaves running ones, and brings the device online" {
+test "a whole snapshot settles cut-off threads, leaves running ones, and brings the device online" {
     let w = World.new()?
-    let _ = w.run(.SetSessionStatus { session_id: chat(), status: .NeedsYou { summary: "Deploy?" } })?
+    let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .NeedsYou { summary: "Deploy?" } })?
     let fresh = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
     let actions = fresh.synced(w.snapshot, w.seq)
-    assert actions.len() == 1 && actions[0] is .Post(.SetSessionStatus { status: .Failed { .. }, .. })
+    assert actions.len() == 1 && actions[0] is .Post(.SetThreadStatus { status: .Failed { .. }, .. })
     let elsewhere = Coordinator.new(core.domain.DeviceId.new("desktop"))
     assert elsewhere.synced(w.snapshot, w.seq).len() == 0
 
@@ -282,25 +282,25 @@ test "a stopping runner starts nothing more" {
 
 test "the outbox keeps a command until it is answered, and sends it again after a lost connection" {
     let o = Outbox.new()
-    o.push(.SetSessionStatus { session_id: chat(), status: .Working })
-    o.push(.SetSessionStatus { session_id: chat(), status: .Idle })
+    o.push(.SetThreadStatus { thread_id: chat(), status: .Working })
+    o.push(.SetThreadStatus { thread_id: chat(), status: .Idle })
     assert o.next() is .Some(.Command { req_id: "r-1", .. })
     assert o.next() is .Some(.Command { req_id: "r-2", .. })
     assert o.next().is_none() && !o.is_empty()
     o.answered("r-1")
     o.send_again()
     assert o.next() is .Some(.Command { req_id: "r-2", .. }) && o.next().is_none()
-    o.keep_sessions { id => id == chat() }
+    o.keep_threads { id => id == chat() }
     assert !o.is_empty()
-    o.keep_sessions { id => id != chat() }
+    o.keep_threads { id => id != chat() }
     assert o.is_empty()
-    o.push(.SetSessionStatus { session_id: chat(), status: .Idle })
+    o.push(.SetThreadStatus { thread_id: chat(), status: .Idle })
     o.answered("r-3")
     assert o.is_empty()
 }
 
 priv fn sim_owns_chat(w: World) -> bool {
-    w.snapshot.sessions.get_view(chat()) is .Some(s)
+    w.snapshot.threads.get_view(chat()) is .Some(s)
         && !s.archived
         && s.device_id == .Some(core.domain.DeviceId.new(LAPTOP))
         && !core.domain.is_effectively_archived(w.snapshot, s.workspace_id)
@@ -330,8 +330,8 @@ priv fn sim_settle(
                 .Post(cmd) => match try w.run(cmd) {
                     .Ok(more) => for m in move more { todo.push(m) },
                     .Err(_) => {
-                        // A post may only be rejected if the session/workspace is already archived.
-                        let archived = match w.snapshot.sessions.get_view(chat()) {
+                        // A post may only be rejected if the thread/workspace is already archived.
+                        let archived = match w.snapshot.threads.get_view(chat()) {
                             .Some(s) => s.archived || core.domain.is_effectively_archived(w.snapshot, s.workspace_id),
                             .None => true,
                         }
@@ -393,12 +393,12 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
             let acts: Vec<Action> = if k <= 1 {
                 w.say("m-$i", "user", if t.pick(3) == 0 { "Allow once" } else { "Go $i" }) ?? []
             } else if k == 2 {
-                w.run(.CancelSession { session_id: chat() }) ?? []
+                w.run(.CancelThread { thread_id: chat() }) ?? []
             } else if k == 3 {
                 w.run(move_to(if t.pick(2) == 0 { "desktop" } else { LAPTOP })) ?? []
             } else if k == 4 && t.pick(5) == 0 {
                 let archive_cmd: core.domain.Command = if t.pick(2) == 0 {
-                    .ArchiveSession { id: chat() }
+                    .ArchiveThread { id: chat() }
                 } else {
                     .ArchiveWorkspace { id: den() }
                 }
@@ -407,7 +407,7 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
                 let rep = w.c.synced(w.snapshot, w.seq)
                 if st.alive.is_some() {
                     for a in rep.view_of() {
-                        if a is .Post(.SetSessionStatus { .. }) { return false }
+                        if a is .Post(.SetThreadStatus { .. }) { return false }
                     }
                 }
                 rep
@@ -464,55 +464,55 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
 
 test "coordinator preserves driver_session_id across turns, resets on harness switch, and deduplicates identical failure text" {
     let w = World.new()?
-    // Turn 1 starts with no resume_session_id.
+    // Turn 1 starts with no resume_driver_id.
     let acts1 = w.run(.AppendMessage {
-        id: core.domain.MessageId.new("m-1"), session_id: chat(), author_id: .Some(ada()),
+        id: core.domain.MessageId.new("m-1"), thread_id: chat(), author_id: .Some(ada()),
         role: "user", content: "First", parts: [],
     })?
     let started1 = false
     for a in acts1 {
         if a is .Start(t) {
-            assert t.resume_session_id == .None
+            assert t.resume_driver_id == .None
             started1 = true
         }
     }
     assert started1
     let _ = w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("cli-ses-1") })
 
-    // Turn 2 on the same harness receives resume_session_id = "cli-ses-1".
+    // Turn 2 on the same harness receives resume_driver_id = "cli-ses-1".
     let acts2 = w.run(.AppendMessage {
-        id: core.domain.MessageId.new("m-2"), session_id: chat(), author_id: .Some(ada()),
+        id: core.domain.MessageId.new("m-2"), thread_id: chat(), author_id: .Some(ada()),
         role: "user", content: "Second", parts: [],
     })?
     let started2 = false
     for a in acts2 {
         if a is .Start(t) {
-            assert t.resume_session_id == .Some("cli-ses-1")
+            assert t.resume_driver_id == .Some("cli-ses-1")
             started2 = true
         }
     }
     assert started2
 
     // Identical Said + Failed reason must NOT post a duplicate assistant message bubble.
-    let err_msg = "Failed to authenticate: OAuth session expired"
+    let err_msg = "Failed to authenticate: OAuth thread expired"
     let _ = w.report(.Said { text: err_msg.clone() })
     let end_acts = w.report(.Ended { outcome: .Failed { reason: err_msg.clone() }, checkpoint: .None, driver_session_id: .Some("cli-ses-1") })
     for a in end_acts {
         assert !(a is .Post(.AppendMessage { .. }))
     }
-    assert end_acts.contains(.Post(.SetSessionStatus { session_id: chat(), status: .Failed { reason: err_msg } }))
+    assert end_acts.contains(.Post(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: err_msg } }))
 
-    // Switching harness to codex clears the Claude resume_session_id.
-    let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .None })?
+    // Switching harness to codex clears the Claude resume_driver_id.
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .None })?
     let acts3 = w.run(.AppendMessage {
-        id: core.domain.MessageId.new("m-3"), session_id: chat(), author_id: .Some(ada()),
+        id: core.domain.MessageId.new("m-3"), thread_id: chat(), author_id: .Some(ada()),
         role: "user", content: "Third", parts: [],
     })?
     let started3 = false
     for a in acts3 {
         if a is .Start(t) {
             assert t.harness == .Some("codex")
-            assert t.resume_session_id == .None
+            assert t.resume_driver_id == .None
             started3 = true
         }
     }

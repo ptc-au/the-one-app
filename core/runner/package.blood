@@ -1,4 +1,4 @@
-/// Runs the sessions of this computer: one connection for each network, and an agent for each turn.
+/// Runs the threads of this computer: one connection for each network, and an agent for each turn.
 Package {
     name: "core.runner"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]

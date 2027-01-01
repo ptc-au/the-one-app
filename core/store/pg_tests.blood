@@ -23,10 +23,10 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             let tag = std.perf.now_ns()
             let a_str = "pg-ws-a-$tag"
             let b_str = "pg-ws-b-$tag"
-            let s_str = "pg-sess-$tag"
+            let s_str = "pg-thread-$tag"
             let a = core.domain.WorkspaceId.new(a_str)
             let b = core.domain.WorkspaceId.new(b_str)
-            let sess = core.domain.SessionId.new(s_str)
+            let thread = core.domain.ThreadId.new(s_str)
 
             // Also insert mixed-case group members to verify collation-independent Blood sorting.
             let g = core.domain.GroupId.new("pg-g-$tag")
@@ -62,16 +62,16 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                 iroh_endpoint_id: "iroh-pg-$tag",
             })?
             let _ = apply(core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
-            let _ = apply(core.domain.Command.CreateSession {
-                id: sess.clone(),
+            let _ = apply(core.domain.Command.CreateThread {
+                id: thread.clone(),
                 workspace_id: core.domain.WorkspaceId.global(),
                 actor_id: p_upper.clone(),
                 device_id: .Some(dev.clone()),
                 title: "Race",
             })?
-            let _ = apply(core.domain.Command.SetSessionStatus { session_id: sess.clone(), status: core.domain.SessionStatus.Working })?
-            let cancelled = apply(core.domain.Command.CancelSession { session_id: sess.clone() })?
-            assert cancelled.events[0].event == core.domain.Event.SessionCancelRequested { session_id: sess.clone() }
+            let _ = apply(core.domain.Command.SetThreadStatus { thread_id: thread.clone(), status: core.domain.ThreadStatus.Working })?
+            let cancelled = apply(core.domain.Command.CancelThread { thread_id: thread.clone() })?
+            assert cancelled.events[0].event == core.domain.Event.ThreadCancelRequested { thread_id: thread.clone() }
 
             let (ok1, ok2) = scope {
                 let t1 = fork {
@@ -92,7 +92,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                         }
                         let _ = apply(core.domain.Command.AppendMessage {
                             id: core.domain.MessageId.new("pg-m-1-$tag-$i"),
-                            session_id: core.domain.SessionId.new(s_str),
+                            thread_id: core.domain.ThreadId.new(s_str),
                             author_id: .None,
                             role: "user",
                             content: "worker1-$i",
@@ -119,7 +119,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                         }
                         let _ = apply(core.domain.Command.AppendMessage {
                             id: core.domain.MessageId.new("pg-m-2-$tag-$i"),
-                            session_id: core.domain.SessionId.new(s_str),
+                            thread_id: core.domain.ThreadId.new(s_str),
                             author_id: .None,
                             role: "user",
                             content: "worker2-$i",
@@ -143,8 +143,8 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             assert chain_b[chain_b.len() - 1] == core.domain.WorkspaceId.global()
 
             // Verify all 20 concurrent messages landed with strictly contiguous seq 1..=20.
-            assert session_exists(sess)?
-            let msgs = session_messages(sess)?
+            assert thread_exists(thread)?
+            let msgs = thread_messages(thread)?
             assert msgs.len() == 20
             for i in 0..20u64 {
                 assert msgs[i].seq == i + 1
@@ -208,8 +208,8 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
                 let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-pg-v2', 'Alice', 'alice@example.com', 1)".exec()?
                 let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-pg-dev', 'global', 'device', 'PG Mac', '{}', NULL, 0, 0)".exec()?
                 let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-pg-v2', 't-pg-dev', 'global', 'p-pg-v2', 'PG Mac', 'macOS', 'iroh-pg-v2', 1)".exec()?
-                let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-pg-v2', 'global', 'dev-pg-v2', 'PG Legacy', 0)".exec()?
-                let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq) VALUES ('m-pg-v2', 's-pg-v2', 'p-pg-v2', 'user', 'Hello PG v2', 1)".exec()?
+                let _ = sql"INSERT INTO threads (id, workspace_id, device_id, title, archived) VALUES ('s-pg-v2', 'global', 'dev-pg-v2', 'PG Legacy', 0)".exec()?
+                let _ = sql"INSERT INTO messages (id, thread_id, author_id, role, content, seq) VALUES ('m-pg-v2', 's-pg-v2', 'p-pg-v2', 'user', 'Hello PG v2', 1)".exec()?
 
                 let ev1 = std.json.encode(core.domain.Event.PersonCreated {
                     id: core.domain.PersonId.new("p-pg-v2"),
@@ -232,14 +232,14 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
                     id: core.domain.DeviceId.new("dev-pg-v2"),
                     online: true,
                 })
-                let ev5 = std.json.encode(core.domain.Event.SessionCreated {
-                    id: core.domain.SessionId.new("s-pg-v2"),
+                let ev5 = std.json.encode(core.domain.Event.ThreadCreated {
+                    id: core.domain.ThreadId.new("s-pg-v2"),
                     workspace_id: core.domain.WorkspaceId.global(),
                     device_id: .Some(core.domain.DeviceId.new("dev-pg-v2")),
                     title: "PG Legacy",
                 })
                 let ev6 = """
-                    {"MessageAppended":{"id":{"raw":"m-pg-v2"},"session_id":{"raw":"s-pg-v2"},"author_id":{"raw":"p-pg-v2"},"role":"user","content":"Hello PG v2","seq":1}}
+                    {"MessageAppended":{"id":{"raw":"m-pg-v2"},"thread_id":{"raw":"s-pg-v2"},"author_id":{"raw":"p-pg-v2"},"role":"user","content":"Hello PG v2","seq":1}}
                     """
                 let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
                 let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
@@ -265,7 +265,7 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
                 }
                 assert replayed == snap
 
-                let msgs = session_messages(core.domain.SessionId.new("s-pg-v2"))?
+                let msgs = thread_messages(core.domain.ThreadId.new("s-pg-v2"))?
                 assert msgs.len() == 1
                 assert msgs[0].content == "Hello PG v2"
                 assert msgs[0].parts.is_empty()
@@ -299,12 +299,12 @@ test "populated v3 database upgrades cleanly to v4 on Postgres without re-runnin
                 let v3_migs: Vec<sql.Migration> = [
                     sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
                     sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-                    sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+                    sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
                 ]
                 let _ = sql.migrate(v3_migs.view_of())?
 
                 let sentinel = """
-                    {"MessageAppended":{"id":{"raw":"m-pg-v3-sentinel"},"session_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
+                    {"MessageAppended":{"id":{"raw":"m-pg-v3-sentinel"},"thread_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
                     """
                 let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${sentinel})".exec()?
 
@@ -429,7 +429,7 @@ test "concurrent init_network calls on Postgres serialize cleanly and agree on o
 }
 
 @tag("pg")
-test "v5 database upgrades to v6 on Postgres, and sessions get the time of their last message" {
+test "v5 database upgrades to v6 on Postgres, and threads get the time of their last message" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
         let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
             std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")

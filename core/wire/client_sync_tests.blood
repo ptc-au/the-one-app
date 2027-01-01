@@ -59,7 +59,7 @@ test "client resumes after a disconnect with an empty catch-up or an older autho
     let s = ClientSync.new()
     let _ = s.receive(batch([1u64, 2, 3]))
     let _ = s.receive(ServerMsg.PresenceUpdate { entries: [
-        PresenceEntry { client_id: 1, person_id: .None, device_id: .None, workspace_id: .None, session_id: .None },
+        PresenceEntry { client_id: 1, person_id: .None, device_id: .None, workspace_id: .None, thread_id: .None },
     ] })
     assert s.presence.len() == 1
     let _ = s.receive(batch([9u64]))
@@ -81,7 +81,7 @@ test "every message shape survives JSON" {
     let client_msgs: Vec<ClientMsg> = [
         ClientMsg.Subscribe { after_seq: 7, person_id: .Some(person.clone()), device_id: .None },
         ClientMsg.Command { req_id: "r", cmd: core.domain.Command.ArchiveWorkspace { id: ws.clone() } },
-        ClientMsg.Presence { workspace_id: .Some(ws.clone()), session_id: .None },
+        ClientMsg.Presence { workspace_id: .Some(ws.clone()), thread_id: .None },
         ClientMsg.Ping { ts: std.u64.MAX },
     ]
     for m in client_msgs { assert over_the_wire(m)? == m }
@@ -97,7 +97,7 @@ test "every message shape survives JSON" {
             message: "no",
         },
         ServerMsg.PresenceUpdate { entries: [
-            PresenceEntry { client_id: 1, person_id: .Some(person.clone()), device_id: .None, workspace_id: .Some(ws.clone()), session_id: .None },
+            PresenceEntry { client_id: 1, person_id: .Some(person.clone()), device_id: .None, workspace_id: .Some(ws.clone()), thread_id: .None },
         ] },
         ServerMsg.Pong { ts: 1 },
         ServerMsg.ProtocolError { message: "bad" },

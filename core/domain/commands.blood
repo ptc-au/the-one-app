@@ -29,10 +29,10 @@ pub enum DomainError {
     DeviceNotAccessible { id: DeviceId, workspace_id: WorkspaceId },
     NoUsableDeviceOnline { workspace_id: WorkspaceId },
     DuplicateIrohEndpoint { endpoint_id: str },
-    SessionNotFound { id: SessionId },
-    SessionAlreadyExists { id: SessionId },
-    SessionArchived { id: SessionId },
-    SessionNotRunning { id: SessionId },
+    ThreadNotFound { id: ThreadId },
+    ThreadAlreadyExists { id: ThreadId },
+    ThreadArchived { id: ThreadId },
+    ThreadNotRunning { id: ThreadId },
     MessageAlreadyExists { id: MessageId },
     MissingMessageContext,
 }
@@ -66,12 +66,12 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .DeviceNotAccessible { id, workspace_id } => "Device ${id.as_str()} isn't accessible in workspace ${workspace_id.as_str()}",
         .NoUsableDeviceOnline { workspace_id } => "No usable device is online for workspace ${workspace_id.as_str()}",
         .DuplicateIrohEndpoint { endpoint_id } => "Another Device already uses endpoint $endpoint_id",
-        .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
-        .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
-        .SessionArchived { id } => "Session ${id.as_str()} is archived",
-        .SessionNotRunning { id } => "Session ${id.as_str()} isn't running",
+        .ThreadNotFound { id } => "AI thread ${id.as_str()} doesn't exist",
+        .ThreadAlreadyExists { id } => "AI thread ${id.as_str()} already exists",
+        .ThreadArchived { id } => "AI thread ${id.as_str()} is archived",
+        .ThreadNotRunning { id } => "AI thread ${id.as_str()} isn't running",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
-        .MissingMessageContext => "The server didn't load the message's Session",
+        .MissingMessageContext => "The server didn't load the message's AI thread",
     }
 }
 
@@ -125,33 +125,33 @@ pub enum Command {
     RenameDevice { id: DeviceId, name: str },
     SetDeviceOnline { id: DeviceId, online: bool },
 
-    CreateSession {
-        id: SessionId,
+    CreateThread {
+        id: ThreadId,
         workspace_id: WorkspaceId,
         actor_id: PersonId,
         device_id: Option<DeviceId>,
         title: str,
     },
-    ConfigureSession {
-        session_id: SessionId,
+    ConfigureThread {
+        thread_id: ThreadId,
         actor_id: Option<PersonId>,
         device_id: Option<DeviceId>,
         harness: Option<str>,
         model: Option<str>,
     },
-    SetSessionStatus { session_id: SessionId, status: SessionStatus },
-    /// Stops the turn a session is running. The device that runs it says when it has stopped.
-    CancelSession { session_id: SessionId },
+    SetThreadStatus { thread_id: ThreadId, status: ThreadStatus },
+    /// Stops the turn a thread is running. The device that runs it says when it has stopped.
+    CancelThread { thread_id: ThreadId },
     AppendMessage {
         id: MessageId,
-        session_id: SessionId,
+        thread_id: ThreadId,
         author_id: Option<PersonId>,
         role: str,
         content: str,
         parts: Vec<MessagePart>,
     },
-    ArchiveSession { id: SessionId },
-    UnarchiveSession { id: SessionId },
+    ArchiveThread { id: ThreadId },
+    UnarchiveThread { id: ThreadId },
 }
 
 @derive(Eq, Show, std.Json)
@@ -204,25 +204,25 @@ pub enum Event {
     DeviceRenamed { id: DeviceId, thing_id: Option<ThingId>, name: str },
     DeviceOnlineChanged { id: DeviceId, online: bool },
 
-    SessionCreated {
-        id: SessionId,
+    ThreadCreated {
+        id: ThreadId,
         workspace_id: WorkspaceId,
         device_id: Option<DeviceId>,
         title: str,
         at_ms: i64 = 0i64,
     },
-    SessionConfigured {
-        session_id: SessionId,
+    ThreadConfigured {
+        thread_id: ThreadId,
         device_id: Option<DeviceId>,
         harness: Option<str>,
         model: Option<str>,
         at_ms: i64 = 0i64,
     },
-    SessionStatusChanged { session_id: SessionId, status: SessionStatus, at_ms: i64 = 0i64 },
-    SessionCancelRequested { session_id: SessionId },
+    ThreadStatusChanged { thread_id: ThreadId, status: ThreadStatus, at_ms: i64 = 0i64 },
+    ThreadCancelRequested { thread_id: ThreadId },
     MessageAppended {
         id: MessageId,
-        session_id: SessionId,
+        thread_id: ThreadId,
         author_id: Option<PersonId>,
         role: str,
         content: str,
@@ -230,8 +230,8 @@ pub enum Event {
         seq: u64,
         created_at_ms: i64 = 0i64,
     },
-    SessionArchived { id: SessionId, at_ms: i64 = 0i64 },
-    SessionUnarchived { id: SessionId, at_ms: i64 = 0i64 },
+    ThreadArchived { id: ThreadId, at_ms: i64 = 0i64 },
+    ThreadUnarchived { id: ThreadId, at_ms: i64 = 0i64 },
 }
 
 @derive(Eq, Show, std.Json)
@@ -240,8 +240,8 @@ pub enum OutboxEffect {
     NotifyGroupChanged { group_id: GroupId },
     NotifyDeviceEnrolled { device_id: DeviceId, iroh_endpoint_id: str },
     NotifyDevicePresence { device_id: DeviceId, online: bool },
-    NotifySessionMessage { session_id: SessionId, message_id: MessageId },
-    CancelSession { session_id: SessionId },
+    NotifyThreadMessage { thread_id: ThreadId, message_id: MessageId },
+    CancelThread { thread_id: ThreadId },
 }
 
 @sealed

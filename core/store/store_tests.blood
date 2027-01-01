@@ -202,7 +202,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         let t_ov = core.domain.ThingId.new("t-1-ov")
         let dev = core.domain.DeviceId.new("dev-1")
         let dev_thing = core.domain.ThingId.new("t-dev-1")
-        let sess = core.domain.SessionId.new("s-1")
+        let thread = core.domain.ThreadId.new("s-1")
 
         let cmds: Vec<core.domain.Command> = [
             core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" },
@@ -232,29 +232,29 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.ShareDevice { device_id: dev.clone(), workspace_id: ws1.clone(), thing_id: dev_thing.clone() },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
-            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
-            core.domain.Command.ConfigureSession {
-                session_id: sess.clone(),
+            core.domain.Command.CreateThread { id: thread.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
+            core.domain.Command.ConfigureThread {
+                thread_id: thread.clone(),
                 actor_id: .Some(alice.clone()),
                 device_id: .Some(dev.clone()),
                 harness: .Some("claude-code"),
                 model: .Some("claude-sonnet"),
             },
-            core.domain.Command.ConfigureSession {
-                session_id: sess.clone(),
+            core.domain.Command.ConfigureThread {
+                thread_id: thread.clone(),
                 actor_id: .Some(alice.clone()),
                 device_id: .None,
                 harness: .None,
                 model: .Some("claude-opus"),
             },
-            core.domain.Command.SetSessionStatus {
-                session_id: sess.clone(),
-                status: core.domain.SessionStatus.Working,
+            core.domain.Command.SetThreadStatus {
+                thread_id: thread.clone(),
+                status: core.domain.ThreadStatus.Working,
             },
-            core.domain.Command.CancelSession { session_id: sess.clone() },
+            core.domain.Command.CancelThread { thread_id: thread.clone() },
             core.domain.Command.AppendMessage {
                 id: core.domain.MessageId.new("m-1"),
-                session_id: sess.clone(),
+                thread_id: thread.clone(),
                 author_id: .Some(alice.clone()),
                 role: "user",
                 content: "Hello",
@@ -262,7 +262,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             },
             core.domain.Command.AppendMessage {
                 id: core.domain.MessageId.new("m-2"),
-                session_id: sess.clone(),
+                thread_id: thread.clone(),
                 author_id: .None,
                 role: "assistant",
                 content: "Done",
@@ -271,7 +271,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
                     core.domain.MessagePart.Checkpoint { checkpoint_id: "cp-1", label: "Turn 1", added: 12u64, removed: 3u64 },
                 ],
             },
-            core.domain.Command.ArchiveSession { id: sess.clone() },
+            core.domain.Command.ArchiveThread { id: thread.clone() },
             core.domain.Command.UnshareDevice { device_id: dev.clone() },
             core.domain.Command.ArchiveThing { id: t1.clone() },
             core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: alice.clone() },
@@ -279,9 +279,9 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
             core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
             core.domain.Command.UnarchiveThing { id: t1.clone() },
-            core.domain.Command.UnarchiveSession { id: sess.clone() },
-            core.domain.Command.ConfigureSession { session_id: sess.clone(), actor_id: .None, device_id: .None, harness: .Some("claude-code"), model: .None },
-            core.domain.Command.ConfigureSession { session_id: sess.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
+            core.domain.Command.UnarchiveThread { id: thread.clone() },
+            core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("claude-code"), model: .None },
+            core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
         ]
 
         let now = 1_700_000_000_000i64
@@ -296,9 +296,9 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             assert replayed == load_snapshot()?
         }
 
-        assert session_exists(sess)?
-        assert !session_exists(core.domain.SessionId.new("none"))?
-        let msgs = session_messages(sess)?
+        assert thread_exists(thread)?
+        assert !thread_exists(core.domain.ThreadId.new("none"))?
+        let msgs = thread_messages(thread)?
         assert msgs.len() == 2
         assert msgs[0].seq == 1
         assert msgs[1].seq == 2
@@ -307,8 +307,8 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
 
         // The last command switched the agent, which takes the time with it and leaves the old agent's model.
         let back = load_snapshot()?
-        assert back.sessions.get(sess)?.updated_at_ms == now && back.sessions.get(sess)?.model.is_none()
-        assert !back.sessions.get(sess)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
+        assert back.threads.get(thread)?.updated_at_ms == now && back.threads.get(thread)?.model.is_none()
+        assert !back.threads.get(thread)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
 
         let pending = pending_outbox(100)?
         assert pending.len() > 0
@@ -332,8 +332,8 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
         let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v2', 'Alice', 'alice@example.com', 1)".exec()?
         let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-dev-v2', 'global', 'device', 'Legacy Mac', '{}', NULL, 0, 0)".exec()?
         let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-v2', 't-dev-v2', 'global', 'p-v2', 'Legacy Mac', 'macOS', 'iroh-v2-1', 1)".exec()?
-        let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-v2', 'global', 'dev-v2', 'Legacy Session', 0)".exec()?
-        let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq) VALUES ('m-v2', 's-v2', 'p-v2', 'user', 'Hello v2', 1)".exec()?
+        let _ = sql"INSERT INTO threads (id, workspace_id, device_id, title, archived) VALUES ('s-v2', 'global', 'dev-v2', 'Legacy Thread', 0)".exec()?
+        let _ = sql"INSERT INTO messages (id, thread_id, author_id, role, content, seq) VALUES ('m-v2', 's-v2', 'p-v2', 'user', 'Hello v2', 1)".exec()?
 
         let ev1 = std.json.encode(core.domain.Event.PersonCreated {
             id: core.domain.PersonId.new("p-v2"),
@@ -356,14 +356,14 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
             id: core.domain.DeviceId.new("dev-v2"),
             online: true,
         })
-        let ev5 = std.json.encode(core.domain.Event.SessionCreated {
-            id: core.domain.SessionId.new("s-v2"),
+        let ev5 = std.json.encode(core.domain.Event.ThreadCreated {
+            id: core.domain.ThreadId.new("s-v2"),
             workspace_id: core.domain.WorkspaceId.global(),
             device_id: .Some(core.domain.DeviceId.new("dev-v2")),
-            title: "Legacy Session",
+            title: "Legacy Thread",
         })
         let ev6 = """
-            {"MessageAppended":{"id":{"raw":"m-v2"},"session_id":{"raw":"s-v2"},"author_id":{"raw":"p-v2"},"role":"user","content":"Hello v2","seq":1}}
+            {"MessageAppended":{"id":{"raw":"m-v2"},"thread_id":{"raw":"s-v2"},"author_id":{"raw":"p-v2"},"role":"user","content":"Hello v2","seq":1}}
             """
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
@@ -389,14 +389,14 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
         }
         assert replayed == snap
 
-        let msgs = session_messages(core.domain.SessionId.new("s-v2"))?
+        let msgs = thread_messages(core.domain.ThreadId.new("s-v2"))?
         assert msgs.len() == 1
         assert msgs[0].content == "Hello v2"
         assert msgs[0].parts.is_empty()
 
         // Verify a second migrate() does NOT re-scan/rewrite events when already at v3.
         let sentinel = """
-            {"MessageAppended":{"id":{"raw":"m-sentinel"},"session_id":{"raw":"s-v2"},"author_id":null,"role":"user","content":"untouched","seq":99}}
+            {"MessageAppended":{"id":{"raw":"m-sentinel"},"thread_id":{"raw":"s-v2"},"author_id":null,"role":"user","content":"untouched","seq":99}}
             """
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (99, ${sentinel})".exec()?
         migrate()?
@@ -431,7 +431,7 @@ test "v3 migration normalizes iPadOS/iPhone/iOS/Windows/Android variants and upg
 
         // Verify paginated upgrade crosses >1 page cleanly with page_size = 2 across 5 legacy rows.
         for i in 1i64..6i64 {
-            let raw = "{\"MessageAppended\":{\"id\":{\"raw\":\"mp-$i\"},\"session_id\":{\"raw\":\"s-1\"},\"author_id\":null,\"role\":\"user\",\"content\":\"msg-$i\",\"seq\":$i}}"
+            let raw = "{\"MessageAppended\":{\"id\":{\"raw\":\"mp-$i\"},\"thread_id\":{\"raw\":\"s-1\"},\"author_id\":null,\"role\":\"user\",\"content\":\"msg-$i\",\"seq\":$i}}"
             let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${i}, ${raw})".exec()?
         }
         let upgraded = sql.tx_write { mut tx =>
@@ -448,13 +448,13 @@ test "v3 database upgrades cleanly to v4 without re-running v3 event upgrade and
         let v3_migs: Vec<sql.Migration> = [
             sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
             sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-            sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+            sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
         ]
         let _ = sql.migrate(v3_migs.view_of())?
 
         // Plant a legacy-formatted sentinel event at v3; migrating v3 -> v4 must NOT touch it.
         let sentinel = """
-            {"MessageAppended":{"id":{"raw":"m-v3-sentinel"},"session_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
+            {"MessageAppended":{"id":{"raw":"m-v3-sentinel"},"thread_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
             """
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${sentinel})".exec()?
 
@@ -496,19 +496,19 @@ test "v4 database upgrades cleanly to v5, preserves pre-v5 MessageAppended event
         let v4_migs: Vec<sql.Migration> = [
             sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
             sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-            sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+            sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
             sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
         ]
         let _ = sql.migrate(v4_migs.view_of())?
 
         let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v4', 'Alice', 'alice@example.com', 1)".exec()?
         let _ = sql"INSERT INTO devices (id, owner_id, workspace_id, thing_id, name, platform, cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online) VALUES ('d-v4', 'p-v4', NULL, NULL, 'Mac', 'macos', 1, 1, 1, 'ep-v4', 1)".exec()?
-        let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived, harness, model, status_json) VALUES ('s-v4', 'global', 'd-v4', 'V4 Chat', 0, 'claude-code', '', '\"Idle\"')".exec()?
-        let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq, parts_json) VALUES ('m-v4', 's-v4', 'p-v4', 'user', 'hello v4', 1, '[{\"Text\":{\"text\":\"hello v4\"}}]')".exec()?
+        let _ = sql"INSERT INTO threads (id, workspace_id, device_id, title, archived, harness, model, status_json) VALUES ('s-v4', 'global', 'd-v4', 'V4 Chat', 0, 'claude-code', '', '\"Idle\"')".exec()?
+        let _ = sql"INSERT INTO messages (id, thread_id, author_id, role, content, seq, parts_json) VALUES ('m-v4', 's-v4', 'p-v4', 'user', 'hello v4', 1, '[{\"Text\":{\"text\":\"hello v4\"}}]')".exec()?
 
         // Pre-v5 MessageAppended event (no created_at_ms field) + v2 sentinel to confirm v3 scan is skipped.
         let ev1 = """
-            {"MessageAppended":{"id":{"raw":"m-v4"},"session_id":{"raw":"s-v4"},"author_id":{"raw":"p-v4"},"role":"user","content":"hello v4","parts":[{"Text":{"text":"hello v4"}}],"seq":1}}
+            {"MessageAppended":{"id":{"raw":"m-v4"},"thread_id":{"raw":"s-v4"},"author_id":{"raw":"p-v4"},"role":"user","content":"hello v4","parts":[{"Text":{"text":"hello v4"}}],"seq":1}}
             """
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
         let _ = sql"UPDATE store_meta SET next_event_seq = 2 WHERE id = 1".exec()?
@@ -523,67 +523,67 @@ test "v4 database upgrades cleanly to v5, preserves pre-v5 MessageAppended event
         assert decoded.len() == 1
         assert decoded[0].event is core.domain.Event.MessageAppended { created_at_ms: 0i64, content: "hello v4", .. }
 
-        let msgs = session_messages(core.domain.SessionId.new("s-v4"))?
+        let msgs = thread_messages(core.domain.ThreadId.new("s-v4"))?
         assert msgs.len() == 1 && msgs[0].created_at_ms == 0i64 && msgs[0].content == "hello v4"
     }
 }
 
-/// A network at v5 with a session that has messages, one that has none, and the events that made them.
+/// A network at v5 with a thread that has messages, one that has none, and the events that made them.
 priv fn furnish_v5() needs { sql.Db } fails { sql.Error } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
-        sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
     ]
     let _ = sql.migrate(migrations.view_of())?
     let events = [
         """
-        {"SessionCreated":{"id":{"raw":"s-busy"},"workspace_id":{"raw":"global"},"device_id":null,"title":"Busy"}}
+        {"ThreadCreated":{"id":{"raw":"s-busy"},"workspace_id":{"raw":"global"},"device_id":null,"title":"Busy"}}
         """,
         """
-        {"SessionCreated":{"id":{"raw":"s-quiet"},"workspace_id":{"raw":"global"},"device_id":null,"title":"Quiet"}}
+        {"ThreadCreated":{"id":{"raw":"s-quiet"},"workspace_id":{"raw":"global"},"device_id":null,"title":"Quiet"}}
         """,
         """
-        {"MessageAppended":{"id":{"raw":"m-1"},"session_id":{"raw":"s-busy"},"author_id":null,"role":"user","content":"One","parts":[],"seq":1,"created_at_ms":1700000000000}}
+        {"MessageAppended":{"id":{"raw":"m-1"},"thread_id":{"raw":"s-busy"},"author_id":null,"role":"user","content":"One","parts":[],"seq":1,"created_at_ms":1700000000000}}
         """,
         """
-        {"MessageAppended":{"id":{"raw":"m-2"},"session_id":{"raw":"s-busy"},"author_id":null,"role":"user","content":"Two","parts":[],"seq":2,"created_at_ms":1700000060000}}
+        {"MessageAppended":{"id":{"raw":"m-2"},"thread_id":{"raw":"s-busy"},"author_id":null,"role":"user","content":"Two","parts":[],"seq":2,"created_at_ms":1700000060000}}
         """,
         """
-        {"SessionStatusChanged":{"session_id":{"raw":"s-busy"},"status":"Working"}}
+        {"ThreadStatusChanged":{"thread_id":{"raw":"s-busy"},"status":"Working"}}
         """,
     ]
     for i in 0..events.len() {
         let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${(i + 1).to_i64()}, ${events[i]})".exec()?
     }
     let _ = sql"UPDATE store_meta SET next_event_seq = 6 WHERE id = 1".exec()?
-    let _ = sql"INSERT INTO sessions (id, workspace_id, title, archived, status_json) VALUES ('s-busy', 'global', 'Busy', 0, '\"Working\"')".exec()?
-    let _ = sql"INSERT INTO sessions (id, workspace_id, title, archived, status_json) VALUES ('s-quiet', 'global', 'Quiet', 0, '\"Idle\"')".exec()?
-    let _ = sql"INSERT INTO messages (id, session_id, role, content, seq, created_at_ms) VALUES ('m-1', 's-busy', 'user', 'One', 1, 1700000000000)".exec()?
-    let _ = sql"INSERT INTO messages (id, session_id, role, content, seq, created_at_ms) VALUES ('m-2', 's-busy', 'user', 'Two', 2, 1700000060000)".exec()?
+    let _ = sql"INSERT INTO threads (id, workspace_id, title, archived, status_json) VALUES ('s-busy', 'global', 'Busy', 0, '\"Working\"')".exec()?
+    let _ = sql"INSERT INTO threads (id, workspace_id, title, archived, status_json) VALUES ('s-quiet', 'global', 'Quiet', 0, '\"Idle\"')".exec()?
+    let _ = sql"INSERT INTO messages (id, thread_id, role, content, seq, created_at_ms) VALUES ('m-1', 's-busy', 'user', 'One', 1, 1700000000000)".exec()?
+    let _ = sql"INSERT INTO messages (id, thread_id, role, content, seq, created_at_ms) VALUES ('m-2', 's-busy', 'user', 'Two', 2, 1700000060000)".exec()?
 }
 
 /// Upgrades what `furnish_v5` made, and checks that it still works.
 priv fn check_v6_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
     migrate()?
     migrate()?
-    let busy = core.domain.SessionId.new("s-busy")
+    let busy = core.domain.ThreadId.new("s-busy")
     let snap = load_snapshot()?
-    assert snap.sessions.get(busy)?.updated_at_ms == 1_700_000_060_000i64
-    assert snap.sessions.get(core.domain.SessionId.new("s-quiet"))?.updated_at_ms == 0i64
+    assert snap.threads.get(busy)?.updated_at_ms == 1_700_000_060_000i64
+    assert snap.threads.get(core.domain.ThreadId.new("s-quiet"))?.updated_at_ms == 0i64
     assert replayed()? == snap
 
-    let _ = apply_at(.ArchiveSession { id: busy.clone() }, 1_700_000_100_000i64)?
-    let _ = apply_at(.UnarchiveSession { id: busy.clone() }, 1_700_000_200_000i64)?
-    let _ = apply_at(.ConfigureSession { session_id: busy.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("m") }, 1_700_000_300_000i64)?
-    let _ = apply_at(.ConfigureSession { session_id: busy.clone(), actor_id: .None, device_id: .None, harness: .Some("pi"), model: .None }, 1_700_000_300_000i64)?
-    // A clock that went back leaves the session's time alone.
-    let _ = apply_at(.SetSessionStatus { session_id: busy.clone(), status: .Idle }, 5i64)?
+    let _ = apply_at(.ArchiveThread { id: busy.clone() }, 1_700_000_100_000i64)?
+    let _ = apply_at(.UnarchiveThread { id: busy.clone() }, 1_700_000_200_000i64)?
+    let _ = apply_at(.ConfigureThread { thread_id: busy.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("m") }, 1_700_000_300_000i64)?
+    let _ = apply_at(.ConfigureThread { thread_id: busy.clone(), actor_id: .None, device_id: .None, harness: .Some("pi"), model: .None }, 1_700_000_300_000i64)?
+    // A clock that went back leaves the thread's time alone.
+    let _ = apply_at(.SetThreadStatus { thread_id: busy.clone(), status: .Idle }, 5i64)?
     let after = load_snapshot()?
-    let session = after.sessions.get_cloned(busy) ?? fail std.NotFound {}
-    assert session.updated_at_ms == 1_700_000_300_000i64 && !session.archived && session.model.is_none()
+    let thread = after.threads.get_cloned(busy) ?? fail std.NotFound {}
+    assert thread.updated_at_ms == 1_700_000_300_000i64 && !thread.archived && thread.model.is_none()
     assert replayed()? == after
 }
 
@@ -593,7 +593,7 @@ priv fn replayed() -> core.domain.Snapshot needs { sql.Db } fails { StoreError }
     out
 }
 
-test "v5 database upgrades to v6 on SQLite, and sessions get the time of their last message" {
+test "v5 database upgrades to v6 on SQLite, and threads get the time of their last message" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v5()?
         check_v6_upgrade()?
