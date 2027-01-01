@@ -119,8 +119,8 @@ test "permissions respect inheritance, groups, private cutoffs, and thing grants
     let staff = GroupId.new("g-staff")
     let thing_id = ThingId.new("t-doc")
 
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@ptc.com" })?
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: bob.clone(), name: "Bob", email: "bob@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: bob.clone(), name: "Bob", email: "bob@example.com" })?
     let _ = run_cmd(mut snap, Command.CreateGroup { id: staff.clone(), name: "Staff" })?
     let add_dec = run_cmd(mut snap, Command.AddGroupMember { group_id: staff.clone(), person_id: alice.clone() })?
     assert add_dec.effects == [OutboxEffect.NotifyGroupChanged { group_id: staff.clone() }]
@@ -271,6 +271,23 @@ test "inherited Admin crosses nested private boundaries while lower roles stop a
     let missing = WorkspaceId.new("ws-missing")
     assert effective_workspace_role(snap, global_admin, missing) == Role.None
     assert !is_inherited_admin_only(snap, global_admin, missing)
+
+    // A Thing inside a Private workspace also receives inherited Role.Admin (while lower roles stay Role.None).
+    let priv_thing = ThingId.new("t-priv-doc")
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: priv_thing.clone(),
+        workspace_id: priv2.clone(),
+        kind: "doc",
+        name: "Private Plan",
+        payload_json: "{}",
+        override_of: .None,
+        disabled: false,
+    })?
+    assert effective_thing_role(snap, global_admin, priv_thing) == Role.Admin
+    assert effective_role(snap, global_admin, GrantTarget.Thing(priv_thing.clone())) == Role.Admin
+    assert effective_thing_role(snap, group_admin, priv_thing) == Role.Admin
+    assert effective_thing_role(snap, eng_editor, priv_thing) == Role.None
+    assert effective_thing_role(snap, eng_viewer, priv_thing) == Role.None
 }
 
 test "overrides handle archived intermediates, reject duplicates, reject stranded moves, and validate JSON" {
@@ -423,18 +440,18 @@ test "overrides handle archived intermediates, reject duplicates, reject strande
 
 test "device enrollment guards reserved Device Thing and RenameDevice keeps both in sync" {
     let snap = Snapshot.empty()
-    let owner = PersonId.new("p-andre")
+    let owner = PersonId.new("p-alice")
     let dev_id = DeviceId.new("dev-mac")
     let dev_thing = ThingId.new("t-dev-mac")
     let sess_id = SessionId.new("s-1")
 
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Andre", email: "andre@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Alice", email: "alice@example.com" })?
     let dec = run_cmd(mut snap, Command.EnrollDevice {
         id: dev_id.clone(),
         owner_id: .Some(owner.clone()),
         workspace_id: .Some(WorkspaceId.global()),
         thing_id: .Some(dev_thing.clone()),
-        name: "Andre MacBook",
+        name: "Alice MacBook",
         platform: DevicePlatform.MacOS,
         capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-ep-mac-001",
@@ -559,7 +576,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     }) == .Err(DomainError.PersonNotFound { id: PersonId.new("p-other") })
 
     let sam2 = PersonId.new("p-sam-arch")
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam2.clone(), name: "Sam2", email: "s2@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam2.clone(), name: "Sam2", email: "s2@example.com" })?
     assert decide(snap, Command.CreateSession {
         id: SessionId.new("s-bad-dev"),
         workspace_id: WorkspaceId.global(),
@@ -571,14 +588,14 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
 
 test "personal vs shared devices, usability rules, private inheritance, and session configuration" {
     let snap = Snapshot.empty()
-    let andre = PersonId.new("p-andre")
+    let alice = PersonId.new("p-alice")
     let sam = PersonId.new("p-sam")
     let team_ws = WorkspaceId.new("ws-team")
     let priv_ws = WorkspaceId.new("ws-priv")
     let disabled_ws = WorkspaceId.new("ws-disabled")
 
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
-    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam.clone(), name: "Sam", email: "sam@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam.clone(), name: "Sam", email: "sam@example.com" })?
     let _ = run_cmd(mut snap, Command.CreateWorkspace { id: team_ws.clone(), parent_id: WorkspaceId.global(), name: "Team", private: false })?
     let _ = run_cmd(mut snap, Command.CreateWorkspace { id: priv_ws.clone(), parent_id: team_ws.clone(), name: "Private", private: true })?
     let _ = run_cmd(mut snap, Command.CreateWorkspace { id: disabled_ws.clone(), parent_id: team_ws.clone(), name: "OffHere", private: false })?
@@ -591,10 +608,10 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
 
     let _ = run_cmd(mut snap, Command.EnrollDevice {
         id: mac.clone(),
-        owner_id: .Some(andre.clone()),
+        owner_id: .Some(alice.clone()),
         workspace_id: .None,
         thing_id: .None,
-        name: "Andre Personal Mac",
+        name: "Alice Personal Mac",
         platform: DevicePlatform.MacOS,
         capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-personal-mac",
@@ -604,7 +621,7 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     // Enrolling a mobile device with run_harness: true is rejected.
     assert decide(snap, Command.EnrollDevice {
         id: DeviceId.new("dev-bad-phone"),
-        owner_id: .Some(andre.clone()),
+        owner_id: .Some(alice.clone()),
         workspace_id: .None,
         thing_id: .None,
         name: "Bad iPhone",
@@ -616,10 +633,10 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     // Phone has run_harness == false.
     let _ = run_cmd(mut snap, Command.EnrollDevice {
         id: phone.clone(),
-        owner_id: .Some(andre.clone()),
+        owner_id: .Some(alice.clone()),
         workspace_id: .None,
         thing_id: .None,
-        name: "Andre iPhone",
+        name: "Alice iPhone",
         platform: DevicePlatform.IOS,
         capabilities: DevicePlatform.IOS.default_capabilities(),
         iroh_endpoint_id: "iroh-iphone",
@@ -648,12 +665,12 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     }) == .Err(DomainError.DeviceAlreadyShared { id: shared_box.clone() })
 
     // Offline devices are rejected as DeviceOffline, and CreateSession with no usable device returns NoUsableDeviceOnline.
-    assert is_device_usable(snap, mac, .Some(andre.clone()), team_ws)
+    assert is_device_usable(snap, mac, .Some(alice.clone()), team_ws)
         == .Err(DomainError.DeviceOffline { id: mac.clone() })
     assert decide(snap, Command.CreateSession {
         id: SessionId.new("s-no-dev"),
         workspace_id: team_ws.clone(),
-        actor_id: andre.clone(),
+        actor_id: alice.clone(),
         device_id: .None,
         title: "No Online Device",
     }) == .Err(DomainError.NoUsableDeviceOnline { workspace_id: team_ws.clone() })
@@ -664,16 +681,16 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: shared_box.clone(), online: true })?
 
     // Phone cannot run a harness even when online and owned by the actor.
-    assert is_device_usable(snap, phone, .Some(andre.clone()), team_ws)
+    assert is_device_usable(snap, phone, .Some(alice.clone()), team_ws)
         == .Err(DomainError.DeviceCannotRunHarness { id: phone.clone() })
 
-    // Andre can use both his personal Mac and the shared Linux box in `priv_ws` (Private still inherits Things).
-    let andre_priv = usable_devices(snap, .Some(andre.clone()), priv_ws)
-    assert andre_priv.len() == 2
-    assert andre_priv[0].id == mac
-    assert andre_priv[1].id == shared_box
+    // Alice can use both her personal Mac and the shared Linux box in `priv_ws` (Private still inherits Things).
+    let alice_priv = usable_devices(snap, .Some(alice.clone()), priv_ws)
+    assert alice_priv.len() == 2
+    assert alice_priv[0].id == mac
+    assert alice_priv[1].id == shared_box
 
-    // Sam cannot use Andre's personal Mac, but CAN use the shared Linux box in `priv_ws`.
+    // Sam cannot use Alice's personal Mac, but CAN use the shared Linux box in `priv_ws`.
     assert is_device_usable(snap, mac, .Some(sam.clone()), priv_ws)
         == .Err(DomainError.DeviceNotAccessible { id: mac.clone(), workspace_id: priv_ws.clone() })
     let sam_priv = usable_devices(snap, .Some(sam.clone()), priv_ws)
@@ -705,7 +722,7 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     })?
     assert decide(snap, Command.ConfigureSession {
         session_id: sess.clone(),
-        actor_id: .Some(andre.clone()),
+        actor_id: .Some(alice.clone()),
         device_id: .Some(phone.clone()),
         harness: .Some("codex"),
         model: .Some("gpt-5"),
@@ -998,7 +1015,7 @@ test "verify property: JSON-encoded event log replay reproduces identical projec
                 Command.CreatePerson {
                     id: PersonId.new("p-$step"),
                     name: "P$step",
-                    email: "p$step@ptc.com",
+                    email: "p$step@example.com",
                 }
             } else if kind == 3 {
                 Command.CreateGroup { id: GroupId.new("g-$step"), name: "G$step" }

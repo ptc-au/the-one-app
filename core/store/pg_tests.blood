@@ -32,8 +32,8 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             let g = core.domain.GroupId.new("pg-g-$tag")
             let p_upper = core.domain.PersonId.new("p-B-$tag")
             let p_lower = core.domain.PersonId.new("p-a-$tag")
-            let _ = apply(core.domain.Command.CreatePerson { id: p_upper.clone(), name: "Upper", email: "b@ptc.com" })?
-            let _ = apply(core.domain.Command.CreatePerson { id: p_lower.clone(), name: "Lower", email: "a@ptc.com" })?
+            let _ = apply(core.domain.Command.CreatePerson { id: p_upper.clone(), name: "Upper", email: "b@example.com" })?
+            let _ = apply(core.domain.Command.CreatePerson { id: p_lower.clone(), name: "Lower", email: "a@example.com" })?
             let _ = apply(core.domain.Command.CreateGroup { id: g.clone(), name: "Collation" })?
             let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_lower.clone() })?
             let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_upper.clone() })?
@@ -202,7 +202,7 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
                 ]
                 let _ = sql.migrate(v2_migs.view_of())?
 
-                let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-pg-v2', 'Andre', 'andre@ptc.com', 1)".exec()?
+                let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-pg-v2', 'Alice', 'alice@example.com', 1)".exec()?
                 let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-pg-dev', 'global', 'device', 'PG Mac', '{}', NULL, 0, 0)".exec()?
                 let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-pg-v2', 't-pg-dev', 'global', 'p-pg-v2', 'PG Mac', 'macOS', 'iroh-pg-v2', 1)".exec()?
                 let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-pg-v2', 'global', 'dev-pg-v2', 'PG Legacy', 0)".exec()?
@@ -210,8 +210,8 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
 
                 let ev1 = std.json.encode(core.domain.Event.PersonCreated {
                     id: core.domain.PersonId.new("p-pg-v2"),
-                    name: "Andre",
-                    email: "andre@ptc.com",
+                    name: "Alice",
+                    email: "alice@example.com",
                 })
                 let ev2 = std.json.encode(core.domain.Event.ThingCreated {
                     id: core.domain.ThingId.new("t-pg-dev"),
@@ -328,6 +328,99 @@ test "populated v3 database upgrades cleanly to v4 on Postgres without re-runnin
         }
         provide { sql.pg.Pooled(admin_pool) } {
             let _ = sql"DROP DATABASE IF EXISTS one_v3_to_v4_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}
+
+@tag("pg")
+test "concurrent init_network calls on Postgres serialize cleanly and agree on one invite token and one Admin" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_concurrent_init WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_concurrent_init".exec()?
+        }
+
+        let tmp_url = replace_pg_db_name(url, "one_concurrent_init")
+        {
+            let pool = sql.pg.Pool.open_url(tmp_url)?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                migrate()?
+
+                let (r1, r2, r3) = scope {
+                    let t1 = fork {
+                        init_network(InitNetworkRequest {
+                            name: .Some("Concurrent Net"),
+                            icon: .Some("ring"),
+                            iroh_relay_url: .Some("https://relay.example.com"),
+                            new_invite_token: "token-worker-1",
+                            rotate_invite: false,
+                            updated_at_ms: 1_700_000_000_001i64,
+                            admin_name: .Some("Alice Admin"),
+                            admin_email: .Some("ALICE@Example.com"),
+                            fallback_admin_id: "p-admin-1",
+                        })?
+                    }
+                    let t2 = fork {
+                        init_network(InitNetworkRequest {
+                            name: .Some("Concurrent Net"),
+                            icon: .Some("ring"),
+                            iroh_relay_url: .Some("https://relay.example.com"),
+                            new_invite_token: "token-worker-2",
+                            rotate_invite: false,
+                            updated_at_ms: 1_700_000_000_002i64,
+                            admin_name: .Some("Alice Admin"),
+                            admin_email: .Some(" alice@example.com "),
+                            fallback_admin_id: "p-admin-2",
+                        })?
+                    }
+                    let t3 = fork {
+                        init_network(InitNetworkRequest {
+                            name: .Some("Concurrent Net"),
+                            icon: .Some("ring"),
+                            iroh_relay_url: .Some("https://relay.example.com"),
+                            new_invite_token: "token-worker-3",
+                            rotate_invite: false,
+                            updated_at_ms: 1_700_000_000_003i64,
+                            admin_name: .Some("Alice Admin"),
+                            admin_email: .Some("Alice@example.com"),
+                            fallback_admin_id: "p-admin-3",
+                        })?
+                    }
+                    let j1 = std.tasks.Task.join(move t1)
+                    let j2 = std.tasks.Task.join(move t2)
+                    let j3 = std.tasks.Task.join(move t3)
+                    (j1?, j2?, j3?)
+                }
+
+                let stored = load_network_config()?
+                assert r1.config.invite_token == stored.invite_token
+                assert r2.config.invite_token == stored.invite_token
+                assert r3.config.invite_token == stored.invite_token
+
+                // Exactly one worker created the Admin person; all three point to the same PersonId.
+                let created_count: u64 = (if r1.admin_created { 1 } else { 0 })
+                    + (if r2.admin_created { 1 } else { 0 })
+                    + (if r3.admin_created { 1 } else { 0 })
+                assert created_count == 1
+                assert r1.admin_person_id == r2.admin_person_id
+                assert r2.admin_person_id == r3.admin_person_id
+
+                let snap = load_snapshot()?
+                assert snap.people.len() == 1
+                let .Some(pid) = r1.admin_person_id else { assert false }
+                assert snap.people.get_cloned(pid) is .Some(p) && p.email == "alice@example.com"
+                assert effective_role(pid, core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()))? == core.domain.Role.Admin
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_concurrent_init WITH (FORCE)".exec()?
         }
     }
 }

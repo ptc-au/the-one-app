@@ -442,88 +442,95 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
     }
 }
 
+priv fn lock_store_meta(tx: sql.Tx) needs { sql.Db } fails { StoreError } {
+    // Acquire the 1-row `store_meta` write lock first so concurrent writers on
+    // Postgres READ COMMITTED serialize before reading any state.
+    let locked = tx.exec(sql"""
+        UPDATE store_meta SET next_event_seq = next_event_seq + 0 WHERE id = 1
+    """) catch { e => fail StoreError.Sql(e) }
+    require_affected(locked, 1i64, "lock store_meta")?
+}
+
+priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command) -> ApplyResult needs { sql.Db } fails { StoreError } {
+    let snap = load_snapshot_in(tx)?
+    let msg_ctx: Option<core.domain.MessageContext> = match cmd {
+        core.domain.Command.AppendMessage { id, session_id, .. } => {
+            let exists_count = tx.scalar<i64>(sql"""
+                SELECT COUNT(*) FROM messages WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            let max_seq = tx.scalar<i64>(sql"""
+                SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ${session_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            .Some(core.domain.MessageContext {
+                message_exists: exists_count > 0i64,
+                next_seq: (max_seq + 1i64).to_u64(),
+            })
+        },
+        _ => .None,
+    }
+
+    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx) {
+        .Ok(d) => d,
+        .Err(e) => fail StoreError.Domain(e),
+    }
+
+    let meta = tx.query_one<StoreMetaRow>(sql"""
+        SELECT next_event_seq, next_outbox_id FROM store_meta WHERE id = 1
+    """) catch { e => fail StoreError.Sql(e) }
+    let next_ev_seq = meta.next_event_seq.to_u64()
+    let next_outbox_id = meta.next_outbox_id.to_u64()
+
+    let stored_events: Vec<core.domain.SequencedEvent> = []
+    let last_ev_seq = next_ev_seq
+    for ev in dec.events {
+        let seq = next_ev_seq
+        next_ev_seq = next_ev_seq + 1u64
+        last_ev_seq = seq
+        let encoded = std.json.encode(ev)
+        let n = tx.exec(sql"""
+            INSERT INTO events (seq, payload_json) VALUES (${seq.to_i64()}, ${encoded})
+        """) catch { e => fail StoreError.Sql(e) }
+        require_affected(n, 1i64, "insert event")?
+        project_event(tx, ev)?
+        stored_events.push(core.domain.SequencedEvent { seq, event: ev.clone() })
+    }
+
+    let stored_effects: Vec<OutboxItem> = []
+    for eff in dec.effects {
+        let oid = next_outbox_id
+        next_outbox_id = next_outbox_id + 1u64
+        let encoded = std.json.encode(eff)
+        let n = tx.exec(sql"""
+            INSERT INTO outbox_effects (id, event_seq, payload_json, done)
+            VALUES (${oid.to_i64()}, ${last_ev_seq.to_i64()}, ${encoded}, 0)
+        """) catch { e => fail StoreError.Sql(e) }
+        require_affected(n, 1i64, "insert outbox effect")?
+        stored_effects.push(OutboxItem {
+            id: oid,
+            event_seq: last_ev_seq,
+            payload: OutboxPayload.Effect(eff.clone()),
+            done: false,
+        })
+    }
+
+    let updated = tx.exec(sql"""
+        UPDATE store_meta
+        SET next_event_seq = ${next_ev_seq.to_i64()}, next_outbox_id = ${next_outbox_id.to_i64()}
+        WHERE id = 1
+    """) catch { e => fail StoreError.Sql(e) }
+    require_affected(updated, 1i64, "advance store_meta")?
+
+    ApplyResult { seq: next_ev_seq - 1u64, events: move stored_events, effects: move stored_effects }
+}
+
 /// Validates and applies `cmd` in one serialized write transaction: acquires the
 /// `store_meta` row lock before reading state, allocates monotonic event/outbox
 /// sequences from `store_meta`, projects events, and enqueues outbox effects atomically.
 pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     let result = try {
         sql.tx_write { mut tx =>
-            // Acquire the 1-row `store_meta` write lock first so concurrent writers on
-            // Postgres READ COMMITTED serialize before reading any state.
-            let locked = tx.exec(sql"""
-                UPDATE store_meta SET next_event_seq = next_event_seq + 0 WHERE id = 1
-            """) catch { e => fail StoreError.Sql(e) }
-            require_affected(locked, 1i64, "lock store_meta")?
-
-            let snap = load_snapshot_in(tx)?
-            let msg_ctx: Option<core.domain.MessageContext> = match cmd {
-                core.domain.Command.AppendMessage { id, session_id, .. } => {
-                    let exists_count = tx.scalar<i64>(sql"""
-                        SELECT COUNT(*) FROM messages WHERE id = ${id.as_str().to_owned()}
-                    """) catch { e => fail StoreError.Sql(e) }
-                    let max_seq = tx.scalar<i64>(sql"""
-                        SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ${session_id.as_str().to_owned()}
-                    """) catch { e => fail StoreError.Sql(e) }
-                    .Some(core.domain.MessageContext {
-                        message_exists: exists_count > 0i64,
-                        next_seq: (max_seq + 1i64).to_u64(),
-                    })
-                },
-                _ => .None,
-            }
-
-            let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx) {
-                .Ok(d) => d,
-                .Err(e) => fail StoreError.Domain(e),
-            }
-
-            let meta = tx.query_one<StoreMetaRow>(sql"""
-                SELECT next_event_seq, next_outbox_id FROM store_meta WHERE id = 1
-            """) catch { e => fail StoreError.Sql(e) }
-            let next_ev_seq = meta.next_event_seq.to_u64()
-            let next_outbox_id = meta.next_outbox_id.to_u64()
-
-            let stored_events: Vec<core.domain.SequencedEvent> = []
-            let last_ev_seq = next_ev_seq
-            for ev in dec.events {
-                let seq = next_ev_seq
-                next_ev_seq = next_ev_seq + 1u64
-                last_ev_seq = seq
-                let encoded = std.json.encode(ev)
-                let n = tx.exec(sql"""
-                    INSERT INTO events (seq, payload_json) VALUES (${seq.to_i64()}, ${encoded})
-                """) catch { e => fail StoreError.Sql(e) }
-                require_affected(n, 1i64, "insert event")?
-                project_event(tx, ev)?
-                stored_events.push(core.domain.SequencedEvent { seq, event: ev.clone() })
-            }
-
-            let stored_effects: Vec<OutboxItem> = []
-            for eff in dec.effects {
-                let oid = next_outbox_id
-                next_outbox_id = next_outbox_id + 1u64
-                let encoded = std.json.encode(eff)
-                let n = tx.exec(sql"""
-                    INSERT INTO outbox_effects (id, event_seq, payload_json, done)
-                    VALUES (${oid.to_i64()}, ${last_ev_seq.to_i64()}, ${encoded}, 0)
-                """) catch { e => fail StoreError.Sql(e) }
-                require_affected(n, 1i64, "insert outbox effect")?
-                stored_effects.push(OutboxItem {
-                    id: oid,
-                    event_seq: last_ev_seq,
-                    payload: OutboxPayload.Effect(eff.clone()),
-                    done: false,
-                })
-            }
-
-            let updated = tx.exec(sql"""
-                UPDATE store_meta
-                SET next_event_seq = ${next_ev_seq.to_i64()}, next_outbox_id = ${next_outbox_id.to_i64()}
-                WHERE id = 1
-            """) catch { e => fail StoreError.Sql(e) }
-            require_affected(updated, 1i64, "advance store_meta")?
-
-            ApplyResult { seq: next_ev_seq - 1u64, events: move stored_events, effects: move stored_effects }
+            lock_store_meta(tx)?
+            apply_in_locked_tx(tx, cmd)?
         }?
     } catch {
         StoreError.Domain(e) => {
@@ -708,6 +715,34 @@ pub fn mark_outbox_published(seq: u64) -> u64 needs { sql.Db } fails { StoreErro
     changed.to_u64()
 }
 
+priv fn load_network_config_in(tx: sql.Tx) -> NetworkConfig needs { sql.Db } fails { StoreError } {
+    let row = tx.query_one<NetworkConfigRow>(sql"""
+        SELECT name, icon, iroh_relay_url, invite_token, updated_at_ms
+        FROM network_config
+        WHERE id = 1
+    """) catch { e => fail StoreError.Sql(e) }
+    NetworkConfig {
+        name: row.name,
+        icon: row.icon,
+        iroh_relay_url: row.iroh_relay_url,
+        invite_token: row.invite_token,
+        updated_at_ms: row.updated_at_ms,
+    }
+}
+
+priv fn save_network_config_in(tx: sql.Tx, cfg: NetworkConfig) needs { sql.Db } fails { StoreError } {
+    let n = tx.exec(sql"""
+        UPDATE network_config
+        SET name = ${cfg.name},
+            icon = ${cfg.icon},
+            iroh_relay_url = ${cfg.iroh_relay_url},
+            invite_token = ${cfg.invite_token},
+            updated_at_ms = ${cfg.updated_at_ms}
+        WHERE id = 1
+    """) catch { e => fail StoreError.Sql(e) }
+    require_affected(n, 1i64, "save network_config")?
+}
+
 pub fn load_network_config() -> NetworkConfig needs { sql.Db } fails { StoreError } {
     let row = sql"""
         SELECT name, icon, iroh_relay_url, invite_token, updated_at_ms
@@ -734,4 +769,110 @@ pub fn save_network_config(cfg: NetworkConfig) needs { sql.Db } fails { StoreErr
         WHERE id = 1
     """.exec() catch { e => fail StoreError.Sql(e) }
     require_affected(n, 1i64, "save network_config")?
+}
+
+pub fn normalize_email(raw: str) -> str {
+    std.text.ascii_lower_str(raw.trim())
+}
+
+priv fn find_person_by_normalized_email(snap: core.domain.Snapshot, norm_email: str) -> Option<core.domain.PersonId> {
+    for pid in snap.people.keys_view() {
+        if snap.people.get_view(pid) is .Some(p) && normalize_email(p.email) == norm_email {
+            return .Some(pid.clone())
+        }
+    }
+    .None
+}
+
+priv fn has_global_admin_grant(snap: core.domain.Snapshot, person_id: core.domain.PersonId) -> bool {
+    let target = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
+    let subject = core.domain.GrantSubject.Person(person_id.clone())
+    for g in snap.grants {
+        if g.target == target && g.subject == subject && g.role == core.domain.Role.Admin {
+            return true
+        }
+    }
+    false
+}
+
+/// Atomically updates `network_config` and optionally creates/grants the initial Global Admin
+/// in a single serialized write transaction guarded by the `store_meta` row lock.
+pub fn init_network(req: InitNetworkRequest) -> InitNetworkResult needs { sql.Db, std.Log } fails { StoreError } {
+    let result = try {
+        sql.tx_write { mut tx =>
+            lock_store_meta(tx)?
+            let existing = load_network_config_in(tx)?
+
+            let name = match req.name {
+                .Some(n) => n.clone(),
+                .None => existing.name.clone(),
+            }
+            let icon = match req.icon {
+                .Some(ic) => ic.clone(),
+                .None => existing.icon.clone(),
+            }
+            let iroh_relay_url = match req.iroh_relay_url {
+                .Some(r) => r.clone(),
+                .None => existing.iroh_relay_url.clone(),
+            }
+            let invite_token = if existing.invite_token.is_empty() || req.rotate_invite {
+                req.new_invite_token.clone()
+            } else {
+                existing.invite_token.clone()
+            }
+
+            let config = NetworkConfig {
+                name,
+                icon,
+                iroh_relay_url,
+                invite_token,
+                updated_at_ms: req.updated_at_ms,
+            }
+            save_network_config_in(tx, config)?
+
+            let admin_person_id: Option<core.domain.PersonId> = .None
+            let admin_created = false
+            if req.admin_name is .Some(raw_name) && req.admin_email is .Some(raw_email) {
+                let norm_email = normalize_email(raw_email)
+                let norm_name = raw_name.trim().clone()
+                let snap = load_snapshot_in(tx)?
+                let pid = match find_person_by_normalized_email(snap, norm_email) {
+                    .Some(found) => found,
+                    .None => {
+                        let primary = core.domain.PersonId.new("p-admin")
+                        let chosen = if !snap.people.contains(primary) {
+                            primary
+                        } else {
+                            core.domain.PersonId.new(req.fallback_admin_id)
+                        }
+                        let _ = apply_in_locked_tx(tx, core.domain.Command.CreatePerson {
+                            id: chosen.clone(),
+                            name: move norm_name,
+                            email: move norm_email,
+                        })?
+                        admin_created = true
+                        chosen
+                    },
+                }
+                if !has_global_admin_grant(snap, pid) {
+                    let _ = apply_in_locked_tx(tx, core.domain.Command.SetRoleGrant {
+                        target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
+                        subject: core.domain.GrantSubject.Person(pid.clone()),
+                        role: core.domain.Role.Admin,
+                    })?
+                }
+                admin_person_id = .Some(move pid)
+            }
+
+            InitNetworkResult { config, admin_person_id, admin_created }
+        }?
+    } catch {
+        StoreError.Domain(e) => fail StoreError.Domain(e),
+        StoreError.Sql(e) => fail StoreError.Sql(e),
+        StoreError.Codec(msg) => fail StoreError.Codec(msg),
+        StoreError.Integrity(msg) => fail StoreError.Integrity(msg),
+        e => fail StoreError.Sql(e),
+    }
+    std.Log.info("core.store.init_network.ok")
+    result
 }

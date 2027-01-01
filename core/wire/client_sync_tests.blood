@@ -110,7 +110,7 @@ priv fn random_event(mut t: std.Tape, seq: u64) -> core.domain.Event {
     match t.pick(4) {
         0 => core.domain.Event.WorkspaceRenamed { id: target, name: "renamed at $seq" },
         1 => core.domain.Event.WorkspacePrivacyChanged { id: target, private: t.pick(2) == 1 },
-        2 => core.domain.Event.PersonCreated { id: core.domain.PersonId.new("p-$seq"), name: "P$seq", email: "p$seq@ptc.com" },
+        2 => core.domain.Event.PersonCreated { id: core.domain.PersonId.new("p-$seq"), name: "P$seq", email: "p$seq@example.com" },
         _ => core.domain.Event.WorkspaceCreated {
             id: core.domain.WorkspaceId.new("ws-$seq"),
             parent_id: core.domain.WorkspaceId.global(),

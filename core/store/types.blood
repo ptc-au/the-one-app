@@ -54,6 +54,26 @@ pub fn NetworkConfig.info(cfg: NetworkConfig) -> NetworkInfo {
     }
 }
 
+@derive(Eq, Show)
+pub struct InitNetworkRequest {
+    pub name: Option<str>,
+    pub icon: Option<str>,
+    pub iroh_relay_url: Option<str>,
+    pub new_invite_token: str,
+    pub rotate_invite: bool,
+    pub updated_at_ms: i64,
+    pub admin_name: Option<str>,
+    pub admin_email: Option<str>,
+    pub fallback_admin_id: str,
+}
+
+@derive(Eq, Show)
+pub struct InitNetworkResult {
+    pub config: NetworkConfig,
+    pub admin_person_id: Option<core.domain.PersonId>,
+    pub admin_created: bool,
+}
+
 @derive(sql.Row)
 priv struct NetworkConfigRow {
     name: str,

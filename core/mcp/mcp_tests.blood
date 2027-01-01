@@ -32,27 +32,27 @@ test "MCP server returns object structuredContent, respects per-session identity
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
 
-        let andre = core.domain.PersonId.new("p-andre")
+        let alice = core.domain.PersonId.new("p-alice")
         let mac = core.domain.DeviceId.new("dev-mac")
         let iphone = core.domain.DeviceId.new("dev-iphone")
         let sess = core.domain.SessionId.new("s-mcp")
-        let _ = core.store.apply(core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+        let _ = core.store.apply(core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
         let _ = core.store.apply(core.domain.Command.EnrollDevice {
             id: mac.clone(),
-            owner_id: .Some(andre.clone()),
+            owner_id: .Some(alice.clone()),
             workspace_id: .None,
             thing_id: .None,
-            name: "Andre Mac",
+            name: "Alice Mac",
             platform: core.domain.DevicePlatform.MacOS,
             capabilities: core.domain.DeviceCapabilities.desktop(),
             iroh_endpoint_id: "iroh-mcp-mac",
         })?
         let _ = core.store.apply(core.domain.Command.EnrollDevice {
             id: iphone.clone(),
-            owner_id: .Some(andre.clone()),
+            owner_id: .Some(alice.clone()),
             workspace_id: .None,
             thing_id: .None,
-            name: "Andre iPhone",
+            name: "Alice iPhone",
             platform: core.domain.DevicePlatform.IOS,
             capabilities: core.domain.DevicePlatform.IOS.default_capabilities(),
             iroh_endpoint_id: "iroh-mcp-iphone",
@@ -63,7 +63,7 @@ test "MCP server returns object structuredContent, respects per-session identity
         // Per-session identity injected into McpServer.
         let srv = McpServer.new(McpContext {
             session_id: .Some("s-mcp"),
-            actor_id: .Some("p-andre"),
+            actor_id: .Some("p-alice"),
         })?
 
         // 1. initialize -> notifications/initialized

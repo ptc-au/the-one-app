@@ -26,7 +26,7 @@ priv fn subscribe_from(after_seq: u64) -> core.wire.ClientMsg {
 }
 
 priv fn add_person(id: str) -> core.domain.Command {
-    core.domain.Command.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@ptc.com" }
+    core.domain.Command.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@example.com" }
 }
 
 test "publish sends commits from elsewhere once, in order, and settles the outbox" {

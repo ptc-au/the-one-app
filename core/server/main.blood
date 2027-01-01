@@ -1,20 +1,22 @@
 namespace core.server
 
 @derive(Eq, Show, cli.Command)
+@cli.Command(about: "Run the One App server (subcommands: serve [default], init)")
 pub struct ServeArgs {
     @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") pub listen: str,
     @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
 }
 
 @derive(Eq, Show, cli.Command)
+@cli.Command(about: "Initialize or update a the One App network database headlessly")
 pub struct InitArgs {
-    @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
-    @cli.Command(default: "", value_name: "NAME", help: "network display name") pub name: str,
-    @cli.Command(default: "", value_name: "ICON", help: "network icon identifier") pub icon: str,
-    @cli.Command(default: "", value_name: "URL", help: "iroh relay URL") pub relay: str,
-    @cli.Command(default: "", value_name: "URL", help: "public base URL for invite links") pub public_url: str,
-    @cli.Command(default: "", value_name: "NAME", help: "initial admin display name") pub admin_name: str,
-    @cli.Command(default: "", value_name: "EMAIL", help: "initial admin email") pub admin_email: str,
+    @cli.Command(value_name: "DB", help: "SQLite file path or a postgres:// URL (required)") pub db: str,
+    @cli.Command(value_name: "NAME", help: "network display name") pub name: Option<str>,
+    @cli.Command(value_name: "ICON", help: "network icon identifier") pub icon: Option<str>,
+    @cli.Command(value_name: "URL", help: "iroh relay URL (pass empty string to clear)") pub relay: Option<str>,
+    @cli.Command(value_name: "URL", help: "public base URL used only to format the printed invite link (not stored)") pub public_url: Option<str>,
+    @cli.Command(value_name: "NAME", help: "initial admin display name (requires --admin-email)") pub admin_name: Option<str>,
+    @cli.Command(value_name: "EMAIL", help: "initial admin email (requires --admin-name)") pub admin_email: Option<str>,
     @cli.Command(help: "generate a new invite token even if one exists") pub rotate_invite: bool,
     @cli.Command(help: "output structured JSON") pub json: bool,
 }
@@ -37,7 +39,7 @@ pub struct InitResult {
 }
 
 priv struct BadListen { text: str }
-priv struct BadInit { why: str }
+pub struct BadInit { pub why: str }
 
 pub fn parse_cli(args: [str]) -> CliAction fails { cli.Usage } {
     if args.len() > 0 && args[0] == "init" {
@@ -71,6 +73,13 @@ priv fn parse_listen(text: str) -> (u32, u16) fails { BadListen } {
     (addr.bits(), port.to_u16())
 }
 
+priv fn has_control_chars(raw: str) -> bool {
+    for b in std.bytes.of_str(raw) {
+        if b < 32u8 || b == 127u8 { return true }
+    }
+    false
+}
+
 priv fn trim_trailing_slashes(raw: str) -> str {
     let end = raw.len()
     while end > 0 && raw.byte(end - 1) == 47u8 {
@@ -79,12 +88,28 @@ priv fn trim_trailing_slashes(raw: str) -> str {
     raw[0..end].clone()
 }
 
-priv fn build_invite_link(public_url: str, token: str) -> str {
-    let base = trim_trailing_slashes(public_url)
-    if base.is_empty() {
-        "one://join?token=$token"
+priv fn validate_public_url(raw: str) -> str fails { BadInit } {
+    if has_control_chars(raw) {
+        fail BadInit { why: "--public-url must not contain control characters" }
+    }
+    let trimmed = trim_trailing_slashes(raw.trim())
+    let rest = if trimmed.starts_with("https://") {
+        trimmed["https://".len()..trimmed.len()]
+    } else if trimmed.starts_with("http://") {
+        trimmed["http://".len()..trimmed.len()]
     } else {
-        "$base/join?token=$token"
+        fail BadInit { why: "--public-url must start with http:// or https://" }
+    }
+    if rest.is_empty() {
+        fail BadInit { why: "--public-url must include a host" }
+    }
+    trimmed
+}
+
+priv fn build_invite_link(public_url: Option<str>, token: str) -> str {
+    match public_url {
+        .Some(base) => "$base/join?token=$token",
+        .None => "one://join?token=$token",
     }
 }
 
@@ -95,105 +120,117 @@ priv fn generate_hex_token(num_bytes: u64) -> str needs { std.sys.Random } fails
     std.enc.hex_str(bytes.view_of())
 }
 
-priv fn find_person_by_email(snap: core.domain.Snapshot, email: str) -> Option<core.domain.PersonId> {
-    for pid in snap.people.keys_view() {
-        if snap.people.get_view(pid) is .Some(p) && p.email == email {
-            return .Some(pid.clone())
-        }
+priv fn validate_init_args(args: InitArgs) -> (Option<str>, Option<str>, Option<str>, Option<str>, Option<str>, Option<str>) fails { BadInit } {
+    let name: Option<str> = match args.name {
+        .Some(raw) => {
+            if has_control_chars(raw) {
+                fail BadInit { why: "--name must not contain newlines or control characters" }
+            }
+            let trimmed = raw.trim().clone()
+            if trimmed.is_empty() {
+                fail BadInit { why: "--name must not be blank" }
+            }
+            .Some(move trimmed)
+        },
+        .None => .None,
     }
-    .None
-}
 
-priv fn has_global_admin_grant(snap: core.domain.Snapshot, person_id: core.domain.PersonId) -> bool {
-    let target = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
-    let subject = core.domain.GrantSubject.Person(person_id.clone())
-    for g in snap.grants {
-        if g.target == target && g.subject == subject && g.role == core.domain.Role.Admin {
-            return true
-        }
+    let icon: Option<str> = match args.icon {
+        .Some(raw) => {
+            if has_control_chars(raw) {
+                fail BadInit { why: "--icon must not contain control characters" }
+            }
+            let trimmed = raw.trim().clone()
+            if trimmed.is_empty() {
+                fail BadInit { why: "--icon must not be blank" }
+            }
+            .Some(move trimmed)
+        },
+        .None => .None,
     }
-    false
+
+    let relay: Option<str> = match args.relay {
+        .Some(raw) => {
+            if has_control_chars(raw) {
+                fail BadInit { why: "--relay must not contain control characters" }
+            }
+            .Some(raw.trim().clone())
+        },
+        .None => .None,
+    }
+
+    let public_url: Option<str> = match args.public_url {
+        .Some(raw) => .Some(validate_public_url(raw)?),
+        .None => .None,
+    }
+
+    let (admin_name, admin_email): (Option<str>, Option<str>) = match (args.admin_name, args.admin_email) {
+        (.None, .None) => (.None, .None),
+        (.Some(_), .None) | (.None, .Some(_)) => {
+            fail BadInit { why: "--admin-name and --admin-email must be provided together" }
+        },
+        (.Some(raw_name), .Some(raw_email)) => {
+            if has_control_chars(raw_name) || has_control_chars(raw_email) {
+                fail BadInit { why: "--admin-name and --admin-email must not contain control characters" }
+            }
+            let norm_name = raw_name.trim().clone()
+            let norm_email = core.store.normalize_email(raw_email)
+            if norm_name.is_empty() {
+                fail BadInit { why: "--admin-name must not be blank" }
+            }
+            if norm_email.is_empty() {
+                fail BadInit { why: "--admin-email must not be blank" }
+            }
+            (.Some(move norm_name), .Some(move norm_email))
+        },
+    }
+
+    (name, icon, relay, public_url, admin_name, admin_email)
 }
 
 pub fn run_init_in_db(args: InitArgs) -> InitResult
     needs { sql.Db, std.Log, std.sys.Clock, std.sys.Random }
     fails { BadInit, core.store.StoreError, sql.Error }
 {
-    let has_name = !args.admin_name.is_empty()
-    let has_email = !args.admin_email.is_empty()
-    if has_name != has_email {
-        fail BadInit { why: "--admin-name and --admin-email must be provided together" }
-    }
+    let (name, icon, iroh_relay_url, public_url, admin_name, admin_email) = validate_init_args(args)?
 
     core.store.migrate()?
-    let existing = core.store.load_network_config()?
 
-    let name = if !args.name.is_empty() { args.name.clone() } else { existing.name.clone() }
-    let icon = if !args.icon.is_empty() { args.icon.clone() } else { existing.icon.clone() }
-    let iroh_relay_url = if !args.relay.is_empty() { args.relay.clone() } else { existing.iroh_relay_url.clone() }
-    let invite_token = if existing.invite_token.is_empty() || args.rotate_invite {
-        generate_hex_token(32u64)?
-    } else {
-        existing.invite_token.clone()
-    }
+    let new_invite_token = generate_hex_token(32u64)?
+    let fallback_suffix = generate_hex_token(4u64)?
     let updated_at_ms = std.sys.Clock.wall().ns / 1_000_000i64
 
-    core.store.save_network_config(core.store.NetworkConfig {
-        name: name.clone(),
-        icon: icon.clone(),
-        iroh_relay_url: iroh_relay_url.clone(),
-        invite_token: invite_token.clone(),
-        updated_at_ms,
-    })?
-
-    let admin_person_id: Option<str> = .None
-    let admin_created = false
-    if has_name && has_email {
-        let snap = core.store.load_snapshot()?
-        let pid = match find_person_by_email(snap, args.admin_email) {
-            .Some(found) => found,
-            .None => {
-                let candidate = core.domain.PersonId.new("p-admin")
-                let chosen = if !snap.people.contains(candidate) {
-                    candidate
-                } else {
-                    let suffix = generate_hex_token(4u64)?
-                    core.domain.PersonId.new("p-admin-$suffix")
-                }
-                let _ = core.store.apply(core.domain.Command.CreatePerson {
-                    id: chosen.clone(),
-                    name: args.admin_name.clone(),
-                    email: args.admin_email.clone(),
-                })?
-                admin_created = true
-                chosen
-            },
-        }
-        if !has_global_admin_grant(snap, pid) {
-            let _ = core.store.apply(core.domain.Command.SetRoleGrant {
-                target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
-                subject: core.domain.GrantSubject.Person(pid.clone()),
-                role: core.domain.Role.Admin,
-            })?
-        }
-        admin_person_id = .Some(pid.as_str().to_owned())
-    }
-
-    let invite_link = build_invite_link(args.public_url, invite_token)
-    InitResult {
+    let stored = core.store.init_network(core.store.InitNetworkRequest {
         name,
         icon,
         iroh_relay_url,
-        invite_token,
+        new_invite_token,
+        rotate_invite: args.rotate_invite,
+        updated_at_ms,
+        admin_name,
+        admin_email,
+        fallback_admin_id: "p-admin-$fallback_suffix",
+    })?
+
+    let invite_link = build_invite_link(public_url, stored.config.invite_token)
+    let admin_person_id: Option<str> = match stored.admin_person_id {
+        .Some(pid) => .Some(pid.as_str().to_owned()),
+        .None => .None,
+    }
+    InitResult {
+        name: stored.config.name,
+        icon: stored.config.icon,
+        iroh_relay_url: stored.config.iroh_relay_url,
+        invite_token: stored.config.invite_token,
         invite_link,
         admin_person_id,
-        admin_created,
+        admin_created: stored.admin_created,
     }
 }
 
 pub fn format_init_output(res: InitResult, json: bool) -> str {
     if json {
-        return std.json.encode(res)
+        return "${std.json.encode(res)}\n"
     }
     let out = std.bytes.Bytes.new()
     out.push_str("Network: ${res.name} (icon: ${res.icon})\n")
@@ -236,7 +273,7 @@ pub fn main() -> u8 {
             | sql.Error.Decode
             | sql.Error.Transaction
             | sql.Error.Usage
-            | sql.Error.Internal => "the database couldn't be set up, so it may not be a the One App database",
+            | sql.Error.Internal => "the database couldn't be set up, so it may not be a valid One App database",
             std.sys.IoError { path, kind } => "$path: ${kind.message()}",
             http.RouteConflict.Duplicate { .. }
             | http.RouteConflict.AmbiguousParam { .. }
@@ -254,17 +291,19 @@ priv fn run_init(args: InitArgs)
     needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots, std.sys.Stdio }
     fails { BadInit, core.store.StoreError, sql.Error, std.sys.IoError }
 {
+    let db = args.db.trim().clone()
+    if db.is_empty() || db == "memory" {
+        fail BadInit { why: "--db must be a SQLite file path or postgres:// URL (not memory)" }
+    }
     let as_json = args.json
-    let result = if args.db == "memory" {
-        provide { sql.sqlite.Memory } { run_init_in_db(args)? }
-    } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
+    let result = if db.starts_with("postgres://") || db.starts_with("postgresql://") {
         provide { crypto.Unaudited, tls.Disabled } {
-            let pool = sql.pg.Pool.open_url(args.db)?
+            let pool = sql.pg.Pool.open_url(db)?
             defer sql.pg.Pool.close(move pool)
             provide { sql.pg.Pooled(pool) } { run_init_in_db(args)? }
         }
     } else {
-        provide { sql.sqlite.Open(args.db, .{}) } { run_init_in_db(args)? }
+        provide { sql.sqlite.Open(db, .{}) } { run_init_in_db(args)? }
     }
     let output = format_init_output(result, as_json)
     std.sys.Stdio.write_out(output)?

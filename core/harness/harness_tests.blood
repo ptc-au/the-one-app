@@ -36,7 +36,7 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
         "/tmp/work",
         .Some("http://127.0.0.1:8080/mcp"),
         .Some("s-1"),
-        .Some("p-andre"),
+        .Some("p-alice"),
     )?
     let new_val = std.json.Value.parse(new_raw)?
     let new_params = obj_get(new_val, "params") ?? std.json.Value.Null
@@ -227,7 +227,7 @@ while True:
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
                 session_id: .Some("s-1"),
-                actor_id: .Some("p-andre"),
+                actor_id: .Some("p-alice"),
                 model: .Some("claude-sonnet"),
                 extra_env: [("MOCK_MODE", "permission_and_unknown")],
             },

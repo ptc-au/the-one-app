@@ -75,8 +75,8 @@ test "apply commits workspaces, inheritance, overrides, and workspace_children" 
 test "apply rolls back earlier writes when a later SQL write in the same transaction fails" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate()?
-        let owner = core.domain.PersonId.new("p-andre")
-        let _ = apply(core.domain.Command.CreatePerson { id: owner.clone(), name: "Andre", email: "andre@ptc.com" })?
+        let owner = core.domain.PersonId.new("p-alice")
+        let _ = apply(core.domain.Command.CreatePerson { id: owner.clone(), name: "Alice", email: "alice@example.com" })?
 
         // Seed an orphan device row with the same `thing_id` that `EnrollDevice` will emit
         // as its SECOND event (after `ThingCreated` has already inserted into `things` and `events`).
@@ -85,7 +85,7 @@ test "apply rolls back earlier writes when a later SQL write in the same transac
                 id, owner_id, workspace_id, thing_id, name, platform,
                 cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
             )
-            VALUES ('dev-pre', 'p-andre', 'global', 't-dev-conflict', 'Pre', 'linux', 1, 1, 1, 'iroh-pre', 0)
+            VALUES ('dev-pre', 'p-alice', 'global', 't-dev-conflict', 'Pre', 'linux', 1, 1, 1, 'iroh-pre', 0)
         """.exec()?
 
         let before_events = events_since(0)?.len()
@@ -156,8 +156,8 @@ test "permissions, private cutoffs, and group grants persist and query accuratel
         let secret = core.domain.WorkspaceId.new("ws-secret")
         let child = core.domain.WorkspaceId.new("ws-child")
 
-        let _ = apply(core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "a@ptc.com" })?
-        let _ = apply(core.domain.Command.CreatePerson { id: bob.clone(), name: "Bob", email: "b@ptc.com" })?
+        let _ = apply(core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "a@example.com" })?
+        let _ = apply(core.domain.Command.CreatePerson { id: bob.clone(), name: "Bob", email: "b@example.com" })?
         let _ = apply(core.domain.Command.CreateGroup { id: team.clone(), name: "Team" })?
         let _ = apply(core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: alice.clone() })?
         let _ = apply(core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: bob.clone() })?
@@ -194,7 +194,7 @@ test "permissions, private cutoffs, and group grants persist and query accuratel
 test "all event types match pure replay step-by-step and outbox drains cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate()?
-        let andre = core.domain.PersonId.new("p-andre")
+        let alice = core.domain.PersonId.new("p-alice")
         let team = core.domain.GroupId.new("g-team")
         let ws1 = core.domain.WorkspaceId.new("ws-1")
         let ws2 = core.domain.WorkspaceId.new("ws-2")
@@ -205,9 +205,9 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         let sess = core.domain.SessionId.new("s-1")
 
         let cmds: Vec<core.domain.Command> = [
-            core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" },
+            core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" },
             core.domain.Command.CreateGroup { id: team.clone(), name: "Core" },
-            core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: andre.clone() },
+            core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: alice.clone() },
             core.domain.Command.CreateWorkspace { id: ws1.clone(), parent_id: core.domain.WorkspaceId.global(), name: "One", private: false },
             core.domain.Command.CreateWorkspace { id: ws2.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Two", private: false },
             core.domain.Command.RenameWorkspace { id: ws1.clone(), name: "One Renamed" },
@@ -217,11 +217,11 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.CreateThing { id: t_ov.clone(), workspace_id: ws2.clone(), kind: "doc", name: "Spec Override", payload_json: "{\"v\":2}", override_of: .Some(t1.clone()), disabled: false },
             core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: .Some(false) },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.Viewer },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.None },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Viewer },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.None },
             core.domain.Command.EnrollDevice {
                 id: dev.clone(),
-                owner_id: .Some(andre.clone()),
+                owner_id: .Some(alice.clone()),
                 workspace_id: .None,
                 thing_id: .None,
                 name: "Mac",
@@ -232,17 +232,17 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.ShareDevice { device_id: dev.clone(), workspace_id: ws1.clone(), thing_id: dev_thing.clone() },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
-            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), actor_id: andre.clone(), device_id: .Some(dev.clone()), title: "Build" },
+            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
             core.domain.Command.ConfigureSession {
                 session_id: sess.clone(),
-                actor_id: .Some(andre.clone()),
+                actor_id: .Some(alice.clone()),
                 device_id: .Some(dev.clone()),
                 harness: .Some("claude-code"),
                 model: .Some("claude-sonnet"),
             },
             core.domain.Command.ConfigureSession {
                 session_id: sess.clone(),
-                actor_id: .Some(andre.clone()),
+                actor_id: .Some(alice.clone()),
                 device_id: .None,
                 harness: .None,
                 model: .Some("claude-opus"),
@@ -254,7 +254,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.AppendMessage {
                 id: core.domain.MessageId.new("m-1"),
                 session_id: sess.clone(),
-                author_id: .Some(andre.clone()),
+                author_id: .Some(alice.clone()),
                 role: "user",
                 content: "Hello",
                 parts: [],
@@ -273,7 +273,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.ArchiveSession { id: sess.clone() },
             core.domain.Command.UnshareDevice { device_id: dev.clone() },
             core.domain.Command.ArchiveThing { id: t1.clone() },
-            core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: andre.clone() },
+            core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: alice.clone() },
             core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
         ]
 
@@ -314,7 +314,7 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
         ]
         let _ = sql.migrate(v2_migs.view_of())?
 
-        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v2', 'Andre', 'andre@ptc.com', 1)".exec()?
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v2', 'Alice', 'alice@example.com', 1)".exec()?
         let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-dev-v2', 'global', 'device', 'Legacy Mac', '{}', NULL, 0, 0)".exec()?
         let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-v2', 't-dev-v2', 'global', 'p-v2', 'Legacy Mac', 'macOS', 'iroh-v2-1', 1)".exec()?
         let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-v2', 'global', 'dev-v2', 'Legacy Session', 0)".exec()?
@@ -322,8 +322,8 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
 
         let ev1 = std.json.encode(core.domain.Event.PersonCreated {
             id: core.domain.PersonId.new("p-v2"),
-            name: "Andre",
-            email: "andre@ptc.com",
+            name: "Alice",
+            email: "alice@example.com",
         })
         let ev2 = std.json.encode(core.domain.Event.ThingCreated {
             id: core.domain.ThingId.new("t-dev-v2"),
@@ -398,7 +398,7 @@ test "v3 migration normalizes iPadOS/iPhone/iOS/Windows/Android variants and upg
         ]
         let _ = sql.migrate(v2_migs.view_of())?
 
-        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-1', 'Andre', 'a@ptc.com', 1)".exec()?
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-1', 'Alice', 'a@example.com', 1)".exec()?
         let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-ipad', 't-ipad', 'global', 'p-1', 'iPad', 'iPadOS', 'ep-1', 1)".exec()?
         let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-iphone', 't-iphone', 'global', 'p-1', 'iPhone', 'iPhone 15', 'ep-2', 1)".exec()?
         let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-ios', 't-ios', 'global', 'p-1', 'iOS', 'iOS 18', 'ep-3', 1)".exec()?

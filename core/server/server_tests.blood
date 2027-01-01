@@ -176,12 +176,12 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError, std.
         override_of: .None,
         disabled: false,
     })?
-    let andre = core.domain.PersonId.new("p-andre")
+    let alice = core.domain.PersonId.new("p-alice")
     let dev = core.domain.DeviceId.new("dev-rest")
-    let _ = rest_command(base, core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+    let _ = rest_command(base, core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
     let _ = rest_command(base, core.domain.Command.EnrollDevice {
         id: dev.clone(),
-        owner_id: .Some(andre.clone()),
+        owner_id: .Some(alice.clone()),
         workspace_id: .None,
         thing_id: .None,
         name: "Rest Mac",
@@ -193,7 +193,7 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError, std.
     let _ = rest_command(base, core.domain.Command.CreateSession {
         id: session.clone(),
         workspace_id: ws.clone(),
-        actor_id: andre.clone(),
+        actor_id: alice.clone(),
         device_id: .Some(dev.clone()),
         title: "Plan",
     })?
@@ -336,12 +336,43 @@ test "WebSocket clients converge through live events, presence, and a reconnect"
     }
 }
 
-test "CLI arg parsing handles default serve, explicit serve, and init subcommands" {
+test "CLI arg parsing handles default serve, explicit serve, init subcommands, and required --db" {
     let default_action = parse_cli(["--listen", "127.0.0.1:9090", "--db", "/tmp/one.db"])?
     assert default_action == CliAction.Serve(ServeArgs { listen: "127.0.0.1:9090", db: "/tmp/one.db" })
 
     let serve_action = parse_cli(["serve", "--listen", "0.0.0.0:8080", "--db", "memory"])?
     assert serve_action == CliAction.Serve(ServeArgs { listen: "0.0.0.0:8080", db: "memory" })
+
+    // `init` without `--db` fails cleanly.
+    let missing_db = try parse_cli(["init", "--name", "No DB"])
+    assert missing_db is .Err(_)
+
+    // Omitted --relay parses as .None while explicit --relay "" parses as .Some("").
+    let partial_init = parse_cli(["init", "--db", "/tmp/net.db", "--name", "Partial"])?
+    assert partial_init == CliAction.Init(InitArgs {
+        db: "/tmp/net.db",
+        name: .Some("Partial"),
+        icon: .None,
+        relay: .None,
+        public_url: .None,
+        admin_name: .None,
+        admin_email: .None,
+        rotate_invite: false,
+        json: false,
+    })
+
+    let clear_relay_init = parse_cli(["init", "--db", "/tmp/net.db", "--relay", ""])?
+    assert clear_relay_init == CliAction.Init(InitArgs {
+        db: "/tmp/net.db",
+        name: .None,
+        icon: .None,
+        relay: .Some(""),
+        public_url: .None,
+        admin_name: .None,
+        admin_email: .None,
+        rotate_invite: false,
+        json: false,
+    })
 
     let init_action = parse_cli([
         "init",
@@ -356,12 +387,12 @@ test "CLI arg parsing handles default serve, explicit serve, and init subcommand
     ])?
     assert init_action == CliAction.Init(InitArgs {
         db: "/tmp/net.db",
-        name: "Acme Network",
-        icon: "ring",
-        relay: "https://relay.example.com",
-        public_url: "https://app.example.com/",
-        admin_name: "Alice Admin",
-        admin_email: "alice@example.com",
+        name: .Some("Acme Network"),
+        icon: .Some("ring"),
+        relay: .Some("https://relay.example.com"),
+        public_url: .Some("https://app.example.com/"),
+        admin_name: .Some("Alice Admin"),
+        admin_email: .Some("alice@example.com"),
         rotate_invite: false,
         json: true,
     })
@@ -370,13 +401,13 @@ test "CLI arg parsing handles default serve, explicit serve, and init subcommand
 test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON output, and GET /api/network without leaking invite_token" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let init_args = InitArgs {
-            db: "memory",
-            name: "Studio Net",
-            icon: "gold-ring",
-            relay: "https://relay.example.com",
-            public_url: "https://studio.example.com/",
-            admin_name: "Alice Admin",
-            admin_email: "alice@example.com",
+            db: "/tmp/studio.db",
+            name: .Some("Studio Net"),
+            icon: .Some("gold-ring"),
+            relay: .Some("https://relay.example.com"),
+            public_url: .Some("https://studio.example.com/"),
+            admin_name: .Some("Alice Admin"),
+            admin_email: .Some("AL@Example.com"),
             rotate_invite: false,
             json: true,
         }
@@ -390,9 +421,10 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert first.admin_person_id == .Some("p-admin")
         assert first.admin_created
 
-        // JSON formatting round-trips cleanly.
+        // JSON formatting ends with a trailing newline and round-trips cleanly.
         let json_out = format_init_output(first, true)
-        let decoded = std.json.decode<InitResult>(json_out)?
+        assert json_out.ends_with("\n")
+        let decoded = std.json.decode<InitResult>(json_out.trim())?
         assert decoded == first
 
         // Human-readable output includes network name and invite link.
@@ -400,11 +432,61 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert human_out.contains("Studio Net")
         assert human_out.contains(first.invite_link)
 
-        // Idempotent rerun keeps the same invite token and does not recreate the admin.
-        let second = run_init_in_db(init_args)?
-        assert second.invite_token == first.invite_token
-        assert second.admin_person_id == .Some("p-admin")
-        assert !second.admin_created
+        // Normalized email rerun (" al@example.com " vs "AL@Example.com") matches the same Admin without duplicating.
+        let norm_rerun = run_init_in_db(InitArgs {
+            db: "/tmp/studio.db",
+            name: .None,
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .Some("Alice Admin"),
+            admin_email: .Some(" al@example.com "),
+            rotate_invite: false,
+            json: false,
+        })?
+        assert norm_rerun.invite_token == first.invite_token
+        assert norm_rerun.name == "Studio Net"
+        assert norm_rerun.icon == "gold-ring"
+        assert norm_rerun.iroh_relay_url == "https://relay.example.com"
+        assert norm_rerun.admin_person_id == .Some("p-admin")
+        assert !norm_rerun.admin_created
+        let snap_after_norm = core.store.load_snapshot()?
+        assert snap_after_norm.people.len() == 1
+        assert snap_after_norm.people.get_cloned(core.domain.PersonId.new("p-admin")) is .Some(p) && p.email == "al@example.com"
+
+        // Explicit --relay "" clears the relay while preserving name and icon.
+        let cleared = run_init_in_db(InitArgs {
+            db: "/tmp/studio.db",
+            name: .None,
+            icon: .None,
+            relay: .Some(""),
+            public_url: .None,
+            admin_name: .None,
+            admin_email: .None,
+            rotate_invite: false,
+            json: false,
+        })?
+        assert cleared.name == "Studio Net"
+        assert cleared.icon == "gold-ring"
+        assert cleared.iroh_relay_url == ""
+        assert cleared.invite_token == first.invite_token
+
+        // Restore relay and rotate invite token; verify a distinct new token is persisted.
+        let rotated = run_init_in_db(InitArgs {
+            db: "/tmp/studio.db",
+            name: .None,
+            icon: .None,
+            relay: .Some("https://relay.example.com"),
+            public_url: .None,
+            admin_name: .None,
+            admin_email: .None,
+            rotate_invite: true,
+            json: false,
+        })?
+        assert rotated.invite_token.len() == 64
+        assert rotated.invite_token != first.invite_token
+        assert rotated.invite_link == "one://join?token=${rotated.invite_token}"
+        assert core.store.load_network_config()?.invite_token == rotated.invite_token
 
         // Admin has Role.Admin on Global.
         let role = core.store.effective_role(
@@ -419,7 +501,7 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
         defer handle.release()
         let port = server.port()
-        let expected_token = first.invite_token.clone()
+        let expected_token = rotated.invite_token.clone()
         scope {
             let client = fork {
                 defer handle.shutdown()
@@ -443,5 +525,119 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
             }
             client.join()?
         }
+    }
+}
+
+priv fn expect_bad_init(args: InitArgs) -> bool
+    needs { sql.Db, std.Log, std.sys.Clock, std.sys.Random }
+{
+    let _ = run_init_in_db(args) catch {
+        BadInit { .. } => return true,
+        core.store.StoreError.Domain(_)
+        | core.store.StoreError.Sql(_)
+        | core.store.StoreError.Codec(_)
+        | core.store.StoreError.Integrity(_) => return false,
+        sql.Error.Connection
+        | sql.Error.Timeout
+        | sql.Error.Busy
+        | sql.Error.MigrationMismatch { .. }
+        | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation
+        | sql.Error.Constraint
+        | sql.Error.Syntax { .. }
+        | sql.Error.NotFound
+        | sql.Error.Decode
+        | sql.Error.Transaction
+        | sql.Error.Usage
+        | sql.Error.Internal => return false,
+    }
+    false
+}
+
+test "init rejects unpaired admin flags, blank/control-char values, and invalid public URL before mutating DB" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let before_cfg = core.store.load_network_config()?
+        let before_seq = core.store.head_seq()?
+
+        // Unpaired --admin-name without --admin-email fails before mutating DB.
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("Should Not Save"),
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .Some("Alice"),
+            admin_email: .None,
+            rotate_invite: false,
+            json: false,
+        })
+
+        // Unpaired --admin-email without --admin-name fails before mutating DB.
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("Should Not Save"),
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .None,
+            admin_email: .Some("alice@example.com"),
+            rotate_invite: false,
+            json: false,
+        })
+
+        // Blank --name, newline in --name, blank --admin-name, and invalid --public-url all fail before mutating DB.
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("   "),
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .None,
+            admin_email: .None,
+            rotate_invite: false,
+            json: false,
+        })
+
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("Line1\nLine2"),
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .None,
+            admin_email: .None,
+            rotate_invite: false,
+            json: false,
+        })
+
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("Valid"),
+            icon: .None,
+            relay: .None,
+            public_url: .None,
+            admin_name: .Some("   "),
+            admin_email: .Some("alice@example.com"),
+            rotate_invite: false,
+            json: false,
+        })
+
+        assert expect_bad_init(InitArgs {
+            db: "/tmp/net.db",
+            name: .Some("Valid"),
+            icon: .None,
+            relay: .None,
+            public_url: .Some("ftp://example.com"),
+            admin_name: .None,
+            admin_email: .None,
+            rotate_invite: false,
+            json: false,
+        })
+
+        // Verify the DB was completely untouched by any of the rejected calls.
+        assert core.store.load_network_config()? == before_cfg
+        assert core.store.head_seq()? == before_seq
+        assert core.store.load_snapshot()?.people.len() == 0
     }
 }
