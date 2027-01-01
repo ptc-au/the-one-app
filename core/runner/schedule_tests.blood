@@ -61,6 +61,21 @@ test "a thread's schedule sends its first prompt once for each time, with the th
     assert w.c.fire_due(w.snapshot, [at(60)]).len() == 0
 }
 
+test "a thread's schedule asks for nothing until someone has written in it" {
+    let w = World.new()?
+    let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some("* * * * *") })?
+    for minute in [0i64, 1, 2] { assert w.c.fire_due(w.snapshot, [at(minute)]).len() == 0 }
+    // What an assistant says is no prompt.
+    let _ = w.say("m-1", "assistant", "Hello")?
+    assert w.c.fire_due(w.snapshot, [at(3)]).len() == 0
+
+    let _ = w.serve(w.say("m-2", "user", "Sum up")?)?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    let claims = w.c.fire_due(w.snapshot, [at(4)])
+    assert claims.len() == 1 && claims[0] is .Post(.FireSchedule { window_minute: 4, .. })
+    assert only_start(w.serve(w.tick(4)?)?) is .Some(turn) && turn.text == "Sum up"
+}
+
 test "an agent's scheduled run starts a thread in its channel, and later replies go in there" {
     let w = World.with_schedule(.Some(general()))?
     let .Some(turn) = only_start(w.tick(0)?) else { assert false }
@@ -159,6 +174,7 @@ test "the runner looks at its schedules once a minute in local time, and catches
         let signals = Signals.new()
         defer signals.release()
         let w = World.new()?
+        let _ = w.say("m-1", "user", "Sum up")?
         // Half past in UTC is a whole hour here.
         let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some(HOURLY) })?
         let desk = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")

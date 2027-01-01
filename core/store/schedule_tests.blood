@@ -73,7 +73,11 @@ priv fn check_claims() needs { sql.Db, std.Log } fails { StoreError, std.json.Ba
     assert [m.content.clone() for m in said] == ["Sum up the day", "Thanks", "Sum up the day", "Sum up the day"]
     let snap = load_snapshot()?
     assert snap == replayed()? && std.json.decode<core.domain.Snapshot>(std.json.encode(snap))? == snap
-    assert snap.threads.get_cloned(digest()) is .Some(t) && t.last_schedule_run_ms == .Some(MINUTE_MS) && t.effort == .Some("high")
+    assert snap.threads.get_cloned(digest()) is .Some(t) && t.has_prompt && t.last_schedule_run_ms == .Some(MINUTE_MS) && t.effort == .Some("high")
+    let kid = core.domain.ThreadId.new("kid")
+    assert snap.threads.get_cloned(kid) is .Some(t) && !t.has_prompt
+    let _ = apply_at(.AppendMessage { id: core.domain.MessageId.new("k-1"), thread_id: kid.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [] }, 1)?
+    assert load_snapshot()?.threads.get_cloned(kid) is .Some(t) && !t.has_prompt && load_snapshot()? == replayed()?
     let _ = apply_at(.SetThreadSchedule { thread_id: digest(), cron: .Some("0 9 * * 1"), paused: true }, MINUTE_MS)?
     let _ = apply_at(.ConfigureThread {
         thread_id: digest(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some("low"), branch: .Some("b"), worktree_path: .Some("/w"),

@@ -169,7 +169,10 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
     let sess_rows = tx.query_as<ThreadRow>(
         sql"""
             SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms, effort,
-                   schedule_cron, schedule_paused, last_schedule_run_ms, parent_thread_id, role, branch, worktree_path, agent_thing_id
+                   schedule_cron, schedule_paused, last_schedule_run_ms, parent_thread_id, role, branch, worktree_path, agent_thing_id,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM messages WHERE messages.thread_id = threads.id AND messages.role = 'user'
+                   ) THEN 1 ELSE 0 END AS has_prompt
             FROM threads ORDER BY id
         """
     ) catch { e => fail StoreError.Sql(e) }
@@ -200,6 +203,7 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             schedule_cron: r.schedule_cron.clone(),
             schedule_paused: i64_to_bool(r.schedule_paused),
             last_schedule_run_ms: r.last_schedule_run_ms,
+            has_prompt: i64_to_bool(r.has_prompt),
             parent_thread_id: match r.parent_thread_id { .Some(p) => .Some(core.domain.ThreadId.new(p)), .None => .None },
             role: r.role.clone(),
             branch: r.branch.clone(),
@@ -759,6 +763,12 @@ pub fn head_seq() -> u64 needs { sql.Db } fails { StoreError } {
     (next - 1i64).to_u64()
 }
 
+// Postgres shows each statement what is committed by then, unless told to keep to one moment. SQLite always does.
+priv fn read_one_moment(tx: sql.Tx) needs { sql.Db } fails { StoreError } {
+    if sql.Db.dialect() != sql.Dialect.Postgres { return }
+    let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ") catch { e => fail StoreError.Sql(e) }
+}
+
 /// Loads the snapshot and the event sequence it reflects from one consistent read.
 /// Names the database behind the event log. Sequence numbers from another one mean nothing here.
 pub fn db_epoch() -> str needs { sql.Db } fails { StoreError } {
@@ -768,11 +778,7 @@ pub fn db_epoch() -> str needs { sql.Db } fails { StoreError } {
 pub fn load_snapshot_at_head() -> (u64, core.domain.Snapshot) needs { sql.Db } fails { StoreError } {
     try {
         sql.tx_with(sql.TxMode.ReadOnly) { mut tx =>
-            if sql.Db.dialect() == sql.Dialect.Postgres {
-                let _ = tx.exec(sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ") catch {
-                    e => fail StoreError.Sql(e),
-                }
-            }
+            read_one_moment(tx)?
             (head_seq_in(tx)?, load_snapshot_in(tx)?)
         }?
     } catch {

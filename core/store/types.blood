@@ -169,6 +169,7 @@ priv struct ThreadRow {
     schedule_cron: Option<str>,
     schedule_paused: i64,
     last_schedule_run_ms: Option<i64>,
+    has_prompt: i64,
     parent_thread_id: Option<str>,
     role: Option<str>,
     branch: Option<str>,

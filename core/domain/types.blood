@@ -186,6 +186,8 @@ pub struct Thread {
     pub schedule_cron: Option<str> = .None,
     pub schedule_paused: bool = false,
     pub last_schedule_run_ms: Option<i64> = .None,
+    /// Whether a user message is in it, which its schedule needs to have something to send.
+    pub has_prompt: bool = false,
     /// The thread that delegated this one.
     pub parent_thread_id: Option<ThreadId> = .None,
     /// What a delegated thread is for, such as "reviewer".

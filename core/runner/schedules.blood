@@ -11,6 +11,7 @@ fn Coordinator.fire_due(c: Coordinator, snapshot: core.domain.Snapshot, moments:
     if c.stopping { return out }
     for thread in snapshot.threads.values_view() {
         let .Some(cron) = thread.schedule_cron else { continue }
+        if !thread.has_prompt { continue }
         let .Some(minute) = last_due(cron, moments) else { continue }
         let busy = thread.status is .Working | .NeedsYou { .. } || c.index_of(thread.id).is_some()
         if thread.schedule_paused || busy || !c.runs(snapshot, thread.id) { continue }

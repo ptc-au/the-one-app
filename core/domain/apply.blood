@@ -302,7 +302,12 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         },
 
         // The Snapshot holds no messages. They are queried per thread.
-        Event.MessageAppended { thread_id, created_at_ms, .. } => touch_thread(mut snap, thread_id, created_at_ms),
+        Event.MessageAppended { thread_id, role, created_at_ms, .. } => {
+            if role == "user" && snap.threads.get_cloned(thread_id) is .Some(s) && !s.has_prompt {
+                snap.threads.insert(thread_id.clone(), Thread { has_prompt: true, ..s })
+            }
+            touch_thread(mut snap, thread_id, created_at_ms)
+        },
 
         // A cancelled thread gets its next status from the device that ran it.
         Event.ThreadCancelRequested { .. } => {},
