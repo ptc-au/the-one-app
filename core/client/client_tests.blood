@@ -627,11 +627,16 @@ CREATE TABLE messages (
         let _ = sql"""
             INSERT INTO networks VALUES (
                 'https://one.example:8090', 1, 'https://one.example:8090', 'tok-secret', 'Andre', '', '', 'p-admin', 'desktop-1', 0, 42, '{}'
+            ), (
+                'https://b.example', 3, 'https://b.example', 'tok-b', 'Birch', '', '', 'p-b', 'desktop-1', 1, 42, '{}'
+            ), (
+                'https://c.example', 2, 'https://c.example', 'tok-c', 'Cedar', '', '', 'p-c', 'desktop-1', 0, 42, '{}'
             )
         """.exec()?
         migrate_cache()?
         let nets = load_networks()?
-        assert nets.len() == 1
+        assert [n.invite_token.clone() for n in nets] == ["tok-secret", "tok-c", "tok-b"]
+        assert load_theme()?.is_none() && load_pinned_threads(nets[0].id)?.is_empty() && nets[0].channel_reads.is_empty()
         let kept = nets[0].clone()
         assert kept.id == NetworkId.new("https://one.example:8090")
         assert kept.base_url == "https://one.example:8090"
@@ -639,5 +644,125 @@ CREATE TABLE messages (
         assert kept.person_id == person("p-admin")
         assert kept.device_id == core.domain.DeviceId.new("desktop-1")
         assert kept.opened() is .Subscribe { after_seq: 0, .. }
+    }
+}
+
+/// Makes the cache's first migration look like it came from another build.
+priv fn mismatch() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE schema_migrations SET checksum = 'other' WHERE version = 1".exec()?
+}
+
+priv fn table_names() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [r.name.clone() for r in sql"SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name".query_as<TableRow>()?]
+}
+
+/// Three networks that weren't joined in alphabetical order, a theme, two pins and a read channel.
+priv fn fill_cache() needs { sql.Db } fails { CacheError, core.domain.DomainError } {
+    migrate_cache()?
+    for (url, name) in [("https://c.example", "Cedar"), ("https://a.example", "Acme"), ("https://b.example", "Birch")] {
+        let net = sample(url, name, "ada")?
+        net.show_private = name == "Acme"
+        net.channel_reads.insert(core.domain.ChannelId.new("general"), 7)
+        save_network(net)?
+    }
+    save_theme(.Light)?
+    pin_thread(NetworkId.new("https://a.example"), chat("s-2"), 10)?
+    pin_thread(NetworkId.new("https://a.example"), chat("s-1"), 20)?
+}
+
+priv fn assert_cache_kept() needs { sql.Db } fails { CacheError, sql.Error } {
+    let nets = load_networks()?
+    assert [n.info.name.clone() for n in nets] == ["Cedar", "Acme", "Birch"]
+    assert [n.show_private for n in nets] == [false, true, false]
+    for net in nets {
+        assert net.invite_token == "token" && net.person_id == person("ada") && net.last_error.is_none()
+        assert net.channel_reads.get_cloned(core.domain.ChannelId.new("general")) == .Some(7)
+    }
+    assert load_theme()? == .Some(.Light)
+    assert load_pinned_threads(NetworkId.new("https://a.example"))? == [chat("s-2"), chat("s-1")]
+    assert !table_names()?.any(|t| t.starts_with("_one_recovery_"))
+}
+
+test "a rebuilt cache keeps networks, their order, the theme, pins and read marks, and drops tables it doesn't know" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        fill_cache()?
+        let tables = table_names()?
+        sql"CREATE TABLE future_notes (network_id TEXT NOT NULL REFERENCES networks (network_id))".exec()?
+        sql"INSERT INTO future_notes VALUES ('https://a.example')".exec()?
+        mismatch()?
+        migrate_cache()?
+        assert_cache_kept()?
+        assert table_names()? == tables
+        let first = load_networks()?[0].clone()
+        assert first.opened() is .Subscribe { after_seq: 0, .. }
+
+        // The next start changes nothing.
+        sql"UPDATE networks SET head_seq = 9".exec()?
+        migrate_cache()?
+        assert_cache_kept()?
+        assert load_networks()?[0].sync.last_seq == 9
+    }
+}
+
+test "a rebuild that stopped halfway goes on at the next start, even in another build" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        for other_build in [false, true] {
+            fill_cache()?
+            sql.tx_write { mut tx => set_aside_cache(mut tx)? }?
+            let first: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
+            let _ = sql.migrate(first.view_of())?
+            if other_build { mismatch()? }
+            migrate_cache()?
+            assert_cache_kept()?
+            for id in ["https://a.example", "https://b.example", "https://c.example"] { forget_network(NetworkId.new(id))? }
+        }
+    }
+}
+
+test "a rebuild that can't read a saved table fails and drops nothing" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        fill_cache()?
+        let tables = table_names()?
+        mismatch()?
+        sql"UPDATE networks SET position = 'damaged' WHERE name = 'Acme'".exec()?
+        assert (try migrate_cache()) is .Err(CacheError.Sql(_))
+        assert table_names()? == tables
+        assert sql"SELECT COUNT(*) FROM networks WHERE invite_token = 'token'".scalar<i64>()? == 3
+
+        // Once it is readable, the same cache rebuilds with everything in it.
+        sql"UPDATE networks SET position = 2 WHERE name = 'Acme'".exec()?
+        sql"ALTER TABLE networks RENAME COLUMN invite_token TO token".exec()?
+        assert (try migrate_cache()) is .Err(CacheError.Sql(_))
+        assert table_names()? == tables
+        sql"ALTER TABLE networks RENAME COLUMN token TO invite_token".exec()?
+
+        sql"UPDATE pinned_threads SET pinned_at_ms = 'damaged' WHERE thread_id = 's-1'".exec()?
+        assert (try migrate_cache()) is .Err(CacheError.Sql(_))
+        assert table_names()? == tables
+        sql"UPDATE pinned_threads SET pinned_at_ms = 20 WHERE thread_id = 's-1'".exec()?
+        migrate_cache()?
+        assert_cache_kept()?
+    }
+}
+
+test "a secret the server took counts as set when the snapshot after it can't be fetched" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let net = sample("https://a.example", "Acme", "ada")?
+        let seen = net.sync.last_seq
+        // Events before this reply are missing, so a snapshot is asked for.
+        http.ClientStubCtrl.on_json(.Put, "/api/things/key/secret", 200, core.wire.ServerMsg.CommandOk { req_id: "", seq: seen + 2, events: [] })
+        http.ClientStubCtrl.on_get("/api/snapshot", 503, "")
+        set_secret(mut net, core.domain.ThingId.new("key"), "sk-live-0123456789")?
+        assert http.ClientStubCtrl.request_count() == 2
+        assert net.sync.action() is .NeedResync { .. }
+    }
+}
+
+test "a secret the server refuses isn't set" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let net = sample("https://a.example", "Acme", "ada")?
+        let no = core.wire.ServerMsg.CommandErr { req_id: "", error: .ThingNotFound { id: core.domain.ThingId.new("key") }, message: "No such secret" }
+        http.ClientStubCtrl.on_json(.Put, "/api/things/key/secret", 404, no)
+        assert (try set_secret(mut net, core.domain.ThingId.new("key"), "sk")) is .Err(.Refused { status: 404, .. })
     }
 }

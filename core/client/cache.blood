@@ -123,6 +123,18 @@ priv struct SavedNetworkRow {
 }
 
 @derive(sql.Row)
+priv struct SavedPrefRow { key: str, value: str }
+
+@derive(sql.Row)
+priv struct SavedChannelReadRow { network_id: str, channel_id: str, last_read_seq: i64 }
+
+@derive(sql.Row)
+priv struct SavedPinRow { network_id: str, thread_id: str, pinned_at_ms: i64 }
+
+@derive(sql.Row)
+priv struct TableRow { name: str }
+
+@derive(sql.Row)
 priv struct PrefRow { value: str }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
@@ -137,50 +149,106 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
     ]
     match try sql.migrate(migrations.view_of()) {
         .Ok(_) => (),
-        .Err(sql.Error.MigrationMismatch { .. }) => rebuild_mismatched_cache(migrations.view_of())?,
+        .Err(sql.Error.MigrationMismatch { .. }) => {
+            sql.tx_write { mut tx => set_aside_cache(mut tx)? } catch { e => fail CacheError.Sql(e) }
+            let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
+        },
         .Err(e) => fail CacheError.Sql(e),
+    }
+    let set_aside = sql"SELECT COUNT(*) FROM sqlite_master WHERE name = '_one_recovery_networks'".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    if set_aside > 0i64 { sql.tx_write { mut tx => restore_cache(mut tx)? } catch { e => fail CacheError.Sql(e) } }
+}
+
+/// Empties a cache whose migration checksums changed (e.g. an alpha schema rename), after copying what no server can
+/// give back into `_one_recovery_*` tables. `sql.migrate` commits on its own, so the copies have to survive a crash:
+/// they stay until `restore_cache` has put them back, on this start or a later one.
+priv fn set_aside_cache(mut tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let tables = user_tables(tx)?
+    // An interrupted rebuild left the only copy here, and the tables beside it are still empty.
+    if !tables.contains("_one_recovery_networks") {
+        let _ = tx.exec(sql"""
+            CREATE TABLE _one_recovery_networks (
+                network_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                base_url TEXT NOT NULL,
+                invite_token TEXT NOT NULL,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL,
+                iroh_relay_url TEXT NOT NULL,
+                person_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                show_private INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"CREATE TABLE _one_recovery_prefs (key TEXT NOT NULL, value TEXT NOT NULL)")?
+        let _ = tx.exec(sql"""
+            CREATE TABLE _one_recovery_channel_reads (network_id TEXT NOT NULL, channel_id TEXT NOT NULL, last_read_seq INTEGER NOT NULL)
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE _one_recovery_pinned_threads (network_id TEXT NOT NULL, thread_id TEXT NOT NULL, pinned_at_ms BIGINT NOT NULL)
+        """)?
+        // Rows are decoded before they are copied, so a damaged table fails here, with nothing dropped.
+        if tables.contains("networks") {
+            let _ = tx.query_as<SavedNetworkRow>(sql"""
+                SELECT network_id, position, base_url, invite_token, name, icon, iroh_relay_url, person_id, device_id, show_private
+                FROM networks
+            """)?
+            let _ = tx.exec(sql"""
+                INSERT INTO _one_recovery_networks
+                SELECT network_id, position, base_url, invite_token, name, icon, iroh_relay_url, person_id, device_id, show_private
+                FROM networks
+            """)?
+        }
+        if tables.contains("prefs") {
+            let _ = tx.query_as<SavedPrefRow>(sql"SELECT key, value FROM prefs")?
+            let _ = tx.exec(sql"INSERT INTO _one_recovery_prefs SELECT key, value FROM prefs")?
+        }
+        if tables.contains("channel_reads") {
+            let _ = tx.query_as<SavedChannelReadRow>(sql"SELECT network_id, channel_id, last_read_seq FROM channel_reads")?
+            let _ = tx.exec(sql"INSERT INTO _one_recovery_channel_reads SELECT network_id, channel_id, last_read_seq FROM channel_reads")?
+        }
+        if tables.contains("pinned_threads") {
+            let _ = tx.query_as<SavedPinRow>(sql"SELECT network_id, thread_id, pinned_at_ms FROM pinned_threads")?
+            let _ = tx.exec(sql"INSERT INTO _one_recovery_pinned_threads SELECT network_id, thread_id, pinned_at_ms FROM pinned_threads")?
+        }
+    }
+    for table in tables {
+        if !table.starts_with("_one_recovery_") { let _ = tx.exec(sql"DROP TABLE ${sql.ident(table)}")? }
     }
 }
 
-/// Rebuilds a client cache whose migration checksums changed (e.g. an alpha schema rename) while preserving joined networks.
-priv fn rebuild_mismatched_cache(migrations: [sql.Migration]) needs { sql.Db } fails { CacheError } {
-    let saved = match try sql"""
-        SELECT network_id, position, base_url, invite_token, name, icon, iroh_relay_url, person_id, device_id, show_private
-        FROM networks ORDER BY position ASC, network_id ASC
-    """.query_as<SavedNetworkRow>() {
-        .Ok(rows) => rows,
-        .Err(_) => [],
+/// Puts back what `set_aside_cache` copied. Networks start from an empty snapshot and fetch a whole new one.
+priv fn restore_cache(mut tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"""
+        INSERT INTO networks (
+            network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
+            person_id, device_id, show_private, head_seq, server_epoch, snapshot_json
+        )
+        SELECT network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
+            person_id, device_id, show_private, 0, '', ${std.json.encode(core.domain.Snapshot.empty())}
+        FROM _one_recovery_networks
+    """)?
+    let _ = tx.exec(sql"INSERT INTO prefs (key, value) SELECT key, value FROM _one_recovery_prefs")?
+    let _ = tx.exec(sql"""
+        INSERT INTO channel_reads (network_id, channel_id, last_read_seq)
+        SELECT network_id, channel_id, last_read_seq FROM _one_recovery_channel_reads
+        WHERE network_id IN (SELECT network_id FROM networks)
+    """)?
+    let _ = tx.exec(sql"""
+        INSERT INTO pinned_threads (network_id, thread_id, pinned_at_ms)
+        SELECT network_id, thread_id, pinned_at_ms FROM _one_recovery_pinned_threads
+    """)?
+    for table in ["networks", "prefs", "channel_reads", "pinned_threads"] {
+        let _ = tx.exec(sql"DROP TABLE ${sql.ident("_one_recovery_$table")}")?
     }
-    let saved_theme: Option<ThemeMode> = match try load_theme() {
-        .Ok(mode) => mode,
-        .Err(_) => .None,
-    }
-    sql.tx_write { mut tx =>
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS pinned_threads")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS channel_reads")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS channel_messages")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS messages")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS prefs")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS networks")?
-        let _ = tx.exec(sql"DROP TABLE IF EXISTS schema_migrations")?
-    } catch { e => fail CacheError.Sql(e) }
-    let _ = sql.migrate(migrations) catch { e => fail CacheError.Sql(e) }
-    let empty_snap = std.json.encode(core.domain.Snapshot.empty())
-    sql.tx_write { mut tx =>
-        for row in saved {
-            let _ = tx.exec(sql"""
-                INSERT INTO networks (
-                    network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
-                    person_id, device_id, show_private, head_seq, server_epoch, snapshot_json
-                ) VALUES (
-                    ${row.network_id}, ${row.position}, ${row.base_url}, ${row.invite_token},
-                    ${row.name}, ${row.icon}, ${row.iroh_relay_url}, ${row.person_id},
-                    ${row.device_id}, ${row.show_private}, 0, '', ${empty_snap}
-                )
-            """)?
-        }
-    } catch { e => fail CacheError.Sql(e) }
-    if saved_theme is .Some(mode) { save_theme(mode)? }
+}
+
+/// Newest first, so that dropping them in order drops a table before the ones it references.
+priv fn user_tables(tx: sql.Tx) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let rows = tx.query_as<TableRow>(sql"""
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY rowid DESC
+    """)?
+    [r.name.clone() for r in rows]
 }
 
 /// Persists the chosen theme mode in the local client cache.

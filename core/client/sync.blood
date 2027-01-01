@@ -140,7 +140,8 @@ priv struct SetSecretRequest { value: str, used_by: Option<Vec<str>>, notes: Opt
 priv struct SecretReply { value: str }
 
 /// Gives a secret Thing its value, or a new one, and applies what everyone sees of it. Without `used_by` or `notes`, the
-/// secret keeps what it has.
+/// secret keeps what it has. Once the server has the value this succeeds, even when the snapshot can't be fetched after it:
+/// the network still counts as behind, and catches up over its live connection.
 pub fn set_secret(
     mut net: JoinedNetwork,
     thing: core.domain.ThingId,
@@ -151,7 +152,10 @@ pub fn set_secret(
     let body = SetSecretRequest { value: value.clone(), used_by: used_by.clone(), notes: notes.clone() }
     let request = as_actor(http.ClientRequest.put(secret_url(net, thing)).with_json(body), net.person_id)?
     let (status, reply) = command_reply(execute(request, net.invite_token)?)?
-    take_reply(mut net, status, reply)?
+    match try take_reply(mut net, status, reply) {
+        .Err(e) if reply is .CommandErr { .. } => fail e,
+        _ => {},
+    }
 }
 
 /// Reads a secret's value. It isn't kept anywhere on this device.
