@@ -18,7 +18,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         if !suppress_cmd_shortcuts {
             v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Search)
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewThread)
-            v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open(.Settings))
+            v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettingsHome)
             if can_close_tab { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseTab(app.nav.front)) }
         }
         v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))

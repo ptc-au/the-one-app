@@ -36,8 +36,12 @@ fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) -> Optio
 
 fn App.go(mut app: App, page: core.client.ActiveView, beside: bool = false) {
     if page == .Settings {
-        if app.state.view.network() is .Some(net_id) {
-            app.settings.network = .Some(net_id)
+        let already_open = app.nav.tabs.contains(.Settings)
+        let valid_selected = app.settings.network is .Some(sel) && app.state.network(sel).is_some()
+        if !already_open || !valid_selected {
+            if app.state.view.network() is .Some(net_id) {
+                app.settings.network = .Some(net_id)
+            }
         }
     }
     app.state.show(page.clone())
@@ -201,7 +205,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
             let closes = tabs.len() > 1 && (on || !phone)
             tab(mut v, app, p, i, on, closes, if i == front { front_most } else { most })
         }
-        if app.open_workspace_or_thread().is_some() {
+        if app.open_workspace_or_thread().is_some() || app.state.networks.len() > 0 {
             v.col("more", ui.Box { w: .Fixed(40.0), h: .Fill }) { mut v =>
                 opener(mut v, "add", ui.Box { h: .Fill, align: .Center, justify: .Center }, "Add a tab", .Add) { mut v =>
                     draw_icon(mut v, "icon", .Plus, 16.0, p.foreground)

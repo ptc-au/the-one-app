@@ -245,6 +245,7 @@ priv fn shots() -> Vec<Shot> {
                 thread("s3"),
                 .OpenSplit(.Settings),
                 .SettingsSection(.People),
+                .SettingsEditPerson(core.domain.PersonId.new("ada")),
             ],
             w: 840.0,
             h: 760.0,

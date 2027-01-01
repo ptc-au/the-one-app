@@ -23,7 +23,7 @@ priv fn App.target(app: App) -> Option<(core.client.NetworkId, core.domain.Works
 
 fn App.new_thread(mut app: App) {
     let .Some((network, id)) = app.target() else { return }
-    app.go(.Workspace { network, id }, app.state.view is .Thread { .. } | .Thing { .. } | .Tool { .. })
+    app.go(.Workspace { network, id }, app.state.view is .Thread { .. } | .Thing { .. } | .Tool { .. } | .Settings)
     app.focus = .Some(.Composer)
 }
 

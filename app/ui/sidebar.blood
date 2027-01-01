@@ -83,7 +83,7 @@ priv fn draw_foot(mut v: ui.View<Msg>, app: App, p: Palette) {
         let all = app.state.all_things
         icon_button(mut v, p, "things", .Layers, if all { "Hide inherited Things" } else { "All Things" }, if all { p.sidebar_foreground } else { p.muted_foreground }, all, .AllThings)
         let set = app.special_page == .None && app.state.view == .Settings
-        icon_button(mut v, p, "settings", .Settings, "Settings", if set { p.sidebar_foreground } else { p.muted_foreground }, set, .Open(.Settings))
+        icon_button(mut v, p, "settings", .Settings, "Settings", if set { p.sidebar_foreground } else { p.muted_foreground }, set, .OpenSettingsHome)
     }
 }
 

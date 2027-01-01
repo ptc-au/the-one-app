@@ -742,7 +742,7 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
             action_row(mut v, app, p, 2, .Bot, "New AI Agent...", .NewAgentIn { network: network.clone(), workspace: id.clone() })
             action_row(mut v, app, p, 3, .Folder, "New workspace...", .NewWorkspaceIn { network: network.clone(), parent: id.clone() })
             action_row(mut v, app, p, 4, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: id.clone() })
-            action_row(mut v, app, p, 5, .Settings, "Settings", .Open(.Settings))
+            action_row(mut v, app, p, 5, .Settings, "Settings", .OpenSettingsHome)
             if !id.is_global() {
                 action_row(mut v, app, p, 6, .Archive, "Archive", .ArchiveWorkspace { network: network.clone(), id: id.clone() })
             }

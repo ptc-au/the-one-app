@@ -2934,15 +2934,29 @@ test "Design sync 0f73485 review fixes: same-workspace split picker, Garden Sett
     assert s.app.state.view == prod
     assert s.app.split == .Some(page(garden_id(), "product"))
 
-    // 2. Opening Profile/Settings from a Garden page preserves Garden as the active Settings network!
+    // 2. Opening Profile/Settings from a Garden page preserves Garden as the active Settings network,
+    //    and reselecting an already-open Settings tab preserves the network picked inside Settings!
     s.app.update(.CloseSplit)
     s.app.update(.Show(page(garden_id(), "product")))
     s.app.update(.OpenSettings(.Profile))
     s.redraw()
     assert s.app.settings.network == .Some(garden_id())
     assert s.says("Garden")
+    // Pick Acme inside Settings, switch to Garden tab, then reselect the open Settings tab -> Acme stays selected!
+    s.app.update(.SettingsNetwork(acme_id()))
+    s.app.update(.Show(page(garden_id(), "product")))
+    s.app.update(.Show(.Settings))
+    assert s.app.settings.network == .Some(acme_id())
 
-    // 3. Phone User menu -> "Settings" opens the Settings section list (not the last sub-section).
+    // Lone Settings tab still shows the "+" ("Add a tab") button!
+    s.app.update(.CloseTab(0))
+    assert s.app.nav.tabs == [.Settings]
+    s.redraw()
+    assert s.find("Add a tab").is_some()
+    s.app.update(.NewThread)
+    assert s.app.nav.tabs.len() == 2
+
+    // 3. Phone User menu / sidebar gear -> "Settings" opens the Settings section list (not the last sub-section).
     let p = screen(.Dark, .Phone)?
     defer p.scene.close()
     p.app.update(.OpenSettings(.Profile))
@@ -2950,6 +2964,10 @@ test "Design sync 0f73485 review fixes: same-workspace split picker, Garden Sett
     p.app.update(.OpenPicker { picker: .User, at: Spot { x: 0.0, y: 0.0 } })
     p.redraw()
     assert p.click("Settings")
+    assert p.app.state.view == .Settings && !p.app.settings.phone_detail
+    p.app.update(.SettingsSection(.People))
+    assert p.app.settings.phone_detail
+    p.app.update(.OpenSettingsHome)
     assert p.app.state.view == .Settings && !p.app.settings.phone_detail
 
     // 4. Collapsed step summary omits raw "other" and maps "execute" cleanly to "Commands".

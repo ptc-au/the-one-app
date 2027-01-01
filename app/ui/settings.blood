@@ -235,11 +235,11 @@ priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
     match app.settings.section {
         .Profile => draw_settings_profile(mut v, app, p, pane_w),
         .Preferences => draw_settings_preferences(mut v, app, p, pane_w),
-        .Shortcuts => draw_settings_shortcuts(mut v, app, p),
+        .Shortcuts => draw_settings_shortcuts(mut v, app, p, pane_w),
         .General => draw_settings_general(mut v, app, p, pane_w),
         .People => draw_settings_people(mut v, app, p, pane_w),
         .Plugins => draw_settings_plugins(mut v, app, p, pane_w),
-        .Devices => draw_settings_devices(mut v, app, p),
+        .Devices => draw_settings_devices(mut v, app, p, pane_w),
         .Things => draw_settings_things(mut v, app, p, pane_w),
     }
 }
@@ -537,34 +537,51 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
                 let role = global_role_for(net, person.id)
                 let editing = app.settings.editing_person == .Some(person.id.clone())
                 if i > 0 { rule(mut v, "r$i", p.border) }
+                let stacked = pane_w < 380.0
                 v.col_at("person", i, ui.Box { gap: 8.0 }) { mut v =>
-                    v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: avatar_circle_style(mut v, app, p, 14.0) }) { mut v =>
-                            let init = ""
-                            if first_letter(person.name) is .Some(c) { init.push_char(c) }
-                            say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
-                        }
-                        let email_room: f32 = std.num.max(60.0, pane_w - 200.0)
-                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                            say_within(mut v, "name", person.name, email_room, TEXT_SM, MEDIUM, p.foreground)
-                            if !person.email.is_empty() { say_within(mut v, "email", person.email, email_room, TEXT_XS, REGULAR, p.muted_foreground) }
-                        }
-                        v.space()
-                        if can_edit {
-                            v.row("role", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM, hover_bg: .Some(p.accent) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                                v.on_click(.SettingsEditPerson(person.id.clone()))
-                                v.describe_label("Change role for ${person.name}")
-                                say(mut v, "lbl", role_label(role), TEXT_XS, MEDIUM, p.foreground)
-                                draw_icon(mut v, "ch", .ChevronDown, 12.0, p.muted_foreground)
+                    if stacked {
+                        let text_room: f32 = std.num.max(120.0, pane_w - 76.0)
+                        v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: avatar_circle_style(mut v, app, p, 14.0) }) { mut v =>
+                                let init = ""
+                                if first_letter(person.name) is .Some(c) { init.push_char(c) }
+                                say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
                             }
-                        } else {
-                            say(mut v, "role", role_label(role), TEXT_XS, MEDIUM, p.muted_foreground)
+                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                say_within(mut v, "name", person.name, text_room, TEXT_SM, MEDIUM, p.foreground)
+                                if !person.email.is_empty() { say_within(mut v, "email", person.email, text_room, TEXT_XS, REGULAR, p.muted_foreground) }
+                            }
+                        }
+                        v.row("role-row", ui.Box { pad: ui.Insets { left: 38.0 } }) { mut v =>
+                            draw_person_role_control(mut v, p, person, role, can_edit)
+                        }
+                    } else {
+                        let email_room: f32 = std.num.max(120.0, pane_w - 190.0)
+                        v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: avatar_circle_style(mut v, app, p, 14.0) }) { mut v =>
+                                let init = ""
+                                if first_letter(person.name) is .Some(c) { init.push_char(c) }
+                                say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
+                            }
+                            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                say_within(mut v, "name", person.name, email_room, TEXT_SM, MEDIUM, p.foreground)
+                                if !person.email.is_empty() { say_within(mut v, "email", person.email, email_room, TEXT_XS, REGULAR, p.muted_foreground) }
+                            }
+                            v.space()
+                            draw_person_role_control(mut v, p, person, role, can_edit)
                         }
                     }
                     if editing && can_edit {
                         let choices: [core.domain.Role; 4] = [.Admin, .Editor, .Participant, .Viewer]
-                        v.row("roles", ui.Box { gap: 6.0, pad: ui.Insets { left: 38.0 } }) { mut v =>
-                            for c in 0..choices.len() {
+                        let choice_items: [(str, str); 4] = [
+                            ("admin", "Admin"),
+                            ("editor", "Editor"),
+                            ("participant", "Participant"),
+                            ("viewer", "Viewer"),
+                        ]
+                        let roles_w = std.num.max(140.0, pane_w - 70.0)
+                        v.col("roles-wrap", ui.Box { pad: ui.Insets { left: 38.0 } }) { mut v =>
+                            draw_wrapped_filter_pills(mut v, "roles", roles_w, choice_items) { mut v, c, _, lbl =>
                                 let r = choices[c]
                                 let selected = r == role
                                 let style = v.style(ui.Style {
@@ -575,8 +592,8 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
                                 })
                                 v.row_at("opt", c, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                                     v.on_click(.SettingsSetPersonRole { person: person.id.clone(), role: r })
-                                    v.describe_label("Set ${person.name} to ${role_label(r)}")
-                                    say(mut v, "t", role_label(r), TEXT_XS, MEDIUM, if selected { p.primary_foreground } else { p.foreground })
+                                    v.describe_label("Set ${person.name} to $lbl")
+                                    say(mut v, "t", lbl, TEXT_XS, MEDIUM, if selected { p.primary_foreground } else { p.foreground })
                                 }
                             }
                         }
@@ -606,6 +623,19 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
                 kv_row(mut v, p, "grp$i", g.name, count_label, pane_w)
             }
         }
+    }
+}
+
+priv fn draw_person_role_control(mut v: ui.View<Msg>, p: Palette, person: core.domain.Person, role: core.domain.Role, can_edit: bool) {
+    if can_edit {
+        v.row("role", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM, hover_bg: .Some(p.accent) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.SettingsEditPerson(person.id.clone()))
+            v.describe_label("Change role for ${person.name}")
+            say(mut v, "lbl", role_label(role), TEXT_XS, MEDIUM, p.foreground)
+            draw_icon(mut v, "ch", .ChevronDown, 12.0, p.muted_foreground)
+        }
+    } else {
+        say(mut v, "role", role_label(role), TEXT_XS, MEDIUM, p.muted_foreground)
     }
 }
 
@@ -743,13 +773,14 @@ priv fn platform_label(plat: core.domain.DevicePlatform) -> str {
     }
 }
 
-priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64) {
+priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64, pane_w: f32) {
     if ix > 0 { rule(mut v, "dr$ix", p.border) }
+    let text_room = std.num.max(100.0, pane_w - 130.0)
     v.row_at("dev", ix, ui.Box { gap: 10.0, align: .Center }) { mut v =>
         dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
         draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
         v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-            say(mut v, "name", d.name, TEXT_SM, MEDIUM, p.foreground)
+            say_within(mut v, "name", d.name, text_room, TEXT_SM, MEDIUM, p.foreground)
             let here = if d.id == net.device_id { "This device · " } else { "" }
             let state = if d.online { "Online" } else { "Offline" }
             let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
@@ -760,7 +791,7 @@ priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.Joined
                     _ => "",
                 },
             }
-            say(mut v, "sub", "$here$state · ${platform_label(d.platform)} · $runner$extra", TEXT_XS, REGULAR, p.muted_foreground)
+            say_within(mut v, "sub", "$here$state · ${platform_label(d.platform)} · $runner$extra", text_room, TEXT_XS, REGULAR, p.muted_foreground)
         }
         v.space()
         let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
@@ -768,7 +799,7 @@ priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.Joined
     }
 }
 
-priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "Devices", "No network connected")
         return
@@ -793,7 +824,7 @@ priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
         if yours.len() == 0 {
             say(mut v, "empty", "No personal devices enrolled in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
         }
-        for i in 0..yours.len() { draw_device_row(mut v, p, net, yours[i], i) }
+        for i in 0..yours.len() { draw_device_row(mut v, p, net, yours[i], i, pane_w) }
     }
 
     say(mut v, "shead", "Shared devices (${shared.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
@@ -801,7 +832,7 @@ priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
         if shared.len() == 0 {
             say(mut v, "empty", "No shared devices in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
         }
-        for i in 0..shared.len() { draw_device_row(mut v, p, net, shared[i], i) }
+        for i in 0..shared.len() { draw_device_row(mut v, p, net, shared[i], i, pane_w) }
     }
 }
 
@@ -940,10 +971,11 @@ priv const SHORTCUTS: [ShortcutItem; 8] = [
     ShortcutItem { group: "Coding", label: "Terminal", keys: "Ctrl + `" },
 ]
 
-priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     settings_header(mut v, p, "Keyboard shortcuts", "Quick actions in the One App")
     typed(mut v, p, "filter", "Search shortcuts", app.settings.shortcuts_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsShortcutsQuery(text) }
     let q = app.settings.shortcuts_query.trim().lower()
+    let kbd_font = font_for(TEXT_XS, MONO_MEDIUM)
     settings_card(mut v, p, "table") { mut v =>
         let shown: u64 = 0
         for i in 0..SHORTCUTS.len() {
@@ -953,10 +985,12 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette) {
             }
             if shown > 0 { rule(mut v, "sr$i", p.border) }
             shown += 1
+            let kbd_w = std.f32.ceil(v.measure_text(item.keys, kbd_font)) + 20.0
+            let left_room = std.num.max(80.0, pane_w - 44.0 - kbd_w)
             v.row_at("sc", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 v.col("left", ui.Box { gap: 2.0 }) { mut v =>
-                    say(mut v, "l", item.label, TEXT_SM, MEDIUM, p.foreground)
-                    say(mut v, "g", item.group, TEXT_XS, REGULAR, p.muted_foreground)
+                    say_within(mut v, "l", item.label, left_room, TEXT_SM, MEDIUM, p.foreground)
+                    say_within(mut v, "g", item.group, left_room, TEXT_XS, REGULAR, p.muted_foreground)
                 }
                 v.space()
                 v.row("kbd", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: 4.0 }), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
