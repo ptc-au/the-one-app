@@ -1,0 +1,123 @@
+/// Thin iOS staticlib host: configures `.Phone` viewport and `.Wasm` OTA plugin policy,
+/// and delegates all UI and state to `app.ui` + `core.client`.
+namespace app.ios
+
+pub struct IosHost {
+    pub surface: ui.ios.Surface<app.ui.Msg>,
+    pub app: app.ui.App,
+    pub plugin_policy: core.plugin_host.Backend,
+}
+
+pub fn IosHost.new(seed: str) -> IosHost {
+    let app = app.ui.App.new(.Dark, .Phone, seed)
+    IosHost {
+        surface: ui.ios.Surface.new<app.ui.Msg>(2048, .Dark),
+        app,
+        plugin_policy: .Wasm,
+    }
+}
+
+pub fn IosHost.plugin_host_config(host: IosHost) -> core.plugin_host.HostConfig {
+    core.plugin_host.HostConfig {
+        bundled: [],
+        downloaded: host.plugin_policy,
+    }
+}
+
+pub fn open_host(saved: [u8]) -> u64 {
+    let seed = if saved.len() > 0 { std.text.from_utf8_lossy(saved) } else { "ios" }
+    match std.hot.try_box_new<IosHost>(IosHost.new(seed)) {
+        .Ok(raw) => raw,
+        .Err(_) => 0u64,
+    }
+}
+
+pub fn close_host(handle: u64) -> bool {
+    let .Some(host) = std.hot.try_box_into_inner<IosHost>(handle) else { return false }
+    host.surface.window.close()
+    true
+}
+
+pub fn dispatch_event(
+    handle: u64,
+    host_surface: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { ui.WindowHost } {
+    let _ = (reduce_motion, text)
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let res = std.hot.try_with_box_mut<IosHost, u32>(handle) { mut host =>
+        ui.ios.route_with(
+            mut host.surface.window,
+            mut host.app,
+            ev,
+            app.ui.draw,
+            { mut model, move msg, move cmds =>
+                model.update(msg)
+                cmds
+            },
+        )
+        if host_surface != 0u64 {
+            host.surface.frame_with(host.app, host_surface, app.ui.draw)
+        }
+        host.surface.requests(0u32, false)
+    }
+    res ?? 0u32
+}
+
+pub fn write_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.try_with_box<IosHost, str>(handle) { host =>
+        "${host.app.state.view}"
+    } ?? ""
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+    }
+    bytes.len()
+}
+
+@export("blood_ios_open")
+pub fn blood_ios_open(saved: [u8]) -> u64 { open_host(saved) }
+
+@export("blood_ios_close")
+pub fn blood_ios_close(handle: u64) -> bool { close_host(handle) }
+
+@export("blood_ios_event")
+pub fn blood_ios_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 {
+    provide { ui.WindowHost } { dispatch_event(handle, 0u64, kind, mods, a, b, now_ns, reduce_motion, text) }
+}
+
+@export("blood_ios_snapshot")
+pub fn blood_ios_snapshot(handle: u64, mut out: [u8]) -> u64 { write_snapshot(handle, mut out) }
+
+test "iOS shell configures Phone viewport and Wasm OTA plugin policy" {
+    let host = IosHost.new("ios-test")
+    assert host.app.state.viewport == .Phone
+    assert host.plugin_policy == .Wasm
+    assert host.plugin_host_config().downloaded == .Wasm
+    host.surface.window.close()
+}
+
+test "iOS shell open, snapshot, and close lifecycle" {
+    let raw = open_host(b"ios-life")
+    assert raw != 0u64
+    let buf: [u8; 64] = [0u8; 64]
+    let n = write_snapshot(raw, mut buf)
+    assert n > 0u64
+    assert close_host(raw)
+    assert !close_host(raw)
+}

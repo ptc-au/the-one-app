@@ -359,7 +359,7 @@ test "a refused session gives the draft back, and nothing opens by itself later"
 test "a refused message goes back in front of what was typed since" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.type_in("Write or @mention...", "The 21st")
     assert s.click("Send")
@@ -458,21 +458,165 @@ test "an inherited Thing is turned off in one workspace, and on again" {
     assert !s.says("Off here")
 }
 
-test "a session shows its harness, device, status and messages" {
+test "a session folds completed steps and expands them on click, while showing live steps while working" {
+    assert format_duration(0) == "<1s"
+    assert format_duration(24) == "24s"
+    assert format_duration(60) == "1m"
+    assert format_duration(72) == "1m 12s"
+
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    s.redraw()
+    assert s.says("OpenCode") && s.says("Ada's laptop")
+    assert s.says("Worked for 24s ›")
+    assert !s.says("Read: session_store.blood")
+    assert s.says("+18") && s.says("-4")
+
+    assert s.click("Worked for 24s ›")
+    assert s.says("Worked for 24s ⌄")
+    assert s.says("Read: session_store.blood") && s.says("Test: Verified token refresh path")
+
+    assert s.click("Worked for 24s ⌄")
+    assert s.says("Worked for 24s ›")
+    assert !s.says("Read: session_store.blood")
+
+    // Live steps on a Working turn are shown directly without folding.
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    s.redraw()
+    assert s.says("Codex")
+    assert s.says("Read: pricing.tsx") && s.says("Edit: Updating tier comparison table")
+    assert !s.says("Worked for 8s ›")
+}
+
+test "NeedsYou shows options in composer, sends picked option or custom answer, and handles empty options" {
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
         s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
         s.redraw()
-        assert s.says("Claude Code") && s.says("Ada's laptop") && s.says("Needs you")
-        assert s.says("Would 14 March or 21 March suit you better?") && s.says("Read: Roadmap")
-        assert s.type_in("Write or @mention...", "The 21st")
-        assert s.click("Send")
+        assert s.says("Claude Code") && s.says("Ada's laptop")
+        assert s.says("Which release date should we lock in?")
+        assert s.says("14 March") && s.says("21 March") && s.says("Hold until mobile ships")
+        assert s.says("+42") && s.says("-7")
+
+        // Picking an option sends it immediately as a user message.
+        assert s.click("21 March")
         let commands = s.serve()?
         assert commands.len() == 1
-        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "The 21st"
-        assert s.says("The 21st")
+        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
+        assert s.says("21 March")
     }
+
+    // Typing a custom answer in NeedsYou also works on both desktop and phone.
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+        s.redraw()
+        let hint = if viewport == .Phone { "Or type your own..." } else { "Or type your own answer..." }
+        assert s.type_in(hint, "End of March")
+        assert s.click("Send")
+        let custom = s.serve()?
+        assert custom.len() == 1
+        assert custom[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
+        assert s.says("End of March")
+    }
+
+    // Empty options fallback shows just the question prompt and input.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let empty_q = core.domain.Event.MessageAppended {
+        id: core.domain.MessageId.new("s1-empty-q"),
+        session_id: chat("s1"),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.Question { prompt: "What should the tagline say?", options: [] }],
+        seq: 8,
+    }
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: empty_q }] })
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.redraw()
+    assert s.says("What should the tagline say?")
+    assert !s.says("14 March")
+    assert s.type_in("Write your answer...", "Fast and simple")
+    assert s.click("Send")
+    let sent = s.serve()?
+    assert sent.len() == 1 && sent[0] is .AppendMessage { content: "Fast and simple", .. }
+}
+
+test "Working session Stop button emits StopSession effect" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    s.redraw()
+    let _ = s.app.take_effects()
+    assert s.says("Stop") && !s.says("Send")
+    assert s.click("Stop")
+    assert s.app.take_effects() == [Effect.StopSession { network: acme_id(), session: chat("s2") }]
+}
+
+test "Failed session shows reason and Try again re-sends the last user prompt" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Bring Garden's device online so Retry can submit.
+    let seq = s.app.state.networks[1].sync.last_seq + 1
+    let _ = s.app.receive(garden_id(), .EventBatch { events: [
+        core.domain.SequencedEvent { seq, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: true } },
+    ] })
+    s.app.update(.Show(.Session { network: garden_id(), id: chat("s5") }))
+    s.redraw()
+    assert s.says("Cursor is signed out on Ada's laptop. Sign in there, then try again.")
+    assert s.says("Worked for 6s ›")
+    assert s.click("Try again")
+    let commands = s.serve()?
+    assert commands.len() == 1
+    assert commands[0] is .AppendMessage { session_id, content, .. }
+        && session_id == chat("s5")
+        && content == "Update the label printer script for the new thermal rolls."
+}
+
+test "No device online disables sending and shows the exact placeholder" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: garden_id(), id: chat("s1") }))
+    s.redraw()
+    let _ = s.app.take_effects()
+    assert s.says("No device online")
+    assert s.says("Open the One App on one of your computers to carry on")
+    s.app.update(.Draft("Still offline"))
+    s.app.update(.Send)
+    assert s.asked().len() == 0
+}
+
+test "ThingRef Open navigates to that Thing's workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.redraw()
+    assert s.says("Roadmap") && s.says("Open")
+    assert s.click("Open")
+    assert s.app.state.view == page(acme_id(), "product")
+}
+
+test "provider icon tokens match the locked palette" {
+    let d = palette(.Dark)
+    let l = palette(.Light)
+    assert d.provider_claude == ui.Color.from_rgb(0xd97757, 1.0)
+    assert l.provider_claude == ui.Color.from_rgb(0xd97757, 1.0)
+    assert d.provider_codex == ui.Color.from_rgb(0xffffff, 1.0)
+    assert l.provider_codex == ui.Color.from_rgb(0x000000, 1.0)
+    assert d.provider_antigravity == ui.Color.from_rgb(0x5b87bf, 1.0)
+    assert d.provider_opencode == ui.Color.from_rgb(0xf1ecec, 1.0)
+    assert d.provider_opencode_inner == ui.Color.from_rgb(0x4b4646, 1.0)
+    assert l.provider_opencode == ui.Color.from_rgb(0x211e1e, 1.0)
+    assert l.provider_opencode_inner == ui.Color.from_rgb(0xcfcecd, 1.0)
+    assert d.provider_cursor == ui.Color.from_rgb(0xedecec, 1.0)
+    assert l.provider_cursor == ui.Color.from_rgb(0x26251e, 1.0)
+    assert d.provider_pi == ui.Color.from_rgb(0xf5f5f5, 1.0)
+    assert l.provider_pi == ui.Color.from_rgb(0x0f0f0f, 1.0)
 }
 
 test "joining takes a link, says what is wrong with it, and opens the network" {

@@ -1,0 +1,19 @@
+/// The thin iOS shell of the One App: exports Blood `ui.ios` staticlib entrypoints
+/// sharing 100% of `app.ui`, `core.client`, `core.plugins`, `core.plugin_host`, and `core.mesh`.
+Package {
+    name: "app.ios"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "app.ui", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "core.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "core.domain" }
+        Dep { name: "core.mesh", allow_ffi: true }
+        Dep { name: "core.plugin_host", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.plugins" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"]
+    }
+}

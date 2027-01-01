@@ -21,7 +21,7 @@ priv struct RowLook { h: f32, size: f32, side: f32, left: f32 }
 
 priv fn look(app: App, depth: u64) -> RowLook {
     let left = 8.0 + depth.to_f32() * 12.0
-    if app.state.viewport == .Phone { RowLook { h: 39.0, size: 16.0, side: 14.0, left } } else { RowLook { h: 28.0, size: 13.0, side: 11.0, left } }
+    if app.state.viewport == .Phone { RowLook { h: 39.0, size: TEXT_BASE, side: TEXT_SM, left } } else { RowLook { h: 28.0, size: TEXT_SM, side: TEXT_2XS, left } }
 }
 
 priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession) {
@@ -117,7 +117,7 @@ priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
         v.row("private", ui.Box { h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.on_click(.TogglePrivate(net.id.clone()))
             v.describe_label(label)
-            say(mut v, "text", label, 13.0, REGULAR, p.accent_foreground)
+            say(mut v, "text", label, TEXT_SM, REGULAR, p.accent_foreground)
         }
     }
 }

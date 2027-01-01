@@ -4,6 +4,20 @@ namespace app.ui
 pub const REGULAR: u8 = ui.FACE_USER
 pub const MEDIUM: u8 = ui.FACE_USER + 1
 pub const SEMIBOLD: u8 = ui.FACE_USER + 2
+pub const MONO_REGULAR: u8 = ui.FACE_USER + 3
+pub const MONO_MEDIUM: u8 = ui.FACE_USER + 4
+
+/// T3 Code Tailwind type scale (11, 12, 14, 16, 20, 24).
+pub const TEXT_2XS: f32 = 11.0
+pub const TEXT_XS: f32 = 12.0
+pub const TEXT_SM: f32 = 14.0
+pub const TEXT_BASE: f32 = 16.0
+pub const TEXT_XL: f32 = 20.0
+pub const TEXT_2XL: f32 = 24.0
+
+pub fn body_size(viewport: core.client.Viewport) -> f32 {
+    match viewport { .Desktop => TEXT_SM, .Phone => TEXT_BASE }
+}
 
 /// The design's tokens, by the same names.
 @derive(Eq)
@@ -35,6 +49,13 @@ pub struct Palette {
     pub sidebar_primary_foreground: ui.Color,
     pub sidebar_ring: ui.Color,
     pub success: ui.Color,
+    pub provider_claude: ui.Color,
+    pub provider_codex: ui.Color,
+    pub provider_antigravity: ui.Color,
+    pub provider_opencode: ui.Color,
+    pub provider_opencode_inner: ui.Color,
+    pub provider_cursor: ui.Color,
+    pub provider_pi: ui.Color,
 }
 
 pub fn palette(mode: core.client.ThemeMode) -> Palette {
@@ -76,6 +97,13 @@ priv fn dark() -> Palette {
         sidebar_primary_foreground: rgb(0xfafafa),
         sidebar_ring: rgb(0x71717b),
         success: rgb(0x22c55e),
+        provider_claude: rgb(0xd97757),
+        provider_codex: rgb(0xffffff),
+        provider_antigravity: rgb(0x5b87bf),
+        provider_opencode: rgb(0xf1ecec),
+        provider_opencode_inner: rgb(0x4b4646),
+        provider_cursor: rgb(0xedecec),
+        provider_pi: rgb(0xf5f5f5),
     }
 }
 
@@ -108,5 +136,12 @@ priv fn light() -> Palette {
         sidebar_primary_foreground: rgb(0xfafafa),
         sidebar_ring: rgb(0x9f9fa9),
         success: rgb(0x15803d),
+        provider_claude: rgb(0xd97757),
+        provider_codex: rgb(0x000000),
+        provider_antigravity: rgb(0x5b87bf),
+        provider_opencode: rgb(0x211e1e),
+        provider_opencode_inner: rgb(0xcfcecd),
+        provider_cursor: rgb(0x26251e),
+        provider_pi: rgb(0x0f0f0f),
     }
 }

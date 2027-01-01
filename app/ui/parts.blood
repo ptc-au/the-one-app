@@ -71,7 +71,7 @@ priv fn typed(mut v: ui.View<Msg>, p: Palette, key: str, hint: str, value: str, 
 
 /// The one line that says what went wrong.
 priv fn problem(mut v: ui.View<Msg>, p: Palette, text: Option<str>) {
-    if text is .Some(why) { say(mut v, "problem", why, 13.0, REGULAR, p.destructive) }
+    if text is .Some(why) { say(mut v, "problem", why, TEXT_SM, REGULAR, p.destructive) }
 }
 
 /// Where a click landed, under the thing that was clicked.

@@ -1,7 +1,6 @@
 namespace app.ui
 
 priv const CELL: u64 = 28
-priv const CLAUDE_ORANGE: u32 = 0xd97757
 
 /// The pictures of one window. Empty in a test, where nothing is painted.
 pub struct Art {
@@ -26,18 +25,58 @@ pub fn Art.load(mut window: ui.Window) -> Art needs { ui.WindowHost } fails { Ba
     Art {
         ring: upload(mut window, decode(RING_PNG)?),
         ring_small: upload(mut window, decode(RING_SMALL_PNG)?),
-        dark: load_marks(mut window, marks, 0xfafafa, 0x18181b),
-        light: load_marks(mut window, marks, 0x09090b, 0xfafafa),
+        dark: load_marks(mut window, marks, dark()),
+        light: load_marks(mut window, marks, light()),
     }
 }
 
-priv fn load_marks(mut window: ui.Window, marks: image.Image, ink: u32, send_ink: u32) -> Marks needs { ui.WindowHost } {
+priv fn load_marks(mut window: ui.Window, marks: image.Image, p: Palette) -> Marks needs { ui.WindowHost } {
     let harnesses: Vec<ui.ImageId> = []
     for i in 0..HARNESSES.len() {
-        let tint = if HARNESSES[i].id == "claude-code" { CLAUDE_ORANGE } else { ink }
-        harnesses.push(window.upload_image(tinted_cell(marks, i, tint), CELL, CELL))
+        let id = HARNESSES[i].id
+        let pixels = if id == "opencode" {
+            opencode_cell(marks, i, color_rgb(p.provider_opencode), color_rgb(p.provider_opencode_inner))
+        } else {
+            tinted_cell(marks, i, color_rgb(provider_color(p, id)))
+        }
+        harnesses.push(window.upload_image(pixels, CELL, CELL))
     }
-    Marks { harnesses, send: window.upload_image(tinted_cell(marks, HARNESSES.len(), send_ink), CELL, CELL) }
+    Marks { harnesses, send: window.upload_image(tinted_cell(marks, HARNESSES.len(), color_rgb(p.primary_foreground)), CELL, CELL) }
+}
+
+priv fn provider_color(p: Palette, id: str) -> ui.Color {
+    if id == "claude-code" { p.provider_claude }
+    else if id == "codex" { p.provider_codex }
+    else if id == "antigravity" { p.provider_antigravity }
+    else if id == "opencode" { p.provider_opencode }
+    else if id == "cursor" { p.provider_cursor }
+    else if id == "pi" { p.provider_pi }
+    else { p.foreground }
+}
+
+priv fn color_rgb(c: ui.Color) -> u32 {
+    let r = std.num.clamp((c.r * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
+    let g = std.num.clamp((c.g * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
+    let b = std.num.clamp((c.b * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
+    (r << 16) | (g << 8) | b
+}
+
+/// OpenCode has a two-tone mark: outer frame + inner square.
+priv fn opencode_cell(marks: image.Image, cell: u64, outer: u32, inner: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(CELL * CELL * 4)
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let alpha = marks.pixels[(y * marks.w.to_u64() + cell * CELL + x) * 4 + 3]
+            let in_inner = alpha == 0u8 && x >= 10 && x < 18 && y >= 12 && y < 20
+            let tint = if in_inner { inner } else { outer }
+            let a = if in_inner { 255u8 } else { alpha }
+            out.push((tint >> 16 & 0xff).to_u8())
+            out.push((tint >> 8 & 0xff).to_u8())
+            out.push((tint & 0xff).to_u8())
+            out.push(a)
+        }
+    }
+    out
 }
 
 priv fn decode(base64: str) -> image.Image fails { BadArt } {

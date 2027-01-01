@@ -187,6 +187,7 @@ pub enum MessagePart {
     Checkpoint { checkpoint_id: str, label: str, added: u64, removed: u64 },
     ToolCall { call_id: str, name: str, status: str, summary: str, payload_json: str },
     Mention { kind: str, id: str, label: str },
+    Question { prompt: str, options: Vec<str> },
 }
 
 @derive(Eq, Show, std.Json)

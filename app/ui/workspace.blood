@@ -120,7 +120,7 @@ priv fn option_row(mut v: ui.View<Msg>, p: Palette, ix: u64, label: str, on: boo
         v.on_click(msg)
         v.describe_label(label)
         mark(mut v)
-        say(mut v, "name", label, 13.0, REGULAR, p.popover_foreground)
+        say(mut v, "name", label, TEXT_SM, REGULAR, p.popover_foreground)
     }
 }
 
@@ -133,7 +133,7 @@ priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.N
         v.col_at("slot", i, ui.Box { pad: ui.Insets { top: 24.0 }, style: v.style(ui.Style { color: .Some(p.foreground) }) }) { mut v =>
             match mounted.drawn {
                 .Ok(node) => core.plugin_ui.draw(mut v, node, { move event => .Plugin { slot: i, event } }) { mut v, name, _ =>
-                    say(mut v, "missing", "This app has no $name", 13.0, REGULAR, p.muted_foreground)
+                    say(mut v, "missing", "This app has no $name", TEXT_SM, REGULAR, p.muted_foreground)
                 },
                 .Err(why) => problem(mut v, p, .Some(why.clone())),
             }
@@ -179,7 +179,7 @@ priv fn thing_row(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSessi
                 quiet_button(mut v, "toggle", label, 12.0, p.muted_foreground, p.foreground, msg.clone())
                 v.spacer("between", .Fixed(0.0), .Fixed(1.0))
             }
-            say(mut v, "kind", thing.kind, 13.0, REGULAR, p.muted_foreground)
+            say(mut v, "kind", thing.kind, TEXT_SM, REGULAR, p.muted_foreground)
         }
         rule(mut v, "line", over(p.background, p.border))
     }

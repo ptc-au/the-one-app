@@ -188,6 +188,10 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
                 }
             },
             .Run { network, req_id, cmd } => ask(workers, network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
+            .StopSession { network, session } => ask(workers, network, .Send(.Command {
+                req_id: "stop-${session.as_str()}",
+                cmd: .SetSessionStatus { session_id: session.clone(), status: .Idle },
+            })),
             .FetchMessages { network, session } => ask(workers, network, .Fetch(session.clone())),
             .Presence { network, workspace, session } => {
                 if model.state.network(network) is .Some(net) && net.connected {

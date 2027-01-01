@@ -30,6 +30,11 @@ pub enum Msg {
 
     Draft(str),
     Send,
+    AnswerOption(str),
+    StopSession,
+    RetrySession,
+    ToggleSteps(str),
+    OpenThing(core.domain.ThingId),
     OpenPicker { picker: Picker, at: Spot },
     PickHarness(str),
     PickDevice(core.domain.DeviceId),
@@ -53,6 +58,7 @@ pub enum Effect {
     Join { base_url: str, token: str },
     /// The server's answer names `req_id`. Commands for one network run in order.
     Run { network: core.client.NetworkId, req_id: str, cmd: core.domain.Command },
+    StopSession { network: core.client.NetworkId, session: core.domain.SessionId },
     FetchMessages { network: core.client.NetworkId, session: core.domain.SessionId },
     /// Tell the network where this person is.
     Presence { network: core.client.NetworkId, workspace: Option<core.domain.WorkspaceId>, session: Option<core.domain.SessionId> },
@@ -111,6 +117,7 @@ pub struct App {
     pub picker: Option<Picker>,
     pub slots: Vec<MountedSlot>,
     pub effects: Vec<Effect>,
+    pub expanded_steps: Vec<str>,
     /// The server that a link without one is for.
     pub default_server: Option<str>,
     priv spot: Spot,
@@ -135,6 +142,7 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         picker: .None,
         slots: [],
         effects: [],
+        expanded_steps: [],
         default_server: .None,
         spot: Spot { x: 0.0, y: 0.0 },
         pressed_ns: 0,
@@ -171,6 +179,8 @@ pub fn App.run_device(app: App, net: core.client.NetworkSession, workspace: core
     }
     usable.get_cloned(0)
 }
+
+pub fn App.steps_expanded(app: App, key: str) -> bool { app.expanded_steps.contains(key) }
 
 pub fn App.draft(app: App) -> str { app.drafts.get_cloned(app.draft_key()) ?? "" }
 
@@ -349,6 +359,11 @@ pub fn App.update(mut app: App, move msg: Msg) {
 
         .Draft(text) => app.drafts.insert(app.draft_key(), text),
         .Send => app.send(),
+        .AnswerOption(answer) => app.send_answer(answer),
+        .StopSession => app.stop_session(),
+        .RetrySession => app.retry_session(),
+        .ToggleSteps(key) => app.toggle_steps(key),
+        .OpenThing(thing_id) => app.open_thing(thing_id),
         .OpenPicker { picker, at } => {
             app.close_floating()
             app.spot = at
@@ -463,15 +478,17 @@ priv fn App.fresh_id(mut app: App, kind: str) -> str {
 priv fn App.send(mut app: App) {
     let text = app.draft().trim().clone()
     if text.is_empty() { return }
-    let message = core.domain.MessageId.new(app.fresh_id("m"))
     if app.open_session() is .Some((net, session)) {
+        if !session_has_online_device(net, session) { return }
         let network = net.id.clone()
         let author = net.person_id.clone()
+        let message = core.domain.MessageId.new(app.fresh_id("m"))
         app.submit(network, session.id, message, text, [said(message, session.id, author, text)])
     } else if app.open_workspace() is .Some((net, workspace)) {
         let .Some(device) = app.run_device(net, workspace) else { return }
         let network = net.id.clone()
         let actor = net.person_id.clone()
+        let message = core.domain.MessageId.new(app.fresh_id("m"))
         let session = core.domain.SessionId.new(app.fresh_id("s"))
         app.submit(network, session, message, text, [
             .CreateSession { id: session.clone(), workspace_id: workspace, actor_id: actor.clone(), device_id: .Some(device.id.clone()), title: title_of(text) },
@@ -480,6 +497,69 @@ priv fn App.send(mut app: App) {
         ])
         if app.sent_message(network, message).is_some() { app.awaited = .Some(.Session { network, id: session }) }
     }
+}
+
+priv fn App.send_answer(mut app: App, answer: str) {
+    let text = answer.trim().clone()
+    if text.is_empty() { return }
+    let .Some((net, session)) = app.open_session() else { return }
+    if !session_has_online_device(net, session) { return }
+    let network = net.id.clone()
+    let author = net.person_id.clone()
+    let message = core.domain.MessageId.new(app.fresh_id("m"))
+    app.submit(network, session.id, message, text, [said(message, session.id, author, text)])
+}
+
+priv fn App.stop_session(mut app: App) {
+    let .Some((net, session)) = app.open_session() else { return }
+    if session.status != .Working { return }
+    app.effects.push(.StopSession { network: net.id.clone(), session: session.id.clone() })
+}
+
+priv fn App.retry_session(mut app: App) {
+    let .Some((net, session)) = app.open_session() else { return }
+    if !session_has_online_device(net, session) { return }
+    let messages = net.messages_of(session.id)
+    let prompt = ""
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        if messages[i].role == "user" {
+            prompt = message_plain_text(messages[i]).trim().clone()
+            if !prompt.is_empty() { break }
+        }
+    }
+    if prompt.is_empty() { return }
+    let network = net.id.clone()
+    let author = net.person_id.clone()
+    let message = core.domain.MessageId.new(app.fresh_id("m"))
+    app.submit(network, session.id, message, prompt, [said(message, session.id, author, prompt)])
+}
+
+priv fn App.toggle_steps(mut app: App, key: str) {
+    if app.expanded_steps.contains(key) {
+        app.expanded_steps.retain { one => one != key }
+    } else {
+        app.expanded_steps.push(key.clone())
+    }
+}
+
+priv fn App.open_thing(mut app: App, thing_id: core.domain.ThingId) {
+    let .Some((net, session)) = app.open_session() else { return }
+    let workspace = match net.snapshot().things.get_view(thing_id) {
+        .Some(thing) => thing.workspace_id.clone(),
+        .None => session.workspace_id.clone(),
+    }
+    let network = net.id.clone()
+    app.update(.Show(.Workspace { network, id: workspace }))
+}
+
+priv fn message_plain_text(message: core.domain.Message) -> str {
+    if !message.content.is_empty() { return message.content.clone() }
+    for part in message.parts {
+        if part is .Text { text } && !text.is_empty() { return text.clone() }
+    }
+    ""
 }
 
 /// Runs the commands that bring `text` to a session. The draft stays while the server can't be reached.

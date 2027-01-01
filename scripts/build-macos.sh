@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Builds the One App for macOS (arm64 by default) and packages a minimal .app bundle with fonts.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+BLOOD="${BLOOD:-blood}"
+RUST_TARGET="${RUST_TARGET:-aarch64-apple-darwin}"
+OUT_DIR="${OUT_DIR:-$root/dist/macos/the One App.app}"
+
+./core/native/build.sh --target "$RUST_TARGET"
+mkdir -p "$OUT_DIR/Contents/MacOS" "$OUT_DIR/Contents/Resources/fonts"
+"$BLOOD" build app/desktop --release -o "$OUT_DIR/Contents/MacOS/the-one-app"
+cp app/fonts/*.ttf "$OUT_DIR/Contents/Resources/fonts/"
+
+cat > "$OUT_DIR/Contents/Info.plist" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>the One App</string>
+    <key>CFBundleExecutable</key>
+    <string>the-one-app</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.theone.macos</string>
+    <key>CFBundleName</key>
+    <string>the One App</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
+echo "$OUT_DIR"
