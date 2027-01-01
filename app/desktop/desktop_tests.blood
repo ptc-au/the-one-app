@@ -516,3 +516,36 @@ test "P1-5: disk-full sql.Error.Internal on a valid SQLite DB never renames netw
         assert saw_page_backup
     }
 }
+
+test "Wave 6: healthy WAL database with uncheckpointed -wal sidecar is never flagged corrupt" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-wal-safe-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let db = "$dir/networks.db"
+        provide { sql.sqlite.Open(db, .{}) } {
+            let _ = sql"PRAGMA journal_mode=WAL".exec()?
+            let _ = sql"PRAGMA wal_autocheckpoint=0".exec()?
+            core.client.migrate_cache()?
+            core.client.save_theme(.Light)?
+            // Write enough rows to force uncheckpointed WAL pages.
+            sql.tx_write { mut tx =>
+                for i in 0..200 {
+                    let k = "k-$i"
+                    let v = "val-".repeat(20)
+                    let _ = tx.exec(sql"INSERT OR REPLACE INTO prefs (key, value) VALUES (${k}, ${v})")?
+                }
+            }?
+            // Keep WAL active while simulating a killed/uncheckpointed DB check.
+            ensure_healthy_cache_db(db)
+            assert classify_sql_error_as_corrupt(.Internal, db).is_none()
+        }
+        assert std.sys.Fs.exists(db)?
+        for e in std.sys.Fs.list(dir)? {
+            assert !e.name.starts_with("networks.db.corrupt.")
+        }
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert core.client.load_theme()? == .Some(.Light)
+        }
+    }
+}

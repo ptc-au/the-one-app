@@ -84,6 +84,26 @@ pub fn is_sqlite_corruption_error(msg: str) -> bool {
         || lower.contains("sqlite_notadb")
 }
 
+priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(db_path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if raw.len() == 0u64 { return false }
+    let magic = std.bytes.of_str("SQLite format 3\u{0000}")
+    if raw.len() < magic.len() { return true }
+    for i in 0..magic.len() {
+        if raw[i] != magic[i] { return true }
+    }
+    false
+}
+
+priv fn has_wal_sidecar(db_path: str) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("$db_path-wal") catch {
+        std.sys.IoError { .. } => return false,
+    }
+    raw.len() > 0u64
+}
+
 priv fn run_memory_integrity_check(move raw: Vec<u8>) -> Option<str> needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.OpenBytes(move raw, .{}) } {
         let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
@@ -94,25 +114,40 @@ priv fn run_memory_integrity_check(move raw: Vec<u8>) -> Option<str> needs { std
     }
 }
 
-/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`).
-/// Because this performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `.None` (never corrupt),
+priv fn run_disk_integrity_check(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        if rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok" {
+            return .Some("sqlite integrity_check malformed: ${r.integrity_check}")
+        }
+        .None
+    }
+}
+
+/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`) when no `-wal` sidecar exists.
+/// When a `-wal` sidecar exists, uses normal `sql.sqlite.Open` so SQLite replays the WAL before checking integrity.
+/// Because the no-WAL path performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `.None` (never corrupt),
 /// while bad headers, truncated files, and damaged mid-file pages reliably return `.Some(reason)`.
 priv fn check_bytes_corruption(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if has_invalid_sqlite_header(db_path) { return .Some("file is not a database") }
+    if has_wal_sidecar(db_path) {
+        return run_disk_integrity_check(db_path) catch {
+            e => {
+                let msg = "$e"
+                if is_sqlite_corruption_error(msg) { .Some(msg) } else { .None }
+            },
+        }
+    }
     let raw = std.sys.Fs.read(db_path) catch {
         std.sys.IoError { .. } => return .None,
     }
     if raw.len() == 0u64 { return .None }
-    let magic = std.bytes.of_str("SQLite format 3\u{0000}")
-    if raw.len() < magic.len() { return .Some("file is not a database") }
-    for i in 0..magic.len() {
-        if raw[i] != magic[i] { return .Some("file is not a database") }
-    }
     run_memory_integrity_check(move raw) catch {
         e => .Some("sqlite integrity_check failed in memory: $e"),
     }
 }
 
-/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when in-RAM verification confirms
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when WAL-aware / in-RAM verification confirms
 /// header/page corruption or the error text explicitly reports corruption.
 /// Never treats disk-full / lock / I/O errors on a healthy SQLite file as corruption.
 pub fn classify_sql_error_as_corrupt(err: sql.Error, db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -127,17 +162,21 @@ pub fn classify_sql_error_as_corrupt(err: sql.Error, db_path: str) -> Option<str
 }
 
 /// Checks if `db_path` opens and migrates cleanly; ONLY on genuine SQLite corruption renames it
-/// to `networks.db.corrupt.<ts>` so startup rebuilds a clean cache. Never touches the DB or WAL on lock/busy/disk-full/IO errors.
+/// (along with any WAL/SHM/journal sidecars) to `networks.db.corrupt.<ts>` so startup rebuilds a clean cache.
+/// Never touches the DB or WAL on lock/busy/disk-full/IO errors or healthy half-checkpointed WAL databases.
 pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let present = std.sys.Fs.exists(db_path) catch {
         std.sys.IoError { .. } => false,
     }
     if !present { return }
-    let corrupt_why: Option<str> = if check_bytes_corruption(db_path) is .Some(why) {
-        .Some(why)
+    let corrupt_why: Option<str> = if has_invalid_sqlite_header(db_path) {
+        .Some("file is not a database")
     } else {
         let found: Option<str> = .None
         probe_cache_db(db_path) catch {
+            BadStart { why } => {
+                if is_sqlite_corruption_error(why) { found = .Some(why) }
+            },
             core.client.CacheError.Sql(e) => {
                 found = classify_sql_error_as_corrupt(e, db_path)
             },
@@ -159,26 +198,30 @@ pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, 
         std.sys.Fs.rename(db_path, backup) catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move corrupt cache: ${kind.message()}"),
         }
-        remove_if_exists("$db_path-wal")
-        remove_if_exists("$db_path-shm")
-        remove_if_exists("$db_path-journal")
+        move_sidecar_if_exists("$db_path-wal", "$backup-wal")
+        move_sidecar_if_exists("$db_path-shm", "$backup-shm")
+        move_sidecar_if_exists("$db_path-journal", "$backup-journal")
         std.sys.Stdio.eprintln("one: moved corrupt cache $db_path ($why) to $backup and rebuilt a clean cache")
     }
 }
 
-priv fn remove_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let present = std.sys.Fs.exists(path) catch {
+priv fn move_sidecar_if_exists(src: str, dst: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let present = std.sys.Fs.exists(src) catch {
         std.sys.IoError { .. } => false,
     }
     if present {
-        std.sys.Fs.remove(path) catch {
-            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't remove $path: ${kind.message()}"),
+        std.sys.Fs.rename(src, dst) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move $src: ${kind.message()}"),
         }
     }
 }
 
-priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, core.client.CacheError } {
+priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { BadStart, sql.Error, core.client.CacheError } {
     provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        if rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok" {
+            fail BadStart { why: "sqlite integrity_check malformed: ${r.integrity_check}" }
+        }
         core.client.migrate_cache()?
         let _ = core.client.load_networks()?
     }

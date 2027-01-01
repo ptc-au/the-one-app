@@ -60,17 +60,7 @@ pub fn is_sqlite_corruption_error(msg: str) -> bool {
         || lower.contains("sqlite_notadb")
 }
 
-priv fn run_memory_integrity_check(move raw: Vec<u8>) -> bool needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
-    provide { sql.sqlite.OpenBytes(move raw, .{}) } {
-        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
-        rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok"
-    }
-}
-
-/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`).
-/// Because this performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `false` (never corrupt),
-/// while bad headers, truncated files, and damaged mid-file pages reliably return `true`.
-priv fn bytes_report_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
     let raw = std.sys.Fs.read(db_path) catch {
         std.sys.IoError { .. } => return false,
     }
@@ -80,6 +70,45 @@ priv fn bytes_report_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sy
     for i in 0..magic.len() {
         if raw[i] != magic[i] { return true }
     }
+    false
+}
+
+priv fn has_wal_sidecar(db_path: str) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("$db_path-wal") catch {
+        std.sys.IoError { .. } => return false,
+    }
+    raw.len() > 0u64
+}
+
+priv fn run_memory_integrity_check(move raw: Vec<u8>) -> bool needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.OpenBytes(move raw, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok"
+    }
+}
+
+priv fn run_disk_integrity_check(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        rows.get_view(0) is .Some(r) && r.integrity_check.lower() != "ok"
+    }
+}
+
+/// Checks the on-disk SQLite file strictly in RAM (`sql.sqlite.OpenBytes` + `PRAGMA integrity_check`) when no `-wal` sidecar exists.
+/// When a `-wal` sidecar exists, uses normal `sql.sqlite.Open` so SQLite replays the WAL before checking integrity.
+/// Because the no-WAL path performs zero disk writes, a full disk (`ENOSPC`) on a healthy DB returns `false` (never corrupt),
+/// while bad headers, truncated files, and damaged mid-file pages reliably return `true`.
+priv fn bytes_report_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if has_invalid_sqlite_header(db_path) { return true }
+    if has_wal_sidecar(db_path) {
+        return run_disk_integrity_check(db_path) catch {
+            e => is_sqlite_corruption_error("$e"),
+        }
+    }
+    let raw = std.sys.Fs.read(db_path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if raw.len() == 0u64 { return false }
     let err = run_memory_integrity_check(move raw) catch {
         sql.Error.Internal | sql.Error.Decode | sql.Error.Syntax { .. } | sql.Error.Constraint | sql.Error.Usage
         | sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. }
@@ -88,7 +117,7 @@ priv fn bytes_report_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sy
     err
 }
 
-/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when in-RAM verification confirms
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when WAL-aware / in-RAM verification confirms
 /// header/page corruption or the error text explicitly reports corruption.
 /// Never treats disk-full / lock / I/O errors on a healthy SQLite file as corruption.
 pub fn is_sql_error_corrupt(err: sql.Error, db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -137,9 +166,9 @@ priv fn run_desk(move desk: Desk)
                     std.sys.Fs.rename(db_path, backup) catch {
                         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move corrupt cache: ${kind.message()}"),
                     }
-                    remove_sidecar("$db_path-wal")
-                    remove_sidecar("$db_path-shm")
-                    remove_sidecar("$db_path-journal")
+                    move_sidecar("$db_path-wal", "$backup-wal")
+                    move_sidecar("$db_path-shm", "$backup-shm")
+                    move_sidecar("$db_path-journal", "$backup-journal")
                     broken = .None
                     keep_on_disk(desk) catch {
                         std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
@@ -162,13 +191,13 @@ priv fn run_desk(move desk: Desk)
     close_desk(move desk)
 }
 
-priv fn remove_sidecar(path: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let exists = std.sys.Fs.exists(path) catch {
+priv fn move_sidecar(src: str, dst: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let exists = std.sys.Fs.exists(src) catch {
         std.sys.IoError { .. } => false,
     }
     if exists {
-        std.sys.Fs.remove(path) catch {
-            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't remove $path: ${kind.message()}"),
+        std.sys.Fs.rename(src, dst) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move $src: ${kind.message()}"),
         }
     }
 }

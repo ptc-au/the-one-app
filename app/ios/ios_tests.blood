@@ -351,5 +351,15 @@ test "P1-5: iOS cache classifier never treats sql.Error.Internal on a valid SQLi
         let page_bad = "$dir/page-bad.db"
         std.sys.Fs.write(page_bad, damaged)?
         assert is_sql_error_corrupt(.Internal, page_bad)
+
+        // Healthy WAL database with uncheckpointed -wal sidecar is NOT classified as corrupt.
+        let wal_db = "$dir/wal.db"
+        provide { sql.sqlite.Open(wal_db, .{}) } {
+            let _ = sql"PRAGMA journal_mode=WAL".exec()?
+            let _ = sql"PRAGMA wal_autocheckpoint=0".exec()?
+            core.client.migrate_cache()?
+            core.client.save_theme(.Light)?
+            assert !is_sql_error_corrupt(.Internal, wal_db)
+        }
     }
 }
