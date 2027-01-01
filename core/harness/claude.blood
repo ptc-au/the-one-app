@@ -1,0 +1,482 @@
+namespace core.harness
+
+@derive(std.Json)
+priv struct ClaudeMcpServerEntry {
+    @std.Json(rename: "type")
+    kind: str,
+    url: str,
+    @std.Json(omit_empty)
+    headers: Option<Map<str, str>> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ClaudeMcpConfigFile {
+    mcp_servers: Map<str, ClaudeMcpServerEntry>,
+}
+
+priv fn json_field(val: std.json.Value, key: str) -> Option<std.json.Value> {
+    if val is std.json.Value.Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return .Some(values[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn json_str(val: std.json.Value, key: str) -> Option<str> {
+    if json_field(val, key) is .Some(std.json.Value.Str { value }) {
+        return .Some(value.clone())
+    }
+    .None
+}
+
+priv fn json_bool(val: std.json.Value, key: str) -> Option<bool> {
+    if json_field(val, key) is .Some(std.json.Value.Bool { value }) {
+        return .Some(value)
+    }
+    .None
+}
+
+/// Encodes a Claude CLI `--mcp-config` JSON document for the One App HTTP MCP endpoint.
+pub fn encode_claude_mcp_config(
+    mcp_url: str,
+    session_id: Option<str> = .None,
+    actor_id: Option<str> = .None,
+) -> str {
+    let hdrs: Map<str, str> = Map.new()
+    if session_id is .Some(sid) && sid.len() > 0 {
+        hdrs.insert("X-Session-Id", sid.clone())
+    }
+    if actor_id is .Some(aid) && aid.len() > 0 {
+        hdrs.insert("X-Actor-Id", aid.clone())
+    }
+    let headers_opt: Option<Map<str, str>> = if hdrs.len() > 0 { .Some(move hdrs) } else { .None }
+    let servers: Map<str, ClaudeMcpServerEntry> = Map.new()
+    servers.insert("the-one-app", ClaudeMcpServerEntry {
+        kind: "http",
+        url: mcp_url.clone(),
+        headers: move headers_opt,
+    })
+    std.json.encode(ClaudeMcpConfigFile { mcp_servers: move servers })
+}
+
+priv fn write_claude_mcp_config(config: AcpSessionConfig) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
+    let .Some(url) = config.mcp_url else { return .None }
+    if url.len() == 0 { return .None }
+    let tmp_dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let base = if tmp_dir.len() > 0 { tmp_dir } else { "/tmp" }
+    let (pid, seq) = std.sys.Fs.temp_seed("one-claude-mcp")
+    let path = "$base/one-claude-mcp-$pid-$seq.json"
+    let body = encode_claude_mcp_config(url, config.session_id, config.actor_id)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(body).view_of()) catch {
+        e => fail HarnessError.Process("write claude mcp config $path: $e"),
+    }
+    .Some(move path)
+}
+
+priv fn build_claude_args(
+    driver: DriverSpec,
+    config: AcpSessionConfig,
+    prompt: str,
+    mcp_config_path: Option<str>,
+) -> Vec<str> {
+    let args: Vec<str> = []
+    for a in driver.args {
+        args.push(a.clone())
+    }
+    args.push("-p")
+    args.push("--output-format")
+    args.push("stream-json")
+    args.push("--verbose")
+    args.push("--include-partial-messages")
+    if config.model is .Some(m) && m.len() > 0 {
+        args.push("--model")
+        args.push(m.clone())
+    }
+    if config.resume_session_id is .Some(sid) && sid.len() > 0 {
+        args.push("--resume")
+        args.push(sid.clone())
+    }
+    if mcp_config_path is .Some(p) {
+        args.push("--mcp-config")
+        args.push(p.clone())
+    }
+    args.push("--")
+    args.push(prompt.clone())
+    args
+}
+
+@derive(Eq, Show)
+pub enum ClaudeFrame {
+    TextDelta { text: str },
+    MessageStart,
+    AssistantText { text: str },
+    ToolCallUpdate { delta: ToolCallDelta },
+    StopReason { reason: str },
+    TurnResult { is_error: bool, stop_reason: Option<str>, error_message: Option<str> },
+    Ignored,
+}
+
+/// Decodes one JSONL line from `claude -p --output-format stream-json --verbose --include-partial-messages`
+/// into zero or more structured `ClaudeFrame`s.
+pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 {
+        fail HarnessError.MalformedFrame("empty claude stream-json line")
+    }
+    let val = std.json.Value.parse(trimmed) catch {
+        e => fail HarnessError.MalformedFrame("invalid claude stream-json frame: $e"),
+    }
+    let .Some(kind) = json_str(val, "type") else {
+        return [ClaudeFrame.Ignored]
+    }
+    if kind == "stream_event" {
+        let .Some(ev) = json_field(val, "event") else { return [ClaudeFrame.Ignored] }
+        let .Some(ev_type) = json_str(ev, "type") else { return [ClaudeFrame.Ignored] }
+        if ev_type == "message_start" {
+            return [ClaudeFrame.MessageStart]
+        }
+        if ev_type == "content_block_delta" {
+            if json_field(ev, "delta") is .Some(delta) {
+                if json_str(delta, "type") == .Some("text_delta") {
+                    if json_str(delta, "text") is .Some(text) && text.len() > 0 {
+                        return [ClaudeFrame.TextDelta { text }]
+                    }
+                }
+            }
+            return [ClaudeFrame.Ignored]
+        }
+        if ev_type == "message_delta" {
+            if json_field(ev, "delta") is .Some(delta) {
+                if json_str(delta, "stop_reason") is .Some(sr) && sr.len() > 0 {
+                    return [ClaudeFrame.StopReason { reason: sr }]
+                }
+            }
+            return [ClaudeFrame.Ignored]
+        }
+        return [ClaudeFrame.Ignored]
+    }
+    if kind == "assistant" {
+        let out: Vec<ClaudeFrame> = []
+        if json_field(val, "message") is .Some(msg) {
+            if json_field(msg, "content") is .Some(std.json.Value.List { items }) {
+                for i in 0..items.len() {
+                    let block = items[i]
+                    let .Some(btype) = json_str(block, "type") else { continue }
+                    if btype == "text" {
+                        if json_str(block, "text") is .Some(text) && text.len() > 0 {
+                            out.push(ClaudeFrame.AssistantText { text })
+                        }
+                    } else if btype == "tool_use" {
+                        let call_id = json_str(block, "id") ?? ""
+                        let name = json_str(block, "name")
+                        let summary = name.clone()
+                        let payload_json: Option<str> = match json_field(block, "input") {
+                            .Some(std.json.Value.Null) | .None => .None,
+                            .Some(inp) => .Some(std.json.encode(inp)),
+                        }
+                        out.push(ClaudeFrame.ToolCallUpdate {
+                            delta: ToolCallDelta {
+                                call_id,
+                                name,
+                                status: .Some("in_progress"),
+                                summary,
+                                payload_json,
+                            },
+                        })
+                    }
+                }
+            }
+        }
+        return out
+    }
+    if kind == "user" {
+        let out: Vec<ClaudeFrame> = []
+        if json_field(val, "message") is .Some(msg) {
+            if json_field(msg, "content") is .Some(std.json.Value.List { items }) {
+                for i in 0..items.len() {
+                    let block = items[i]
+                    let .Some(btype) = json_str(block, "type") else { continue }
+                    if btype == "tool_result" {
+                        let call_id = json_str(block, "tool_use_id") ?? ""
+                        let is_err = json_bool(block, "is_error") ?? false
+                        let status = if is_err { "failed" } else { "completed" }
+                        let payload_json: Option<str> = match json_field(block, "content") {
+                            .Some(std.json.Value.Null) | .None => .None,
+                            .Some(content) => .Some(std.json.encode(content)),
+                        }
+                        out.push(ClaudeFrame.ToolCallUpdate {
+                            delta: ToolCallDelta {
+                                call_id,
+                                name: .None,
+                                status: .Some(status),
+                                summary: .None,
+                                payload_json,
+                            },
+                        })
+                    }
+                }
+            }
+        }
+        return out
+    }
+    if kind == "result" {
+        let is_err = json_bool(val, "is_error") ?? false
+        let subtype = json_str(val, "subtype") ?? ""
+        let stop_reason = json_str(val, "stop_reason")
+        let failed = is_err || subtype.starts_with("error")
+        let error_message: Option<str> = if failed {
+            match json_str(val, "result") {
+                .Some(msg) => if msg.len() > 0 { .Some(msg) } else if subtype.len() > 0 { .Some(subtype.clone()) } else { .Some("Claude turn failed") },
+                .None => if subtype.len() > 0 { .Some(subtype.clone()) } else { .Some("Claude turn failed") },
+            }
+        } else {
+            .None
+        }
+        let resolved_stop: Option<str> = match stop_reason {
+            .Some(sr) => if sr.len() > 0 { .Some(sr) } else if !failed && subtype == "success" { .Some("end_turn") } else { .None },
+            .None => if !failed && subtype == "success" { .Some("end_turn") } else { .None },
+        }
+        return [ClaudeFrame.TurnResult {
+            is_error: failed,
+            stop_reason: resolved_stop,
+            error_message,
+        }]
+    }
+    [ClaudeFrame.Ignored]
+}
+
+priv fn poll_cli_line(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+    mut cancel: CancelState,
+    should_cancel: || -> bool,
+) -> PollLine fails { HarnessError } {
+    while true {
+        if !cancel.sent && should_cancel() {
+            cancel.sent = true
+            cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+        }
+        if cancel.sent && std.perf.now_ns() >= cancel.deadline_ns {
+            cancel.grace_expired = true
+            return PollLine.CancelGraceExpired
+        }
+        if pop_pending_line(mut pending)? is .Some(line) {
+            return PollLine.Line { text: move line }
+        }
+        let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
+            e => {
+                if e.kind == std.sys.IoKind.TimedOut {
+                    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
+                    continue
+                }
+                fail HarnessError.Process("read stdout: $e")
+            },
+        }
+        if n == 0u64 {
+            if pending.len() == 0u64 {
+                return PollLine.Eof
+            }
+            let tail = std.bytes.to_str(pending.view_of()) catch {
+                _ => fail HarnessError.MalformedFrame("non-UTF-8 CLI tail"),
+            }
+            pending.clear()
+            return PollLine.Line { text: move tail }
+        }
+    }
+    PollLine.Eof
+}
+
+priv fn wait_cli_exit(
+    move child: std.sys.IoChild,
+    mut stderr_buf: std.bytes.Bytes,
+    cancel: CancelState,
+    shutdown_timeout_ns: u64,
+) -> Option<i32> needs { std.sys.Process } {
+    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
+    if cancel.grace_expired {
+        child.abort()
+        return .None
+    }
+    let exit_opt = child.wait_within(shutdown_timeout_ns) catch {
+        std.sys.IoError { .. } => .None,
+    }
+    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
+    match exit_opt {
+        .Some(ex) => {
+            let code = exit_to_code(ex)
+            let _ = child.close_exit() catch {
+                std.sys.IoError { .. } => ex,
+            }
+            .Some(code)
+        },
+        .None => {
+            child.abort()
+            .None
+        },
+    }
+}
+
+/// Runs native `claude` CLI in `-p --output-format stream-json --verbose --include-partial-messages` mode.
+pub fn run_claude_stream_json(
+    driver: DriverSpec,
+    config: AcpSessionConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    should_cancel: || -> bool,
+) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let mcp_path = write_claude_mcp_config(config)?
+    let mcp_cleanup = mcp_path.clone() ?? ""
+    defer {
+        if mcp_cleanup.len() > 0 {
+            remove_file_quiet(mcp_cleanup)
+        }
+    }
+
+    let cmd = std.sys.command(driver.command)
+    for a in build_claude_args(driver, config, prompt, mcp_path) {
+        std.sys.arg(mut cmd, a)
+    }
+    if config.cwd.len() > 0 {
+        std.sys.in_dir(mut cmd, config.cwd)
+    }
+    cmd.env = .Some(session_env(config))
+
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn ${driver.command}: $e"),
+    }
+    child.close_stdin()
+
+    let events: Vec<HarnessEvent> = []
+    let tool_calls: Map<str, ToolCallState> = Map.new()
+    let pending = std.bytes.Bytes.new()
+    let stderr_buf = std.bytes.Bytes.new()
+    let stop_reason: Option<str> = .None
+    let turn_error: Option<str> = .None
+    let saw_result = false
+    let saw_stream_text_delta = false
+    let cancel = CancelState {
+        sent: false,
+        grace_expired: false,
+        deadline_ns: 0u64,
+        grace_ns: config.cancel_grace_ns,
+    }
+
+    let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
+    if !keep_going || should_cancel() {
+        cancel.sent = true
+        cancel.grace_expired = true
+    } else {
+        let stream_res = try {
+            while true {
+                let line = match poll_cli_line(mut child, mut pending, mut stderr_buf, mut cancel, should_cancel)? {
+                    PollLine.Line { text } => move text,
+                    PollLine.Eof | PollLine.CancelGraceExpired => break,
+                }
+                if line.trim().len() == 0 { continue }
+                let frames = decode_claude_line(line) catch {
+                    HarnessError.MalformedFrame(_) => continue,
+                    e => fail e,
+                }
+                let saw_assistant = false
+                for frame in frames {
+                    match frame {
+                        ClaudeFrame.MessageStart => {
+                            saw_stream_text_delta = false
+                        },
+                        ClaudeFrame.TextDelta { text } => {
+                            saw_stream_text_delta = true
+                            if !emit_event(HarnessEvent.TextDelta { text: text.clone() }, mut events, on_event) && !cancel.sent {
+                                cancel.sent = true
+                                cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+                            }
+                        },
+                        ClaudeFrame.AssistantText { text } => {
+                            saw_assistant = true
+                            if !saw_stream_text_delta {
+                                if !emit_event(HarnessEvent.TextDelta { text: text.clone() }, mut events, on_event) && !cancel.sent {
+                                    cancel.sent = true
+                                    cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+                                }
+                            }
+                        },
+                        ClaudeFrame.ToolCallUpdate { delta } => {
+                            let part = merge_tool_call(mut tool_calls, delta.clone())
+                            if !emit_event(HarnessEvent.Part { part: move part }, mut events, on_event) && !cancel.sent {
+                                cancel.sent = true
+                                cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+                            }
+                        },
+                        ClaudeFrame.StopReason { reason } => {
+                            stop_reason = .Some(reason.clone())
+                        },
+                        ClaudeFrame.TurnResult { is_error, stop_reason: sr, error_message } => {
+                            saw_result = true
+                            if sr is .Some(r) {
+                                stop_reason = .Some(r.clone())
+                            }
+                            if is_error {
+                                let err_str = match error_message {
+                                    .Some(m) => m.clone(),
+                                    .None => "Claude turn failed",
+                                }
+                                turn_error = .Some(move err_str)
+                            }
+                        },
+                        ClaudeFrame.Ignored => {},
+                    }
+                }
+                if saw_assistant {
+                    saw_stream_text_delta = false
+                }
+            }
+        }
+        if stream_res is .Err(e) {
+            turn_error = .Some("$e")
+        }
+    }
+
+    let exit_code = wait_cli_exit(move child, mut stderr_buf, cancel, config.shutdown_timeout_ns)
+    let stderr_str = stderr_buf.into_str_lossy()
+
+    if turn_error is .Some(reason) {
+        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
+    } else if cancel.grace_expired {
+        let _ = emit_event(
+            HarnessEvent.TurnCancelled { reason: "cancelled (killed after grace period)" },
+            mut events,
+            on_event,
+        )
+    } else if cancel.sent {
+        let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
+    } else if exit_code is .Some(code) && code != 0i32 {
+        let _ = emit_event(
+            HarnessEvent.TurnFailed { reason: "Claude CLI exited with code $code" },
+            mut events,
+            on_event,
+        )
+    } else if exit_code.is_none() {
+        let _ = emit_event(
+            HarnessEvent.TurnFailed { reason: "Claude CLI timed out on shutdown and was killed" },
+            mut events,
+            on_event,
+        )
+    } else if !saw_result {
+        let _ = emit_event(
+            HarnessEvent.TurnFailed { reason: "Claude CLI exited before emitting a result frame" },
+            mut events,
+            on_event,
+        )
+    } else {
+        let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
+    }
+
+    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str }
+}

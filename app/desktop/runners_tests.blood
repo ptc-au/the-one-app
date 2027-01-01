@@ -3,25 +3,17 @@ namespace app.desktop
 priv const WAIT_MS: u64 = 10_000
 priv const TOKEN: str = "token"
 
-/// Answers every prompt, and says which folder it works in.
+/// Answers every prompt using Claude's stream-json protocol, and says which folder it works in.
 priv const AGENT: str = """
 import json, os, sys
 
-def send(**msg):
-    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
-
-for line in sys.stdin:
-    msg = json.loads(line)
-    method, mid = msg.get("method"), msg.get("id")
-    if method == "initialize":
-        send(id=mid, result={"protocolVersion": 1, "agentCapabilities": {}})
-    elif method == "session/new":
-        send(id=mid, result={"sessionId": "ses"})
-    elif method == "session/prompt":
-        text = msg["params"]["prompt"][0]["text"]
-        send(method="session/update", params={"sessionId": "ses", "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text + " from " + os.path.basename(os.getcwd())}}})
-        send(id=mid, result={"stopReason": "end_turn"})
+prompt = sys.argv[-1]
+reply = prompt + " from " + os.path.basename(os.getcwd())
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "ses-mock"}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_1", "role": "assistant", "content": []}}}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply}}}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": reply}]}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": reply}), flush=True)
 """
 
 @derive(Eq, Show)
@@ -67,7 +59,7 @@ priv fn run_server(started: std.sync.Channel<Started>)
 priv fn furnish(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFailed, std.sys.IoError } {
     std.sys.Fs.make_dir_all("$dir/home/.local/bin")?
     std.sys.Fs.make_dir_all("$dir/work")?
-    let agent = "$dir/home/.local/bin/claude-code-acp"
+    let agent = "$dir/home/.local/bin/claude"
     std.sys.Fs.write_atomic(agent, std.bytes.of_str("#!/usr/bin/env python3\n$AGENT").view_of())?
     let chmod = std.sys.command("chmod")
     std.sys.arg(mut chmod, "+x")

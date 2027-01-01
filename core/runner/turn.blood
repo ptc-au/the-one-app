@@ -48,7 +48,7 @@ priv fn run_turn(
         model: turn.model.clone(),
         extra_env: [],
     }
-    let result = try core.harness.run_acp_prompt_stream(
+    let result = try core.harness.run_prompt_stream(
         driver,
         session,
         turn.text,

@@ -6,9 +6,9 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
         DriverSpec {
             id: "claude-code",
             name: "Claude Code",
-            command: "claude-code-acp",
+            command: "claude",
             args: [],
-            protocol: ProtocolKind.AcpStdio,
+            protocol: ProtocolKind.ClaudeStreamJson,
             capabilities: HarnessCapabilities {
                 fork: true,
                 rollback: true,
@@ -20,9 +20,9 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
         DriverSpec {
             id: "codex",
             name: "Codex",
-            command: "codex-acp",
+            command: "codex",
             args: [],
-            protocol: ProtocolKind.AcpStdio,
+            protocol: ProtocolKind.CodexJson,
             capabilities: HarnessCapabilities {
                 fork: true,
                 rollback: true,

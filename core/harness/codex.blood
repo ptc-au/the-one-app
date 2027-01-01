@@ -1,0 +1,262 @@
+namespace core.harness
+
+priv fn json_nonzero_number(val: std.json.Value, key: str) -> bool {
+    if json_field(val, key) is .Some(v) {
+        if v is std.json.Value.Number { .. } {
+            let raw = std.json.encode(v)
+            return raw != "0" && raw != "0.0"
+        }
+    }
+    false
+}
+
+priv fn build_codex_args(
+    driver: DriverSpec,
+    config: AcpSessionConfig,
+    prompt: str,
+) -> Vec<str> {
+    let args: Vec<str> = []
+    for a in driver.args {
+        args.push(a.clone())
+    }
+    args.push("exec")
+    if config.resume_session_id is .Some(sid) && sid.len() > 0 {
+        args.push("resume")
+        args.push("--json")
+        args.push("--skip-git-repo-check")
+        if config.model is .Some(m) && m.len() > 0 {
+            args.push("-m")
+            args.push(m.clone())
+        }
+        args.push(sid.clone())
+        args.push(prompt.clone())
+    } else {
+        args.push("--json")
+        args.push("--skip-git-repo-check")
+        args.push("--ephemeral")
+        if config.cwd.len() > 0 {
+            args.push("-C")
+            args.push(config.cwd.clone())
+        }
+        if config.model is .Some(m) && m.len() > 0 {
+            args.push("-m")
+            args.push(m.clone())
+        }
+        args.push("--")
+        args.push(prompt.clone())
+    }
+    args
+}
+
+@derive(Eq, Show)
+pub enum CodexFrame {
+    AgentMessage { text: str },
+    ToolCallUpdate { delta: ToolCallDelta },
+    TurnCompleted,
+    TurnFailed { message: str },
+    StreamError { message: str },
+    Ignored,
+}
+
+/// Decodes one JSONL line from `codex exec --json`.
+pub fn decode_codex_line(line: str) -> CodexFrame fails { HarnessError } {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 {
+        fail HarnessError.MalformedFrame("empty codex json line")
+    }
+    let val = std.json.Value.parse(trimmed) catch {
+        e => fail HarnessError.MalformedFrame("invalid codex json frame: $e"),
+    }
+    let .Some(kind) = json_str(val, "type") else {
+        return CodexFrame.Ignored
+    }
+    if kind == "item.started" || kind == "item.updated" || kind == "item.completed" {
+        let .Some(item) = json_field(val, "item") else { return CodexFrame.Ignored }
+        let .Some(item_type) = json_str(item, "type") else { return CodexFrame.Ignored }
+        if item_type == "agent_message" {
+            if kind == "item.completed" {
+                if json_str(item, "text") is .Some(text) && text.len() > 0 {
+                    return CodexFrame.AgentMessage { text }
+                }
+            }
+            return CodexFrame.Ignored
+        }
+        if item_type == "command_execution"
+            || item_type == "tool_call"
+            || item_type == "mcp_tool_call"
+            || item_type == "file_change"
+            || item_type == "web_search"
+        {
+            let call_id = json_str(item, "id") ?? ""
+            let name = json_str(item, "tool") ?? item_type.clone()
+            let summary: Option<str> = match json_str(item, "command") {
+                .Some(c) => .Some(move c),
+                .None => match json_str(item, "query") {
+                    .Some(q) => .Some(move q),
+                    .None => .Some(name.clone()),
+                },
+            }
+            let status = match json_str(item, "status") {
+                .Some(s) => s,
+                .None => if kind == "item.completed" {
+                    if json_nonzero_number(item, "exit_code") {
+                        "failed"
+                    } else {
+                        "completed"
+                    }
+                } else {
+                    "in_progress"
+                },
+            }
+            return CodexFrame.ToolCallUpdate {
+                delta: ToolCallDelta {
+                    call_id,
+                    name: .Some(move name),
+                    status: .Some(move status),
+                    summary,
+                    payload_json: .Some(std.json.encode(item)),
+                },
+            }
+        }
+        return CodexFrame.Ignored
+    }
+    if kind == "turn.completed" {
+        return CodexFrame.TurnCompleted
+    }
+    if kind == "turn.failed" {
+        let msg = match json_field(val, "error") {
+            .Some(err_obj) => json_str(err_obj, "message") ?? json_str(val, "message") ?? "Codex turn failed",
+            .None => json_str(val, "message") ?? "Codex turn failed",
+        }
+        return CodexFrame.TurnFailed { message: move msg }
+    }
+    if kind == "error" {
+        let msg = json_str(val, "message") ?? "Codex stream error"
+        return CodexFrame.StreamError { message: move msg }
+    }
+    CodexFrame.Ignored
+}
+
+/// Runs native `codex exec --json` and streams `HarnessEvent`s live.
+pub fn run_codex_json(
+    driver: DriverSpec,
+    config: AcpSessionConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    should_cancel: || -> bool,
+) -> AcpTurnResult needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let cmd = std.sys.command(driver.command)
+    for a in build_codex_args(driver, config, prompt) {
+        std.sys.arg(mut cmd, a)
+    }
+    if config.cwd.len() > 0 {
+        std.sys.in_dir(mut cmd, config.cwd)
+    }
+    cmd.env = .Some(session_env(config))
+
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn ${driver.command}: $e"),
+    }
+    child.close_stdin()
+
+    let events: Vec<HarnessEvent> = []
+    let tool_calls: Map<str, ToolCallState> = Map.new()
+    let pending = std.bytes.Bytes.new()
+    let stderr_buf = std.bytes.Bytes.new()
+    let stop_reason: Option<str> = .None
+    let turn_error: Option<str> = .None
+    let last_error: Option<str> = .None
+    let saw_completed = false
+    let emitted_text = false
+    let cancel = CancelState {
+        sent: false,
+        grace_expired: false,
+        deadline_ns: 0u64,
+        grace_ns: config.cancel_grace_ns,
+    }
+
+    let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
+    if !keep_going || should_cancel() {
+        cancel.sent = true
+        cancel.grace_expired = true
+    } else {
+        let stream_res = try {
+            while true {
+                let line = match poll_cli_line(mut child, mut pending, mut stderr_buf, mut cancel, should_cancel)? {
+                    PollLine.Line { text } => move text,
+                    PollLine.Eof | PollLine.CancelGraceExpired => break,
+                }
+                if line.trim().len() == 0 { continue }
+                let frame = decode_codex_line(line) catch {
+                    HarnessError.MalformedFrame(_) => continue,
+                    e => fail e,
+                }
+                match frame {
+                    CodexFrame.AgentMessage { text } => {
+                        let out_text = if emitted_text { "\n$text" } else { text }
+                        emitted_text = true
+                        if !emit_event(HarnessEvent.TextDelta { text: move out_text }, mut events, on_event) && !cancel.sent {
+                            cancel.sent = true
+                            cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+                        }
+                    },
+                    CodexFrame.ToolCallUpdate { delta } => {
+                        let part = merge_tool_call(mut tool_calls, delta.clone())
+                        if !emit_event(HarnessEvent.Part { part: move part }, mut events, on_event) && !cancel.sent {
+                            cancel.sent = true
+                            cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+                        }
+                    },
+                    CodexFrame.TurnCompleted => {
+                        saw_completed = true
+                        stop_reason = .Some("end_turn")
+                    },
+                    CodexFrame.TurnFailed { message } => {
+                        turn_error = .Some(move message)
+                    },
+                    CodexFrame.StreamError { message } => {
+                        last_error = .Some(move message)
+                    },
+                    CodexFrame.Ignored => {},
+                }
+            }
+        }
+        if stream_res is .Err(e) {
+            turn_error = .Some("$e")
+        }
+    }
+
+    let exit_code = wait_cli_exit(move child, mut stderr_buf, cancel, config.shutdown_timeout_ns)
+    let stderr_str = stderr_buf.into_str_lossy()
+
+    if turn_error is .Some(reason) {
+        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
+    } else if cancel.grace_expired {
+        let _ = emit_event(
+            HarnessEvent.TurnCancelled { reason: "cancelled (killed after grace period)" },
+            mut events,
+            on_event,
+        )
+    } else if cancel.sent {
+        let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
+    } else if exit_code is .Some(code) && code != 0i32 {
+        let reason = match last_error {
+            .Some(err) => "Codex CLI exited with code $code: $err",
+            .None => "Codex CLI exited with code $code",
+        }
+        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
+    } else if exit_code.is_none() {
+        let _ = emit_event(
+            HarnessEvent.TurnFailed { reason: "Codex CLI timed out on shutdown and was killed" },
+            mut events,
+            on_event,
+        )
+    } else if !saw_completed {
+        let reason = last_error ?? "Codex CLI exited before emitting turn.completed"
+        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
+    } else {
+        let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
+    }
+
+    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str }
+}

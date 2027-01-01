@@ -23,6 +23,8 @@ pub fn HarnessCapabilities.minimal() -> HarnessCapabilities {
 @derive(Copy, Eq, Show, std.Json)
 pub enum ProtocolKind {
     AcpStdio,
+    ClaudeStreamJson,
+    CodexJson,
     CliJson,
 }
 
