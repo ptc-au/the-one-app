@@ -195,6 +195,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         let ws1 = core.domain.WorkspaceId.new("ws-1")
         let ws2 = core.domain.WorkspaceId.new("ws-2")
         let t1 = core.domain.ThingId.new("t-1")
+        let t_ov = core.domain.ThingId.new("t-1-ov")
         let dev = core.domain.DeviceId.new("dev-1")
         let dev_thing = core.domain.ThingId.new("t-dev-1")
         let sess = core.domain.SessionId.new("s-1")
@@ -209,8 +210,11 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.MoveWorkspace { id: ws2.clone(), new_parent_id: ws1.clone() },
             core.domain.Command.SetWorkspacePrivate { id: ws2.clone(), private: true },
             core.domain.Command.CreateThing { id: t1.clone(), workspace_id: ws1.clone(), kind: "doc", name: "Spec", payload_json: "{\"v\":1}", override_of: .None, disabled: false },
-            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":2}", disabled: false },
+            core.domain.Command.CreateThing { id: t_ov.clone(), workspace_id: ws2.clone(), kind: "doc", name: "Spec Override", payload_json: "{\"v\":2}", override_of: .Some(t1.clone()), disabled: false },
+            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: false },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.Viewer },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.None },
             core.domain.Command.EnrollDevice { id: dev.clone(), thing_id: dev_thing.clone(), workspace_id: ws1.clone(), owner_id: andre.clone(), name: "Mac", platform: "macos", iroh_endpoint_id: "iroh-1" },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },

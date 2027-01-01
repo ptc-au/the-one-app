@@ -27,6 +27,7 @@ pub enum DomainError {
     SessionAlreadyExists { id: SessionId },
     SessionArchived { id: SessionId },
     MessageAlreadyExists { id: MessageId },
+    MissingMessageContext,
 }
 
 @derive(Eq, Show, std.Json)

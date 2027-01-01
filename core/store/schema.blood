@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS messages (
     seq BIGINT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages (session_id, seq);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq ON messages (session_id, seq);
 
 CREATE TABLE IF NOT EXISTS events (
     seq BIGINT PRIMARY KEY,
@@ -104,12 +104,28 @@ VALUES ('global', NULL, 'Global', 0, 0)
 ON CONFLICT (id) DO NOTHING;
 """
 
+priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
+
+priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(migrations)?
+}
+
 /// Runs embedded forward-only schema migrations tracked in `schema_migrations`.
-/// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`.
+/// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`, and
+/// serializes first-run DDL on Postgres with a transaction-scoped advisory lock.
 pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
     ]
-    let applied = sql.migrate(migrations.view_of())?
+    let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
+        sql.tx_write { mut tx =>
+            let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
+            provide { sql.InTx(tx.id()) } {
+                run_migrations(migrations.view_of())?
+            }
+        }?
+    } else {
+        sql.migrate(migrations.view_of())?
+    }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

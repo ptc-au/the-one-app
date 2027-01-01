@@ -55,25 +55,33 @@ priv fn check_move_strands_overrides(
     new_parent_id: WorkspaceId,
 ) -> Result<(), DomainError> {
     let new_ancestors = workspace_ancestors(snap, new_parent_id)
+    let limit = snap.things.len()
     for tid in snap.things.keys_view() {
         let .Some(t) = snap.things.get_view(tid) else { continue }
-        if t.archived { continue }
-        let .Some(base_id) = t.override_of else { continue }
+        if t.archived || is_effectively_archived(snap, t.workspace_id) { continue }
+        if t.override_of.is_none() { continue }
 
         let t_chain = workspace_ancestors(snap, t.workspace_id)
         if !t_chain.contains(moved_id) { continue }
 
-        let .Some(base) = snap.things.get_view(base_id) else { continue }
-        let base_chain = workspace_ancestors(snap, base.workspace_id)
-        // Overrides targeting a Thing inside the same moved subtree travel together.
-        if base_chain.contains(moved_id) { continue }
-
-        if !new_ancestors.contains(base.workspace_id) {
-            return .Err(DomainError.MoveStrandsOverride {
-                workspace_id: moved_id.clone(),
-                thing_id: t.id.clone(),
-                target_id: base_id.clone(),
-            })
+        // Walk the full override chain (including through archived intermediates up to
+        // the root Thing) so moving a subtree cannot strand any active or root target.
+        let cur_target = t.override_of.clone()
+        for _ in 0..limit {
+            let .Some(target_id) = cur_target else { break }
+            let .Some(target) = snap.things.get_view(target_id) else { break }
+            let is_root = target.override_of.is_none()
+            if !target.archived || is_root {
+                let target_chain = workspace_ancestors(snap, target.workspace_id)
+                if !target_chain.contains(moved_id) && !new_ancestors.contains(target.workspace_id) {
+                    return .Err(DomainError.MoveStrandsOverride {
+                        workspace_id: moved_id.clone(),
+                        thing_id: t.id.clone(),
+                        target_id: target_id.clone(),
+                    })
+                }
+            }
+            cur_target = target.override_of.clone()
         }
     }
     .Ok(())
@@ -339,14 +347,24 @@ pub fn decide_with_message_context(
         Command.SetRoleGrant { target, subject, role } => {
             let notify_ws = match target {
                 GrantTarget.Workspace(ws_id) => {
-                    if !snap.workspaces.contains(ws_id) {
-                        return .Err(DomainError.WorkspaceNotFound { id: ws_id.clone() })
+                    if role == Role.None {
+                        if !snap.workspaces.contains(ws_id) {
+                            return .Err(DomainError.WorkspaceNotFound { id: ws_id.clone() })
+                        }
+                    } else {
+                        require_active_workspace(snap, ws_id)?
                     }
                     ws_id.clone()
                 },
                 GrantTarget.Thing(thing_id) => {
                     let .Some(t) = snap.things.get_view(thing_id) else {
                         return .Err(DomainError.ThingNotFound { id: thing_id.clone() })
+                    }
+                    if role != Role.None {
+                        if t.archived {
+                            return .Err(DomainError.ThingArchived { id: thing_id.clone() })
+                        }
+                        require_active_workspace(snap, t.workspace_id)?
                     }
                     t.workspace_id.clone()
                 },
@@ -477,8 +495,11 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.SessionAlreadyExists { id: id.clone() })
             }
             require_active_workspace(snap, workspace_id)?
-            if device_id is .Some(did) && !snap.devices.contains(did) {
-                return .Err(DomainError.DeviceNotFound { id: did.clone() })
+            if device_id is .Some(did) {
+                let .Some(dev) = snap.devices.get_view(did) else {
+                    return .Err(DomainError.DeviceNotFound { id: did.clone() })
+                }
+                require_active_workspace(snap, dev.workspace_id)?
             }
             let events: Vec<Event> = [
                 Event.SessionCreated {
@@ -508,7 +529,9 @@ pub fn decide_with_message_context(
             if author_id is .Some(pid) && !snap.people.contains(pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
-            let ctx = msg_ctx ?? MessageContext { message_exists: false, next_seq: 1u64 }
+            let .Some(ctx) = msg_ctx else {
+                return .Err(DomainError.MissingMessageContext)
+            }
             if ctx.message_exists {
                 return .Err(DomainError.MessageAlreadyExists { id: id.clone() })
             }

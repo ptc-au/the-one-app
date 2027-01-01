@@ -33,7 +33,6 @@ pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
     let order: Vec<ThingId> = []
 
     for cur_ws in down {
-        if is_effectively_archived(snap, cur_ws) { continue }
         let local: Vec<Thing> = []
         for tid in snap.things.keys_view() {
             let .Some(t) = snap.things.get_view(tid) else { continue }
@@ -55,7 +54,7 @@ pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
     let out: Vec<Thing> = []
     for key in order {
         let .Some(t) = resolved.get_view(key) else { continue }
-        if !t.disabled && !t.archived {
+        if !t.disabled {
             out.push(t.to_owned())
         }
     }

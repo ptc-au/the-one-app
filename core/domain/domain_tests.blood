@@ -315,6 +315,34 @@ test "overrides handle archived intermediates, reject duplicates, reject strande
     assert in_app.len() == 1
     assert in_app[0].id == t_ov2
     assert in_app[0].name == "App Prompt"
+
+    // P1 #1a: Moving a subtree whose active override chains through an archived intermediate
+    // to a root outside the new ancestor chain must still be rejected.
+    let a = WorkspaceId.new("ws-chain-a")
+    let m = WorkspaceId.new("ws-chain-m")
+    let n = WorkspaceId.new("ws-chain-n")
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: a.clone(), parent_id: WorkspaceId.global(), name: "A", private: false })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: m.clone(), parent_id: a.clone(), name: "M", private: false })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: n.clone(), parent_id: m.clone(), name: "N", private: false })?
+    let ta = ThingId.new("t-chain-a")
+    let o1 = ThingId.new("t-chain-o1")
+    let o2 = ThingId.new("t-chain-o2")
+    let _ = run_cmd(mut snap, Command.CreateThing { id: ta.clone(), workspace_id: a.clone(), kind: "doc", name: "Base", payload_json: "{}", override_of: .None, disabled: false })?
+    let _ = run_cmd(mut snap, Command.CreateThing { id: o1.clone(), workspace_id: m.clone(), kind: "doc", name: "O1", payload_json: "{}", override_of: .Some(ta.clone()), disabled: false })?
+    let _ = run_cmd(mut snap, Command.CreateThing { id: o2.clone(), workspace_id: n.clone(), kind: "doc", name: "O2", payload_json: "{}", override_of: .Some(o1.clone()), disabled: false })?
+    let _ = run_cmd(mut snap, Command.ArchiveThing { id: o1.clone() })?
+    assert decide(snap, Command.MoveWorkspace {
+        id: m.clone(),
+        new_parent_id: other.clone(),
+    }) == .Err(DomainError.MoveStrandsOverride {
+        workspace_id: m.clone(),
+        thing_id: o2.clone(),
+        target_id: ta.clone(),
+    })
+
+    // P1 #1b: Once child workspace `n` is archived, its override no longer blocks moving `m`.
+    let _ = run_cmd(mut snap, Command.ArchiveWorkspace { id: n.clone() })?
+    let _ = run_cmd(mut snap, Command.MoveWorkspace { id: m.clone(), new_parent_id: other.clone() })?
 }
 
 test "device enrollment guards reserved Device Thing and RenameDevice keeps both in sync" {
@@ -382,17 +410,62 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         .Some(MessageContext { message_exists: false, next_seq: 1u64 }),
     )?
     assert m1.events.len() == 1
-    assert decide_with_message_context(
-        snap,
-        Command.AppendMessage {
-            id: MessageId.new("m-1"),
-            session_id: sess_id.clone(),
-            author_id: .Some(owner.clone()),
-            role: "user",
-            content: "dup",
-        },
-        .Some(MessageContext { message_exists: true, next_seq: 2u64 }),
-    ) == .Err(DomainError.MessageAlreadyExists { id: MessageId.new("m-1") })
+    // Plain `decide` without MessageContext rejects AppendMessage instead of fabricating seq=1.
+    assert decide(snap, Command.AppendMessage {
+        id: MessageId.new("m-no-ctx"),
+        session_id: sess_id.clone(),
+        author_id: .Some(owner.clone()),
+        role: "user",
+        content: "missing context",
+    }) == .Err(DomainError.MissingMessageContext)
+
+    // Archived target gaps: non-None grant on archived workspace/thing is rejected, while
+    // Role.None revoke is still allowed; CreateSession with device in archived workspace is rejected.
+    let arch_ws = WorkspaceId.new("ws-arch-target")
+    let arch_dev = DeviceId.new("dev-arch")
+    let arch_dev_thing = ThingId.new("t-dev-arch")
+    let arch_thing = ThingId.new("t-arch")
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: arch_ws.clone(), parent_id: WorkspaceId.global(), name: "Arch", private: false })?
+    let _ = run_cmd(mut snap, Command.CreateThing { id: arch_thing.clone(), workspace_id: arch_ws.clone(), kind: "note", name: "N", payload_json: "{}", override_of: .None, disabled: false })?
+    let _ = run_cmd(mut snap, Command.EnrollDevice {
+        id: arch_dev.clone(),
+        thing_id: arch_dev_thing.clone(),
+        workspace_id: arch_ws.clone(),
+        owner_id: owner.clone(),
+        name: "Old Box",
+        platform: "linux",
+        iroh_endpoint_id: "iroh-arch-1",
+    })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Workspace(arch_ws.clone()),
+        subject: GrantSubject.Person(owner.clone()),
+        role: Role.Editor,
+    })?
+    let _ = run_cmd(mut snap, Command.ArchiveWorkspace { id: arch_ws.clone() })?
+
+    assert decide(snap, Command.SetRoleGrant {
+        target: GrantTarget.Workspace(arch_ws.clone()),
+        subject: GrantSubject.Person(owner.clone()),
+        role: Role.Admin,
+    }) == .Err(DomainError.WorkspaceArchived { id: arch_ws.clone() })
+    assert decide(snap, Command.SetRoleGrant {
+        target: GrantTarget.Thing(arch_thing.clone()),
+        subject: GrantSubject.Person(owner.clone()),
+        role: Role.Viewer,
+    }) == .Err(DomainError.WorkspaceArchived { id: arch_ws.clone() })
+    // Revoking with Role.None on an archived workspace still succeeds.
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Workspace(arch_ws.clone()),
+        subject: GrantSubject.Person(owner.clone()),
+        role: Role.None,
+    })?
+    // CreateSession in an active workspace referencing a device in an archived workspace is rejected.
+    assert decide(snap, Command.CreateSession {
+        id: SessionId.new("s-bad-dev"),
+        workspace_id: WorkspaceId.global(),
+        device_id: .Some(arch_dev.clone()),
+        title: "Blocked",
+    }) == .Err(DomainError.WorkspaceArchived { id: arch_ws.clone() })
 }
 
 // --- pkg/verify model-checking & property tests ---

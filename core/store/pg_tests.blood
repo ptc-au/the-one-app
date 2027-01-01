@@ -1,17 +1,42 @@
 namespace core.store
 
 @tag("pg")
-test "postgres concurrent writers serialize without UniqueViolation or workspace cycles" {
+test "postgres concurrent migrate and concurrent writers serialize cleanly and rerun idempotently" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
-        assert core.domain.WorkspaceId.global().is_global()
-        let .Some(url) = std.sys.Env.var("PTC_ROAM_TEST_PG_URL") else { return }
+        let .Some(url) = std.sys.Env.var("PTC_ROAM_PG_URL") else {
+            std.test.fail_msg("PTC_ROAM_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
         let pool = sql.pg.Pool.open_url(url)?
         defer sql.pg.Pool.close(move pool)
         provide { sql.pg.Pooled(pool) } {
-            migrate()?
-            let a = core.domain.WorkspaceId.new("pg-ws-a")
-            let b = core.domain.WorkspaceId.new("pg-ws-b")
-            let sess = core.domain.SessionId.new("pg-sess-1")
+            // Concurrent first-run migrate must serialize cleanly without pg_type UniqueViolation.
+            scope {
+                let m1 = fork { migrate()? }
+                let m2 = fork { migrate()? }
+                let rm1 = std.tasks.Task.join(move m1)
+                let rm2 = std.tasks.Task.join(move m2)
+                let _ = rm1?
+                let _ = rm2?
+            }
+
+            let tag = std.perf.now_ns()
+            let a_str = "pg-ws-a-$tag"
+            let b_str = "pg-ws-b-$tag"
+            let s_str = "pg-sess-$tag"
+            let a = core.domain.WorkspaceId.new(a_str)
+            let b = core.domain.WorkspaceId.new(b_str)
+            let sess = core.domain.SessionId.new(s_str)
+
+            // Also insert mixed-case group members to verify collation-independent Blood sorting.
+            let g = core.domain.GroupId.new("pg-g-$tag")
+            let p_upper = core.domain.PersonId.new("p-B-$tag")
+            let p_lower = core.domain.PersonId.new("p-a-$tag")
+            let _ = apply(core.domain.Command.CreatePerson { id: p_upper.clone(), name: "Upper", email: "b@ptc.com" })?
+            let _ = apply(core.domain.Command.CreatePerson { id: p_lower.clone(), name: "Lower", email: "a@ptc.com" })?
+            let _ = apply(core.domain.Command.CreateGroup { id: g.clone(), name: "Collation" })?
+            let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_lower.clone() })?
+            let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_upper.clone() })?
 
             let _ = apply(core.domain.Command.CreateWorkspace {
                 id: a.clone(),
@@ -37,12 +62,12 @@ test "postgres concurrent writers serialize without UniqueViolation or workspace
                     let count: u64 = 0
                     for i in 0..10u64 {
                         let target = if i % 2 == 0 {
-                            core.domain.WorkspaceId.new("pg-ws-b")
+                            core.domain.WorkspaceId.new(b_str)
                         } else {
                             core.domain.WorkspaceId.global()
                         }
                         match try apply(core.domain.Command.MoveWorkspace {
-                            id: core.domain.WorkspaceId.new("pg-ws-a"),
+                            id: core.domain.WorkspaceId.new(a_str),
                             new_parent_id: move target,
                         }) {
                             .Ok(_) => { count = count + 1 },
@@ -50,8 +75,8 @@ test "postgres concurrent writers serialize without UniqueViolation or workspace
                             .Err(e) => fail e,
                         }
                         let _ = apply(core.domain.Command.AppendMessage {
-                            id: core.domain.MessageId.new("pg-m-1-$i"),
-                            session_id: core.domain.SessionId.new("pg-sess-1"),
+                            id: core.domain.MessageId.new("pg-m-1-$tag-$i"),
+                            session_id: core.domain.SessionId.new(s_str),
                             author_id: .None,
                             role: "user",
                             content: "worker1-$i",
@@ -63,12 +88,12 @@ test "postgres concurrent writers serialize without UniqueViolation or workspace
                     let count: u64 = 0
                     for i in 0..10u64 {
                         let target = if i % 2 == 0 {
-                            core.domain.WorkspaceId.new("pg-ws-a")
+                            core.domain.WorkspaceId.new(a_str)
                         } else {
                             core.domain.WorkspaceId.global()
                         }
                         match try apply(core.domain.Command.MoveWorkspace {
-                            id: core.domain.WorkspaceId.new("pg-ws-b"),
+                            id: core.domain.WorkspaceId.new(b_str),
                             new_parent_id: move target,
                         }) {
                             .Ok(_) => { count = count + 1 },
@@ -76,8 +101,8 @@ test "postgres concurrent writers serialize without UniqueViolation or workspace
                             .Err(e) => fail e,
                         }
                         let _ = apply(core.domain.Command.AppendMessage {
-                            id: core.domain.MessageId.new("pg-m-2-$i"),
-                            session_id: core.domain.SessionId.new("pg-sess-1"),
+                            id: core.domain.MessageId.new("pg-m-2-$tag-$i"),
+                            session_id: core.domain.SessionId.new(s_str),
                             author_id: .None,
                             role: "user",
                             content: "worker2-$i",
@@ -106,7 +131,7 @@ test "postgres concurrent writers serialize without UniqueViolation or workspace
                 assert msgs[i].seq == i + 1
             }
 
-            // Verify event replay matches load_snapshot() on Postgres too.
+            // Verify event replay matches load_snapshot() on Postgres (including mixed-case group_members).
             let stored = events_since(0)?
             let replayed = core.domain.Snapshot.empty()
             for item in stored {

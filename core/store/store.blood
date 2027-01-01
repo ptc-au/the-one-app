@@ -88,6 +88,14 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
         g.member_ids.push(core.domain.PersonId.new(r.person_id))
         snap.groups.insert(move gid, move g)
     }
+    // Sort in Blood so member_ids order is independent of Postgres ICU/locale collation.
+    let gids = snap.groups.keys_view().to_vec()
+    for gid in gids {
+        if snap.groups.get_cloned(gid) is .Some(g) {
+            g.member_ids.sort()
+            snap.groups.insert(gid.clone(), move g)
+        }
+    }
 
     let grant_rows = tx.query_as<RoleGrantRow>(
         sql"SELECT target_kind, target_id, subject_kind, subject_id, role FROM role_grants"
