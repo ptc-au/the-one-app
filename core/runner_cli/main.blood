@@ -12,6 +12,9 @@ pub struct RunnerArgs {
     @cli.Command(value_name: "ID=COMMAND", help: "start an agent with a command of your own, such as claude-code=/opt/acp/claude") pub driver_override: Vec<str>,
 }
 
+/// How often the process looks whether its networks are done.
+priv const QUIT_CHECK_NS: u64 = 250_000_000
+
 pub struct BadArgs { pub why: str }
 
 pub fn main() -> u8 {
@@ -48,7 +51,8 @@ priv fn start(args: RunnerArgs)
     provide { http.DnsLookup, tls.Unaudited, std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
         scope {
             let networks = fork { core.runner.run_networks(configs, stopping) }
-            let quit = try { while std.sys.Signals.wait(signals, .None)?.is_none() {} }
+            // Once newer runners took every device over, nothing is left to run.
+            let quit = try { while !networks.is_finished() && std.sys.Signals.wait(signals, .Some(QUIT_CHECK_NS))?.is_none() {} }
             stopping.store(true, .Release)
             networks.join_ok()
             quit?

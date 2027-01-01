@@ -50,7 +50,8 @@ priv fn serve_http(move server: http.BoundServer, signals: std.sys.SignalWatcher
     fails { std.sys.IoError, http.RouteConflict }
 {
     defer inbox.stop()
-    provide { ControlPlane(inbox), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+    let on_loopback = server.addr() is .Tcp { addr, .. } && addr >> 24 == 127
+    provide { ControlPlane(inbox, on_loopback), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
         server.run_on_signals(signals)?
     }
 }

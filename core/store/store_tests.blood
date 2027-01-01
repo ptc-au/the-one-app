@@ -612,3 +612,37 @@ test "a database keeps its epoch for life, and another one has its own" {
         }
     }
 }
+
+test "a long thread comes in pages that stop at a count or a size, and a huge message comes alone" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let (ada, thread) = (core.domain.PersonId.new("ada"), core.domain.ThreadId.new("plan"))
+        let box = core.domain.DeviceId.new("box")
+        let _ = apply(.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+        let _ = apply(.EnrollDevice {
+            id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box", platform: .Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
+        })?
+        let _ = apply(.SetDeviceOnline { id: box, online: true })?
+        let _ = apply(.CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada.clone(), device_id: .None, title: "Plan" })?
+        for i in 0..40u64 {
+            // Each of these takes six bytes in JSON.
+            let content = if i == 20 { "\u{1}".repeat(2_000) } else { "hi" }
+            let _ = apply(.AppendMessage { id: core.domain.MessageId.new("m-$i"), thread_id: thread.clone(), author_id: .Some(ada.clone()), role: "user", content, parts: [] })?
+        }
+        let all = thread_messages(thread)?
+        for (limit, max_bytes) in [(7u64, 1_000_000u64), (1_000, 1_000), (1_000, 1), (16, 1_000_000), (1_000, 1_000_000)] {
+            let got: Vec<core.domain.Message> = []
+            let more = true
+            while more {
+                let page = thread_messages_page(thread, if got.len() == 0 { 0 } else { got[got.len() - 1].seq }, limit, max_bytes)?
+                assert page.messages.len() > 0 && page.messages.len() <= limit
+                assert page.messages.len() == 1 || std.json.encode(page.messages).len() <= max_bytes + 1
+                more = page.has_more
+                got.append_move(page.messages)
+            }
+            assert got == all
+        }
+        assert thread_messages_page(thread, std.u64.MAX, 1, 1)?.messages.len() == 0
+    }
+}

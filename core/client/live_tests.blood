@@ -286,8 +286,24 @@ priv fn unshare(url: str) needs { http.Client } fails { LinkError } {
     assert fetch_messages(url, "token-Acme", thread)?.len() == 1
 }
 
+/// A thread with more in it than one answer may hold arrives whole and in order.
+priv fn read_long_thread(url: str) needs { http.Client } fails { LinkError } {
+    let (ada, device, thread) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"), core.domain.ThreadId.new("s-1"))
+    let net = join_network(url, "token-Acme", ada, device)?
+    send_command(mut net, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    send_command(mut net, enroll(ada, device))?
+    send_command(mut net, .SetDeviceOnline { id: device, online: true })?
+    send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada, device_id: .None, title: "Plan" })?
+    assert fetch_messages(url, "token-Acme", thread)?.len() == 0
+    let long = "x".repeat(900_000)
+    for i in 0..20u64 { send_command(mut net, write("m-$i", thread, "ada", long))? }
+    let all = fetch_messages(url, "token-Acme", thread)?
+    assert all.len() == 20
+    for i in 0..20u64 { assert all[i].id.as_str() == "m-$i" && all[i].content.len() == 900_000 }
+}
+
 @derive(Copy)
-priv enum Scene { Apart, Missed, NewDatabase, Unshared }
+priv enum Scene { Apart, Missed, NewDatabase, Unshared, Long }
 
 /// Waits for both servers, uses them, and stops them whatever happened.
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_path: str)
@@ -306,6 +322,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_pat
         .Missed => miss_a_lot(acme)?,
         .NewDatabase => change_database(acme, personal)?,
         .Unshared => unshare(acme)?,
+        .Long => read_long_thread(acme)?,
     }
 }
 
@@ -381,6 +398,15 @@ test "a person can't go on using a device that is no longer shared with them" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Unshared)?
+    }
+}
+
+test "a live client reads a thread that is longer than one answer may be" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Long)?
     }
 }
 

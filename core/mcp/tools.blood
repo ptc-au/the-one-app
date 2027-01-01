@@ -48,7 +48,6 @@ priv struct ThingUpdateArgs {
 @derive(std.Json, std.JsonSchema)
 priv struct DevicesListArgs {
     workspace_id: str,
-    actor_id: Option<str> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -77,7 +76,6 @@ priv struct ThreadGetArgs {
 priv struct ThreadCreateArgs {
     id: str,
     workspace_id: str,
-    actor_id: Option<str> = .None,
     device_id: Option<str> = .None,
     title: str,
 }
@@ -85,7 +83,6 @@ priv struct ThreadCreateArgs {
 @derive(std.Json, std.JsonSchema)
 priv struct ThreadConfigureArgs {
     thread_id: Option<str> = .None,
-    actor_id: Option<str> = .None,
     device_id: Option<str> = .None,
     harness: Option<str> = .None,
     model: Option<str> = .None,
@@ -95,7 +92,6 @@ priv struct ThreadConfigureArgs {
 priv struct ThreadPostPartArgs {
     message_id: str,
     thread_id: Option<str> = .None,
-    author_id: Option<str> = .None,
     role: str = "assistant",
     content: str = "",
     part: core.domain.MessagePart,
@@ -225,9 +221,10 @@ priv fn err_store(e: core.store.StoreError) -> mcp.Tool.Result {
 /// Why a call is turned down.
 priv struct Refused { why: str }
 
-/// The person a call acts for. A call can only name one itself when its connection doesn't.
-priv fn acting(ctx: McpContext, named: Option<str> = .None) -> core.domain.PersonId fails { Refused } {
-    let .Some(id) = resolve_opt(ctx.actor_id, named) else { fail Refused { why: "This needs to know who is asking" } }
+/// The person a call acts for, which only its connection can say. A call that names someone could name anyone.
+priv fn acting(ctx: McpContext) -> core.domain.PersonId fails { Refused } {
+    let id = ctx.actor_id ?? ""
+    if id.is_empty() { fail Refused { why: "This needs to know who is asking, so the connection has to send X-Actor-Id" } }
     core.domain.PersonId.new(id)
 }
 
@@ -412,7 +409,7 @@ pub fn dispatch_tool(
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
-        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         let devs = core.domain.usable_devices(snap, .Some(actor), ws_id)
@@ -492,7 +489,7 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThreadCreateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_workspace(snap, actor, ws_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
@@ -517,7 +514,7 @@ pub fn dispatch_tool(
         let .Some(sid_str) = resolve_opt(args.thread_id, ctx.thread_id) else {
             return mcp.Tool.Result.error("thread_id is required")
         }
-        let actor = acting(ctx, args.actor_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let thread_id = core.domain.ThreadId.new(sid_str)
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
@@ -546,7 +543,7 @@ pub fn dispatch_tool(
         if args.role != "assistant" && args.role != "user" {
             return mcp.Tool.Result.error("role must be \"assistant\" or \"user\"")
         }
-        let actor = acting(ctx, args.author_id) catch { e => return mcp.Tool.Result.error(e.why) }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let thread_id = core.domain.ThreadId.new(sid_str)
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }

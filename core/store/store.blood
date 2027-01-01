@@ -666,26 +666,66 @@ pub fn thread_messages(thread_id: core.domain.ThreadId) -> Vec<core.domain.Messa
         ORDER BY seq
     """.query_as<MessageRow>() catch { e => fail StoreError.Sql(e) }
     let out: Vec<core.domain.Message> = []
-    for r in rows {
-        let author: Option<core.domain.PersonId> = match r.author_id {
-            .Some(a) => .Some(core.domain.PersonId.new(a)),
-            .None => .None,
-        }
-        let parts = std.json.decode<Vec<core.domain.MessagePart>>(r.parts_json) catch {
-            _ => fail StoreError.Codec("failed to decode message parts for ${r.id}"),
-        }
-        out.push(core.domain.Message {
-            id: core.domain.MessageId.new(r.id),
-            thread_id: core.domain.ThreadId.new(r.thread_id),
-            author_id: move author,
-            role: r.role.clone(),
-            content: r.content.clone(),
-            parts: move parts,
-            seq: r.seq.to_u64(),
-            created_at_ms: r.created_at_ms,
-        })
-    }
+    for r in rows { out.push(message_of(r)?) }
     out
+}
+
+// How many messages a page reads from the database at a time.
+priv const MESSAGE_ROWS: i64 = 16
+
+pub struct MessagePage {
+    pub messages: Vec<core.domain.Message>,
+    /// Whether the thread goes on after these.
+    pub has_more: bool,
+}
+
+/// The messages after `after_seq`, until there are `limit` or their JSON would take more than `max_bytes`. A message that
+/// takes more than that comes alone.
+pub fn thread_messages_page(thread_id: core.domain.ThreadId, after_seq: u64, limit: u64, max_bytes: u64) -> MessagePage
+    needs { sql.Db }
+    fails { StoreError }
+{
+    let out: Vec<core.domain.Message> = []
+    if after_seq > std.i64.MAX.to_u64() { return MessagePage { messages: out, has_more: false } }
+    let after = after_seq.to_i64()
+    let bytes: u64 = 0
+    loop {
+        let rows = sql"""
+            SELECT id, thread_id, author_id, role, content, parts_json, seq, created_at_ms
+            FROM messages
+            WHERE thread_id = ${thread_id.as_str().to_owned()} AND seq > ${after}
+            ORDER BY seq
+            LIMIT ${MESSAGE_ROWS}
+        """.query_as<MessageRow>() catch { e => fail StoreError.Sql(e) }
+        for r in rows {
+            let message = message_of(r)?
+            bytes += std.json.encode(message).len() + 1
+            if out.len() > 0 && (out.len() >= limit || bytes > max_bytes) { return MessagePage { messages: out, has_more: true } }
+            after = r.seq
+            out.push(message)
+        }
+        if rows.len().to_i64() < MESSAGE_ROWS { return MessagePage { messages: out, has_more: false } }
+    }
+}
+
+priv fn message_of(r: MessageRow) -> core.domain.Message fails { StoreError } {
+    let author: Option<core.domain.PersonId> = match r.author_id {
+        .Some(a) => .Some(core.domain.PersonId.new(a)),
+        .None => .None,
+    }
+    let parts = std.json.decode<Vec<core.domain.MessagePart>>(r.parts_json) catch {
+        _ => fail StoreError.Codec("failed to decode message parts for ${r.id}"),
+    }
+    core.domain.Message {
+        id: core.domain.MessageId.new(r.id),
+        thread_id: core.domain.ThreadId.new(r.thread_id),
+        author_id: move author,
+        role: r.role.clone(),
+        content: r.content.clone(),
+        parts: move parts,
+        seq: r.seq.to_u64(),
+        created_at_ms: r.created_at_ms,
+    }
 }
 
 pub fn effective_things(ws_id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> needs { sql.Db } fails { StoreError } {

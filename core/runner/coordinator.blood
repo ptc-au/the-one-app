@@ -59,6 +59,7 @@ priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.Per
 priv struct Work {
     thread_id: core.domain.ThreadId,
     turn_id: core.domain.MessageId,
+    actor_id: Option<core.domain.PersonId>,
     harness: str,
     state: TurnState,
     // Said by people while this turn was running.
@@ -106,6 +107,7 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     }
     c.synced = true
     c.cancel_strays(snapshot, mut out)
+    c.cancel_locked_out(snapshot, mut out)
     out
 }
 
@@ -135,6 +137,9 @@ pub fn Coordinator.observe(
                 }
             },
             .ThreadArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
+            .DeviceUnshared { device_id, .. } => {
+                if device_id == c.device_id { c.cancel_locked_out(snapshot, mut out) }
+            },
             .ThreadConfigured { thread_id, .. } => {
                 c.cancel_strays(snapshot, mut out)
                 // A busy thread that comes from another device left its turn there.
@@ -188,7 +193,7 @@ pub fn Coordinator.report(
             }
             // The question is what a person judges by, so it keeps more than the status does.
             let short = clip(summary, MAX_SUMMARY_BYTES)
-            c.work[i].post([.Question { prompt: clip(summary, MAX_TEXT_BYTES), options: labels }], mut out)
+            c.work[i].post([.Question { prompt: clip_question(summary), options: labels }], mut out)
             out.push(set_status(thread, .NeedsYou { summary: short.clone() }))
             c.work[i].state = .WaitingPermission { summary: short, options }
         },
@@ -246,6 +251,36 @@ priv fn Coordinator.cancel_strays(mut c: Coordinator, snapshot: core.domain.Snap
     for i in 0..c.work.len() {
         if !c.runs(snapshot, c.work[i].thread_id) { c.cancel(i, mut out) }
     }
+}
+
+/// Stops what the device does for people who may not use it any more, and drops what they said for later.
+priv fn Coordinator.cancel_locked_out(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
+    for i in 0..c.work.len() {
+        let thread = c.work[i].thread_id.clone()
+        // The turn of an archived or moved thread is stopped for that.
+        if !c.runs(snapshot, thread) { continue }
+        let queue = std.mem.replace(mut c.work[i].queue, [])
+        if !c.may_use(snapshot, thread, c.work[i].actor_id) {
+            if c.work[i].state is .WaitingPermission { .. } {
+                out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
+            }
+            c.cancel(i, mut out)
+        }
+        for prompt in move queue {
+            if c.may_use(snapshot, thread, prompt.actor_id) { c.work[i].queue.push(prompt) }
+        }
+    }
+}
+
+/// Whether the person may use this device in the thread.
+priv fn Coordinator.may_use(
+    c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    thread: core.domain.ThreadId,
+    actor: Option<core.domain.PersonId>,
+) -> bool {
+    snapshot.threads.get_view(thread) is .Some(s)
+        && core.domain.require_device_access(snapshot, c.device_id, actor, s.workspace_id) is .Ok(_)
 }
 
 /// Says that the device is online when the server thinks it isn't. The server failed its threads then, though their turns
@@ -312,6 +347,7 @@ priv fn Coordinator.start(
     c.work.push(Work {
         thread_id: thread.clone(),
         turn_id: prompt.id.clone(),
+        actor_id: prompt.actor_id.clone(),
         harness: harness_key.clone(),
         state: .Running { cancel_requested: false },
         queue: [],
@@ -414,6 +450,13 @@ priv fn refusal(options: [core.harness.PermissionOption]) -> Option<str> {
         if option.kind == "reject_once" { return .Some(option.id.clone()) }
     }
     .None
+}
+
+/// A person must not allow the end of a command that they can't see, so a cut one says so.
+priv fn clip_question(text: str) -> str {
+    if text.len() <= MAX_TEXT_BYTES { return text.clone() }
+    let kept = text.floor_char_boundary(MAX_TEXT_BYTES)
+    "${text[0..kept]}\n\n[TRUNCATED: ${text.len() - kept} bytes omitted, review carefully before approving]"
 }
 
 priv fn clip(text: str, max: u64) -> str {

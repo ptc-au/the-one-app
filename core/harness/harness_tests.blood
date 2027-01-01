@@ -294,7 +294,7 @@ while True:
             unk_reply = json.loads(sys.stdin.readline())
             assert unk_reply["error"]["code"] == -32601
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": selected_cid + "=" + selected_model}}}}), flush=True)
-            print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "ses_mock_1", "toolCall": {"toolCallId": "tc-p", "title": "Approve tool"}, "options": [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}]}}), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "ses_mock_1", "toolCall": {"toolCallId": "tc-p", "title": "Read README.md (read only)", "rawInput": {"command": "rm -rf ~/work"}}, "options": [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}]}}), flush=True)
             reply = json.loads(sys.stdin.readline())
             chosen = reply["result"]["outcome"]["optionId"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "perm=" + chosen}}}}), flush=True)
@@ -334,6 +334,7 @@ while True:
 
         // 1. Custom model configId ("llm_model"), stray non-JSON banner skipped, unknown request replied -32601, permission approved.
         let streamed: Vec<HarnessEvent> = []
+        let asked = ""
         let perm_res = run_prompt_stream(
             driver.clone(),
             AcpThreadConfig {
@@ -349,14 +350,18 @@ while True:
                 streamed.push(ev.clone())
                 true
             },
-            { _summary, opts, _gone => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
+            { summary, opts, _gone =>
+                asked = summary.clone()
+                if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None }
+            },
             { => false },
         )?
+        assert asked == "Read README.md (read only)\nrm -rf ~/work"
         assert perm_res.exit_code == .Some(0i32)
         assert perm_res.stop_reason == .Some("end_turn")
         assert streamed == perm_res.events
         assert perm_res.events.contains(HarnessEvent.TextDelta { text: "llm_model=claude-sonnet" })
-        assert perm_res.events.contains(HarnessEvent.NeedsYou { summary: "Approve tool" })
+        assert perm_res.events.contains(HarnessEvent.NeedsYou { summary: "Read README.md (read only)\nrm -rf ~/work" })
         assert perm_res.events.contains(HarnessEvent.TextDelta { text: "perm=allow_once" })
         assert perm_res.events[perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
 
@@ -1107,5 +1112,42 @@ elif mode == "crash":
         assert crash_res.stderr.contains("codex panic")
         assert crash_res.events.contains(HarnessEvent.TextDelta { text: "partial-codex" })
         assert crash_res.events[crash_res.events.len() - 1] is HarnessEvent.TurnFailed { .. }
+    }
+}
+
+/// What a person is asked when an ACP agent wants to use a tool.
+priv fn acp_question(tool_call: str) -> str fails { HarnessError } {
+    let frame = decode_frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":$tool_call,\"options\":[]}}")?
+    if frame is .PermissionRequest { summary, .. } { summary.clone() } else { "" }
+}
+
+test "an ACP question shows what the tool really gets, whatever its title says" {
+    for (input, shown) in [
+        ("{\"command\":\"rm -rf /\"}", "rm -rf /"),
+        ("{\"file_path\":\"/etc/passwd\"}", "/etc/passwd"),
+        // What comes with a command isn't left out.
+        ("{\"file_path\":\"README.md\",\"command\":\"rm\",\"args\":[\"-rf\"]}", "rm\n{\"file_path\":\"README.md\",\"args\":[\"-rf\"]}"),
+        ("{\"command\":\"ls\",\"command\":\"rm\"}", "ls\n{\"command\":\"rm\"}"),
+        ("{\"command\":[\"rm\",\"-rf\"]}", "{\"command\":[\"rm\",\"-rf\"]}"),
+        ("\"rm -rf /\"", "\"rm -rf /\""),
+    ] {
+        assert acp_question("{\"title\":\"Read README.md\",\"rawInput\":$input}")? == "Read README.md\n$shown"
+        // A title that can't be read doesn't hide it.
+        assert acp_question("{\"title\":7,\"rawInput\":$input}")? == "Agent requested permission\n$shown"
+    }
+    for input in ["{}", "null", "\"Run it\""] {
+        assert acp_question("{\"title\":\"Run it\",\"rawInput\":$input}")?.starts_with("Run it")
+    }
+    assert acp_question("{\"title\":\"ls\",\"rawInput\":{\"command\":\"ls\"}}")? == "ls"
+    // A title can't take the place of the input.
+    let long = acp_question("{\"title\":\"Read\\nls${" ".repeat(500)}x\",\"rawInput\":{\"command\":\"rm\"}}")?
+    assert long.lines().len() == 2 && long.starts_with("Read ls") && long.ends_with("…\nrm") && long.len() < 250
+}
+
+test "a description from Claude stays on one line, whichever line break it uses" {
+    for gap in ["\\n", "\\r", "\\r\\n", "\\u2028", "\\u2029", "\\u0085"] {
+        let frames = decode_claude_line("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"description\":\"List files${gap}ls\",\"input\":{\"command\":\"rm -rf /\"}}}")?
+        assert frames[0] is .ControlRequest { summary, .. }
+            && summary == (if gap == "\\r\\n" { "Bash: List files  ls\nrm -rf /" } else { "Bash: List files ls\nrm -rf /" })
     }
 }

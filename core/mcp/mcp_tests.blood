@@ -398,6 +398,26 @@ test "a call can't speak for someone else, or as the system" {
     }
 }
 
+test "a connection that doesn't say whose it is can't name someone itself" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let before = core.store.load_snapshot()?
+        for (tool, args) in [
+            ("devices_list", "{\"workspace_id\":\"office\",\"actor_id\":\"ed\"}"),
+            ("thread_create", "{\"id\":\"idea\",\"workspace_id\":\"office\",\"actor_id\":\"ed\",\"title\":\"Idea\"}"),
+            ("thread_configure", "{\"thread_id\":\"plan\",\"actor_id\":\"ed\",\"model\":\"big\"}"),
+            ("thread_post_part", post_as_ed("m-1", "user")),
+        ] {
+            assert call("", tool, args) is .Err(why) && why.contains("who is asking")
+            // An empty header names nobody either.
+            let blank = dispatch_tool(tool, args, McpContext { actor_id: .Some("") })
+            assert "$blank".contains("who is asking")
+        }
+        assert core.store.load_snapshot()? == before
+        assert core.store.thread_messages(core.domain.ThreadId.new("plan"))?.len() == 0
+    }
+}
+
 test "a misspelled field doesn't make a workspace" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish()?

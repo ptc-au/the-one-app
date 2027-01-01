@@ -697,9 +697,9 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     assert sam_priv.len() == 1
     assert sam_priv[0].id == shared_box
 
-    // "Turn off here" disabled override on `disabled_ws` blocks the shared device there.
+    // A disabled override, which only logs from before they were refused have, blocks the shared device in its workspace.
     let shared_off = ThingId.new("t-dev-shared-off")
-    let _ = run_cmd(mut snap, Command.CreateThing {
+    apply_event(mut snap, Event.ThingCreated {
         id: shared_off.clone(),
         workspace_id: disabled_ws.clone(),
         kind: "device",
@@ -707,7 +707,7 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
         payload_json: "{}",
         override_of: .Some(shared_thing.clone()),
         disabled: true,
-    })?
+    })
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), disabled_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: disabled_ws.clone() })
 
@@ -762,6 +762,45 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     assert snap.things.get_cloned(shared_off) is .Some(ov) && ov.archived
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), team_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: team_ws.clone() })
+}
+
+priv fn reserved(id: str) -> Result<Decision, DomainError> { .Err(DomainError.ReservedDeviceThing { id: ThingId.new(id) }) }
+
+priv fn thing_in(ws: str, id: str, kind: str, override_of: Option<str>) -> Command {
+    Command.CreateThing {
+        id: ThingId.new(id), workspace_id: WorkspaceId.new(ws), kind: kind.clone(), name: "Thing", payload_json: "{}",
+        override_of: match override_of { .Some(target) => .Some(ThingId.new(target)), .None => .None }, disabled: false,
+    }
+}
+
+test "only a device makes a Device Thing, nothing overrides one, and an override keeps its kind" {
+    let snap = Snapshot.empty()
+    let global = WorkspaceId.global()
+    for (parent, id) in [("global", "team"), ("team", "sub")] {
+        let _ = run_cmd(mut snap, Command.CreateWorkspace { id: WorkspaceId.new(id), parent_id: WorkspaceId.new(parent), name: id.clone(), private: false })?
+    }
+    let _ = run_cmd(mut snap, Command.EnrollDevice {
+        id: DeviceId.new("box"), owner_id: .None, workspace_id: .Some(global), thing_id: .Some(ThingId.new("t-box")), name: "Box",
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-box",
+    })?
+    let _ = run_cmd(mut snap, thing_in("global", "doc", "doc", .None))?
+    let _ = run_cmd(mut snap, thing_in("team", "doc-team", "doc", .Some("doc")))?
+
+    assert decide(snap, thing_in("team", "fake", "device", .None)) == reserved("fake")
+    assert decide(snap, thing_in("team", "fake", "device", .Some("t-box"))) == reserved("fake")
+    assert decide(snap, thing_in("team", "fake", "doc", .Some("t-box"))) == reserved("t-box")
+    // An override of an override, which only an older log has, doesn't get around it.
+    apply_event(mut snap, Event.ThingCreated {
+        id: ThingId.new("old"), workspace_id: WorkspaceId.new("team"), kind: "doc", name: "Old", payload_json: "{}",
+        override_of: .Some(ThingId.new("t-box")), disabled: false,
+    })
+    assert decide(snap, thing_in("sub", "fake", "doc", .Some("old"))) == reserved("t-box")
+
+    for target in ["doc", "doc-team"] {
+        assert decide(snap, thing_in("sub", "doc-sub", "tool", .Some(target.clone())))
+            == .Err(DomainError.InvalidOverride { thing_id: ThingId.new("doc-sub"), target_id: ThingId.new(target) })
+        assert decide(snap, thing_in("sub", "doc-sub", "doc", .Some(target.clone()))) is .Ok(_)
+    }
 }
 
 // --- pkg/verify model-checking & property tests ---

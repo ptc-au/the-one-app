@@ -2,6 +2,8 @@ namespace core.client
 
 priv const CONNECT_MS: u64 = 10_000
 priv const SEND_MS: u64 = 10_000
+/// "true" when a thread goes on after the messages in the answer.
+priv const HAS_MORE: str = "X-Has-More"
 
 /// Why the server couldn't be used. The network stays readable from the cache.
 @derive(Eq, Show)
@@ -124,15 +126,33 @@ priv fn request_command(base_url: str, token: str, cmd: core.domain.Command) -> 
     (response.status, reply)
 }
 
+/// All of a thread's messages. They come in pages, because together they can be more than one answer may hold.
 pub fn fetch_messages(base_url: str, token: str, thread: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
     let id = std.enc.percent_encode(std.bytes.of_str(thread.as_str()), .Component)
-    get_json<Vec<core.domain.Message>>("$base_url/api/threads/$id/messages", token)?
+    let out: Vec<core.domain.Message> = []
+    let after: u64 = 0
+    loop {
+        let response = get("$base_url/api/threads/$id/messages?after_seq=$after", token)?
+        let page = response.json<Vec<core.domain.Message>>() catch { e => fail LinkError.BadReply { why: e.describe() } }
+        let has_more = response.header(HAS_MORE) == .Some("true")
+        if has_more && (page.len() == 0 || page[page.len() - 1].seq <= after) {
+            fail LinkError.BadReply { why: "the server sent the same messages again" }
+        }
+        if page.len() > 0 { after = page[page.len() - 1].seq }
+        out.append_move(page)
+        if !has_more { return out }
+    }
 }
 
 priv fn get_json<T: std.Json>(url: str, token: str) -> T needs { http.Client } fails { LinkError } {
+    let response = get(url, token)?
+    response.json<T>() catch { e => fail LinkError.BadReply { why: e.describe() } }
+}
+
+priv fn get(url: str, token: str) -> http.ClientResponse needs { http.Client } fails { LinkError } {
     let response = execute(http.ClientRequest.get(url), token)?
     if !response.is_ok() { fail refused(response.status) }
-    response.json<T>() catch { e => fail LinkError.BadReply { why: e.describe() } }
+    response
 }
 
 /// Sends a request with the network's token. A server without one never gave any out.

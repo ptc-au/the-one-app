@@ -158,6 +158,8 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             for i in 0..20u64 {
                 assert msgs[i].seq == i + 1
             }
+            let page = thread_messages_page(thread, 5, 10, 1_000_000)?
+            assert page.has_more && page.messages == msgs[5..15].to_vec()
 
             // Verify event replay matches load_snapshot() on Postgres (including mixed-case group_members).
             let stored = events_since(0)?

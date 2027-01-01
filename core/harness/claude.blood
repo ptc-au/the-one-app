@@ -234,6 +234,17 @@ priv fn build_claude_args(
     args
 }
 
+/// An agent's own words on one line and short, so that they can't pass for what its tool gets or push that out of sight.
+priv fn short_line(text: str) -> str {
+    let line = ""
+    for c in text.chars() {
+        let breaks = c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029
+        if breaks { line.push(" ") } else { line.push_char(c) }
+    }
+    let line = line.trim()
+    if line.len() > MAX_DESCRIPTION_BYTES { "${line[0..line.floor_char_boundary(MAX_DESCRIPTION_BYTES)]}…" } else { line }
+}
+
 /// What a person is asked to allow. The description is the agent's own words, so what the tool really gets always
 /// follows it.
 priv fn permission_summary(req: std.json.Value, label: str) -> str {
@@ -249,9 +260,7 @@ priv fn permission_summary(req: std.json.Value, label: str) -> str {
         (.None, std.json.Value.Null) => "",
         (.None, _) => std.json.encode(input),
     }
-    // On one line and short, so that it can't pass for the input or push it out of sight.
-    let said = std.text.join((json_str(req, "description") ?? json_str(input, "description") ?? "").lines(), " ").trim().clone()
-    if said.len() > MAX_DESCRIPTION_BYTES { said = "${said[0..said.floor_char_boundary(MAX_DESCRIPTION_BYTES)]}…" }
+    let said = short_line(json_str(req, "description") ?? json_str(input, "description") ?? "")
     if detail.len() == 0 { return if said.len() > 0 { "$label: $said" } else { "Allow $label" } }
     if said.len() > 0 && said != detail { "$label: $said\n$detail" } else { "$label: $detail" }
 }

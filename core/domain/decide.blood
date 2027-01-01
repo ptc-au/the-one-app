@@ -327,6 +327,8 @@ pub fn decide_with_message_context(
             if snap.things.contains(id) {
                 return .Err(DomainError.ThingAlreadyExists { id: id.clone() })
             }
+            // Only sharing or enrolling a device makes one.
+            if kind == "device" { return .Err(DomainError.ReservedDeviceThing { id: id.clone() }) }
             require_active_workspace(snap, workspace_id)?
             if override_of is .Some(base_id) {
                 if base_id == id {
@@ -338,7 +340,11 @@ pub fn decide_with_message_context(
                 let .Some(base) = snap.things.get_view(base_id) else {
                     return .Err(DomainError.ThingNotFound { id: base_id.clone() })
                 }
-                if base.archived || !is_strict_ancestor(snap, base.workspace_id, workspace_id) {
+                let root = root_thing_id(snap, base_id)
+                if is_device_thing(snap, root) || (snap.things.get_view(root) is .Some(t) && t.kind == "device") {
+                    return .Err(DomainError.ReservedDeviceThing { id: root })
+                }
+                if kind != base.kind || base.archived || !is_strict_ancestor(snap, base.workspace_id, workspace_id) {
                     return .Err(DomainError.InvalidOverride {
                         thing_id: id.clone(),
                         target_id: base_id.clone(),

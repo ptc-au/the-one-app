@@ -194,8 +194,10 @@ priv struct AcpSessionUpdateParamsWire {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct AcpPermissionToolCallWire {
-    title: Option<str> = .None,
+    title: Option<std.json.Value> = .None,
+    raw_input: Option<std.json.Value> = .None,
 }
 
 @derive(std.Json)
@@ -527,6 +529,23 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
     .None
 }
 
+/// What a tool really gets, with the command or file first and every other field after it.
+priv fn input_text(input: std.json.Value) -> str {
+    let std.json.Value.Object { keys, values } = input else { return if input is .Null { "" } else { std.json.encode(input) } }
+    if keys.len() == 0 { return "" }
+    for main in ["command", "file_path"] {
+        let .Some(text) = json_str(input, main) else { continue }
+        let shown = false
+        let rest: Vec<str> = []
+        for i in 0..keys.len() {
+            // A second field with the same name stays in sight too.
+            if keys[i] == main && !shown { shown = true } else { rest.push("${std.json.encode(keys[i])}:${std.json.encode(values[i])}") }
+        }
+        return if rest.len() == 0 { text } else { "$text\n{${std.text.join(rest, ",")}}" }
+    }
+    std.json.encode(input)
+}
+
 priv fn decode_permission_request(
     id: jsonrpc.Id,
     params_raw: Option<str>,
@@ -542,9 +561,10 @@ priv fn decode_permission_request(
         }
         if wire.tool_call is .Some(tc_val) {
             if (try std.json.decode<AcpPermissionToolCallWire>(std.json.encode(tc_val))) is .Ok(tc) {
-                if tc.title is .Some(title) && title.len() > 0 {
-                    summary = title.clone()
-                }
+                let title = short_line(as_opt_str(tc.title) ?? "")
+                if title.len() > 0 { summary = title }
+                let detail = input_text(tc.raw_input ?? std.json.Value.Null)
+                if detail.len() > 0 && detail != summary { summary = "$summary\n$detail" }
             }
         }
         if wire.options is .Some(items) {

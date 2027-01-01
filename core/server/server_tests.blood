@@ -3,7 +3,7 @@ namespace core.server
 priv const WAIT_MS: u64 = 5_000
 
 @derive(Copy)
-priv enum Script { Rest, LiveSync, Guarded }
+priv enum Script { Rest, LiveSync, Guarded, Rebound }
 
 @derive(Show)
 priv struct ScriptFailed { why: str }
@@ -43,6 +43,7 @@ priv fn play(script: Script, port: u16)
             .Rest => use_rest(port)?,
             .LiveSync => use_live_sync(port)?,
             .Guarded => use_guarded(port)?,
+            .Rebound => use_rebound(port)?,
         }
     } catch {
         ScriptFailed { why } => fail ScriptFailed { why: why.clone() },
@@ -219,6 +220,14 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let now_open = http.Client.get("$base/api/snapshot")?.json<SnapshotBody>()?.snapshot
     assert now_open.threads.get_view(thread) is .Some(s) && s.updated_at_ms == messages[0].created_at_ms
     assert http.Client.get("$base/api/threads/none/messages")?.status == 404
+    // In pages, each of which says whether there is more.
+    let first = http.Client.get("$base/api/threads/s-1/messages?limit=1")?
+    assert first.header("X-Has-More") == .Some(if messages.len() > 1 { "true" } else { "false" })
+    assert first.json<Vec<core.domain.Message>>()? == [messages[0].clone()]
+    let last = messages[messages.len() - 1].seq
+    let rest = http.Client.get("$base/api/threads/s-1/messages?after_seq=$last")?
+    assert rest.header("X-Has-More") == .Some("false") && rest.json<Vec<core.domain.Message>>()?.len() == 0
+    for bad in ["after_seq=x", "limit=-1"] { assert http.Client.get("$base/api/threads/s-1/messages?$bad")?.status == 400 }
 
     let events = http.Client.get("$base/api/events?after=5")?.json<Vec<core.domain.SequencedEvent>>()?
     assert [e.seq for e in events] == [6u64, 7]
@@ -675,12 +684,12 @@ priv fn status_of(move request: http.ClientRequest, token: str, origin: str) -> 
 }
 
 /// The status of a WebSocket handshake. 101 when it worked.
-priv fn ws_status(port: u16, query: str, headers: [(str, str)]) -> u16
+priv fn ws_status(port: u16, query: str, headers: [(str, str)], name: str = "127.0.0.1") -> u16
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
     fails { http.WsConnError }
 {
     let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true }
-    let conn = http.WsConn.connect("ws://127.0.0.1:$port/ws$query", headers, .None, config) catch {
+    let conn = http.WsConn.connect("ws://$name:$port/ws$query", headers, .None, config) catch {
         http.WsConnError.Protocol(.BadUpgrade { status, .. }) => return status,
         e => fail e,
     }
@@ -728,5 +737,53 @@ priv fn use_guarded(port: u16)
 test "a server with a token refuses whoever lacks it, and every server refuses other websites" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         serve_script(.Guarded)?
+    }
+}
+
+/// Takes every name to this computer, as a website's own DNS can.
+priv layer Rebinding: http.HostLookup {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1"] }
+}
+
+/// A website points its own name at a server without a token, so that its Origin and Host agree.
+priv fn use_rebound(port: u16)
+    needs { sql.Db, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError, http.ClientError, core.store.StoreError, ScriptFailed }
+{
+    let site = "http://evil.example:$port"
+    let command = new_workspace("ws-1")
+    for origin in ["", site.clone(), EVIL] {
+        assert status_of(http.ClientRequest.post("$site/api/commands").with_json(command), "", origin)? == 403
+        assert status_of(http.ClientRequest.post("$site/mcp").with_json_body("{}"), "", origin)? == 403
+        // Reading needs no Origin, and the snapshot holds everything.
+        assert status_of(http.ClientRequest.get("$site/api/snapshot"), "", origin)? == 403
+    }
+    assert ws_status(port, "", [], "evil.example")? == 403
+    assert ws_status(port, "", [("Origin", site.clone())], "evil.example")? == 403
+    assert core.store.head_seq()? == 0
+    for name in ["localhost", "LOCALHOST", "127.0.0.1"] {
+        assert status_of(http.ClientRequest.get("http://$name:$port/api/snapshot"), "", "")? == 200
+        assert ws_status(port, "", [("Origin", "http://$name:$port")], name)? == 101
+    }
+    assert status_of(http.ClientRequest.post("http://localhost:$port/api/commands").with_json(command), "", "http://localhost:$port")? == 200
+
+    // With a token, a server can have any name, and the website doesn't know the token.
+    let config = core.store.load_network_config()?
+    config.invite_token = "secret"
+    core.store.save_network_config(config)?
+    assert status_of(http.ClientRequest.get("$site/api/snapshot"), "", site)? == 401
+    assert status_of(http.ClientRequest.get("$site/api/snapshot"), "secret", site)? == 200
+}
+
+test "a website whose name leads to a server without a token gets nowhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, Rebinding, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        serve_script(.Rebound)?
+    }
+}
+
+test "only an address or localhost is out of a website's reach" {
+    for host in ["localhost", "localhost:8080", "127.0.0.1:8080", "10.0.2.2:8080", "[::1]", "[::1]:8080"] { assert is_own_address(host) }
+    for host in ["", "evil.example", "evil.example:8080", "127.0.0.1.evil.example", "localhost.evil.example", "[evil.example]", "[::1"] {
+        assert !is_own_address(host)
     }
 }

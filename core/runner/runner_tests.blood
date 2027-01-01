@@ -87,7 +87,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -341,6 +341,34 @@ priv fn stop_turns(mut net: core.client.JoinedNetwork, mut link: core.client.Lin
     assert settle(mut net, mut link, "after")? == .Idle
 }
 
+/// Cy uses Bo's laptop until Bo stops sharing it, once while the agent works and once while it waits for an answer.
+priv fn lose_device(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let cy = core.domain.PersonId.new("cy")
+    send(mut net, .CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" })?
+    for mode in ["stubborn", "deploy"] {
+        send(mut net, .ShareDevice {
+            device_id: laptop(), workspace_id: core.domain.WorkspaceId.global(), thing_id: core.domain.ThingId.new("laptop-$mode"),
+        })?
+        send(mut net, .AppendMessage {
+            id: core.domain.MessageId.new(mode), thread_id: plan(), author_id: .Some(cy.clone()), role: "user", content: "$mode please", parts: [],
+        })?
+        while status(net) != .Working { hear(mut net, mut link, "$mode to start")? }
+        let _ = shell(BEGAN, dir, mode)?
+        if mode == "deploy" {
+            while !(status(net) is .NeedsYou { .. }) { hear(mut net, mut link, "a question")? }
+        }
+        send(mut net, .UnshareDevice { device_id: laptop() })?
+        while status(net) != .Idle { hear(mut net, mut link, "$mode to stop")? }
+        expect_no_agents(dir)?
+    }
+    // Its owner goes on.
+    say(mut net, "after", "hello")?
+    assert settle(mut net, mut link, "after")? == .Idle
+}
+
 priv fn use_harness(mut net: core.client.JoinedNetwork, id: str) needs { http.Client } fails { LiveFailed } {
     send(mut net, .ConfigureThread { thread_id: plan(), actor_id: .None, device_id: .None, harness: .Some(id.clone()), model: .None })?
 }
@@ -395,6 +423,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
             match scene {
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
+                .Unshared => lose_device(mut net, mut link, dir)?,
                 .Trouble | .Apart | .Shared | .CutOff | .Twice => trouble(mut net, mut link)?,
             }
         }
@@ -470,9 +499,11 @@ priv fn run_twice(url: str, dir: str)
     let link = core.client.open_link(mut net) catch { e => fail broken(e) }
     defer link.close()
     let config = config_for(url, dir)
+    let configs = [config.clone()]
     let stopping = std.sync.Atomic.new<bool>(false)
     scope {
-        let first = fork { run_network(config, stopping) }
+        // This returns although nobody asks it to, so that the process around it can end.
+        let first = fork { run_networks(configs, stopping) }
         let second = try {
             start_thread(mut net, mut link)?
             say(mut net, "stubborn", "stubborn please")?
@@ -660,7 +691,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Shared => shared_workdir(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
         .Twice => run_twice(url, dir)?,
-        .FullTurn | .Stop | .Trouble => one_network(scene, url, dir)?,
+        .FullTurn | .Stop | .Trouble | .Unshared => one_network(scene, url, dir)?,
     }
 }
 
@@ -776,5 +807,14 @@ test "a second live runner for a device replaces the first, and every prompt run
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Twice)?
+    }
+}
+
+test "a live agent stops when its person may not use the device any more" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Unshared)?
     }
 }
