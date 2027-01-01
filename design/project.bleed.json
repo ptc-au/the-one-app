@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 48083,
-  "next_local_id": 7504,
+  "next_seq": 50403,
+  "next_local_id": 8273,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:3","name":"Foundations","order_key":"a0Q0w","file":"pages/01-foundations.jsonl"},
@@ -18,11 +18,13 @@
     {"id":"n_1:9599","name":"Reference — Pi Roam","order_key":"a0Q1A","file":"pages/07-reference-pi-roam.jsonl"},
     {"id":"n_740c125b4624cdc1:31032","name":"Coding","order_key":"a0Q1B","file":"pages/08-coding.jsonl"},
     {"id":"n_740c125b4624cdc1:31059","name":"Things","order_key":"a0Q1C","file":"pages/09-things.jsonl"},
-    {"id":"n_740c125b4624cdc1:34627","name":"Settings","order_key":"a0Q1D","file":"pages/10-settings.jsonl"}
+    {"id":"n_740c125b4624cdc1:34627","name":"Settings","order_key":"a0Q1D","file":"pages/10-settings.jsonl"},
+    {"id":"n_1:48083","name":"Channels","order_key":"a0Q1E","file":"pages/11-channels.jsonl"},
+    {"id":"n_1:48084","name":"AI Agents","order_key":"a0Q1F","file":"pages/12-ai-agents.jsonl"}
   ],
   "active_modes": [],
   "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798795361479
+  "updated_ms": 1798799760993
 }
