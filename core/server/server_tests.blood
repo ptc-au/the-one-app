@@ -145,7 +145,7 @@ priv fn rest_command(base: str, cmd: core.domain.Command) -> http.ClientResponse
     http.Client.execute(http.ClientRequest.post("$base/api/commands").with_json(cmd))?
 }
 
-priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError, std.json.Bad } {
+priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.ClientError, std.json.Bad } {
     let base = "http://127.0.0.1:$port"
     let health = http.Client.get("$base/health")?
     assert health.status == 200 && health.text()? == "{\"ok\":true,\"seq\":0}"
@@ -211,6 +211,11 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError, std.
     assert http.Client.get("$base/api/workspaces/none/things")?.status == 404
     let messages = http.Client.get("$base/api/sessions/s-1/messages")?.json<Vec<core.domain.Message>>()?
     assert messages.len() == 1 && messages[0].content == "Hello"
+    // The server's own clock, in milliseconds.
+    let age_ms = std.time.wall_ns() / 1_000_000i64 - messages[0].created_at_ms
+    assert age_ms >= 0 && age_ms < 600_000
+    let now_open = http.Client.get("$base/api/snapshot")?.json<SnapshotBody>()?.snapshot
+    assert now_open.sessions.get_view(session) is .Some(s) && s.updated_at_ms == messages[0].created_at_ms
     assert http.Client.get("$base/api/sessions/none/messages")?.status == 404
 
     let events = http.Client.get("$base/api/events?after=5")?.json<Vec<core.domain.SequencedEvent>>()?

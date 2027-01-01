@@ -109,14 +109,63 @@ priv fn check_move_strands_overrides(
     .Ok(())
 }
 
-pub fn decide(snap: Snapshot, cmd: Command) -> Result<Decision, DomainError> {
-    decide_with_message_context(snap, cmd, .None)
+/// A workspace has at most one active override of the same root Thing.
+priv fn require_only_override(snap: Snapshot, thing_id: ThingId, ws_id: WorkspaceId, target_id: ThingId) -> Result<(), DomainError> {
+    let target_root = root_thing_id(snap, target_id)
+    for tid in snap.things.keys_view() {
+        let .Some(other) = snap.things.get_view(tid) else { continue }
+        if other.archived || other.workspace_id != ws_id || tid == thing_id { continue }
+        if other.override_of is .Some(other_base) && root_thing_id(snap, other_base) == target_root {
+            return .Err(DomainError.DuplicateOverride { workspace_id: ws_id.clone(), target_root })
+        }
+    }
+    .Ok(())
+}
+
+/// Moving a workspace skips what is archived in it, so a restore can bring back an override that no longer sits
+/// below the Thing it overrides.
+priv fn require_overrides_in_reach(after: Snapshot) -> Result<(), DomainError> {
+    let limit = after.things.len()
+    for tid in after.things.keys_view() {
+        let .Some(t) = after.things.get_view(tid) else { continue }
+        if t.archived || is_effectively_archived(after, t.workspace_id) { continue }
+        let next = t.override_of.clone()
+        for _ in 0..limit {
+            let .Some(target_id) = next else { break }
+            let .Some(target) = after.things.get_view(target_id) else { break }
+            let counts = !target.archived || target.override_of.is_none()
+            if counts && !is_strict_ancestor(after, target.workspace_id, t.workspace_id) {
+                return .Err(DomainError.InvalidOverride { thing_id: t.id.clone(), target_id: target_id.clone() })
+            }
+            next = target.override_of.clone()
+        }
+    }
+    .Ok(())
+}
+
+/// A device Thing whose device is no longer shared. Sharing the device again makes a new one.
+pub fn is_left_by_device(snap: Snapshot, thing_id: ThingId) -> bool {
+    let root = root_thing_id(snap, thing_id)
+    snap.things.get_view(root) is .Some(t) && t.kind == "device" && !is_device_thing(snap, root)
+}
+
+/// The turn of a busy session was stopped when it was archived, and its device couldn't say so any more.
+priv fn settle_if_busy(mut events: Vec<Event>, sess: Session, now_ms: i64) {
+    if sess.status is SessionStatus.Working | SessionStatus.NeedsYou { .. } {
+        events.push(Event.SessionStatusChanged { session_id: sess.id.clone(), status: SessionStatus.Idle, at_ms: now_ms })
+    }
+}
+
+/// `now_ms` is when the command runs, as Unix time.
+pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decision, DomainError> {
+    decide_with_message_context(snap, cmd, .None, now_ms)
 }
 
 pub fn decide_with_message_context(
     snap: Snapshot,
     cmd: Command,
     msg_ctx: Option<MessageContext>,
+    now_ms: i64 = 0i64,
 ) -> Result<Decision, DomainError> {
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
@@ -201,6 +250,25 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
+        Command.UnarchiveWorkspace { id } => {
+            if id.is_global() { return .Err(DomainError.CannotModifyGlobal) }
+            let .Some(ws) = snap.workspaces.get_view(id) else {
+                return .Err(DomainError.WorkspaceNotFound { id: id.clone() })
+            }
+            if ws.parent_id is .Some(parent) { require_active_workspace(snap, parent)? }
+            // Restoring what is already active changes nothing, so two people can press Restore.
+            if !ws.archived { return .Ok(decision_new([], [])) }
+            let events: Vec<Event> = [Event.WorkspaceUnarchived { id: id.clone() }]
+            let after = snap.clone()
+            apply_events(mut after, events)
+            require_overrides_in_reach(after)?
+            for sess in snap.sessions.values_view() {
+                let back = is_effectively_archived(snap, sess.workspace_id) && !is_effectively_archived(after, sess.workspace_id)
+                if back && !sess.archived { settle_if_busy(mut events, sess, now_ms) }
+            }
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: id.clone() }]))
+        },
+
         Command.CreateThing { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
             if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
             require_non_empty(kind, "kind")?
@@ -226,18 +294,7 @@ pub fn decide_with_message_context(
                         target_id: base_id.clone(),
                     })
                 }
-                let target_root = root_thing_id(snap, base_id)
-                for tid in snap.things.keys_view() {
-                    let .Some(existing) = snap.things.get_view(tid) else { continue }
-                    if existing.archived || existing.workspace_id != workspace_id { continue }
-                    if existing.override_of is .Some(other_base)
-                        && root_thing_id(snap, other_base) == target_root {
-                        return .Err(DomainError.DuplicateOverride {
-                            workspace_id: workspace_id.clone(),
-                            target_root: move target_root,
-                        })
-                    }
-                }
+                require_only_override(snap, id, workspace_id, base_id)?
             }
             let events: Vec<Event> = [
                 Event.ThingCreated {
@@ -302,6 +359,24 @@ pub fn decide_with_message_context(
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
             .Ok(decision_new(move events, move effects))
+        },
+
+        Command.UnarchiveThing { id } => {
+            let .Some(existing) = snap.things.get_view(id) else {
+                return .Err(DomainError.ThingNotFound { id: id.clone() })
+            }
+            let ws_id = existing.workspace_id.clone()
+            require_active_workspace(snap, ws_id)?
+            if !existing.archived { return .Ok(decision_new([], [])) }
+            if is_left_by_device(snap, id) {
+                return .Err(DomainError.ReservedDeviceThing { id: id.clone() })
+            }
+            if existing.override_of is .Some(base_id) { require_only_override(snap, id, ws_id, base_id)? }
+            let events: Vec<Event> = [Event.ThingUnarchived { id: id.clone() }]
+            let after = snap.clone()
+            apply_events(mut after, events)
+            require_overrides_in_reach(after)?
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))
         },
 
         Command.CreatePerson { id, name, email } => {
@@ -621,6 +696,7 @@ pub fn decide_with_message_context(
                     workspace_id: workspace_id.clone(),
                     device_id: device_id.clone(),
                     title: title.clone(),
+                    at_ms: now_ms,
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -656,6 +732,7 @@ pub fn decide_with_message_context(
                     device_id: device_id.clone(),
                     harness: harness.clone(),
                     model: model.clone(),
+                    at_ms: now_ms,
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -677,6 +754,7 @@ pub fn decide_with_message_context(
                 Event.SessionStatusChanged {
                     session_id: session_id.clone(),
                     status: status.clone(),
+                    at_ms: now_ms,
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -700,7 +778,7 @@ pub fn decide_with_message_context(
             // The device settles the status once its agent has stopped. With no device to do that, the
             // session would look busy forever.
             if !has_online_device(snap, sess) {
-                events.push(Event.SessionStatusChanged { session_id: session_id.clone(), status: SessionStatus.Idle })
+                events.push(Event.SessionStatusChanged { session_id: session_id.clone(), status: SessionStatus.Idle, at_ms: now_ms })
             }
             let effects: Vec<OutboxEffect> = [OutboxEffect.CancelSession { session_id: session_id.clone() }]
             .Ok(decision_new(move events, move effects))
@@ -742,7 +820,7 @@ pub fn decide_with_message_context(
                     content: content.clone(),
                     parts: parts.clone(),
                     seq: ctx.next_seq,
-                    created_at_ms: ctx.now_ms,
+                    created_at_ms: now_ms,
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -762,11 +840,23 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.SessionArchived { id: id.clone() })
             }
             let ws_id = sess.workspace_id.clone()
-            let events: Vec<Event> = [Event.SessionArchived { id: id.clone() }]
+            let events: Vec<Event> = [Event.SessionArchived { id: id.clone(), at_ms: now_ms }]
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
             .Ok(decision_new(move events, move effects))
+        },
+
+        Command.UnarchiveSession { id } => {
+            let .Some(sess) = snap.sessions.get_view(id) else {
+                return .Err(DomainError.SessionNotFound { id: id.clone() })
+            }
+            let ws_id = sess.workspace_id.clone()
+            require_active_workspace(snap, ws_id)?
+            if !sess.archived { return .Ok(decision_new([], [])) }
+            let events: Vec<Event> = [Event.SessionUnarchived { id: id.clone(), at_ms: now_ms }]
+            settle_if_busy(mut events, sess, now_ms)
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))
         },
     }
 }

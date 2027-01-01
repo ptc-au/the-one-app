@@ -164,6 +164,7 @@ priv struct SessionRow {
     status_json: str,
     title: str,
     archived: i64,
+    updated_at_ms: i64,
 }
 
 @derive(sql.Row)

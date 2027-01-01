@@ -1,0 +1,23 @@
+namespace core.client
+
+/// The people who have a device online, by name.
+pub fn online_people(snap: core.domain.Snapshot) -> Vec<core.domain.Person> {
+    let out: Vec<core.domain.Person> = []
+    for person in snap.people.values_view() {
+        if person.active && has_device_online(snap, person.id) { out.push(person.clone()) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}
+
+/// The people online who can open the workspace, by name.
+pub fn workspace_presence(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> Vec<core.domain.Person> {
+    [p.clone() for p in online_people(snap) if core.domain.can_read(core.domain.effective_workspace_role(snap, p.id, id))]
+}
+
+priv fn has_device_online(snap: core.domain.Snapshot, person: core.domain.PersonId) -> bool {
+    for device in snap.devices.values_view() {
+        if device.online && device.owner_id is .Some(owner) && owner == person { return true }
+    }
+    false
+}

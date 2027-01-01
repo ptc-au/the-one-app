@@ -1,5 +1,12 @@
 namespace core.domain
 
+// Events from before sessions had times carry 0, and a clock can go back. Neither makes a session look older.
+priv fn touch_session(mut snap: Snapshot, id: SessionId, at_ms: i64) {
+    if snap.sessions.get_cloned(id) is .Some(s) && at_ms > s.updated_at_ms {
+        snap.sessions.insert(id.clone(), Session { updated_at_ms: at_ms, ..s })
+    }
+}
+
 pub fn apply_event(mut snap: Snapshot, ev: Event) {
     match ev {
         Event.WorkspaceCreated { id, parent_id, name, private } => {
@@ -40,6 +47,12 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
         },
 
+        Event.WorkspaceUnarchived { id } => {
+            if snap.workspaces.get_cloned(id) is .Some(ws) {
+                snap.workspaces.insert(id.clone(), Workspace { archived: false, ..ws })
+            }
+        },
+
         Event.ThingCreated { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
             let thing = Thing {
                 id: id.clone(),
@@ -71,6 +84,12 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         Event.ThingArchived { id } => {
             if snap.things.get_cloned(id) is .Some(t) {
                 snap.things.insert(id.clone(), Thing { archived: true, ..t })
+            }
+        },
+
+        Event.ThingUnarchived { id } => {
+            if snap.things.get_cloned(id) is .Some(t) {
+                snap.things.insert(id.clone(), Thing { archived: false, ..t })
             }
         },
 
@@ -182,7 +201,7 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
         },
 
-        Event.SessionCreated { id, workspace_id, device_id, title } => {
+        Event.SessionCreated { id, workspace_id, device_id, title, at_ms } => {
             let s = Session {
                 id: id.clone(),
                 workspace_id: workspace_id.clone(),
@@ -192,15 +211,18 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                 status: SessionStatus.Idle,
                 title: title.clone(),
                 archived: false,
+                updated_at_ms: at_ms,
             }
             snap.sessions.insert(id.clone(), move s)
         },
 
-        Event.SessionConfigured { session_id, device_id, harness, model } => {
+        Event.SessionConfigured { session_id, device_id, harness, model, at_ms } => {
             if snap.sessions.get_cloned(session_id) is .Some(s) {
                 let next_dev = if device_id.is_some() { device_id.clone() } else { s.device_id.clone() }
                 let next_harness = if harness.is_some() { harness.clone() } else { s.harness.clone() }
-                let next_model = if model.is_some() { model.clone() } else { s.model.clone() }
+                // One agent's model means nothing to another.
+                let same_harness = next_harness == s.harness
+                let next_model = if model.is_some() || !same_harness { model.clone() } else { s.model.clone() }
                 snap.sessions.insert(
                     session_id.clone(),
                     Session {
@@ -211,25 +233,37 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                     },
                 )
             }
+            touch_session(mut snap, session_id, at_ms)
         },
 
-        Event.SessionStatusChanged { session_id, status } => {
+        Event.SessionStatusChanged { session_id, status, at_ms } => {
             if snap.sessions.get_cloned(session_id) is .Some(s) {
                 snap.sessions.insert(
                     session_id.clone(),
                     Session { status: status.clone(), ..s },
                 )
             }
+            touch_session(mut snap, session_id, at_ms)
         },
 
-        // Nothing in the structural Snapshot changes. Messages are queried per session, and a cancelled
-        // session gets its next status from the device that ran it.
-        Event.MessageAppended { .. } | Event.SessionCancelRequested { .. } => {},
+        // The Snapshot holds no messages. They are queried per session.
+        Event.MessageAppended { session_id, created_at_ms, .. } => touch_session(mut snap, session_id, created_at_ms),
 
-        Event.SessionArchived { id } => {
+        // A cancelled session gets its next status from the device that ran it.
+        Event.SessionCancelRequested { .. } => {},
+
+        Event.SessionArchived { id, at_ms } => {
             if snap.sessions.get_cloned(id) is .Some(s) {
                 snap.sessions.insert(id.clone(), Session { archived: true, ..s })
             }
+            touch_session(mut snap, id, at_ms)
+        },
+
+        Event.SessionUnarchived { id, at_ms } => {
+            if snap.sessions.get_cloned(id) is .Some(s) {
+                snap.sessions.insert(id.clone(), Session { archived: false, ..s })
+            }
+            touch_session(mut snap, id, at_ms)
         },
     }
 }

@@ -171,6 +171,15 @@ priv const MIGRATION_V5: str = """
 ALTER TABLE messages ADD COLUMN created_at_ms BIGINT NOT NULL DEFAULT 0;
 """
 
+// Messages already have times, so sessions from before this one still get an age.
+priv const MIGRATION_V6: str = """
+ALTER TABLE sessions ADD COLUMN updated_at_ms BIGINT NOT NULL DEFAULT 0;
+
+UPDATE sessions SET updated_at_ms = COALESCE(
+    (SELECT MAX(messages.created_at_ms) FROM messages WHERE messages.session_id = sessions.id), 0
+);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -312,12 +321,13 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
     ]
-    let with_v5: Vec<sql.Migration> = [
+    let latest: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "session_updated_at_v6", up: MIGRATION_V6 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
@@ -328,8 +338,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 if n_v3 > 0u64 {
                     let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
                 }
-                let n_v5 = run_migrations(with_v5.view_of())?
-                n_pre + n_v3 + n_v5
+                let n_latest = run_migrations(latest.view_of())?
+                n_pre + n_v3 + n_latest
             }
         }?
     } else {
@@ -340,8 +350,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
             }?
         }
-        let n_v5 = sql.migrate(with_v5.view_of())?
-        n_pre + n_v3 + n_v5
+        let n_latest = sql.migrate(latest.view_of())?
+        n_pre + n_v3 + n_latest
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

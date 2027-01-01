@@ -1143,3 +1143,199 @@ priv fn decide_and_apply(mut snap: Snapshot, cmd: Command) fails { DomainError }
         .Err(e) => fail e,
     }
 }
+
+priv fn make_ws(id: str, parent: str) -> Command {
+    .CreateWorkspace { id: WorkspaceId.new(id), parent_id: WorkspaceId.new(parent), name: id.clone(), private: false }
+}
+
+priv fn make_thing(id: str, place: str, over: Option<str>) -> Command {
+    .CreateThing {
+        id: ThingId.new(id), workspace_id: WorkspaceId.new(place), kind: "doc", name: id.clone(), payload_json: "{}",
+        override_of: match over { .Some(base) => .Some(ThingId.new(base)), .None => .None }, disabled: false,
+    }
+}
+
+/// Ada, her laptop online, workspace "team" with "room" in it, and session "chat" in the room.
+priv fn lived_in() -> Snapshot fails { DomainError } {
+    let snap = Snapshot.empty()
+    let ada = PersonId.new("ada")
+    let laptop = DeviceId.new("laptop")
+    for cmd in [
+        Command.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" },
+        Command.EnrollDevice {
+            id: laptop.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None,
+            name: "Laptop", platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep",
+        },
+        Command.SetDeviceOnline { id: laptop.clone(), online: true },
+        make_ws("team", "global"),
+        make_ws("room", "team"),
+        Command.CreateSession { id: SessionId.new("chat"), workspace_id: WorkspaceId.new("room"), actor_id: ada, device_id: .Some(laptop), title: "Chat" },
+    ] { decide_and_apply(mut snap, cmd)? }
+    snap
+}
+
+test "restoring brings back a workspace, a Thing and a session, and doing it twice changes nothing" {
+    let snap = lived_in()?
+    decide_and_apply(mut snap, make_thing("note", "room", .None))?
+    let before = snap.clone()
+    let (room, note, chat) = (WorkspaceId.new("room"), ThingId.new("note"), SessionId.new("chat"))
+    for (archive, restore) in [
+        (Command.ArchiveWorkspace { id: room.clone() }, Command.UnarchiveWorkspace { id: room.clone() }),
+        (Command.ArchiveThing { id: note.clone() }, Command.UnarchiveThing { id: note.clone() }),
+        (Command.ArchiveSession { id: chat.clone() }, Command.UnarchiveSession { id: chat.clone() }),
+    ] {
+        decide_and_apply(mut snap, archive)?
+        assert snap != before
+        let .Ok(dec) = decide(snap, restore) else { assert false }
+        assert dec.events.len() == 1 && dec.effects == [OutboxEffect.NotifyWorkspaceChanged { workspace_id: room.clone() }]
+        apply_events(mut snap, dec.events)
+        assert snap == before
+        let .Ok(again) = decide(snap, restore) else { assert false }
+        assert again.events.is_empty() && again.effects.is_empty()
+    }
+}
+
+test "nothing is restored into an archived workspace, and Global and unknown IDs are refused" {
+    let snap = lived_in()?
+    decide_and_apply(mut snap, make_thing("note", "room", .None))?
+    let (team, room) = (WorkspaceId.new("team"), WorkspaceId.new("room"))
+    let (note, chat) = (ThingId.new("note"), SessionId.new("chat"))
+    decide_and_apply(mut snap, .ArchiveThing { id: note.clone() })?
+    decide_and_apply(mut snap, .ArchiveSession { id: chat.clone() })?
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: room.clone() })?
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: team.clone() })?
+
+    assert decide(snap, .UnarchiveWorkspace { id: room.clone() }) == .Err(DomainError.WorkspaceArchived { id: team.clone() })
+    assert decide(snap, .UnarchiveThing { id: note.clone() }) == .Err(DomainError.WorkspaceArchived { id: room.clone() })
+    assert decide(snap, .UnarchiveSession { id: chat.clone() }) == .Err(DomainError.WorkspaceArchived { id: room.clone() })
+    decide_and_apply(mut snap, .UnarchiveWorkspace { id: team })?
+    // The room was archived by itself, so it stays archived.
+    assert is_effectively_archived(snap, room)
+    for cmd in [Command.UnarchiveWorkspace { id: room }, .UnarchiveThing { id: note }, .UnarchiveSession { id: chat }] {
+        decide_and_apply(mut snap, cmd)?
+    }
+
+    assert decide(snap, .UnarchiveWorkspace { id: WorkspaceId.global() }) == .Err(DomainError.CannotModifyGlobal)
+    assert decide(snap, .UnarchiveWorkspace { id: WorkspaceId.new("x") }) is .Err(.WorkspaceNotFound { .. })
+    assert decide(snap, .UnarchiveThing { id: ThingId.new("x") }) is .Err(.ThingNotFound { .. })
+    assert decide(snap, .UnarchiveSession { id: SessionId.new("x") }) is .Err(.SessionNotFound { .. })
+}
+
+test "a session that was busy when it was archived comes back idle" {
+    let chat = SessionId.new("chat")
+    for status in [SessionStatus.Working, SessionStatus.NeedsYou { summary: "Deploy?" }] {
+        for (archive, restore) in [
+            (Command.ArchiveSession { id: chat.clone() }, Command.UnarchiveSession { id: chat.clone() }),
+            (Command.ArchiveWorkspace { id: WorkspaceId.new("team") }, Command.UnarchiveWorkspace { id: WorkspaceId.new("team") }),
+        ] {
+            let snap = lived_in()?
+            decide_and_apply(mut snap, .SetSessionStatus { session_id: chat.clone(), status: status.clone() })?
+            decide_and_apply(mut snap, archive)?
+            decide_and_apply(mut snap, restore)?
+            assert snap.sessions.get(chat)?.status == .Idle
+        }
+    }
+    // Why a turn failed is still worth reading.
+    let snap = lived_in()?
+    let failed = SessionStatus.Failed { reason: "No" }
+    decide_and_apply(mut snap, .SetSessionStatus { session_id: chat.clone(), status: failed.clone() })?
+    decide_and_apply(mut snap, .ArchiveSession { id: chat.clone() })?
+    decide_and_apply(mut snap, .UnarchiveSession { id: chat.clone() })?
+    assert snap.sessions.get(chat)?.status == failed
+}
+
+test "a restore can't bring back an override that clashes, lost its target, or belonged to a device" {
+    let snap = lived_in()?
+    for cmd in [
+        make_ws("other", "global"),
+        make_thing("base", "team", .None),
+        make_thing("first", "room", .Some("base")),
+        Command.ArchiveThing { id: ThingId.new("first") },
+        make_thing("second", "room", .Some("base")),
+    ] { decide_and_apply(mut snap, cmd)? }
+    let restore = Command.UnarchiveThing { id: ThingId.new("first") }
+    assert decide(snap, restore) is .Err(.DuplicateOverride { .. })
+    decide_and_apply(mut snap, .ArchiveThing { id: ThingId.new("second") })?
+    assert decide(snap, restore) is .Ok(_)
+
+    // Both are archived, so the room may leave the team, and then neither reaches its target.
+    decide_and_apply(mut snap, .MoveWorkspace { id: WorkspaceId.new("room"), new_parent_id: WorkspaceId.new("other") })?
+    assert decide(snap, restore) == .Err(DomainError.InvalidOverride { thing_id: ThingId.new("first"), target_id: ThingId.new("base") })
+
+    // The same for a whole workspace whose parent moved while it was archived.
+    for cmd in [
+        make_ws("hall", "team"),
+        make_ws("nook", "hall"),
+        make_thing("third", "nook", .Some("base")),
+        Command.ArchiveWorkspace { id: WorkspaceId.new("nook") },
+        Command.MoveWorkspace { id: WorkspaceId.new("hall"), new_parent_id: WorkspaceId.new("other") },
+    ] { decide_and_apply(mut snap, cmd)? }
+    assert decide(snap, .UnarchiveWorkspace { id: WorkspaceId.new("nook") }) is .Err(.InvalidOverride { .. })
+    decide_and_apply(mut snap, .MoveWorkspace { id: WorkspaceId.new("hall"), new_parent_id: WorkspaceId.new("team") })?
+    decide_and_apply(mut snap, .UnarchiveWorkspace { id: WorkspaceId.new("nook") })?
+
+    let shared = ThingId.new("shared")
+    decide_and_apply(mut snap, .ShareDevice { device_id: DeviceId.new("laptop"), workspace_id: WorkspaceId.new("team"), thing_id: shared.clone() })?
+    decide_and_apply(mut snap, .UnshareDevice { device_id: DeviceId.new("laptop") })?
+    assert decide(snap, .UnarchiveThing { id: shared.clone() }) == .Err(DomainError.ReservedDeviceThing { id: shared })
+}
+
+test "a session's time follows what happens in it, and never goes back" {
+    let snap = lived_in()?
+    let chat = SessionId.new("chat")
+    let place = MessageContext { message_exists: false, next_seq: 1 }
+    let said = Command.AppendMessage { id: MessageId.new("m"), session_id: chat.clone(), author_id: .None, role: "user", content: "Hi", parts: [] }
+    let now = 1_700_000_000_000i64
+    for cmd in [
+        Command.ConfigureSession { session_id: chat.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
+        Command.SetSessionStatus { session_id: chat.clone(), status: .Idle },
+        said.clone(),
+        Command.ArchiveSession { id: chat.clone() },
+        Command.UnarchiveSession { id: chat.clone() },
+    ] {
+        now += 1_000i64
+        let .Ok(dec) = decide_with_message_context(snap, cmd, .Some(place), now) else { assert false }
+        apply_events(mut snap, dec.events)
+        assert snap.sessions.get(chat)?.updated_at_ms == now
+    }
+    let created = Command.CreateSession {
+        id: SessionId.new("new"), workspace_id: WorkspaceId.new("room"), actor_id: PersonId.new("ada"),
+        device_id: .Some(DeviceId.new("laptop")), title: "New",
+    }
+    let .Ok(opened) = decide(snap, created, now) else { assert false }
+    apply_events(mut snap, opened.events)
+    assert snap.sessions.get(SessionId.new("new"))?.updated_at_ms == now
+    let seen = snap.sessions.get(chat)?.updated_at_ms
+    let .Ok(late) = decide_with_message_context(snap, said, .Some(place), 5i64) else { assert false }
+    assert late.events[0] is .MessageAppended { created_at_ms: 5i64, .. }
+    apply_events(mut snap, late.events)
+    assert snap.sessions.get(chat)?.updated_at_ms == seen
+}
+
+test "session events from before they had times still decode" {
+    let old = """
+        {"SessionStatusChanged":{"session_id":{"raw":"s"},"status":"Idle"}}
+        """
+    assert std.json.decode<Event>(old)? == Event.SessionStatusChanged { session_id: SessionId.new("s"), status: .Idle }
+    let archived = """
+        {"SessionArchived":{"id":{"raw":"s"}}}
+        """
+    assert std.json.decode<Event>(archived)? == Event.SessionArchived { id: SessionId.new("s") }
+}
+
+test "a model stays with its agent" {
+    let snap = lived_in()?
+    let chat = SessionId.new("chat")
+    let steps: Vec<(Option<str>, Option<str>, Option<str>)> = [
+        (.Some("claude-code"), .Some("opus"), .Some("opus")),
+        (.None, .Some("haiku"), .Some("haiku")),
+        (.Some("claude-code"), .None, .Some("haiku")),
+        (.None, .None, .Some("haiku")),
+        (.Some("codex"), .None, .None),
+        (.Some("claude-code"), .Some("sonnet"), .Some("sonnet")),
+    ]
+    for (harness, model, expected) in steps {
+        decide_and_apply(mut snap, .ConfigureSession { session_id: chat.clone(), actor_id: .None, device_id: .None, harness: harness.clone(), model: model.clone() })?
+        assert snap.sessions.get(chat)?.model == expected
+    }
+}

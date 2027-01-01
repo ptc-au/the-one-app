@@ -336,3 +336,125 @@ test "verify cache: messages are added one by one, and damage stays in its own n
         assert back[1].snapshot() == b.snapshot() && back[1].last_error.is_none()
     }
 }
+
+/// Runs one command at a time of day, the way a server would.
+priv fn commit_at(mut net: NetworkSession, now_ms: i64, command: core.domain.Command) fails { core.domain.DomainError } {
+    let decision = match core.domain.decide(net.snapshot(), command, now_ms) {
+        .Ok(done) => done,
+        .Err(e) => fail e,
+    }
+    for event in decision.events {
+        let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq: net.sync.last_seq + 1, event: event.clone() }] })
+    }
+}
+
+priv fn chat(id: str) -> core.domain.SessionId { core.domain.SessionId.new(id) }
+
+priv fn open_chat(id: str, place: str) -> core.domain.Command {
+    .CreateSession { id: chat(id), workspace_id: ws(place), actor_id: person("ada"), device_id: .None, title: id.clone() }
+}
+
+priv fn asks(id: str) -> core.domain.Command { .SetSessionStatus { session_id: chat(id), status: .NeedsYou { summary: "Deploy?" } } }
+
+priv fn device(id: str, owner: Option<str>) -> core.domain.Command {
+    .EnrollDevice {
+        id: core.domain.DeviceId.new(id),
+        owner_id: match owner { .Some(who) => .Some(person(who)), .None => .None },
+        workspace_id: .None, thing_id: .None, name: id.clone(), platform: .Linux,
+        capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-$id",
+    }
+}
+
+test "presence lists each person with a device online once, and only where they have access" {
+    let net = furnished()?
+    commit(mut net, [
+        .CreatePerson { id: person("cy"), name: "Cy", email: "cy@example.com" },
+        device("d-2", .Some("ada")), device("d-3", .Some("ben")), device("d-4", .Some("cy")), device("d-5", .None),
+        .SetDeviceOnline { id: core.domain.DeviceId.new("d-2"), online: true },
+        .SetDeviceOnline { id: core.domain.DeviceId.new("d-4"), online: true },
+        .SetDeviceOnline { id: core.domain.DeviceId.new("d-5"), online: true },
+    ])?
+    assert [p.name.clone() for p in online_people(net.snapshot())] == ["Ada", "Cy"]
+    // Cy has no role, and Ben is offline.
+    assert [p.name.clone() for p in workspace_presence(net.snapshot(), ws("design"))] == ["Ada"]
+    commit(mut net, [.SetDeviceOnline { id: core.domain.DeviceId.new("d-3"), online: true }])?
+    assert [p.name.clone() for p in workspace_presence(net.snapshot(), ws("design"))] == ["Ada", "Ben"]
+    assert [p.name.clone() for p in workspace_presence(net.snapshot(), ws("ada-room"))] == ["Ada"]
+    assert workspace_presence(net.snapshot(), ws("nowhere")).is_empty()
+}
+
+test "the inbox has what waits for someone on every network, latest first" {
+    let a = furnished()?
+    let b = furnished()?
+    b.id = NetworkId.new("https://b.example")
+    commit(mut a, [open_chat("s-2", "design"), open_chat("s-3", "design"), open_chat("s-4", "ada-room"), open_chat("s-5", "board"), new_ws("shed", "global", "Shed", false), open_chat("s-6", "shed")])?
+    for (id, at) in [("s-1", 100i64), ("s-3", 300i64), ("s-4", 200i64), ("s-5", 400i64), ("s-6", 500i64)] { commit_at(mut a, at, asks(id))? }
+    commit_at(mut b, 200i64, asks("s-1"))?
+    commit(mut a, [.ArchiveWorkspace { id: ws("shed") }])?
+    let listed = [(i.network.as_str().to_owned(), i.session.id.as_str().to_owned()) for i in inbox_sessions([b.clone(), a.clone()])]
+    // s-2 is idle, and the board is a private workspace that Ada only reaches as an admin.
+    assert listed == [("https://a.example", "s-3"), ("https://a.example", "s-4"), ("https://b.example", "s-1"), ("https://a.example", "s-1")]
+
+    a.show_private = true
+    commit_at(mut a, 600i64, .ArchiveSession { id: chat("s-3") })?
+    assert [i.session.id.as_str().to_owned() for i in inbox_sessions([a])] == ["s-5", "s-4", "s-1"]
+}
+
+test "the archive lists what was archived itself, and not what a device left" {
+    let net = furnished()?
+    commit(mut net, [
+        new_ws("attic", "design", "Attic", false), new_ws("box", "attic", "Box", false), document("t-9", "design", "A plan"), open_chat("s-2", "design"),
+        .ShareDevice { device_id: core.domain.DeviceId.new("d-1"), workspace_id: ws("design"), thing_id: core.domain.ThingId.new("t-d") },
+        .UnshareDevice { device_id: core.domain.DeviceId.new("d-1") },
+        .ArchiveThing { id: core.domain.ThingId.new("t-1") }, .ArchiveThing { id: core.domain.ThingId.new("t-9") },
+        .ArchiveWorkspace { id: ws("attic") },
+    ])?
+    commit_at(mut net, 100i64, .ArchiveSession { id: chat("s-1") })?
+    commit_at(mut net, 200i64, .ArchiveSession { id: chat("s-2") })?
+    assert [w.name.clone() for w in archived_workspaces(net.snapshot())] == ["Attic", "Old"]
+    assert [t.name.clone() for t in archived_things(net.snapshot())] == ["A plan", "Brand guide"]
+    assert [s.id.as_str().to_owned() for s in archived_sessions(net.snapshot())] == ["s-2", "s-1"]
+    // Everything that is listed can be restored.
+    for w in archived_workspaces(net.snapshot()) { commit(mut net, [.UnarchiveWorkspace { id: w.id.clone() }])? }
+    for t in archived_things(net.snapshot()) { commit(mut net, [.UnarchiveThing { id: t.id.clone() }])? }
+    for s in archived_sessions(net.snapshot()) { commit(mut net, [.UnarchiveSession { id: s.id.clone() }])? }
+    assert archived_workspaces(net.snapshot()).is_empty() && archived_things(net.snapshot()).is_empty() && archived_sessions(net.snapshot()).is_empty()
+}
+
+test "ages and times of day are short, and unknown ones are empty" {
+    let now = 1_700_000_000_000i64
+    for (ago, text) in [
+        (-5_000i64, "now"), (0i64, "now"), (59_999i64, "now"), (60_000i64, "1m"), (3_599_999i64, "59m"),
+        (3_600_000i64, "1h"), (86_399_999i64, "23h"), (86_400_000i64, "1d"), (864_000_000i64, "10d"),
+    ] { assert format_relative_age(now, now - ago) == text }
+    assert format_relative_age(now, 0i64) == "" && format_clock_time(0i64) == ""
+    // 22:13:20 UTC.
+    assert format_clock_time(now) == "22:13"
+    assert format_clock_time(now, 600i64) == "08:13" && format_clock_time(now, -330i64) == "16:43"
+    assert format_clock_time(now, 107i64) == "00:00" && format_clock_time(60_000i64, -2i64) == "23:59"
+}
+
+test "the cache keeps times, and one from before sessions had them asks for a new snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let first: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
+        let _ = sql.migrate(first.view_of())?
+        let net = furnished()?
+        save_network(net)?
+        migrate_cache()?
+        let old = load_networks()?[0].clone()
+        assert old.snapshot() == net.snapshot()
+        assert old.opened() is .Subscribe { after_seq: 0, .. }
+
+        let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent {
+            seq: net.sync.last_seq + 1,
+            event: .MessageAppended { id: core.domain.MessageId.new("m-1"), session_id: chat("s-1"), author_id: .None, role: "user", content: "Hi", parts: [], seq: 1, created_at_ms: 1_700_000_000_000i64 },
+        }] })
+        keep(net, chat("s-1"))?
+        // Opening the app again keeps its place.
+        migrate_cache()?
+        let back = load_networks()?
+        assert back[0].sync.last_seq == net.sync.last_seq
+        assert back[0].snapshot().sessions.get(chat("s-1"))?.updated_at_ms == 1_700_000_000_000i64
+        assert back[0].messages_of(chat("s-1"))[0].created_at_ms == 1_700_000_000_000i64
+    }
+}

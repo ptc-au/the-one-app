@@ -10,7 +10,7 @@ pub struct AcpSessionConfig {
     pub mcp_url: Option<str>,
     pub session_id: Option<str>,
     pub actor_id: Option<str> = .None,
-    pub model: Option<str>,
+    pub model: Option<str> = .None,
     pub extra_env: Vec<(str, str)>,
     pub resume_session_id: Option<str> = .None,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,
@@ -808,7 +808,7 @@ priv fn session_env(config: AcpSessionConfig) -> Vec<str> needs { std.sys.Env } 
     if config.actor_id is .Some(aid) {
         overrides.push(("ONE_ACTOR_ID", aid.clone()))
     }
-    if config.model is .Some(m) {
+    if config.model is .Some(m) && m.len() > 0 {
         overrides.push(("ONE_MODEL", m.clone()))
     }
     for pair in config.extra_env {
@@ -883,34 +883,27 @@ priv fn run_acp_stdio_stream(
                         acp_sid_opt = .Some(info.session_id.clone())
 
                         let model_ok = true
-                        if config.model is .Some(model_val) {
-                            match info.model_config_id {
-                                .Some(real_cid) => {
-                                    let cfg_id = jsonrpc.Id.int(next_id)
-                                    next_id = next_id + 1i64
-                                    write_line(mut child, encode_set_config_option(cfg_id, info.session_id, real_cid, model_val)?)?
-                                    let cfg_reply = wait_for_response(
-                                        mut child, mut pending, mut stderr_buf, cfg_id, acp_sid_opt, mut cancel,
-                                        mut tool_calls, mut events, on_event, on_permission, should_cancel,
-                                    )?
-                                    match cfg_reply {
-                                        .None => {
-                                            if !cancel.sent {
-                                                turn_error = .Some("ACP process closed stdout during session/set_config_option")
-                                            }
-                                            model_ok = false
-                                        },
-                                        .Some((_, .Some(err))) => {
-                                            turn_error = .Some("set_config_option($real_cid) failed: ${err.message}")
-                                            model_ok = false
-                                        },
-                                        .Some((_, .None)) => {},
-                                    }
-                                },
+                        // An agent that offers no choice of model runs on its own.
+                        if config.model is .Some(model_val) && model_val.len() > 0 && info.model_config_id is .Some(real_cid) {
+                            let cfg_id = jsonrpc.Id.int(next_id)
+                            next_id = next_id + 1i64
+                            write_line(mut child, encode_set_config_option(cfg_id, info.session_id, real_cid, model_val)?)?
+                            let cfg_reply = wait_for_response(
+                                mut child, mut pending, mut stderr_buf, cfg_id, acp_sid_opt, mut cancel,
+                                mut tool_calls, mut events, on_event, on_permission, should_cancel,
+                            )?
+                            match cfg_reply {
                                 .None => {
-                                    turn_error = .Some("agent does not advertise a model config option for requested model $model_val")
+                                    if !cancel.sent {
+                                        turn_error = .Some("ACP process closed stdout during session/set_config_option")
+                                    }
                                     model_ok = false
                                 },
+                                .Some((_, .Some(err))) => {
+                                    turn_error = .Some("set_config_option($real_cid) failed: ${err.message}")
+                                    model_ok = false
+                                },
+                                .Some((_, .None)) => {},
                             }
                         }
 

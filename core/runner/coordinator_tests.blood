@@ -208,6 +208,23 @@ test "a turn whose session is archived or moved stops, and says nothing more" {
     }
 }
 
+test "a restored session takes up new messages, with its model" {
+    for (archive, restore) in [
+        (core.domain.Command.ArchiveSession { id: chat() }, core.domain.Command.UnarchiveSession { id: chat() }),
+        (core.domain.Command.ArchiveWorkspace { id: den() }, core.domain.Command.UnarchiveWorkspace { id: den() }),
+    ] {
+        let w = World.new()?
+        let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("big") })?
+        let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+        let _ = w.run(archive.clone())?
+        // It is restored before the old turn has ended.
+        assert w.run(restore.clone())?.len() == 0 && w.status() == .Idle
+        assert w.serve(w.say("m-2", "user", "Go on")?)?.len() == 0
+        let next = w.serve(w.report(ended(.Cancelled)))?
+        assert starts(next, "m-2", "Go on") && next[0] is .Start(turn) && turn.model == .Some("big")
+    }
+}
+
 test "a busy session that moves here is settled, because its turn stayed behind" {
     let w = World.new()?
     let _ = w.serve(w.say("m-1", "user", "Long job")?)?

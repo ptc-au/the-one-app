@@ -178,6 +178,8 @@ pub struct Session {
     pub status: SessionStatus,
     pub title: str,
     pub archived: bool,
+    /// When something last happened in it. 0 when that isn't known.
+    pub updated_at_ms: i64 = 0i64,
 }
 
 @derive(Eq, Show, std.Json, std.JsonSchema)
@@ -206,7 +208,6 @@ pub struct Message {
 pub struct MessageContext {
     pub message_exists: bool,
     pub next_seq: u64,
-    pub now_ms: i64 = 0i64,
 }
 
 /// A committed event at its position in the global event log.

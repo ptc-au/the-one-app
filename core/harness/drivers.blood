@@ -112,3 +112,46 @@ pub fn lookup_driver(id: str) -> Result<DriverSpec, HarnessError> {
     }
     .Err(HarnessError.UnknownDriver { id: id.clone() })
 }
+
+/// A model that an agent can be asked for by name.
+@derive(Eq, Show, std.Json)
+pub struct ModelSpec {
+    /// What the agent itself calls it.
+    pub id: str,
+    pub label: str,
+    pub harness: str,
+}
+
+/// The models worth offering for an agent, its default first. Any other ID can be asked for too.
+pub fn models_for_harness(harness: str) -> Vec<ModelSpec> {
+    let known: Vec<(str, str)> = match harness {
+        // Aliases for the newest model of each kind.
+        "claude-code" => [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")],
+        "codex" => [
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6.2-sol", "GPT-6.2-Sol"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6-luna", "GPT-6-Luna"),
+        ],
+        "opencode" => [("opencode/big-pickle", "Big Pickle"), ("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash")],
+        "cursor" => [("default", "Auto"), ("composer-2.5[fast=false]", "Composer 2.5")],
+        "antigravity" => [("gemini-4-neon-high", "Gemini 4 Neon"), ("gemini-3.1-pro-high", "Gemini 3.1 Pro")],
+        "pi" => [("anthropic/claude-opus-5-6", "Claude Opus 5.6"), ("anthropic/claude-sonnet-5-6", "Claude Sonnet 5.6")],
+        _ => [],
+    }
+    [ModelSpec { id: m.0.clone(), label: m.1.clone(), harness: harness.clone() } for m in known]
+}
+
+/// The model to suggest first. A session without one runs on whatever the agent is set to.
+pub fn default_model(harness: str) -> Option<ModelSpec> {
+    let models = models_for_harness(harness)
+    if models.is_empty() { .None } else { .Some(models[0].clone()) }
+}
+
+/// What to call a model. One that isn't in the list goes by its ID.
+pub fn model_label(harness: str, model_id: str) -> str {
+    for model in models_for_harness(harness) {
+        if model.id == model_id { return model.label.clone() }
+    }
+    model_id.clone()
+}

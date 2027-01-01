@@ -82,6 +82,7 @@ pub enum Command {
     MoveWorkspace { id: WorkspaceId, new_parent_id: WorkspaceId },
     SetWorkspacePrivate { id: WorkspaceId, private: bool },
     ArchiveWorkspace { id: WorkspaceId },
+    UnarchiveWorkspace { id: WorkspaceId },
 
     CreateThing {
         id: ThingId,
@@ -94,6 +95,7 @@ pub enum Command {
     },
     UpdateThing { id: ThingId, name: str, payload_json: str, disabled: Option<bool> },
     ArchiveThing { id: ThingId },
+    UnarchiveThing { id: ThingId },
 
     CreatePerson { id: PersonId, name: str, email: str },
     CreateGroup { id: GroupId, name: str },
@@ -149,6 +151,7 @@ pub enum Command {
         parts: Vec<MessagePart>,
     },
     ArchiveSession { id: SessionId },
+    UnarchiveSession { id: SessionId },
 }
 
 @derive(Eq, Show, std.Json)
@@ -158,6 +161,7 @@ pub enum Event {
     WorkspaceMoved { id: WorkspaceId, new_parent_id: WorkspaceId },
     WorkspacePrivacyChanged { id: WorkspaceId, private: bool },
     WorkspaceArchived { id: WorkspaceId },
+    WorkspaceUnarchived { id: WorkspaceId },
 
     ThingCreated {
         id: ThingId,
@@ -170,6 +174,7 @@ pub enum Event {
     },
     ThingUpdated { id: ThingId, name: str, payload_json: str, disabled: bool },
     ThingArchived { id: ThingId },
+    ThingUnarchived { id: ThingId },
 
     PersonCreated { id: PersonId, name: str, email: str },
     GroupCreated { id: GroupId, name: str },
@@ -199,14 +204,21 @@ pub enum Event {
     DeviceRenamed { id: DeviceId, thing_id: Option<ThingId>, name: str },
     DeviceOnlineChanged { id: DeviceId, online: bool },
 
-    SessionCreated { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
+    SessionCreated {
+        id: SessionId,
+        workspace_id: WorkspaceId,
+        device_id: Option<DeviceId>,
+        title: str,
+        at_ms: i64 = 0i64,
+    },
     SessionConfigured {
         session_id: SessionId,
         device_id: Option<DeviceId>,
         harness: Option<str>,
         model: Option<str>,
+        at_ms: i64 = 0i64,
     },
-    SessionStatusChanged { session_id: SessionId, status: SessionStatus },
+    SessionStatusChanged { session_id: SessionId, status: SessionStatus, at_ms: i64 = 0i64 },
     SessionCancelRequested { session_id: SessionId },
     MessageAppended {
         id: MessageId,
@@ -218,7 +230,8 @@ pub enum Event {
         seq: u64,
         created_at_ms: i64 = 0i64,
     },
-    SessionArchived { id: SessionId },
+    SessionArchived { id: SessionId, at_ms: i64 = 0i64 },
+    SessionUnarchived { id: SessionId, at_ms: i64 = 0i64 },
 }
 
 @derive(Eq, Show, std.Json)

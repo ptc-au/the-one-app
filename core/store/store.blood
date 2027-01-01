@@ -167,7 +167,7 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
     }
 
     let sess_rows = tx.query_as<SessionRow>(
-        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived FROM sessions ORDER BY id"
+        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms FROM sessions ORDER BY id"
     ) catch { e => fail StoreError.Sql(e) }
     for r in sess_rows {
         let dev: Option<core.domain.DeviceId> = match r.device_id {
@@ -191,10 +191,19 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             status: move status,
             title: r.title.clone(),
             archived: i64_to_bool(r.archived),
+            updated_at_ms: r.updated_at_ms,
         })
     }
 
     snap
+}
+
+// Only forward, the same as `core.domain.apply_event`.
+priv fn touch_session(tx: sql.Tx, id: core.domain.SessionId, at_ms: i64) needs { sql.Db } fails { StoreError } {
+    let _ = tx.exec(sql"""
+        UPDATE sessions SET updated_at_ms = ${at_ms}
+        WHERE id = ${id.as_str().to_owned()} AND updated_at_ms < ${at_ms}
+    """) catch { e => fail StoreError.Sql(e) }
 }
 
 priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails { StoreError } {
@@ -237,6 +246,13 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "archive workspace")?
         },
 
+        core.domain.Event.WorkspaceUnarchived { id } => {
+            let n = tx.exec(sql"""
+                UPDATE workspaces SET archived = 0 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "restore workspace")?
+        },
+
         core.domain.Event.ThingCreated { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
             let ov: Option<str> = match override_of {
                 .Some(b) => .Some(b.as_str().to_owned()),
@@ -262,6 +278,13 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 UPDATE things SET archived = 1 WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "archive thing")?
+        },
+
+        core.domain.Event.ThingUnarchived { id } => {
+            let n = tx.exec(sql"""
+                UPDATE things SET archived = 0 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "restore thing")?
         },
 
         core.domain.Event.PersonCreated { id, name, email } => {
@@ -383,20 +406,20 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "set device online")?
         },
 
-        core.domain.Event.SessionCreated { id, workspace_id, device_id, title } => {
+        core.domain.Event.SessionCreated { id, workspace_id, device_id, title, at_ms } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
             let status_json = std.json.encode(core.domain.SessionStatus.Idle)
             let n = tx.exec(sql"""
-                INSERT INTO sessions (id, workspace_id, device_id, harness, model, status_json, title, archived)
-                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, NULL, NULL, ${status_json}, ${title}, 0)
+                INSERT INTO sessions (id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms)
+                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, NULL, NULL, ${status_json}, ${title}, 0, ${at_ms})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert session")?
         },
 
-        core.domain.Event.SessionConfigured { session_id, device_id, harness, model } => {
+        core.domain.Event.SessionConfigured { session_id, device_id, harness, model, at_ms } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
@@ -405,19 +428,23 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 UPDATE sessions
                 SET device_id = COALESCE(${dev}, device_id),
                     harness = COALESCE(${harness}, harness),
-                    model = COALESCE(${model}, model)
+                    model = COALESCE(${model}, CASE
+                        WHEN COALESCE(${harness}, harness, '') = COALESCE(harness, '') THEN model
+                    END)
                 WHERE id = ${session_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "configure session")?
+            touch_session(tx, session_id, at_ms)?
         },
 
-        core.domain.Event.SessionStatusChanged { session_id, status } => {
+        core.domain.Event.SessionStatusChanged { session_id, status, at_ms } => {
             let status_json = std.json.encode(status)
             let n = tx.exec(sql"""
                 UPDATE sessions SET status_json = ${status_json}
                 WHERE id = ${session_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "set session status")?
+            touch_session(tx, session_id, at_ms)?
         },
 
         core.domain.Event.SessionCancelRequested { .. } => {},
@@ -433,13 +460,23 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()}, ${created_at_ms})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert message")?
+            touch_session(tx, session_id, created_at_ms)?
         },
 
-        core.domain.Event.SessionArchived { id } => {
+        core.domain.Event.SessionArchived { id, at_ms } => {
             let n = tx.exec(sql"""
                 UPDATE sessions SET archived = 1 WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "archive session")?
+            touch_session(tx, id, at_ms)?
+        },
+
+        core.domain.Event.SessionUnarchived { id, at_ms } => {
+            let n = tx.exec(sql"""
+                UPDATE sessions SET archived = 0 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "restore session")?
+            touch_session(tx, id, at_ms)?
         },
     }
 }
@@ -466,13 +503,12 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
             .Some(core.domain.MessageContext {
                 message_exists: exists_count > 0i64,
                 next_seq: (max_seq + 1i64).to_u64(),
-                now_ms,
             })
         },
         _ => .None,
     }
 
-    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx) {
+    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms) {
         .Ok(d) => d,
         .Err(e) => fail StoreError.Domain(e),
     }

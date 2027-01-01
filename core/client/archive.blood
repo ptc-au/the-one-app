@@ -1,0 +1,25 @@
+namespace core.client
+
+// These list what was archived itself. What is only inside an archived workspace comes back with it.
+// A snapshot holds private workspaces too, so a page has to leave out what its person can't read.
+
+/// By name.
+pub fn archived_workspaces(snap: core.domain.Snapshot) -> Vec<core.domain.Workspace> {
+    let out = [ws.clone() for ws in snap.workspaces.values_view() if ws.archived]
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}
+
+/// Latest first.
+pub fn archived_sessions(snap: core.domain.Snapshot) -> Vec<core.domain.Session> {
+    let out = [s.clone() for s in snap.sessions.values_view() if s.archived]
+    out.sort_by { a, b => b.updated_at_ms.cmp(a.updated_at_ms).then(a.id.cmp(b.id)) }
+    out
+}
+
+/// By name, without what an unshared device left behind, because that can't be restored.
+pub fn archived_things(snap: core.domain.Snapshot) -> Vec<core.domain.Thing> {
+    let out = [t.clone() for t in snap.things.values_view() if t.archived && !core.domain.is_left_by_device(snap, t.id)]
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}

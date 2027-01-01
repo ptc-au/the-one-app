@@ -25,6 +25,9 @@ CREATE TABLE messages (
 );
 """
 
+// Snapshots from before sessions had times. Asking for events after 0 makes the server send a whole new one.
+priv const MIGRATION_V2: str = "UPDATE networks SET head_seq = 0;"
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -47,7 +50,10 @@ priv struct NetworkRow {
 priv struct MessageRow { session_id: str, message_json: str }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
-    let migrations: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
+    let migrations: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "refetch_session_times", up: MIGRATION_V2 },
+    ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
 }
 
