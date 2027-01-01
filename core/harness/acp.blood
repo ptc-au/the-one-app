@@ -775,8 +775,9 @@ priv fn wait_for_response(
 
 /// Dispatches a prompt turn across all supported harness protocols (`AcpStdio`,
 /// `ClaudeStreamJson`, and `CodexJson`), streaming `HarnessEvent`s live to `on_event`,
-/// respecting `should_cancel` and `cancel_grace_ns`, and preserving streamed events,
-/// exit code, and stderr on crash or non-zero exit.
+/// handling permission requests via `on_permission`, respecting `should_cancel` and
+/// `cancel_grace_ns`, and preserving streamed events, exit code, and stderr on crash or
+/// non-zero exit.
 pub fn run_prompt_stream(
     driver: DriverSpec,
     config: AcpSessionConfig,
@@ -787,29 +788,13 @@ pub fn run_prompt_stream(
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     match driver.protocol {
         ProtocolKind.AcpStdio => run_acp_stdio_stream(driver, config, prompt, on_event, on_permission, should_cancel)?,
-        ProtocolKind.ClaudeStreamJson => run_claude_stream_json(driver, config, prompt, on_event, should_cancel)?,
+        ProtocolKind.ClaudeStreamJson => run_claude_stream_json(driver, config, prompt, on_event, on_permission, should_cancel)?,
         ProtocolKind.CodexJson => run_codex_json(driver, config, prompt, on_event, should_cancel)?,
         ProtocolKind.CliJson => fail HarnessError.UnsupportedProtocol {
             driver_id: driver.id.clone(),
             protocol: driver.protocol,
         },
     }
-}
-
-/// Spawns a harness process using `driver.protocol`, streams `HarnessEvent`s live to
-/// `on_event` (return `false` from `on_event` or `true` from `should_cancel` to cancel
-/// mid-turn), handles `session/request_permission` via `on_permission` for ACP drivers,
-/// enforces cancel grace and shutdown timeouts, merges partial tool-call updates, and
-/// preserves streamed events, exit code, and stderr even on non-zero exit or crash.
-pub fn run_acp_prompt_stream(
-    driver: DriverSpec,
-    config: AcpSessionConfig,
-    prompt: str,
-    on_event: HarnessEvent -> bool,
-    on_permission: (str, [PermissionOption]) -> Option<str>,
-    should_cancel: || -> bool,
-) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
-    run_prompt_stream(driver, config, prompt, on_event, on_permission, should_cancel)?
 }
 
 priv fn session_env(config: AcpSessionConfig) -> Vec<str> needs { std.sys.Env } {
@@ -1048,7 +1033,7 @@ priv fn run_acp_stdio_stream(
         let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
     }
 
-    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str }
+    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str, driver_session_id: acp_sid_opt }
 }
 
 /// Convenience wrapper for `run_prompt_stream` when the caller doesn't need live

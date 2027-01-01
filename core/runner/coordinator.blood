@@ -14,6 +14,7 @@ pub struct Turn {
     pub text: str,
     pub harness: Option<str>,
     pub model: Option<str>,
+    pub resume_session_id: Option<str> = .None,
 }
 
 @derive(Eq, Show)
@@ -26,7 +27,7 @@ pub enum Report {
     Step { part: core.domain.MessagePart },
     /// The agent waits for a person to choose.
     Asked { summary: str, options: Vec<core.harness.PermissionOption> },
-    Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart> },
+    Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
 }
 
 /// What the coordinator wants done.
@@ -51,6 +52,7 @@ priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.Per
 priv struct Work {
     session_id: core.domain.SessionId,
     turn_id: core.domain.MessageId,
+    harness: str,
     state: TurnState,
     // Said by people while this turn was running.
     queue: Vec<Prompt>,
@@ -68,12 +70,14 @@ pub struct Coordinator {
     // Every event up to this one was dealt with, so a repeat starts nothing.
     priv seen_seq: u64,
     priv work: Vec<Work>,
+    // Latest CLI session/thread ID per One App session, paired with the harness that produced it.
+    priv driver_sessions: Map<str, (str, str)>,
     priv synced: bool,
     priv stopping: bool,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], synced: false, stopping: false }
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], driver_sessions: Map.new(), synced: false, stopping: false }
 }
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 }
@@ -171,7 +175,13 @@ pub fn Coordinator.report(
             out.push(set_status(session, .NeedsYou { summary: prompt }))
             c.work[i].state = .WaitingPermission { options }
         },
-        .Ended { outcome, checkpoint } => {
+        .Ended { outcome, checkpoint, driver_session_id } => {
+            if driver_session_id is .Some(dsid) && dsid.len() > 0 {
+                c.driver_sessions.insert(session.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
+            }
+            if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
+                c.work[i].text = ""
+            }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
             let status: core.domain.SessionStatus = match outcome {
@@ -264,9 +274,15 @@ priv fn Coordinator.start(
     mut out: Vec<Action>,
 ) {
     let .Some(s) = snapshot.sessions.get_view(session) else { return }
+    let harness_key = s.harness ?? DEFAULT_HARNESS
+    let resume_session_id: Option<str> = match c.driver_sessions.get_cloned(session.as_str()) {
+        .Some((prev_harness, prev_id)) => if prev_harness == harness_key { .Some(move prev_id) } else { .None },
+        .None => .None,
+    }
     c.work.push(Work {
         session_id: session.clone(),
         turn_id: prompt.id.clone(),
+        harness: harness_key.clone(),
         state: .Running { cancel_requested: false },
         queue: [],
         text: "",
@@ -281,6 +297,7 @@ priv fn Coordinator.start(
         text: prompt.text.clone(),
         harness: s.harness.clone(),
         model: s.model.clone(),
+        resume_session_id,
     }))
 }
 

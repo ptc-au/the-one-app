@@ -292,7 +292,7 @@ while True:
 
         // 1. Custom model configId ("llm_model"), stray non-JSON banner skipped, unknown request replied -32601, permission approved.
         let streamed: Vec<HarnessEvent> = []
-        let perm_res = run_acp_prompt_stream(
+        let perm_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -335,7 +335,7 @@ while True:
 
         // 3. Silent agent cancelled via should_cancel poll.
         let silent_cancel_at = std.perf.now_ns() + 150_000_000u64
-        let silent_res = run_acp_prompt_stream(
+        let silent_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -353,7 +353,7 @@ while True:
         assert silent_res.events[silent_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
 
         // 4. Returning false on TurnStarted cancels immediately without running prompt.
-        let start_cancel_res = run_acp_prompt_stream(
+        let start_cancel_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -371,7 +371,7 @@ while True:
 
         // 5. Agent ignoring session/cancel is killed after grace period and reports TurnCancelled (never TurnCompleted).
         let grace_cancel_at = std.perf.now_ns() + 150_000_000u64
-        let grace_res = run_acp_prompt_stream(
+        let grace_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -392,7 +392,7 @@ while True:
 
         // 5b. A continuously talking agent (printing every 15ms) that ignores cancel is still killed on real monotonic deadline.
         let talk_seen = 0u64
-        let talk_res = run_acp_prompt_stream(
+        let talk_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -449,7 +449,7 @@ while True:
             && reason.contains("refusal")
 
         // 6. Mixed valid+malformed permission options keep valid option; completely malformed permission request replies -32602 (never hangs).
-        let mixed_perm_res = run_acp_prompt_stream(
+        let mixed_perm_res = run_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
@@ -584,7 +584,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
     }
 }
 
-test "Claude stream-json driver: live deltas, tool_use/tool_result merge, MCP config cleanup, cancel grace, and crash" {
+test "Claude stream-json driver: control_request allow/deny, permission_denials, 0600 MCP config, resume, auth error dedupe, SIGTERM cancel" {
     // Unit-check MCP config encoding.
     let cfg_json = encode_claude_mcp_config("http://127.0.0.1:8080/mcp", .Some("s-1"), .Some("p-ada"))
     let cfg_val = std.json.Value.parse(cfg_json)?
@@ -602,10 +602,14 @@ test "Claude stream-json driver: live deltas, tool_use/tool_result merge, MCP co
 
         let script_path = "$tmp/mock_claude.py"
         let mcp_capture = "$tmp/captured_mcp_path.txt"
+        let term_marker = "$tmp/claude_sigterm_cleaned.txt"
         let script = """
-import json, os, sys, time
+import json, os, signal, stat, subprocess, sys, time
 mode = os.environ.get("MOCK_CLAUDE_MODE", "normal")
 args = sys.argv[1:]
+
+assert "--input-format" in args and "stream-json" in args, f"missing --input-format stream-json: {args}"
+assert "--permission-prompt-tool" in args and "stdio" in args, f"missing --permission-prompt-tool stdio: {args}"
 
 mcp_path = ""
 model = ""
@@ -619,33 +623,65 @@ for i, a in enumerate(args):
         resume_id = args[i + 1]
 
 if mcp_path:
+    st = os.stat(mcp_path)
+    assert stat.S_IMODE(st.st_mode) == 0o600, f"expected 0600, got {oct(stat.S_IMODE(st.st_mode))}"
     with open(os.environ["MCP_CAPTURE"], "w") as out:
         out.write(mcp_path)
     with open(mcp_path) as f:
         cfg = json.load(f)
     assert cfg["mcpServers"]["the-one-app"]["url"] == "http://127.0.0.1:9999/mcp"
 
+user_line = sys.stdin.readline()
+user_msg = json.loads(user_line)
+assert user_msg["type"] == "user"
+prompt = user_msg["message"]["content"]
+
 print("non-json banner line", flush=True)
 print(json.dumps({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": "ses-real-1"}), flush=True)
 
 if mode == "normal":
     print(json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_1", "role": "assistant", "content": []}}}), flush=True)
-    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01", "name": "Read", "input": {"file_path": "/tmp/f.txt"}}]}}), flush=True)
-    print(json.dumps({"type": "user", "message": {"content": [{"tool_use_id": "toolu_01", "type": "tool_result", "content": "1\\thello\\n"}]}}), flush=True)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01", "name": "Write", "input": {"file_path": "/tmp/f.txt"}}]}}), flush=True)
+    print(json.dumps({"type": "control_request", "request_id": "req-allow", "request": {"subtype": "can_use_tool", "tool_name": "Write", "display_name": "Write", "description": "Write /tmp/f.txt", "input": {"file_path": "/tmp/f.txt"}}}), flush=True)
+    ctrl_reply = json.loads(sys.stdin.readline())
+    assert ctrl_reply["type"] == "control_response"
+    assert ctrl_reply["response"]["request_id"] == "req-allow"
+    assert ctrl_reply["response"]["response"]["behavior"] == "allow"
+    assert ctrl_reply["response"]["response"]["updatedInput"]["file_path"] == "/tmp/f.txt"
+    print(json.dumps({"type": "user", "message": {"content": [{"tool_use_id": "toolu_01", "type": "tool_result", "content": "wrote ok"}]}}), flush=True)
     print(json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_2", "role": "assistant", "content": []}}}), flush=True)
     print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hel"}}}), flush=True)
-    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "lo " + model + " " + resume_id}}}), flush=True)
-    # Full assistant snapshot must not duplicate streamed text_delta.
-    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello " + model + " " + resume_id}]}}), flush=True)
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": "hello"}), flush=True)
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "lo " + model + " " + resume_id + " " + prompt}}}), flush=True)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hello " + model + " " + resume_id + " " + prompt}]}}), flush=True)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": "hello", "permission_denials": []}), flush=True)
+elif mode == "deny_tool":
+    print(json.dumps({"type": "control_request", "request_id": "req-deny", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "description": "Run rm -rf", "input": {"command": "rm -rf /"}}}), flush=True)
+    ctrl_reply = json.loads(sys.stdin.readline())
+    assert ctrl_reply["response"]["response"]["behavior"] == "deny"
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": "", "permission_denials": [{"tool_name": "Bash", "tool_use_id": "toolu_denied"}]}), flush=True)
 elif mode == "assistant_only":
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "from-assistant"}]}}), flush=True)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": "from-assistant"}), flush=True)
-elif mode == "error_result":
-    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "api overloaded"}), flush=True)
-elif mode == "hang_cancel":
+elif mode == "auth_error_dedupe":
+    msg = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    print(json.dumps({"type": "assistant", "error": "authentication_failed", "message": {"content": [{"type": "text", "text": msg}]}}), flush=True)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": msg}), flush=True)
+elif mode == "sigterm_cancel":
+    child = subprocess.Popen(["sleep", "30"])
+    def on_term(_sig, _frame):
+        child.terminate()
+        child.wait(timeout=2)
+        with open(os.environ["TERM_MARKER"], "w") as f:
+            f.write("cleaned:" + str(child.pid))
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, on_term)
     print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "working..."}}}), flush=True)
-    time.sleep(5)
+    time.sleep(10)
+elif mode == "post_result_stray":
+    # Grandchild inherits stdout pipe and holds it open past result.
+    subprocess.Popen(["sleep", "30"])
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "done-fast"}]}}), flush=True)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn", "result": "done-fast"}), flush=True)
 elif mode == "crash":
     print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "before-crash"}}}), flush=True)
     print("claude boom", file=sys.stderr, flush=True)
@@ -662,10 +698,10 @@ elif mode == "crash":
             HarnessCapabilities.minimal(),
         )
 
-        // 1. Live streaming deltas (no duplicate from assistant), tool_use + tool_result merge, model/resume flags, MCP config cleanup.
+        // 1. Live streaming deltas, control_request allow, 0600 MCP config cleanup, and captured driver_session_id.
         let streamed: Vec<HarnessEvent> = []
         let ok_res = run_prompt_stream(
-            driver.clone(),
+            driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
@@ -675,40 +711,61 @@ elif mode == "crash":
                 resume_session_id: .Some("res-42"),
                 extra_env: [("MOCK_CLAUDE_MODE", "normal"), ("MCP_CAPTURE", mcp_capture.clone())],
             },
-            "read f.txt",
+            "write f.txt",
             { ev =>
                 streamed.push(ev.clone())
                 true
             },
-            { _s, _o => .None },
+            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
             { => false },
         )?
         assert ok_res.exit_code == .Some(0i32)
         assert ok_res.stop_reason == .Some("end_turn")
+        assert ok_res.driver_session_id == .Some("ses-real-1")
         assert streamed == ok_res.events
         let text_joined = ""
         let saw_tool_in_progress = false
         let saw_tool_completed = false
+        let saw_needs_you = false
         for ev in ok_res.events {
             match ev {
                 HarnessEvent.TextDelta { text } => { text_joined = "$text_joined$text" },
-                HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "toolu_01", name: "Read", status: "in_progress", .. } } => {
+                HarnessEvent.NeedsYou { summary } => { if summary.contains("Write") { saw_needs_you = true } },
+                HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "toolu_01", name: "Write", status: "in_progress", .. } } => {
                     saw_tool_in_progress = true
                 },
-                HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "toolu_01", name: "Read", status: "completed", payload_json, .. } } => {
-                    if payload_json.contains("hello") { saw_tool_completed = true }
+                HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "toolu_01", name: "Write", status: "completed", payload_json, .. } } => {
+                    if payload_json.contains("wrote ok") { saw_tool_completed = true }
                 },
                 _ => {},
             }
         }
-        assert text_joined == "hello claude-sonnet res-42"
-        assert saw_tool_in_progress && saw_tool_completed
+        assert text_joined == "hello claude-sonnet res-42 write f.txt"
+        assert saw_tool_in_progress && saw_tool_completed && saw_needs_you
         assert ok_res.events[ok_res.events.len() - 1] == HarnessEvent.TurnCompleted
         let used_mcp_path = std.sys.Fs.read_text(mcp_capture)?.trim().clone()
         assert used_mcp_path.len() > 0
         assert !std.sys.Fs.exists(used_mcp_path)?
 
-        // 2. Assistant-only fallback (no stream_event deltas).
+        // 2. control_request deny + permission_denials surfaced cleanly.
+        let deny_res = run_prompt_stream(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_CLAUDE_MODE", "deny_tool")],
+            },
+            "run dangerous",
+            { _ev => true },
+            { _summary, _opts => .Some("deny") },
+            { => false },
+        )?
+        assert deny_res.events[deny_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
+            && reason.contains("Permission denied") && reason.contains("Bash")
+
+        // 3. Assistant-only fallback (no stream_event deltas).
         let asst_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
@@ -723,33 +780,38 @@ elif mode == "crash":
         assert asst_res.events.contains(HarnessEvent.TextDelta { text: "from-assistant" })
         assert asst_res.events[asst_res.events.len() - 1] == HarnessEvent.TurnCompleted
 
-        // 3. Error result frame maps to TurnFailed.
-        let err_res = run_acp_prompt(
+        // 4. Auth error assistant frame + result(is_error=true) emits NO duplicate TextDelta, only one TurnFailed.
+        let auth_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
                 session_id: .None,
                 model: .None,
-                extra_env: [("MOCK_CLAUDE_MODE", "error_result")],
+                extra_env: [("MOCK_CLAUDE_MODE", "auth_error_dedupe")],
             },
-            "fail",
+            "hello",
         )?
-        assert err_res.events[err_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
-            && reason.contains("api overloaded")
+        let auth_text_count = 0u64
+        for ev in auth_res.events {
+            if ev is HarnessEvent.TextDelta { .. } { auth_text_count += 1u64 }
+        }
+        assert auth_text_count == 0u64
+        assert auth_res.events[auth_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
+            && reason.contains("OAuth session expired")
 
-        // 4. Cancel + grace period kill.
+        // 5. Cancel sends SIGTERM so child cleans up its grandchild before grace expires.
         let cancel_at = std.perf.now_ns() + 120_000_000u64
         let cancel_res = run_prompt_stream(
-            driver.clone(),
+            driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
                 session_id: .None,
                 model: .None,
-                extra_env: [("MOCK_CLAUDE_MODE", "hang_cancel")],
-                cancel_grace_ns: 120_000_000u64,
-                shutdown_timeout_ns: 120_000_000u64,
+                extra_env: [("MOCK_CLAUDE_MODE", "sigterm_cancel"), ("TERM_MARKER", term_marker.clone())],
+                cancel_grace_ns: 1_000_000_000u64,
+                shutdown_timeout_ns: 500_000_000u64,
             },
             "hang",
             { _ev => true },
@@ -757,10 +819,26 @@ elif mode == "crash":
             { => std.perf.now_ns() >= cancel_at },
         )?
         assert cancel_res.events.contains(HarnessEvent.TextDelta { text: "working..." })
-        assert cancel_res.events[cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
-            && reason.contains("grace period")
+        assert cancel_res.events[cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
+        assert std.sys.Fs.read_text(term_marker)?.starts_with("cleaned:")
 
-        // 5. Crash exit preserves streamed events, exit code, stderr, and still cleans up temp MCP config.
+        // 6. Stray grandchild holding stdout open after result still completes within shutdown_timeout_ns.
+        let stray_res = run_acp_prompt(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_CLAUDE_MODE", "post_result_stray")],
+                shutdown_timeout_ns: 200_000_000u64,
+            },
+            "stray",
+        )?
+        assert stray_res.events.contains(HarnessEvent.TextDelta { text: "done-fast" })
+        assert stray_res.events[stray_res.events.len() - 1] == HarnessEvent.TurnCompleted
+
+        // 7. Crash exit preserves streamed events, exit code, stderr, and still cleans up temp MCP config.
         let crash_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
@@ -781,40 +859,66 @@ elif mode == "crash":
     }
 }
 
-test "Codex JSON driver: real exec frames, command_execution tool calls, cancel grace, turn.failed, and crash" {
+test "Codex JSON driver: workspace-write, MCP -c headers, leading-dash prompt, deduped exec, resume, SIGTERM cancel, and crash" {
+    assert toml_escape_str("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+
     provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
 
         let script_path = "$tmp/mock_codex.py"
+        let term_marker = "$tmp/codex_sigterm_cleaned.txt"
         let script = """
-import json, os, sys, time
+import json, os, signal, subprocess, sys, time
 mode = os.environ.get("MOCK_CODEX_MODE", "normal")
 args = sys.argv[1:]
 assert args[0] == "exec", f"expected exec subcommand, got {args}"
 assert "--json" in args, f"expected --json, got {args}"
+assert "--ephemeral" not in args, f"must not pass --ephemeral so resume works: {args}"
+assert 'sandbox_mode="workspace-write"' in args, f"missing workspace-write sandbox: {args}"
+assert "--" in args, f"missing -- before prompt: {args}"
+dash_idx = args.index("--")
+prompt = args[dash_idx + 1]
 
 model = ""
 for i, a in enumerate(args):
     if a == "-m" and i + 1 < len(args):
         model = args[i + 1]
 
-print(json.dumps({"type": "thread.started", "thread_id": "01a2d055-9834-7a70-abb3-02798e05a9b9"}), flush=True)
-print(json.dumps({"type": "turn.started"}), flush=True)
-
 if mode == "normal":
+    assert 'mcp_servers.the-one-app.url="http://127.0.0.1:9999/mcp"' in args, f"missing mcp url: {args}"
+    assert 'mcp_servers.the-one-app.http_headers={"X-Session-Id"="s-2","X-Actor-Id"="p-ada"}' in args, f"missing mcp headers: {args}"
+    print(json.dumps({"type": "thread.started", "thread_id": "01a2d055-9834-7a70-abb3-02798e05a9b9"}), flush=True)
+    print(json.dumps({"type": "turn.started"}), flush=True)
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Running pwd.", "phase": "commentary"}}), flush=True)
     print(json.dumps({"type": "item.started", "item": {"id": "item_1", "type": "tool_call", "tool": "exec"}}), flush=True)
     print(json.dumps({"type": "item.started", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/bash -lc pwd", "aggregated_output": "", "exit_code": None, "status": "in_progress"}}), flush=True)
     print(json.dumps({"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/bash -lc pwd", "aggregated_output": "/tmp/work\\n", "exit_code": 0, "status": "completed"}}), flush=True)
     print(json.dumps({"type": "item.completed", "item": {"id": "item_1", "type": "tool_call", "tool": "exec"}}), flush=True)
-    print(json.dumps({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "done " + model, "phase": "final_answer"}}), flush=True)
+    print(json.dumps({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "done " + model + " " + prompt, "phase": "final_answer"}}), flush=True)
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}}), flush=True)
+elif mode == "resume":
+    assert args[1] == "resume", f"expected resume subcommand: {args}"
+    assert "01a2d055-9834-7a70-abb3-02798e05a9b9" in args, f"missing thread id: {args}"
+    print(json.dumps({"type": "thread.started", "thread_id": "01a2d055-9834-7a70-abb3-02798e05a9b9"}), flush=True)
+    print(json.dumps({"type": "turn.started"}), flush=True)
+    print(json.dumps({"type": "item.completed", "item": {"id": "item_4", "type": "agent_message", "text": "resumed " + prompt}}), flush=True)
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 50, "output_tokens": 10}}), flush=True)
 elif mode == "turn_failed":
+    print(json.dumps({"type": "thread.started", "thread_id": "t-fail"}), flush=True)
     print(json.dumps({"type": "turn.failed", "error": {"message": "rate limit exceeded"}}), flush=True)
-elif mode == "hang_cancel":
+elif mode == "sigterm_cancel":
+    child = subprocess.Popen(["sleep", "30"])
+    def on_term(_sig, _frame):
+        child.terminate()
+        child.wait(timeout=2)
+        with open(os.environ["TERM_MARKER"], "w") as f:
+            f.write("cleaned:" + str(child.pid))
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, on_term)
+    print(json.dumps({"type": "thread.started", "thread_id": "t-term"}), flush=True)
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "starting"}}), flush=True)
-    time.sleep(5)
+    time.sleep(10)
 elif mode == "crash":
     print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "partial-codex"}}), flush=True)
     print("codex panic", file=sys.stderr, flush=True)
@@ -831,18 +935,19 @@ elif mode == "crash":
             HarnessCapabilities.minimal(),
         )
 
-        // 1. Real codex exec --json sequence: agent_message + command_execution + turn.completed.
+        // 1. Real codex exec --json sequence with MCP -c headers, leading-dash prompt, deduped exec wrapper, and captured thread_id.
         let streamed: Vec<HarnessEvent> = []
         let ok_res = run_prompt_stream(
-            driver.clone(),
+            driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
-                mcp_url: .None,
+                mcp_url: .Some("http://127.0.0.1:9999/mcp"),
                 session_id: .Some("s-2"),
+                actor_id: .Some("p-ada"),
                 model: .Some("gpt-5.4"),
                 extra_env: [("MOCK_CODEX_MODE", "normal")],
             },
-            "run pwd",
+            "-run pwd",
             { ev =>
                 streamed.push(ev.clone())
                 true
@@ -852,13 +957,18 @@ elif mode == "crash":
         )?
         assert ok_res.exit_code == .Some(0i32)
         assert ok_res.stop_reason == .Some("end_turn")
+        assert ok_res.driver_session_id == .Some("01a2d055-9834-7a70-abb3-02798e05a9b9")
         assert streamed == ok_res.events
         let joined = ""
         let saw_cmd_started = false
         let saw_cmd_done = false
+        let saw_exec_wrapper = false
         for ev in ok_res.events {
             match ev {
                 HarnessEvent.TextDelta { text } => { joined = "$joined$text" },
+                HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "item_1", .. } } => {
+                    saw_exec_wrapper = true
+                },
                 HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "item_2", name: "command_execution", status: "in_progress", summary: "/bin/bash -lc pwd", .. } } => {
                     saw_cmd_started = true
                 },
@@ -868,11 +978,28 @@ elif mode == "crash":
                 _ => {},
             }
         }
-        assert joined == "Running pwd.\ndone gpt-5.4"
-        assert saw_cmd_started && saw_cmd_done
+        assert joined == "Running pwd.\ndone gpt-5.4 -run pwd"
+        assert saw_cmd_started && saw_cmd_done && !saw_exec_wrapper
         assert ok_res.events[ok_res.events.len() - 1] == HarnessEvent.TurnCompleted
 
-        // 2. turn.failed maps to TurnFailed.
+        // 2. Follow-up turn resumes thread_id with leading-dash prompt and workspace-write.
+        let resume_res = run_acp_prompt(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .Some("s-2"),
+                model: .None,
+                resume_session_id: ok_res.driver_session_id.clone(),
+                extra_env: [("MOCK_CODEX_MODE", "resume")],
+            },
+            "-follow-up",
+        )?
+        assert resume_res.driver_session_id == .Some("01a2d055-9834-7a70-abb3-02798e05a9b9")
+        assert resume_res.events.contains(HarnessEvent.TextDelta { text: "resumed -follow-up" })
+        assert resume_res.events[resume_res.events.len() - 1] == HarnessEvent.TurnCompleted
+
+        // 3. turn.failed maps to TurnFailed.
         let fail_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
@@ -887,18 +1014,18 @@ elif mode == "crash":
         assert fail_res.events[fail_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
             && reason.contains("rate limit exceeded")
 
-        // 3. Cancel + grace period kill.
+        // 4. Cancel sends SIGTERM so child cleans up its grandchild before grace expires.
         let cancel_at = std.perf.now_ns() + 120_000_000u64
         let cancel_res = run_prompt_stream(
-            driver.clone(),
+            driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
                 mcp_url: .None,
                 session_id: .None,
                 model: .None,
-                extra_env: [("MOCK_CODEX_MODE", "hang_cancel")],
-                cancel_grace_ns: 120_000_000u64,
-                shutdown_timeout_ns: 120_000_000u64,
+                extra_env: [("MOCK_CODEX_MODE", "sigterm_cancel"), ("TERM_MARKER", term_marker.clone())],
+                cancel_grace_ns: 1_000_000_000u64,
+                shutdown_timeout_ns: 500_000_000u64,
             },
             "hang",
             { _ev => true },
@@ -906,10 +1033,10 @@ elif mode == "crash":
             { => std.perf.now_ns() >= cancel_at },
         )?
         assert cancel_res.events.contains(HarnessEvent.TextDelta { text: "starting" })
-        assert cancel_res.events[cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
-            && reason.contains("grace period")
+        assert cancel_res.events[cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
+        assert std.sys.Fs.read_text(term_marker)?.starts_with("cleaned:")
 
-        // 4. Crash exit preserves streamed events, exit code, and stderr.
+        // 5. Crash exit preserves streamed events, exit code, and stderr.
         let crash_res = run_acp_prompt(
             driver,
             AcpSessionConfig {

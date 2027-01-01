@@ -7,7 +7,9 @@ priv const TOKEN: str = "token"
 priv const AGENT: str = """
 import json, os, sys
 
-prompt = sys.argv[-1]
+line = sys.stdin.readline()
+msg = json.loads(line)
+prompt = msg["message"]["content"]
 reply = prompt + " from " + os.path.basename(os.getcwd())
 print(json.dumps({"type": "system", "subtype": "init", "session_id": "ses-mock"}), flush=True)
 print(json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_1", "role": "assistant", "content": []}}}), flush=True)

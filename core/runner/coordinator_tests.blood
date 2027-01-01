@@ -444,3 +444,60 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
         w.c.is_idle() && (!sim_owns_chat(w) || !(w.status() is .Working | .NeedsYou { .. }))
     }
 }
+
+test "coordinator preserves driver_session_id across turns, resets on harness switch, and deduplicates identical failure text" {
+    let w = World.new()?
+    // Turn 1 starts with no resume_session_id.
+    let acts1 = w.run(.AppendMessage {
+        id: core.domain.MessageId.new("m-1"), session_id: chat(), author_id: .Some(ada()),
+        role: "user", content: "First", parts: [],
+    })?
+    let started1 = false
+    for a in acts1 {
+        if a is .Start(t) {
+            assert t.resume_session_id == .None
+            started1 = true
+        }
+    }
+    assert started1
+    let _ = w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("cli-ses-1") })
+
+    // Turn 2 on the same harness receives resume_session_id = "cli-ses-1".
+    let acts2 = w.run(.AppendMessage {
+        id: core.domain.MessageId.new("m-2"), session_id: chat(), author_id: .Some(ada()),
+        role: "user", content: "Second", parts: [],
+    })?
+    let started2 = false
+    for a in acts2 {
+        if a is .Start(t) {
+            assert t.resume_session_id == .Some("cli-ses-1")
+            started2 = true
+        }
+    }
+    assert started2
+
+    // Identical Said + Failed reason must NOT post a duplicate assistant message bubble.
+    let err_msg = "Failed to authenticate: OAuth session expired"
+    let _ = w.report(.Said { text: err_msg.clone() })
+    let end_acts = w.report(.Ended { outcome: .Failed { reason: err_msg.clone() }, checkpoint: .None, driver_session_id: .Some("cli-ses-1") })
+    for a in end_acts {
+        assert !(a is .Post(.AppendMessage { .. }))
+    }
+    assert end_acts.contains(.Post(.SetSessionStatus { session_id: chat(), status: .Failed { reason: err_msg } }))
+
+    // Switching harness to codex clears the Claude resume_session_id.
+    let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .None })?
+    let acts3 = w.run(.AppendMessage {
+        id: core.domain.MessageId.new("m-3"), session_id: chat(), author_id: .Some(ada()),
+        role: "user", content: "Third", parts: [],
+    })?
+    let started3 = false
+    for a in acts3 {
+        if a is .Start(t) {
+            assert t.harness == .Some("codex")
+            assert t.resume_session_id == .None
+            started3 = true
+        }
+    }
+    assert started3
+}

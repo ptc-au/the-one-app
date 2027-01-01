@@ -47,6 +47,7 @@ priv fn run_turn(
         actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
         model: turn.model.clone(),
         extra_env: [],
+        resume_session_id: turn.resume_session_id.clone(),
     }
     let result = try core.harness.run_prompt_stream(
         driver,
@@ -68,11 +69,11 @@ priv fn run_turn(
         // The network's thread may be stuck connecting, and then it can't pass the stop on.
         { => stopping.load(.Acquire) || signals.is_cancelled(turn.id) },
     )
-    let outcome: Outcome = match result {
-        .Ok(done) => outcome_of(done),
-        .Err(e) => .Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) },
+    let (outcome, driver_session_id): (Outcome, Option<str>) = match result {
+        .Ok(done) => (outcome_of(done), done.driver_session_id),
+        .Err(e) => (.Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) }, .None),
     }
-    .Ended { outcome, checkpoint: changes_since(config, turn, before) }
+    .Ended { outcome, checkpoint: changes_since(config, turn, before), driver_session_id }
 }
 
 priv fn find_driver(own: [core.harness.DriverSpec], id: str) -> Option<core.harness.DriverSpec> {
