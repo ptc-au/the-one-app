@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 3372,
-  "next_local_id": 2060,
+  "next_seq": 4092,
+  "next_local_id": 2522,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
@@ -17,14 +17,11 @@
     {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
     {"id":"n_1:1485","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"},
     {"id":"n_1:2968","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"},
-    {"id":"n_f3cbeb6963928b5e:3377","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"}
+    {"id":"n_f3cbeb6963928b5e:4092","name":"Session screen","order_key":"a0Q12","file":"pages/09-session-screen.jsonl"}
   ],
   "active_modes": [],
-  "assets": {
-    "f723d48bfd65264d63bc3dc0d0af1e9740cbd2849f8fa99854f60d8948997789": {"hash":"f723d48bfd65264d63bc3dc0d0af1e9740cbd2849f8fa99854f60d8948997789","name":"Ring","width":120,"height":120,"bytes_len":113361},
-    "f9c3f18961676380dc11816c0b793403d6cb0a7ff3c61e3f0156579474aa3991": {"hash":"f9c3f18961676380dc11816c0b793403d6cb0a7ff3c61e3f0156579474aa3991","name":"PTC","width":80,"height":80,"bytes_len":91404}
-  },
+  "assets": {},
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798770858636
+  "updated_ms": 1798773522859
 }
