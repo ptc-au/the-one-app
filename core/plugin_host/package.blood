@@ -1,0 +1,18 @@
+/// Runs client plugins: compiled into the app, from a dynamic library, or from WebAssembly.
+/// Run `native/build.sh` once per platform to produce the static library linked here.
+Package {
+    name: "core.plugin_host"
+    caps: [.Fs]
+    deps: [Dep { name: "core.plugins" }]
+    ffi: Ffi {
+        symbols: ["one_wasm_*", "one_dylib_*"]
+        links: [
+            Link { target: "linux", lib_dirs: ["lib/linux"], libs: ["one_wasm", "gcc_s", "m"] }
+            Link { target: "macos", lib_dirs: ["lib/macos"], libs: ["one_wasm"] }
+            Link { target: "ios-arm64", lib_dirs: ["lib/ios"], libs: ["one_wasm"] }
+            Link { target: "ios-sim-arm64", lib_dirs: ["lib/ios-sim"], libs: ["one_wasm"] }
+            Link { target: "android", lib_dirs: ["lib/android"], libs: ["one_wasm"] }
+            Link { target: "windows", lib_dirs: ["lib/windows"], libs: ["one_wasm", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp"] }
+        ]
+    }
+}

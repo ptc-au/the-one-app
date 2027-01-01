@@ -1,0 +1,40 @@
+/// What the server and a plugin's server worker say to each other: JSON-RPC, one message a line.
+namespace core.plugins
+
+pub const WORKER_MANIFEST: str = "plugin/manifest"
+pub const WORKER_TOOL_CALL: str = "plugin/tool_call"
+pub const WORKER_EVENT: str = "plugin/event"
+/// A notification, so it has no answer. The worker ends once it reads it.
+pub const WORKER_SHUTDOWN: str = "plugin/shutdown"
+
+/// The JSON-RPC error code for the plugin's own "no".
+pub const WORKER_FAULT: i32 = -32000
+
+@derive(std.Json)
+pub struct ToolCall { pub name: str, pub input_json: str }
+
+@derive(std.Json)
+pub struct ToolOutput { pub output_json: str }
+
+@derive(std.Json)
+pub struct PluginEvent { pub name: str, pub payload_json: str }
+
+/// Splits what a pipe delivers into lines.
+pub struct LineReader { pub bytes: std.bytes.Bytes, priv scanned: u64 }
+
+pub fn LineReader.new() -> LineReader { LineReader { bytes: std.bytes.Bytes.new(), scanned: 0 } }
+
+pub fn LineReader.take(mut reader: LineReader) -> Option<std.bytes.Bytes> {
+    while reader.scanned < reader.bytes.len() {
+        let at = reader.scanned
+        reader.scanned += 1
+        if reader.bytes.byte(at) == '\n' {
+            let line = std.bytes.Bytes.new()
+            line.push_bytes(reader.bytes.view_range(0, at))
+            reader.bytes.consume(at + 1)
+            reader.scanned = 0
+            return .Some(line)
+        }
+    }
+    .None
+}

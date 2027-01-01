@@ -1,0 +1,79 @@
+namespace fixtures.parity
+
+pub fn counter() -> core.plugins.PluginId { core.plugins.PluginId.new(fixtures.counter.ID) }
+
+pub fn bundling(plugin: core.plugins.Plugin, downloaded: core.plugin_host.Backend) -> core.plugin_host.PluginHost {
+    core.plugin_host.PluginHost.new(core.plugin_host.HostConfig { bundled: [plugin], downloaded })
+}
+
+pub fn release(revision: str, dylib_path: Option<str> = .None, wasm_path: Option<str> = .None) -> core.plugin_host.PluginRelease {
+    core.plugin_host.PluginRelease {
+        id: counter(),
+        revision: core.plugins.PluginRevision.new(revision),
+        dylib_path: dylib_path.clone(),
+        wasm_path: wasm_path.clone(),
+    }
+}
+
+/// What every backend has to get right. `step` is how far the revision counts at once.
+pub fn check_counter(host: core.plugin_host.PluginHost, revision: str, step: u64) needs { core.plugin_host.PluginNative } fails { core.plugin_host.PluginError } {
+    let (id, pane) = (counter(), fixtures.counter.pane())
+    let .Some((running, _)) = host.running(id) else { assert false; return }
+    assert running.as_str() == revision
+    let .Some(manifest) = host.ui().manifest(id) else { assert false; return }
+    assert manifest.name == "Counter" && manifest.revision.as_str() == revision
+    assert manifest.server_tools == ["add"]
+
+    let state = "{\"count\":4,\"note\":\"héllo \\\"you\\\"\"}"
+    assert host.render(id, pane, state)? == .Column {
+        key: "counter",
+        children: [
+            .Text { key: "count", text: "Count: 4", style: .Heading },
+            .Field { key: "note", label: "Note", value: "héllo \"you\"" },
+            .Row { key: "buttons", children: [
+                .Button { key: "add", label: "Add" },
+                .Button { key: "save", label: "Save" },
+                .Button { key: "open", label: "Open" },
+            ] },
+        ],
+    }
+
+    assert press(host, "{\"count\":4,\"note\":\"n\"}", "add")? == .SetState { state_json: "{\"count\":${4 + step},\"note\":\"n\"}" }
+    assert press(host, "{\"count\":4,\"note\":\"n\"}", "save")? == .Command { name: "add", input_json: "{\"count\":4,\"note\":\"n\"}" }
+    assert press(host, "{\"count\":4,\"note\":\"n\"}", "open")? == .OpenPane { name: "counter", state_json: "{\"count\":4,\"note\":\"n\"}" }
+    assert press(host, "{}", "unknown")? == .Nothing
+    let change = std.json.encode(core.plugins.PluginUiEvent.Change { key: "note", value: "new" })
+    assert host.on_event(id, pane, "{}", change)? == .SetState { state_json: "{\"count\":0,\"note\":\"new\"}" }
+
+    assert (try host.render(id, pane, "not json")) == .Err(.Fault { message: "bad counter state" })
+    assert (try host.on_event(id, pane, "{}", "[]")) == .Err(.Fault { message: "unknown event" })
+
+    // Longer than the first buffer the host offers.
+    let note = std.text.repeat("long ", 20_000)
+    let .Column { children, .. } = host.render(id, pane, "{\"count\":0,\"note\":\"$note\"}")? else { assert false; return }
+    assert children[1] == .Field { key: "note", label: "Note", value: note }
+}
+
+pub fn press(host: core.plugin_host.PluginHost, state_json: str, key: str) -> core.plugins.PluginAction needs { core.plugin_host.PluginNative } fails { core.plugin_host.PluginError } {
+    host.on_event(counter(), fixtures.counter.pane(), state_json, std.json.encode(core.plugins.PluginUiEvent.Press { key: key.clone() }))?
+}
+
+/// Loads v1, swaps it for v2 and unloads it, checking the behaviour of each.
+pub fn check_swap(mut host: core.plugin_host.PluginHost, v1: core.plugin_host.PluginRelease, v2: core.plugin_host.PluginRelease, backend: core.plugin_host.Backend) needs { core.plugin_host.PluginNative, std.sys.Fs } fails { core.plugin_host.PluginError } {
+    let (id, rail) = (counter(), fixtures.counter.rail())
+    host.load_with(v1, backend)?
+    assert host.running(id) == .Some((v1.revision.clone(), backend))
+    check_counter(host, "v1", 1)?
+    assert host.ui().owner(rail) == .None
+
+    host.load_with(v2, backend)?
+    assert host.running(id) == .Some((v2.revision.clone(), backend))
+    check_counter(host, "v2", 10)?
+    assert host.ui().owner(rail) == .Some(id.clone())
+    assert host.render(id, rail, "{\"count\":7}")? == .Text { key: "count", text: "Count: 7", style: .Heading }
+
+    assert host.unload(id)
+    assert !host.unload(id)
+    assert host.ui().owner(rail) == .None
+    assert (try host.render(id, rail, "{}")) == .Err(.NotLoaded)
+}

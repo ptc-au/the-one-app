@@ -1,0 +1,11 @@
+/// The server side of the sample plugin, as a worker program for the tests.
+Package {
+    name: "fixtures.counter_worker"
+    entry: "fixtures.counter_worker.main"
+    caps: [.Clock, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "core.plugins" }
+        Dep { name: "core.plugin_server", caps: [.Stdio] }
+        Dep { name: "fixtures.counter" }
+    ]
+}

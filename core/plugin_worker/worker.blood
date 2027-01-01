@@ -1,0 +1,132 @@
+namespace core.plugin_worker
+
+/// An answer may be this long, which is also the most `jsonrpc` parses.
+priv const MAX_ANSWER_BYTES: u64 = jsonrpc.DEFAULT_MAX_PAYLOAD_BYTES
+
+/// How often a wait for the worker looks at its stderr and at the time.
+priv const SLICE: std.time.Duration = std.time.millis(20)
+
+/// How long a worker that closed its stdout has to exit, for its exit code.
+priv const EXIT_WAIT: std.time.Duration = std.time.millis(500)
+
+@derive(Eq, Show)
+pub enum WorkerError {
+    CannotStart { message: str },
+    /// The process ended during the call, or since the one before. The call may have run.
+    Crashed { exit: std.sys.Exit, stderr: str },
+    /// The worker took too long and was killed. The call may have run.
+    TimedOut { stderr: str },
+    /// The worker's answer makes no sense.
+    BadReply { message: str, stderr: str },
+    /// The program isn't the plugin or the revision it was released as.
+    WrongBuild { id: core.plugins.PluginId, revision: core.plugins.PluginRevision },
+    BadManifest { message: str },
+    /// The manifest has no such server tool.
+    NoTool { name: str },
+    /// The plugin said no.
+    Fault { message: str },
+}
+
+pub struct WorkerConfig {
+    pub id: core.plugins.PluginId,
+    pub revision: core.plugins.PluginRevision,
+    pub command: std.sys.Command,
+    pub start_timeout: std.time.Duration = std.time.seconds(10),
+    pub call_timeout: std.time.Duration = std.time.seconds(30),
+    /// How long a worker has to finish up before it's killed.
+    pub stop_timeout: std.time.Duration = std.time.seconds(2),
+    /// How much of the end of stderr to keep for a report.
+    pub stderr_bytes: u64 = 16_384,
+}
+
+/// The server side of one plugin in one network. A call that kills the process says so, and the next
+/// one starts a new process.
+@sealed
+pub linear struct PluginWorker {
+    priv config: WorkerConfig,
+    priv manifest: core.plugins.PluginManifest,
+    priv process: Option<WorkerProcess>,
+    priv next_id: i64,
+}
+
+/// Starts the worker and asks for its manifest.
+pub fn PluginWorker.start(move config: WorkerConfig) -> PluginWorker
+    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    let (process, manifest) = launch(config)?
+    PluginWorker { config, manifest, process: .Some(move process), next_id: 1 }
+}
+
+pub fn PluginWorker.manifest(worker: PluginWorker) -> view core.plugins.PluginManifest { worker.manifest }
+
+/// The id of the process, unless the last call ended it.
+pub fn PluginWorker.pid(worker: PluginWorker) -> Option<u32> {
+    match worker.process {
+        .Some(process) => .Some(process.io.pid()),
+        .None => .None,
+    }
+}
+
+/// Runs a server tool and returns its output as JSON.
+pub fn PluginWorker.tool_call(mut worker: PluginWorker, name: str, input_json: str) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    if !worker.manifest.server_tools.contains(name) { fail .NoTool { name: name.clone() } }
+    let call = core.plugins.ToolCall { name: name.clone(), input_json: input_json.clone() }
+    let response = worker.call(core.plugins.WORKER_TOOL_CALL, std.json.encode(call))?
+    let output = response.decode_result<core.plugins.ToolOutput>() catch {
+        jsonrpc.Error { message, .. } => fail .BadReply { message, stderr: "" },
+    }
+    output.output_json
+}
+
+/// Tells the plugin about something, and returns once it has dealt with it.
+pub fn PluginWorker.event(mut worker: PluginWorker, name: str, payload_json: str)
+    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    let event = core.plugins.PluginEvent { name: name.clone(), payload_json: payload_json.clone() }
+    let _ = worker.call(core.plugins.WORKER_EVENT, std.json.encode(event))?
+}
+
+/// Asks the worker to end, and kills it if it doesn't. Returns how it ended, or `.None` if it was killed
+/// or wasn't running.
+pub fn PluginWorker.stop(move worker: PluginWorker) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let PluginWorker { config, process, .. } = move worker
+    let .Some(process) = move process else { return .None }
+    let WorkerProcess { io, .. } = move process
+    if (try jsonrpc.encode_notification(jsonrpc.Notification.new(core.plugins.WORKER_SHUTDOWN.clone()))) is .Ok(line) {
+        io.write_some("$line\n") catch {
+            // Closing stdin says the same to a worker that this doesn't reach.
+            std.sys.IoError { .. } => 0,
+        }
+    }
+    io.close_stdin()
+    let exit = wait_exit(mut io, config.stop_timeout)
+    io.abort()
+    exit
+}
+
+priv fn PluginWorker.call(mut worker: PluginWorker, method: str, move params_json: str) -> jsonrpc.Response
+    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    let process: WorkerProcess = match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) {
+        .Some(process) => move process,
+        .None => {
+            let (process, manifest) = launch(worker.config)?
+            worker.manifest = manifest
+            move process
+        },
+    }
+    let id = worker.next_id
+    worker.next_id += 1
+    let request = jsonrpc.Request { id: .Int(id), method: method.clone(), params: .Some(params_json) }
+    let (process, response) = process.exchange(request, worker.config.call_timeout)?
+    match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .Some(move process)) {
+        .Some(old) => old.kill(),
+        .None => (),
+    }
+    match response.outcome {
+        .Error { error } => fail .Fault { message: error.message.clone() },
+        .Result { .. } => response,
+    }
+}

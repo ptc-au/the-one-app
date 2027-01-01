@@ -1,0 +1,129 @@
+namespace core.plugins
+
+priv fn manifest(id: str, slots: Vec<SlotId>, revision: str = "1") -> PluginManifest {
+    PluginManifest {
+        id: PluginId.new(id),
+        name: id.clone(),
+        revision: PluginRevision.new(revision),
+        slots: slots.map() { slot => Slot { id: slot.clone(), title: "$id $revision" } },
+        server_tools: [],
+    }
+}
+
+priv fn diff() -> SlotId { SlotId.new(.FileViewer, "diff") }
+
+priv fn board() -> SlotId { SlotId.new(.Pane, "board") }
+
+priv fn owner(registry: UiRegistry, slot: SlotId) -> str {
+    match registry.owner(slot) {
+        .Some(id) => id.as_str().to_owned(),
+        .None => "the app",
+    }
+}
+
+test "the later of two plugins has a slot, and gives it back" {
+    let registry = UiRegistry.new()
+    assert owner(registry, diff()) == "the app"
+    registry.register(manifest("first", [diff(), board()]))?
+    registry.register(manifest("second", [diff()]))?
+    assert owner(registry, diff()) == "second"
+    assert owner(registry, board()) == "first"
+    assert registry.slots(.FileViewer) == [Slot { id: diff(), title: "second 1" }]
+
+    assert registry.unregister(PluginId.new("second"))
+    assert !registry.unregister(PluginId.new("second"))
+    assert owner(registry, diff()) == "first"
+    assert registry.unregister(PluginId.new("first"))
+    assert owner(registry, diff()) == "the app"
+    assert registry.slots(.FileViewer).is_empty()
+}
+
+test "a choice beats the order, for as long as the plugin has the slot" {
+    let registry = UiRegistry.new()
+    registry.register(manifest("first", [diff()]))?
+    registry.register(manifest("second", [diff()]))?
+    registry.choose(diff(), PluginId.new("first"))
+    assert owner(registry, diff()) == "first"
+    registry.register(manifest("first", [board()], "2"))?
+    assert owner(registry, diff()) == "second"
+    registry.register(manifest("first", [diff()], "3"))?
+    assert owner(registry, diff()) == "first"
+    registry.clear_choice(diff())
+    assert owner(registry, diff()) == "second"
+}
+
+test "a new revision keeps its place and replaces the slots" {
+    let registry = UiRegistry.new()
+    registry.register(manifest("first", [diff(), board()]))?
+    registry.register(manifest("second", [diff()]))?
+    registry.register(manifest("first", [diff()], "2"))?
+    assert owner(registry, diff()) == "second"
+    assert owner(registry, board()) == "the app"
+    let .Some(kept) = registry.manifest(PluginId.new("first")) else { assert false; return }
+    assert kept.revision == PluginRevision.new("2")
+}
+
+test "networks have registries of their own" {
+    let (home, work) = (UiRegistry.new(), UiRegistry.new())
+    home.register(manifest("first", [diff()]))?
+    work.register(manifest("second", [diff()], "9"))?
+    assert owner(home, diff()) == "first"
+    assert owner(work, diff()) == "second"
+    assert home.unregister(PluginId.new("first"))
+    assert owner(work, diff()) == "second"
+}
+
+test "a bad manifest isn't registered" {
+    let registry = UiRegistry.new()
+    registry.register(manifest("first", [diff()]))?
+    let repeated_tool = manifest("first", [])
+    repeated_tool.server_tools = ["add", "add"]
+    let unnamed_tool = manifest("first", [])
+    unnamed_tool.server_tools = [""]
+    for bad in [
+        manifest("", []),
+        manifest("first", [], ""),
+        manifest("first", [SlotId.new(.Pane, "")]),
+        manifest("first", [diff(), diff()]),
+        move repeated_tool,
+        move unnamed_tool,
+    ] {
+        assert (try registry.register(bad.clone())) is .Err(_)
+    }
+    assert registry.manifest(PluginId.new("first")) == .Some(manifest("first", [diff()]))
+}
+
+test "a reply that doesn't fit says how long it is" {
+    let plugin = Plugin {
+        manifest: || manifest("first", [diff()]),
+        render: |_, _| .Err(PluginFault { message: "no" }),
+        on_event: |_, _, _| .Ok(.Nothing),
+    }
+    let request = std.json.encode(PluginRequest.Manifest)
+    let wanted = std.json.encode(PluginReply.Manifest { manifest: manifest("first", [diff()]) })
+
+    let small = std.bytes.Bytes.zeroed(wanted.len() - 1)
+    assert serve(plugin, request, mut small.slice_mut(0, small.len())) == wanted.len()
+    assert small.view_of() == std.bytes.Bytes.zeroed(small.len()).view_of()
+
+    let enough = std.bytes.Bytes.zeroed(wanted.len())
+    assert serve(plugin, request, mut enough.slice_mut(0, enough.len())) == wanted.len()
+    assert enough.to_str()? == wanted
+
+    assert answer(plugin, .Render { slot: diff(), state_json: "{}" }) == .Fault { message: "no" }
+    let out = std.bytes.Bytes.zeroed(200)
+    let len = serve(plugin, "nonsense", mut out.slice_mut(0, 200))
+    assert std.json.decode_bytes<PluginReply>(out.view_range(0, len))? == .Fault { message: "the plugin can't read this request" }
+}
+
+test "lines come out whole however the pipe splits them" {
+    let reader = LineReader.new()
+    reader.bytes.push_str("on")
+    assert reader.take() is .None
+    reader.bytes.push_str("e\n\ntwo\nthr")
+    for line in ["one", "", "two"] {
+        let .Some(found) = reader.take() else { assert false; return }
+        assert found.to_str()? == line
+    }
+    assert reader.take() is .None
+}

@@ -1,0 +1,74 @@
+namespace core.plugins
+
+/// Which plugin draws which slot, in one network. A client on several networks has one each.
+@sealed
+pub struct UiRegistry {
+    // In the order they were first registered. When two declare the same slot, the later one has it.
+    priv manifests: Vec<PluginManifest>,
+    priv chosen: Map<SlotId, PluginId>,
+}
+
+pub fn UiRegistry.new() -> UiRegistry { UiRegistry { manifests: [], chosen: Map.new() } }
+
+/// Adds a plugin, or replaces its earlier revision, which keeps its place in the order.
+pub fn UiRegistry.register(mut registry: UiRegistry, move manifest: PluginManifest) fails { BadManifest } {
+    manifest.check()?
+    match registry.index_of(manifest.id) {
+        .Some(i) => registry.manifests[i] = manifest,
+        .None => registry.manifests.push(manifest),
+    }
+}
+
+/// Its slots go back to the plugin that had them before, or to the app. Says whether it was there.
+pub fn UiRegistry.unregister(mut registry: UiRegistry, id: PluginId) -> bool {
+    let before = registry.manifests.len()
+    registry.manifests.retain { manifest => manifest.id != id }
+    registry.manifests.len() < before
+}
+
+/// Gives a slot to one plugin, as a workspace's own choice. It waits while that plugin doesn't declare
+/// the slot, and applies again once it does.
+pub fn UiRegistry.choose(mut registry: UiRegistry, slot: SlotId, plugin: PluginId) {
+    registry.chosen.insert(slot.clone(), plugin.clone())
+}
+
+pub fn UiRegistry.clear_choice(mut registry: UiRegistry, slot: SlotId) {
+    let _ = registry.chosen.remove(slot)
+}
+
+/// The plugin that draws `slot`. With `.None` the app draws its own, if it has one.
+pub fn UiRegistry.owner(registry: UiRegistry, slot: SlotId) -> Option<PluginId> {
+    if registry.chosen.get_view(slot) is .Some(id) && registry.manifest(id) is .Some(manifest) {
+        if manifest.declares(slot) { return .Some(id.to_owned()) }
+    }
+    let owner: Option<PluginId> = .None
+    for manifest in registry.manifests {
+        if manifest.declares(slot) { owner = .Some(manifest.id.clone()) }
+    }
+    owner
+}
+
+/// Every slot of a kind once, with the title its owner gave it.
+pub fn UiRegistry.slots(registry: UiRegistry, kind: SlotKind) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    for manifest in registry.manifests {
+        for slot in manifest.slots {
+            if slot.id.kind == kind && registry.owner(slot.id) == .Some(manifest.id.clone()) { out.push(slot.clone()) }
+        }
+    }
+    out
+}
+
+pub fn UiRegistry.manifest(registry: UiRegistry, id: PluginId) -> Option<view PluginManifest> {
+    match registry.index_of(id) {
+        .Some(i) => registry.manifests.get_view(i),
+        .None => .None,
+    }
+}
+
+priv fn UiRegistry.index_of(registry: UiRegistry, id: PluginId) -> Option<u64> {
+    for i in 0..registry.manifests.len() {
+        if registry.manifests[i].id == id { return .Some(i) }
+    }
+    .None
+}

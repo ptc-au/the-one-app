@@ -1,0 +1,53 @@
+/// How the app calls a plugin it loaded at run time. A dynamic library and a WebAssembly module both
+/// export one C function:
+///
+///     @export("one_plugin_call")
+///     pub fn one_plugin_call(request: [u8], mut out: [u8]) -> u64 {
+///         core.plugins.serve(my_plugin(), request, mut out)
+///     }
+namespace core.plugins
+
+pub const ENTRY_SYMBOL: str = "one_plugin_call"
+
+@derive(Eq, Show, std.Json)
+pub enum PluginRequest {
+    Manifest,
+    Render { slot: SlotId, state_json: str },
+    OnEvent { slot: SlotId, state_json: str, event_json: str },
+}
+
+@derive(Eq, Show, std.Json)
+pub enum PluginReply {
+    Manifest { manifest: PluginManifest },
+    View { node: PluginUiNode },
+    Action { action: PluginAction },
+    Fault { message: str },
+}
+
+pub fn answer(plugin: Plugin, request: PluginRequest) -> PluginReply {
+    match request {
+        .Manifest => .Manifest { manifest: (plugin.manifest)() },
+        .Render { slot, state_json } => match (plugin.render)(slot, state_json) {
+            .Ok(node) => .View { node: node.clone() },
+            .Err(fault) => .Fault { message: fault.message.clone() },
+        },
+        .OnEvent { slot, state_json, event_json } => match (plugin.on_event)(slot, state_json, event_json) {
+            .Ok(action) => .Action { action: action.clone() },
+            .Err(fault) => .Fault { message: fault.message.clone() },
+        },
+    }
+}
+
+/// Returns the length of the whole reply, which is never 0, and writes it only when it fits in `out`.
+/// A caller short of room asks again: the plugin is pure, so the reply is the same.
+pub fn serve(plugin: Plugin, request: [u8], mut out: [u8]) -> u64 {
+    let reply = try {
+        answer(plugin, std.json.decode_bytes<PluginRequest>(request)?)
+    } catch {
+        std.json.Bad { .. } => PluginReply.Fault { message: "the plugin can't read this request" },
+    }
+    let text = std.json.encode(reply)
+    let len = text.len()
+    if len <= out.len() { let _ = std.slice.copy_bytes(mut out, text) }
+    len
+}

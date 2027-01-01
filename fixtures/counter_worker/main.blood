@@ -1,0 +1,36 @@
+namespace fixtures.counter_worker
+
+/// With `stubborn` as its argument it doesn't end when it's asked to.
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError, core.plugins.PluginFault } {
+    provide { CounterServer } { core.plugin_server.serve()? }
+    if std.os.args().contains("stubborn") { std.sys.Clock.sleep(std.time.seconds(300)) }
+}
+
+priv layer CounterServer: core.plugin_server.ServerPlugin needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    fn manifest() -> core.plugins.PluginManifest { (fixtures.counter.v1().manifest)() }
+
+    fn tool_call(name: str, input_json: str) -> str fails { core.plugins.PluginFault } {
+        let state = std.json.decode<fixtures.counter.CounterState>(input_json) catch {
+            std.json.Bad { .. } => fail core.plugins.PluginFault { message: "$name can't read its input" },
+        }
+        std.json.encode(fixtures.counter.CounterState { count: state.count + 1, note: state.note.clone() })
+    }
+
+    /// Most of these misbehave on purpose.
+    fn event(name: str, _payload_json: str) fails { core.plugins.PluginFault } {
+        match name {
+            "message" => (),
+            "exit" => {
+                std.sys.Stdio.eprintln("out of cheese")
+                std.sys.Process.exit(3)
+            },
+            "hang" => std.sys.Clock.sleep(std.time.seconds(300)),
+            "noise" => for i in 0..20_000 { std.sys.Stdio.eprintln("line $i") },
+            "flood" => while true { std.sys.Stdio.eprintln(name) },
+            "garble" => std.sys.Stdio.write_out("hello\n") catch {
+                std.sys.IoError { .. } => fail core.plugins.PluginFault { message: "stdout is closed" },
+            },
+            _ => fail core.plugins.PluginFault { message: "no event called $name" },
+        }
+    }
+}

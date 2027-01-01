@@ -1,0 +1,149 @@
+namespace core.plugin_worker
+
+/// Why a process is of no more use.
+priv enum Ending {
+    Closed,
+    TimedOut,
+    BadReply { message: str },
+}
+
+linear struct WorkerProcess {
+    io: std.sys.IoChild,
+    reader: core.plugins.LineReader,
+    stderr: std.bytes.Bytes,
+    stderr_bytes: u64,
+}
+
+/// Starts a process that turned out to be the right plugin.
+fn launch(config: WorkerConfig) -> (WorkerProcess, core.plugins.PluginManifest)
+    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    let io = std.sys.spawn_io(config.command, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind, path } => fail .CannotStart { message: "$path: ${kind.message()}" },
+    }
+    let process = WorkerProcess { io, reader: core.plugins.LineReader.new(), stderr: std.bytes.Bytes.new(), stderr_bytes: config.stderr_bytes }
+    let (process, response) = process.exchange(jsonrpc.Request.new(.Int(0), core.plugins.WORKER_MANIFEST.clone()), config.start_timeout)?
+    let manifest = read_manifest(config, response) catch {
+        error => {
+            process.kill()
+            fail error
+        },
+    }
+    (process, manifest)
+}
+
+priv fn read_manifest(config: WorkerConfig, response: jsonrpc.Response) -> core.plugins.PluginManifest fails { WorkerError } {
+    let manifest = response.decode_result<core.plugins.PluginManifest>() catch {
+        jsonrpc.Error { message, .. } => fail .BadManifest { message },
+    }
+    manifest.check() catch {
+        core.plugins.BadManifest { message } => fail .BadManifest { message },
+    }
+    if manifest.id != config.id || manifest.revision != config.revision {
+        fail .WrongBuild { id: manifest.id.clone(), revision: manifest.revision.clone() }
+    }
+    manifest
+}
+
+/// Sends a request and waits for its answer. The process comes back only if it can take another one.
+fn WorkerProcess.exchange(move process: WorkerProcess, request: jsonrpc.Request, timeout: std.time.Duration)
+    -> (WorkerProcess, jsonrpc.Response) needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+{
+    match try process.ask(request, timeout) {
+        .Ok(response) => (process, response),
+        .Err(ending) => fail process.end(ending),
+    }
+}
+
+priv fn WorkerProcess.ask(mut process: WorkerProcess, request: jsonrpc.Request, timeout: std.time.Duration)
+    -> jsonrpc.Response needs { std.sys.Clock } fails { Ending }
+{
+    let text = jsonrpc.encode_request(request) catch {
+        jsonrpc.Error { message, .. } => fail .BadReply { message },
+    }
+    let line = process.transfer("$text\n", timeout)?
+    let response = jsonrpc.parse_response_bytes(line.view_of()) catch {
+        jsonrpc.Error { message, .. } => fail .BadReply { message },
+    }
+    if response.id != request.id { fail .BadReply { message: "this answers another request" } }
+    response
+}
+
+/// Writes and reads in turns, so that neither side waits for the other on a full pipe.
+priv fn WorkerProcess.transfer(mut process: WorkerProcess, message: [u8], timeout: std.time.Duration)
+    -> std.bytes.Bytes needs { std.sys.Clock } fails { Ending }
+{
+    let deadline = std.sys.Clock.now() + timeout.ns.to_u64()
+    let sent: u64 = 0
+    loop {
+        if process.reader.take() is .Some(line) { return line }
+        if process.reader.bytes.len() > MAX_ANSWER_BYTES { fail .BadReply { message: "the answer is too long" } }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail .TimedOut }
+
+        let wait = std.num.min(SLICE.ns.to_u64(), deadline - now)
+        if sent < message.len() {
+            match try process.io.write_some(message[sent..message.len()]) {
+                .Ok(n) => { sent += n; wait = 0 },
+                .Err(error) => match error.kind {
+                    .WouldBlock => (),
+                    .BrokenPipe => fail .Closed,
+                    kind => fail .BadReply { message: kind.message() },
+                },
+            }
+        }
+        let read = try process.io.read_stdout_within(mut process.reader.bytes, wait)
+        process.keep_stderr()
+        match read {
+            .Ok(0) => fail .Closed,
+            .Ok(_) => (),
+            .Err(error) => match error.kind {
+                .TimedOut => {
+                    // Something that the worker started can hold its stdout open after it ended.
+                    if (try process.io.try_wait()) is .Ok(.Some(_)) { fail .Closed }
+                },
+                kind => fail .BadReply { message: kind.message() },
+            },
+        }
+    }
+}
+
+/// Makes room in stderr, so that the worker doesn't wait for it, and keeps the end. The count is for a
+/// worker that writes faster than this reads, which would hold up the deadline.
+priv fn WorkerProcess.keep_stderr(mut process: WorkerProcess) {
+    for _ in 0..64 {
+        let .Ok(n) = try process.io.read_stderr_within(mut process.stderr, 0) else { return }
+        if n == 0 { return }
+        let len = process.stderr.len()
+        if len > process.stderr_bytes { process.stderr.consume(len - process.stderr_bytes) }
+    }
+}
+
+fn WorkerProcess.kill(move process: WorkerProcess) needs { std.sys.Process } {
+    let WorkerProcess { io, .. } = move process
+    io.abort()
+}
+
+/// Ends the process and everything it started, and says what happened.
+priv fn WorkerProcess.end(move process: WorkerProcess, ending: Ending) -> WorkerError needs { std.sys.Process } {
+    let exit: Option<std.sys.Exit> = match ending {
+        .Closed => wait_exit(mut process.io, EXIT_WAIT),
+        _ => .None,
+    }
+    process.keep_stderr()
+    let WorkerProcess { io, stderr, .. } = move process
+    io.abort()
+    let stderr = stderr.into_str_lossy()
+    match ending {
+        .Closed => .Crashed { exit: exit ?? .Unknown, stderr },
+        .TimedOut => .TimedOut { stderr },
+        .BadReply { message } => .BadReply { message: message.clone(), stderr },
+    }
+}
+
+fn wait_exit(mut io: std.sys.IoChild, timeout: std.time.Duration) -> Option<std.sys.Exit> {
+    match try io.wait_within(timeout.ns.to_u64()) {
+        .Ok(exit) => exit,
+        .Err(_) => .None,
+    }
+}

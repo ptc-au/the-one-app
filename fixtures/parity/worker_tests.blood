@@ -1,0 +1,128 @@
+namespace fixtures.parity
+
+priv const HANG_LIMIT: std.time.Duration = std.time.millis(200)
+
+priv fn config(program: str) -> core.plugin_worker.WorkerConfig {
+    core.plugin_worker.WorkerConfig {
+        id: counter(),
+        revision: core.plugins.PluginRevision.new("v1"),
+        command: std.sys.command(program),
+    }
+}
+
+/// Whether the system still knows the process, which it does for one that nobody waited for too.
+priv fn exists(pid: u32) -> bool needs { std.sys.Process } {
+    let command = std.sys.command("kill")
+    command.args = ["-0", "$pid"]
+    let found: Option<std.sys.Output> = try std.sys.Process.run(command)
+    found is .Some(_)
+}
+
+priv fn add(mut worker: core.plugin_worker.PluginWorker, count: u64) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { core.plugin_worker.WorkerError }
+{
+    worker.tool_call("add", "{\"count\":$count}")?
+}
+
+test "a server worker answers, and outlives its own errors" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let worker = core.plugin_worker.PluginWorker.start(config(build(dir.path(), "fixtures.counter_worker.main", .Program)?))?
+        defer { let _ = worker.stop() }
+        let pid = worker.pid()
+        assert worker.manifest() == (fixtures.counter.v1().manifest)()
+        assert add(mut worker, 4)? == "{\"count\":5,\"note\":\"\"}"
+        worker.event("message", "{}")?
+        assert (try worker.event("unheard", "{}")) == .Err(.Fault { message: "no event called unheard" })
+        assert (try worker.tool_call("add", "nonsense")) == .Err(.Fault { message: "add can't read its input" })
+        assert (try worker.tool_call("remove", "{}")) == .Err(.NoTool { name: "remove" })
+
+        // Longer than a pipe holds, both ways.
+        let note = "x".repeat(1_000_000)
+        let long = std.json.encode(fixtures.counter.CounterState { count: 1, note })
+        assert worker.tool_call("add", long)?.len() == long.len()
+
+        assert worker.pid() == pid
+    }
+}
+
+test "a server worker that dies, hangs or talks nonsense is replaced" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let program = build(dir.path(), "fixtures.counter_worker.main", .Program)?
+        let quick = config(program)
+        quick.call_timeout = HANG_LIMIT
+        quick.stderr_bytes = 1_000
+        let worker = core.plugin_worker.PluginWorker.start(move quick)?
+        defer { let _ = worker.stop() }
+        let other = core.plugin_worker.PluginWorker.start(config(program))?
+        defer { let _ = other.stop() }
+        let (first, other_pid) = (worker.pid() ?? 0, other.pid())
+
+        assert (try worker.event("exit", "{}")) == .Err(.Crashed { exit: .Code { code: 3 }, stderr: "out of cheese\n" })
+        assert worker.pid() == .None
+        assert !exists(first)
+        assert add(mut worker, 1)? == "{\"count\":2,\"note\":\"\"}"
+
+        let .Err(.Crashed { exit, stderr }) = try add(mut worker, 18446744073709551615) else { assert false; return }
+        assert exit == .Code { code: 101 }
+        assert stderr.contains("integer_overflow")
+        assert add(mut worker, 2)? == "{\"count\":3,\"note\":\"\"}"
+
+        let hung = worker.pid() ?? 0
+        assert (try worker.event("hang", "{}")) == .Err(.TimedOut { stderr: "" })
+        assert !exists(hung)
+        assert add(mut worker, 3)? == "{\"count\":4,\"note\":\"\"}"
+
+        assert (try worker.event("flood", "{}")) is .Err(.TimedOut { .. })
+        assert worker.pid() == .None
+        assert (try worker.event("garble", "{}")) is .Err(.BadReply { .. })
+        assert add(mut worker, 4)? == "{\"count\":5,\"note\":\"\"}"
+
+        // The end of a long stderr is what's left.
+        worker.event("noise", "{}")?
+        let .Err(.Crashed { stderr: tail, .. }) = try worker.event("exit", "{}") else { assert false; return }
+        assert tail.len() == 1_000 && tail.ends_with("line 19999\nout of cheese\n")
+
+        assert other.pid() == other_pid
+        assert add(mut other, 5)? == "{\"count\":6,\"note\":\"\"}"
+    }
+}
+
+test "a server worker has to be the right program, and ends when it's told to" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer dir.close_quiet()
+        let program = build(dir.path(), "fixtures.counter_worker.main", .Program)?
+
+        assert start_error(config("$program-missing")) is .Some(.CannotStart { .. })
+        let newer = config(program)
+        newer.revision = core.plugins.PluginRevision.new("v2")
+        assert start_error(move newer) == .Some(.WrongBuild { id: counter(), revision: core.plugins.PluginRevision.new("v1") })
+
+        let polite = core.plugin_worker.PluginWorker.start(config(program))?
+        let polite_pid = polite.pid() ?? 0
+        assert exists(polite_pid)
+        assert polite.stop() == .Some(.Code { code: 0 })
+        assert !exists(polite_pid)
+
+        let stubborn = config(program)
+        stubborn.command.args = ["stubborn"]
+        stubborn.stop_timeout = HANG_LIMIT
+        let worker = core.plugin_worker.PluginWorker.start(move stubborn)?
+        let pid = worker.pid() ?? 0
+        assert worker.stop() == .None
+        assert !exists(pid)
+    }
+}
+
+priv fn start_error(move config: core.plugin_worker.WorkerConfig) -> Option<core.plugin_worker.WorkerError>
+    needs { std.sys.Process, std.sys.Clock }
+{
+    match try core.plugin_worker.PluginWorker.start(config) {
+        .Ok(worker) => { let _ = worker.stop(); .None },
+        .Err(error) => .Some(error),
+    }
+}

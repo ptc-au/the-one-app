@@ -1,0 +1,4 @@
+namespace fixtures.counter.v2_image
+
+@export("one_plugin_call")
+pub fn call(request: [u8], mut out: [u8]) -> u64 { core.plugins.serve(fixtures.counter.v2(), request, mut out) }

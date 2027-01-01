@@ -1,0 +1,14 @@
+/// Runs the sample plugin on every backend and checks that each behaves the same. The program is the
+/// app for `--emit dylib` plugins, which load only into one built with `--export-rt`.
+Package {
+    name: "fixtures.parity"
+    entry: "fixtures.parity.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
+    deps: [
+        Dep { name: "core.mesh", allow_ffi: true }
+        Dep { name: "core.plugins" }
+        Dep { name: "core.plugin_host", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.plugin_worker", caps: [.Clock, .Process] }
+        Dep { name: "fixtures.counter" }
+    ]
+}

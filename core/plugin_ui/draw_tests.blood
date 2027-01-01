@@ -1,0 +1,55 @@
+namespace core.plugin_ui
+
+priv enum AppMsg {
+    Plugin(core.plugins.PluginUiEvent)
+    Avatar(str)
+}
+
+priv struct App { node: core.plugins.PluginUiNode, seen: Vec<AppMsg> }
+
+priv fn view(app: App, mut v: ui.View<AppMsg>) {
+    draw(mut v, app.node, { move event => .Plugin(event) }) { mut v, name, props_json =>
+        v.button(name, props_json, .Avatar(name.clone()))
+    }
+}
+
+priv fn update(mut app: App, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> ui.Cmds<AppMsg> {
+    app.seen.push(msg)
+    cmds
+}
+
+test "every node is drawn, and says what the person did" {
+    let app = App {
+        node: .Column { key: "pane", children: [
+            .Text { key: "title", text: "Tasks", style: .Heading },
+            .Scroll { key: "list", children: [.Text { key: "note", text: "Nothing yet", style: .Muted }] },
+            .Row { key: "row", children: [
+                .Button { key: "add", label: "Add" },
+                .Toggle { key: "done", label: "Done", on: false },
+                .Field { key: "name", label: "Name", value: "" },
+                .BuiltIn { key: "me", name: "avatar", props_json: "Me" },
+            ] },
+        ] },
+        seen: [],
+    }
+    let scene = ui.Scene.open<AppMsg>(64, 640.0, 480.0)
+    let _ = scene.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, view)
+
+    let pane = ui.key("pane")
+    let row = pane.child("row")
+    assert scene.a11y.speak(pane.child("title")) == "Tasks, text"
+    assert scene.a11y.speak(pane.child("list").child("note")) == "Nothing yet, text"
+    assert scene.a11y.speak(row.child("add")) == "Add, button"
+
+    scene.input_with(mut app, .Activate { id: row.child("add") }, view, update)
+    scene.input_with(mut app, .Activate { id: row.child("done") }, view, update)
+    scene.input_with(mut app, .Focus { id: row.child("name") }, view, update)
+    scene.input_with(mut app, .Commit { text: "Milk" }, view, update)
+    scene.input_with(mut app, .Activate { id: row.child("me").child("avatar") }, view, update)
+    assert app.seen.len() == 4
+    assert app.seen[0] is .Plugin(.Press { key: "add" })
+    assert app.seen[1] is .Plugin(.Toggle { key: "done", on: true })
+    assert app.seen[2] is .Plugin(.Change { key: "name", value: "Milk" })
+    assert app.seen[3] is .Avatar("avatar")
+    scene.close()
+}

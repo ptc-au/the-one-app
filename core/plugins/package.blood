@@ -1,0 +1,5 @@
+/// What a plugin is, and which plugin draws what. Plugins depend on this package alone.
+Package {
+    name: "core.plugins"
+    caps: []
+}

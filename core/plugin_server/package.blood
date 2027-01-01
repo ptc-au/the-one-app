@@ -1,0 +1,10 @@
+/// What the server side of a plugin is written with. It runs in a process of its own, which
+/// `core.plugin_worker` starts, and the two talk in JSON-RPC, one message a line.
+Package {
+    name: "core.plugin_server"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "core.plugins" }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

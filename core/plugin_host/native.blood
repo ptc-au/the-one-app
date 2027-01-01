@@ -1,0 +1,143 @@
+namespace core.plugin_host
+
+// Codes from `native/src/error.rs`.
+priv const CODE_INVALID: i32 = -3
+priv const CODE_TRAPPED: i32 = -4
+priv const CODE_OUT_OF_FUEL: i32 = -5
+priv const CODE_OUT_OF_MEMORY: i32 = -6
+
+/// Room for the first answer of each call. A plugin with a longer one is asked again.
+priv const FIRST_REPLY_BYTES: u64 = 16_384
+priv const MAX_REPLY_BYTES: u64 = 16_777_216
+
+/// C ABI of `native/`. An app provides it once, whatever number of networks it's on.
+pub shareable extern service PluginNative {
+    priv fn last_error_code() -> i32 = "one_wasm_last_error_code"
+    priv fn last_error(mut out: [u8]) -> i32 = "one_wasm_last_error"
+    priv fn engine_new(wasm: [u8]) -> u64 = "one_wasm_engine_new"
+    priv fn engine_free(engine: u64) = "one_wasm_engine_free"
+    priv fn instance_new(engine: u64, max_memory: u64, fuel: u64) -> u64 = "one_wasm_instance_new"
+    priv fn instance_call(instance: u64, name: [u8], input: [u8], mut out: [u8]) -> i64 = "one_wasm_instance_call"
+    priv fn instance_free(instance: u64) = "one_wasm_instance_free"
+    priv fn dylib_open(path: [u8], entry: [u8]) -> u64 = "one_dylib_open"
+    priv fn dylib_call(image: u64, input: [u8], mut out: [u8]) -> i64 = "one_dylib_call"
+    priv fn dylib_close(image: u64) = "one_dylib_close"
+    priv fn live_handle_count() -> u64 = "one_wasm_live_handles"
+}
+
+/// Open engines, instances and libraries in the whole process, for leak checks.
+pub fn live_handles() -> u64 needs { PluginNative } { PluginNative.live_handle_count() }
+
+/// A compiled WebAssembly module.
+@sealed
+pub linear struct WasmEngine { priv raw: u64 }
+
+pub fn WasmEngine.compile(wasm: [u8]) -> WasmEngine needs { PluginNative } fails { PluginError } {
+    WasmEngine { raw: check_handle(PluginNative.engine_new(wasm))? }
+}
+
+/// Instances that it started keep working.
+pub fn WasmEngine.close(move engine: WasmEngine) needs { PluginNative } {
+    let WasmEngine { raw } = move engine
+    PluginNative.engine_free(raw)
+}
+
+@derive(Copy, Eq, Show)
+pub struct WasmLimits {
+    pub memory_bytes: u64 = 67_108_864,
+    /// For each call, in roughly one per instruction. This many take about a tenth of a
+    /// second on a desktop, and longer on a phone.
+    pub fuel: u64 = 100_000_000,
+}
+
+/// A running module with its own memory. After a failed call it starts again with fresh memory.
+@sealed
+pub linear struct WasmInstance { priv raw: u64 }
+
+pub fn WasmInstance.start(engine: WasmEngine, limits: WasmLimits) -> WasmInstance needs { PluginNative } fails { PluginError } {
+    WasmInstance { raw: check_handle(PluginNative.instance_new(engine.raw, limits.memory_bytes, limits.fuel))? }
+}
+
+pub fn WasmInstance.call(instance: WasmInstance, request: str) -> str needs { PluginNative } fails { PluginError } {
+    read_reply({ (mut out: [u8]) -> i64 => PluginNative.instance_call(instance.raw, core.plugins.ENTRY_SYMBOL, request, mut out) })?
+}
+
+pub fn WasmInstance.close(move instance: WasmInstance) needs { PluginNative } {
+    let WasmInstance { raw } = move instance
+    PluginNative.instance_free(raw)
+}
+
+/// A loaded dynamic library. Blood builds two kinds, and both load here:
+///
+/// - `--emit dylib` shares the app's Blood runtime, so the app has to be built with `--export-rt` by
+///   the same Blood version, which works on Linux and macOS. It unloads on `close`. A trap in it ends
+///   the app.
+/// - `--emit cdylib` brings its own runtime, so it loads into any app on any system, and a trap in
+///   it only fails the call. Its code stays mapped after `close`, until the app ends.
+@sealed
+pub linear struct PluginDylib { priv raw: u64 }
+
+pub fn PluginDylib.open(path: str) -> PluginDylib needs { PluginNative } fails { PluginError } {
+    PluginDylib { raw: check_handle(PluginNative.dylib_open(path, core.plugins.ENTRY_SYMBOL))? }
+}
+
+pub fn PluginDylib.call(dylib: PluginDylib, request: str) -> str needs { PluginNative } fails { PluginError } {
+    read_reply({ (mut out: [u8]) -> i64 => PluginNative.dylib_call(dylib.raw, request, mut out) })?
+}
+
+pub fn PluginDylib.close(move dylib: PluginDylib) needs { PluginNative } {
+    let PluginDylib { raw } = move dylib
+    PluginNative.dylib_close(raw)
+}
+
+priv fn read_reply(call: |mut [u8]| -> i64) -> str needs { PluginNative } fails { PluginError } {
+    let out = std.bytes.Bytes.zeroed(FIRST_REPLY_BYTES)
+    let len = check_len(call(mut out.slice_mut(0, out.len())))?
+    if len > out.len() {
+        out.resize(len, 0)
+        let again = check_len(call(mut out.slice_mut(0, len)))?
+        if again != len { fail .BadReply { message: "the plugin gave two different replies" } }
+    }
+    out.truncate(len)
+    out.to_str() catch {
+        std.Malformed { .. } => fail PluginError.BadReply { message: "the reply isn't text" },
+    }
+}
+
+priv fn check_len(status: i64) -> u64 needs { PluginNative } fails { PluginError } {
+    if status < 0 { fail last_error() }
+    let len = status.to_u64()
+    if len == 0 { fail .BadReply { message: "the reply is empty" } }
+    if len > MAX_REPLY_BYTES { fail .BadReply { message: "the reply is $len bytes long" } }
+    len
+}
+
+priv fn check_handle(raw: u64) -> u64 needs { PluginNative } fails { PluginError } {
+    if raw == 0 { fail last_error() }
+    raw
+}
+
+priv fn last_error() -> PluginError needs { PluginNative } {
+    match PluginNative.last_error_code() {
+        CODE_OUT_OF_FUEL => .OutOfFuel,
+        CODE_OUT_OF_MEMORY => .OutOfMemory,
+        CODE_TRAPPED => .Crashed { message: last_message() },
+        CODE_INVALID => .Unusable { message: last_message() },
+        _ => .Native { message: last_message() },
+    }
+}
+
+priv fn last_message() -> str needs { PluginNative } {
+    let out = std.bytes.Bytes.zeroed(1024)
+    loop {
+        let cap = out.len()
+        let status = PluginNative.last_error(mut out.slice_mut(0, cap))
+        if status < 0 { return "unknown error" }
+        let len = status.to_u64()
+        if len <= cap {
+            out.truncate(len)
+            return move out.into_str_lossy()
+        }
+        out.resize(len, 0)
+    }
+}

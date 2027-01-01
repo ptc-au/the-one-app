@@ -1,0 +1,23 @@
+[package]
+name = "one_wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+libloading = "0.9"
+# An interpreter, since iOS allows no JIT. Blood's own WebAssembly uses SIMD.
+wasmi = { version = "2.0", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
+
+[dev-dependencies]
+wat = "1"
+
+[profile.release]
+# Every instruction of every plugin runs through here, so speed comes before size.
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "debuginfo"

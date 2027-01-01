@@ -1,0 +1,239 @@
+namespace core.plugin_host
+
+@derive(Eq, Show)
+pub enum PluginError {
+    NotLoaded,
+    /// The release has nothing that this app can load.
+    NoBuild { backend: Backend },
+    /// The code can't be loaded or compiled.
+    Unusable { message: str },
+    /// The code that loaded isn't the plugin or the revision it was released as.
+    WrongBuild { id: core.plugins.PluginId, revision: core.plugins.PluginRevision },
+    BadManifest { message: str },
+    /// The call ended in a trap. The next call works again.
+    Crashed { message: str },
+    OutOfFuel,
+    OutOfMemory,
+    BadReply { message: str },
+    /// The plugin said no.
+    Fault { message: str },
+    Io { message: str },
+    Native { message: str },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Backend { Static, Dylib, Wasm }
+
+/// The revision of a plugin that a network wants, and where its builds were downloaded to. Each
+/// revision needs paths of its own, because the system loads the same path only once.
+@derive(Eq, Show)
+pub struct PluginRelease {
+    pub id: core.plugins.PluginId,
+    pub revision: core.plugins.PluginRevision,
+    pub dylib_path: Option<str> = .None,
+    pub wasm_path: Option<str> = .None,
+}
+
+pub struct HostConfig {
+    /// The plugins compiled into the app.
+    pub bundled: Vec<core.plugins.Plugin>,
+    /// What runs a revision that isn't bundled: `Wasm` in an iOS app, where the system allows no
+    /// other downloaded code, and `Dylib` elsewhere. Blood builds for iOS and macOS alike as
+    /// `MacOs`, so the app has to say.
+    pub downloaded: Backend,
+    pub wasm_limits: WasmLimits = WasmLimits {},
+}
+
+priv linear enum PluginCode {
+    Static { plugin: core.plugins.Plugin },
+    Dylib { dylib: PluginDylib },
+    Wasm { engine: WasmEngine, instance: WasmInstance },
+}
+
+priv linear struct LoadedPlugin {
+    id: core.plugins.PluginId,
+    revision: core.plugins.PluginRevision,
+    code: PluginCode,
+}
+
+/// The client plugins of one network. A client on several networks has one each, and they share
+/// nothing, so each network can have its own revision of the same plugin.
+@sealed
+pub linear struct PluginHost {
+    priv config: HostConfig,
+    priv loaded: Vec<LoadedPlugin>,
+    priv registry: core.plugins.UiRegistry,
+}
+
+pub fn PluginHost.new(move config: HostConfig) -> PluginHost {
+    PluginHost { config, loaded: Vec.new_linear<LoadedPlugin>(), registry: core.plugins.UiRegistry.new() }
+}
+
+pub fn PluginHost.close(move host: PluginHost) needs { PluginNative } {
+    let PluginHost { loaded, .. } = move host
+    loaded.drain_with() { move plugin => close_plugin(move plugin) }
+}
+
+/// Which loaded plugin draws which slot.
+pub fn PluginHost.ui(host: PluginHost) -> view core.plugins.UiRegistry { host.registry }
+
+/// Gives a slot to one plugin in this network. See `UiRegistry.choose`.
+pub fn PluginHost.choose(mut host: PluginHost, slot: core.plugins.SlotId, plugin: core.plugins.PluginId) {
+    host.registry.choose(slot, plugin)
+}
+
+pub fn PluginHost.clear_choice(mut host: PluginHost, slot: core.plugins.SlotId) { host.registry.clear_choice(slot) }
+
+/// Runs the revision compiled into the app when that's the released one, and a downloaded build
+/// otherwise. Replaces the revision that runs now, which goes on if this fails.
+pub fn PluginHost.load(mut host: PluginHost, release: PluginRelease) -> Backend needs { PluginNative, std.sys.Fs } fails { PluginError } {
+    let backend = if host.bundled(release).is_some() { Backend.Static } else { host.config.downloaded }
+    host.load_with(release, backend)?
+    backend
+}
+
+/// `load` on a given backend.
+pub fn PluginHost.load_with(mut host: PluginHost, release: PluginRelease, backend: Backend) needs { PluginNative, std.sys.Fs } fails { PluginError } {
+    if host.runs(release, backend) { return }
+    let code = host.open_code(release, backend)?
+    errdefer close_code(move code)
+    let manifest = read_manifest(code)?
+    if manifest.id != release.id || manifest.revision != release.revision {
+        fail .WrongBuild { id: manifest.id.clone(), revision: manifest.revision.clone() }
+    }
+    host.registry.register(move manifest) catch {
+        core.plugins.BadManifest { message } => fail PluginError.BadManifest { message },
+    }
+    let old = host.index_of(release.id)
+    host.loaded.push_linear(LoadedPlugin { id: release.id.clone(), revision: release.revision.clone(), code: move code })
+    if old is .Some(i) { host.remove_at(i) }
+}
+
+/// Its slots go back to whoever had them. Says whether it was loaded.
+pub fn PluginHost.unload(mut host: PluginHost, id: core.plugins.PluginId) -> bool needs { PluginNative } {
+    let .Some(i) = host.index_of(id) else { return false }
+    let _ = host.registry.unregister(id)
+    host.remove_at(i)
+    true
+}
+
+/// What runs now of a plugin.
+pub fn PluginHost.running(host: PluginHost, id: core.plugins.PluginId) -> Option<(core.plugins.PluginRevision, Backend)> {
+    let .Some(i) = host.index_of(id) else { return .None }
+    let plugin = host.loaded.view_linear()[i]
+    .Some((plugin.revision.clone(), plugin.code.backend()))
+}
+
+pub fn PluginHost.render(host: PluginHost, id: core.plugins.PluginId, slot: core.plugins.SlotId, state_json: str) -> core.plugins.PluginUiNode needs { PluginNative } fails { PluginError } {
+    let .Some(i) = host.index_of(id) else { fail .NotLoaded }
+    let code = host.loaded.view_linear()[i].code
+    match move ask(code, .Render { slot: slot.clone(), state_json: state_json.clone() })? {
+        .View { node } => node,
+        _ => fail .BadReply { message: "the plugin answered something else" },
+    }
+}
+
+pub fn PluginHost.on_event(host: PluginHost, id: core.plugins.PluginId, slot: core.plugins.SlotId, state_json: str, event_json: str) -> core.plugins.PluginAction needs { PluginNative } fails { PluginError } {
+    let .Some(i) = host.index_of(id) else { fail .NotLoaded }
+    let code = host.loaded.view_linear()[i].code
+    match move ask(code, .OnEvent { slot: slot.clone(), state_json: state_json.clone(), event_json: event_json.clone() })? {
+        .Action { action } => action,
+        _ => fail .BadReply { message: "the plugin answered something else" },
+    }
+}
+
+priv fn PluginHost.index_of(host: PluginHost, id: core.plugins.PluginId) -> Option<u64> {
+    let loaded = host.loaded.view_linear()
+    for i in 0..loaded.len() {
+        if loaded[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn PluginHost.runs(host: PluginHost, release: PluginRelease, backend: Backend) -> bool {
+    host.running(release.id) == .Some((release.revision.clone(), backend))
+}
+
+priv fn PluginHost.bundled(host: PluginHost, release: PluginRelease) -> Option<core.plugins.Plugin> {
+    for plugin in host.config.bundled {
+        let manifest = (plugin.manifest)()
+        if manifest.id == release.id && manifest.revision == release.revision { return .Some(plugin) }
+    }
+    .None
+}
+
+/// The last plugin takes its place. Their order means nothing here: the registry keeps its own.
+priv fn PluginHost.remove_at(mut host: PluginHost, i: u64) needs { PluginNative } {
+    let plugin = host.loaded.swap_remove(i) catch { std.NotFound { .. } => return }
+    close_plugin(move plugin)
+}
+
+priv fn PluginHost.open_code(host: PluginHost, release: PluginRelease, backend: Backend) -> PluginCode needs { PluginNative, std.sys.Fs } fails { PluginError } {
+    match backend {
+        .Static => {
+            let .Some(plugin) = host.bundled(release) else { fail .NoBuild { backend } }
+            .Static { plugin }
+        },
+        .Dylib => {
+            let .Some(path) = release.dylib_path else { fail .NoBuild { backend } }
+            .Dylib { dylib: PluginDylib.open(path)? }
+        },
+        .Wasm => {
+            let .Some(path) = release.wasm_path else { fail .NoBuild { backend } }
+            let wasm = std.sys.Fs.read(path) catch {
+                std.sys.IoError { path, kind } => fail PluginError.Io { message: "$path: $kind" },
+            }
+            let engine = WasmEngine.compile(wasm)?
+            errdefer engine.close()
+            let instance = WasmInstance.start(engine, host.config.wasm_limits)?
+            .Wasm { engine: move engine, instance: move instance }
+        },
+    }
+}
+
+priv fn PluginCode.backend(code: PluginCode) -> Backend {
+    match code {
+        .Static { .. } => .Static,
+        .Dylib { .. } => .Dylib,
+        .Wasm { .. } => .Wasm,
+    }
+}
+
+priv fn read_manifest(code: PluginCode) -> core.plugins.PluginManifest needs { PluginNative } fails { PluginError } {
+    match move ask(code, .Manifest)? {
+        .Manifest { manifest } => manifest,
+        _ => fail .BadReply { message: "the plugin answered something else" },
+    }
+}
+
+priv fn ask(code: PluginCode, request: core.plugins.PluginRequest) -> core.plugins.PluginReply needs { PluginNative } fails { PluginError } {
+    let reply = match code {
+        .Static { plugin } => core.plugins.answer(plugin, request),
+        .Dylib { dylib } => decode_reply(dylib.call(std.json.encode(request))?)?,
+        .Wasm { instance, .. } => decode_reply(instance.call(std.json.encode(request))?)?,
+    }
+    if reply is .Fault { message } { fail .Fault { message: message.clone() } }
+    reply
+}
+
+priv fn decode_reply(text: str) -> core.plugins.PluginReply fails { PluginError } {
+    std.json.decode<core.plugins.PluginReply>(text) catch {
+        bad => fail PluginError.BadReply { message: bad.format() },
+    }
+}
+
+priv fn close_plugin(move plugin: LoadedPlugin) needs { PluginNative } {
+    let LoadedPlugin { code, .. } = move plugin
+    close_code(move code)
+}
+
+priv fn close_code(move code: PluginCode) needs { PluginNative } {
+    match move code {
+        .Static { .. } => (),
+        .Dylib { dylib } => dylib.close(),
+        .Wasm { engine, instance } => {
+            instance.close()
+            engine.close()
+        },
+    }
+}

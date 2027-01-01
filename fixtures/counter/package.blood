@@ -1,0 +1,7 @@
+/// A sample plugin for the tests, in two revisions. It builds as a dynamic library and as WebAssembly.
+Package {
+    name: "fixtures.counter"
+    caps: []
+    deps: [Dep { name: "core.plugins" }]
+    ffi: Ffi { symbols: ["one_plugin_call"] }
+}

@@ -1,0 +1,121 @@
+namespace fixtures.parity
+
+priv const V1: str = "fixtures.counter.v1_image.call"
+priv const V2: str = "fixtures.counter.v2_image.call"
+
+priv const TOP_COUNT: str = "{\"count\":18446744073709551615}"
+
+test "bundled" {
+    provide { std.sys.Host, core.plugin_host.PluginNative } {
+        let both = core.plugin_host.HostConfig { bundled: [fixtures.counter.v1(), fixtures.counter.v2()], downloaded: .Dylib }
+        let host = core.plugin_host.PluginHost.new(move both)
+        defer host.close()
+        check_swap(mut host, release("v1"), release("v2"), .Static)?
+        assert core.plugin_host.live_handles() == 0
+    }
+}
+
+test "dynamic library on the app's runtime" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("parity")?
+        defer dir.close_quiet()
+        let command = std.sys.command(build(dir.path(), "fixtures.parity.main", .AppProgram)?)
+        command.args = [build(dir.path(), V1, .SharedRuntime)?, build(dir.path(), V2, .SharedRuntime)?]
+        let _ = std.sys.Process.run(command)?
+        // The same app on the other kind of library.
+        command.args = [build(dir.path(), V1, .OwnRuntime)?, build(dir.path(), V2, .OwnRuntime)?]
+        let _ = std.sys.Process.run(command)?
+    }
+}
+
+test "dynamic library with its own runtime" {
+    provide { std.sys.Host, core.plugin_host.PluginNative } {
+        let dir = std.r#test.TempDir.with_prefix("parity")?
+        defer dir.close_quiet()
+        let v1 = release("v1", .Some(build(dir.path(), V1, .OwnRuntime)?))
+        let v2 = release("v2", .Some(build(dir.path(), V2, .OwnRuntime)?))
+        let host = bundling(fixtures.counter.v1(), .Dylib)
+        defer host.close()
+        check_swap(mut host, v1, v2, .Dylib)?
+
+        host.load_with(v1, .Dylib)?
+        let .Err(.Crashed { message }) = try press(host, TOP_COUNT, "add") else { assert false; return }
+        assert message.contains("overflow")
+        check_counter(host, "v1", 1)?
+        assert host.unload(counter())
+        assert core.plugin_host.live_handles() == 0
+    }
+}
+
+test "WebAssembly" {
+    provide { std.sys.Host, core.plugin_host.PluginNative } {
+        let dir = std.r#test.TempDir.with_prefix("parity")?
+        defer dir.close_quiet()
+        let v1 = release("v1", .None, .Some(build(dir.path(), V1, .Wasm)?))
+        let v2 = release("v2", .None, .Some(build(dir.path(), V2, .Wasm)?))
+        let limits = core.plugin_host.WasmLimits { memory_bytes: 8_388_608 }
+        let host = core.plugin_host.PluginHost.new(core.plugin_host.HostConfig { bundled: [], downloaded: .Wasm, wasm_limits: limits })
+        defer host.close()
+        check_swap(mut host, v1, v2, .Wasm)?
+
+        host.load_with(v1, .Wasm)?
+        assert (try press(host, TOP_COUNT, "add")) == .Err(.Crashed { message: "blood trap: integer_overflow" })
+        check_counter(host, "v1", 1)?
+        assert (try press(host, "{}", "spin")) == .Err(.OutOfFuel)
+        check_counter(host, "v1", 1)?
+        assert (try press(host, "{}", "hoard")) == .Err(.OutOfMemory)
+        check_counter(host, "v1", 1)?
+        assert core.plugin_host.live_handles() == 2
+        assert host.unload(counter())
+        assert core.plugin_host.live_handles() == 0
+    }
+}
+
+test "the bundled revision runs in the app, and others are downloaded" {
+    provide { std.sys.Host, core.plugin_host.PluginNative } {
+        let dir = std.r#test.TempDir.with_prefix("parity")?
+        defer dir.close_quiet()
+        let (library, wasm) = (build(dir.path(), V2, .OwnRuntime)?, build(dir.path(), V2, .Wasm)?)
+        let (v1, v2) = (release("v1"), release("v2", .Some(library.clone()), .Some(wasm.clone())))
+        let broken = dir.join("broken")?
+        std.sys.write_text(broken, "not code")?
+        for backend in [core.plugin_host.Backend.Dylib, .Wasm] {
+            let host = bundling(fixtures.counter.v1(), backend)
+            defer host.close()
+            assert host.load(v1)? == .Static
+            check_counter(host, "v1", 1)?
+            assert host.load(v2)? == backend
+            check_counter(host, "v2", 10)?
+
+            // What can't be loaded leaves the running revision alone.
+            assert (try host.load(release("v3"))) == .Err(.NoBuild { backend })
+            let mislabelled = release("v3", .Some(library.clone()), .Some(wasm.clone()))
+            assert (try host.load(mislabelled)) == .Err(.WrongBuild { id: counter(), revision: v2.revision.clone() })
+            assert (try host.load(release("v3", .Some(broken.clone()), .Some(broken.clone())))) is .Err(.Unusable { .. })
+            check_counter(host, "v2", 10)?
+
+            assert host.load(v1)? == .Static
+            check_counter(host, "v1", 1)?
+            assert core.plugin_host.live_handles() == 0
+        }
+    }
+}
+
+test "two networks run their own revisions" {
+    provide { std.sys.Host, core.plugin_host.PluginNative } {
+        let dir = std.r#test.TempDir.with_prefix("parity")?
+        defer dir.close_quiet()
+        let v2 = release("v2", .None, .Some(build(dir.path(), V2, .Wasm)?))
+        let (home, work) = (bundling(fixtures.counter.v1(), .Wasm), bundling(fixtures.counter.v1(), .Wasm))
+        defer home.close()
+        defer work.close()
+        let _ = home.load(release("v1"))?
+        let _ = work.load(v2)?
+        check_counter(home, "v1", 1)?
+        check_counter(work, "v2", 10)?
+        assert home.ui().owner(fixtures.counter.rail()) == .None
+        assert work.ui().owner(fixtures.counter.rail()) == .Some(counter())
+        assert home.unload(counter())
+        check_counter(work, "v2", 10)?
+    }
+}

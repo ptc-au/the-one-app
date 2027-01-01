@@ -1,0 +1,77 @@
+namespace core.plugins
+
+@sealed
+@derive(Eq, Hash, Show, std.Json)
+pub struct PluginId { priv raw: str }
+
+pub fn PluginId.new(raw: str) -> PluginId { PluginId { raw: raw.clone() } }
+
+pub fn PluginId.as_str(id: PluginId) -> view str { id.raw }
+
+/// Names one build of a plugin, such as a commit. Revisions are equal or different, never ordered.
+@sealed
+@derive(Eq, Hash, Show, std.Json)
+pub struct PluginRevision { priv raw: str }
+
+pub fn PluginRevision.new(raw: str) -> PluginRevision { PluginRevision { raw: raw.clone() } }
+
+pub fn PluginRevision.as_str(revision: PluginRevision) -> view str { revision.raw }
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum SlotKind {
+    App,
+    Pane,
+    ToolCard,
+    FileViewer,
+    MentionType,
+    RailSection,
+    ComposerPart,
+    TitleBarItem,
+    SettingsPart,
+    /// A component the app draws itself unless a plugin takes its name.
+    Component,
+}
+
+/// The name says which one of its kind: the tool of a `ToolCard`, the extension of a `FileViewer`.
+@derive(Eq, Hash, Show, std.Json)
+pub struct SlotId { pub kind: SlotKind, pub name: str }
+
+pub fn SlotId.new(kind: SlotKind, name: str) -> SlotId { SlotId { kind, name: name.clone() } }
+
+@derive(Eq, Show, std.Json)
+pub struct Slot { pub id: SlotId, pub title: str }
+
+@derive(Eq, Show, std.Json)
+pub struct PluginManifest {
+    pub id: PluginId,
+    pub name: str,
+    pub revision: PluginRevision,
+    pub slots: Vec<Slot>,
+    /// Tools that the plugin's server worker answers.
+    pub server_tools: Vec<str>,
+}
+
+pub fn PluginManifest.declares(manifest: PluginManifest, slot: SlotId) -> bool {
+    for declared in manifest.slots {
+        if declared.id == slot { return true }
+    }
+    false
+}
+
+@derive(Eq, Show)
+pub struct BadManifest { pub message: str }
+
+pub fn PluginManifest.check(manifest: PluginManifest) fails { BadManifest } {
+    if manifest.id.raw.is_empty() { fail BadManifest { message: "the plugin has no id" } }
+    if manifest.revision.raw.is_empty() { fail BadManifest { message: "the plugin has no revision" } }
+    let slots = Set.new<SlotId>()
+    for slot in manifest.slots {
+        if slot.id.name.is_empty() { fail BadManifest { message: "a ${slot.id.kind} slot has no name" } }
+        if !slots.insert(slot.id.clone()) { fail BadManifest { message: "slot ${slot.id.name} is declared twice" } }
+    }
+    let tools = Set.new<str>()
+    for tool in manifest.server_tools {
+        if tool.is_empty() { fail BadManifest { message: "a server tool has no name" } }
+        if !tools.insert(tool.clone()) { fail BadManifest { message: "server tool $tool is declared twice" } }
+    }
+}

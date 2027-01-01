@@ -1,0 +1,47 @@
+namespace core.plugins
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TextStyle { Body, Heading, Muted, Code }
+
+/// What a plugin draws. Keys tell siblings apart and name the source of a `PluginUiEvent`.
+@derive(Eq, Show, std.Json)
+pub enum PluginUiNode {
+    Column { key: str, children: Vec<PluginUiNode> },
+    Row { key: str, children: Vec<PluginUiNode> },
+    Scroll { key: str, children: Vec<PluginUiNode> },
+    Text { key: str, text: str, style: TextStyle },
+    Button { key: str, label: str },
+    Field { key: str, label: str, value: str },
+    Toggle { key: str, label: str, on: bool },
+    /// One of the app's own components, by name, such as a diff or an avatar.
+    BuiltIn { key: str, name: str, props_json: str },
+}
+
+/// What happened to a node, as the `event_json` of `Plugin.on_event`. The app may send others.
+@derive(Eq, Show, std.Json)
+pub enum PluginUiEvent {
+    Press { key: str },
+    Change { key: str, value: str },
+    Toggle { key: str, on: bool },
+}
+
+/// What the app should do about an event.
+@derive(Eq, Show, std.Json)
+pub enum PluginAction {
+    Nothing,
+    SetState { state_json: str },
+    Command { name: str, input_json: str },
+    OpenPane { name: str, state_json: str },
+}
+
+/// The plugin's own "no", such as for state it can't read.
+@derive(Eq, Show)
+pub struct PluginFault { pub message: str }
+
+/// A client plugin. Its functions are pure: the app keeps the state and passes it in every time.
+@derive(Copy)
+pub struct Plugin {
+    pub manifest: fn() -> PluginManifest,
+    pub render: fn(SlotId, str) -> Result<PluginUiNode, PluginFault>,
+    pub on_event: fn(SlotId, str, str) -> Result<PluginAction, PluginFault>,
+}

@@ -1,0 +1,55 @@
+namespace core.plugin_server
+
+/// The server side of a plugin. A worker program provides it and calls `serve`.
+pub service ServerPlugin {
+    fn manifest() -> core.plugins.PluginManifest;
+    /// Runs one of the manifest's `server_tools`.
+    fn tool_call(name: str, input_json: str) -> str fails { core.plugins.PluginFault };
+    /// Something happened in the network, such as a new message.
+    fn event(name: str, payload_json: str) fails { core.plugins.PluginFault };
+}
+
+/// Answers one request at a time until the server says to stop or closes the pipe. The plugin must not
+/// write to stdout, which carries the answers. What it writes to stderr shows up in crash reports.
+pub fn serve() needs { ServerPlugin, std.sys.Stdio } fails { std.sys.IoError, core.plugins.PluginFault } {
+    let reader = core.plugins.LineReader.new()
+    while std.sys.Stdio.read_in(mut reader.bytes)? > 0 {
+        loop {
+            let .Some(line) = reader.take() else { break }
+            let incoming = jsonrpc.parse_incoming_bytes(line.view_of()) catch {
+                jsonrpc.Error { message, .. } => fail core.plugins.PluginFault { message: "the server sent a bad request: $message" },
+            }
+            let request = match incoming {
+                .Single { item: .Request { request } } => request.clone(),
+                .Single { item: .Notification { notification } } if notification.method == core.plugins.WORKER_SHUTDOWN => return,
+                _ => continue,
+            }
+            let reply = jsonrpc.encode_response(answer(request)) catch {
+                jsonrpc.Error { message, .. } => fail core.plugins.PluginFault { message: "the answer can't be sent: $message" },
+            }
+            std.sys.Stdio.write_out("$reply\n")?
+        }
+    }
+}
+
+priv fn answer(request: jsonrpc.Request) -> jsonrpc.Response needs { ServerPlugin } {
+    try {
+        let id = request.id.clone()
+        if request.method == core.plugins.WORKER_MANIFEST {
+            jsonrpc.Response.ok(id, ServerPlugin.manifest())
+        } else if request.method == core.plugins.WORKER_TOOL_CALL {
+            let call = request.decode_params<core.plugins.ToolCall>()?
+            let output_json = ServerPlugin.tool_call(call.name, call.input_json)?
+            jsonrpc.Response.ok(id, core.plugins.ToolOutput { output_json })
+        } else if request.method == core.plugins.WORKER_EVENT {
+            let event = request.decode_params<core.plugins.PluginEvent>()?
+            ServerPlugin.event(event.name, event.payload_json)?
+            jsonrpc.Response.ok_null(id)
+        } else {
+            fail jsonrpc.RpcError.method_not_found_name(request.method)
+        }
+    } catch {
+        core.plugins.PluginFault { message } => jsonrpc.Response.err(request.id.clone(), jsonrpc.RpcError.new(core.plugins.WORKER_FAULT, message)),
+        jsonrpc.RpcError { code, message, .. } => jsonrpc.Response.err(request.id.clone(), jsonrpc.RpcError.new(code, message)),
+    }
+}

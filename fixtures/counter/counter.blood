@@ -1,0 +1,105 @@
+namespace fixtures.counter
+
+pub const ID: str = "sample.counter"
+
+@derive(Eq, Show, std.Json)
+pub struct CounterState { pub count: u64 = 0, pub note: str = "" }
+
+pub fn pane() -> core.plugins.SlotId { core.plugins.SlotId.new(.Pane, "counter") }
+
+pub fn rail() -> core.plugins.SlotId { core.plugins.SlotId.new(.RailSection, "counter") }
+
+/// The first revision counts in ones.
+pub fn v1() -> core.plugins.Plugin {
+    core.plugins.Plugin { manifest: manifest_v1, render: render, on_event: on_event_v1 }
+}
+
+/// The second counts in tens, and adds a section to the rail.
+pub fn v2() -> core.plugins.Plugin {
+    core.plugins.Plugin { manifest: manifest_v2, render: render, on_event: on_event_v2 }
+}
+
+priv fn manifest_v1() -> core.plugins.PluginManifest {
+    core.plugins.PluginManifest {
+        id: core.plugins.PluginId.new(ID),
+        name: "Counter",
+        revision: core.plugins.PluginRevision.new("v1"),
+        slots: [core.plugins.Slot { id: pane(), title: "Counter" }],
+        server_tools: ["add"],
+    }
+}
+
+priv fn manifest_v2() -> core.plugins.PluginManifest {
+    let manifest = manifest_v1()
+    manifest.revision = core.plugins.PluginRevision.new("v2")
+    manifest.slots.push(core.plugins.Slot { id: rail(), title: "Count" })
+    manifest
+}
+
+priv fn decode(state_json: str) -> CounterState fails { core.plugins.PluginFault } {
+    std.json.decode<CounterState>(state_json) catch {
+        std.json.Bad { .. } => fail core.plugins.PluginFault { message: "bad counter state" },
+    }
+}
+
+priv fn render(slot: core.plugins.SlotId, state_json: str) -> Result<core.plugins.PluginUiNode, core.plugins.PluginFault> {
+    try draw(slot, state_json)
+}
+
+priv fn draw(slot: core.plugins.SlotId, state_json: str) -> core.plugins.PluginUiNode fails { core.plugins.PluginFault } {
+    let state = decode(state_json)?
+    let count = core.plugins.PluginUiNode.Text { key: "count", text: "Count: ${state.count}", style: .Heading }
+    if slot.kind == .RailSection { return count }
+    .Column {
+        key: "counter",
+        children: [
+            move count,
+            .Field { key: "note", label: "Note", value: state.note.clone() },
+            .Row { key: "buttons", children: [
+                .Button { key: "add", label: "Add" },
+                .Button { key: "save", label: "Save" },
+                .Button { key: "open", label: "Open" },
+            ] },
+        ],
+    }
+}
+
+priv fn on_event_v1(_slot: core.plugins.SlotId, state_json: str, event_json: str) -> Result<core.plugins.PluginAction, core.plugins.PluginFault> {
+    try handle(state_json, event_json, 1)
+}
+
+priv fn on_event_v2(_slot: core.plugins.SlotId, state_json: str, event_json: str) -> Result<core.plugins.PluginAction, core.plugins.PluginFault> {
+    try handle(state_json, event_json, 10)
+}
+
+priv fn handle(state_json: str, event_json: str, step: u64) -> core.plugins.PluginAction fails { core.plugins.PluginFault } {
+    let state = decode(state_json)?
+    let event = std.json.decode<core.plugins.PluginUiEvent>(event_json) catch {
+        std.json.Bad { .. } => fail core.plugins.PluginFault { message: "unknown event" },
+    }
+    match event {
+        .Press { key } if key == "add" => set(CounterState { count: state.count + step, note: state.note.clone() }),
+        .Press { key } if key == "save" => .Command { name: "add", input_json: std.json.encode(state) },
+        .Press { key } if key == "open" => .OpenPane { name: "counter", state_json: state_json.clone() },
+        .Press { key } if key == "spin" => spin(state.count),
+        .Press { key } if key == "hoard" => hoard(),
+        .Change { key, value } if key == "note" => set(CounterState { count: state.count, note: value.clone() }),
+        _ => .Nothing,
+    }
+}
+
+priv fn set(state: CounterState) -> core.plugins.PluginAction { .SetState { state_json: std.json.encode(state) } }
+
+// These two misbehave on purpose, and so does adding to the largest count, which overflows.
+
+priv fn spin(start: u64) -> core.plugins.PluginAction {
+    let n = start % 2
+    while n < 2 { n = 1 - n }
+    .Nothing
+}
+
+priv fn hoard() -> core.plugins.PluginAction {
+    let all: Vec<u64> = []
+    while all.len() < 1_000_000_000 { all.push(all.len()) }
+    .Nothing
+}

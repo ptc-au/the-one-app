@@ -1,0 +1,44 @@
+namespace core.plugin_ui
+
+priv const GAP: f32 = 8.0
+
+/// Draws `node`. `send` turns what the person does into the app's message, and `built_in` draws the
+/// app's own component by its name and props.
+pub fn draw<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    node: core.plugins.PluginUiNode,
+    send: |move core.plugins.PluginUiEvent| -> Msg,
+    built_in: |mut ui.View<Msg>, str, str| -> (),
+) {
+    match node {
+        .Column { key, children } => v.col(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, send, built_in) },
+        .Row { key, children } => v.row(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, send, built_in) },
+        .Scroll { key, children } => v.scroll(key, ui.Box { gap: GAP, h: .Fill }) { mut v => draw_all(mut v, children, send, built_in) },
+        .Text { key, text, style } => {
+            let style = v.style(text_style(style))
+            v.text(key, text, style)
+        },
+        .Button { key, label } => v.button(key, label, send(.Press { key: key.clone() })),
+        .Field { key, label, value } => v.field(key, label, value, ui.FieldSpec {}) { move text => send(.Change { key: key.clone(), value: text }) },
+        .Toggle { key, label, on } => v.toggle_on(key, label, on) { on => send(.Toggle { key: key.clone(), on }) },
+        .BuiltIn { key, name, props_json } => v.col(key, ui.Box {}) { mut v => built_in(mut v, name, props_json) },
+    }
+}
+
+priv fn draw_all<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    nodes: [core.plugins.PluginUiNode],
+    send: |move core.plugins.PluginUiEvent| -> Msg,
+    built_in: |mut ui.View<Msg>, str, str| -> (),
+) {
+    for node in nodes { draw(mut v, node, send, built_in) }
+}
+
+priv fn text_style(style: core.plugins.TextStyle) -> ui.Style {
+    match style {
+        .Body => ui.Style {},
+        .Heading => ui.Style { font: ui.Font { scale: 1.25 } },
+        .Muted => ui.Style { opacity: 0.6 },
+        .Code => ui.Style { font: ui.Font.sized(12.0, 1) },
+    }
+}
