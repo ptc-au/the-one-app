@@ -14,8 +14,10 @@ while [ $# -gt 0 ]; do
             install=1
             shift
             if [ $# -gt 0 ]; then
-                serial="$1"
-                shift
+                case "$1" in
+                    -*) ;;
+                    *) serial="$1"; shift ;;
+                esac
             fi
             ;;
         *)

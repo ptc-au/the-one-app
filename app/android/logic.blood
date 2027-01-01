@@ -1,0 +1,69 @@
+namespace app.android
+
+/// True when any floating overlay (`share_open`, `picker`, `admin_menu`) or a non-Home view can be dismissed by Back.
+pub fn can_go_back(model: app.ui.App) -> bool {
+    if model.state.share_open || model.picker.is_some() || model.state.admin_menu.is_some() { return true }
+    if model.state.networks.is_empty() { return false }
+    model.state.view != .Home
+}
+
+/// Applies Android Back navigation to `model`. Returns `true` when the event was handled.
+pub fn apply_back(mut model: app.ui.App) -> bool {
+    if model.state.share_open || model.picker.is_some() || model.state.admin_menu.is_some() {
+        model.update(.CloseFloating)
+        return true
+    }
+    if model.state.networks.is_empty() { return false }
+    if model.open_session() is .Some((net, session)) {
+        model.update(.Show(.Workspace { network: net.id.clone(), id: session.workspace_id.clone() }))
+        return true
+    }
+    if model.state.view != .Home {
+        model.update(.Show(.Home))
+        return true
+    }
+    false
+}
+
+/// Converts a 1/16 dp wire resize width to logical dp and updates `model`'s viewport (`Phone` vs `Desktop`).
+pub fn apply_resize_width(mut model: app.ui.App, width_16th_dp: i32) {
+    if width_16th_dp <= 0i32 { return }
+    let w = width_16th_dp.to_f32() / 16.0
+    model.update(.Resized { w })
+}
+
+/// Applies restored cached networks without clobbering an active join or demo session.
+pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.client.NetworkSession>) -> bool {
+    if demo || !model.state.networks.is_empty() || model.join.busy || model.state.view == .JoinNetwork {
+        return false
+    }
+    if saved.is_empty() { return false }
+    model.state.restore(move saved)
+    if !model.state.networks.is_empty() {
+        model.update(.Show(.Home))
+        return true
+    }
+    false
+}
+
+/// Applies a full text snapshot from Android's `BloodEditor` directly to the active model field
+/// so rapid multi-keystroke `EV_EDIT` bursts between ticks never drop characters.
+priv fn apply_editor_text(mut model: app.ui.App, text: str) {
+    if model.state.share_open {
+        model.update(.ShareText(text.clone()))
+    } else if model.state.networks.is_empty() || model.state.view == .JoinNetwork {
+        model.update(.JoinText(text.clone()))
+    } else {
+        model.update(.Draft(text.clone()))
+    }
+}
+
+/// Builds a `ui.FieldChange` that replaces the entire previous field value (`old_len` UTF-8 bytes) with `next_value`.
+priv fn replace_field_change(old_len: u64, next_value: str, now_ns: u64) -> ui.FieldChange {
+    let sel = ui.doc.Selection { anchor: 0u64, caret: old_len }
+    if next_value.is_empty() && old_len > 0u64 {
+        ui.FieldChange { operation: .Backspace, selection: sel, text: "", time_ns: now_ns }
+    } else {
+        ui.FieldChange { operation: .Commit, selection: sel, text: next_value.clone(), time_ns: now_ns }
+    }
+}

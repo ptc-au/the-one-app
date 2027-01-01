@@ -5,6 +5,9 @@ shareable extern service Bridge {
     fn hub() -> u64 = "one_android_hub"
     fn set_hub(h: u64) = "one_android_set_hub"
     fn wake() = "one_android_wake"
+    fn log(level: i32, msg: [u8]) = "one_android_log"
+    fn signal_cmd() = "one_android_signal_cmd"
+    fn wait_cmd(timeout_ms: u32) = "one_android_wait_cmd"
 }
 
 @export("JNI_OnLoad")
@@ -53,16 +56,24 @@ pub fn one_android_configure(
 
 @export("one_android_worker_run")
 pub fn one_android_worker_run() {
-    provide { Bridge, std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+    provide { Bridge, std.sys.Host, std.os.Libc } {
         let hub_id = Bridge.hub()
         if hub_id == 0u64 { return }
-        let .Some(hub) = std.hot.try_box_take<NetHub>(hub_id) else { return }
-        let data_dir = hub.data_dir.clone()
-        let cmds_opt = hub.cmds_rx.take()
-        let said_opt = hub.said_sink.take()
-        match std.hot.try_box_put<NetHub>(hub_id, move hub) {
-            .None => {},
-            .Some(h) => drop_hub(move h),
+        let (data_dir, cmds_opt, said_opt) = loop {
+            match std.hot.try_box_claim<NetHub>(hub_id) {
+                .Claimed { value: hub } => {
+                    let dir = hub.data_dir.clone()
+                    let c = hub.cmds_rx.take()
+                    let s = hub.said_sink.take()
+                    match std.hot.try_box_put<NetHub>(hub_id, move hub) {
+                        .None => {},
+                        .Some(h) => drop_hub(move h),
+                    }
+                    break (dir, move c, move s)
+                },
+                .Busy => continue,
+                .Invalid => return,
+            }
         }
         let .Some(cmds) = move cmds_opt else {
             match move said_opt {
@@ -115,11 +126,19 @@ pub fn blood_android_event(
     text: [u8],
 ) -> u32 {
     let .Some(host) = std.hot.try_box_take<AndroidHost>(handle) else { return 0u32 }
-    let reply = provide { Bridge, ui.WindowHost, ui.AndroidViewHost, std.sys.Host } {
+    let reply = provide { Bridge, ui.WindowHost, ui.AndroidViewHost } {
         step_event(mut host, handle, kind, mods, a, b, now_ns, reduce_motion, text)
     }
     let _ = std.hot.try_box_put<AndroidHost>(handle, move host)
     reply
+}
+
+@export("blood_android_editor")
+pub fn blood_android_editor(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(host) = std.hot.try_box_take<AndroidHost>(handle) else { return 0u64 }
+    let size = host.active_editor.write(host.surface, host.active_field_id, mut out)
+    let _ = std.hot.try_box_put<AndroidHost>(handle, move host)
+    size
 }
 
 @export("blood_android_snapshot")

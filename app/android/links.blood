@@ -6,6 +6,9 @@ priv enum NetCmd {
     Connect { base_url: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
     Fetch { network: core.client.NetworkId, session: core.domain.SessionId },
+    SaveNetwork(core.client.NetworkSession),
+    SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
+    SaveLog { network: core.client.NetworkSession, session: core.domain.SessionId },
     Stop,
 }
 
@@ -18,31 +21,6 @@ priv enum Said {
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
     FetchFailed { network: core.client.NetworkId, why: str },
-}
-
-/// Per-network worker ask.
-priv enum Ask {
-    Send(core.wire.ClientMsg),
-    Fetch(core.domain.SessionId),
-}
-
-priv linear struct Line {
-    base_url: str,
-    network: core.client.NetworkId,
-    asks: std.sync.Channel<Ask>,
-}
-
-priv linear struct Worker {
-    network: core.client.NetworkId,
-    asks: std.sync.Sink<Ask>,
-    task: std.tasks.Task<(), std.tasks.NoError>,
-}
-
-priv struct JoinAsk {
-    base_url: str,
-    token: str,
-    person: core.domain.PersonId,
-    device: core.domain.DeviceId,
 }
 
 /// Shared configuration and channels between the Kotlin UI / BloodView render thread and the worker thread.
@@ -72,149 +50,99 @@ priv fn drop_hub(move hub: NetHub) {
     }
 }
 
+priv fn log_warn(msg: str) needs { Bridge } {
+    Bridge.log(1i32, std.bytes.of_str(msg).view_of())
+}
+
 priv fn tell(said: std.sync.Sink<Said>, move news: Said) needs { Bridge } {
     let _ = said.send(move news)
     Bridge.wake()
 }
 
-priv fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Bridge } {
-    loop {
-        let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(ask.base_url, ask.token, ask.person, ask.device) {
-            .Ok(net) => .Ok(net),
-            .Err(e) => .Err(e.describe()),
-        }
-        tell(said, .Joined(result))
-    }
-}
-
 priv const FIRST_RETRY_MS: u64 = 1_000
 priv const LAST_RETRY_MS: u64 = 30_000
-priv const LISTEN_MS: u64 = 50
+priv const POLL_MS: u64 = 15
+priv const IDLE_WAIT_MS: u32 = 25u32
 priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
 
-priv fn work_line(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
-    needs { http.Client, http.HostLookup, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge }
-{
-    let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
-    let Line { base_url, network, asks } = move line
-    link_loop(base_url, network, asks, said)
-    std.sync.Channel.release(move asks)
+/// One network's WebSocket connection state managed on the single Android worker pthread
+/// (avoids Blood's `PoolTasks` / blocking `Channel.recv` futex on `android-arm64`).
+priv linear struct NetConn {
+    base_url: str,
+    network: core.client.NetworkId,
+    link: Option<core.client.Link>,
+    retry_ms: u64,
+    next_retry_ns: u64,
+    heard_ns: u64,
+    pinged_ns: u64,
 }
 
-priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
-    needs { http.Client, http.HostLookup, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge }
-{
-    let retry_ms = FIRST_RETRY_MS
-    while !asks.is_closed() {
-        match try core.client.connect_ws(base_url) {
-            .Ok(link) => {
-                retry_ms = FIRST_RETRY_MS
-                let old: Vec<Ask> = []
-                let _ = asks.drain(mut old)
-                tell(said, .Up(network.clone()))
-                let ended = try talk(base_url, network, mut link, asks, said)
-                link.close()
-                let why: Option<str> = match ended {
-                    .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
-                    .Err(e) => .Some(e.describe()),
-                }
-                tell(said, .Down { network: network.clone(), why })
-            },
-            .Err(_) => {},
-        }
-        let until = std.sys.Clock.now() + retry_ms * 1_000_000
-        while !asks.is_closed() && std.sys.Clock.now() < until {
-            let _ = asks.recv_timeout(until - std.sys.Clock.now())
-        }
-        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
-    }
-}
-
-priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
-    needs { http.Client, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Bridge }
-    fails { core.client.LinkError }
-{
-    let heard_ns = std.sys.Clock.now()
-    let pinged_ns = heard_ns
-    while true {
-        loop {
-            match asks.try_recv() {
-                .Ok(.Send(msg)) => link.send(msg)?,
-                .Ok(.Fetch(session)) => {
-                    let news: Said = match try core.client.fetch_messages(base_url, session) {
-                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
-                        .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
-                    }
-                    tell(said, news)
-                },
-                .Err(.Empty) => break,
-                .Err(.Closed) => return,
-            }
-        }
-        let heard = link.poll(LISTEN_MS)?
-        let now = std.sys.Clock.now()
-        if heard is .Some(msg) {
-            heard_ns = now
-            tell(said, .Heard { network: network.clone(), msg: msg.clone() })
-        }
-        if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
-        if now > pinged_ns + PING_NS {
-            pinged_ns = now
-            link.send(.Ping { ts: now / 1_000_000 })?
-        }
-    }
-}
-
-priv fn drop_line(move line: Line) {
-    let Line { asks, .. } = move line
-    std.sync.Channel.release(move asks)
-}
-
-priv fn worker_of(workers: [Worker], network: core.client.NetworkId) -> Option<u64> {
-    for i in 0..workers.len() {
-        if workers[i].network == network { return .Some(i) }
+priv fn find_conn(conns: [NetConn], network: core.client.NetworkId) -> Option<u64> {
+    for i in 0..conns.len() {
+        if conns[i].network == network { return .Some(i) }
     }
     .None
 }
 
-priv fn ask_worker(workers: [Worker], network: core.client.NetworkId, move what: Ask) {
-    if worker_of(workers, network) is .Some(i) {
-        let _ = workers[i].asks.send(move what)
-    }
+priv fn schedule_retry(mut conn: NetConn, now: u64) {
+    conn.next_retry_ns = now + conn.retry_ms * 1_000_000
+    conn.retry_ms = std.num.min(conn.retry_ms * 2, LAST_RETRY_MS)
+}
+
+priv fn put_link(mut conn: NetConn, move link: core.client.Link) needs { tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if std.mem.replace(mut conn.link, .Some(move link)) is .Some(prev) { prev.close() }
 }
 
 priv fn run_worker(data_dir: str, cmds: std.sync.Channel<NetCmd>, said: std.sync.Sink<Said>)
     needs {
-        std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Dns,
-        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, Bridge,
+        std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
     }
 {
-    let db_path = if data_dir.is_empty() { ":memory:" } else {
+    let use_file = false
+    let db_path = ""
+    if !data_dir.is_empty() {
         match try std.sys.Fs.make_dir_all(data_dir) {
-            .Ok(_) => "$data_dir/networks.db",
-            .Err(e) => {
-                std.sys.Stdio.eprintln("one-android: mkdir $data_dir: ${e.kind.message()}")
-                ":memory:"
+            .Ok(_) => {
+                use_file = true
+                db_path = "$data_dir/networks.db"
             },
+            .Err(e) => log_warn("mkdir $data_dir failed (${e.kind.message()}); falling back to in-memory cache"),
         }
     }
+    if use_file {
+        let opened = try {
+            provide { sql.sqlite.Open(db_path, .{}), http.DnsLookup, tls.Unaudited } {
+                provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+                    run_worker_inner(cmds, said)
+                }
+            }
+            true
+        } catch {
+            e => {
+                log_warn("sqlite file cache open failed ($e); falling back to in-memory cache")
+                false
+            },
+        }
+        if opened { return }
+    }
+    // Always keep the worker alive on in-memory SQLite so joining and live sync never hang.
     try {
-        provide { sql.sqlite.Open(db_path, .{}), http.DnsLookup, tls.Unaudited } {
+        provide { sql.sqlite.Memory, http.DnsLookup, tls.Unaudited } {
             provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
                 run_worker_inner(cmds, said)
             }
         }
     } catch {
-        e => std.sys.Stdio.eprintln("one-android: cache open failed: $e"),
+        e => log_warn("sqlite memory cache open failed: $e"),
     }
 }
 
 priv fn run_worker_inner(cmds: std.sync.Channel<NetCmd>, said: std.sync.Sink<Said>)
     needs {
-        sql.Db, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.os.Libc,
-        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, Bridge,
+        sql.Db, http.Client, http.HostLookup, tls.Tls, std.os.Libc,
+        std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
     }
 {
     match try core.client.migrate_cache() {
@@ -223,58 +151,164 @@ priv fn run_worker_inner(cmds: std.sync.Channel<NetCmd>, said: std.sync.Sink<Sai
                 tell(said, .Restored(saved))
             }
         },
-        .Err(e) => std.sys.Stdio.eprintln("one-android: cache migrate failed: $e"),
+        .Err(e) => log_warn("cache migrate failed: $e"),
     }
 
-    let lines = std.sync.Channel.unbounded<Line>()
-    defer std.sync.Channel.close_drain(move lines) { move line => drop_line(move line) }
-    let joins = std.sync.Channel.new<JoinAsk>(8)
-    defer std.sync.Channel.release(move joins)
+    let conns = Vec.new_linear<NetConn>()
+    defer Vec.drain_with(move conns) { move conn =>
+        let NetConn { link, .. } = move conn
+        match move link {
+            .Some(l) => l.close(),
+            .None => {},
+        }
+    }
 
-    scope {
-        let joiner = fork { join_loop(joins, said) }
-        let workers = Vec.new_linear<Worker>()
-        defer {
-            joins.close()
-            std.tasks.Task.cancel(move joiner)
-            Vec.drain_with(move workers) { move worker =>
-                let Worker { asks, task, .. } = move worker
-                asks.close()
-                std.sync.Sink.release(move asks)
-                std.tasks.Task.cancel(move task)
+    loop {
+        let active = false
+        let stopping = false
+        loop {
+            match cmds.try_recv() {
+                .Ok(.Stop) => {
+                    stopping = true
+                    break
+                },
+                .Ok(.Join { base_url, token, person, device }) => {
+                    active = true
+                    let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
+                        .Ok(net) => .Ok(net),
+                        .Err(e) => .Err(e.describe()),
+                    }
+                    tell(said, .Joined(result))
+                },
+                .Ok(.Connect { base_url, network }) => {
+                    active = true
+                    if find_conn(conns.view_linear(), network).is_none() {
+                        conns.push_linear(NetConn {
+                            base_url: base_url.clone(),
+                            network: network.clone(),
+                            link: .None,
+                            retry_ms: FIRST_RETRY_MS,
+                            next_retry_ns: 0u64,
+                            heard_ns: 0u64,
+                            pinged_ns: 0u64,
+                        })
+                    }
+                },
+                .Ok(.Send { network, msg }) => {
+                    active = true
+                    if find_conn(conns.view_linear(), network) is .Some(i) {
+                        if conns[i].link.take() is .Some(link) {
+                            match try link.send(msg) {
+                                .Ok(_) => put_link(mut conns[i], move link),
+                                .Err(e) => {
+                                    link.close()
+                                    let why: Option<str> = match e {
+                                        .Closed | .Unreachable { .. } => .None,
+                                        _ => .Some(e.describe()),
+                                    }
+                                    tell(said, .Down { network: conns[i].network.clone(), why })
+                                    schedule_retry(mut conns[i], std.sys.Clock.now())
+                                },
+                            }
+                        }
+                    }
+                },
+                .Ok(.Fetch { network, session }) => {
+                    active = true
+                    if find_conn(conns.view_linear(), network) is .Some(i) {
+                        let news: Said = match try core.client.fetch_messages(conns[i].base_url, session) {
+                            .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                            .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
+                        }
+                        tell(said, news)
+                    }
+                },
+                .Ok(.SaveNetwork(net)) => {
+                    active = true
+                    if (try core.client.save_network(net)) is .Err(e) { log_warn("save_network failed: $e") }
+                },
+                .Ok(.SaveMessages { network, messages }) => {
+                    active = true
+                    if (try core.client.save_messages(network, messages)) is .Err(e) { log_warn("save_messages failed: $e") }
+                },
+                .Ok(.SaveLog { network, session }) => {
+                    active = true
+                    if (try core.client.save_log(network, session)) is .Err(e) { log_warn("save_log failed: $e") }
+                },
+                .Err(.Empty) => break,
+                .Err(.Closed) => {
+                    stopping = true
+                    break
+                },
             }
         }
-        loop {
-            let cmd = cmds.recv() catch { std.sync.ChannelClosed {} => break }
-            match cmd {
-                .Stop => break,
-                .Join { base_url, token, person, device } => {
-                    let wish = JoinAsk {
-                        base_url: base_url.clone(),
-                        token: token.clone(),
-                        person: person.clone(),
-                        device: device.clone(),
+        if stopping { break }
+
+        let now = std.sys.Clock.now()
+        for i in 0..conns.len() {
+            if conns[i].link.is_none() {
+                if now >= conns[i].next_retry_ns {
+                    match try core.client.connect_ws(conns[i].base_url) {
+                        .Ok(link) => {
+                            put_link(mut conns[i], move link)
+                            conns[i].retry_ms = FIRST_RETRY_MS
+                            conns[i].heard_ns = now
+                            conns[i].pinged_ns = now
+                            tell(said, .Up(conns[i].network.clone()))
+                            active = true
+                        },
+                        .Err(_) => {
+                            conns[i].next_retry_ns = now + conns[i].retry_ms * 1_000_000
+                            conns[i].retry_ms = std.num.min(conns[i].retry_ms * 2, LAST_RETRY_MS)
+                        },
                     }
-                    match joins.try_send(wish) {
-                        .Ok(_) => {},
-                        .Err(_) => tell(said, .Joined(.Err("Still joining other networks. Try again in a moment"))),
-                    }
-                },
-                .Connect { base_url, network } => {
-                    if worker_of(workers.view_linear(), network).is_some() { continue }
-                    let inbox = std.sync.Channel.unbounded<Ask>()
-                    let asks = inbox.sink()
-                    let line = Line { base_url: base_url.clone(), network: network.clone(), asks: move inbox }
-                    match lines.try_send(move line) {
-                        .Ok(_) => {},
-                        .Err(.Full { item } | .Closed { item }) => drop_line(move item),
-                    }
-                    let task = fork { work_line(lines, said) }
-                    workers.push_linear(Worker { network: network.clone(), asks, task })
-                },
-                .Send { network, msg } => ask_worker(workers.view_linear(), network, .Send(msg.clone())),
-                .Fetch { network, session } => ask_worker(workers.view_linear(), network, .Fetch(session.clone())),
+                }
+                continue
             }
+            let poll_ms = if conns.len() == 1u64 { POLL_MS } else { 2u64 }
+            let .Some(link) = conns[i].link.take() else { continue }
+            let polled = try link.poll(poll_ms)
+            let tick_now = std.sys.Clock.now()
+            match polled {
+                .Ok(.Some(msg)) => {
+                    put_link(mut conns[i], move link)
+                    conns[i].heard_ns = tick_now
+                    tell(said, .Heard { network: conns[i].network.clone(), msg: msg.clone() })
+                    active = true
+                },
+                .Ok(.None) => {
+                    if tick_now > conns[i].heard_ns + SILENT_NS {
+                        link.close()
+                        tell(said, .Down { network: conns[i].network.clone(), why: .None })
+                        schedule_retry(mut conns[i], tick_now)
+                    } else if tick_now > conns[i].pinged_ns + PING_NS {
+                        conns[i].pinged_ns = tick_now
+                        match try link.send(.Ping { ts: tick_now / 1_000_000 }) {
+                            .Ok(_) => put_link(mut conns[i], move link),
+                            .Err(_) => {
+                                link.close()
+                                tell(said, .Down { network: conns[i].network.clone(), why: .None })
+                                schedule_retry(mut conns[i], tick_now)
+                            },
+                        }
+                    } else {
+                        put_link(mut conns[i], move link)
+                    }
+                },
+                .Err(e) => {
+                    link.close()
+                    let why: Option<str> = match e {
+                        .Closed | .Unreachable { .. } => .None,
+                        _ => .Some(e.describe()),
+                    }
+                    tell(said, .Down { network: conns[i].network.clone(), why })
+                    schedule_retry(mut conns[i], tick_now)
+                },
+            }
+        }
+
+        if !active {
+            Bridge.wait_cmd(IDLE_WAIT_MS)
         }
     }
 }

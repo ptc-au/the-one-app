@@ -15,27 +15,25 @@ internal object OneBridge {
         person: ByteArray?,
         device: ByteArray?,
         demo: Boolean,
-    )
+    ): Long
 
     @JvmStatic
-    external fun nativeStartWorker(view: BloodView)
+    external fun nativeStartWorker(ownerId: Long, view: BloodView)
 
     @JvmStatic
-    external fun nativeStopWorker()
+    external fun nativeStopWorker(ownerId: Long)
 
     fun configure(
         dataDir: String,
         serverUrl: String?,
-        person: String?,
-        device: String?,
+        person: String,
+        device: String,
         demo: Boolean,
-    ) {
-        nativeConfigure(
-            dataDir.toByteArray(Charsets.UTF_8),
-            serverUrl?.toByteArray(Charsets.UTF_8),
-            person?.toByteArray(Charsets.UTF_8),
-            device?.toByteArray(Charsets.UTF_8),
-            demo,
-        )
-    }
+    ): Long = nativeConfigure(
+        dataDir.toByteArray(Charsets.UTF_8),
+        serverUrl?.toByteArray(Charsets.UTF_8),
+        person.toByteArray(Charsets.UTF_8),
+        device.toByteArray(Charsets.UTF_8),
+        demo,
+    )
 }

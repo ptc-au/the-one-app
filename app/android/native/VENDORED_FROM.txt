@@ -1,0 +1,6 @@
+Vendored unmodified from Blood v0.0.29 (https://github.com/anomalyco/blood.git, rev e81cbcb1b714fe58b5f7b93f0605f32fe23b1b0e2a5f6b679a95e2ef62297f35):
+- pkg/ui/{ui_host_abi.h,ui_host_abi_gen.h,ui_clips.h,ui_icons.h,ui_ime.h,mac/ui_types.h}
+- pkg/ui/android/{AndroidApp.h,host/*}
+- pkg/ui/android/java/org/bloodlang/ui/{BloodView.java,BloodEditor.java,BloodAccessibility.java}
+
+Required by Blood's FFI manifest rules because native C sources and headers cannot reference paths outside the package directory.

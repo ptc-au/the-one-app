@@ -1,11 +1,12 @@
 // JNI bridge for app.theone.android: registers BloodView and OneBridge,
-// runs the Blood network worker thread, and wakes BloodView on network updates.
+// manages owner-scoped activity/worker lifecycles, logs to logcat, and wakes BloodView.
 #include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 #include <android/log.h>
 
 #define ONE_LOG_TAG "the-one-app"
@@ -25,6 +26,10 @@ extern void one_android_worker_stop(void);
 static JavaVM *g_vm = NULL;
 static _Atomic uint64_t g_hub = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cmd_cond = PTHREAD_COND_INITIALIZER;
+static bool g_cmd_pending = false;
+static uint64_t g_owner = 0;
 static jobject g_view = NULL;
 static jmethodID g_post_event = NULL;
 static pthread_t g_worker_thread;
@@ -36,6 +41,40 @@ uint64_t one_android_hub(void) {
 
 void one_android_set_hub(uint64_t h) {
     atomic_store_explicit(&g_hub, h, memory_order_release);
+}
+
+void one_android_signal_cmd(void) {
+    pthread_mutex_lock(&g_cmd_lock);
+    g_cmd_pending = true;
+    pthread_cond_signal(&g_cmd_cond);
+    pthread_mutex_unlock(&g_cmd_lock);
+}
+
+void one_android_wait_cmd(uint32_t timeout_ms) {
+    pthread_mutex_lock(&g_cmd_lock);
+    if (!g_cmd_pending && timeout_ms > 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        uint64_t add_ns = (uint64_t)timeout_ms * 1000000ULL;
+        ts.tv_sec += (time_t)(add_ns / 1000000000ULL);
+        ts.tv_nsec += (long)(add_ns % 1000000000ULL);
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        (void)pthread_cond_timedwait(&g_cmd_cond, &g_cmd_lock, &ts);
+    }
+    g_cmd_pending = false;
+    pthread_mutex_unlock(&g_cmd_lock);
+}
+
+void one_android_log(int32_t level, const uint8_t *msg, uint64_t len) {
+    int prio = ANDROID_LOG_INFO;
+    if (level >= 2) prio = ANDROID_LOG_ERROR;
+    else if (level == 1) prio = ANDROID_LOG_WARN;
+    if (!msg || len == 0) return;
+    int n = len > 4096 ? 4096 : (int)len;
+    __android_log_print(prio, ONE_LOG_TAG, "%.*s", n, (const char *)msg);
 }
 
 typedef struct {
@@ -63,13 +102,45 @@ static void *worker_entry(void *arg) {
     return NULL;
 }
 
-static void jni_configure(
+// Stops and joins the currently running worker if any, and clears g_view.
+// Caller must NOT hold g_lock.
+static void stop_current_worker_locked_swap(JNIEnv *env, uint64_t expected_owner, bool any_owner) {
+    pthread_mutex_lock(&g_lock);
+    if (!any_owner && expected_owner != g_owner) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jobject old_view = g_view;
+    g_view = NULL;
+    g_post_event = NULL;
+    bool was_running = g_worker_running;
+    pthread_t thread = g_worker_thread;
+    g_worker_running = false;
+    pthread_mutex_unlock(&g_lock);
+
+    if (was_running) {
+        one_android_worker_stop();
+        pthread_join(thread, NULL);
+    }
+    if (old_view && env) {
+        (*env)->DeleteGlobalRef(env, old_view);
+    }
+}
+
+static jlong jni_configure(
     JNIEnv *env, jclass cls,
     jbyteArray data_dir, jbyteArray server_url,
     jbyteArray person, jbyteArray device,
     jboolean demo
 ) {
     (void)cls;
+    // Always stop and join any previous activity's worker before replacing the hub.
+    stop_current_worker_locked_swap(env, 0, true);
+
+    pthread_mutex_lock(&g_lock);
+    uint64_t owner = ++g_owner;
+    pthread_mutex_unlock(&g_lock);
+
     JBytes d = jbytes_pin(env, data_dir);
     JBytes s = jbytes_pin(env, server_url);
     JBytes p = jbytes_pin(env, person);
@@ -85,11 +156,16 @@ static void jni_configure(
     jbytes_unpin(env, p);
     jbytes_unpin(env, s);
     jbytes_unpin(env, d);
+    return (jlong)owner;
 }
 
-static void jni_start_worker(JNIEnv *env, jclass cls, jobject view) {
+static void jni_start_worker(JNIEnv *env, jclass cls, jlong owner_id, jobject view) {
     (void)cls;
     pthread_mutex_lock(&g_lock);
+    if ((uint64_t)owner_id != g_owner) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (g_view) {
         (*env)->DeleteGlobalRef(env, g_view);
         g_view = NULL;
@@ -107,8 +183,7 @@ static void jni_start_worker(JNIEnv *env, jclass cls, jobject view) {
         }
         g_view = (*env)->NewGlobalRef(env, view);
     }
-    bool need_spawn = !g_worker_running;
-    if (need_spawn) {
+    if (!g_worker_running) {
         if (pthread_create(&g_worker_thread, NULL, worker_entry, NULL) == 0) {
             g_worker_running = true;
         } else {
@@ -118,23 +193,9 @@ static void jni_start_worker(JNIEnv *env, jclass cls, jobject view) {
     pthread_mutex_unlock(&g_lock);
 }
 
-static void jni_stop_worker(JNIEnv *env, jclass cls) {
+static void jni_stop_worker(JNIEnv *env, jclass cls, jlong owner_id) {
     (void)cls;
-    pthread_mutex_lock(&g_lock);
-    jobject old_view = g_view;
-    g_view = NULL;
-    g_post_event = NULL;
-    bool was_running = g_worker_running;
-    g_worker_running = false;
-    pthread_mutex_unlock(&g_lock);
-
-    if (was_running) {
-        one_android_worker_stop();
-        pthread_join(g_worker_thread, NULL);
-    }
-    if (old_view) {
-        (*env)->DeleteGlobalRef(env, old_view);
-    }
+    stop_current_worker_locked_swap(env, (uint64_t)owner_id, false);
 }
 
 void one_android_wake(void) {
@@ -182,9 +243,9 @@ int32_t one_android_register(uint64_t java_vm) {
         return JNI_ERR;
     }
     const JNINativeMethod methods[] = {
-        {"nativeConfigure", "([B[B[B[BZ)V", jni_configure},
-        {"nativeStartWorker", "(Lorg/bloodlang/ui/BloodView;)V", jni_start_worker},
-        {"nativeStopWorker", "()V", jni_stop_worker},
+        {"nativeConfigure", "([B[B[B[BZ)J", jni_configure},
+        {"nativeStartWorker", "(JLorg/bloodlang/ui/BloodView;)V", jni_start_worker},
+        {"nativeStopWorker", "(J)V", jni_stop_worker},
     };
     if ((*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) {
         return JNI_ERR;

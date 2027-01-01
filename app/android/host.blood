@@ -1,6 +1,7 @@
 namespace app.android
 
 priv const EV_WAKE: i32 = 1
+priv const EDITOR_BYTE_BUDGET: u32 = 65_536u32
 
 priv const FONTS: [(u8, str); 10] = [
     (app.ui.REGULAR, "fonts/AlloUI-Regular.ttf"),
@@ -21,39 +22,66 @@ priv struct AndroidHost {
     model: app.ui.App,
     fonts_loaded: bool = false,
     art_loaded: bool = false,
+    active_field_id: ui.Id = ui.Id.none(),
+    active_editor: ui.android.Editor = ui.android.Editor {},
+    last_field_value: str = "",
     connected_nets: Vec<core.client.NetworkId> = [],
-    data_dir: str = "",
-    person: str = "android-user",
-    device: str = "android-phone",
+    person: str = "",
+    device: str = "",
     demo: bool = false,
 }
 
-priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn make_id_seed() -> str needs { std.sys.Clock, std.sys.Random } {
+    let ms = std.sys.Clock.wall().ns / 1_000_000
+    let tail = match try std.sys.Random.bytes(4u64) {
+        .Ok(noise) => std.enc.hex_str(noise),
+        .Err(_) => "00000000",
+    }
+    "$ms-$tail"
+}
+
+/// Executes `body` on the shared `NetHub` box, retrying if another thread briefly holds it.
+priv fn with_hub_blocking(body: |NetHub| -> ()) needs { Bridge } {
     let hub_id = Bridge.hub()
-    let data_dir = ""
-    let server_url: Option<str> = .None
-    let person = "android-user"
-    let device = "android-phone"
-    let demo = false
-    if hub_id != 0u64 {
-        let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
-            data_dir = h.data_dir.clone()
-            server_url = h.server_url.clone()
-            if !h.person.is_empty() { person = h.person.clone() }
-            if !h.device.is_empty() { device = h.device.clone() }
-            demo = h.demo
+    if hub_id == 0u64 { return }
+    loop {
+        match std.hot.try_box_claim<NetHub>(hub_id) {
+            .Claimed { value: hub } => {
+                body(hub)
+                match std.hot.try_box_put<NetHub>(hub_id, move hub) {
+                    .None => {},
+                    .Some(h) => drop_hub(move h),
+                }
+                return
+            },
+            .Busy => continue,
+            .Invalid => return,
         }
     }
+}
+
+priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Clock, std.sys.Random } {
+    let server_url: Option<str> = .None
+    let person = ""
+    let device = ""
+    let demo = false
+    with_hub_blocking { h =>
+        server_url = h.server_url.clone()
+        person = h.person.clone()
+        device = h.device.clone()
+        demo = h.demo
+    }
+    let seed = make_id_seed()
     let model = if demo {
         match try app.ui.sample_app(.Dark, .Phone) {
             .Ok(sample) => {
                 sample.update(.Show(.Home))
                 sample
             },
-            .Err(_) => app.ui.App.new(.Dark, .Phone, "android"),
+            .Err(_) => app.ui.App.new(.Dark, .Phone, seed),
         }
     } else {
-        app.ui.App.new(.Dark, .Phone, "android")
+        app.ui.App.new(.Dark, .Phone, seed)
     }
     if server_url is .Some(url) && !url.is_empty() {
         model.default_server = .Some(url.clone())
@@ -65,7 +93,6 @@ priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Fs, std.sys.Clock, st
     let host = AndroidHost {
         surface: move surface,
         model: move model,
-        data_dir,
         person,
         device,
         demo,
@@ -77,12 +104,14 @@ priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Fs, std.sys.Clock, st
 priv fn load_assets_once(mut host: AndroidHost, handle: u64) needs { ui.WindowHost } {
     if handle == 0u64 { return }
     if !host.fonts_loaded {
-        let loaded = false
+        let all_ok = true
         for (face, path) in FONTS {
-            if ui.android.font(handle, face, path, 0u16, false) { loaded = true }
+            if !ui.android.font(handle, face, path, 0u16, false) { all_ok = false }
         }
-        host.fonts_loaded = loaded
-        if loaded { host.surface.inner.window.invalidate() }
+        if all_ok {
+            host.fonts_loaded = true
+            host.surface.inner.window.invalidate()
+        }
     }
     if !host.art_loaded {
         if (try app.ui.Art.load_host(handle)) is .Ok(art) {
@@ -102,45 +131,29 @@ priv fn on_android(mut model: app.ui.App, move msg: app.ui.Msg, move cmds: ui.Cm
     cmds
 }
 
-priv fn can_go_back(model: app.ui.App) -> bool {
-    if model.state.share_open || model.picker.is_some() { return true }
-    if model.state.networks.is_empty() { return false }
-    model.state.view != .Home
-}
-
-priv fn handle_back(mut host: AndroidHost) -> bool {
-    if host.model.state.share_open || host.model.picker.is_some() {
-        host.model.update(.CloseFloating)
-        host.surface.inner.window.invalidate()
-        return true
-    }
-    if host.model.state.networks.is_empty() { return false }
-    if host.model.open_session() is .Some((net, session)) {
-        host.model.update(.Show(.Workspace { network: net.id.clone(), id: session.workspace_id.clone() }))
-        host.surface.inner.window.invalidate()
-        return true
-    }
-    if host.model.state.view != .Home {
-        host.model.update(.Show(.Home))
-        host.surface.inner.window.invalidate()
-        return true
-    }
-    false
-}
-
 priv fn send_cmd(move cmd: NetCmd) needs { Bridge } {
     let hub_id = Bridge.hub()
     if hub_id == 0u64 { return }
-    let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
-        let _ = h.cmds_sink.send(move cmd)
+    loop {
+        match std.hot.try_box_claim<NetHub>(hub_id) {
+            .Claimed { value: hub } => {
+                let _ = hub.cmds_sink.send(move cmd)
+                match std.hot.try_box_put<NetHub>(hub_id, move hub) {
+                    .None => {},
+                    .Some(h) => drop_hub(move h),
+                }
+                Bridge.signal_cmd()
+                return
+            },
+            .Busy => continue,
+            .Invalid => return,
+        }
     }
 }
 
-priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let hub_id = Bridge.hub()
-    if hub_id == 0u64 { return false }
+priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge } {
     let heard: Vec<Said> = []
-    let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
+    with_hub_blocking { h =>
         let _ = h.said_rx.drain(mut heard)
     }
     if heard.is_empty() { return false }
@@ -155,14 +168,7 @@ priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge, std.sys.Fs, 
 
 priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
-        .Restored(saved) => {
-            if !host.demo && host.model.state.networks.is_empty() {
-                host.model.state.restore(move saved)
-                if !host.model.state.networks.is_empty() {
-                    host.model.update(.Show(.Home))
-                }
-            }
-        },
+        .Restored(saved) => { let _ = apply_restored(mut host.model, host.demo, move saved) },
         .Joined(result) => host.model.joined(move result),
         .Up(network) => {
             if host.model.connected(network) is .Some(first) {
@@ -197,13 +203,34 @@ priv fn ensure_network_workers(mut host: AndroidHost) needs { Bridge } {
     }
 }
 
-priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn clone_session_for_save(net: core.client.NetworkSession, session_for_log: Option<core.domain.SessionId>) -> core.client.NetworkSession {
+    let copy = core.client.NetworkSession.new(
+        net.base_url,
+        net.invite_token,
+        net.info.clone(),
+        net.person_id,
+        net.device_id,
+    )
+    copy.show_private = net.show_private
+    copy.sync.last_seq = net.sync.last_seq
+    copy.sync.snapshot = net.sync.snapshot.clone()
+    if session_for_log is .Some(sid) {
+        let msgs: Vec<core.domain.Message> = []
+        for m in net.messages_of(sid) { msgs.push(m.clone()) }
+        copy.messages.insert(sid.clone(), move msgs)
+    }
+    copy
+}
+
+priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
     let changed: Vec<core.client.NetworkId> = []
-    let save_msgs: Vec<(core.client.NetworkId, Vec<core.domain.Message>)> = []
-    let save_logs: Vec<(core.client.NetworkId, core.domain.SessionId)> = []
     for effect in host.model.take_effects() {
         match effect {
             .Join { base_url, token } => {
+                if host.person.is_empty() || host.device.is_empty() {
+                    host.model.joined(.Err("Device identity is not initialized yet"))
+                    continue
+                }
                 send_cmd(.Join {
                     base_url: base_url.clone(),
                     token: token.clone(),
@@ -230,41 +257,89 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge, std.sys.Fs, std
                 if !changed.contains(network) { changed.push(network.clone()) }
             },
             .SaveMessages { network, messages } => {
-                save_msgs.push((network.clone(), messages.clone()))
+                send_cmd(.SaveMessages { network: network.clone(), messages: messages.clone() })
             },
             .SaveLog { network, session } => {
-                save_logs.push((network.clone(), session.clone()))
+                if host.model.state.network(network) is .Some(net) {
+                    send_cmd(.SaveLog {
+                        network: clone_session_for_save(net, .Some(session.clone())),
+                        session: session.clone(),
+                    })
+                }
             },
         }
     }
-    if host.data_dir.is_empty() || (changed.is_empty() && save_msgs.is_empty() && save_logs.is_empty()) { return }
-    let db_path = "${host.data_dir}/networks.db"
-    try {
-        provide { sql.sqlite.Open(db_path, .{}) } {
-            save_cache_writes(host, changed, save_msgs, save_logs) catch {
-                e => std.sys.Stdio.eprintln("one-android: cache write failed: $e"),
-            }
+    for id in changed {
+        if host.model.state.network(id) is .Some(net) {
+            send_cmd(.SaveNetwork(clone_session_for_save(net, .None)))
         }
-    } catch {
-        e => std.sys.Stdio.eprintln("one-android: cache open failed: $e"),
     }
 }
 
-priv fn save_cache_writes(
-    host: AndroidHost,
-    changed: Vec<core.client.NetworkId>,
-    save_msgs: Vec<(core.client.NetworkId, Vec<core.domain.Message>)>,
-    save_logs: Vec<(core.client.NetworkId, core.domain.SessionId)>,
-) needs { sql.Db } fails { core.client.CacheError } {
-    core.client.migrate_cache()?
-    for id in changed {
-        if host.model.state.network(id) is .Some(net) { core.client.save_network(net)? }
+/// Returns the model's current text value for whichever editable screen/sheet is active.
+priv fn active_model_text(model: app.ui.App) -> str {
+    if model.state.share_open { return model.share.text.clone() }
+    if model.state.networks.is_empty() || model.state.view == .JoinNetwork { return model.join.text.clone() }
+    ""
+}
+
+/// Finds the currently focused editable field in the scene, if any, and returns `(id, current_value, placeholder, selection)`.
+priv fn focused_field_snapshot(surface: ui.android.Surface<app.ui.Msg>, model: app.ui.App) -> Option<(ui.Id, str, str, ui.doc.Selection)> {
+    let focused = surface.inner.window.focused()
+    if focused.is_none() { return .None }
+    for field in surface.inner.window.slab.v.fields {
+        if field.id != focused || field.read_only { continue }
+        let value = active_model_text(model)
+        let ix = field.node.to_u64()
+        let decl = surface.inner.window.slab.v.decl
+        let at = decl.text_at[ix].to_u64()
+        let total = decl.text_len[ix].to_u64()
+        let bytes = decl.bytes.view_of()
+        let placeholder = if value.is_empty() && total > 0u64 && at + total <= bytes.len() {
+            std.text.from_utf8_lossy(bytes[at..at + total])
+        } else {
+            ""
+        }
+        return .Some((focused, move value, move placeholder, field.selection))
     }
-    for (network, messages) in save_msgs {
-        core.client.save_messages(network, messages)?
-    }
-    for (network, session) in save_logs {
-        if host.model.state.network(network) is .Some(net) { core.client.save_log(net, session)? }
+    .None
+}
+
+/// Keeps `host.active_editor` synchronized with the scene's focused `v.field(...)`.
+/// Only pushes a new revision back to Android's `BloodEditor` when focus changes or
+/// when the app itself changed the field's value (never mid-typing).
+priv fn sync_active_editor(mut host: AndroidHost, sync_value: bool) {
+    match focused_field_snapshot(host.surface, host.model) {
+        .None => {
+            host.active_field_id = ui.Id.none()
+            host.last_field_value = ""
+        },
+        .Some((id, value, placeholder, sel)) => {
+            let text_rgb: u32 = match host.model.state.theme { .Dark => 0xFAFAFAu32, .Light => 0x09090Bu32 }
+            let hint_rgb: u32 = match host.model.state.theme { .Dark => 0x9F9FA9u32, .Light => 0x71717Bu32 }
+            if host.active_field_id != id {
+                host.active_field_id = id
+                host.last_field_value = value.clone()
+                host.active_editor = ui.android.Editor {
+                    value: value.clone(),
+                    selection: sel,
+                    placeholder: placeholder.clone(),
+                    hint_rgb,
+                    keyboard: .Text,
+                    action: .Done,
+                    size: app.ui.body_size(host.model.state.viewport),
+                    line_height: app.ui.line_height_for(app.ui.body_size(host.model.state.viewport)),
+                    face: app.ui.REGULAR,
+                    rgb: text_rgb,
+                    no_cap_sentences: true,
+                    hide_paint: true,
+                    revision: host.active_editor.revision + 1u64,
+                }
+            } else if sync_value && value != host.last_field_value && value != host.active_editor.value {
+                host.last_field_value = value.clone()
+                host.active_editor.set(move value, sel.anchor, sel.caret)
+            }
+        },
     }
 }
 
@@ -278,11 +353,12 @@ priv fn step_event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { ui.WindowHost, ui.AndroidViewHost, Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> u32 needs { ui.WindowHost, ui.AndroidViewHost, Bridge } {
     load_assets_once(mut host, handle)
     let _ = drain_worker(mut host)
 
     host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
 
     if kind == ui.android.EV_EXTERNAL {
         if a == EV_WAKE {
@@ -294,16 +370,51 @@ priv fn step_event(
                 host.surface.inner.window.invalidate()
             }
         }
+    } else if kind == ui.android.EV_EDIT {
+        sync_active_editor(mut host, false)
+        let id = host.active_field_id
+        if !id.is_none() {
+            let old_len = host.active_editor.value.len()
+            let applied = match host.active_editor.receive_checked(id, ev, text) {
+                .Applied => true,
+                .Conflict { value, selection, .. } => {
+                    host.active_editor.set(move value, selection.anchor, selection.caret)
+                    true
+                },
+                .Ignored => false,
+            }
+            if applied {
+                host.last_field_value = host.active_editor.value.clone()
+                apply_editor_text(mut host.model, host.active_editor.value)
+                let change = replace_field_change(old_len, host.active_editor.value, now_ns)
+                let _ = host.surface.inner.window.edit_field_with(mut host.model, id, change, draw_android, on_android)
+                let sel_change = ui.FieldChange { operation: .Select, selection: host.active_editor.selection, time_ns: now_ns }
+                let _ = host.surface.inner.window.edit_field_with(mut host.model, id, sel_change, draw_android, on_android)
+                host.surface.inner.window.invalidate()
+            }
+        }
+    } else if kind == ui.android.EV_SUBMIT {
+        let enter = ui.engine.HostEvent {
+            kind: ui.engine.EV_KEY,
+            mods: 0u32,
+            a: ui.engine.HOST_KEY_ENTER,
+            b: 0i32,
+            t_ns: now_ns,
+        }
+        ui.android.route_with(mut host.surface.inner.window, mut host.model, enter, draw_android, on_android)
+    } else if kind == ui.engine.EV_RESIZE {
+        apply_resize_width(mut host.model, a)
+        ui.android.route_with(mut host.surface.inner.window, mut host.model, ev, draw_android, on_android)
     } else if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
-        if !handle_back(mut host) {
-            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        if apply_back(mut host.model) {
+            host.surface.inner.window.invalidate()
+        } else {
             ui.android.route_with(mut host.surface.inner.window, mut host.model, ev, draw_android, on_android)
         }
     } else if kind == ui.engine.EV_COMMIT && !text.is_empty() {
         let committed = std.text.from_utf8_lossy(text)
         host.surface.inner.window.input_with(mut host.model, ui.Input.Commit { text: committed }, draw_android, on_android)
     } else {
-        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
         ui.android.route_with(mut host.surface.inner.window, mut host.model, ev, draw_android, on_android)
     }
 
@@ -312,8 +423,11 @@ priv fn step_event(
 
     if kind == ui.engine.EV_TICK {
         host.surface.frame_with(host.model, handle, draw_android)
+        sync_active_editor(mut host, true)
+    } else {
+        sync_active_editor(mut host, false)
     }
-
-    let flags = host.surface.view_requests(handle, 0u32, false)
+    let editor_bytes = if host.active_field_id.is_none() { 0u32 } else { EDITOR_BYTE_BUDGET }
+    let flags = host.surface.view_requests(handle, editor_bytes, false)
     if can_go_back(host.model) { flags | ui.android.REQ_BACK } else { flags }
 }
